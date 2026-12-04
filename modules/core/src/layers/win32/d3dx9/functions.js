@@ -296,11 +296,9 @@ export function createD3dxFunctions(host, options = {}){
         {
             return D3DERR_INVALIDCALL;
         }
-        const bytes = guest.snapshot(desc, 24);
-        const view = new DataView(bytes.slice().buffer);
-        return createFont([device, view.getInt32(0, true), view.getUint32(4, true),
-            view.getUint32(8, true), view.getUint32(12, true), view.getUint32(16, true),
-            bytes[20], bytes[21], bytes[22], bytes[23], (desc >>> 0) + 24, out], isWide);
+        return createFont([device, guest.i32(desc), guest.u32(desc + 4), guest.u32(desc + 8),
+            guest.u32(desc + 12), guest.u32(desc + 16), guest.u8(desc + 20), guest.u8(desc + 21),
+            guest.u8(desc + 22), guest.u8(desc + 23), (desc >>> 0) + 24, out], isWide);
     };
 
     /** A face name, at most 31 characters. @param {number} at @param {boolean} isWide */
@@ -381,7 +379,7 @@ export function createD3dxFunctions(host, options = {}){
             {
                 return null;
             }
-            const text = latin1(guest.snapshot(data, guest.u32(bytesOut)));
+            const text = latin1(guest.view(data, guest.u32(bytesOut)));
             await callGuest({ entry: guest.method(include, 1), args: [include, data], thread });
             return text;
         }
@@ -473,7 +471,7 @@ export function createD3dxFunctions(host, options = {}){
     const shaderSources = {
         /** @param {number} data @param {number} size @param {number} include */
         memory: (data, size, include)=>/** @type {ShaderSource} */ ({
-            text: untilNul(guest.snapshot(data, size >>> 0)),
+            text: untilNul(guest.view(data, size >>> 0)),
             include: (include >>> 0) === 0 ? undefined : includer(include >>> 0) }),
         /**
          * @param {string} api @param {number} file @param {boolean} wide @param {number} include

@@ -67,14 +67,17 @@ function machine(paths = [], table = {}, pointerSize = 4){
     };
     /** @type {any[]} */
     const published = [];
+    /** The blocks handed out and not given back, by address: their sizes. */
+    const live = new Map();
     const extras = createShellExtras({
         guest: guestOver(memory, /** @type {4 | 8} */ (pointerSize)),
         allocate: bytes=>{
             const at = heap;
             heap += bytes + 16;
+            live.set(at, bytes);
             return at;
         },
-        free: ()=>{},
+        free: at=>void live.delete(at),
         library: name=>(name === 'KERNEL32.dll' ? kernel32 : name === 'ole32.dll' ? {
             CoTaskMemAlloc: { handler: (/** @type {number[]} */ [bytes])=>{
                 const at = heap;
@@ -93,7 +96,7 @@ function machine(paths = [], table = {}, pointerSize = 4){
         parse: name=>(paths.includes(name) ? { text: name, attributes: 0x40000000 } : null),
     });
     const u32 = (/** @type {number} */ at)=>new DataView(memory.buffer).getUint32(at, true);
-    return { extras, memory, put, narrow, wide, u32, published };
+    return { extras, memory, put, narrow, wide, u32, published, live };
 }
 
 test('DoEnvironmentSubst expands in place when it fits, the ANSI one a byte to spare', async()=>{
@@ -285,6 +288,14 @@ test('the process\'s app id is the one set, and a window\'s property store keeps
     assert.equal(m.u32(0x1300), 0, 'a key never set is VT_EMPTY');
     m.memory.set([13, 0], 0x1200);
     assert.equal(call('SetValue', [key, 0x1200]), 0x80004001 | 0, 'VT_UNKNOWN is not kept');
+
+    // The key and the value live in a block of the heap, as the store's own
+    // memory, and go when the store does.
+    const blocks = [...m.live].filter(([, size])=>size === 36);
+    assert.equal(blocks.length, 1, 'one block of the key and the value');
+    assert.equal(m.u32(blocks[0][0] + 20 + 8), 42);
+    store.release();
+    assert.equal(m.live.has(blocks[0][0]), false, 'gone with the store');
 });
 
 test('a known folder\'s path is in task memory, and an unknown folder has none', async()=>{

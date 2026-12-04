@@ -44,11 +44,10 @@ import { supportedOsOf } from '../layers/win32/kernel32/versions.js';
  * @param {() => any} main       The running program's module, once loaded.
  * @param {{ get: (base: number) => any }} byBase  Every mapped module by its base.
  * @param {Map<number, any>} [dataFiles]  Libraries mapped as data, by handle.
- * @param {(address: number, length: number) => Uint8Array} [readMemory]
  * @param {(address: number, length: number) => Uint8Array} [viewMemory]  Guest
  *     memory in place, for a walk done before anything else runs.
  */
-export function resourceLookup(main, byBase, dataFiles = new Map(), readMemory, viewMemory){
+export function resourceLookup(main, byBase, dataFiles = new Map(), viewMemory){
     /** @param {number} instance */
     const moduleOf = instance=>{
         if (instance === 0)
@@ -92,14 +91,14 @@ export function resourceLookup(main, byBase, dataFiles = new Map(), readMemory, 
         loadString: (instance, id)=>{
             const module = moduleOf(instance);
             const source = sourceOf(module);
-            if (!module?.file || module.flat || !readMemory)
+            if (!module?.file || module.flat || !viewMemory)
             {
                 return source ? loadString(source, module.image, id) : null;
             }
             const found = findResource(module.file, module.image, RT_STRING,
                 ((id >>> 0) >> 4) + 1);
             return found
-                ? stringInBundle(readMemory(module.base + found.rva, found.size), id & 15)
+                ? stringInBundle(viewMemory(module.base + found.rva, found.size), id & 15)
                 : null;
         },
         /**
@@ -157,7 +156,7 @@ export function resourceLookup(main, byBase, dataFiles = new Map(), readMemory, 
  * A library the engine synthesised, read out of guest memory as its file
  * would hold it: every page of its image, those nothing maps as zeros.
  *
- * @param {{ readBytes: (address: number, length: number) => Uint8Array }} memory
+ * @param {{ window: (address: number, length: number) => Uint8Array }} memory
  * @param {{ base: number, size: number }} module
  * @returns {Uint8Array}
  */
@@ -170,7 +169,7 @@ export function imageInMemory(memory, module){
     {
         try
         {
-            image.set(memory.readBytes(module.base + at, Math.min(PAGE, module.size - at)), at);
+            image.set(memory.window(module.base + at, Math.min(PAGE, module.size - at)), at);
         }
         catch (e){
             // A page the image reserves and nothing maps stays zeros, as its file has.

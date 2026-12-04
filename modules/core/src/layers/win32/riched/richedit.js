@@ -19,6 +19,7 @@
  */
 
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
+import { readToEnd } from '../common/stream-read.js';
 
 /** The classes, as riched32 (1.0), riched20 (2.0 and 3.0) and msftedit (4.1) name them. */
 export const RICHEDIT_CLASSES = ['RichEdit', 'RichEdit20A', 'RichEdit20W', 'RICHEDIT50W'];
@@ -77,6 +78,16 @@ const EDITSTREAM_ERROR = 4;
 const EDITSTREAM_CALLBACK = 8;
 /** How much of the stream one call of the callback is offered room for. */
 const STREAM_CHUNK = 4096;
+
+/** UTF-16LE units as text, NULs and all, a trailing odd byte left out. @param {Uint8Array} bytes */
+function unitsText(bytes){
+    let text = '';
+    for (let at = 0; at + 1 < bytes.length; at += 2)
+    {
+        text += String.fromCharCode(bytes[at] | bytes[at + 1] << 8);
+    }
+    return text;
+}
 /** A stream longer than this is not a document a person reads; the rest is dropped. */
 const MAX_STREAM = 1 << 22;
 
@@ -290,59 +301,42 @@ export function createRichEditControls(host, toolkit){
         ? value.then(then) : then(value));
 
     /**
-     * The text the program's callback hands over, a chunk at a time into a
-     * buffer of the guest's, until it answers an error or no bytes.
+     * The text the program's callback hands over, a chunk at a time, until it
+     * answers an error or no bytes: read into one guest block that grows
+     * (`readToEnd`), freed by the caller once it has read it.
      *
      * @param {number} stream  The EDITSTREAM.
      * @param {unknown} thread
-     * @returns {Uint8Array | null | Promise<Uint8Array | null>}  Null when it failed.
+     * @returns {import('../common/stream-read.js').StreamBlock | null
+     *     | Promise<import('../common/stream-read.js').StreamBlock | null>}  Null when it failed.
      */
     const readStream = (stream, thread)=>{
         const callback = guest.u32(stream + EDITSTREAM_CALLBACK);
         const cookie = guest.u32(stream);
-        const buffer = host.allocate?.(STREAM_CHUNK + 4) ?? 0;
-        if (callback === 0 || buffer === 0 || !host.call)
+        const { allocate, release, call } = host;
+        const count = allocate?.(4) ?? 0;
+        if (callback === 0 || count === 0 || !allocate || !call || !release)
         {
             return null;
         }
-        const count = buffer + STREAM_CHUNK;
-        /** @type {Uint8Array[]} */
-        const chunks = [];
-        let total = 0;
-        /** @param {Uint8Array | null} result */
-        const done = result=>{
-            host.release?.(buffer);
-            return result;
-        };
-        /** @returns {Uint8Array | null | Promise<Uint8Array | null>} */
-        const step = ()=>{
+        writeU32(stream + EDITSTREAM_ERROR, 0);
+        /** @param {number} at @param {number} want */
+        const read = (at, want)=>{
             writeU32(count, 0);
-            const call = /** @type {NonNullable<typeof host.call>} */ (host.call);
-            return after(call(callback, [cookie, buffer, STREAM_CHUNK, count], thread), error=>{
-                const got = Math.min(guest.u32(count), STREAM_CHUNK);
+            return after(call(callback, [cookie, at, want, count], thread), error=>{
                 if ((error >>> 0) !== 0)
                 {
                     writeU32(stream + EDITSTREAM_ERROR, error >>> 0);
-                    return done(null);
+                    return -1;
                 }
-                if (got === 0 || total >= MAX_STREAM)
-                {
-                    const all = new Uint8Array(total);
-                    let at = 0;
-                    for (const chunk of chunks)
-                    {
-                        all.set(chunk, at);
-                        at += chunk.length;
-                    }
-                    return done(all);
-                }
-                chunks.push(guest.snapshot(buffer, got));
-                total += got;
-                return step();
+                return Math.min(guest.u32(count), want);
             });
         };
-        writeU32(stream + EDITSTREAM_ERROR, 0);
-        return step();
+        return after(readToEnd({ allocate, free: release, guest }, read,
+            { chunk: STREAM_CHUNK, limit: MAX_STREAM }), block=>{
+            release(count);
+            return block;
+        });
     };
 
     /**
@@ -392,16 +386,16 @@ export function createRichEditControls(host, toolkit){
      *
      * @param {any} record @param {number} format @param {number} stream @param {unknown} thread
      */
-    const streamIn = (record, format, stream, thread)=>after(readStream(stream, thread), bytes=>{
-        if (!bytes)
+    const streamIn = (record, format, stream, thread)=>after(readStream(stream, thread), block=>{
+        if (!block)
         {
             return 0;
         }
+        // Decoded where the stream put it, before anything else runs.
+        const bytes = guest.view(block.at, block.length);
         const text = (format & SF_RTF) !== 0 ? rtfToText(bytes)
-            : (format & SF_UNICODE) !== 0
-                ? String.fromCharCode(...new Uint16Array(bytes.slice(0,
-                    bytes.length & ~1).buffer))
-                : decodeAnsi(bytes);
+            : (format & SF_UNICODE) !== 0 ? unitsText(bytes) : decodeAnsi(bytes);
+        /** @type {NonNullable<typeof host.release>} */ (host.release)(block.at);
         return place(record, text, (format & SFF_SELECTION) !== 0);
     });
 

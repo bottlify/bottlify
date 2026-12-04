@@ -2604,7 +2604,7 @@ export function createDirectDrawSeam(
             {
                 return CLASS_E_NOAGGREGATION;
             }
-            const wanted = (riid >>> 0) === 0 ? '' : readGuid(memory, riid >>> 0);
+            const wanted = (riid >>> 0) === 0 ? '' : readGuid(memory.guest, riid >>> 0);
             if (!ddrawInterfaces.some(entry=>entry.id === wanted))
             {
                 return E_NOINTERFACE;
@@ -2637,13 +2637,13 @@ export function createDirectDrawSeam(
                 return E_POINTER;
             }
             fields.writeU32(wholeAddress(out), 0);
-            const asked = (clsid >>> 0) === 0 ? '' : readGuid(memory, clsid >>> 0);
+            const asked = (clsid >>> 0) === 0 ? '' : readGuid(memory.guest, clsid >>> 0);
             const version = asked === CLSID_DirectDraw ? 1 : asked === CLSID_DirectDraw7 ? 7 : 0;
             if (version === 0)
             {
                 return CLASS_E_CLASSNOTAVAILABLE;
             }
-            const wanted = (riid >>> 0) === 0 ? '' : readGuid(memory, riid >>> 0);
+            const wanted = (riid >>> 0) === 0 ? '' : readGuid(memory.guest, riid >>> 0);
             if (wanted !== IID_IClassFactory && wanted !== IID_IUnknown)
             {
                 return E_NOINTERFACE;

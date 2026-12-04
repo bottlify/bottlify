@@ -401,6 +401,26 @@ test('a plaintext key blob imports, and an exportable one exports back', ()=>{
     assert.deepEqual(getBytes(BUFFER, needed), blob);
 });
 
+test('RC4 encrypts the caller\'s buffer in place to the published vector', ()=>{
+    const { fns, acquire, putBytes, putDword, getDword, getBytes } = setup();
+    const prov = acquire();
+    const keyBytes = ascii('Secret');
+    const blob = new Uint8Array(8 + 4 + keyBytes.length);
+    blob[0] = PLAINTEXTKEYBLOB;
+    blob[1] = 2;
+    blob.set(new Uint8Array([CALG_RC4 & 0xff, (CALG_RC4 >>> 8) & 0xff, 0, 0]), 4);
+    blob.set(new Uint8Array([keyBytes.length, 0, 0, 0]), 8);
+    blob.set(keyBytes, 12);
+    putBytes(BLOB, blob);
+    assert.equal(fns.CryptImportKey.handler([prov, BLOB, blob.length, 0, 0, OUT]), 1);
+    const key = getDword(OUT);
+    const plain = ascii('Attack at dawn');
+    putBytes(BUFFER, plain);
+    putDword(SIZE, plain.length);
+    assert.equal(fns.CryptEncrypt.handler([key, 0, 1, 0, BUFFER, SIZE, 256]), 1);
+    assert.equal(hex(getBytes(BUFFER, plain.length)), '45a01f645fc35b383552544b9bf5');
+});
+
 test('an RSA public key verifies a real signature and rejects a tampered one', ()=>{
     const { fns, state, acquire, hashOf, valueOf, putBytes, getDword } = setup();
     const prov = acquire();
@@ -592,4 +612,53 @@ test('RtlGenRandom checks the whole buffer before it draws a byte', ()=>{
     assert.equal(state.lastError, 998, 'ERROR_NOACCESS');
     assert.deepEqual(asked, [0x7fffffff], 'one check, nothing drawn');
     assert.equal(fns.SystemFunction036.handler([BUFFER, 16]), 1);
+});
+
+test('a salt and a hash value set by the program are kept in the provider\'s heap, '
+    + 'given back with their key and hash', ()=>{
+    // The provider keeps them past the call, as Windows keeps a DLL's state in
+    // the process's heap: no host buffer holds the program's bytes again.
+    /** @type {Map<number, number>} */
+    const blocks = new Map();
+    let next = 0x3000;
+    const { fns, acquire, getDword, putDword, putBytes, getBytes, bytes } = setup({
+        allocate: (/** @type {number} */ length)=>{
+            const at = next;
+            next += (length + 15) & ~15;
+            blocks.set(at, length);
+            return at;
+        },
+        free: (/** @type {number} */ at)=>void blocks.delete(at),
+    });
+    const prov = acquire();
+    const before = blocks.size;
+    assert.equal(fns.CryptGenKey.handler([prov, CALG_RC4, CRYPT_EXPORTABLE, OUT]), 1);
+    const key = getDword(OUT);
+    const salt = Uint8Array.from({ length: 11 }, (_, i)=>i + 1);
+    putBytes(DATA, salt);
+    assert.equal(fns.CryptSetKeyParam.handler([key, 2, DATA, 0]), 1, 'KP_SALT');
+    const kept = [...blocks].filter(([at, length])=>length === 11 && at >= 0x3000);
+    assert.equal(kept.length, 1, 'the salt in a block of the heap');
+    assert.deepEqual([...bytes.subarray(kept[0][0], kept[0][0] + 11)], [...salt]);
+    putBytes(DATA, new Uint8Array(11));
+    putDword(SIZE, 11);
+    assert.equal(fns.CryptGetKeyParam.handler([key, 2, BUFFER, SIZE, 0]), 1);
+    assert.deepEqual([...getBytes(BUFFER, 11)], [...salt], 'read back from where it is kept');
+    assert.equal(fns.CryptDestroyKey.handler([key]), 1);
+    assert.equal(blocks.has(kept[0][0]), false, 'given back with its key');
+
+    assert.equal(fns.CryptCreateHash.handler([prov, CALG_SHA1, 0, 0, OUT]), 1);
+    const hash = getDword(OUT);
+    const value = Uint8Array.from({ length: 20 }, (_, i)=>0xa0 + i);
+    putBytes(DATA, value);
+    assert.equal(fns.CryptSetHashParam.handler([hash, HP_HASHVAL, DATA, 0]), 1);
+    const valueBlock = [...blocks].find(([, length])=>length === 20);
+    assert.ok(valueBlock, 'the value in a block of the heap');
+    putBytes(DATA, new Uint8Array(20));
+    putDword(SIZE, 20);
+    assert.equal(fns.CryptGetHashParam.handler([hash, HP_HASHVAL, BUFFER, SIZE, 0]), 1);
+    assert.deepEqual([...getBytes(BUFFER, 20)], [...value]);
+    assert.equal(fns.CryptDestroyHash.handler([hash]), 1);
+    assert.equal(blocks.has(valueBlock[0]), false, 'given back with its hash');
+    assert.equal(blocks.size, before, 'nothing left behind, the handle blocks too');
 });

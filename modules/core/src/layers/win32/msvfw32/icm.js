@@ -514,7 +514,7 @@ export function createIcm(host){
         }
         const inSize = (header.size || HEADER_SIZE) + coloursOf(header) * 4;
         const biIn = host.allocate(inSize);
-        guest.setBytes(biIn, guest.snapshot(info, inSize));
+        guest.copy(biIn, info, inSize);
         const outSize = await send(hic, ICM_COMPRESS_GET_FORMAT, biIn, 0);
         if (outSize <= 0)
         {
@@ -593,7 +593,7 @@ export function createIcm(host){
             return 0;
         }
         const length = strideOf(header.width, header.bitCount) * Math.abs(header.height);
-        guest.setBytes(bitsPrev, guest.snapshot(bits, length));
+        guest.copy(bitsPrev, bits, length);
         setField(pc, 'lFrame', frame + 1);
         if (keyOut !== 0)
         {

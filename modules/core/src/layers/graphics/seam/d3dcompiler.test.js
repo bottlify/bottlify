@@ -24,11 +24,15 @@ test('D3DReflect reads a 64-bit program\'s shader past 4 GiB where it is', ()=>{
     const { exports } = createCompilerSeam({
         fields: { readU32: ()=>0, writeU32: ()=>{} },
         memory: {
-            readMemory: (at, n)=>{
-                assert.ok(at >= high, `read at 0x${at.toString(16)}`);
-                return bytes.slice(at - high, at - high + n);
-            },
+            readMemory: ()=>assert.fail('the shader is read in place'),
             writeMemory: ()=>{},
+            guest: {
+                /** @param {number} at @param {number} n */
+                view: (at, n)=>{
+                    assert.ok(at >= high, `read at 0x${at.toString(16)}`);
+                    return bytes.subarray(at - high, at - high + n);
+                },
+            },
         },
         allocate: undefined,
         free: undefined,

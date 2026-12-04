@@ -1112,9 +1112,7 @@ export function createUrlFunctions(host, { A, W }){
                 {
                     return S_OK;
                 }
-                guest.setBytes(out, hash(guest.snapshot(input,
-                    length >>> 0),
-                size >>> 0));
+                guest.setBytes(out, hash(guest.view(input, length >>> 0), size >>> 0));
                 return S_OK;
             },
         },

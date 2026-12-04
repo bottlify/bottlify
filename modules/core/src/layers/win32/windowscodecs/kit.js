@@ -28,6 +28,14 @@ export const E_OUTOFMEMORY = 0x8007000e | 0;
 export const E_INVALIDARG = 0x80070057 | 0;
 
 /**
+ * Pixels GDI handed over, top-down BGRA in a block of the process's heap: the
+ * taker reads them there and gives the block back (`free`).
+ *
+ * @typedef {{ width: number, height: number, at: number, alpha: boolean,
+ *     free: () => void }} HeldPixels
+ */
+
+/**
  * What WIC needs of the rest of the system.
  *
  * @typedef {Object} CodecsHost
@@ -43,10 +51,9 @@ export const E_INVALIDARG = 0x80070057 | 0;
  * @property {(path: string) => Promise<Uint8Array | null>} readFile
  * @property {(handle: number) => Promise<Uint8Array | null>} [readHandle]
  *     a file handle's whole contents, or null for no file
- * @property {(handle: number) => { width: number, height: number, bgra: Uint8Array,
- *     alpha: boolean } | null} [bitmapOf]  an HBITMAP's pixels, top-down
- * @property {(handle: number) => { width: number, height: number, bgra: Uint8Array } | null}
- *     [iconOf]  an HICON's pixels, its mask made alpha
+ * @property {(handle: number) => HeldPixels | null} [bitmapOf]  an HBITMAP's pixels, top-down
+ * @property {(handle: number) => HeldPixels | null} [iconOf]  an HICON's pixels, its mask
+ *     made alpha
  * @property {(section: number, offset: number, bytes: number) => number} [mapSection]
  *     a view of a section, 0 when it cannot be had
  * @property {(api: string, detail: string, kind?: string) => void} [divergence]

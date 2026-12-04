@@ -215,9 +215,12 @@ export function createMeshFunctions(host, buffers){
         {
             return locked;
         }
-        const bytes = guest.snapshot(guest.ptr(at), faces * 3 * (wide ? 4 : 2));
+        const base = guest.ptr(at);
+        // Read before the unlock, while the locked indices are the program's to read.
+        const indices = Array.from({ length: faces * 3 },
+            (_, i)=>(wide ? guest.u32(base + i * 4) : guest.u16(base + i * 2)));
         await method(thread, mesh, MESH.UnlockIndexBuffer, []);
-        return [...(wide ? new Uint32Array(bytes.buffer) : new Uint16Array(bytes.buffer))];
+        return indices;
     };
 
     /**
@@ -240,7 +243,7 @@ export function createMeshFunctions(host, buffers){
             const elements = new Map();
             for (let i = 0; i < 65; i++)
             {
-                const row = guest.snapshot(at + i * 8, 8);
+                const row = guest.view(at + i * 8, 8);
                 if (row[4] === D3DDECLTYPE_UNUSED || (row[0] | row[1] << 8) === 0xff)
                 {
                     break;
@@ -281,8 +284,10 @@ export function createMeshFunctions(host, buffers){
                 {
                     return converted;
                 }
-                reps = [...new Uint32Array(guest.snapshot(repsAt, vertices * 4).buffer)]
-                    .map((rep, i)=>(rep < vertices ? rep : i));
+                reps = Array.from({ length: vertices }, (_, i)=>{
+                    const rep = guest.u32(repsAt + i * 4);
+                    return rep < vertices ? rep : i;
+                });
             }
             const stride = await method(thread, mesh, MESH.GetNumBytesPerVertex, []);
             guest.setPtr(out, 0);
@@ -330,7 +335,7 @@ export function createMeshFunctions(host, buffers){
             const table = await withScratch(ranges * 20, async rows=>{
                 const read = await method(thread, mesh, MESH.GetAttributeTable, [rows, at]);
                 return read !== D3D_OK ? read
-                    : [...new Uint32Array(guest.snapshot(rows, ranges * 20).buffer)];
+                    : Array.from({ length: ranges * 5 }, (_, i)=>guest.u32(rows + i * 4));
             });
             if (typeof table === 'number')
             {
@@ -421,9 +426,7 @@ export function createMeshFunctions(host, buffers){
                     + `${vertices}`);
             }
         });
-        const given = [...new Uint32Array(guest.snapshot(adjacency,
-            faces * 12)
-            .buffer)];
+        const given = Array.from({ length: faces * 3 }, (_, i)=>guest.u32(adjacency + i * 4));
         return errors.concat(adjacencyErrors(given, faces));
     };
 

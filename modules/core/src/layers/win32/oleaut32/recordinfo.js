@@ -325,10 +325,9 @@ export function createRecordInfoObjects(host){
                 {
                     return DISP_E_BADVARTYPE;
                 }
-                const bytes = new Uint8Array(16);
-                bytes[0] = vt;
-                bytes.set(guest.snapshot(at, size), 8);
-                guest.setBytes(out, bytes);
+                guest.fill(out, 0, 16);
+                guest.set8(out, vt);
+                guest.copy(wholeAddress(out) + 8, at, size);
                 return S_OK;
             } },
         ...['GetFieldNoCopy', 'PutField', 'PutFieldNoCopy'].map(name=>({

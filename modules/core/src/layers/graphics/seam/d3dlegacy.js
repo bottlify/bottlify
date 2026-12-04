@@ -454,7 +454,7 @@ export function createLegacyDirect3DSeam(
         }
         const flags = fields.readU32(wholeAddress(search) + D3DFINDDEVICESEARCH.dwFlags);
         const guid = (flags & D3DFDS_GUID) !== 0
-            ? readGuid(memory, (search >>> 0) + D3DFINDDEVICESEARCH.guid)
+            ? readGuid(memory.guest, (search >>> 0) + D3DFINDDEVICESEARCH.guid)
             : null;
         const hardware = (flags & D3DFDS_HARDWARE) !== 0
             ? fields.readU32(wholeAddress(search) + D3DFINDDEVICESEARCH.bHardware) !== 0
@@ -1628,7 +1628,7 @@ export function createLegacyDirect3DSeam(
         {
             return DDERR_INVALIDPARAMS;
         }
-        const made = legacyFor(root).createDevice(readGuid(memory, riid >>> 0),
+        const made = legacyFor(root).createDevice(readGuid(memory.guest, riid >>> 0),
             publisher.objectAt(surface), version);
         if (made.hr !== D3D_OK)
         {

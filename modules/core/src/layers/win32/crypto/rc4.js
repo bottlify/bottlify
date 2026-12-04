@@ -13,7 +13,8 @@
 
 /**
  * @typedef {Object} StreamCipher
- * @property {(data: Uint8Array) => Uint8Array} transform
+ * @property {(data: Uint8Array, out?: Uint8Array) => Uint8Array} transform  into `out` where
+ *     it is given (it may be `data` itself), else into a new array
  * @property {() => void} reset
  */
 
@@ -38,9 +39,8 @@ export function createRc4(key){
     let s = init();
     let a = 0;
     let b = 0;
-    /** @param {Uint8Array} data */
-    const transform = data=>{
-        const out = new Uint8Array(data.length);
+    /** @param {Uint8Array} data @param {Uint8Array} [out] */
+    const transform = (data, out = new Uint8Array(data.length))=>{
         for (let k = 0; k < data.length; k++)
         {
             a = (a + 1) & 0xff;

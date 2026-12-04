@@ -151,7 +151,13 @@ test('a Direct3D 9 object made by the module can write guest memory', async()=>{
         writeBytes: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>
             writes.push({ address, bytes }),
     };
-    const api = await graphicsModule.create({ allocate: ()=>0x1000 }, await hostWith(memory));
+    // Each surface its own block: a copy between two at one address moves nothing.
+    let next = 0x1000;
+    const api = await graphicsModule.create({ allocate: (/** @type {number} */ size)=>{
+        const at = next;
+        next += Math.ceil(size / 0x1000) * 0x1000;
+        return at;
+    } }, await hostWith(memory));
     const d3d9 = api.create('d3d9');
     /** @type {{ device?: any }} */
     const out = {};

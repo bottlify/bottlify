@@ -569,8 +569,8 @@ export function createTextureTools(host){
                                 (x + 0.5) / width, (y + 0.5) / height, (z + 0.5) / depth).buffer));
                             await callGuest({ entry: fill >>> 0, args: [out, coord, size,
                                 data >>> 0], ...(thread === undefined ? {} : { thread }) });
-                            rgba.set(new Float32Array(guest.snapshot(out, 16).buffer),
-                                (y * width + x) * 4);
+                            guest.f32s(out, 4, rgba.subarray((y * width + x) * 4,
+                                (y * width + x) * 4 + 4));
                         }
                     }
                     const packed = /** @type {Uint8Array} */ (packFilled(format, rgba, width,
@@ -672,8 +672,8 @@ export function createTextureTools(host){
                             (x + 0.5) / width, (y + 0.5) / height).buffer));
                         await callGuest({ entry: fill >>> 0, args: [out, coord, size,
                             data >>> 0], ...(thread === undefined ? {} : { thread }) });
-                        rgba.set(new Float32Array(guest.snapshot(out, 16).buffer),
-                            (y * width + x) * 4);
+                        guest.f32s(out, 4, rgba.subarray((y * width + x) * 4,
+                            (y * width + x) * 4 + 4));
                     }
                 }
                 const packed = /** @type {Uint8Array} */ (packFilled(format, rgba, width,
@@ -781,8 +781,8 @@ export function createTextureTools(host){
                         const packed = new Uint8Array(rowBytes * rows);
                         for (let row = 0; row < rows; row++)
                         {
-                            packed.set(guest.snapshot(bits + row * pitch, rowBytes),
-                                row * rowBytes);
+                            guest.snapshot(bits + row * pitch, rowBytes,
+                                packed.subarray(row * rowBytes, (row + 1) * rowBytes));
                         }
                         bgra = decodeTexels(format, packed, width, height);
                     }

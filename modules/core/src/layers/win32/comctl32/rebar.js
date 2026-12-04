@@ -213,7 +213,7 @@ const bandInfoLayout = pointer=>(pointer === 8
  * @property {number} cxMinChild @property {number} cyMinChild @property {number} cx
  * @property {number} bitmap @property {number} id
  * @property {number} cyChild @property {number} cyMaxChild @property {number} cyIntegral
- * @property {number} cxIdeal @property {Uint8Array} param
+ * @property {number} cxIdeal @property {bigint} param  an LPARAM, all of it at either width
  * @property {number | null} fixedHeader  RBBIM_HEADERSIZE's, until the style is set again.
  * @property {number} header  As last measured.
  * @property {number} least  The shortest the band can be, as last measured.
@@ -236,6 +236,11 @@ export function createRebarProcedure(host, tk, images){
     const { guest } = host;
     const pointer = guest.pointerSize;
     const INFO = bandInfoLayout(pointer);
+    /** A band's LPARAM, read whole at either width. @param {number} at */
+    const paramOf = at=>(pointer === 8 ? guest.u64(at) : BigInt(guest.u32(at)));
+    /** @param {number} at @param {bigint} value */
+    const putParam = (at, value)=>(pointer === 8 ? guest.set64(at, value)
+        : guest.set32(at, Number(value)));
 
     /**
      * @param {any} record
@@ -631,7 +636,7 @@ export function createRebarProcedure(host, tk, images){
     const newBand = ()=>({
         style: 0, fore: 0, back: host.sysColor(COLOR_3DFACE), text: '', image: -1, child: 0,
         cxMinChild: 0, cyMinChild: 0, cx: 0, bitmap: 0, id: 0, cyChild: 0,
-        cyMaxChild: NO_MAXIMUM, cyIntegral: 0, cxIdeal: 0, param: new Uint8Array(pointer),
+        cyMaxChild: NO_MAXIMUM, cyIntegral: 0, cxIdeal: 0, param: 0n,
         fixedHeader: null, header: 0, least: 0, length: null, row: 0, dropped: [],
         rect: { left: 0, top: 0, right: 0, bottom: 0 },
     });
@@ -707,7 +712,7 @@ export function createRebarProcedure(host, tk, images){
         }
         if (v6 && (mask & RBBIM_LPARAM) !== 0)
         {
-            band.param = guest.snapshot(address + INFO.lParam, pointer);
+            band.param = paramOf(address + INFO.lParam);
         }
         if (v6 && (mask & RBBIM_HEADERSIZE) !== 0)
         {
@@ -784,7 +789,7 @@ export function createRebarProcedure(host, tk, images){
         }
         if (v6 && (mask & RBBIM_LPARAM) !== 0)
         {
-            guest.setBytes(address + INFO.lParam, band.param);
+            putParam(address + INFO.lParam, band.param);
         }
         if (v6 && (mask & RBBIM_HEADERSIZE) !== 0)
         {
@@ -1203,7 +1208,7 @@ export function createRebarProcedure(host, tk, images){
                     address=>{
                         guest.set32(address, wParam);
                         guest.set32(address + 4, band.id);
-                        guest.setBytes(address + 8, band.param);
+                        putParam(address + 8, band.param);
                         const rect = address + 8 + pointer;
                         setRect(rect, onClient(record, chevronOf(band)));
                         guest.setPtr(rect + 16, lParam);

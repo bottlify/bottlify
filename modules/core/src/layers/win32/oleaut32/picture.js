@@ -139,20 +139,28 @@ const toHimetric = value=>Math.round(value * HIMETRIC_PER_INCH / PIXELS_PER_INCH
 export function createPictureObjects(host){
     const { guest } = host;
     /**
-     * Guest memory holding `bytes` while `use` runs, given back after; null
-     * when there is none.
+     * Guest memory holding `bytes` (or that many zeroes, made in the block)
+     * while `use` runs, given back after; null when there is none.
      *
      * @template T
-     * @param {Uint8Array} bytes @param {(address: number) => T} use
+     * @param {Uint8Array | number} bytes @param {(address: number) => T} use
      * @returns {T | null}
      */
     const lend = (bytes, use)=>{
-        const at = wholeAddress(host.allocate(Math.max(bytes.length, 4)));
+        const length = typeof bytes === 'number' ? bytes : bytes.length;
+        const at = wholeAddress(host.allocate(Math.max(length, 4)));
         if (at === 0)
         {
             return null;
         }
-        guest.setBytes(at, bytes);
+        if (typeof bytes === 'number')
+        {
+            guest.fill(at, 0, length);
+        }
+        else
+        {
+            guest.setBytes(at, bytes);
+        }
         try
         {
             return use(at);
@@ -197,13 +205,12 @@ export function createPictureObjects(host){
      *
      * @param {number} bitmap @returns {{ width: number, height: number } | null}
      */
-    const bitmapSize = bitmap=>lend(new Uint8Array(24), at=>{
+    const bitmapSize = bitmap=>lend(24, at=>{
         if ((host.gdi32('GetObjectW', [bitmap, 24, at]) | 0) === 0)
         {
             return null;
         }
-        const words = new Int32Array(guest.snapshot(at, 12).buffer);
-        return { width: words[1], height: Math.abs(words[2]) };
+        return { width: guest.i32(at + 4), height: Math.abs(guest.i32(at + 8)) };
     });
 
     /**
@@ -214,7 +221,7 @@ export function createPictureObjects(host){
      *
      * @param {number} bitmap @returns {Uint8Array | null}
      */
-    const bitmapFile = bitmap=>lend(new Uint8Array(24), at=>{
+    const bitmapFile = bitmap=>lend(24, at=>{
         if ((host.gdi32('GetObjectW', [bitmap, 24, at]) | 0) === 0)
         {
             return null;
@@ -265,12 +272,13 @@ export function createPictureObjects(host){
      *
      * @param {number} icon @returns {Uint8Array | null}
      */
-    const iconFile = icon=>lend(new Uint8Array(20), at=>{
+    const iconFile = icon=>lend(20, at=>{
         if ((host.user32('GetIconInfo', [icon, at]) | 0) === 0)
         {
             return null;
         }
-        const [, , , mask, colour] = new Uint32Array(guest.snapshot(at, 20).buffer);
+        const mask = guest.u32(at + 12);
+        const colour = guest.u32(at + 16);
         try
         {
             const image = bitmapFile(colour === 0 ? mask : colour);
@@ -374,7 +382,7 @@ export function createPictureObjects(host){
         {
             return null;
         }
-        return lend(new Uint8Array(size), at=>((host.gdi32('GetEnhMetaFileBits',
+        return lend(size, at=>((host.gdi32('GetEnhMetaFileBits',
             [metafile, size, at]) >>> 0) === size ? guest.snapshot(at, size) : null));
     };
 
@@ -383,13 +391,14 @@ export function createPictureObjects(host){
      *
      * @param {number} metafile @returns {{ width: number, height: number }}
      */
-    const enhancedSize = metafile=>lend(new Uint8Array(100), at=>{
+    const enhancedSize = metafile=>lend(100, at=>{
         if ((host.gdi32('GetEnhMetaFileHeader', [metafile, 100, at]) | 0) === 0)
         {
             return { width: 0, height: 0 };
         }
-        const frame = new Int32Array(guest.snapshot(at + 24, 16).buffer);
-        return { width: frame[2] - frame[0], height: frame[3] - frame[1] };
+        // rclFrame: left, top, right, bottom.
+        return { width: guest.i32(at + 32) - guest.i32(at + 24),
+            height: guest.i32(at + 36) - guest.i32(at + 28) };
     }) ?? { width: 0, height: 0 };
 
     /** @param {PictureState} state */
@@ -875,7 +884,7 @@ export function createPictureObjects(host){
      * @param {number} width @param {number} height @param {Uint8Array} bgra
      * @returns {number} the HBITMAP, 0 when it could not be made
      */
-    const bitmapOf = (width, height, bgra)=>lend(new Uint8Array(48), info=>{
+    const bitmapOf = (width, height, bgra)=>lend(48, info=>{
         guest.set32s(info, [40, width, -height,
             32 << 16 | 1, BI_RGB, 0, 0, 0, 0, 0, 0]);
         const bitmap = host.gdi32('CreateDIBSection', [0, info, DIB_RGB_COLORS, info + 44, 0, 0])
@@ -1228,8 +1237,9 @@ export function createPictureObjects(host){
         try
         {
             const read = guest.method(stream, STREAM_READ);
-            /** @type {Uint8Array[]} */
-            const pieces = [];
+            // The picture's file becomes its own: each piece is taken from the
+            // block into one buffer, grown by doubling.
+            let bytes = new Uint8Array(READ_PIECE);
             let total = 0;
             while (total < limit)
             {
@@ -1238,21 +1248,20 @@ export function createPictureObjects(host){
                 const hr = (await host.call(read, [stream, block, wanted, block + READ_PIECE],
                     thread)) | 0;
                 const count = hr < 0 ? 0 : Math.min(guest.u32(block + READ_PIECE), wanted);
-                pieces.push(guest.snapshot(block, count));
+                if (total + count > bytes.length)
+                {
+                    const grown = new Uint8Array(bytes.length * 2);
+                    grown.set(bytes.subarray(0, total));
+                    bytes = grown;
+                }
+                bytes.set(guest.view(block, count), total);
                 total += count;
                 if (hr < 0 || count < wanted)
                 {
                     break;
                 }
             }
-            const bytes = new Uint8Array(total);
-            let at = 0;
-            for (const piece of pieces)
-            {
-                bytes.set(piece, at);
-                at += piece.length;
-            }
-            return bytes;
+            return bytes.subarray(0, total);
         }
         finally
         {

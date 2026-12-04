@@ -1554,7 +1554,26 @@ test('TransmitFile sends the head, the file through ReadFile, and the tail as on
     fx.setDword(INFO + 8, TEXT2);
     fx.setDword(INFO + 12, 1);
     const ov = overlapped(fx);
-    assert.equal(fx.call('TransmitFile', [client, 0x77, 0, 0, ov, INFO, 0]), 1);
+    // Sent from where the head, the file's block and the tail lie: no snapshot
+    // and no array of the whole made to send it from.
+    const { snapshot } = fx.host.guest;
+    fx.host.guest.snapshot = ()=>assert.fail('a snapshot of what is sent');
+    const made = globalThis.Uint8Array;
+    let whole = 0;
+    globalThis.Uint8Array = new Proxy(made, { construct: (target, args, newTarget)=>{
+        whole += args[0] === 8 ? 1 : 0;
+        return Reflect.construct(target, args, newTarget);
+    } });
+    try
+    {
+        assert.equal(fx.call('TransmitFile', [client, 0x77, 0, 0, ov, INFO, 0]), 1);
+    }
+    finally
+    {
+        globalThis.Uint8Array = made;
+        fx.host.guest.snapshot = snapshot;
+    }
+    assert.equal(whole, 0, 'no array of the whole');
     assert.equal(fx.dword(ov + 4), 8);
     assert.deepEqual(fx.signalled, [EVENT]);
     assert.equal(await fx.call('recv', [accepted, BUFFER, 64, 0]), 8);

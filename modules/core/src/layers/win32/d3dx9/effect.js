@@ -55,6 +55,7 @@ import { wholeAddress } from '../common/pointers.js';
 import { bitsFloat, floatBits } from '../../../system/floats.js';
 import { fnv1aLowBytes } from '../../../system/hash.js';
 import { sameValue } from '../../../system/value-key.js';
+import { keepBlock } from '../common/kept.js';
 
 /** @typedef {import('./effect-model.js').EffectModel} EffectModel */
 /** @typedef {import('./effect-model.js').ParamModel} ParamModel */
@@ -406,8 +407,9 @@ const COLOR_SCALE = 255;
  * @property {number} lightsUpdated
  * @property {Uint8Array} material
  * @property {boolean} materialUpdated
- * @property {{ param: Param, bytes: Uint8Array }[] | null} recording
- * @property {Map<number, { param: Param, bytes: Uint8Array }[]>} blocks
+ * @property {{ param: Param, at: number }[] | null} recording  each value as it was set, in
+ *     a block of the heap of the value's size
+ * @property {Map<number, { param: Param, at: number }[]>} blocks
  * @property {number[]} owned   Heap blocks that go with the effect.
  * @property {Set<string>} skip   Constants Ex was told not to set.
  * @property {number} block   Its block in guest memory (`EFFECT_BLOCK`), or 0.
@@ -728,13 +730,27 @@ export function createEffects(host, helpers, options = {}){
         touched(p);
     };
 
+    /** A parameter block's values go back to the heap. @param {{ at: number }[]} block */
+    const forgetBlock = block=>{
+        for (const { at } of block)
+        {
+            heap().free(at);
+        }
+    };
+
     /** @param {Param} p */
     const touched = p=>{
         guest.set32(p.store.at, tick());
         const recording = p.effect.recording;
         if (recording)
         {
-            recording.push({ param: p, bytes: guest.snapshot(dataAt(p), p.model.bytes) });
+            // The value as it was set, which the block applies later: in the heap,
+            // where D3DX keeps it.
+            const at = keepBlock(guest, heap().allocate, dataAt(p), p.model.bytes);
+            if (at !== 0)
+            {
+                recording.push({ param: p, at });
+            }
         }
     };
 
@@ -909,12 +925,12 @@ export function createEffects(host, helpers, options = {}){
 
     /** @param {number} at @param {number} count */
     const words = (at, count)=>{
-        const bytes = guest.snapshot(at, count * 4);
-        // One copy of the words in place of a call a word: every value an
-        // effect is set comes through here, bone palettes of hundreds of words
-        // among them, many times a frame. The guest's words are little-endian
-        // as every host this runs on is; bytes not on a word boundary are
-        // copied to one first.
+        const bytes = guest.view(at, count * 4);
+        // The words read where they lie in place of a call a word: every value
+        // an effect is set comes through here, bone palettes of hundreds of
+        // words among them, many times a frame. The guest's words are
+        // little-endian as every host this runs on is; bytes not on a word
+        // boundary are copied to one first.
         const aligned = (bytes.byteOffset & 3) === 0 ? bytes : bytes.slice();
         return Array.from(new Uint32Array(aligned.buffer, aligned.byteOffset, count));
     };
@@ -3351,11 +3367,9 @@ export function createEffects(host, helpers, options = {}){
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                for (const { param, bytes } of block)
+                for (const { param, at } of block)
                 {
-                    const view = new DataView(bytes.buffer);
-                    setValueWords(param, Array.from({ length: bytes.length >>> 2 }, (_, i)=>
-                        view.getUint32(i * 4, true)));
+                    setValueWords(param, words(at, param.model.bytes >>> 2));
                 }
                 return D3D_OK;
             } },
@@ -3363,10 +3377,13 @@ export function createEffects(host, helpers, options = {}){
             /** HRESULT DeleteParameterBlock(D3DXHANDLE) */
             name: 'DeleteParameterBlock', argBytes: 8, invoke: (object, [h])=>{
                 const effect = stateOf(object);
-                if (!effect.blocks.delete(h >>> 0))
+                const block = effect.blocks.get(h >>> 0);
+                if (!block)
                 {
                     return D3DERR_INVALIDCALL;
                 }
+                forgetBlock(block);
+                effect.blocks.delete(h >>> 0);
                 handles.delete(h >>> 0);
                 return D3D_OK;
             } })] : []),
@@ -4042,7 +4059,15 @@ export function createEffects(host, helpers, options = {}){
             }
         }
         effect.functions.forEach(f=>handles.delete(f.handle));
-        effect.blocks.forEach((_, h)=>handles.delete(h));
+        effect.blocks.forEach((block, h)=>{
+            forgetBlock(block);
+            handles.delete(h);
+        });
+        if (effect.recording)
+        {
+            forgetBlock(effect.recording);
+            effect.recording = null;
+        }
         /** @type {SharedEntry[]} */
         const shared = effect.pool?.state.shared ?? [];
         for (const top of effect.params)

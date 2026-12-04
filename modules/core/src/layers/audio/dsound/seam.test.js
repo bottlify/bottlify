@@ -37,7 +37,8 @@ const DSFXR_PRESENT = 0;
 const DSFXR_LOCSOFTWARE = 2;
 const DSFXR_UNKNOWN = 5;
 /** @param {any} memory @param {number} at */
-const readGuidAt = (memory, at)=>readGuid(memory, at);
+const readGuidAt = (memory, at)=>readGuid({ view: (address, length)=>
+    memory.readMemory(address, length) }, at);
 const DS_UNCERTIFIED = 1;
 const DSBCAPS_PRIMARYBUFFER = 0x00000001;
 const DSBCAPS_LOCHARDWARE = 0x00000004;

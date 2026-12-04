@@ -16,7 +16,7 @@
  * the same calls in the same order -- the order Windows makes them in.
  */
 
-import { GUID_SIZE, parseGuid } from '../../../system/guid.js';
+import { GUID_NULL, parseGuid } from '../../../system/guid.js';
 import { wholeAddress } from '../common/pointers.js';
 import { statstgLayout } from '../common/statstg.js';
 import { utf16z } from '../common/utf16.js';
@@ -243,12 +243,12 @@ export function createOleUtil(env){
      * failure.
      *
      * @param {number} storage @param {unknown} thread
-     * @returns {Promise<{ hr: number, clsid: Uint8Array }>}
+     * @returns {Promise<{ hr: number, clsid: string }>}
      */
     const storageClass = async(storage, thread)=>(await withScratch(STATSTG.SIZE_OF, async block=>{
         const hr = (await env.callMethod(storage, SLOT.STORAGE_STAT, [block, 1], thread)) | 0;
-        return { hr, clsid: guest.snapshot(block + STATSTG.CLSID, GUID_SIZE) };
-    })) ?? { hr: 0x8007000e | 0, clsid: new Uint8Array(GUID_SIZE) };
+        return { hr, clsid: guest.guid(block + STATSTG.CLSID) };
+    })) ?? { hr: 0x8007000e | 0, clsid: GUID_NULL };
 
     /**
      * Opens (or, with `create`, creates) a stream of a storage by name.
@@ -290,8 +290,9 @@ export function createOleUtil(env){
         {
             return { hr: 0x8007000e | 0, bytes: new Uint8Array(0) };
         }
-        /** @type {Uint8Array[]} */
-        const pieces = [];
+        // The contents become the caller's own (a cache's presentation): each
+        // piece is taken from the block into one buffer, grown by doubling.
+        let bytes = new Uint8Array(READ_PIECE);
         let total = 0;
         let hr = S_OK;
         while (total < READ_MAX)
@@ -300,7 +301,13 @@ export function createOleUtil(env){
             hr = (await env.callMethod(stream, SLOT.STREAM_READ,
                 [block, READ_PIECE, block + READ_PIECE], thread)) | 0;
             const count = hr < 0 ? 0 : Math.min(guest.u32(block + READ_PIECE), READ_PIECE);
-            pieces.push(guest.snapshot(block, count));
+            if (total + count > bytes.length)
+            {
+                const grown = new Uint8Array(bytes.length * 2);
+                grown.set(bytes.subarray(0, total));
+                bytes = grown;
+            }
+            bytes.set(guest.view(block, count), total);
             total += count;
             if (hr < 0 || count < READ_PIECE)
             {
@@ -308,14 +315,7 @@ export function createOleUtil(env){
             }
         }
         env.heap.free(block);
-        const bytes = new Uint8Array(total);
-        let at = 0;
-        for (const piece of pieces)
-        {
-            bytes.set(piece, at);
-            at += piece.length;
-        }
-        return { hr: hr < 0 ? hr : S_OK, bytes };
+        return { hr: hr < 0 ? hr : S_OK, bytes: bytes.subarray(0, total) };
     };
 
     /**
@@ -452,7 +452,7 @@ export function createOleUtil(env){
         const copy = wholeAddress(env.heap.allocate(Math.max(bytes.size, 1)));
         if (copy !== 0 && bytes.size !== 0)
         {
-            guest.setBytes(copy, guest.snapshot(bytes.at, bytes.size));
+            guest.copy(copy, bytes.at, bytes.size);
         }
         return copy;
     };

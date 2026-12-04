@@ -316,20 +316,23 @@ export function createEncodingFunctions(host){
             }
             const key = (scope & (CRYPTPROTECTMEMORY_CROSS_PROCESS | CRYPTPROTECTMEMORY_SAME_LOGON))
                 !== 0 ? machineKey : processKey;
-            const bytes = guest.snapshot(pointer, length >>> 0);
-            for (let block = 0; block * 32 < bytes.length; block++)
-            {
-                const digest = createSha256();
-                digest.update(key);
-                digest.update(Uint8Array.of(block & 0xff, (block >> 8) & 0xff,
-                    (block >> 16) & 0xff, block >>> 24));
-                const stream = digest.digest();
-                for (let i = 0; i < 32 && block * 32 + i < bytes.length; i++)
+            // In place through the write path; a chunk is a whole number of 32-byte blocks.
+            guest.setMade(pointer, length >>> 0, (chunk, offset)=>{
+                chunk.set(guest.view(pointer + offset, chunk.length));
+                for (let at = 0; at < chunk.length; at += 32)
                 {
-                    bytes[block * 32 + i] ^= stream[i];
+                    const block = (offset + at) / 32;
+                    const digest = createSha256();
+                    digest.update(key);
+                    digest.update(Uint8Array.of(block & 0xff, (block >> 8) & 0xff,
+                        (block >> 16) & 0xff, block >>> 24));
+                    const stream = digest.digest();
+                    for (let i = 0; i < 32 && at + i < chunk.length; i++)
+                    {
+                        chunk[at + i] ^= stream[i];
+                    }
                 }
-            }
-            guest.setBytes(pointer, bytes);
+            });
             return 1;
         },
     });
@@ -618,6 +621,7 @@ export function createEncodingFunctions(host){
                 try
                 {
                     build = type < 0 ? null
+                        // A copy: what decode builds is written after an allocation.
                         : decode(type, guest.snapshot(pointer, length >>> 0));
                 }
                 catch (e){

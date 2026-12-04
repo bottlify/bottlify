@@ -128,6 +128,7 @@ export function gdiPixels(host, system){
             guest.set16(header + B.biBitCount, 32);
             const pixels = wholeAddress(host.heap.allocate(width * height * 4));
             const dc = call('gdi32', 'CreateCompatibleDC', [0]);
+            let handed = false;
             try
             {
                 const lines = call('gdi32', 'GetDIBits',
@@ -136,13 +137,18 @@ export function gdiPixels(host, system){
                 {
                     return null;
                 }
-                return { width, height, bgra: guest.snapshot(pixels, width * height * 4),
-                    alpha: bits === 32 };
+                // The block GDI wrote is handed over: the taker reads it in place.
+                handed = true;
+                return { width, height, at: pixels, alpha: bits === 32,
+                    free: ()=>host.heap.free(pixels) };
             }
             finally
             {
                 call('gdi32', 'DeleteDC', [dc]);
-                host.heap.free(pixels);
+                if (!handed)
+                {
+                    host.heap.free(pixels);
+                }
             }
         }
         finally
@@ -177,21 +183,29 @@ export function gdiPixels(host, system){
             }
             if (!mask)
             {
+                colour?.free();
                 return null;
             }
             // A monochrome icon's mask is twice its height: AND above, XOR below.
+            // The alpha is made in the pixels' own block, where they lie.
             const width = mask.width;
             const height = colour ? colour.height : mask.height >> 1;
-            const bgra = colour ? colour.bgra : mask.bgra.slice(width * height * 4);
+            const length = width * height * 4;
+            const pixels = colour ? colour.at : mask.at + length;
+            const bgra = guest.view(pixels, length);
             const hasAlpha = colour !== null && bgra.some((v, i)=>(i & 3) === 3 && v !== 0);
             if (!hasAlpha)
             {
+                const and = guest.view(mask.at, length);
                 for (let i = 0; i < width * height; i++)
                 {
-                    bgra[i * 4 + 3] = mask.bgra[i * 4] ? 0 : 255;
+                    bgra[i * 4 + 3] = and[i * 4] ? 0 : 255;
                 }
             }
-            return { width, height, bgra };
+            return { width, height, at: pixels, alpha: true, free: ()=>{
+                mask.free();
+                colour?.free();
+            } };
         }
         finally
         {

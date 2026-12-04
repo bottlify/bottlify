@@ -238,8 +238,8 @@ export function createMeshObjects(host, buffers){
         state.vertices * state.stride, null);
 
     /** @param {any} state */
-    const attributesOf = state=>[...new Uint32Array(guest.snapshot(state.attributes,
-        state.faces * 4).buffer)];
+    const attributesOf = state=>Array.from({ length: state.faces },
+        (_, i)=>guest.u32(state.attributes + i * 4));
 
     /**
      * Each vertex's position, as the declaration places it.
@@ -261,8 +261,8 @@ export function createMeshObjects(host, buffers){
     };
 
     /** An adjacency's DWORDs, three a face. @param {any} state @param {number} at */
-    const adjacencyAt = (state, at)=>[...new Uint32Array(guest.snapshot(at,
-        state.faces * 12).buffer)];
+    const adjacencyAt = (state, at)=>Array.from({ length: state.faces * 3 },
+        (_, i)=>guest.u32(at + i * 4));
 
     /** @param {number} at @param {number[]} values */
     const putAll = (at, values)=>guest.setBytes(at,
@@ -486,8 +486,7 @@ export function createMeshObjects(host, buffers){
             await method(thread, made.pointer, UNKNOWN_RELEASE, []);
             return answer;
         }
-        guest.setBytes(copy.attributes, guest.snapshot(state.attributes, state.faces * 4)
-            .slice());
+        guest.copy(copy.attributes, state.attributes, state.faces * 4);
         copy.table = state.table.map((/** @type {any} */ range)=>({ ...range }));
         guest.set32s(out, [made.pointer]);
         return D3D_OK;
@@ -718,9 +717,7 @@ export function createMeshObjects(host, buffers){
                 return indices;
             }
             const given = (reps >>> 0) === 0 ? Array.from({ length: state.vertices }, (_, i)=>i)
-                : [...new Uint32Array(guest.snapshot(reps,
-                    state.vertices * 4)
-                    .buffer)];
+                : Array.from({ length: state.vertices }, (_, i)=>guest.u32(reps + i * 4));
             putAll(out, adjacencyFromPointReps(indices, given));
             return D3D_OK;
         }, (_, [, out])=>(out >>> 0) === 0),
@@ -853,13 +850,11 @@ export function createMeshObjects(host, buffers){
             {
                 return D3DERR_INVALIDCALL;
             }
-            const words = count === 0 ? []
-                : [...new Uint32Array(guest.snapshot(table, count * 20)
-                    .slice().buffer)];
             object.state.table = Array.from({ length: count }, (_, i)=>{
-                const [id, faceStart, faceCount, vertexStart, vertexCount]
-                    = words.slice(i * 5, i * 5 + 5);
-                return { id, faceStart, faceCount, vertexStart, vertexCount };
+                const at = table + i * 20;
+                return { id: guest.u32(at), faceStart: guest.u32(at + 4),
+                    faceCount: guest.u32(at + 8), vertexStart: guest.u32(at + 12),
+                    vertexCount: guest.u32(at + 16) };
             });
             return D3D_OK;
         } },

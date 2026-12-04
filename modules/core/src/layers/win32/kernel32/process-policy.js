@@ -913,7 +913,10 @@ export function createProcessPolicyFunctions(host){
     /** A thread's cycles: its processor time at the processor's rate. @param {any} thread */
     const cyclesOf = thread=>BigInt(Math.round((thread?.cpuMs ?? 0) * PROCESSOR.mhz * 1000));
 
-    /** What SetProcessInformation was given, by class. @type {Map<number, Uint8Array>} */
+    /**
+     * What SetProcessInformation was given, by class: the kernel's own values,
+     * a few bytes each, kept as their numbers. @type {Map<number, number[]>}
+     */
     const processInformation = new Map();
 
     return {
@@ -1303,9 +1306,8 @@ export function createProcessPolicyFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                // A copy: kept until the information is asked for.
-                processInformation.set(wholeAddress(type), guest.snapshot(wholeAddress(from),
-                    size));
+                processInformation.set(wholeAddress(type), Array.from({ length: size },
+                    (_, at)=>guest.u8(wholeAddress(from) + at)));
                 return 1;
             },
         },
@@ -1333,7 +1335,7 @@ export function createProcessPolicyFunctions(host){
                 let bytes = processInformation.get(wholeAddress(type));
                 if (!bytes)
                 {
-                    bytes = new Uint8Array(size);
+                    bytes = new Array(size).fill(0);
                     if (wholeAddress(type) === 0)
                     {
                         bytes[0] = MEMORY_PRIORITY_NORMAL;
@@ -1343,7 +1345,7 @@ export function createProcessPolicyFunctions(host){
                         bytes[0] = 1;
                     }
                 }
-                guest.setBytes(wholeAddress(into), bytes);
+                bytes.forEach((byte, at)=>guest.set8(wholeAddress(into) + at, byte));
                 return 1;
             },
         },

@@ -16,8 +16,9 @@ function fixture(){
     const view = new DataView(bytes.buffer);
     /** @type {number[][]} */
     const calls = [];
+    const guest = guestOver(bytes);
     const fns = createAcmFunctions({
-        guest: guestOver(bytes),
+        guest,
         callGuest: (entry, args)=>{
             calls.push([entry, ...args]);
             return Promise.resolve(1);
@@ -26,7 +27,7 @@ function fixture(){
     });
     /** @param {string} name @param {number[]} args */
     const call = (name, args = [])=>fns[name].handler(args);
-    return { bytes, view, fns, calls, call };
+    return { bytes, view, fns, calls, call, guest };
 }
 
 /**
@@ -227,8 +228,9 @@ test('a codec another layer installs is a driver like Windows\' own', async()=>{
             },
         }),
     };
+    const guest = guestOver(bytes);
     const fns = createAcmFunctions({
-        guest: guestOver(bytes),
+        guest,
         callGuest: (entry, args)=>{
             calls.push([entry, ...args]);
             return Promise.resolve(1);
@@ -301,6 +303,56 @@ test('the source a destination is asked for converts into it, and a destination 
     assert.equal(f.call('acmStreamConvert', [pcm, HEADER, 0]), 0);
     assert.equal(f.view.getUint32(HEADER + 20, true), source, 'all of the source used');
     assert.ok(f.view.getUint32(HEADER + 36, true) <= 30, 'into the room there was');
+});
+
+test('a conversion reads the source and writes the samples where they lie', ()=>{
+    // The program's sound is never copied into an array of the host's: a block
+    // is read in place, a sample written straight to the destination.
+    const f = fixture();
+    const SOURCE = 0x2000;
+    const DESTINATION = 0x2100;
+    const HEADER = 0x3000;
+    const IN = 0x3100;
+    const OUT = 0x3200;
+    /** @param {number} stream @param {number} length @param {number} room */
+    const convert = (stream, length, room)=>{
+        f.view.setUint32(HEADER, 84, true);
+        f.view.setUint32(HEADER + 4, 0, true);
+        f.view.setUint32(HEADER + 12, IN, true);
+        f.view.setUint32(HEADER + 16, length, true);
+        f.view.setUint32(HEADER + 28, OUT, true);
+        f.view.setUint32(HEADER + 32, room, true);
+        assert.equal(f.call('acmStreamPrepareHeader', [stream, HEADER, 0]), 0);
+        assert.equal(f.call('acmStreamConvert', [stream, HEADER, 0]), 0);
+        return f.view.getUint32(HEADER + 36, true);
+    };
+    writeFormat(f.view, SOURCE, { tag: 0x11, channels: 1, rate: 22050, blockAlign: 12,
+        bits: 4, samplesPerBlock: 17 });
+    writeFormat(f.view, DESTINATION, { tag: 1, channels: 1, rate: 22050, blockAlign: 2,
+        bits: 16 });
+    assert.equal(f.call('acmStreamOpen', [0x2200, 0, SOURCE, DESTINATION, 0, 0, 0, 0]), 0);
+    const adpcm = f.view.getUint32(0x2200, true);
+    writeFormat(f.view, SOURCE, { tag: 1, channels: 1, rate: 8000, blockAlign: 2, bits: 16 });
+    writeFormat(f.view, DESTINATION, { tag: 1, channels: 2, rate: 16000, blockAlign: 4,
+        bits: 16 });
+    assert.equal(f.call('acmStreamOpen', [0x2200, 0, SOURCE, DESTINATION, 0, 0, 0, 0]), 0);
+    const pcm = f.view.getUint32(0x2200, true);
+    f.view.setInt16(IN, 100, true);
+    f.bytes[IN + 4] = 0x07;
+    f.view.setInt16(IN + 6, 7, true);
+    f.view.setInt16(IN + 8, -7, true);
+
+    const port = /** @type {any} */ (f.guest);
+    port.snapshot = ()=>assert.fail('the source copied out');
+    const setBytes = port.setBytes;
+    port.setBytes = (/** @type {number} */ at, /** @type {Uint8Array} */ bytes)=>{
+        assert.equal(bytes.buffer, f.bytes.buffer, 'only the guest\'s own bytes written back');
+        return setBytes(at, bytes);
+    };
+    assert.equal(convert(adpcm, 12, 0x100), 34, '17 samples written');
+    assert.deepEqual([f.view.getInt16(OUT, true), f.view.getInt16(OUT + 2, true)], [100, 111]);
+    assert.equal(convert(pcm, 6, 0x100), 24, 'three frames become six, two channels each');
+    assert.deepEqual([0, 1, 2, 3].map(i=>f.view.getInt16(OUT + i * 2, true)), [100, 100, 100, 100]);
 });
 
 test('each driver suggests what it converts; with none named, an unknown tag has no driver', ()=>{

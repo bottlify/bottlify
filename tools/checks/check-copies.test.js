@@ -27,10 +27,22 @@ test('a guest read handed straight to a call, kept in a field, or read for one v
         { 'read handed': 2, 'read kept': 3, 'read indexed': 1 });
 });
 
-test('a read into a local, a read into a given array, a frame\'s snapshot, a view, a read'
-    + ' copied again and a definition are not counted', ()=>{
+test('a read stored in a variable for later, or one branch of a choice, is counted', ()=>{
     const code = [
         'const bytes = host.readMemory(at, size);',
+        'let header = guest.readBytes(base, 16);',
+        'bytes = guest.snapshot(base, length);',
+        'const data = at === 0 ? null : host.readMemory(at, size);',
+        'const blob = (size === 0',
+        '    ? null',
+        '    : memory.readMemory(at, size));',
+    ].join('\n');
+    assert.deepEqual(occurrences(code), { 'read stored': 3, 'read branched': 2 });
+});
+
+test('a read into a given array, a frame\'s snapshot, a view, a read copied again and a'
+    + ' definition are not counted', ()=>{
+    const code = [
         'guest.snapshot(base, length, into);',
         'const shot = frame.snapshot(target);',
         'draw(guest.view(base, size));',
@@ -38,7 +50,7 @@ test('a read into a local, a read into a given array, a frame\'s snapshot, a vie
         'function readBytes(address, length){ return copy(address, length); }',
         '// decode(host.readMemory(at, 16));',
         "const text = 'push(readBytes(a, b))';",
-        'const data = at === 0 ? null : host.readMemory(at, size);',
+        'if (a == readU32(at)) {}',
     ].join('\n');
     assert.deepEqual(occurrences(code), {});
 });

@@ -157,10 +157,13 @@ function setup(){
     /** What the parent answers TCN_SELCHANGING with: TRUE refuses. */
     const answers = { selChanging: 0 };
     let heapNext = HEAP;
+    /** The blocks handed out and not yet given back, by address: their sizes. */
+    const live = new Map();
     /** @param {number} bytes */
     const allocate = bytes=>{
         const at = heapNext;
         heapNext += (bytes + 15) & ~15;
+        live.set(at, bytes);
         return at;
     };
 
@@ -244,7 +247,7 @@ function setup(){
         draw: gdi.draw,
         present: ()=>{},
         allocate,
-        release: ()=>{},
+        release: (/** @type {number} */ at)=>void live.delete(at),
         registerControls: (controlHost, toolkit, register)=>{
             for (const definition of createCommonControls(controlHost, toolkit, imageLists))
             {
@@ -365,6 +368,7 @@ function setup(){
     };
 
     return { memory, desktop, fns: table, send, pump, codes, answers, makeParent, tabs, events,
+        live,
         drawn,
         hookEvents,
         insert, stateOf, itemRect, measure, windowRect, gdi32, lists: imageLists.functions };
@@ -1071,4 +1075,31 @@ test('a tab draws its image at its left, and its label beside it', async()=>{
     const middle = origin.top + ((first.top + first.bottom) >> 1);
     assert.equal(context.desktop.read(origin.left + first.left + 6 + 4, middle), GREEN,
         'the first tab\'s image, a padding in');
+});
+
+test('more extra bytes than a pointer are kept in a block of the heap, given back with '
+    + 'their tab', async()=>{
+    // comctl32 keeps a tab's data in its own heap; a host buffer would hold the
+    // program's bytes a second time.
+    const context = setup();
+    await context.makeParent();
+    const { memory, live } = context;
+    const tabs = await context.tabs(TCS_FIXEDWIDTH, 0);
+    assert.equal(context.send([tabs, TCM_SETITEMEXTRA, 8, 0]), 1);
+    memory.bytes.fill(0, OUT, OUT + TCITEM.SIZE + 8);
+    memory.put32(OUT + TCITEM.mask, TCIF_PARAM);
+    memory.put32(OUT + TCITEM.lParam, 0x11223344);
+    memory.put32(OUT + TCITEM.lParam + 4, 0x55667788);
+    const before = new Set(live.keys());
+    assert.equal(context.send([tabs, TCM_INSERTITEMA, 0, OUT]) | 0, 0);
+    const blocks = [...live].filter(([at, size])=>!before.has(at) && size === 8);
+    assert.equal(blocks.length, 1, 'the eight bytes in a block of their own');
+    assert.equal(memory.u32(blocks[0][0]), 0x11223344);
+    assert.equal(memory.u32(blocks[0][0] + 4), 0x55667788);
+    memory.bytes.fill(0, OUT + TCITEM.lParam, OUT + TCITEM.lParam + 8);
+    memory.put32(OUT + TCITEM.mask, TCIF_PARAM);
+    assert.equal(context.send([tabs, TCM_GETITEMA, 0, OUT]), 1);
+    assert.equal(memory.u32(OUT + TCITEM.lParam + 4), 0x55667788, 'read back from there');
+    assert.equal(context.send([tabs, TCM_DELETEITEM, 0, 0]), 1);
+    assert.equal(live.has(blocks[0][0]), false, 'given back with the tab');
 });

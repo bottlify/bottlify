@@ -135,7 +135,8 @@ const LOCAL = 0xffff0000;
 /**
  * @typedef {Object} GluDeps
  * @property {{ readMemory: (address: number, length: number) => Uint8Array,
- *     writeMemory: (address: number, bytes: Uint8Array) => void }} memory
+ *     writeMemory: (address: number, bytes: Uint8Array) => void,
+ *     guest: { view: (address: number, length: number) => Uint8Array } }} memory
  * @property {(name: string) => number} [exportAddress]  Where one of OPENGL32's
  *     exports is placed; 0 for one that is not (yet).
  * @property {<T>(body: (context: any) => T) => T | null} withContext  Runs `body`

@@ -35,6 +35,7 @@ import {
 } from './winevents.js';
 import { notifyWindow } from './notify.js';
 import { wholeAddress } from '../common/pointers.js';
+import { keepBlock } from '../common/kept.js';
 
 /** The class name a program creates the control by. */
 export const TAB_CLASS = 'SysTabControl32';
@@ -114,6 +115,7 @@ export const TCN_FOCUSCHANGE = -554;
 const NMHDR_SIZE = 12;
 /** An owner-drawn tab: WM_DRAWITEM with a DRAWITEMSTRUCT of ODT_TAB, the whole item. */
 const WM_DRAWITEM = 0x002b;
+const WM_DESTROY = 0x0002;
 const DRAWITEMSTRUCT_SIZE = 48;
 const ODT_TAB = 101;
 const ODA_DRAWENTIRE = 0x0001;
@@ -159,7 +161,8 @@ const PANE_INSET = 4;
  * @typedef {Object} TabItem
  * @property {string} text
  * @property {number} image
- * @property {Uint8Array} param  The item's own data: TCM_SETITEMEXTRA's many bytes.
+ * @property {number} param  The item's own data: up to four bytes, its value; more
+ *           (TCM_SETITEMEXTRA), the block of the process's heap that holds them.
  * @property {number} state
  *
  * @typedef {Object} TabState
@@ -241,6 +244,21 @@ export function createTabProcedure(host, tk, images){
     };
 
     /**
+     * Items gone: the blocks that held their extra bytes go back to the heap.
+     *
+     * @param {TabState} held @param {TabItem[]} items
+     */
+    const forgetItems = (held, items)=>{
+        for (const item of items)
+        {
+            if (held.extra > 4 && item.param !== 0)
+            {
+                host.release?.(item.param);
+            }
+        }
+    };
+
+    /**
      * Reads the fields of a TCITEM its mask names onto an item. The item's
      * data is as many bytes as TCM_SETITEMEXTRA said, from lParam on.
      *
@@ -261,7 +279,26 @@ export function createTabProcedure(host, tk, images){
         }
         if ((mask & TCIF_PARAM) !== 0)
         {
-            item.param = guest.snapshot(address + TCITEM.lParam, state(record).extra);
+            const extra = state(record).extra;
+            const from = address + TCITEM.lParam;
+            if (extra <= 4)
+            {
+                let value = 0;
+                for (let at = extra - 1; at >= 0; at--)
+                {
+                    value = value * 256 + guest.u8(from + at);
+                }
+                item.param = value;
+            }
+            else if (item.param !== 0)
+            {
+                guest.copy(item.param, from, extra);
+            }
+            else if (host.allocate)
+            {
+                // More than a pointer: kept where comctl32 keeps them, in the heap.
+                item.param = keepBlock(guest, host.allocate, from, extra);
+            }
         }
         if (states && (mask & TCIF_STATE) !== 0)
         {
@@ -291,8 +328,20 @@ export function createTabProcedure(host, tk, images){
         }
         if ((mask & TCIF_PARAM) !== 0)
         {
-            guest.setBytes(address + TCITEM.lParam,
-                item ? item.param : new Uint8Array(state(record).extra));
+            const extra = state(record).extra;
+            const to = address + TCITEM.lParam;
+            if (extra > 4 && item && item.param !== 0)
+            {
+                guest.copy(to, item.param, extra);
+            }
+            else
+            {
+                for (let at = 0; at < extra; at++)
+                {
+                    guest.set8(to + at,
+                        extra <= 4 && item ? Math.floor(item.param / 256 ** at) : 0);
+                }
+            }
         }
         if ((mask & TCIF_STATE) !== 0)
         {
@@ -618,14 +667,9 @@ export function createTabProcedure(host, tk, images){
         const raise = index === held.selected && !buttons(record) ? RAISE : 0;
         const rect = { left: rects[index].left - raise, top: rects[index].top - raise,
             right: rects[index].right + raise, bottom: rects[index].bottom };
-        const extra = held.items[index].param;
-        const data = extra.length > 4 ? host.allocate(extra.length) : 0;
-        if (data !== 0)
-        {
-            guest.setBytes(data, extra);
-        }
-        const word = new Uint8Array(4);
-        word.set(extra.subarray(0, 4));
+        // More than a pointer's worth: the item's own block, as comctl32 hands it.
+        const param = held.items[index].param;
+        const data = held.extra > 4 ? param : 0;
         // The parent draws the item from (0,0): the DC is moved to the item's
         // corner and clipped to it for the message, and given back after, so
         // whatever the parent paints stays inside the tab (comctl32's tab
@@ -641,16 +685,12 @@ export function createTabProcedure(host, tk, images){
             : [corner.x, corner.y, corner.x + size.cx, corner.y + size.cy];
         [ODT_TAB, record.id, index, ODA_DRAWENTIRE, index === held.selected ? ODS_SELECTED : 0,
             record.hwnd, hdc, ...item,
-            data !== 0 ? data : new DataView(word.buffer).getUint32(0, true)]
+            held.extra > 4 ? data : param]
             .forEach((value, field)=>view.setUint32(field * 4, value >>> 0, true));
         guest.setBytes(at, bytes);
         return after(host.send(target, WM_DRAWITEM, record.id, at, thread), ()=>{
             items?.leaveItem?.(hdc, saved);
             host.release?.(at);
-            if (data !== 0)
-            {
-                host.release?.(data);
-            }
             return ownerDraw(record, hdc, step + 1, thread);
         });
     };
@@ -714,7 +754,7 @@ export function createTabProcedure(host, tk, images){
                     return -1 >>> 0;
                 }
                 /** @type {TabItem} */
-                const item = { text: '', image: -1, param: new Uint8Array(held.extra), state: 0 };
+                const item = { text: '', image: -1, param: 0, state: 0 };
                 readItem(record, item, message.lParam >>> 0, wide, false);
                 const index = Math.max(0, Math.min(held.items.length, message.wParam | 0));
                 held.items.splice(index, 0, item);
@@ -767,7 +807,7 @@ export function createTabProcedure(host, tk, images){
                 {
                     return 0;
                 }
-                held.items.splice(index, 1);
+                forgetItems(held, held.items.splice(index, 1));
                 /** @param {number} at */
                 const shifted = at=>(at === index ? -1 : at > index ? at - 1 : at);
                 held.selected = shifted(held.selected);
@@ -777,7 +817,7 @@ export function createTabProcedure(host, tk, images){
                     ()=>1);
             }
             case TCM_DELETEALLITEMS:
-                held.items.length = 0;
+                forgetItems(held, held.items.splice(0));
                 held.selected = -1;
                 held.focus = -1;
                 host.invalidate(record);
@@ -956,6 +996,9 @@ export function createTabProcedure(host, tk, images){
             }
             case TCM_GETUNICODEFORMAT:
                 return held.unicode ? 1 : 0;
+            case WM_DESTROY:
+                forgetItems(held, held.items.splice(0));
+                return tk.common(record, message, thread);
             default:
                 return tk.common(record, message, thread);
         }

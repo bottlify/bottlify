@@ -178,6 +178,7 @@ export function createTextureLoader(host){
      */
     const sources = {
         /** @param {number} data @param {number} size */
+        // A copy: a create decodes after its first wait (the run's cache is asked first).
         memory: (data, size)=>((data >>> 0) === 0 || (size >>> 0) === 0 ? null
             : guest.snapshot(data, size >>> 0)),
         /**
@@ -946,7 +947,8 @@ export function createTextureLoader(host){
         const packed = new Uint8Array(rowBytes * rows);
         for (let row = 0; row < rows; row++)
         {
-            packed.set(guest.snapshot(bits + row * pitch, rowBytes), row * rowBytes);
+            guest.snapshot(bits + row * pitch, rowBytes,
+                packed.subarray(row * rowBytes, (row + 1) * rowBytes));
         }
         return packed;
     };

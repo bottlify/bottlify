@@ -1356,8 +1356,7 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
                 }
                 if (mask & TBIF_SIZE)
                 {
-                    const [low, high] = guest.snapshot(lParam + BUTTONINFO.cx, 2);
-                    button.width = low | high << 8;
+                    button.width = guest.u16(lParam + BUTTONINFO.cx);
                 }
                 if (mask & TBIF_LPARAM)
                 {

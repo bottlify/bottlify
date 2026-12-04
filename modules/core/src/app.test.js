@@ -1852,7 +1852,7 @@ test('a synthesised library is read out of memory a page at a time, across its r
     // in its process ended with an access violation.
     const pages = new Map([[0x10000, 1], [0x11000, 2], [0x13000, 4]]);
     const memory = {
-        readBytes: (/** @type {number} */ address, /** @type {number} */ length)=>{
+        window: (/** @type {number} */ address, /** @type {number} */ length)=>{
             const fill = pages.get(address);
             if (fill === undefined || length > 0x1000)
             {
@@ -1865,7 +1865,7 @@ test('a synthesised library is read out of memory a page at a time, across its r
     assert.equal(image.length, 0x3800);
     assert.deepEqual([image[0], image[0x1000], image[0x2000], image[0x3000]], [1, 2, 0, 4],
         'each mapped page in its place, an unmapped one zeros');
-    assert.throws(()=>imageInMemory({ readBytes: ()=>{
+    assert.throws(()=>imageInMemory({ window: ()=>{
         throw new Error('not a fault');
     } }, { base: 0, size: 0x1000 }), /not a fault/, 'any other error is not swallowed');
 });

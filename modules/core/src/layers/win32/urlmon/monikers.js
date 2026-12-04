@@ -692,7 +692,7 @@ export function createUrlMonikers(host){
                     }
                     const from = await kernel32('GlobalLock', [handle]);
                     const to = await kernel32('GlobalLock', [copy]);
-                    guest.setBytes(to, guest.snapshot(from, size));
+                    guest.copy(to, from, size);
                     await kernel32('GlobalUnlock', [copy]);
                     await kernel32('GlobalUnlock', [handle]);
                     handle = copy;

@@ -22,7 +22,7 @@
 import { convertRow, FORMATS } from '../windowscodecs/formats.js';
 import { CodecError, sniff } from '../windowscodecs/frames.js';
 import { medianCut, predefinedPalette } from '../windowscodecs/palettes.js';
-import { formatGuid, guidBytes, parseGuid } from '../../../system/guid.js';
+import { guidBytes, parseGuid } from '../../../system/guid.js';
 import { Status, fn } from './kit.js';
 import {
     IMAGE_FORMAT, codecInfos, decoders, encodeBmp, encodePng, encoders,
@@ -175,7 +175,7 @@ const defaultPalette = format=>{
  * @property {(path: string, bytes: Uint8Array) => boolean} [writeFile]
  * @property {(name: string, args: number[]) => number} [gdi32]
  * @property {(name: string, args: number[]) => number} [user32]
- * @property {{ read: (stream: number) => Promise<Uint8Array | null>,
+ * @property {{ read: <T>(stream: number, use: (bytes: Uint8Array) => T) => Promise<T | null>,
  *     write: (stream: number, bytes: Uint8Array) => Promise<number> }} [streams]
  */
 
@@ -658,7 +658,7 @@ export function createImageFunctions(kit, host){
     const propertyHeader = pointer === 8 ? 24 : 16;
 
     /** The GUID at an address, in its canonical form. @param {number} at */
-    const clsidAt = at=>formatGuid(guest.snapshot(at, 16));
+    const clsidAt = at=>guest.guid(at);
 
     /**
      * Loads an image from a stream or file and publishes it.
@@ -675,8 +675,21 @@ export function createImageFunctions(kit, host){
         return typeof made === 'number' ? made : publish(made, out);
     };
 
-    /** @param {number} stream */
-    const streamBytes = stream=>host.streams?.read(stream) ?? Promise.resolve(null);
+    /**
+     * Loads an image from a stream, decoded where the stream's bytes were read
+     * in guest memory: the decoder keeps nothing of its input.
+     *
+     * @param {number} stream @param {number} out
+     */
+    const loadStream = async(stream, out)=>{
+        const made = host.streams ? await host.streams.read(stream, decode) : null;
+        guest.setPtr(out, 0);
+        if (made === null)
+        {
+            return InvalidParameter;
+        }
+        return typeof made === 'number' ? made : publish(made, out);
+    };
     /** @param {number} name */
     const fileBytes = async name=>(host.readFile
         ? await host.readFile(guest.wstr(name, NAME_BYTES)) : null);
@@ -845,7 +858,7 @@ export function createImageFunctions(kit, host){
                 {
                     return InvalidParameter;
                 }
-                return load(await streamBytes(stream), out, InvalidParameter);
+                return loadStream(stream, out);
             })),
         /** Status GdipCreateBitmapFromStreamICM(IStream *stream, GpBitmap **bitmap) */
         GdipCreateBitmapFromStreamICM: signed(

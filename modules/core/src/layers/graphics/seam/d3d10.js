@@ -1103,12 +1103,12 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
 
     /** @param {any} object @param {number[]} args */
     const setPrivateData = (object, [guid, size, data])=>object.SetPrivateData(
-        readGuid(memory, guid), size >>> 0,
+        readGuid(memory.guest, guid), size >>> 0,
         (data >>> 0) === 0 ? null : memory.readMemory(wholeAddress(data), size >>> 0));
 
     /** @param {any} object @param {number[]} args */
     const setPrivateDataInterface = (object, [guid, pointer])=>object.SetPrivateDataInterface(
-        readGuid(memory, guid), publisher.objectAt(pointer), pointer >>> 0);
+        readGuid(memory.guest, guid), publisher.objectAt(pointer), pointer >>> 0);
 
     /**
      * An interface entry is answered as the pointer of a published IUnknown;
@@ -1117,7 +1117,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
      * @param {any} object @param {number[]} args
      */
     const getPrivateData = (object, [guid, sizeAt, data])=>{
-        const answer = object.GetPrivateData(readGuid(memory, guid), {
+        const answer = object.GetPrivateData(readGuid(memory.guest, guid), {
             size: (sizeAt >>> 0) === 0 ? null : fields.readU32(sizeAt),
             wantsData: (data >>> 0) !== 0,
         });
@@ -1174,7 +1174,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
 
     /** @param {any} object @param {number[]} args */
     const getParent = (object, [guid, out])=>{
-        const id = readGuid(memory, guid);
+        const id = readGuid(memory.guest, guid);
         /** @type {{ parent?: any }} */
         const held = {};
         const hr = object.GetParent(id, held);
@@ -1604,7 +1604,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         CheckInterfaceSupport: (adapter, [guid, version])=>{
             /** @type {{ version?: { low: number, high: number } }} */
             const held = {};
-            const hr = adapter.CheckInterfaceSupport(readGuid(memory, guid), held);
+            const hr = adapter.CheckInterfaceSupport(readGuid(memory.guest, guid), held);
             if (hr === S_OK && held.version && (version >>> 0) !== 0)
             {
                 fields.writeU32(version, held.version.low);
@@ -1634,7 +1634,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             fields.writeU32(out, 0);
             return hr;
         }
-        const id = readGuid(memory, guid);
+        const id = readGuid(memory.guest, guid);
         if (!adapter.supports(id))
         {
             adapter.release();
@@ -1867,7 +1867,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         // the pairing itself, from the moment the chain was made.
         /** @param {any} swapChain @param {number[]} args */
         GetDevice: (swapChain, [guid, out])=>{
-            const id = readGuid(memory, guid);
+            const id = readGuid(memory.guest, guid);
             const device = swapChainDevices.get(swapChain);
             if (!device || !device.supports(id))
             {
@@ -1882,7 +1882,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
             swapChain.Present(interval >>> 0, flags >>> 0), flags >>> 0),
         /** @param {any} swapChain @param {number[]} args */
         GetBuffer: (swapChain, [index, guid, out])=>{
-            const id = readGuid(memory, guid);
+            const id = readGuid(memory.guest, guid);
             /** @type {{ buffer?: any }} */
             const held = {};
             const hr = swapChain.GetBuffer(index >>> 0, id, held);
@@ -2305,7 +2305,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
      * @param {any} child @param {number[]} args
      */
     const subObjectDevice = (child, [guid, out])=>{
-        const id = readGuid(memory, guid);
+        const id = readGuid(memory.guest, guid);
         /** @type {{ device?: any }} */
         const held = {};
         child.GetDevice(held);
@@ -3329,7 +3329,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
         {
             return hr;
         }
-        const id = readGuid(memory, iid);
+        const id = readGuid(memory.guest, iid);
         if (!held.resource.supports(id))
         {
             held.resource.release();
@@ -4626,7 +4626,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
      * @param {Uint8Array} bytes @param {number} riid @param {number} out
      */
     const reflectInto = (bytes, riid, out)=>{
-        const id = readGuid(memory, riid);
+        const id = readGuid(memory.guest, riid);
         /** @type {string[]} */
         const ids = [IID.ID3D11ShaderReflection43, IID.ID3D11ShaderReflection,
             IID.ID3D10ShaderReflection];
@@ -5123,7 +5123,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                     sig: 'HRESULT CreateDXGIFactory(REFIID, void**)',
                     /** @param {number[]} args */
                     handler: ([guid, out])=>{
-                        const id = readGuid(memory, guid);
+                        const id = readGuid(memory.guest, guid);
                         /** @type {{ object?: any }} */
                         const held = {};
                         const hr = root().CreateDXGIFactory(id, held);
@@ -5139,7 +5139,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                     sig: 'HRESULT CreateDXGIFactory2(UINT, REFIID, void**)',
                     /** @param {number[]} args */
                     handler: ([flags, guid, out])=>{
-                        const id = readGuid(memory, guid);
+                        const id = readGuid(memory.guest, guid);
                         /** @type {{ object?: any }} */
                         const held = {};
                         const hr = root().CreateDXGIFactory2(flags >>> 0, id, held);
@@ -5155,7 +5155,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, root: 
                     sig: 'HRESULT CreateDXGIFactory1(REFIID, void**)',
                     /** @param {number[]} args */
                     handler: ([guid, out])=>{
-                        const id = readGuid(memory, guid);
+                        const id = readGuid(memory.guest, guid);
                         /** @type {{ object?: any }} */
                         const held = {};
                         const hr = root().CreateDXGIFactory1(id, held);

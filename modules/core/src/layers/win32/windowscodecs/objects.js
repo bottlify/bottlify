@@ -30,6 +30,7 @@ import { E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, S_OK, createKit } from './kit.j
 import { createInfos } from './info.js';
 import { wholeAddress } from '../common/pointers.js';
 import { statstgLayout } from '../common/statstg.js';
+import { keepBlock, keepBytes } from '../common/kept.js';
 
 /** @typedef {import('./sources.js').Source} Source */
 /** @typedef {import('../ole32/objects.js').ComObject} ComObject */
@@ -444,7 +445,7 @@ export function createCodecs(host){
                 dpiY: state.dpi[1] }),
             palette: async()=>state.palette,
             copy: async(caller, r)=>heldSource({ width, height, format: f.guid, dpiX: 0, dpiY: 0 },
-                ()=>null, ()=>({ bytes: guest.snapshot(address, stride * height), stride }))
+                ()=>null, ()=>({ bytes: guest.view(address, stride * height), stride }))
                 .copy(caller, r),
         };
         return make(CLSID.BITMAP, ['IWICBitmap'], {
@@ -752,7 +753,8 @@ export function createCodecs(host){
      * @property {(caller: unknown) => Promise<number>} size
      * @property {(caller: unknown, at: number, length: number) => Promise<Uint8Array>} read
      * @property {(caller: unknown, at: number, bytes: Uint8Array) => Promise<number>} write
-     *     the bytes written, short at the end of a fixed medium
+     *     the bytes written, short at the end of a fixed medium; `bytes` (which
+     *     may be a view of guest memory) is read before anything waits
      * @property {(caller: unknown) => Promise<void>} [rewind]
      *     back to the start, where a decoder that read it all leaves a stream of
      *     the program's (Wine's pngformat test asks it be short of the end)
@@ -788,9 +790,10 @@ export function createCodecs(host){
             return guest.snapshot(block + 16, Math.min(length, guest.u32(block)));
         }),
         write: (caller, at, bytes)=>withBlock(access, 16 + bytes.length, async block=>{
+            // Taken before anything waits: `bytes` may be a view of guest memory.
+            guest.setBytes(block + 16, bytes);
             await method(caller, pointer, 5, [at >>> 0, Math.floor(at / 0x100000000),
                 STREAM_SEEK.SET, 0]);
-            guest.setBytes(block + 16, bytes);
             const hr = await method(caller, pointer, 4, [block + 16, bytes.length, block]);
             if (hr < 0)
             {
@@ -961,7 +964,7 @@ export function createCodecs(host){
                     return STG_E_MEDIUMFULL;
                 }
                 const written = count === 0 ? 0 : await body.write(caller, state.position,
-                    guest.snapshot(buffer, count));
+                    guest.view(buffer, count));
                 state.position += written;
                 if (done !== 0)
                 {
@@ -1321,7 +1324,18 @@ export function createCodecs(host){
     // ---- colour contexts ---------------------------------------------------------
 
     const makeColorContext = ()=>{
-        const state = { type: 0, profile: /** @type {Uint8Array | null} */ (null), space: 0 };
+        // The profile is the context's own, in the heap as WIC keeps it: `at`, `length`.
+        const state = { type: 0, profile: /** @type {{ at: number, length: number } | null} */ (
+            null), space: 0 };
+        /** @param {number} at @param {number} length */
+        const setProfile = (at, length)=>{
+            if (state.profile)
+            {
+                host.heap.free(state.profile.at);
+            }
+            state.profile = { at, length };
+            state.type = 1;
+        };
         return make(CLSID.COLOR_CONTEXT, ['IWICColorContext'], {
             InitializeFromFilename: async(object, [name])=>{
                 if (name === 0)
@@ -1333,8 +1347,12 @@ export function createCodecs(host){
                 {
                     return ERROR_FILE_NOT_FOUND;
                 }
-                state.type = 1;
-                state.profile = data;
+                const at = keepBytes(guest, host.heap.allocate, data);
+                if (at === 0)
+                {
+                    return E_OUTOFMEMORY;
+                }
+                setProfile(at, data.length);
                 return S_OK;
             },
             InitializeFromMemory: (object, [buffer, size])=>{
@@ -1342,8 +1360,12 @@ export function createCodecs(host){
                 {
                     return E_INVALIDARG;
                 }
-                state.type = 1;
-                state.profile = guest.snapshot(buffer, size);
+                const at = keepBlock(guest, host.heap.allocate, buffer, size);
+                if (at === 0)
+                {
+                    return E_OUTOFMEMORY;
+                }
+                setProfile(at, size);
                 return S_OK;
             },
             InitializeFromExifColorSpace: (object, [space])=>{
@@ -1376,7 +1398,7 @@ export function createCodecs(host){
                 guest.set32(actual, state.profile.length);
                 if (buffer !== 0 && size >= state.profile.length)
                 {
-                    guest.setBytes(buffer, state.profile);
+                    guest.copy(buffer, state.profile.at, state.profile.length);
                 }
                 return buffer !== 0 && size < state.profile.length
                     ? WINCODEC.INSUFFICIENTBUFFER : S_OK;
@@ -1389,7 +1411,13 @@ export function createCodecs(host){
                 guest.set32(out, state.type === 2 ? state.space : 0xffffffff);
                 return S_OK;
             },
-        }, state);
+        }, state, { destroy: ()=>{
+            if (state.profile)
+            {
+                host.heap.free(state.profile.at);
+                state.profile = null;
+            }
+        } });
     };
 
     // ---- the factory -------------------------------------------------------------
@@ -1576,8 +1604,8 @@ export function createCodecs(host){
             const state = /** @type {{ address: number, stride: number }} */ (bitmap.state);
             for (let y = 0; y < height; y++)
             {
-                guest.setBytes(state.address + y * state.stride,
-                    guest.snapshot(wholeAddress(buffer) + y * stride, row));
+                guest.copy(state.address + y * state.stride, wholeAddress(buffer) + y * stride,
+                    row);
             }
             return hand(bitmap, 'IWICBitmap', out);
         },
@@ -1643,16 +1671,19 @@ export function createCodecs(host){
     /**
      * A bitmap of top-down BGRA texels in a 32-bit format.
      *
-     * @param {{ width: number, height: number, bgra: Uint8Array }} pixels @param {string} name
+     * @param {import('./kit.js').HeldPixels} pixels @param {string} name
      */
     const bitmapOfBgra = (pixels, name)=>{
         const f = /** @type {import('./formats.js').PixelFormat} */ (formatOf(
             /** @type {Record<string, string>} */ (GUID)[`PixelFormat${name}`]));
         const bitmap = makeBitmap(pixels.width, pixels.height, f);
-        let bgra = pixels.bgra;
+        const address = /** @type {{ address: number }} */ (bitmap.state).address;
+        const length = pixels.width * pixels.height * 4;
+        guest.copy(address, pixels.at, length);
+        pixels.free();
         if (name === '32bppPBGRA')
         {
-            bgra = bgra.slice();
+            const bgra = guest.view(address, length);
             for (let i = 0; i < bgra.length; i += 4)
             {
                 for (let c = 0; c < 3; c++)
@@ -1661,7 +1692,6 @@ export function createCodecs(host){
                 }
             }
         }
-        guest.setBytes(/** @type {{ address: number }} */ (bitmap.state).address, bgra);
         return bitmap;
     };
 

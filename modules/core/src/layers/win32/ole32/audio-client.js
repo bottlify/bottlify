@@ -772,7 +772,7 @@ export function createAudioClients(host, endpoint){
                 {
                     return E_NULL_REFERENCE;
                 }
-                session.grouping = guest.snapshot(guid, 16);
+                session.grouping.set(guest.view(guid, 16));
                 return S_OK;
             } },
         /**

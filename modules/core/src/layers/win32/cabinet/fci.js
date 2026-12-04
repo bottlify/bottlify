@@ -27,6 +27,7 @@
 import { cabinetChecksum, COMPRESSION } from './cabinet.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { CCAB_LAYOUT, ERF } from './structs.js';
+import { readToEnd } from '../common/stream-read.js';
 
 /** FCIERR values an ERF's erfOper carries. */
 export const FCIERR = Object.freeze({
@@ -202,6 +203,8 @@ export async function writeCabinet(spec){
  * @property {number} pv
  * @property {CabinetFolderSpec[]} folders  Closed folders.
  * @property {CabinetFolderSpec | null} folder  The one being filled.
+ * @property {number[]} blocks  The added files' bytes, in the process's heap until
+ *     the cabinet is written or the context destroyed.
  */
 
 /**
@@ -257,6 +260,11 @@ export function createFciFunctions(host){
                 held.splice(0).forEach(at=>host.free(at));
             },
         };
+    };
+
+    /** The added files' blocks given back: written, or never to be. @param {FciContext} context */
+    const releaseFiles = context=>{
+        context.blocks.splice(0).forEach(at=>host.free(at));
     };
 
     /** The folder being filled closed, if there is one. @param {FciContext} context */
@@ -320,6 +328,7 @@ export function createFciFunctions(host){
             }
             await host.call(context.close, [file, err, context.pv], thread);
             context.folders = [];
+            releaseFiles(context);
             return FCIERR.NONE;
         }
         finally
@@ -355,13 +364,13 @@ export function createFciFunctions(host){
                 {
                     return fail(erf, FCIERR.ALLOC_FAIL);
                 }
-                guest.setBytes(copy, guest.snapshot(ccab, CCAB.SIZE));
+                guest.copy(copy, ccab, CCAB.SIZE);
                 const handle = next++;
                 contexts.set(handle, { erf: erf, placed: placed,
                     open: open,
                     read: read, write: write,
                     close: close, ccab: copy,
-                    pv: pv, folders: [], folder: null });
+                    pv: pv, folders: [], folder: null, blocks: [] });
                 fail(erf, FCIERR.NONE);
                 return handle;
             },
@@ -414,48 +423,39 @@ export function createFciFunctions(host){
                         {
                             return fail(context.erf, FCIERR.OPEN_SRC, guest.u32(err));
                         }
-                        const buffer = memory.block(CHUNK);
-                        /** @type {Uint8Array[]} */
-                        const parts = [];
-                        for (;;)
-                        {
-                            const got = (await host.call(context.read, [file, buffer, CHUNK, err,
-                                context.pv], thread)) | 0;
-                            if (got < 0)
-                            {
-                                await host.call(context.close, [file, err, context.pv], thread);
-                                return fail(context.erf, FCIERR.READ_SRC, guest.u32(err));
-                            }
-                            if (got === 0)
-                            {
-                                break;
-                            }
-                            parts.push(guest.snapshot(buffer, got));
-                        }
+                        const { allocate, free } = host;
+                        const block = await readToEnd({ allocate, free, guest },
+                            async(at, want)=>(await host.call(context.read,
+                                [file, at, want, err, context.pv], thread)) | 0,
+                            { chunk: CHUNK });
                         await host.call(context.close, [file, err, context.pv], thread);
-                        const data = new Uint8Array(parts.reduce((sum, part)=>sum + part.length,
-                            0));
-                        parts.reduce((at, part)=>{
-                            data.set(part, at);
-                            return at + part.length;
-                        }, 0);
+                        if (!block)
+                        {
+                            return fail(context.erf, FCIERR.READ_SRC, guest.u32(err));
+                        }
+                        // The file stays in the block it was read into until the cabinet
+                        // is written: its bytes are taken where they lie when it is.
+                        context.blocks.push(block.at);
+                        const { length } = block;
                         if (context.folder && context.folder.compression !== compression)
                         {
                             closeFolder(context);
                         }
                         context.folder ??= { compression, files: [] };
-                        context.folder.files.push({ name, data, date: guest.u16(date),
-                            time: guest.u16(time),
+                        context.folder.files.push({ name,
+                            get data(){
+                                return guest.view(block.at, length);
+                            },
+                            date: guest.u16(date), time: guest.u16(time),
                             attribs: guest.u16(attribs) | ((execute >>> 0) !== 0 ? A_EXEC : 0) });
                         if (progress
                             && ((await host.call(progress,
-                                [statusFile, data.length, data.length, context.pv], thread)) | 0)
-                            === -1)
+                                [statusFile, length, length, context.pv], thread)) | 0) === -1)
                         {
                             return fail(context.erf, FCIERR.USER_ABORT);
                         }
                         await host.call(context.placed, [context.ccab, namePointer,
-                            data.length, 0, context.pv], thread);
+                            length, 0, context.pv], thread);
                         fail(context.erf, FCIERR.NONE);
                         return 1;
                     }
@@ -527,6 +527,7 @@ export function createFciFunctions(host){
                     return 0;
                 }
                 host.free(context.ccab);
+                releaseFiles(context);
                 contexts.delete(handle >>> 0);
                 return 1;
             },

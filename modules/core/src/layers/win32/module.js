@@ -2927,6 +2927,8 @@ export function createWin32Module(){
                 guest,
                 /** @param {number} bytes */
                 allocate: bytes=>heap.allocate(bytes),
+                /** @param {number} address */
+                free: address=>heap.free(address),
                 files: volume,
                 divergence: config?.divergence,
             };
@@ -4576,7 +4578,6 @@ export function createWin32Module(){
                                 refusedOpens.shift();
                             }
                         },
-                        windowMemory: (address, length)=>memory.window(address, length),
                         files: volume,
                         // What CreateFile and CreateDirectory were given is
                         // kept as the file's security (advapi32's store).
@@ -6461,6 +6462,7 @@ export function createWin32Module(){
                         canWrite,
                         // A provider's handle is a pointer into its own memory.
                         allocate: bytes=>heap.allocate(bytes),
+                        free: address=>heap.free(address),
                     }),
                     // There is one user, so a child started as whichever user a
                     // token names is started as that one: CreateProcess, the token

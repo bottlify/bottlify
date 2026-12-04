@@ -633,8 +633,7 @@ export function createGraphicsLibraries(
         const at = moduleExportAddress?.('D3D9.dll', DEVICE_VTABLE_COPY) ?? 0;
         if (at !== 0 && pointer !== 0)
         {
-            memory.writeMemory(at, memory.readMemory(fields.readU32(pointer),
-                DEVICE_VTABLE_WORDS * 4));
+            memory.guest.copy(at, fields.readU32(pointer), DEVICE_VTABLE_WORDS * 4);
         }
     };
 
@@ -849,7 +848,7 @@ export function createGraphicsLibraries(
                     {
                         return CLASS_E_NOAGGREGATION;
                     }
-                    if ((riid >>> 0) === 0 || readGuid(memory, riid) !== IID_IDirectDraw7)
+                    if ((riid >>> 0) === 0 || readGuid(memory.guest, riid) !== IID_IDirectDraw7)
                     {
                         return DDERR_INVALIDPARAMS;
                     }

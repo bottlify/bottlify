@@ -601,8 +601,7 @@ export function createStorageFunctions(host){
             {
                 return STG_E_INVALIDPOINTER;
             }
-            if (count > 0 && !state.backing.write(state.position,
-                guest.snapshot(pv, count)))
+            if (count > 0 && !state.backing.write(state.position, guest.view(pv, count)))
             {
                 return E_OUTOFMEMORY;
             }
@@ -1483,7 +1482,7 @@ export function createStorageFunctions(host){
             {
                 return false;
             }
-            guest.setBytes(moved, guest.snapshot(handle, size));
+            guest.copy(moved, handle, size);
             host.heap.free(handle);
             handle = moved;
             return true;
@@ -1590,8 +1589,7 @@ export function createStorageFunctions(host){
                 }
                 const count = wholeAddress(cb);
                 if ((high >>> 0) !== 0
-                || (count > 0 && !backing.write(low >>> 0, guest.snapshot(pv,
-                    count))))
+                || (count > 0 && !backing.write(low >>> 0, guest.view(pv, count))))
                 {
                     return STG_E_MEDIUMFULL;
                 }
@@ -1799,7 +1797,7 @@ export function createStorageFunctions(host){
                 guest.set32(buffer + SIGNATURE_BYTES, 0);
                 await callGuest(pointer, SLOT_LOCKBYTES.READ_AT,
                     [...quad(0), buffer, SIGNATURE_BYTES, buffer + SIGNATURE_BYTES], thread);
-                if (!isCompoundFile(guest.snapshot(buffer, SIGNATURE_BYTES)))
+                if (!isCompoundFile(guest.view(buffer, SIGNATURE_BYTES)))
                 {
                     return STG_E_INVALIDHEADER;
                 }
@@ -2154,9 +2152,7 @@ export function createStorageFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                const written = writeToStream(wholeAddress(pStm),
-                    guest.snapshot(rclsid,
-                        GUID_SIZE));
+                const written = writeToStream(wholeAddress(pStm), guest.view(rclsid, GUID_SIZE));
                 /** @param {number} count */
                 const check = count=>(count === GUID_SIZE ? S_OK : STG_E_ACCESSDENIED);
                 return typeof written === 'number' ? check(written) : written.then(check);
@@ -2251,7 +2247,7 @@ export function createStorageFunctions(host){
                         host.heap.free(slot);
                         return hr | 0;
                     }
-                    const written = writeToStream(stream, guest.snapshot(slot, GUID_SIZE), thread);
+                    const written = writeToStream(stream, guest.view(slot, GUID_SIZE), thread);
                     host.heap.free(slot);
                     return Promise.resolve(written).then(count=>(count === GUID_SIZE
                         ? call(guest.method(object, SLOT_SAVE), [object, stream, 1], thread)

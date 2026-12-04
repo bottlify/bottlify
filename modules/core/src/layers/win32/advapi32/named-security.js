@@ -421,9 +421,8 @@ export function createNamedSecurityFunctions(host){
             }
             else
             {
-                const head = guest.snapshot(dacl, 4);
-                const size = head[2] | head[3] << 8;
-                held.dacl = guest.snapshot(dacl, size);
+                // A copy: the object keeps its DACL past the call.
+                held.dacl = guest.snapshot(dacl, guest.u16(dacl + 2));
             }
         }
         return held;
@@ -525,8 +524,7 @@ export function createNamedSecurityFunctions(host){
         {
             return false;
         }
-        const head = guest.snapshot(sid, 2);
-        return head[0] !== 1 || head[1] > 15;
+        return guest.u8(sid) !== 1 || guest.u8(sid + 1) > 15;
     };
     /** @param {number} acl */
     const badAcl = acl=>{
@@ -534,8 +532,7 @@ export function createNamedSecurityFunctions(host){
         {
             return false;
         }
-        const head = guest.snapshot(acl, 4);
-        return !ACL_REVISIONS.has(head[0]) || (head[2] | head[3] << 8) < ACL_HEADER;
+        return !ACL_REVISIONS.has(guest.u8(acl)) || guest.u16(acl + 2) < ACL_HEADER;
     };
 
     /**

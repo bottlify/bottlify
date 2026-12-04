@@ -533,7 +533,7 @@ export function createMspatchaFunctions(host){
             argBytes: 40,
             /** @param {number[]} args */
             handler: ([address, size, ...rest])=>sign('GetFilePatchSignatureByBuffer',
-                guest.snapshot(address, size >>> 0), rest, false,
+                guest.view(address, size >>> 0), rest, false,
                 host.callerThread()),
         },
         /**

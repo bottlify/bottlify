@@ -10,6 +10,8 @@
  * does (IStream::Read is slot 3, Write 4).
  */
 
+import { readToEnd } from '../common/stream-read.js';
+
 /** How much one IStream::Read asks for. */
 const CHUNK = 0x10000;
 
@@ -55,39 +57,32 @@ export function createGuestStreams(host){
     };
     return {
         /**
-         * Every byte from where the stream stands to its end; null when a read
-         * failed or no memory was left.
+         * Every byte from where the stream stands to its end, handed to `use`
+         * where it was read and given back after: what `use` answers, or null
+         * when a read failed or no memory was left.
          *
-         * @param {number} stream
-         * @returns {Promise<Uint8Array | null>}
+         * @template T
+         * @param {number} stream @param {(bytes: Uint8Array) => T} use  reads them at once
+         * @returns {Promise<T | null>}
          */
-        read: stream=>withBlock(CHUNK + 4, async at=>{
-            /** @type {Uint8Array[]} */
-            const parts = [];
-            let total = 0;
-            for (;;)
+        read: (stream, use)=>withBlock(4, async count=>{
+            const { allocate, free } = host;
+            const block = await readToEnd({ allocate, free, guest }, async(at, want)=>{
+                const hr = await method(stream, 3, [at, want, count]);
+                return hr < 0 ? -1 : Math.min(guest.u32(count), want);
+            }, { chunk: CHUNK, shortEnds: true });
+            if (!block)
             {
-                const hr = await method(stream, 3, [at + 4, CHUNK, at]);
-                if (hr < 0)
-                {
-                    return null;
-                }
-                const got = Math.min(guest.u32(at), CHUNK);
-                parts.push(guest.snapshot(at + 4, got));
-                total += got;
-                if (got < CHUNK)
-                {
-                    break;
-                }
+                return null;
             }
-            const out = new Uint8Array(total);
-            let offset = 0;
-            for (const part of parts)
+            try
             {
-                out.set(part, offset);
-                offset += part.length;
+                return use(guest.view(block.at, block.length));
             }
-            return out;
+            finally
+            {
+                free(block.at);
+            }
         }),
         /**
          * Bytes written where the stream stands, whole: the HRESULT, or

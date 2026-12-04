@@ -4767,9 +4767,9 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 {
                     return 0;
                 }
-                // A copy: decoded, and the target may be the source (in place).
+                // Decoded whole before the write: the target may be the source.
                 guest.setBytes(wholeAddress(target), transcodeSingleByte(
-                    guest.snapshot(wholeAddress(source), count >>> 0), OEM_PAGE, ANSI_PAGE));
+                    guest.view(wholeAddress(source), count >>> 0), OEM_PAGE, ANSI_PAGE));
                 return 1;
             },
         },
@@ -4783,9 +4783,9 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 {
                     return 0;
                 }
-                // A copy: decoded, and the target may be the source (in place).
+                // Decoded whole before the write: the target may be the source.
                 guest.setBytes(wholeAddress(target), transcodeSingleByte(
-                    guest.snapshot(wholeAddress(source), count >>> 0), ANSI_PAGE, OEM_PAGE));
+                    guest.view(wholeAddress(source), count >>> 0), ANSI_PAGE, OEM_PAGE));
                 return 1;
             },
         },
@@ -4803,9 +4803,9 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                     return 0;
                 }
                 const length = guest.stringBytes(wholeAddress(source), false, WHOLE).length;
-                // A copy: decoded, and the target may be the source (in place).
+                // Decoded whole before the write: the target may be the source.
                 guest.setBytes(wholeAddress(target), transcodeSingleByte(
-                    guest.snapshot(wholeAddress(source), length + 1), OEM_PAGE, ANSI_PAGE));
+                    guest.view(wholeAddress(source), length + 1), OEM_PAGE, ANSI_PAGE));
                 return 1;
             },
         },
@@ -4819,9 +4819,9 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                     return 0;
                 }
                 const length = guest.stringBytes(wholeAddress(source), false, 0x10000).length;
-                // A copy: decoded, and the target may be the source (in place).
+                // Decoded whole before the write: the target may be the source.
                 guest.setBytes(wholeAddress(target), transcodeSingleByte(
-                    guest.snapshot(wholeAddress(source), length + 1), ANSI_PAGE, OEM_PAGE));
+                    guest.view(wholeAddress(source), length + 1), ANSI_PAGE, OEM_PAGE));
                 return 1;
             },
         },

@@ -1253,9 +1253,12 @@
    "category": "lib",
    "kind": "library",
    "browser": false,
-   "question": "Which lines copy the guest's memory into buffers of their own, and how many bytes, for game.mjs --copies",
+   "question": "Which lines copy the guest's memory into buffers of their own, and which make buffers at all, by bytes and count, for game.mjs --copies and --allocations",
    "command": "",
-   "tests": []
+   "tests": [],
+   "sample": "copies of the guest memory and buffers made, by worker and the line that made them:\n  worker.js (70908E): 492403 copies and buffers made, 2592.2 MB in 406 s, 204 sites\n     598.80 MB      781 x  made Uint8Array          room (.../layers/cpu/internal/record-frame.js:244:27) <- inflateRaw (...record-frame.js:376:13) <- unframe (...record-frame.js:92:20)\n     451.75 MB     2900 x  set-in                   pour (.../bundle-fetch.js:70:27) <- .../bundle-fetch.js:117:9 <- .../process/bundle-mount.js:75:17\n  graphics.worker.js (A76645): 200408 copies and buffers made, 741.2 MB in 406 s, 62 sites\n     170.80 MB     1327 x  made Uint8Array          copyOf (.../graphics/remote/replay.js:3126:21) <- window (...replay.js:3398:20) <- guestBytes (.../opengl/context-textures.js:1236:22)",
+   "source": "tools/run/reports/game-2026-12-04T19-25-51-403Z.txt (Doom 3 demo, launcher-config stand, --allocations, 400 s; lines shortened)",
+   "read": "One block per worker, its sites by bytes: `made <how>` is a buffer made, `set-in`/`set-out`/`slice`/`from` a copy into or out of shared memory. A worker the probe could not enter is listed as not measured. Under 1 KiB, buffers made are counted by kind without a site."
   },
   {
    "path": "tools/lib/memory-dump.mjs",

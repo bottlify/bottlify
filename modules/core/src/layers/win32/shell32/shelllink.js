@@ -32,6 +32,7 @@ import {
 } from '../common/shell-link.js';
 import { listBytes, pathOfList } from './namespace.js';
 import { wholeAddress } from '../common/pointers.js';
+import { keepBlock, keepBytes } from '../common/kept.js';
 import { utf16z } from '../common/utf16.js';
 
 /** CLSID_ShellLink, and the interfaces the object answers to. */
@@ -133,14 +134,20 @@ const DARWIN_TARGET = /^::\{9db1186e-40df-11d1-aa8c-00c04fb67863\}:(.*)::$/i;
  * @property {number} iconIndex
  * @property {number} showCmd
  * @property {number} hotkey
- * @property {Uint8Array | null} idList  The list SetIDList or Load gave, in the
+ * @property {Kept | null} idList  The list SetIDList or Load gave, in the
  *           namespace's encoding; null when the target is a path or nothing.
- * @property {{ signature: number, bytes: Uint8Array }[]} blocks
+ * @property {(Kept & { signature: number })[]} blocks
  *           Extra data a loaded link carried, saved back with it.
  * @property {string | null} curFile  The path Save or Load last named.
  * @property {boolean} dirty          Whether a Set* ran since the last save.
  * @property {number} flags           SLDF_* as SetFlags left them; the
  *           Darwin flag is the block's, and is added when it is there.
+ */
+
+/**
+ * A block the link keeps, in the process's heap as the shell keeps it.
+ *
+ * @typedef {{ at: number, length: number }} Kept
  */
 
 /** @returns {ShellLinkState} */
@@ -169,8 +176,9 @@ function newLinkState(){
  * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} allocate
  *           Task memory, the heap CoTaskMemAlloc uses: a string GetCurFile
- *           hands back is the caller's to free with CoTaskMemFree, so it comes
- *           from here rather than from storage this file keeps.
+ *           hands back is the caller's to free with CoTaskMemFree; the id list
+ *           and data blocks the link keeps live there too.
+ * @property {(address: number) => void} [free]  gives back what `allocate` gave
  * @property {import('../common/shell-link.js').LinkVolume & {
  *     read: (node: any, offset: number, length: number)
  *         => Uint8Array | Promise<Uint8Array>,
@@ -269,14 +277,14 @@ function writeFindData(host, findData, path, wide){
 }
 
 /**
- * The bytes of an id list in guest memory, its terminating zero word
+ * The length of an id list in guest memory, its terminating zero word
  * included, walked by its own `cb` fields.
  *
  * @param {ShellLinkHost} host
  * @param {number} list
- * @returns {Uint8Array}
+ * @returns {number}
  */
-function readList(host, list){
+function listLength(host, list){
     const { guest } = host;
     let length = 0;
     for (let n = 0; n < MAX_LIST_ITEMS; n++)
@@ -288,7 +296,7 @@ function readList(host, list){
         }
         length += item;
     }
-    return guest.snapshot(list, length + 2);
+    return length + 2;
 }
 
 /**
@@ -351,6 +359,45 @@ function describe(id, slots, implemented = {}){
  */
 function createShellLink(host){
     const { guest } = host;
+    /** @param {number} at @param {number} length @returns {Kept | null} */
+    const blockAt = (at, length)=>(at === 0 ? null : { at, length });
+    /** A block of the program's, copied into the heap. @param {number} from @param {number} length */
+    const keepGuest = (from, length)=>
+        blockAt(keepBlock(guest, host.allocate, from, length), length);
+    /** Bytes the link made, put in the heap. @param {Uint8Array} bytes */
+    const keepHost = bytes=>blockAt(keepBytes(guest, host.allocate, bytes), bytes.length);
+    /** @param {Kept} block */
+    const viewOf = block=>guest.view(block.at, block.length);
+    /** @param {Kept | null} block */
+    const letGo = block=>{
+        if (block)
+        {
+            host.free?.(block.at);
+        }
+    };
+    /** @param {number} signature @param {Kept | null} block */
+    const signed = (signature, block)=>(block ? { signature, ...block } : null);
+    /** @param {ShellLinkState} state @param {Kept | null} list */
+    const setList = (state, list)=>{
+        letGo(state.idList);
+        state.idList = list;
+    };
+    /**
+     * The blocks the link keeps from now on; those it no longer does go back.
+     *
+     * @param {ShellLinkState} state @param {((Kept & { signature: number }) | null)[]} blocks
+     */
+    const setBlocks = (state, blocks)=>{
+        const next = /** @type {(Kept & { signature: number })[]} */ (blocks.filter(Boolean));
+        for (const block of state.blocks)
+        {
+            if (!next.includes(block))
+            {
+                letGo(block);
+            }
+        }
+        state.blocks = next;
+    };
     /** @param {string} api @param {string} detail */
     const diverge = (api, detail)=>host.divergence?.(api, detail);
 
@@ -428,16 +475,16 @@ function createShellLink(host){
                 const darwin = DARWIN_TARGET.exec(target);
                 if (darwin)
                 {
-                    state.blocks = [...state.blocks.filter(block=>
+                    setBlocks(state, [...state.blocks.filter(block=>
                         (block.signature >>> 0) !== BLOCK_SIGNATURES.DARWIN),
-                    darwinBlock(darwin[1])];
+                    signed(BLOCK_SIGNATURES.DARWIN, keepHost(darwinBlock(darwin[1]).bytes))]);
                     state.path = '';
-                    state.idList = null;
+                    setList(state, null);
                     state.dirty = true;
                     return S_OK;
                 }
                 state.path = withProgramExtension(cleanPath(target));
-                state.idList = null;
+                setList(state, null);
                 state.dirty = true;
                 return S_OK;
             },
@@ -544,12 +591,12 @@ function createShellLink(host){
         SetIDList: (state, [list])=>{
             if ((list >>> 0) === 0)
             {
-                state.idList = null;
+                setList(state, null);
                 state.path = '';
             }
             else
             {
-                state.idList = readList(host, list >>> 0);
+                setList(state, keepGuest(list >>> 0, listLength(host, list >>> 0)));
                 state.path = pathOfList(host.guest, list >>> 0) ?? '';
             }
             state.dirty = true;
@@ -568,15 +615,23 @@ function createShellLink(host){
             {
                 return E_INVALIDARG;
             }
-            const bytes = state.idList
-                ?? (isDrivePath(state.path) ? listBytes(state.path) : null);
-            const block = bytes ? host.allocate(bytes.length) : 0;
-            if (!bytes || block === 0)
+            const kept = state.idList;
+            const bytes = kept ? null : isDrivePath(state.path) ? listBytes(state.path) : null;
+            const length = kept ? kept.length : bytes?.length ?? 0;
+            const block = length > 0 ? host.allocate(length) : 0;
+            if (length === 0 || block === 0)
             {
                 guest.setPtr(out, 0);
-                return bytes ? E_FAIL : S_FALSE;
+                return length > 0 ? E_FAIL : S_FALSE;
             }
-            guest.setBytes(block, bytes);
+            if (kept)
+            {
+                guest.copy(block, kept.at, kept.length);
+            }
+            else if (bytes)
+            {
+                guest.setBytes(block, bytes);
+            }
             guest.setPtr(out, block);
             return S_OK;
         },
@@ -605,7 +660,7 @@ function createShellLink(host){
      */
     const fieldsOf = state=>({
         target: state.path,
-        idList: state.idList && state.path === '' ? state.idList : null,
+        idList: state.idList && state.path === '' ? viewOf(state.idList) : null,
         description: state.description,
         relativePath: state.relativePath,
         workingDirectory: state.workingDirectory,
@@ -615,7 +670,7 @@ function createShellLink(host){
         showCommand: state.showCmd,
         hotkey: state.hotkey,
         expand: host.expand,
-        blocks: state.blocks,
+        blocks: state.blocks.map(block=>({ signature: block.signature, bytes: viewOf(block) })),
     });
 
     /**
@@ -634,9 +689,9 @@ function createShellLink(host){
         state.iconIndex = link.iconIndex;
         state.showCmd = link.showCommand;
         state.hotkey = link.hotkey;
-        state.idList = link.idListPath !== null ? listBytes(link.idListPath)
-            : link.idList?.slice() ?? null;
-        state.blocks = link.blocks;
+        const list = link.idListPath !== null ? listBytes(link.idListPath) : link.idList;
+        setList(state, list ? keepHost(list) : null);
+        setBlocks(state, link.blocks.map(block=>signed(block.signature, keepHost(block.bytes))));
     };
 
     /** The IPersistFile half, which is wide like every OLE path.
@@ -795,16 +850,19 @@ function createShellLink(host){
             {
                 return E_INVALIDARG;
             }
-            const header = guest.snapshot(block, 8);
-            const view = new DataView(header.slice().buffer);
-            const size = view.getUint32(0, true);
-            const signature = view.getUint32(4, true);
+            const size = guest.u32(block);
+            const signature = guest.u32(block + 4);
             if (size < 8)
             {
                 return E_INVALIDARG;
             }
-            state.blocks = [...state.blocks.filter(known=>(known.signature >>> 0) !== signature),
-                { signature, bytes: guest.snapshot(block, size) }];
+            const kept = keepGuest(block, size);
+            if (!kept)
+            {
+                return E_OUTOFMEMORY;
+            }
+            setBlocks(state, [...state.blocks.filter(known=>(known.signature >>> 0) !== signature),
+                { signature, ...kept }]);
             state.dirty = true;
             return S_OK;
         },
@@ -816,10 +874,10 @@ function createShellLink(host){
          */
         CopyDataBlock: (state, [signature, out])=>{
             const found = state.blocks.find(block=>(block.signature >>> 0) === (signature >>> 0));
-            const copy = found ? host.allocate(found.bytes.length) : 0;
+            const copy = found ? host.allocate(found.length) : 0;
             if (copy !== 0 && found)
             {
-                guest.setBytes(copy, found.bytes);
+                guest.copy(copy, found.at, found.length);
             }
             if ((out >>> 0) !== 0)
             {
@@ -834,7 +892,7 @@ function createShellLink(host){
             {
                 return E_FAIL;
             }
-            state.blocks = kept;
+            setBlocks(state, kept);
             state.dirty = true;
             return S_OK;
         },
@@ -857,15 +915,23 @@ function createShellLink(host){
     const ansi = { ...common, ...stringMethods(ansiReader(host), false) };
     const wide = { ...common, ...stringMethods(wideReader(host), true) };
 
-    return ()=>({
-        state: newLinkState(),
-        interfaces: [
-            describe(IID_ISHELL_LINK_A, ISHELL_LINK_SLOTS, ansi),
-            describe(IID_ISHELL_LINK_W, ISHELL_LINK_SLOTS, wide),
-            describe(IID_IPERSIST_FILE, IPERSIST_FILE_SLOTS, persistFile),
-            describe(IID_ISHELL_LINK_DATA_LIST, IDATA_LIST_SLOTS, dataList),
-        ],
-    });
+    return ()=>{
+        const state = newLinkState();
+        return {
+            state,
+            // What the link kept in the heap goes with it.
+            lastRelease: ()=>{
+                setList(state, null);
+                setBlocks(state, []);
+            },
+            interfaces: [
+                describe(IID_ISHELL_LINK_A, ISHELL_LINK_SLOTS, ansi),
+                describe(IID_ISHELL_LINK_W, ISHELL_LINK_SLOTS, wide),
+                describe(IID_IPERSIST_FILE, IPERSIST_FILE_SLOTS, persistFile),
+                describe(IID_ISHELL_LINK_DATA_LIST, IDATA_LIST_SLOTS, dataList),
+            ],
+        };
+    };
 }
 
 /**

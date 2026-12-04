@@ -603,7 +603,7 @@ export function createRegionFunctions(kit, deps){
                 {
                     return InvalidParameter;
                 }
-                const node = parseRegionData(guest.snapshot(data, size | 0));
+                const node = parseRegionData(guest.view(data, size | 0));
                 if (node === 'empty-path')
                 {
                     return GenericError;

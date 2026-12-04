@@ -18,7 +18,7 @@ test('an IMA ADPCM block opens with its header sample and steps from there', ()=
     const samples = imaSamplesPerBlock(block.length, 1);
     assert.equal(samples, 17);
     const out = new Int16Array(samples);
-    decodeImaBlock(block, 1, samples, out);
+    decodeImaBlock(block, 1, samples, (i, v)=>{ out[i] = v; });
     assert.equal(out[0], 100);
     // code 7 at step 7: 7>>3 + 7>>2 + 7>>1 + 7 = 0 + 1 + 3 + 7
     assert.equal(out[1], 111);
@@ -36,7 +36,7 @@ test('a stereo IMA ADPCM block takes four bytes of each channel in turn', ()=>{
     const samples = imaSamplesPerBlock(block.length, 2);
     assert.equal(samples, 9);
     const out = new Int16Array(samples * 2);
-    decodeImaBlock(block, 2, samples, out);
+    decodeImaBlock(block, 2, samples, (i, v)=>{ out[i] = v; });
     assert.deepEqual([...out.slice(0, 4)], [1000, -1000, 1000, -999]);
 });
 
@@ -52,7 +52,7 @@ test('a Microsoft ADPCM block opens with its older sample, then predicts from bo
     const samples = msSamplesPerBlock(block.length, 1);
     assert.equal(samples, 8);
     const out = new Int16Array(samples);
-    decodeMsBlock(block, 1, samples, MS_COEFFICIENTS, out);
+    decodeMsBlock(block, 1, samples, MS_COEFFICIENTS, (i, v)=>{ out[i] = v; });
     assert.equal(out[0], 50);
     assert.equal(out[1], 100);
     // (100 * 256 + 50 * 0) >> 8 = 100, + 1 * 16

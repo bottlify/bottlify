@@ -49,6 +49,9 @@ function fakeMemory(size = 0x200){
         bytes,
         /** @param {number} address @param {number} length */
         readMemory: (address, length)=>bytes.subarray(address, address + length),
+        /** The port's view, which readGuid reads a GUID through, where it lies. */
+        /** @param {number} address @param {number} length */
+        view: (address, length)=>bytes.subarray(address, address + length),
         /** @param {number} address @param {Uint8Array} data */
         writeMemory: (address, data)=>bytes.set(data, address),
     };
@@ -112,6 +115,12 @@ test('writing a malformed GUID touches no memory', ()=>{
     assert.ok(memory.bytes.every(byte=>byte === 0xa5));
 });
 
+test('a GUID is read through the view of the port, not copied out', ()=>{
+    const memory = fakeMemory();
+    memory.bytes.set(EXAMPLE_BYTES, 0x40);
+    assert.equal(readGuid({ view: memory.view }, 0x40), EXAMPLE);
+});
+
 test('reading is offset-correct: a GUID does not have to start at zero', ()=>{
     const memory = fakeMemory();
     memory.bytes.set(EXAMPLE_BYTES, 0x33);
@@ -138,7 +147,7 @@ test('formatGuid reads the first sixteen bytes of a view wherever it starts', ()
 test('readGuid reads a negative dword unsigned and an address past 4 GiB whole', ()=>{
     /** @type {number[]} */
     const asked = [];
-    const memory = { readMemory: (/** @type {number} */ address)=>{
+    const memory = { view: (/** @type {number} */ address)=>{
         asked.push(address);
         return EXAMPLE_BYTES;
     } };

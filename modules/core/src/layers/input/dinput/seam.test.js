@@ -9,6 +9,10 @@ import assert from 'node:assert/strict';
 import { createVtables } from '../../bridge/internal/vtable.js';
 import { IUNKNOWN_METHODS, IID_IUNKNOWN } from '../../win32/ole32/objects.js';
 import { writeGuid, readGuid, formatGuid } from '../../../system/guid.js';
+
+/** A test memory as the port's view a GUID is read through. @param {any} memory */
+const viewOf = memory=>({ view: (/** @type {number} */ address, /** @type {number} */ length)=>
+    memory.readMemory(address, length) });
 import {
     createDirectInput, createPublisher, describe,
     DI_OK, DI_BUFFEROVERFLOW, DI_NOEFFECT, DIENUM_STOP,
@@ -1317,14 +1321,17 @@ test('GetDeviceInfo describes the device in the interface\'s width and version',
     f.memory.setU32(AT.state, DIDEVICEINSTANCE.SIZE_W);
     assert.equal(f.bridge.call(mouse8, 'GetDeviceInfo', [AT.state]), DI_OK);
     assert.equal(f.memory.u32(AT.state + DIDEVICEINSTANCE.dwSize), DIDEVICEINSTANCE.SIZE_W);
-    assert.equal(readGuid(f.memory, AT.state + DIDEVICEINSTANCE.guidInstance), GUID_SysMouse);
-    assert.equal(readGuid(f.memory, AT.state + DIDEVICEINSTANCE.guidProduct), GUID_SysMouse);
+    assert.equal(readGuid(viewOf(f.memory),
+        AT.state + DIDEVICEINSTANCE.guidInstance), GUID_SysMouse);
+    assert.equal(readGuid(viewOf(f.memory),
+        AT.state + DIDEVICEINSTANCE.guidProduct), GUID_SysMouse);
     assert.equal(f.memory.u32(AT.state + DIDEVICEINSTANCE.dwDevType), 0x0112);
     assert.equal(readWide(f.memory, AT.state + DIDEVICEINSTANCE.tszInstanceName, 260), 'Mouse');
     assert.equal(readWide(f.memory,
         AT.state + DIDEVICEINSTANCE.tszInstanceName + 520, 260), 'Mouse');
     const ffDriver = AT.state + DIDEVICEINSTANCE.tszInstanceName + 1040;
-    assert.equal(readGuid(f.memory, ffDriver), GUID_NULL);
+    assert.equal(readGuid(viewOf(f.memory),
+        ffDriver), GUID_NULL);
     assert.equal(f.memory.u32(ffDriver + 16), 0, 'wUsagePage and wUsage');
     assert.equal(f.memory.bytes[AT.state + DIDEVICEINSTANCE.SIZE_W], 0xaa);
 
@@ -1514,8 +1521,9 @@ test('EnumDevices describes the mouse and the keyboard to the callback', async()
     const mouseInstance = f.calls[0].args[0];
     assert.equal(f.memory.u32(mouseInstance + DIDEVICEINSTANCE.dwSize),
         DIDEVICEINSTANCE.SIZE_W);
-    assert.equal(readGuid(f.memory, mouseInstance + DIDEVICEINSTANCE.guidInstance),
-        GUID_SysMouse);
+    assert.equal(readGuid(viewOf(f.memory),
+        mouseInstance + DIDEVICEINSTANCE.guidInstance),
+    GUID_SysMouse);
     // DI8DEVTYPEMOUSE_UNKNOWN, what joystick8.c's enumeration expects of the
     // system mouse on Windows and what GetCapabilities and GetDeviceInfo say.
     assert.equal(f.memory.u32(mouseInstance + DIDEVICEINSTANCE.dwDevType), 0x0112);
@@ -1525,8 +1533,9 @@ test('EnumDevices describes the mouse and the keyboard to the callback', async()
         mouseInstance + DIDEVICEINSTANCE.tszInstanceName + 260 * 2, 260), 'Mouse');
 
     const keyboardInstance = f.calls[1].args[0];
-    assert.equal(readGuid(f.memory, keyboardInstance + DIDEVICEINSTANCE.guidInstance),
-        GUID_SysKeyboard);
+    assert.equal(readGuid(viewOf(f.memory),
+        keyboardInstance + DIDEVICEINSTANCE.guidInstance),
+    GUID_SysKeyboard);
     assert.equal(f.memory.u32(keyboardInstance + DIDEVICEINSTANCE.dwDevType), 0x0413);
     assert.equal(readWide(f.memory,
         keyboardInstance + DIDEVICEINSTANCE.tszInstanceName, 260), 'Keyboard');
@@ -2106,7 +2115,8 @@ function actionFormat(memory, semantics, bufferSize = 16){
 
 /** @param {any} memory @param {number} index */
 const actionAt = (memory, index)=>({
-    guid: readGuid(memory, ACTIONS + index * 40 + 16),
+    guid: readGuid(viewOf(memory),
+        ACTIONS + index * 40 + 16),
     objId: memory.u32(ACTIONS + index * 40 + 32),
     how: memory.u32(ACTIONS + index * 40 + 36),
 });
@@ -2118,7 +2128,7 @@ test('EnumDevicesBySemantics offers the keyboard and the mouse, each a device to
     assert.equal(await f.bridge.callAsync(root8, 'EnumDevicesBySemantics',
         [0, format, 0x7777, 0x9999, 0]), DI_OK);
     assert.equal(f.calls.length, 2);
-    const offered = f.calls.map(call=>readGuid(f.memory,
+    const offered = f.calls.map(call=>readGuid(viewOf(f.memory),
         call.args[0] + DIDEVICEINSTANCE.guidInstance));
     assert.deepEqual(offered, [GUID_SysKeyboard, GUID_SysMouse]);
     for (const [index, call] of f.calls.entries())
@@ -2236,13 +2246,15 @@ test('an emulated device is a device of its own, and Initialize makes one into i
     assert.notEqual(mouseEm, keyboardEm2);
     f.memory.setU32(AT.caps, DIDEVICEINSTANCE.SIZE_A);
     assert.equal(f.bridge.call(mouseEm, 'GetDeviceInfo', [AT.caps]), DI_OK);
-    assert.equal(readGuid(f.memory, AT.caps + DIDEVICEINSTANCE.guidInstance), GUID_SysMouseEm);
+    assert.equal(readGuid(viewOf(f.memory),
+        AT.caps + DIDEVICEINSTANCE.guidInstance), GUID_SysMouseEm);
 
     const plain = createDevice(f, GUID_SysMouse);
     writeGuid(f.memory, AT.guid, GUID_SysMouseEm);
     assert.equal(f.bridge.call(plain, 'Initialize', [INSTANCE, 0x0700, AT.guid]), DI_OK);
     assert.equal(f.bridge.call(plain, 'GetDeviceInfo', [AT.caps]), DI_OK);
-    assert.equal(readGuid(f.memory, AT.caps + DIDEVICEINSTANCE.guidInstance), GUID_SysMouseEm);
+    assert.equal(readGuid(viewOf(f.memory),
+        AT.caps + DIDEVICEINSTANCE.guidInstance), GUID_SysMouseEm);
     writeGuid(f.memory, AT.guid, GUID_SysKeyboardEm2);
     assert.equal(f.bridge.call(plain, 'Initialize', [INSTANCE, 0x0700, AT.guid]),
         0x80040154 | 0, 'a keyboard is not a mouse');

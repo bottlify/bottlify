@@ -48,6 +48,8 @@ test('FCI makes a cabinet through the program\'s callbacks, and FDI extracts it'
     const memory = new Uint8Array(0x400000);
     const view = new DataView(memory.buffer);
     let top = 0x10000;
+    /** Where each read of one.txt was handed its buffer. @type {number[]} */
+    const readsAt = [];
     /** @param {number} at */
     const text = at=>{
         let end = at;
@@ -65,7 +67,7 @@ test('FCI makes a cabinet through the program\'s callbacks, and FDI extracts it'
         return at;
     };
     /** The program's files, by name, and its open handles. @type {Map<string, Uint8Array>} */
-    const disk = new Map([['C:\\src\\one.txt', pattern(50000, 7)],
+    const disk = new Map([['C:\\src\\one.txt', pattern(150000, 7)],
         ['C:\\src\\two.txt', pattern(10, 9)]]);
     /** @type {Map<number, { name: string, at: number, out: number[] | null }>} */
     const open = new Map();
@@ -80,14 +82,20 @@ test('FCI makes a cabinet through the program\'s callbacks, and FDI extracts it'
         open.set(handle, { name, at: 0, out: writing ? [] : null });
         return handle;
     };
+    /** @type {Set<number>} */
+    const live = new Set();
     const host = {
-        guest: guestOver(memory),
+        // A file added is never taken out to the host: it waits where it was read.
+        guest: Object.assign(guestOver(memory), {
+            snapshot: ()=>assert.fail('a file taken out to the host'),
+        }),
         allocate: (/** @type {number} */ bytes)=>{
             const at = top;
             top += (bytes + 15) & ~15;
+            live.add(at);
             return at;
         },
-        free: ()=>{},
+        free: (/** @type {number} */ at)=>void live.delete(at),
         callerThread: ()=>({}),
         call: (/** @type {number} */ entry, /** @type {number[]} */ args)=>{
             switch (entry)
@@ -112,6 +120,10 @@ test('FCI makes a cabinet through the program\'s callbacks, and FDI extracts it'
                     const data = disk.get(file?.name ?? '') ?? new Uint8Array(0);
                     const part = data.subarray(file?.at ?? 0, (file?.at ?? 0) + args[2]);
                     memory.set(part, args[1]);
+                    if (file?.name === 'C:\\src\\one.txt')
+                    {
+                        readsAt.push(args[1]);
+                    }
                     if (file)
                     {
                         file.at += part.length;
@@ -198,6 +210,7 @@ test('FCI makes a cabinet through the program\'s callbacks, and FDI extracts it'
     assert.equal(await fns.FCIFlushCabinet.handler([fci, 0, E.next, E.progress]), 1);
     assert.equal(fns.FCIDestroy.handler([fci]), 1);
     assert.equal(fns.FCIDestroy.handler([fci]), 0, 'once');
+    assert.equal(live.size, 0, 'every block FCI took is given back');
     assert.deepEqual(placed, ['one.txt', 'two.txt']);
     const cabinet = disk.get('C:\\cabs\\made.cab');
     assert.ok(cabinet, 'written where CCAB says');
@@ -208,6 +221,9 @@ test('FCI makes a cabinet through the program\'s callbacks, and FDI extracts it'
         0, 0]), 1);
     /** @param {Uint8Array | undefined} a @param {Uint8Array} b */
     const same = (a, b)=>a !== undefined && a.length === b.length && a.every((v, i)=>v === b[i]);
-    assert.ok(same(disk.get('out\\one.txt'), pattern(50000, 7)), 'one.txt extracted whole');
+    assert.ok(same(disk.get('out\\one.txt'), pattern(150000, 7)), 'one.txt extracted whole');
     assert.ok(same(disk.get('out\\two.txt'), pattern(10, 9)), 'two.txt extracted whole');
+    // Read where it stays: each read past the last, not one buffer gathered on the host.
+    assert.ok(readsAt.length >= 3);
+    readsAt.slice(1).forEach((at, i)=>assert.ok(at > readsAt[i], 'a read past the last'));
 });
