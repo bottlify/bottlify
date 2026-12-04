@@ -65,10 +65,14 @@ const MIPMAP_FILTERS = new Set([
  *           given a shape and no data
  * @property {number} [compressedFormat]  the S3TC format the data arrived in
  * @property {number} [compressedBytes]   and how many bytes it took
- * @property {{ format: number, bytes: Uint8Array } | null} [compressed]
+ * @property {{ format: number, bytes: Uint8Array | null } | null} [compressed]
  *           the S3TC blocks as the guest gave them, kept alongside the
  *           decoded texels so a device that samples the blocks directly
- *           never has to decode what it can upload as-is
+ *           never has to decode what it can upload as-is; `bytes` null once
+ *           a device that took them as blocks holds them alone (`gpu.js`)
+ * @property {{ x: number, y: number, width: number, height: number,
+ *     bytes: Uint8Array }[]} [blockWrites]  rectangles of blocks written into
+ *           a level whose blocks the device holds alone, waiting for the upload
  * @property {number} [depth]  a 3D level's depth or an array level's layers; one if absent
  * @property {import('./formats.js').SizedFormat | null} [sized]  the format a level is
  *           kept as its own bytes in (`formats.js`), or absent for one kept as RGBA

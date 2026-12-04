@@ -6,6 +6,7 @@
 
 import { toHalf } from '../../../../system/floats.js';
 import { noteBuffer, ownedBuffer } from '../../../../system/buffers.js';
+import { blockInfo } from './textures.js';
 
 /** The fake GPU's own memory, named for a run whose buffers are listed (`system/buffers.js`). */
 const FAKE_TEXTURE = { layer: 'graphics', purpose: 'fake GPU texture' };
@@ -365,7 +366,17 @@ export function createFakeDevice(options = {}){
         const texture = object('texture', { descriptor, usage: descriptor.usage ?? 0,
             format: descriptor.format, sampleCount: descriptor.sampleCount ?? 1 });
         const kept = KEPT_FORMATS[descriptor.format];
-        if (kept)
+        const block = /^bc\d/.test(descriptor.format) ? blockInfo(descriptor.format) : null;
+        if (block)
+        {
+            // A compressed texture keeps its blocks for every level and layer,
+            // each as the physical size rounded up to whole blocks lays it out.
+            texture.extent = extentOf(descriptor.size);
+            texture.block = block;
+            /** @type {Map<string, Uint8Array>} */
+            texture.blocks = new Map();
+        }
+        else if (kept)
         {
             const { width, height } = extentOf(descriptor.size);
             texture.extent = { width, height };
@@ -402,6 +413,10 @@ export function createFakeDevice(options = {}){
     const moveTexels = (from, to, size)=>{
         /** @param {any} side */
         const rowOf = side=>{
+            if (side.texture?.blocks)
+            {
+                return blockRowOf(side);
+            }
             if (side.texture)
             {
                 const texture = side.texture;
@@ -430,13 +445,45 @@ export function createFakeDevice(options = {}){
             return;
         }
         const { width, height } = extentOf(size);
-        const rowBytes = width * (source.bytesPerPixel || destination.bytesPerPixel);
-        for (let row = 0; row < height; row++)
+        const block = /** @type {any} */ (source).block ?? /** @type {any} */ (destination).block;
+        const rows = block ? Math.ceil(height / 4) : height;
+        const rowBytes = block ? Math.ceil(width / 4) * block.bytesPerBlock
+            : width * (source.bytesPerPixel || destination.bytesPerPixel);
+        for (let row = 0; row < rows; row++)
         {
             const start = source.at + row * source.pitch;
             destination.bytes.set(source.bytes.subarray(start, start + rowBytes),
                 destination.at + row * destination.pitch);
         }
+    };
+
+    /**
+     * Where a copy reads or writes a compressed texture's blocks: its level's
+     * and layer's grid of whole blocks, made zero when first reached.
+     *
+     * @param {{ texture: any, origin?: any, mipLevel?: number }} side
+     */
+    const blockRowOf = side=>{
+        const { texture } = side;
+        if (texture.destroyed)
+        {
+            return null;
+        }
+        const level = side.mipLevel ?? 0;
+        const layer = side.origin?.z ?? 0;
+        const columns = Math.ceil(Math.max(1, texture.extent.width >> level) / 4);
+        const blockRows = Math.ceil(Math.max(1, texture.extent.height >> level) / 4);
+        const pitch = columns * texture.block.bytesPerBlock;
+        const key = `${level}:${layer}`;
+        let bytes = texture.blocks.get(key);
+        if (!bytes)
+        {
+            bytes = new Uint8Array(pitch * blockRows);
+            texture.blocks.set(key, bytes);
+        }
+        return { bytes, pitch, block: texture.block, bytesPerPixel: 0,
+            at: Math.floor((side.origin?.y ?? 0) / 4) * pitch
+                + Math.floor((side.origin?.x ?? 0) / 4) * texture.block.bytesPerBlock };
     };
 
     /**

@@ -3835,6 +3835,33 @@ export function installTextureCalls(context, kernel){
         {
             return;
         }
+        if (bytes && existing.compressed && kernel.gpuBacked())
+        {
+            // On a device a rectangle of blocks stays blocks: written into the
+            // kept ones, or, where the device holds them alone, sent up alone.
+            const box = { x: x0, y: y0, z: 0, width, height, depth: 1 };
+            const kept = existing.compressed.bytes;
+            if (kept)
+            {
+                copyBox(kept, blockFormat(format), existing.width, existing.height, box, bytes,
+                    'write');
+                forgetRgba(existing);
+            }
+            else
+            {
+                const write = keptBlocks(name, bytes.length);
+                if (!write)
+                {
+                    return;
+                }
+                write.set(bytes);
+                (existing.blockWrites ??= []).push({ x: x0, y: y0, width, height,
+                    bytes: write });
+            }
+            markDirty(image.texture, levelKey(level, image.face), { x: x0, y: y0,
+                width, height });
+            return;
+        }
         const texels = bytes ? decodeS3tc(bytes, format, width, height) : null;
         if (texels)
         {
@@ -4851,7 +4878,7 @@ export function installTextureCalls(context, kernel){
          *
          * @param {number} target
          * @param {number} level
-         * @returns {Uint8Array | null}
+         * @returns {Uint8Array | Promise<Uint8Array> | null}
          */
         glGetCompressedTexImageARB(target, level){
             if (!enter('glGetCompressedTexImageARB', [target, level]))
@@ -4883,6 +4910,23 @@ export function installTextureCalls(context, kernel){
             }
             if (kernel.gpuBacked() && kernel.deviceHolds?.(stored))
             {
+                // The device holds the very blocks: read back, they are the
+                // answer, and the caller's thread waits as for glReadPixels.
+                const reading = image
+                    && kernel.readBlocks?.(image.texture, levelKey(level, image.face));
+                if (reading)
+                {
+                    return reading.then(read=>{
+                        if (!read)
+                        {
+                            lose('glGetCompressedTexImage could not read the level\'s blocks'
+                                + ' back from the device: it reads zeros');
+                        }
+                        return read ?? new Uint8Array(compressedBytes(
+                            /** @type {number} */ (stored.compressedFormat), stored.width,
+                            stored.height));
+                    });
+                }
                 lose('glGetCompressedTexImage was refused: the level\'s blocks were let go once'
                     + ' the device held what they decode to');
             }
