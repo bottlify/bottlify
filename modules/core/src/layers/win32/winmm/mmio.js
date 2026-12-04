@@ -176,11 +176,20 @@ const MAX_PATH = 260;
  * @typedef {Object} FileStore
  * @property {(at: number, length: number) => Uint8Array | Promise<Uint8Array>} read
  *           Short at the end of the file, and empty past it or on a failure.
- * @property {(at: number, bytes: Uint8Array, flushing: boolean) => number | Promise<number>}
+ * @property {(at: number, bytes: Written, flushing: boolean) => number | Promise<number>}
  *           write  How many were taken. `flushing` for a buffer written out
  *           because the program asked, which a procedure is told.
  * @property {() => number | Promise<number>} size  -1 when it cannot be learned.
  * @property {() => void} release  Lets go of what the store holds itself.
+ */
+
+/**
+ * What a write takes: bytes made here, or the program's or mmio's own where
+ * they lie in guest memory. `place` puts `count` of them from `from` on at
+ * `at` in guest memory; `view` hands them all, read at once and never kept.
+ *
+ * @typedef {{ length: number, place: (at: number, from: number, count: number) => void,
+ *     view: () => Uint8Array }} Written
  */
 
 /**
@@ -370,7 +379,7 @@ export function createMmioFunctions(host){
             file.disk = at;
             return true;
         }
-        return then(storeOf(file).write(at, guest.snapshot(file.buffer, length),
+        return then(storeOf(file).write(at, guestBytes(file.buffer, length),
             flushing), written=>{
             file.disk = at + written;
             return written === length;
@@ -554,25 +563,18 @@ export function createMmioFunctions(host){
     /** @param {MmioFile} file @param {number} into @param {number} wanted */
     const take = (file, into, wanted)=>drive(taking(file, into, wanted));
 
-    /**
-     * @typedef {{ length: number, place: (at: number, from: number, count: number) => void,
-     *     whole: () => Uint8Array }} Written  what a write takes: `place` puts
-     *     `count` bytes from `from` on at `at` in guest memory
-     */
     /** Bytes made here, a header or a size. @param {Uint8Array} bytes @returns {Written} */
     const madeBytes = bytes=>({ length: bytes.length,
         place: (at, from, count)=>guest.setBytes(at, bytes.subarray(from, from + count)),
-        whole: ()=>bytes });
+        view: ()=>bytes });
     /**
-     * The program's bytes where they lie, moved within the guest.
+     * Bytes in guest memory - the program's buffer or mmio's own - moved within it.
      *
      * @param {number} address @param {number} length @returns {Written}
      */
-    const programBytes = (address, length)=>({ length,
+    const guestBytes = (address, length)=>({ length,
         place: (at, from, count)=>guest.copy(at, address + from, count),
-        // The one copy: a store writes through the program's procedure, which
-        // runs before the bytes are read.
-        whole: ()=>guest.snapshot(address, length) });
+        view: ()=>guest.view(address, length) });
 
     /**
      * Writes where the program stands and moves it on, answering how many
@@ -601,7 +603,7 @@ export function createMmioFunctions(host){
         if (!buffered(file))
         {
             /** @type {number} */
-            const written = yield storeOf(file).write(file.origin, bytes.whole(), false);
+            const written = yield storeOf(file).write(file.origin, bytes, false);
             file.origin += written;
             file.disk = file.origin;
             return written;
@@ -759,7 +761,7 @@ export function createMmioFunctions(host){
                 : new Uint8Array(0);
         }
         /**
-         * @param {number} at @param {Uint8Array} bytes @param {boolean} flushing
+         * @param {number} at @param {Written} bytes @param {boolean} flushing
          * @returns {Generator<any, number, any>}
          */
         function* writing(at, bytes, flushing){
@@ -768,7 +770,7 @@ export function createMmioFunctions(host){
             {
                 return 0;
             }
-            guest.setBytes(buffer, bytes);
+            bytes.place(buffer, 0, bytes.length);
             /** @type {number} */
             const count = yield send(file, flushing ? MMIOM_WRITEFLUSH : MMIOM_WRITE,
                 buffer, bytes.length);
@@ -1028,7 +1030,7 @@ export function createMmioFunctions(host){
         {
             file.store = memory ? null : {
                 read: (at, length)=>host.files.read(node, at, length),
-                write: (at, bytes)=>host.files.write(node, at, bytes),
+                write: (at, bytes)=>host.files.write(node, at, bytes.view()),
                 size: ()=>host.files.stat(file.path)?.size ?? 0,
                 release: ()=>{},
             };
@@ -1304,7 +1306,7 @@ export function createMmioFunctions(host){
                 {
                     return 0;
                 }
-                return put(file, programBytes(buffer, count | 0));
+                return put(file, guestBytes(buffer, count | 0));
             },
         },
 
