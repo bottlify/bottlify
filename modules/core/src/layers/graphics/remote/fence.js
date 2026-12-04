@@ -19,6 +19,7 @@
  */
 
 import { deadlineOf, wake, waitFor } from '@bottlify/cellar';
+import { waitAnswering } from '../../../system/answering-waits.js';
 
 /** The word after the fence: the waits asleep on it. */
 const SLEEPS = 1;
@@ -124,21 +125,22 @@ export function createLocker(options){
 
 /**
  * Sleeps on the fence until it reaches the number: the played side, another
- * thread, notifies it.
+ * thread, notifies it. What this thread answers is answered meanwhile: the
+ * played side may be waiting on the keeper here before it can go on.
  *
  * @param {Int32Array} words @param {number} number @param {number} deadline
  * @returns {boolean}
  */
-function waitFence(words, number, deadline){
+const waitFence = (words, number, deadline)=>waitAnswering(until=>{
     for (let now = Atomics.load(words, 0); now - number < 0; now = Atomics.load(words, 0))
     {
-        if (waitFor(words, 0, now, SLEEPS, deadline) === 'timed-out')
+        if (waitFor(words, 0, now, SLEEPS, until) === 'timed-out')
         {
             return Atomics.load(words, 0) - number >= 0;
         }
     }
     return true;
-}
+}, deadline);
 
 /**
  * The played side's end: the program's memory where it lies, and the fence
