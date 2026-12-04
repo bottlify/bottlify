@@ -100,6 +100,12 @@ export function createRegions(state){
     };
     /** The regions to form again with copies of those blocks. @type {Set<RegionRecord>} */
     const copiesWanted = new Set();
+    /** By an address regions stopped at (`stops`), the regions: one hot there is formed
+     * again with it rather than a region beside it (`regrowWanted`).
+     * @type {Map<number, Set<RegionRecord>>} */
+    const stopsIn = new Map();
+    /** The regions to form again with the code they stopped at, now run. @type {Set<RegionRecord>} */
+    const regrowWanted = new Set();
     /** @type {Map<number, Set<RegionRecord>>} page → regions on it */
     const byPage = new Map();
     const GRANULES = 1 << (12 - Tables.CODE_GRANULE_SHIFT);
@@ -169,6 +175,16 @@ export function createRegions(state){
                 forgetClosed(start, record);
             }
             copiesWanted.delete(record);
+            regrowWanted.delete(record);
+            for (const stop of record.stops ?? [])
+            {
+                const holders = stopsIn.get(stop);
+                holders?.delete(record);
+                if (holders?.size === 0)
+                {
+                    stopsIn.delete(stop);
+                }
+            }
             regions.delete(record);
         }
         for (const p of touched)
@@ -214,6 +230,8 @@ export function createRegions(state){
         closedPages,
         forgetClosed,
         copiesWanted,
+        stopsIn,
+        regrowWanted,
         byPage,
         GRANULES,
         countExtents,

@@ -111,7 +111,7 @@ export function createRelink(state){
     const { codeBase, emitLayout, entries, formHere, formOptions, found, layout, ramOf, read,
         settings, table, view } = /** @type {import('./state.js').Base} */ (state);
     const { CALL_SITES_CAP, applyRelink, byPage, copiesWanted, counts, emitCache, emitOptions,
-        finishBatch, forgetClosed, formableFrom, freeTranslator, logOf, placedLive,
+        regrowWanted, finishBatch, forgetClosed, formableFrom, freeTranslator, logOf, placedLive,
         precisionFlags, precisionJob, recordAt, regions, stamp, storeVersionFor, translatorReady
     } = rt;
     /** By the address of an indirect call in translated code, its targets sampled and how
@@ -771,6 +771,52 @@ export function createRelink(state){
     };
 
     /**
+     * The regions whose stops the program went on to run hot (`regrowWanted`), formed again
+     * as new ones are, the code that ran now in, and published over the ones they replace.
+     *
+     * @param {any} store
+     * @returns {boolean} whether a batch was taken this call
+     */
+    const regrowStep = store=>{
+        const formed = [];
+        const until = rt.holding() ? performance.now() + rt.creditNow() : Infinity;
+        for (const record of regrowWanted)
+        {
+            if (formed.length > 0 && performance.now() >= until)
+            {
+                break;
+            }
+            regrowWanted.delete(record);
+            if (!regions.has(record))
+            {
+                continue;
+            }
+            const region = rt.formNew(record.entry, record.entryTop, undefined, record.targets);
+            if (region.hash === record.hash)
+            {
+                continue;
+            }
+            formed.push({ region, entryTop: record.entryTop, stamp: stamp(region.pages),
+                cached: null, ...precisionFlags(region, record.entryTop), loose: rt.loose,
+                wrapped: !rt.readsChecked,
+                checked: record.checked === true, copies: record.copies === true,
+                replaces: record,
+                ...(record.targets === undefined ? {} : { targets: record.targets }) });
+            if (formed.length >= settings.batchRegions)
+            {
+                break;
+            }
+        }
+        if (formed.length === 0)
+        {
+            return false;
+        }
+        counts.regrown += formed.length;
+        finishBatch(formed, store);
+        return true;
+    };
+
+    /**
      * Running regions formed again from a copy of their pages and emitted
      * into one module -- on the worker if there is one -- which takes their
      * table indices and entries over when it comes back (`applyRelink`).
@@ -831,5 +877,6 @@ export function createRelink(state){
         sampleCalls,
         reformStep,
         copiesStep,
+        regrowStep,
     };
 }

@@ -213,6 +213,7 @@ export function createDiagnostics(state){
         formedApart: 0,
         onceStops: 0,
         unrunStops: 0,
+        regrown: 0,
         formedBlocks: 0,
         formedHeld: 0,
         // A changed record by why (`accepted`): formed as it says with other
@@ -734,6 +735,8 @@ export function createDiagnostics(state){
             onceStops: counts.onceStops,
             // Code new regions did not take in because it never ran (`unrunStops`).
             unrunStops: counts.unrunStops,
+            // Regions formed again with code they had stopped at, once it ran hot.
+            regrown: counts.regrown,
             formedHeld: { blocks: counts.formedBlocks, held: counts.formedHeld },
             overlap: overlapOf(rt.regions),
             queueEvictions: counts.queueEvictions,

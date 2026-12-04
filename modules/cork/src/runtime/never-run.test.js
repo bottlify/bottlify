@@ -37,12 +37,16 @@ const F_CODE = [0x85, 0xc0, 0x75, 0x06, ...call(F + 4, H), 0xc3, ...call(RARE, G
 const H_CODE = [0x43, 0xc3];
 const G_CODE = [0x83, 0xc3, 0x64, 0xc3];
 
-/** @param {Record<string, unknown>} config */
-async function run(config){
+// MAIN2: as MAIN, then 200 calls more with eax = 1, each taking RARE
+const MAIN2_CODE = [0xb9, ...le32(200), 0x31, 0xc0, ...call(MAIN + 7, F), 0x49, 0x75, 0xf6,
+    0xb9, ...le32(200), 0x31, 0xc0, 0x40, ...call(MAIN + 23, F), 0x49, 0x75, 0xf5, 0xf4];
+
+/** @param {Record<string, unknown>} config @param {number[]} [main] */
+async function run(config, main = MAIN_CODE){
     const m = createMachine({ ramSize: 4 << 20, config: { hashSlots: 1 << 12, ...config } });
     try
     {
-        m.load(MAIN, MAIN_CODE);
+        m.load(MAIN, main);
         m.load(F, F_CODE);
         m.load(H, H_CODE);
         m.load(G, G_CODE);
@@ -51,7 +55,9 @@ async function run(config){
         const stop = await m.run({ maxInstructions: 100_000 });
         return { stop: stop.reason, ebx: m.reg('ebx'),
             rare: m.runtime.entryOf(RARE, 0) >= 0, g: m.runtime.entryOf(G, 0) >= 0,
-            f: m.runtime.entryOf(F, 0) >= 0 };
+            f: m.runtime.entryOf(F, 0) >= 0,
+            regrown: /** @type {any} */ (m.diagnostics()).regrown,
+            exits: /** @type {any} */ (m.diagnostics()).exits.untranslated };
     }
     finally
     {
@@ -68,6 +74,16 @@ test('a branch target and a callee that never ran are neither formed in nor batc
     assert.ok(formed.f, 'the hot function is translated');
     assert.equal(formed.rare, false, 'its branch that never ran is a way out');
     assert.equal(formed.g, false, 'the callee only that branch calls is not batched');
+});
+
+test('a stop that runs hot is formed into the region that stopped there, once', async()=>{
+    const formed = await run({}, MAIN2_CODE);
+    const interpreted = await run({ translate: false }, MAIN2_CODE);
+    assert.equal(formed.stop, 'halt');
+    assert.equal(formed.ebx, interpreted.ebx);
+    assert.equal(formed.ebx, 200 + 200 * 100);
+    assert.equal(formed.regrown, 1, 'the region formed again with the code it stopped at');
+    assert.ok(formed.exits < 200, `${formed.exits} exits: the calls stop leaving once it is in`);
 });
 
 test('the stops of code that never ran re-form the same region from its record', ()=>{
