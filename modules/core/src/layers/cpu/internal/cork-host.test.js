@@ -534,6 +534,18 @@ test('an ask of another executor the handler puts off is asked again at the gues
         `the guest went on between asks: ${asked}`);
 });
 
+test('a process of several executors translates on its own executor for the shared layout, and'
+    + ' one alone for its own', ()=>{
+    // One translation for every executor of the process: the process's own made
+    // its own, and code run there and on another executor was translated twice.
+    const several = host({ executors: 2 });
+    assert.equal(/** @type {any} */ (several.cork().diagnostics()).emitLayout,
+        engine.sharedLayout(several.stateLayout()).id);
+    const alone = host();
+    assert.equal(/** @type {any} */ (alone.cork().diagnostics()).emitLayout,
+        alone.stateLayout().id, 'one executor keeps its constant addresses');
+});
+
 test('a translated loop that stores nothing sees the interrupt word another thread stores, and'
     + ' leaves at its next back edge', async()=>{
     // The word is read with a plain load (`spentTest`): a compiler that took it

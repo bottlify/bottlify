@@ -607,6 +607,9 @@ export function createDiagnostics(state){
             chargeRefused: counts.chargeRefused,
             overdrawnBytes: counts.overdrawnBytes,
             broughtBack: counts.broughtBack,
+            // The id of the layout translations are made for: the process's shared one
+            // on every executor of a process of several.
+            emitLayout: emitLayout.id,
             // The function table's length: what the regions' indices span.
             tableSize: table ? table.length : 0,
             entries: table ? entries.hashed() : entries.count(),

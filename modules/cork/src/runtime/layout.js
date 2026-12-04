@@ -986,10 +986,8 @@ export function sharedLayout(layout){
             fields[name] -= statePageOf(layout);
         }
     }
-    // The other executors are not interrupted: the process ends a chain of
-    // their slices at a slice's end (`goOn`), and their back edges stay as
-    // one executor's are.
-    delete fields.interrupt;
+    // The interrupt word stays, from each executor's state base: the process's
+    // own executor runs this layout too, and the others' words are never stored.
     fields.pageFlags = pageFlagsAt(layout);
     fields.codeRanges = codeRangesAt(layout);
     fields.used = usedAt(layout);

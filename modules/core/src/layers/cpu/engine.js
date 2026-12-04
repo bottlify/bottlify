@@ -677,6 +677,8 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [evictedColdBytes]  Their wasm bytes.
  * @property {number} [evictedRegions]  Their regions.
  * @property {number} [broughtBack]  Regions of those published again (from the store).
+ * @property {string} [emitLayout]  The id of the layout translations are made for: the
+ *     process's shared one on every executor of a process of several.
  * @property {number} [crossingsAll]  Crossings out of placed modules since the start,
  *     modules gone included (`crossings` counts the running ones only).
  * @property {number} [gathers]  Gatherings of the hottest regions into one module.
