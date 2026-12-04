@@ -18,6 +18,9 @@ import { decodeShellLink, encodeShellLink, SW_SHOWMAXIMIZED } from '../common/sh
 import { listBytes } from './namespace.js';
 import { guestOver } from '../common/guest.fixture.js';
 
+/** IShellLinkDataList, restated so a wrong one in the module cannot hide. */
+const IID_ISHELL_LINK_DATA_LIST = '{45E2B4AE-B1C3-11D0-B92F-00A0C90312E1}';
+
 const S_OK = 0x00000000;
 const S_FALSE = 0x00000001;
 const E_FAIL = 0x80004005 | 0;
@@ -39,14 +42,19 @@ const SAVED_AT = Date.UTC(2004, 5, 15, 12, 30, 0);
 /** A bump allocator standing in for the task heap a GetCurFile string comes from. */
 function fakeHeap(base = 0x8000){
     let next = base;
+    /** The blocks handed out and not given back, by address: their sizes. */
+    const live = new Map();
     return {
+        live,
         /** @param {number} bytes */
         allocate(bytes){
             const at = next;
             next += Math.max(8, bytes);
+            live.set(at, bytes);
             return at;
         },
-        free: ()=>true,
+        /** @param {number} at */
+        free: at=>live.delete(at),
         block: ()=>null,
         resize: ()=>false,
     };
@@ -103,6 +111,8 @@ function setup(){
         guest: guestOver(bytes),
         /** @param {number} size */
         allocate: size=>heap.allocate(size),
+        /** @param {number} at */
+        free: at=>void heap.free(at),
         files: {
             /** @param {string} path */
             stat: path=>{
@@ -191,7 +201,7 @@ function setup(){
     const fns = createOleFunctions(oleHost);
 
     return Object.assign(fixture, {
-        bytes, volume, directories, reported, created, fns, registry,
+        bytes, volume, directories, reported, created, fns, registry, heap,
         /** @param {number} address @param {string} text */
         putAnsi(address, text){
             for (let at = 0; at < text.length; at++)
@@ -790,3 +800,36 @@ test('Save and Load share with the opens already there, and say when one bars th
     assert.equal(call(object, IID_IPERSIST_FILE, 'Save', [STR, 1]), 0x80070020 | 0);
     assert.equal(call(object, IID_IPERSIST_FILE, 'Load', [STR, 0]), 0x80070020 | 0);
 });
+
+test('the id list and a data block a link is given are kept in the heap, and go with the link',
+    ()=>{
+        // The shell keeps them in the process's heap; a host buffer would hold
+        // the program's bytes a second time.
+        const fx = setup();
+        const object = createLink(fx);
+        const list = listBytes('C:\\Games\\game.exe');
+        fx.bytes.set(list, 0x4800);
+        const before = new Set(fx.heap.live.keys());
+        assert.equal(call(object, IID_ISHELL_LINK_A, 'SetIDList', [0x4800]), S_OK);
+        const listBlock = [...fx.heap.live].find(([at, size])=>!before.has(at)
+            && size === list.length);
+        assert.ok(listBlock, 'the list in a block of its own');
+        assert.deepEqual([...fx.bytes.subarray(listBlock[0], listBlock[0] + list.length)],
+            [...list]);
+        fx.bytes.fill(0, 0x4800, 0x4800 + list.length);
+        assert.equal(call(object, IID_ISHELL_LINK_A, 'GetIDList', [0x3000]), S_OK);
+        const copy = fx.u32(0x3000);
+        assert.deepEqual([...fx.bytes.subarray(copy, copy + list.length)], [...list],
+            'handed back from where it is kept');
+
+        const block = 0x4c00;
+        fx.bytes.set([16, 0, 0, 0, 0x03, 0, 0, 0xa0, 1, 2, 3, 4, 5, 6, 7, 8], block);
+        assert.equal(call(object, IID_ISHELL_LINK_DATA_LIST, 'AddDataBlock', [block]), S_OK);
+        const dataBlock = [...fx.heap.live].find(([at, size])=>!before.has(at) && size === 16);
+        assert.ok(dataBlock, 'the data block in a block of its own');
+        assert.equal(fx.u32(dataBlock[0] + 8), 0x04030201);
+
+        object.lastRelease?.();
+        assert.equal(fx.heap.live.has(listBlock[0]), false, 'the list goes with the link');
+        assert.equal(fx.heap.live.has(dataBlock[0]), false, 'and the data block');
+    });

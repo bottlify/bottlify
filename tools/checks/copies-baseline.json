@@ -10,9 +10,6 @@
   "layers/graphics/seam/privatedata.js": {
    "read kept": 1
   },
-  "layers/win32/advapi32/crypto.js": {
-   "read kept": 3
-  },
   "layers/win32/advapi32/named-security.js": {
    "read kept": 1
   },
@@ -21,9 +18,6 @@
   },
   "layers/win32/comctl32/imagelist.js": {
    "read kept": 2
-  },
-  "layers/win32/comctl32/tab.js": {
-   "read kept": 1
   },
   "layers/win32/crypt32/certificates.js": {
    "read handed": 1
@@ -92,20 +86,8 @@
   "layers/win32/setupapi/functions.js": {
    "read handed": 1
   },
-  "layers/win32/shell32/extras.js": {
-   "read kept": 1
-  },
-  "layers/win32/shell32/shelllink.js": {
-   "read kept": 1
-  },
   "layers/win32/shlwapi/datablocks.js": {
    "read handed": 1
-  },
-  "layers/win32/windowscodecs/functions.js": {
-   "read kept": 1
-  },
-  "layers/win32/windowscodecs/objects.js": {
-   "read kept": 1
   },
   "layers/win32/wininet/functions.js": {
    "read handed": 2
