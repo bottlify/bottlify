@@ -73,6 +73,9 @@ program never maps:
 Memory addressed from its start is shorter machine code: on ARM a load of the program's memory
 is one instruction, where an offset of 64 KiB took two more. A program that may use its first
 64 KiB gets cork's own default instead: its address `a` at `0x10000 + a`, the state below it.
+Where the program's addresses go through a frame table to a RAM (Bottlify's default for a
+32-bit program), its state page lies past the RAM before its tables (`ownLayout`'s `stateAt`),
+its own range, and nothing of cork's lies in the program's space.
 
 ## Functions cork knows by their bytes
 

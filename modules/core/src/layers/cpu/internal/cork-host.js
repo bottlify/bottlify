@@ -446,7 +446,13 @@ export function createCorkHost(config){
     // such choice keeps its own.
     // A wide window (`wideWindow`, 8 or 16 GiB, cork's `wideLayout`): the guest's RAM a
     // memory64 memory of its own, the code in the 4 GiB block from `codeBase`.
+    // A space larger than the RAM (`space`): the state page past the RAM with the
+    // tables, the process's own range, so nothing of the engine's lies in the RAM
+    // or the guest's space - a memory whose RAM another process shares holds it.
+    const stateAt = !long && space > memorySize && config.engineArea === undefined
+        && typeof engine.mapFrame === 'function' ? memorySize : undefined;
     const layoutOptions = { ramSize: memorySize, processors: executors, ramBase: 0,
+        ...(stateAt === undefined ? {} : { stateAt }),
         ...(long ? { bits } : {}),
         ...(long && wideWindow !== undefined ? { window: wideWindow, codeBase } : {}),
         ...(corkConfig?.hashSlots ? { hashSlots: corkConfig.hashSlots } : {}) };
@@ -460,8 +466,9 @@ export function createCorkHost(config){
     // The guest's addresses the state page and the wasm interpreter's statics
     // past it hold: closed to the program for good. Its first page stays open,
     // where a read through a null pointer finds zeroes as on a page nobody
-    // maps, and so does the rest of the range, as the program's.
-    const enginePages = own.ramBase === 0
+    // maps, and so does the rest of the range, as the program's. None where the
+    // state page lies past the RAM.
+    const enginePages = own.ramBase === 0 && own.regs < memorySize
         ? { from: own.regs, to: own.regs + WASM_INTERPRETER_STATICS_AT + WASM_INTERPRETER_STATICS }
         : { from: 0, to: 0 };
     /** Whether the engine holds a guest address. @param {number} address */
@@ -702,13 +709,13 @@ export function createCorkHost(config){
                 : cacheShare(translationZone - engineBytes, executors, executor));
     /**
      * The engine's bytes executor `index` keeps, [from, to): the first's tables
-     * and what lies past them (its state page is in the guest's first 64 KiB),
-     * another's state page, tables and past.
+     * and what lies past them, its state page with them where that is past the RAM
+     * (else in the guest's first 64 KiB), another's state page, tables and past.
      *
      * @param {number} index
      */
     const executorRange = index=>(index === 0
-        ? { from: own.tables, to: firstPages * 65536 }
+        ? { from: stateAt ?? own.tables, to: firstPages * 65536 }
         : { from: executorBase(index), to: executorBase(index) + executorPages * 65536 });
     /** The record the executors keep together, empty for a process on one. */
     const sharedRange = sharedAt < 0 ? { from: 0, to: 0 }
@@ -2515,8 +2522,11 @@ export function createCorkHost(config){
         halted = false;
         if (!entered)
         {
-            setEip(long ? Number(ramData.getBigUint64(ramOffset(entryVector), true))
-                : ramData.getUint32(ramOffset(entryVector), true));
+            // Through the frame table, as every host read: the vector's frame need not
+            // lie at its own place in the RAM.
+            const vector = ramOffset(placed(entryVector));
+            setEip(long ? Number(ramData.getBigUint64(vector, true))
+                : ramData.getUint32(vector, true));
         }
         let remaining = maxInstructions;
         let ran = 0;

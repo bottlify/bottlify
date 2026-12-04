@@ -294,6 +294,9 @@ export const WRAP_SLACK = 2 * PAGE;
  *     a field only past one, so one processor's layout, and its translations, are
  *     what they were;
  *     `ramBase`: `PAGE` (the default) or 0;
+ *     `stateAt`: with `ramBase` 0, where the state page lies, a multiple of `PAGE` past the
+ *     RAM, the tables a page past it unless `tablesAt` says: a process's own range of a
+ *     memory several processes' RAM is one of, its guest's space all the guest's;
  *     `bits`: 64 for long mode's state block (`longLayout`);
  *     `tablesAt`: where the tables lie, a multiple of `PAGE`, when not past RAM -- inside
  *     the guest's space, in a range the host keeps from it, so the memory need not reach
@@ -310,8 +313,14 @@ export const WRAP_SLACK = 2 * PAGE;
  * @returns {import('../../../core/src/layers/cpu/engine.js').StateLayout}
  */
 export function ownLayout({ ramSize, hashSlots = Tables.HASH_SLOTS, processors = 1,
-    ramBase = PAGE, bits = 32, tablesAt, ramFloor, window = WINDOW, codeBase = 0, far })
+    ramBase = PAGE, bits = 32, tablesAt, ramFloor, window = WINDOW, codeBase = 0, far, stateAt })
 {
+    if (stateAt !== undefined && (bits !== 32 || ramBase !== 0 || ramFloor !== undefined
+        || stateAt % PAGE !== 0 || stateAt < ramSize))
+    {
+        throw new Error(`cork: a state page at ${stateAt}, not a page past the RAM of a 32-bit`
+            + ' layout whose RAM is at 0 and does not grow');
+    }
     if (far !== undefined && (bits !== 64 || far % 4096 !== 0 || far <= 0))
     {
         throw new Error(`cork: a far table at ${far}, not on a page of a long mode layout`);
@@ -345,7 +354,7 @@ export function ownLayout({ ramSize, hashSlots = Tables.HASH_SLOTS, processors =
     {
         throw new Error(`cork: guest RAM at ${ramBase}, not at 0 or one page in`);
     }
-    const state = ramBase === 0 ? LOW_STATE : 0;
+    const state = stateAt ?? (ramBase === 0 ? LOW_STATE : 0);
     if (bits === 64)
     {
         if (processors > 1 && window !== WINDOW)
@@ -393,7 +402,7 @@ export function ownLayout({ ramSize, hashSlots = Tables.HASH_SLOTS, processors =
         stackRoom: state + 504,
         // Past the state block, so a thread switch does not carry it.
         nanFirst: state + 1024,
-        tables: tablesAt ?? ramBase + ramSize,
+        tables: tablesAt ?? (stateAt === undefined ? ramBase + ramSize : stateAt + PAGE),
         ...ramFloor === undefined ? {} : { ramFloor, wrap: state + WRAP_WORD },
         // The entry hash's slot is the top bits of eip times the golden ratio,
         // as many as the hash has slots for.

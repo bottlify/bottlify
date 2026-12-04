@@ -112,7 +112,13 @@ Calls between the guest and our Windows stay as they are: a guest-to-host call r
 bytes in place through the guest port (K4); no copy is needed for that, only for what a device must
 hold (the GPU's own textures).
 
-## One RAM for the run (plan, no code; 2026-12-04)
+## One RAM for the run (plan, partly done; 2026-12-04)
+
+Order agreed with the owner: frames given back (mmu.md B2) and the space the 32-bit default
+(B7's first half) first, done; then a process's own range past the RAM (below, step 1 of the
+order, done: `ownLayout`'s `stateAt` puts executor 0's state page past the RAM before its tables,
+so nothing of the engine's lies in the RAM; the entry vector, read past the frame table, is read
+through it now); then one frame allocator for the run; the run cache waits on the owner.
 
 Weighed (Doom 3's demo in play, the stand, 180 s, `--watch-buffers`, worker heaps): the guest
 memory 512 MiB (the guest given 234 of it); the run cache 260 MiB, a memory of its own beside it,

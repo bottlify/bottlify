@@ -312,8 +312,10 @@ for (const [tier, cork] of /** @type {[string, any][]} */ ([
         assert.equal(h.back(0x40010000, 0x40020000), true);
         assert.equal(h.back(0x40000000, 0x40010000), true);
         assert.notEqual(h.placed(0x40010000), h.placed(0x40000000) + 0x10000, 'apart');
-        // The code's frame declared before the host writes it, as every region is.
+        // The code's frame and the entry vector's declared before the host writes
+        // them, as every region is.
         assert.equal(h.back(0x20000, 0x30000), true);
+        assert.equal(h.back(0, 0x10000), true);
         load(h, 0x20000, [0xbb, 0, 0, 0, 0x40, 0xb9, 0x80, 0x1a, 0x06, 0,
             0x89, 0x8b, 0, 1, 0, 0, 0x8b, 0x83, 0, 1, 0, 0, 0x49, 0x75, 0xf1,
             0xb8, 0x44, 0x33, 0x22, 0x11, 0x89, 0x83, 0xfe, 0xff, 0, 0, 0x8b, 0x93, 0xfe, 0xff,
@@ -433,6 +435,25 @@ test('a space larger than the RAM refuses a host write into a frame not backed, 
     assert.throws(()=>h.writePhysical(0x40000000, Uint8Array.of(1)), /no region holds/,
         'zeroes gave no frame');
     assert.deepEqual([...h.readPhysical(0x4001fff0, 4)], [0, 0, 0, 0], 'the backed one zeroed');
+});
+
+// The RAM is the guest's alone: the state page lies past it with the tables, the
+// process's own range, so another process's RAM may be the same memory (one RAM for the
+// run). Nothing of the engine's is backed in the guest's space or takes a frame of it.
+test('a space larger than the RAM keeps the engine\'s state past the RAM, none of it in the'
+    + ' guest\'s space', ()=>{
+    const h = host({ space: 2 ** 31, executors: 2 });
+    const layout = h.stateLayout();
+    assert.ok(layout.regs >= MEMORY && layout.tables > layout.regs, `state at ${layout.regs}`);
+    assert.throws(()=>h.writePhysical(0x1000, Uint8Array.of(1)), /no region holds/,
+        'the guest\'s first frame is no one\'s until it is given');
+    assert.equal(h.back(0, 0x10000), true);
+    assert.equal(h.placed(0x1000), 0x1000, 'the RAM\'s first frame was free for it');
+    // mov eax, 7; hlt - on the state past the RAM.
+    assert.equal(h.back(0x20000, 0x30000), true);
+    load(h, 0x20000, [0xb8, 7, 0, 0, 0, 0xf4]);
+    h.runSlice(100);
+    assert.equal(h.readReg32('eax'), 7);
 });
 
 // A frame the guest holds no longer goes back to the RAM's frames: unmapped at once,
