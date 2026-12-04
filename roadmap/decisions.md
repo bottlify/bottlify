@@ -2906,3 +2906,17 @@ it ran on another executor a second time: in Doom 3's demo 78 % of one layout's 
 104 698) were translated under the other as well, guest code 3.48 times over against 2.0 inside a
 layout. The owner's ruling (2026-12-04): the translations' weight decides, not their speed. A
 process of one executor keeps its own layout as before. *2026-12-04.*
+
+**A297. A space runs its translations with loose stacks off (temporary).** A loose module
+(`looseStacks`, the default) leaves an access through esp untested and adds one delta for the
+whole stack, B13's run. Under frames at their own place a delta never loaded is 0 and right; in a
+space whose memory grows with the frames given (one-machine-buffer.md, stage 1) the frames lie
+anywhere, and such paths read and write elsewhere. Three were found by Doom 3's demo and cxxeh;
+two are fixed with a gate over moved frames (`emit/frames.itest.js`, the loose stack's kinds): a
+window a block's entry tests again judged by the register holding it, not the group it stands
+for (an `alloca`), and esp at its stack's top loading the delta of the frame past it. The third
+is open: in a 512 MB bottle, loose stacks on, the demo stops at its session's start with
+"idLexer::LoadMemory: another script already loaded" (a C++ exception, about 200 s in); off, it
+plays. Both thread stacks are one run of frames from start to end, so B13 holds. This bridge
+goes when that path has a kind in the gate and a fix. Its cost in speed is not measured.
+*2026-12-04.*

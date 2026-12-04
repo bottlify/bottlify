@@ -509,7 +509,7 @@ for (const word of /** @type {const} */ ([4, 8]))
 }
 
 /**
- * Loose stacks' gate: every kind of access a loose module
+ * Loose stacks' gate (decisions.md A297): every kind of access a loose module
  * leaves untested through the stack - a run of pushes and pops, esp plus a displacement,
  * a frame off ebp moved from esp in branches entered both ways, a call and its return, a
  * push from esp at its stack's top, the other instructions that reach the stack, a block
