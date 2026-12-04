@@ -68,7 +68,6 @@
     "src/host/sound-meter.js",
     "src/icon.js",
     "src/iso.js",
-    "src/layers/audio/asi/minimp3.LICENSE",
     "src/layers/audio/output/mix.js",
     "src/layers/bridge/com-seam.js",
     "src/layers/cpu/internal/record-frame.js",

@@ -32,16 +32,20 @@ rebuilding it needs only Docker.
 
 FFmpeg's full license text is in that tree (`COPYING.LGPLv2.1`).
 
-## minimp3: MPEG Layer 3 audio decoding
+## MPEG audio layer III tables: transcribed through FFmpeg
 
-- Source: minimp3 by lieff, https://github.com/lieff/minimp3, compiled to WebAssembly by the
-  npm package `minimp3-wasm` 0.1.0 (https://github.com/bashi/minimp3-wasm)
-- Distributed artifact: that package's `dist/decoder.opt.wasm`, unmodified (SHA-256
-  `3fea18c86778b24306c9f184cba41df3c7dd0ab8e49e70416ba21ae6e696e55c`), embedded as base64 in
-  `modules/core/src/layers/audio/asi/minimp3.wasm.js`; the code that drives it,
-  `minimp3.js` beside it, is original work under the MPL
-- License: minimp3 is CC0-1.0 (public domain dedication); the WebAssembly build is Apache-2.0,
-  whose full text is `modules/core/src/layers/audio/asi/minimp3.LICENSE`
+- What: the Huffman code tables (ISO/IEC 11172-3, Table B.7) and the synthesis window D[]
+  coefficients in `modules/core/src/layers/audio/asi/layer3-tables.js`, numbers the standard
+  defines, transcribed from FFmpeg n4.2's `libavcodec/mpegaudiodectab.h` and
+  `mpegaudiodsp_data.c` because the standard's text was not at hand; the decoder around them is
+  original work under the MPL
+- Source: https://github.com/FFmpeg/FFmpeg at tag `n4.2`
+- License of the files they were read from: LGPL-2.1-or-later
+
+The tables are checked against the standard's own properties (each Huffman table a complete
+prefix code) and against another decoder's output (`layer3.test.js`). Whether numbers a standard
+defines carry the license of the file they were copied from is open; the entry records where
+they came from.
 
 ## Microsoft Root Authority certificate: the default Authenticode trust anchor
 

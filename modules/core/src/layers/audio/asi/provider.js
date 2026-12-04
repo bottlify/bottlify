@@ -15,17 +15,16 @@
  * and the data subtypes are what the library compares against, so they are
  * the ones the redistributable decoder registers, not ones chosen here.
  *
- * The decoding happens on the host. A stream is read through the fetch
- * callback as the library asks for samples, cut into frames, and each frame is
- * handed to the decoder as it arrives. A decoder that answers in the call --
- * the ordinary one -- has every fed frame's samples ready before the request
- * that read it returns, which is how the real provider behaves; a decoder that
- * answers later leaves a request that ran ahead of it waiting rather than
- * answering short, and that wait is counted, because it holds the guest
- * thread and whatever lock the library took before asking.
+ * The decoding happens on the host, in place: the library's fetch callback
+ * reads the stream straight into a window in a region of guest memory the
+ * stream owns, each frame is decoded from there when its samples are asked
+ * for, into the same region, and handed to the program's buffer from there.
+ * Nothing of the stream is held outside the guest's memory, and no more of
+ * it than one frame's samples, the decoder's state and the window.
  */
 
 import { id3Length, parseFrameHeader, scanFrames } from './mp3.js';
+import { decodeLayer3Frame, resetLayer3, LAYER3_STATE_BYTES } from './layer3.js';
 import { wholeAddress } from '../../../system/address.js';
 import { utf8 } from '../../../system/text.js';
 
@@ -88,22 +87,21 @@ const DLL_PROCESS_DETACH = 0;
 
 /** A RIB_INTERFACE_ENTRY: type, name, token, subtype. */
 const ENTRY_SIZE = 16;
-/** Compressed bytes are fetched through the guest this many at a time. */
+/** Compressed bytes are fetched through the guest at most this many at a time. */
 const FETCH_CHUNK = 0x10000;
 /** How far into a stream the first frame is looked for before giving up on it. */
 const OPEN_PROBE_BYTES = 0x40000;
+/** The most samples one frame holds: MPEG-1, two channels. */
+const FRAME_SAMPLES = 1152 * 2;
 /**
- * Frames decoded ahead of what the library has taken.
- *
- * The decoder answers on its own schedule -- measured at up to a second
- * between an output and the next while a title starts -- and a request that
- * finds nothing decoded holds the guest thread, and with it whatever lock that
- * thread took before asking, until the output arrives. A lead is decoded before
- * a stream is handed over and kept in front of the position, so the ordinary
- * request is answered from what is already here and the guest waits only when
- * the decoder has fallen this far behind.
+ * A stream's region: one frame's samples, the decoder's state, and a window
+ * of the compressed stream - a frame and the next header, and room to search.
  */
-const LEAD_FRAMES = 8;
+const REGION_BYTES = 0x8000;
+const PCM_AT = 0;
+const STATE_AT = FRAME_SAMPLES * 2;
+const WINDOW_AT = STATE_AT + LAYER3_STATE_BYTES;
+const WINDOW_BYTES = REGION_BYTES - WINDOW_AT;
 
 /**
  * @typedef {Object} TableEntry
@@ -162,15 +160,19 @@ const STREAM_TABLE = [
 
 /**
  * @typedef {Object} ProviderHost
- * @property {(address: number, length: number) => Uint8Array} readMemory
+ * @property {(address: number, length: number) => Uint8Array} readMemory  a copy
+ * @property {(address: number, length: number) => Uint8Array} window
+ *           The guest's bytes in place, valid until guest code runs again.
  * @property {(address: number, bytes: Uint8Array) => void} writeMemory
- * @property {(bytes: number) => number} allocate
+ * @property {(bytes: number, alignment?: number) => number} allocate
+ * @property {(address: number) => void} free
  * @property {(entry: number, args: number[], thread: any) => Promise<number>} callGuest
  * @property {() => any} currentThread
  * @property {(library: string, name: string) => number | null} resolveImport
  *           An export's guest address, of the sound library or of this provider.
- * @property {import('./mp3.js').Decoder} decoder
+ * @property {typeof decodeLayer3Frame} [decode]  a test's stand-in for the decoder
  * @property {(text: string) => void} [warn]
+ * @property {(text: string) => void} [lose]  something the program made that did not happen
  */
 
 /**
@@ -178,23 +180,23 @@ const STREAM_TABLE = [
  * @property {number} handle
  * @property {number} user
  * @property {number} fetch          the library's fetch callback
- * @property {number} totalSize      what the library said at open; advisory, see readMore
- * @property {Uint8Array} input      compressed bytes read so far
- * @property {number} inputAt        how many of them
+ * @property {number} totalSize      what the library said at open; advisory, see readOnce
+ * @property {number} region         its guest region: samples, decoder, input window
+ * @property {number} base           the stream offset of the window's first byte
+ * @property {number} filled         bytes in the window
+ * @property {number} scannedAt      where in the window the frame scan resumes
+ * @property {boolean} tagChecked    whether an ID3 tag at the front has been looked for
+ * @property {number} discard        bytes of the next reads to drop: an ID3 tag's rest
  * @property {boolean} inputDone     the callback had nothing more
- * @property {number} scannedAt      where the frame scan resumes
- * @property {number} discard        bytes of the next reads to drop: the library
- *                                   re-serves them after a seek back into what is held
- * @property {import('./mp3.js').Frame[]} frames
+ * @property {number} furthest       the furthest stream offset read
  * @property {import('./mp3.js').FrameHeader} first
- * @property {import('./mp3.js').DecoderStream} decoder
- * @property {number} fed            samples (all channels) the fed frames hold
- * @property {Int16Array} pcm        every decoded sample, interleaved
- * @property {number} decoded        samples (all channels) decoded so far
- * @property {boolean} flushing
+ * @property {number} frameOffset    the stream offset of the frame whose samples are held
+ * @property {number} pcmCount       samples (all channels) held
+ * @property {number} pcmAt          the next of them to hand over
+ * @property {number} frames         frames decoded
+ * @property {number} silent         of them, decoded as silence
  * @property {boolean} done          nothing more will be decoded
- * @property {number} position       the next sample (all channels) to hand over
- * @property {(() => void)[]} waiting
+ * @property {Promise<unknown> | null} busy  the request being answered, which the next waits for
  * @property {Map<number, number>} preferences
  */
 
@@ -202,7 +204,9 @@ const STREAM_TABLE = [
  * @param {ProviderHost} host
  */
 export function createMp3Provider(host){
-    const { readMemory, writeMemory, allocate, callGuest, currentThread, resolveImport } = host;
+    const { readMemory, window, writeMemory, allocate, free, callGuest, currentThread,
+        resolveImport, lose } = host;
+    const decode = host.decode ?? decodeLayer3Frame;
 
     /** Where the strings and tables live, once something needed them. */
     /** @type {{ codec: number, stream: number, names: Map<string, number> } | null} */
@@ -216,11 +220,9 @@ export function createMp3Provider(host){
     /** @type {Map<number, Stream>} */
     const streams = new Map();
     let nextHandle = 1;
-    let scratch = 0;
     let opens = 0;
     let failedOpens = 0;
     let samplesOut = 0;
-    let waits = 0;
     /**
      * The last few things the library asked, in order, so a stream that fell
      * silent can be read back to the request that ended it.
@@ -322,36 +324,36 @@ export function createMp3Provider(host){
         registered = up;
     };
 
-    /** Reads go one at a time: they share one buffer the guest writes into. */
-    let reading = Promise.resolve();
-
-    /** @param {Stream} stream */
-    const wake = stream=>{
-        const waiting = stream.waiting;
-        stream.waiting = [];
-        waiting.forEach(resolve=>resolve());
-    };
-
     /**
-     * Bytes up to the end of the frame being scanned plus the next header:
-     * an ID3 tag's header first, then the tag, then frame by frame. Where the
-     * bytes are not a frame the scan has to search, and a frame's worth is
-     * asked for.
+     * A stream's region as views over the guest's memory, made again at each
+     * use because guest code may run between two uses.
      *
      * @param {Stream} stream
      */
-    const askFor = stream=>{
+    const regionOf = stream=>{
+        const bytes = window(stream.region, REGION_BYTES);
+        return {
+            pcm: new Int16Array(bytes.buffer, bytes.byteOffset + PCM_AT, FRAME_SAMPLES),
+            state: bytes.subarray(STATE_AT, STATE_AT + LAYER3_STATE_BYTES),
+            input: bytes.subarray(WINDOW_AT, REGION_BYTES),
+        };
+    };
+
+    /**
+     * Bytes up to the end of the frame being scanned plus the next header: an
+     * ID3 tag's header first, then frame by frame. Where the bytes are not a
+     * frame the scan has to search, and a frame's worth is asked for.
+     *
+     * @param {Stream} stream @param {Uint8Array} input
+     */
+    const askFor = (stream, input)=>{
         const at = stream.scannedAt;
-        const held = stream.inputAt;
+        const held = stream.filled;
         /** @type {number} */
         let end;
-        if (at === 0 && held < 10)
+        if (!stream.tagChecked)
         {
             end = 10;
-        }
-        else if (at === 0 && id3Length(stream.input.subarray(0, held)) > 0)
-        {
-            end = id3Length(stream.input.subarray(0, held)) + 4;
         }
         else if (held < at + 4)
         {
@@ -359,15 +361,15 @@ export function createMp3Provider(host){
         }
         else
         {
-            const header = parseFrameHeader(stream.input.subarray(0, held), at);
+            const header = parseFrameHeader(input.subarray(0, held), at);
             end = header ? at + header.length + 4 : held + MAXIMUM_FRAME_SIZE;
         }
         return Math.min(FETCH_CHUNK, Math.max(1, end - held + stream.discard));
     };
 
     /**
-     * Reads the next piece of the stream through the library's fetch callback
-     * and feeds the decoder every frame that piece completes.
+     * Reads the next piece of the stream through the library's fetch callback,
+     * straight into the stream's input window in the guest.
      *
      * The size given at open is not a limit. The library was measured naming
      * its own read buffer there -- four kilobytes for a stream of megabytes --
@@ -391,12 +393,20 @@ export function createMp3Provider(host){
         {
             return;
         }
-        if (scratch === 0)
+        let { input } = regionOf(stream);
+        let ask = askFor(stream, input);
+        if (stream.filled + ask > WINDOW_BYTES && stream.scannedAt > 0)
         {
-            scratch = allocate(FETCH_CHUNK);
+            // What was scanned past is decoded or not audio: the window starts after it.
+            input.copyWithin(0, stream.scannedAt, stream.filled);
+            stream.base += stream.scannedAt;
+            stream.filled -= stream.scannedAt;
+            stream.scannedAt = 0;
         }
+        ask = Math.min(ask, WINDOW_BYTES - stream.filled);
         const read = (await callGuest(stream.fetch,
-            [stream.user, scratch, askFor(stream), -1], thread)) | 0;
+            [stream.user, stream.region + WINDOW_AT + stream.filled, ask, -1], thread)) | 0;
+        ({ input } = regionOf(stream));
         if (read <= 0)
         {
             stream.inputDone = true;
@@ -405,160 +415,112 @@ export function createMp3Provider(host){
         {
             const skip = Math.min(stream.discard, read);
             stream.discard -= skip;
-            const fresh = read - skip;
-            if (stream.inputAt + fresh > stream.input.length)
-            {
-                const grown = new Uint8Array(
-                    Math.max(stream.input.length * 2, stream.inputAt + fresh));
-                grown.set(stream.input.subarray(0, stream.inputAt));
-                stream.input = grown;
-            }
-            stream.input.set(readMemory(scratch + skip, fresh), stream.inputAt);
-            stream.inputAt += fresh;
+            input.copyWithin(stream.filled, stream.filled + skip, stream.filled + read);
+            stream.filled += read - skip;
+            stream.base += skip;
         }
-        const from = stream.scannedAt === 0 ? id3Length(stream.input.subarray(0, stream.inputAt))
-            : stream.scannedAt;
-        const scan = scanFrames(stream.input, from, stream.inputAt, stream.inputDone);
-        stream.scannedAt = scan.next;
-        for (const frame of scan.frames)
+        stream.furthest = Math.max(stream.furthest, stream.base + stream.filled);
+        if (!stream.tagChecked && (stream.filled >= 10 || stream.inputDone))
         {
-            stream.frames.push(frame);
-            if (stream.decoder)
+            stream.tagChecked = true;
+            const tag = id3Length(input.subarray(0, stream.filled));
+            if (tag > stream.filled)
             {
-                stream.decoder.feed(
-                    stream.input.slice(frame.offset, frame.offset + frame.header.length),
-                    frame.header);
-                stream.fed += frame.header.samples * frame.header.channels;
+                stream.discard = tag - stream.filled;
+                stream.base += stream.filled;
+                stream.filled = 0;
+            }
+            else
+            {
+                stream.scannedAt = tag;
             }
         }
     };
 
-    /** @param {Stream} stream @param {any} thread */
-    const readMore = (stream, thread)=>{
-        const run = reading.then(()=>readOnce(stream, thread));
-        reading = run.catch(()=>{});
-        return run;
-    };
-
     /**
-     * Opens the decoder for a stream whose first frame is known.
+     * The next frame the window holds whole and confirmed, decoded into the
+     * stream's samples; false when the window needs more of the stream first.
      *
      * @param {Stream} stream
      */
-    const startDecoding = stream=>{
-        stream.decoder = host.decoder.open(stream.first, samples=>{
-            if (stream.decoded + samples.length > stream.pcm.length)
-            {
-                const grown = new Int16Array(Math.max(stream.pcm.length * 2,
-                    stream.decoded + samples.length));
-                grown.set(stream.pcm);
-                stream.pcm = grown;
-            }
-            stream.pcm.set(samples, stream.decoded);
-            stream.decoded += samples.length;
-            wake(stream);
-        }, error=>{
-            fail(`decoding failed: ${error?.message ?? error}`);
-            stream.done = true;
-            wake(stream);
-        });
-        for (const frame of stream.frames)
+    const takeFrame = stream=>{
+        if (!stream.tagChecked)
         {
-            stream.decoder.feed(
-                stream.input.slice(frame.offset, frame.offset + frame.header.length), frame.header);
-            stream.fed += frame.header.samples * frame.header.channels;
+            return false;
         }
-    };
-
-    /**
-     * Frames decoded ahead of the position, for a decoder that has fallen
-     * behind what it was fed; one that answers as it is fed needs none.
-     *
-     * @param {Stream} stream
-     */
-    const leadSamples = stream=>(stream.decoded < stream.fed
-        ? LEAD_FRAMES * stream.first.samples * stream.first.channels : 0);
-
-    /**
-     * Parks the caller until the decoder has produced more, or the stream is
-     * over. Only a decoder that answers later ever brings a caller here: one
-     * that answers in the call has already produced everything it was fed.
-     *
-     * @param {Stream} stream
-     */
-    const waitForDecoder = stream=>
-        new Promise(resolve=>stream.waiting.push(()=>resolve(undefined)));
-
-    /**
-     * Waits until `target` samples have been decoded, or the stream is over.
-     *
-     * @param {Stream} stream @param {number} target
-     */
-    const decodedUpTo = async(stream, target)=>{
-        while (!stream.done && stream.decoded < target)
+        const { pcm, state, input } = regionOf(stream);
+        const scan = scanFrames(input, stream.scannedAt, stream.filled, stream.inputDone);
+        if (scan.frames.length === 0)
         {
-            await waitForDecoder(stream);
+            stream.scannedAt = scan.next;
+            return false;
         }
+        const { offset, header } = scan.frames[0];
+        if (!decode(state, input.subarray(offset, offset + header.length), pcm))
+        {
+            stream.silent++;
+            lose?.('a frame decoded as silence: its main data reaches back past what is held,'
+                + ' or its code is broken');
+        }
+        stream.frames++;
+        stream.frameOffset = stream.base + offset;
+        stream.scannedAt = offset + header.length;
+        stream.pcmCount = header.samples * header.channels;
+        stream.pcmAt = 0;
+        return true;
     };
 
     /**
-     * Makes `wanted` samples past the position available, or as many as the
-     * stream has: reading more input while the decoder has not been fed enough
-     * -- a lead past the request, so a decoder that answers later is also
-     * given what later requests are answered from -- flushing it once the
-     * input is spent, and waiting on it only when it has been fed enough and
-     * has not yet answered.
+     * Hands over up to `wanted` samples into `buffer`, decoding frames as the
+     * window holds them; answers how many, or null when the stream has to be
+     * read further before the request can be answered whole.
      *
-     * @param {Stream} stream @param {number} wanted @param {any} thread
+     * @param {Stream} stream @param {number} buffer @param {number} wanted
+     * @param {{ given: number }} progress
      */
-    const ensure = async(stream, wanted, thread)=>{
-        let parked = false;
-        while (!stream.done && stream.decoded - stream.position < wanted)
+    const handOver = (stream, buffer, wanted, progress)=>{
+        while (progress.given < wanted)
         {
-            if (stream.fed - stream.position < wanted + leadSamples(stream) && !stream.inputDone)
+            if (stream.pcmAt < stream.pcmCount)
             {
-                await readMore(stream, thread);
+                const count = Math.min(wanted - progress.given, stream.pcmCount - stream.pcmAt);
+                const { pcm } = regionOf(stream);
+                const samples = pcm.subarray(stream.pcmAt, stream.pcmAt + count);
+                writeMemory(buffer + progress.given * 2,
+                    new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength));
+                stream.pcmAt += count;
+                progress.given += count;
+                samplesOut += count;
                 continue;
             }
-            if (stream.inputDone && !stream.flushing)
+            if (stream.done || takeFrame(stream))
             {
-                stream.flushing = true;
-                try
+                if (stream.done)
                 {
-                    await stream.decoder.flush();
+                    break;
                 }
-                catch (e){
-                    fail(`decoding failed: ${e instanceof Error ? e.message : String(e)}`);
-                }
-                stream.done = true;
-                wake(stream);
                 continue;
             }
-            // Fed enough and not yet answered: a request parked here holds the
-            // guest thread, so each one is counted, once, however many times
-            // it is woken before it has what it asked for.
-            if (!parked)
+            if (!stream.inputDone)
             {
-                parked = true;
-                waits++;
+                return null;
             }
-            await waitForDecoder(stream);
+            stream.done = true;
         }
+        return progress.given;
     };
 
     /** @param {number} handle */
     const streamOf = handle=>streams.get(handle >>> 0) ?? null;
 
     /**
-     * The frame the stream's next sample belongs to, for the position it reports.
+     * The stream offset of the frame last decoded - before the first, of the
+     * first - for the position the library reads.
      *
      * @param {Stream} stream
      */
-    const frameAt = stream=>{
-        const perFrame = stream.first.samples * stream.first.channels;
-        const index = Math.min(stream.frames.length - 1, Math.floor(stream.position / perFrame));
-        return stream.frames[Math.max(0, index)];
-    };
+    const positionOf = stream=>(stream.frames > 0 ? stream.frameOffset
+        : stream.base + stream.scannedAt);
 
     /**
      * @param {Stream} stream @param {number} attrib
@@ -576,13 +538,13 @@ export function createMp3Provider(host){
             case ATTRIB.OUTPUT_SAMPLE_RATE: return first.sampleRate;
             case ATTRIB.OUTPUT_SAMPLE_WIDTH: return OUTPUT_SAMPLE_WIDTH;
             case ATTRIB.OUTPUT_CHANNELS: return first.channels;
-            case ATTRIB.POSITION: return frameAt(stream).offset;
+            case ATTRIB.POSITION: return positionOf(stream);
             case ATTRIB.PERCENT_DONE: {
                 // Against the size given when it is believable, else against
                 // what has been read, which is all that is known.
-                const whole = Math.max(stream.totalSize, stream.inputAt);
+                const whole = Math.max(stream.totalSize, stream.furthest);
                 return whole === 0 ? 0
-                    : Math.min(100, Math.floor(frameAt(stream).offset * 100 / whole));
+                    : Math.min(100, Math.floor(positionOf(stream) * 100 / whole));
             }
             case ATTRIB.MINIMUM_INPUT_BLOCK_SIZE: return MAXIMUM_FRAME_SIZE;
             case ATTRIB.MPEG_VERSION: return first.version === 2.5 ? 25 : first.version;
@@ -593,6 +555,13 @@ export function createMp3Provider(host){
                 return stream.preferences.get(attrib | 0) ?? 0;
             default: return 0;
         }
+    };
+
+    /** @param {Stream} stream */
+    const release = stream=>{
+        streams.delete(stream.handle);
+        stream.done = true;
+        free(stream.region);
     };
 
     const libraries = {
@@ -664,68 +633,59 @@ export function createMp3Provider(host){
                         user: user >>> 0,
                         fetch: fetch >>> 0,
                         totalSize: totalSize >>> 0,
-                        input: new Uint8Array(FETCH_CHUNK),
-                        inputAt: 0,
-                        inputDone: false,
+                        // Aligned to its size, so it lies whole in one of the
+                        // guest's 64 KiB frames and its views are the bytes themselves.
+                        region: allocate(REGION_BYTES, REGION_BYTES),
+                        base: 0,
+                        filled: 0,
                         scannedAt: 0,
+                        tagChecked: false,
                         discard: 0,
-                        frames: [],
+                        inputDone: false,
+                        furthest: 0,
                         first: /** @type {any} */ (null),
-                        decoder: /** @type {any} */ (null),
-                        fed: 0,
-                        pcm: new Int16Array(0),
-                        decoded: 0,
-                        flushing: false,
+                        frameOffset: 0,
+                        pcmCount: 0,
+                        pcmAt: 0,
+                        frames: 0,
+                        silent: 0,
                         done: false,
-                        position: 0,
-                        waiting: [],
+                        busy: null,
                         preferences: new Map(),
                     };
+                    resetLayer3(regionOf(stream).state);
                     return (async()=>{
-                        // Enough to find the first frame, which shapes the
-                        // decoder; a stream with none in its first stretch
-                        // is not one this provider can play.
-                        while (stream.frames.length === 0 && !stream.inputDone
-                            && stream.inputAt < OPEN_PROBE_BYTES)
+                        // Enough to find the first frame, which describes the
+                        // stream; a stream with none in its first stretch is
+                        // not one this provider can play.
+                        for (;;)
                         {
-                            await readMore(stream, thread);
-                        }
-                        if (stream.frames.length === 0)
-                        {
-                            failedOpens++;
-                            fail('MPEG audio header not found or is badly formatted');
-                            note(`open failed after ${stream.inputAt} bytes`);
-                            return 0;
-                        }
-                        stream.first = stream.frames[0].header;
-                        const perFrame = stream.first.samples * stream.first.channels;
-                        const expected = Math.max(64,
-                            Math.ceil(stream.totalSize / stream.first.length));
-                        stream.pcm = new Int16Array(expected * perFrame);
-                        try
-                        {
-                            startDecoding(stream);
-                        }
-                        catch (e){
-                            failedOpens++;
-                            fail(`no decoder: ${/** @type {Error} */ (e).message}`);
-                            return 0;
+                            if (stream.tagChecked)
+                            {
+                                const { input } = regionOf(stream);
+                                const scan = scanFrames(input, stream.scannedAt, stream.filled,
+                                    stream.inputDone);
+                                if (scan.frames.length > 0)
+                                {
+                                    stream.first = scan.frames[0].header;
+                                    stream.scannedAt = scan.frames[0].offset;
+                                    break;
+                                }
+                                stream.scannedAt = scan.next;
+                            }
+                            if (stream.inputDone || stream.furthest >= OPEN_PROBE_BYTES)
+                            {
+                                failedOpens++;
+                                fail('MPEG audio header not found or is badly formatted');
+                                note(`open failed after ${stream.furthest} bytes`);
+                                free(stream.region);
+                                return 0;
+                            }
+                            await readOnce(stream, thread);
                         }
                         streams.set(stream.handle, stream);
-                        // A decoder that has not answered what it was given
-                        // is one that answers later: it is fed a lead now.
-                        while (leadSamples(stream) > 0 && stream.fed < leadSamples(stream)
-                            && !stream.inputDone)
-                        {
-                            await readMore(stream, thread);
-                        }
-                        // The lead, out of what the first read fed: the wait
-                        // for it is paid here, once, and not by every request
-                        // the library makes while the decoder is warming up.
-                        await decodedUpTo(stream, Math.min(leadSamples(stream), stream.fed));
                         note(`open #${stream.handle} size=${stream.totalSize}`
-                            + ` read=${stream.inputAt} frames=${stream.frames.length}`
-                            + ` decoded=${stream.decoded}`
+                            + ` read=${stream.furthest} at=${stream.base + stream.scannedAt}`
                             + ` ${stream.first.sampleRate}Hz x${stream.first.channels}`);
                         return stream.handle;
                     })();
@@ -742,27 +702,37 @@ export function createMp3Provider(host){
                         return 0;
                     }
                     const thread = currentThread();
-                    const wanted = Math.floor((request | 0) / 2);
-                    const deliver = ()=>{
-                        const at = stream.position;
-                        const count = Math.max(0, Math.min(wanted, stream.decoded - at));
-                        const samples = stream.pcm.subarray(at, at + count);
-                        writeMemory(buffer, new Uint8Array(samples.buffer, samples.byteOffset,
-                            samples.byteLength));
-                        stream.position += count;
-                        samplesOut += count;
-                        note(`process #${stream.handle} asked=${request | 0} gave=${count * 2}`
-                            + ` read=${stream.inputAt} decoded=${stream.decoded}`
-                            + ` done=${stream.done}`);
-                        return count * 2;
+                    const wanted = Math.max(0, Math.floor((request | 0) / 2));
+                    const progress = { given: 0 };
+                    const answered = ()=>{
+                        note(`process #${stream.handle} asked=${request | 0}`
+                            + ` gave=${progress.given * 2} read=${stream.furthest}`
+                            + ` frames=${stream.frames} done=${stream.done}`);
+                        return progress.given * 2;
                     };
-                    if (stream.done || stream.decoded - stream.position >= wanted)
+                    // Past what the window holds: read on rather than answer
+                    // short, because a short answer is the end of the stream.
+                    const finish = async()=>{
+                        while (handOver(stream, buffer, wanted, progress) === null)
+                        {
+                            await readOnce(stream, thread);
+                        }
+                        return answered();
+                    };
+                    if (stream.busy === null && handOver(stream, buffer, wanted, progress) !== null)
                     {
-                        return deliver();
+                        return answered();
                     }
-                    // Past what is decoded: read on rather than answer short,
-                    // because a short answer is the end of the stream.
-                    return ensure(stream, wanted, thread).then(deliver);
+                    // A request made while another is being answered waits its
+                    // turn, so each takes the samples after the one before.
+                    const turn = (stream.busy ?? Promise.resolve()).then(finish);
+                    stream.busy = turn;
+                    return turn.finally(()=>{
+                        if (stream.busy === turn)
+                        {
+                            stream.busy = null;
+                        }
+                    });
                 },
             },
 
@@ -771,44 +741,34 @@ export function createMp3Provider(host){
                 /** @param {number[]} args */
                 handler: ([handle, offset])=>{
                     const stream = streamOf(handle);
-                    // -1 asks for the decoder's state to be dropped and nothing
-                    // else, and there is no state here to drop.
-                    if (!stream || (offset | 0) === -1)
+                    if (!stream)
                     {
                         return ASI_NOERR;
                     }
-                    const target = offset >>> 0;
-                    const land = ()=>{
-                        let index = stream.frames.findIndex(frame=>frame.offset >= target);
-                        if (index < 0)
-                        {
-                            index = stream.frames.length;
-                        }
-                        stream.position = index * stream.first.samples * stream.first.channels;
-                        note(`seek #${stream.handle} to=${target} frame=${index}`);
+                    resetLayer3(regionOf(stream).state);
+                    // -1 asks for the decoder's state to be dropped and nothing else.
+                    if ((offset | 0) === -1)
+                    {
+                        note(`seek #${stream.handle} reset`);
                         return ASI_NOERR;
-                    };
+                    }
                     // The library has moved its own stream to the byte named
-                    // and serves from there: what it re-serves of the bytes
-                    // already held is dropped on arrival, and a seek past
-                    // what is held leaves the bytes between unread -- the
-                    // next read starts at the byte named, and so does the
-                    // frame scan.
-                    if (target > stream.inputAt && !stream.inputDone)
-                    {
-                        if (target > stream.input.length)
-                        {
-                            const grown = new Uint8Array(Math.max(stream.input.length * 2, target));
-                            grown.set(stream.input.subarray(0, stream.inputAt));
-                            stream.input = grown;
-                        }
-                        stream.inputAt = target;
-                        stream.scannedAt = target;
-                        stream.discard = 0;
-                        return land();
-                    }
-                    stream.discard = Math.max(0, stream.inputAt - target);
-                    return land();
+                    // and serves from there, the bytes already read again
+                    // among them: decoding starts over from that byte, and the
+                    // frame there that reaches back before it is silence, as
+                    // in any decoder.
+                    stream.base = offset >>> 0;
+                    stream.filled = 0;
+                    stream.scannedAt = 0;
+                    stream.tagChecked = true;
+                    stream.discard = 0;
+                    stream.inputDone = false;
+                    stream.done = false;
+                    stream.pcmAt = 0;
+                    stream.pcmCount = 0;
+                    stream.frameOffset = stream.base;
+                    note(`seek #${stream.handle} to=${stream.base}`);
+                    return ASI_NOERR;
                 },
             },
 
@@ -819,10 +779,7 @@ export function createMp3Provider(host){
                     const stream = streamOf(handle);
                     if (stream)
                     {
-                        streams.delete(stream.handle);
-                        stream.done = true;
-                        stream.decoder?.close();
-                        wake(stream);
+                        release(stream);
                         note(`close #${stream.handle}`);
                     }
                     return ASI_NOERR;
@@ -871,17 +828,16 @@ export function createMp3Provider(host){
         libraries,
         /** For whoever is measuring. */
         diagnostics: ()=>({
-            registered, provider, opens, failedOpens, open: streams.size, samplesOut, waits,
+            registered, provider, opens, failedOpens, open: streams.size, samplesOut,
             lastError, recent: [...recent],
             // Each open stream as it stands: what was read, how far the decoder
-            // and the library each got. A stream the library stops asking about
-            // is told apart here from one the decoder stopped feeding.
+            // and the library each got, and what the stream holds in the guest.
             streams: [...streams.values()].map(stream=>({
-                handle: stream.handle, size: stream.totalSize, read: stream.inputAt,
-                inputDone: stream.inputDone, frames: stream.frames.length,
+                handle: stream.handle, size: stream.totalSize, read: stream.furthest,
+                inputDone: stream.inputDone, frames: stream.frames, silent: stream.silent,
                 rate: stream.first.sampleRate, channels: stream.first.channels,
-                fed: stream.fed, decoded: stream.decoded, done: stream.done,
-                position: stream.position, preferences: Object.fromEntries(stream.preferences),
+                done: stream.done, held: REGION_BYTES,
+                preferences: Object.fromEntries(stream.preferences),
             })),
         }),
         /** For tests: the streams as the provider holds them. */
