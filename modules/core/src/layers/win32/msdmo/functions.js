@@ -144,7 +144,7 @@ export function createMsdmoFunctions(host){
     const guidAt = address=>guest.guid(address);
     /** @param {number} address @param {number} count */
     const typesAt = (address, count)=>(address === 0 || count === 0 ? []
-        : partialTypes(guest.snapshot(address, count * PARTIAL_TYPE_BYTES)));
+        : partialTypes(guest.view(address, count * PARTIAL_TYPE_BYTES)));
 
     /** @param {string} clsid */
     const objectKey = clsid=>`${ROOT}\\${clsid}`;

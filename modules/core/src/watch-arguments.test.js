@@ -27,7 +27,7 @@ function call(){
     return {
         esp: 0x100, ecx: 0x700, edx: 0xfff00,
         readU32: (/** @type {number} */ at)=>view.getUint32(at, true),
-        readBytes: (/** @type {number} */ at, /** @type {number} */ length)=>{
+        window: (/** @type {number} */ at, /** @type {number} */ length)=>{
             if (at + length > memory.length)
             {
                 throw new RangeError('unmapped');

@@ -4717,10 +4717,7 @@ export function createHeapFunctions(host){
             handler: ([destination, source, length])=>{
                 if ((length >>> 0) !== 0)
                 {
-                    // A copy of its own: a reader that answers a view of
-                    // guest memory would see the write move under it.
-                    guest.setBytes(wholeAddress(destination),
-                        guest.snapshot(wholeAddress(source), length >>> 0));
+                    guest.copy(wholeAddress(destination), wholeAddress(source), length >>> 0);
                 }
                 return 0;
             },

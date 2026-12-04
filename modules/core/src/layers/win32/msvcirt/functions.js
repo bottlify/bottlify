@@ -370,7 +370,7 @@ export function createIostreamFunctions(host){
             if (gptr !== 0 && available > 0)
             {
                 const chunk = Math.min(available, length - copied);
-                guest.setBytes(buffer + copied, guest.snapshot(gptr, chunk));
+                guest.copy(buffer + copied, gptr, chunk);
                 put(sb + SB.GPTR, gptr + chunk);
                 copied += chunk;
             }
@@ -575,7 +575,7 @@ export function createIostreamFunctions(host){
             }
             if (u32(ssb + SB.EBUF))
             {
-                guest.setBytes(buffer, guest.snapshot(previous, previousSize));
+                guest.copy(buffer, previous, previousSize);
                 const moved = buffer - previous;
                 if (u32(ssb + SB.EGPTR))
                 {

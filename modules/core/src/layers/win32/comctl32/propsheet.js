@@ -523,7 +523,12 @@ export function createPropertySheetFunctions(host){
         {
             return 0;
         }
-        const handle = place(guest.snapshot(address, size));
+        // The page copied into memory of its own, as CreatePropertySheetPage does.
+        const handle = host.allocate?.(size) ?? 0;
+        if (handle !== 0)
+        {
+            guest.copy(handle, address, size);
+        }
         if (handle === 0)
         {
             return 0;

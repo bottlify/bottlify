@@ -41,6 +41,8 @@ function machine(){
         memory: {
             readBytes: (/** @type {number} */ at, /** @type {number} */ length)=>
                 bytes.slice(at, at + length),
+            window: (/** @type {number} */ at, /** @type {number} */ length)=>
+                bytes.subarray(at, at + length),
             writeBytes: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>
                 bytes.set(value, at),
             readU32: (/** @type {number} */ at)=>view.getUint32(at, true),

@@ -302,7 +302,7 @@ export function createColorSpaceConverter(base, host, passThru){
             ? { start: Number(guest.i64(scratch + 20)), stop: Number(guest.i64(scratch + 28)) }
             : undefined;
         host.free(scratch);
-        const frame = convertFrame(guest.snapshot(data, Math.max(0, length)), from, to);
+        const frame = convertFrame(guest.view(data, Math.max(0, length)), from, to);
         // A sample with a start alone reads its stop as one past it (GetTime's
         // answer), and the output carries both.
         const times = timed === S_OK || timed === VFW_S_NO_STOP_TIME ? { start, stop } : {};

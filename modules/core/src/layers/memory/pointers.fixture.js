@@ -54,9 +54,9 @@ export function withPointers(memory, pointerSize = 4){
         new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
         write(address, bytes);
     };
+    const given = memory.windowMemory ?? memory.window ?? read;
     /** @param {number} address @param {number} length */
-    const window = (address, length)=>(memory.windowMemory ?? memory.window ?? read)
-        .call(memory, address, length);
+    const window = (address, length)=>given.call(memory, address, length);
     /** @type {import('../../system/port.js').PortMemory} */
     const access = {
         readU8: address=>window(address, 1)[0],
@@ -85,6 +85,8 @@ export function withPointers(memory, pointerSize = 4){
     return Object.assign(memory, {
         guest: port(pointerSize),
         port,
+        // The bytes in place, as the memory layer's own `window` answers them.
+        window: memory.window ?? window,
         writer: memory.writer ?? (()=>-1),
         /** @param {number} address @param {4 | 8} bytes */
         readPointer: (address, bytes)=>(bytes === 8

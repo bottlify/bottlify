@@ -468,7 +468,7 @@ export function createSteamclientFunctions(host){
             {
                 return 0;
             }
-            return host.files.write(remotePath(name), guest.snapshot(data, size | 0))
+            return host.files.write(remotePath(name), guest.view(data, size | 0))
                 ? 1 : 0;
         },
         FileRead: ([name, data, size])=>{

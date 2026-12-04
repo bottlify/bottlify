@@ -1,17 +1,8 @@
 {
  "about": "Copies of the kinds the copy inventory counted, in core today (check-copies.mjs). Only shrinks: take a copy out (a view in place of a read, a buffer handed rather than duplicated), then --write.",
  "files": {
-  "app.js": {
-   "read handed": 2
-  },
   "layers/audio/dmusic/objects.js": {
    "read handed": 3
-  },
-  "layers/audio/dsound/seam.js": {
-   "read handed": 1
-  },
-  "layers/bridge/internal/vtable.js": {
-   "read handed": 1
   },
   "layers/graphics/glu/images.js": {
    "read handed": 1
@@ -46,25 +37,13 @@
    "read kept": 1
   },
   "layers/win32/cabinet/fci.js": {
-   "read handed": 2
+   "read handed": 1
   },
   "layers/win32/comctl32/imagelist.js": {
    "read kept": 2
   },
-  "layers/win32/comctl32/propsheet.js": {
-   "read handed": 1
-  },
-  "layers/win32/comctl32/rebar.js": {
-   "read kept": 1
-  },
   "layers/win32/comctl32/tab.js": {
    "read kept": 1
-  },
-  "layers/win32/comctl32/toolbar.js": {
-   "read kept": 1
-  },
-  "layers/win32/common/media-type.js": {
-   "read handed": 2
   },
   "layers/win32/crypt32/certificates.js": {
    "read handed": 1
@@ -109,29 +88,11 @@
   "layers/win32/gdi32/functions.js": {
    "read handed": 1
   },
-  "layers/win32/gdiplus/fonts.js": {
-   "read handed": 1
-  },
-  "layers/win32/gdiplus/graphics.js": {
-   "read handed": 1
-  },
-  "layers/win32/gdiplus/image.js": {
-   "read handed": 1
-  },
-  "layers/win32/gdiplus/region.js": {
-   "read handed": 1
-  },
   "layers/win32/gdiplus/stream.js": {
    "read handed": 1
   },
   "layers/win32/kernel32/cross-process.js": {
    "read kept": 1
-  },
-  "layers/win32/kernel32/heap.js": {
-   "read handed": 1
-  },
-  "layers/win32/kernel32/mapping.js": {
-   "read handed": 2
   },
   "layers/win32/kernel32/process-memory.js": {
    "read handed": 1
@@ -145,50 +106,11 @@
   "layers/win32/kernel32/sync.js": {
    "read kept": 2
   },
-  "layers/win32/libcef/strings.js": {
-   "read handed": 1
-  },
-  "layers/win32/msacm32/functions.js": {
-   "read handed": 1
-  },
-  "layers/win32/msdmo/functions.js": {
-   "read handed": 1
-  },
   "layers/win32/msi/functions.js": {
    "read kept": 1
   },
-  "layers/win32/mspatcha/functions.js": {
-   "read handed": 1
-  },
-  "layers/win32/msvcirt/functions.js": {
-   "read handed": 2
-  },
   "layers/win32/msvcrt/guest-code.js": {
    "read indexed": 1
-  },
-  "layers/win32/msvcrt/stdio.js": {
-   "read handed": 1
-  },
-  "layers/win32/msvfw32/codecs.js": {
-   "read handed": 2
-  },
-  "layers/win32/msvfw32/icm.js": {
-   "read handed": 2
-  },
-  "layers/win32/ntdll/image.js": {
-   "read handed": 1
-  },
-  "layers/win32/ntdll/ip-strings.js": {
-   "read handed": 2
-  },
-  "layers/win32/ntdll/query.js": {
-   "read handed": 1
-  },
-  "layers/win32/ntdll/string-ops.js": {
-   "read handed": 1
-  },
-  "layers/win32/ntdll/strings.js": {
-   "read handed": 1
   },
   "layers/win32/ole32/monikers.js": {
    "read kept": 2
@@ -202,9 +124,6 @@
   "layers/win32/oleaut32/marshal.js": {
    "read kept": 1
   },
-  "layers/win32/quartz/colorspace.js": {
-   "read handed": 1
-  },
   "layers/win32/quartz/transforms.js": {
    "read handed": 1
   },
@@ -213,9 +132,6 @@
   },
   "layers/win32/rpcrt4/midl.js": {
    "read kept": 1
-  },
-  "layers/win32/script/active-script.js": {
-   "read handed": 1
   },
   "layers/win32/setupapi/functions.js": {
    "read handed": 1
@@ -228,15 +144,6 @@
   },
   "layers/win32/shlwapi/datablocks.js": {
    "read handed": 1
-  },
-  "layers/win32/steamclient/functions.js": {
-   "read handed": 1
-  },
-  "layers/win32/urlmon/monikers.js": {
-   "read handed": 1
-  },
-  "layers/win32/user32/system.js": {
-   "read handed": 4
   },
   "layers/win32/windowscodecs/functions.js": {
    "read kept": 1
@@ -256,16 +163,7 @@
   "layers/win32/wsock32/functions.js": {
    "read handed": 1
   },
-  "process/image-resources.js": {
-   "read handed": 2
-  },
   "system/guid.js": {
-   "read handed": 1
-  },
-  "system/port.js": {
-   "read handed": 1
-  },
-  "watch-arguments.js": {
    "read handed": 1
   }
  }

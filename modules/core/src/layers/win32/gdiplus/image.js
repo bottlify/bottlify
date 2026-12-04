@@ -22,7 +22,7 @@
 import { convertRow, FORMATS } from '../windowscodecs/formats.js';
 import { CodecError, sniff } from '../windowscodecs/frames.js';
 import { medianCut, predefinedPalette } from '../windowscodecs/palettes.js';
-import { formatGuid, guidBytes, parseGuid } from '../../../system/guid.js';
+import { guidBytes, parseGuid } from '../../../system/guid.js';
 import { Status, fn } from './kit.js';
 import {
     IMAGE_FORMAT, codecInfos, decoders, encodeBmp, encodePng, encoders,
@@ -658,7 +658,7 @@ export function createImageFunctions(kit, host){
     const propertyHeader = pointer === 8 ? 24 : 16;
 
     /** The GUID at an address, in its canonical form. @param {number} at */
-    const clsidAt = at=>formatGuid(guest.snapshot(at, 16));
+    const clsidAt = at=>guest.guid(at);
 
     /**
      * Loads an image from a stream or file and publishes it.

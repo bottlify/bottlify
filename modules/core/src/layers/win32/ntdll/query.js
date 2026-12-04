@@ -836,7 +836,7 @@ export function createQueryFunctions(host){
                 const csdText = guest.u32(block + PEB.CSD_VERSION + pointerBytes);
                 if (csdLength > 0 && csdText !== 0)
                 {
-                    struct.set(guest.snapshot(csdText, csdLength), OSVERSIONINFO.CSD_VERSION);
+                    guest.snapshot(csdText, csdLength, struct.subarray(OSVERSIONINFO.CSD_VERSION));
                 }
                 if (declared === OSVERSIONINFOEXW_SIZE)
                 {

@@ -355,7 +355,7 @@ export function createFciFunctions(host){
                 {
                     return fail(erf, FCIERR.ALLOC_FAIL);
                 }
-                guest.setBytes(copy, guest.snapshot(ccab, CCAB.SIZE));
+                guest.copy(copy, ccab, CCAB.SIZE);
                 const handle = next++;
                 contexts.set(handle, { erf: erf, placed: placed,
                     open: open,

@@ -3281,27 +3281,28 @@ async function buildApp(options){
             return ()=>{};
         }
         const fields = blockLayouts(pointerSize).peb;
-        /** @type {[number, Uint8Array, Uint8Array][]} each place, as built, as held */
+        /** @type {[number, number, number][]} each dword's place, as built, as held */
         const held = [
-            [process.peb + fields.LDR, 4],
-            [process.peb + fields.PROCESS_HEAP, 4],
+            process.peb + fields.LDR,
+            process.peb + fields.PROCESS_HEAP,
             // CSDVersion's UNICODE_STRING: its lengths and its buffer.
-            [process.peb + fields.CSD_VERSION, 8],
-        ].map(([at, size])=>[at, memory.readBytes(at, size), new Uint8Array(size)]);
+            process.peb + fields.CSD_VERSION,
+            process.peb + fields.CSD_VERSION + 4,
+        ].map(at=>[at, memory.readU32(at), 0]);
         // As the file left each slot, taken by the loader before it bound them.
         for (const { rva, value } of image.unbound)
         {
-            held.push([image.base + rva, memory.readBytes(image.base + rva, 4),
-                value.subarray(0, 4)]);
+            held.push([image.base + rva, memory.readU32(image.base + rva),
+                (value[0] | value[1] << 8 | value[2] << 16 | value[3] << 24) >>> 0]);
         }
         for (const [at, , before] of held)
         {
-            memory.writeBytes(at, before);
+            memory.writeU32(at, before);
         }
         return ()=>{
             for (const [at, built] of held)
             {
-                memory.writeBytes(at, built);
+                memory.writeU32(at, built);
             }
         };
     };

@@ -477,7 +477,7 @@ export function activeScript(host, language){
      * @param {number} pointer @returns {string | null} the GUID a REFIID points at
      */
     const guidAt = pointer=>(pointer === 0
-        ? null : formatGuid(memory.snapshot(pointer, GUID_SIZE)));
+        ? null : formatGuid(memory.view(pointer, GUID_SIZE)));
 
     /** @type {ComInterfaceDescriptor} */
     const activeScriptInterface = {

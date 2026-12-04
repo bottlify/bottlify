@@ -1080,8 +1080,8 @@ export function createStdioFunctions(host){
                     fail(EINVAL);
                     return 0;
                 }
-                // A copy: the descriptor's file, pipe or console may keep the bytes.
-                const stored = emit(stream, guest.snapshot(buffer, wanted));
+                // In place: the descriptor writes or decodes them before it returns.
+                const stored = emit(stream, guest.view(buffer, wanted));
                 return Math.floor(stored / (size >>> 0));
             }) },
 
