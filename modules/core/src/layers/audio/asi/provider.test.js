@@ -81,7 +81,6 @@ function fixture(options = {}){
     const below = (/** @type {number} */ address)=>(options.high !== undefined
         && address >= options.high ? address - options.high : address);
     const provider = createMp3Provider({
-        readMemory: (address, length)=>bytes.slice(below(address), below(address) + length),
         window: (address, length)=>bytes.subarray(below(address), below(address) + length),
         writeMemory: (address, data)=>bytes.set(data, below(address)),
         allocate: (size, alignment = 16)=>{

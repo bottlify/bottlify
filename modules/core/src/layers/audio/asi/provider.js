@@ -160,7 +160,6 @@ const STREAM_TABLE = [
 
 /**
  * @typedef {Object} ProviderHost
- * @property {(address: number, length: number) => Uint8Array} readMemory  a copy
  * @property {(address: number, length: number) => Uint8Array} window
  *           The guest's bytes in place, valid until guest code runs again.
  * @property {(address: number, bytes: Uint8Array) => void} writeMemory
@@ -204,7 +203,7 @@ const STREAM_TABLE = [
  * @param {ProviderHost} host
  */
 export function createMp3Provider(host){
-    const { readMemory, window, writeMemory, allocate, free, callGuest, currentThread,
+    const { window, writeMemory, allocate, free, callGuest, currentThread,
         resolveImport, lose } = host;
     const decode = host.decode ?? decodeLayer3Frame;
 
@@ -813,9 +812,8 @@ export function createMp3Provider(host){
                     let chosen = address;
                     if (address >= 0x10000)
                     {
-                        const bytes = readMemory(address, 4);
-                        chosen = new DataView(bytes.buffer, bytes.byteOffset, 4)
-                            .getInt32(0, true);
+                        const bytes = window(address, 4);
+                        chosen = (bytes[0] | bytes[1] << 8 | bytes[2] << 16 | bytes[3] << 24);
                     }
                     stream.preferences.set(which | 0, chosen);
                     return previous;

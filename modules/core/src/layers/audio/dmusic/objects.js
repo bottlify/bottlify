@@ -826,6 +826,7 @@ export function createDirectMusic(host){
                         const dataAt = guest.u32(desc + ids.DMUS_OBJECTDESC.pbMemData);
                         if (dataAt !== 0 && length > 0)
                         {
+                            // A copy: the player keeps a segment's bytes outside guest memory (G3).
                             segmentApiFor(object).load(
                                 guest.snapshot(dataAt, length), '');
                             return S_OK;
@@ -1929,6 +1930,7 @@ export function createDirectMusic(host){
                 const desc = readDescriptor(descriptor >>> 0);
                 if (desc.memData !== 0 && desc.memLength > 0)
                 {
+                    // A copy: the player keeps a segment's bytes outside guest memory (G3).
                     return finishLoad(iid, guest.snapshot(desc.memData, desc.memLength),
                         '', out);
                 }
