@@ -110,9 +110,21 @@ export function describeBuffers(buffers){
         return [`buffers: ${buffers.status} (${buffers.metrics?.reason ?? 'no reason given'})`];
     }
     const { listed, bytes, unnamedBytes } = buffers.metrics;
-    return [`buffers of 1 MiB or more: ${listed.length}, ${mib(bytes)} MiB,`
-        + ` unnamed ${mib(unnamedBytes)} MiB`,
-    ...listed.map((/** @type {any} */ one)=>`  ${mib(one.bytes).padStart(8)} MiB  ${one.realm}`
-        + `  ${one.layer}: ${one.purpose}${one.kind ? ` [${one.kind}]` : ''}`
-        + `${one.shared ? ' shared' : ''}${one.site ? `  at ${one.site}` : ''}`)];
+    // One line an owner and site, its buffers counted: a watch of small buffers lists
+    // thousands, made by a few lines.
+    /** @type {Map<string, { bytes: number, count: number, line: string }>} */
+    const bySite = new Map();
+    for (const one of listed)
+    {
+        const line = `${one.realm}  ${one.layer}: ${one.purpose}${one.kind ? ` [${one.kind}]` : ''}`
+            + `${one.shared ? ' shared' : ''}${one.site ? `  at ${one.site}` : ''}`;
+        const kept = bySite.get(line) ?? { bytes: 0, count: 0, line };
+        kept.bytes += one.bytes;
+        kept.count++;
+        bySite.set(line, kept);
+    }
+    return [`buffers listed: ${listed.length}, ${mib(bytes)} MiB, unnamed ${mib(unnamedBytes)} MiB`,
+        ...[...bySite.values()].sort((a, b)=>b.bytes - a.bytes).slice(0, 60)
+            .map(one=>`  ${mib(one.bytes).padStart(8)} MiB ${String(one.count).padStart(6)} x`
+                + `  ${one.line}`)];
 }

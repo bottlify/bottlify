@@ -12,7 +12,7 @@
 
 /**
  * @param {{ url?: URL | string, timeoutMs?: number, frames?: string, capture?: boolean,
- *     software?: boolean, watchBuffers?: boolean,
+ *     software?: boolean, watchBuffers?: boolean | number,
  *     gcNudge?: { everyMs: number, bytes: number } | null,
  *     make?: (url: URL | string) => any }} [options]
  *     `frames` is how the worker sends a presented frame back (`worker.js`);
@@ -66,7 +66,7 @@ export async function openGraphicsWorker(options = {}){
         worker.postMessage({ type: 'open', frames: options.frames ?? 'bitmap',
             ...options.software === true ? { software: true } : {},
             ...options.capture === true ? { capture: true } : {},
-            ...options.watchBuffers === true ? { watchBuffers: true } : {},
+            ...options.watchBuffers ? { watchBuffers: options.watchBuffers } : {},
             ...options.gcNudge ? { gcNudge: options.gcNudge } : {} });
     });
     if (!answer.worker)

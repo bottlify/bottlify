@@ -35,7 +35,8 @@ import { jumpBytes, relocatablePrefix } from './layers/loader/internal/hooks.js'
 
 import { blockLayouts, createProcessBlocks } from './layers/win32/kernel32/teb.js';
 import { DEBUG_EVENT } from './layers/win32/kernel32/debug-events.js';
-import { noteBuffer, runBuffers, watchBuffers, watchingBuffers } from './system/buffers.js';
+import { listedFrom, noteBuffer, runBuffers, watchBuffers, watchingBuffers }
+    from './system/buffers.js';
 import { KUSER, KUSER_REGION, SHARED_USER_DATA, createSharedUserData, sharedPageAt }
     from './layers/win32/kernel32/shared-data.js';
 import { windowsFor, windowsVersion } from './layers/win32/kernel32/versions.js';
@@ -3890,9 +3891,9 @@ export async function createApp(options){
     options = { ...options, processId: options.processId ?? runProcessId() };
     // Before anything is built, so the run's own buffers are listed too; the
     // thread is named for the first process made on it.
-    if (options.watchBuffers === true)
+    if (listedFrom(options.watchBuffers) > 0)
     {
-        watchBuffers(`thread of process ${options.processId}`);
+        watchBuffers(`thread of process ${options.processId}`, listedFrom(options.watchBuffers));
         // Listed while it is held, which is until its process has been built
         // (decision A13): a listing of it after that is a copy kept.
         if (options.executable instanceof Uint8Array)

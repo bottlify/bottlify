@@ -1862,7 +1862,7 @@ export function createHarness(canvas, how = {}){
             traceStrings: request.trace === true,
             profileCalls: request.profileCalls === true,
             // Every buffer of a megabyte or more each thread made, by owner.
-            watchBuffers: request.watchBuffers === true,
+            watchBuffers: request.watchBuffers ?? false,
             // Every call, not the last two hundred. What a program decided is
             // decided early, and by the time it stops the ring that would have
             // shown it has been overwritten many times over. Kept as formatted
@@ -2183,7 +2183,7 @@ export function createHarness(canvas, how = {}){
         // process the report is of.
         result.runCache = app.runCache?.() ?? 'not measured: this engine reports no run cache';
         // Every thread's buffers by owner, where the run listed them (`watchBuffers`).
-        if (request.watchBuffers === true)
+        if (request.watchBuffers)
         {
             result.buffers = (await app.report().catch((/** @type {any} */ e)=>({
                 buffers: { status: 'failed', metrics: { reason: String(e?.message ?? e) } } })))

@@ -72,7 +72,7 @@ test('the processes line says which graphics each process opened, and a failed l
         /failed: the link is closed/);
 });
 
-test('describeBuffers: the sum, then each buffer by owner, an unnamed one with its site', ()=>{
+test('describeBuffers: the sum, then the buffers by owner and site, counted, largest first', ()=>{
     assert.deepEqual(describeBuffers(null), []);
     assert.deepEqual(describeBuffers({ status: 'off',
         metrics: { reason: 'off: the watchBuffers option' } }),
@@ -84,8 +84,15 @@ test('describeBuffers: the sum, then each buffer by owner, an unnamed one with i
             { realm: 'graphics worker', layer: 'graphics', purpose: 'unnamed', kind: null,
                 bytes: 1048576, shared: false, named: false, site: 'make (x.js:1:2)' },
         ] } }), [
-        'buffers of 1 MiB or more: 2, 3.0 MiB, unnamed 1.0 MiB',
-        '       2.0 MiB  thread of process 1  cpu: guest memory [guest] shared',
-        '       1.0 MiB  graphics worker  graphics: unnamed  at make (x.js:1:2)',
+        'buffers listed: 2, 3.0 MiB, unnamed 1.0 MiB',
+        '       2.0 MiB      1 x  thread of process 1  cpu: guest memory [guest] shared',
+        '       1.0 MiB      1 x  graphics worker  graphics: unnamed  at make (x.js:1:2)',
+    ]);
+    const small = { realm: 'graphics worker', layer: 'graphics', purpose: 'unnamed', kind: null,
+        bytes: 65536, shared: false, named: false, site: 'copy (y.js:3:4)' };
+    assert.deepEqual(describeBuffers({ status: 'ready', metrics: { bytes: 3 * 65536,
+        unnamedBytes: 3 * 65536, listed: [small, small, small] } }), [
+        'buffers listed: 3, 0.2 MiB, unnamed 0.2 MiB',
+        '       0.2 MiB      3 x  graphics worker  graphics: unnamed  at copy (y.js:3:4)',
     ]);
 });

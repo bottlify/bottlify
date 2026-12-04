@@ -35,7 +35,7 @@ import { plainEvent } from '../system/events-across.js';
 import { handedFiles } from '../system/inherited-files.js';
 import { remoteCache } from '../process/run-cache.js';
 import { ownedSpace } from '../layers/cache/module.js';
-import { watchBuffers } from '../system/buffers.js';
+import { listedFrom, watchBuffers } from '../system/buffers.js';
 import { errorText } from '../system/error-text.js';
 
 if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
@@ -297,9 +297,10 @@ export async function serveProcess(start){
     // Named as a worker before the app is: its first process may carry the
     // engine thread's id (the run's root), and the run's list takes each
     // realm's name once, so a shared name lost this thread's whole list.
-    if (options.watchBuffers === true)
+    if (listedFrom(options.watchBuffers) > 0)
     {
-        watchBuffers(`process worker of process ${options.processId}`);
+        watchBuffers(`process worker of process ${options.processId}`,
+            listedFrom(options.watchBuffers));
     }
     try
     {

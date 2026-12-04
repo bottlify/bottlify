@@ -481,9 +481,11 @@ function parse(argv){
         // table says which API a frame's host time went to, not only that it
         // went to the crossing.
         profileCalls: argv.includes('--profile-calls'),
-        // Every buffer of a megabyte or more each thread made, with its owner
-        // (`watchBuffers`): what the tab's ArrayBuffers are, read in one run.
-        watchBuffers: argv.includes('--watch-buffers'),
+        // Every buffer of a megabyte or more (or of MB, `--watch-buffers 0.05`) each
+        // thread made, with its owner (`watchBuffers`): the tab's ArrayBuffers, in one run.
+        watchBuffers: !argv.includes('--watch-buffers') ? false
+            : /^[0-9.]+$/.test(argv[argv.indexOf('--watch-buffers') + 1] ?? '')
+                ? Math.round(Number(argv[argv.indexOf('--watch-buffers') + 1]) * 1048576) : true,
         // Draws per frame, for bisecting which one painted a region.
         maxDraws: number('--max-draws', -1),
         // A texture id from a draws dump, e.g. "t4". Every draw sampling it is
