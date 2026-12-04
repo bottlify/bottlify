@@ -40,14 +40,15 @@
  * next.
  */
 
-import { answerKeeper, createChannel, createReader, keeperWords, linkCarrier,
-    openKeeper, openKeeperClient, openServer, serveKeeperChannel } from '@bottlify/cellar';
+import { ChannelClosed, SPIN_MS, answerKeeper, createChannel, createReader, keeperWords,
+    linkCarrier, mayWait, openKeeper, openKeeperClient, openServer } from '@bottlify/cellar';
 import { createRunAccount } from '../layers/cache/account.js';
 import { ownedSpace } from '../layers/cache/module.js';
 import { createScratches } from '../layers/cache/scratch.js';
 import { STORE_FOLDER, forgotten, isOtherStore } from '../layers/cache/store.js';
 import { opfsDisk } from '../layers/filesystem/internal/opfs-disk.js';
 import { heldBuffers } from '../system/buffers.js';
+import { answerWhileWaiting } from '../system/answering-waits.js';
 
 const MIB = 1024 * 1024;
 
@@ -240,8 +241,20 @@ export async function openRunCache(opened = {}){
             },
         },
     });
-    /** The channels a worker that writes calls the keeper through, served here. @type {Set<{ close: () => void }>} */
+    /**
+     * The channels a worker that writes calls the keeper through, served here.
+     *
+     * @type {Set<ReturnType<typeof serveChannel>>}
+     */
     const served = new Set();
+    // A wait of this thread's on another, which its event loop cannot reach,
+    // answers them too: the thread waited for may be waiting on the keeper.
+    const unanswer = answerWhileWaiting(()=>{
+        for (const one of served)
+        {
+            one.now();
+        }
+    });
     /** Owners given names of their own, a number each, over every channel. */
     let owners = 0;
     /**
@@ -305,7 +318,7 @@ export async function openRunCache(opened = {}){
         // What the thread on the channel reserves is its own, taken back once
         // the channel ends: nothing writes through a closed one.
         const writer = keeper.newWriter();
-        const one = serveKeeperChannel(channel, answerKeeper({ keeper: remote, writer, owners: {
+        const one = serveChannel(channel, answerKeeper({ keeper: remote, writer, owners: {
             // One channel is one owner's, given no names past its own.
             own: ()=>null,
             release: (owned, held)=>(owned === prefix ? release(held) : null),
@@ -566,6 +579,7 @@ export async function openRunCache(opened = {}){
                 one.close();
             }
             served.clear();
+            unanswer();
             clearInterval(sweeping);
             unlist();
             if (!keeper.close() && persistent)
@@ -579,6 +593,99 @@ export async function openRunCache(opened = {}){
 }
 
 /** @typedef {Awaited<ReturnType<typeof openRunCache>>} RunCache */
+
+/**
+ * Serves a worker's channel to the keeper on this thread: on its event loop,
+ * as Cellar's `serveKeeperChannel` does, and in place, every request waiting
+ * answered at once (`now`), inside a wait of this thread's that the event
+ * loop cannot reach. `ended` once either side closed it, every request sent
+ * before the close answered.
+ *
+ * @param {SharedArrayBuffer} memory
+ * @param {Parameters<typeof keeperWords>[0]} answer
+ * @returns {{ close: () => void, ended: Promise<void>, now: () => void }}
+ */
+function serveChannel(memory, answer){
+    const server = openServer(memory);
+    const canBlock = mayWait();
+    const words = keeperWords(answer);
+    /** Where the answer is written: room as Cellar's own serving has. */
+    const out = new Int32Array(1024);
+    /** The answers' views, by length. @type {Uint8Array[]} */
+    const answers = [];
+    /** Each request slot's words, made once. @type {WeakMap<Uint8Array, Int32Array>} */
+    const slots = new WeakMap();
+    /** @param {Uint8Array} request */
+    const handle = request=>{
+        let lying = slots.get(request);
+        if (lying === undefined)
+        {
+            // Whole words, the last one's padding read with it: a request off
+            // a word's boundary is a copy that is.
+            const count = Math.ceil(request.byteLength / 4);
+            if (request.byteOffset % 4 === 0
+                && request.byteOffset + count * 4 <= request.buffer.byteLength)
+            {
+                lying = new Int32Array(request.buffer, request.byteOffset, count);
+                slots.set(request, lying);
+            }
+            else
+            {
+                lying = new Int32Array(count);
+                new Uint8Array(lying.buffer).set(request);
+            }
+        }
+        const length = /** @type {number} */ (words(lying, out, request.byteLength));
+        return answers[length] ??= new Uint8Array(out.buffer, 0, length);
+    };
+    const ended = (async()=>{
+        while (!server.closed())
+        {
+            try
+            {
+                // A reader that asked one thing asks the next straight after:
+                // looked for briefly where this thread may block, then waited
+                // for on the event loop.
+                if (await server.serveAsync(handle) > 0 && canBlock)
+                {
+                    while (server.serve(handle, { timeoutMs: SPIN_MS }) > 0)
+                    {
+                        // Answering.
+                    }
+                }
+            }
+            catch (e){
+                if (!(e instanceof ChannelClosed))
+                {
+                    throw e;
+                }
+            }
+        }
+        if (server.waiting() > 0)
+        {
+            server.serve(handle);
+        }
+    })();
+    return {
+        close: server.close,
+        ended,
+        now(){
+            try
+            {
+                if (!server.closed())
+                {
+                    server.serve(handle, { timeoutMs: 0 });
+                }
+            }
+            catch (e){
+                if (!(e instanceof ChannelClosed))
+                {
+                    throw e;
+                }
+            }
+        },
+    };
+}
 
 /**
  * Opens the keeper on the origin's store, `STORE_FOLDER` under `root`, the

@@ -31,6 +31,7 @@
 
 import { deadlineOf, wake, waitFor } from '@bottlify/cellar';
 import { ownedBuffer } from '../../../system/buffers.js';
+import { waitAnswering } from '../../../system/answering-waits.js';
 
 export const LEND = Object.freeze({ FREE: 0, LENT: 1, READING: 2, DONE: 3, STASHED: 4 });
 
@@ -234,15 +235,19 @@ export function createLender(options){
         }
         const started = now();
         counts.waited++;
-        const deadline = deadlineOf(WAIT_LIMIT_MS);
-        for (let state = Atomics.load(states, slot * 2); state !== LEND.DONE;
-            state = Atomics.load(states, slot * 2))
-        {
-            if (waitFor(states, slot * 2, state, SLEEPS, deadline) === 'timed-out')
+        // What this thread answers is answered meanwhile: the played side may
+        // be waiting on the keeper here before it finishes the read.
+        waitAnswering(until=>{
+            for (let state = Atomics.load(states, slot * 2); state !== LEND.DONE;
+                state = Atomics.load(states, slot * 2))
             {
-                break;
+                if (waitFor(states, slot * 2, state, SLEEPS, until) === 'timed-out')
+                {
+                    return Atomics.load(states, slot * 2) === LEND.DONE;
+                }
             }
-        }
+            return true;
+        }, deadlineOf(WAIT_LIMIT_MS));
         counts.waitedMs += now() - started;
     };
 

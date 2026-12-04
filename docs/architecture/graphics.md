@@ -50,7 +50,10 @@ flowchart TB
   for the call - through the mirror, copying nothing into it - then publishes the number in a shared
   word. A store of the program's into a held page, on any executor, or a host write over one, waits
   for that number first, the page is opened, and the write goes on; a wait of more than 10 s lets it
-  through and is a loss. Only whole pages of at least 16 KiB of a read are lent (`LEND_PAGES_LEAST`):
+  through and is a loss. Such a wait, and a Direct3D lend's claim on a read under way
+  (`remote/lending.js`), answers what its thread is asked meanwhile (`system/answering-waits.js`):
+  on the thread that holds the run cache's keeper, the keeper requests of the worker it waits for
+  (`process/run-cache.js` serves their channels in place too), which would otherwise wait on it. Only whole pages of at least 16 KiB of a read are lent (`LEND_PAGES_LEAST`):
   the bytes before the first and after the last whole page go as before, so a heap block's header or
   the stack beside a source is never held. The diagnostics count them as `lentReads`. The DirectDraw surfaces Direct3D 7 draws into
   cross by number and are described again when they change. A renderer on the engine thread reads
