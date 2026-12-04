@@ -268,6 +268,8 @@ const ASTC_FORMATS = Object.freeze({
  * @property {boolean} [compressedTextures]  the device has `texture-compression-bc`:
  *           an S3TC texture whose every level kept its blocks travels as
  *           blocks instead of the texels the context decoded them into
+ * @property {(name: string, length: number) => import('../../cache/scratch.js').Held}
+ *     [holds]  memory of the run's cache a spilled level's bytes are taken back into
  * @property {import('../internal/texel-store.js').TexelCache | null} [texelCache]  the
  *           root's names in the run's cache (`channelSpace`), where texels no draw has
  *           needed wait (`spill`)
@@ -544,7 +546,8 @@ export function createGpuRenderer(services){
      * blocks of an S3TC level kept compressed (a device without them decodes
      * them at the upload).
      */
-    const levelSpill = createLevelSpill({ store: texelStore, kinds: ['texels', 'compressed'] });
+    const levelSpill = createLevelSpill({ store: texelStore, kinds: ['texels', 'compressed'],
+        holds: services.holds });
     const [spilledTexels, spilledBlocks] = levelSpill.kinds;
     const readLevel = levelSpill.readLevel;
     /** The key of the next bytes a frame keeps until its replay: each its own. */

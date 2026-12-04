@@ -2785,8 +2785,17 @@ export function installTextureCalls(context, kernel){
         {
             return;
         }
+        const kept = kernel.keepTexels && bytes ? keptBlocks(name, bytes.length) : null;
+        if (bytes && kept)
+        {
+            kept.set(bytes);
+        }
+        else if (kernel.keepTexels && bytes)
+        {
+            return;
+        }
         image.texture.levels.set(levelKey(level, image.face), sizedLevel(internal, sized, width,
-            height, depth, bytes && kernel.keepTexels ? bytes.slice() : null, null));
+            height, depth, kept, null));
         markDirty(image.texture, levelKey(level, image.face), null);
         kernel.shareGroup().used = true;
     }

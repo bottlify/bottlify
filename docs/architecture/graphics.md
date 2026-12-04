@@ -145,8 +145,10 @@ flowchart TB
   held in the run's cache (`opengl/context-textures.js` `rgbaCache`, the context's `holds`) that
   it samples in place, let go of when the level is written or collected. A display list keeps an
   S3TC rectangle's blocks, not its texels, and its own copy of every byte array a call hands it.
-  An S3TC level's kept blocks are memory held there too (`opengl/context-textures.js`
-  `keptBlocks`), let go of once nothing reads them; no room is `GL_OUT_OF_MEMORY` and a loss.
+  An S3TC or sized compressed level's kept blocks are memory held there too
+  (`opengl/context-textures.js` `keptBlocks`), and so are a level's bytes taken back from the
+  texel store (`opengl/level-spill.js`), each let go of once nothing reads it; no room for blocks
+  is `GL_OUT_OF_MEMORY` and a loss.
   An OpenGL buffer object's store is memory held in the run's cache (`opengl/context-arrays.js`
   `storeFor`, the context's `holds`), made by `glBufferData` and `glBufferStorage`, let go of when
   the store is made again, the buffer deleted or its share group collected; where the cache has
