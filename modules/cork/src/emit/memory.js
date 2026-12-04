@@ -2754,14 +2754,10 @@ function planned(e, size, store){
     // The group's frame, found at its check: this access adds its delta. Its local
     // was made at the check, before the instruction: none is made in the middle of one.
     // A window off esp in a loose module is checked nowhere (`emitGroupChecks`), so its
-    // delta is loaded on no way into its block: its accesses - through esp, or through a
-    // register the planner knows is esp moved, as ebp after `mov ebp, esp` - add the
-    // stack's (`armStack`), loaded where esp was proven; the stack is one run (B13).
-    if (e.frames !== null && plan.group !== null && looseStackGroup(e, plan.group))
-    {
-        armStack(e);
-    }
-    else if (e.frames !== null && plan.group !== null)
+    // delta is loaded on no way into its block: an access through esp itself adds the
+    // stack's (`armStack`, its caller's), any other finds its own frame - a register the
+    // plan takes for esp moved may hold anything on another way into the block.
+    if (e.frames !== null && plan.group !== null && !looseStackGroup(e, plan.group))
     {
         e.frames.armed = e.frameDeltas.get(plan.group) ?? -1;
     }

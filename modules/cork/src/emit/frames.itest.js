@@ -509,12 +509,13 @@ for (const word of /** @type {const} */ ([4, 8]))
 }
 
 /**
- * Loose stacks' gate (decisions.md A297): every kind of access a loose module
+ * Loose stacks' gate: every kind of access a loose module
  * leaves untested through the stack - a run of pushes and pops, esp plus a displacement,
  * a frame off ebp moved from esp in branches entered both ways, a call and its return, a
  * push from esp at its stack's top, the other instructions that reach the stack, a block
  * entered from outside its region whose window it inherits, as an exception's handler
- * is, that window off ebp or off a register moved into esp - run with the thread's stack
+ * is, that window off ebp or off a register moved into esp, a leaf called with the stack
+ * in a register entered with the program's data in it - run with the thread's stack
  * where it is and again with its run of frames elsewhere in the RAM. The program cannot
  * tell: the registers and the stack's bytes, read through the table, are the same.
  */
@@ -556,9 +557,16 @@ const LOOSE_KINDS = /** @type {const} */ ([
     ['a window moved into esp, entered from outside', [0x89, 0xe1, 0x83, 0xe9, 0x20, 0x89,
         0x51, 0x04, 0x89, 0xcc, 0xeb, 0x01, 0xf4, 0x8b, 0x44, 0x24, 0x04, 0x83, 0xc4, 0x20,
         0xf4], 0x7fee0, 13],
+    // lea ecx, [esp + 8]; call F; hlt; F: push ecx; mov esi, ecx; lea ecx, [esi + 4];
+    // mov [ecx], ebx; mov eax, [ecx]; pop edx; ret - F, a leaf formed into the region its
+    // caller is in, entered there from outside with ecx at the program's data and the
+    // return to the hlt on the stack
+    ['a leaf called with the stack in a register, entered with data in it', [0x8d, 0x4c,
+        0x24, 0x08, 0xe8, 0x01, 0, 0, 0, 0xf4, 0x51, 0x8b, 0xf1, 0x8d, 0x4e, 0x04, 0x89, 0x19,
+        0x8b, 0x01, 0x5a, 0xc3], 0x7ff00, 10, 0x66666666, 9],
 ]);
 
-for (const [kind, code, sp, entry = 0, ebp = 0x66666666] of LOOSE_KINDS)
+for (const [kind, code, sp, entry = 0, ebp = 0x66666666, returnTo = -1] of LOOSE_KINDS)
 {
     for (const ecx of [0, 0x1234])
     {
@@ -584,6 +592,11 @@ for (const [kind, code, sp, entry = 0, ebp = 0x66666666] of LOOSE_KINDS)
                 stack.forEach((_, at)=>{
                     stack[at] = at * 7 + 1;
                 });
+                if (returnTo >= 0)
+                {
+                    new DataView(stack.buffer, stack.byteOffset + 0x40).setUint32(0,
+                        pc + returnTo, true);
+                }
                 markSeams(table, (low >>> 16) - 1, high >>> 16);
                 const registers = [0x11111111, ecx, 0x33333333, 0x44444444, sp, ebp,
                     0x77777777, 0x88888888];
@@ -594,7 +607,9 @@ for (const [kind, code, sp, entry = 0, ebp = 0x66666666] of LOOSE_KINDS)
                     { looseStacks: true })();
                 assert.deepEqual([exit & 0xff, exit >>> 8], [Exit.HALT, 0]);
                 return { registers: Array.from({ length: 8 }, (_, at)=>
-                    view.getUint32(layout.regs + 4 * at, true)), stack: [...stack] };
+                    view.getUint32(layout.regs + 4 * at, true)), stack: [...stack],
+                // The program's data below the stack, at its own place in both runs.
+                data: [...new Uint8Array(memory.buffer, layout.ramBase + 0x1200, 0x40)] };
             };
             assert.deepEqual(runAt(0x40000), runAt(0), 'the same with the stack moved');
         });

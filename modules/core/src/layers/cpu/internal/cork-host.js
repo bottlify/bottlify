@@ -1790,10 +1790,6 @@ export function createCorkHost(config){
             // On the guest's clock the translation is done on this thread: a
             // worker's answers come back when the event loop has them.
             ...virtualClock ? { worker: false } : {},
-            // A space's frames lie anywhere in the RAM, and a loose stack's accesses
-            // (`looseStacks`) are not all proven under the frame table yet: off there
-            // until they are (decisions.md A297, temporary).
-            ...spaced && corkConfig?.looseStacks === undefined ? { looseStacks: false } : {},
             // The tables are zero as the runtime starts: a memory just made, or
             // one zeroed where they lie (`reused`, `makeRoomFor`).
             tablesZeroed: true,
