@@ -2036,6 +2036,35 @@ test('SysReAllocStringLen shrinks in place and keeps the characters without a so
     assert.equal(call('SysAllocStringByteLen', [TEXT, 0x80000000]), 0);
 });
 
+test('SysReAllocStringLen takes a source inside its own string, in place and grown', ()=>{
+    setUp();
+    host.putU32(SLOT, call('SysAllocStringLen', [0, 16]));
+    const before = host.u32(SLOT);
+    host.putWide(before, 'abcdefgh');
+    // Shrinking in place from a source that overlaps where it lands.
+    assert.equal(call('SysReAllocStringLen', [SLOT, before + 4, 3]), 1);
+    assert.equal(host.u32(SLOT), before);
+    assert.deepEqual([0, 1, 2, 3].map(i=>host.u16(before + i * 2)),
+        [...'cde'].map(c=>c.charCodeAt(0)).concat(0));
+    // Grown into a new block from the old one, read before it is freed.
+    host.putWide(before, 'xyz');
+    assert.equal(call('SysReAllocStringLen', [SLOT, before + 2, 40]), 1);
+    const after = host.u32(SLOT);
+    assert.equal(host.u32(after - 4), 80);
+    assert.deepEqual([host.u16(after), host.u16(after + 2)], [...'yz'].map(c=>c.charCodeAt(0)));
+});
+
+test('VarBstrCat joins a string with itself', ()=>{
+    setUp();
+    const text = call('SysAllocStringLen', [0, 2]);
+    host.putWide(text, 'ab');
+    assert.equal(call('VarBstrCat', [text, text, SLOT]), 0);
+    const joined = host.u32(SLOT);
+    assert.equal(host.u32(joined - 4), 8);
+    assert.deepEqual([0, 1, 2, 3, 4].map(i=>host.u16(joined + i * 2)),
+        [...'abab'].map(c=>c.charCodeAt(0)).concat(0));
+});
+
 test('ClearCustData clears each item, frees the items and zeroes both fields', ()=>{
     setUp();
     const CUSTOM = 0x3000;
