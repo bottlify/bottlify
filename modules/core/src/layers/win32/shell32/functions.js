@@ -1467,8 +1467,7 @@ export function createShellFunctions(host){
             {
                 return 0;
             }
-            const held = guest.snapshot(indexAt, 2);
-            const index = held[0] | held[1] << 8;
+            const index = guest.u16(indexAt);
             return after(readFileIcons(volume, path, index), found=>{
                 if (!found.picture || !host.icon)
                 {
@@ -1663,8 +1662,7 @@ export function createShellFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                const head = guest.snapshot(info, 4);
-                const size = (head[0] | head[1] << 8 | head[2] << 16 | head[3] << 24) >>> 0;
+                const size = guest.u32(info);
                 if (size !== 20 && size !== 32)
                 {
                     return E_INVALIDARG;

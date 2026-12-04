@@ -523,6 +523,7 @@ export function createAudioClients(host, endpoint){
                     {
                         const data = ((flags >>> 0) & BUFFERFLAGS_SILENT) !== 0
                             ? new Uint8Array(bytes).fill(stream.silence)
+                            // A copy: the queue plays it after the scratch is written again.
                             : guest.snapshot(stream.scratch, bytes);
                         stream.written += frames >>> 0;
                         if (stream.track)

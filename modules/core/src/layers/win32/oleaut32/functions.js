@@ -511,7 +511,7 @@ export function createAutomationFunctions(host){
             return '';
         }
         const units = byteLengthOf(bstr) >> 1;
-        const bytes = guest.snapshot(bstr, units * 2);
+        const bytes = guest.view(bstr, units * 2);
         let text = '';
         for (let index = 0; index < units; index++)
         {
@@ -1931,8 +1931,7 @@ export function createAutomationFunctions(host){
         // The copy is the copier's own: whatever storage flags the original
         // had for its own memory do not come with it, and its IID, VARTYPE
         // or record information does.
-        const header = guest.snapshot(psa, descriptorBytes);
-        guest.setBytes(descriptor, header);
+        guest.copy(descriptor, psa, descriptorBytes);
         guest.set16(descriptor + 2, array.features
             & ~(FADF_AUTO | FADF_STATIC | FADF_EMBEDDED | FADF_FIXEDSIZE | FADF_CREATEVECTOR));
         if ((array.features & (FADF_HAVEIID | FADF_HAVEVARTYPE | FADF_RECORD)) !== 0)
@@ -2453,7 +2452,7 @@ export function createAutomationFunctions(host){
                 return variantValue(type,
                     { exact: { value: view.getBigInt64(0, true), scale: 4 } });
             case VT_DECIMAL: {
-                const bytes = guest.snapshot(wholeAddress(args[0]), 16);
+                const bytes = guest.view(wholeAddress(args[0]), 16);
                 return bytes[2] > 28 || (bytes[3] & 0x7f) !== 0 ? E_INVALIDARG
                     : variantValue(type, { exact: readDecimal(bytes) });
             }
@@ -2737,9 +2736,9 @@ export function createAutomationFunctions(host){
             {
                 return E_INVALIDARG;
             }
-            const bytes = guest.snapshot(wholeAddress(pin), 16);
-            bytes[3] = change(bytes[3]);
-            guest.setBytes(wholeAddress(pout) + 2, bytes.subarray(2));
+            const sign = change(guest.u8(wholeAddress(pin) + 3));
+            guest.copy(wholeAddress(pout) + 2, wholeAddress(pin) + 2, 14);
+            guest.set8(wholeAddress(pout) + 3, sign);
             return S_OK;
         },
     });
@@ -3665,14 +3664,20 @@ export function createAutomationFunctions(host){
                     return leftEmpty === rightEmpty ? VARCMP_EQ
                         : leftEmpty ? VARCMP_LT : VARCMP_GT;
                 }
-                const a = guest.snapshot(wholeAddress(left), leftBytes);
-                const b = guest.snapshot(wholeAddress(right), rightBytes);
+                const a = guest.view(wholeAddress(left), leftBytes);
+                const b = guest.view(wholeAddress(right), rightBytes);
                 if ((lcid >>> 0) !== 0)
                 {
                     /** @param {Uint8Array} bytes */
-                    const text = bytes=>String.fromCharCode(
-                        ...new Uint16Array(bytes.buffer, bytes.byteOffset, bytes.length >>> 1));
-                    return compareStrings(text(a.slice()), text(b.slice()), flags >>> 0) - 1;
+                    const text = bytes=>{
+                        let out = '';
+                        for (let at = 0; at + 1 < bytes.length; at += 2)
+                        {
+                            out += String.fromCharCode(bytes[at] | bytes[at + 1] << 8);
+                        }
+                        return out;
+                    };
+                    return compareStrings(text(a), text(b), flags >>> 0) - 1;
                 }
                 for (let at = 0; at < Math.min(a.length, b.length); at++)
                 {
@@ -3913,13 +3918,15 @@ export function createAutomationFunctions(host){
                     new DataView(bytes.buffer).setUint16(0, reference & ~VT_BYREF, true);
                     return bytes;
                 };
-                let bytes;
+                // A variant referred to is copied guest to guest (`bytes` null),
+                // a value made here written.
+                /** @type {Uint8Array | null} */
+                let bytes = null;
                 if (type === VT_VARIANT && (declared & VT_ARRAY) === 0)
                 {
                     // A variant referred to is copied, and a reference it
                     // holds followed in turn -- unless that is to yet
                     // another variant.
-                    bytes = guest.snapshot(target, VARIANT_BYTES);
                     const inner = guest.u16(target);
                     if ((inner & VT_BYREF) !== 0)
                     {
@@ -3941,7 +3948,14 @@ export function createAutomationFunctions(host){
                 {
                     return E_OUTOFMEMORY;
                 }
-                guest.setBytes(scratch, bytes);
+                if (bytes === null)
+                {
+                    guest.copy(scratch, target, VARIANT_BYTES);
+                }
+                else
+                {
+                    guest.setBytes(scratch, bytes);
+                }
                 if (dest === src)
                 {
                     guest.fill(dest, 0, VARIANT_BYTES);
@@ -4360,7 +4374,7 @@ export function createAutomationFunctions(host){
                     return E_INVALIDARG;
                 }
                 const count = Math.max(guest.i32(numprs + NUMPARSE_C_DIG), 0);
-                const digits = [...guest.snapshot(wholeAddress(rgbDig), count)];
+                const digits = [...guest.view(wholeAddress(rgbDig), count)];
                 const negative = (guest.u32(numprs + NUMPARSE_OUT_FLAGS) & NUMPRS_NEG) !== 0;
                 const made = numberVariant(digits, guest.i32(numprs + NUMPARSE_PWR10),
                     guest.i32(numprs + NUMPARSE_BASE_SHIFT), negative, vtBits >>> 0);
@@ -4713,8 +4727,8 @@ export function createAutomationFunctions(host){
                     // The argument is the BSTR itself, not a pointer to one;
                     // NULL is the empty string, as SysStringByteLen reads it.
                     const source = wholeAddress(pv);
-                    const copy = allocateBstr(source === 0 ? new Uint8Array(0)
-                        : guest.snapshot(source, byteLengthOf(source)));
+                    const copy = source === 0 ? allocateBstr(new Uint8Array(0))
+                        : copyToBstr(source, byteLengthOf(source));
                     if (copy === 0)
                     {
                         return E_OUTOFMEMORY;

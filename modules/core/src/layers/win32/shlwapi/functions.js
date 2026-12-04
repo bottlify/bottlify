@@ -1122,10 +1122,9 @@ export function createShlwapiFunctions(host){
                 try
                 {
                     table.ColorRGBToHLS.handler([rgb, scratch, scratch + 2, scratch + 4]);
-                    const words = guest.snapshot(scratch, 6);
-                    const hue = words[0] | words[1] << 8;
-                    const luminance = words[2] | words[3] << 8;
-                    const saturation = words[4] | words[5] << 8;
+                    const hue = guest.u16(scratch);
+                    const luminance = guest.u16(scratch + 2);
+                    const saturation = guest.u16(scratch + 4);
                     const base = (scale | 0) !== 0 ? luminance : HLSMAX;
                     const moved = Math.max(0, Math.min(HLSMAX,
                         luminance + Math.trunc(base * (amount | 0) / 1000)));

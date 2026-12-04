@@ -327,6 +327,7 @@ export function registerMsxmlClasses(host){
         return S_OK;
     };
     /** The bytes of a one-dimensional SAFEARRAY of VT_UI1. @param {number} array */
+    // A copy: the document is decoded by TextDecoder, which refuses shared memory.
     const arrayBytes = array=>(guest.u16(array) === 1
         ? guest.snapshot(guest.ptr(array + SA.DATA), guest.u32(array + SA.BOUNDS))
         : new Uint8Array(0));

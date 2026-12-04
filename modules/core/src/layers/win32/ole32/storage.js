@@ -832,6 +832,7 @@ export function createStorageFunctions(host){
         const entry = guest.method(pointer, SLOT_STREAM_READ);
         return host.call(entry, [pointer, block, length, block + length]).then(hr=>{
             const read = (hr | 0) < 0 ? 0 : Math.min(length, guest.u32(block + length));
+            // A copy: the block is given back before the bytes are used.
             const bytes = guest.snapshot(block, read);
             host.heap.free(block);
             return bytes;
@@ -1503,6 +1504,7 @@ export function createStorageFunctions(host){
             size: ()=>(alive() ? size : 0),
             // Nothing is read or written for no bytes: a moveable handle's
             // block is NULL while it is empty.
+            // A copy: the compound file keeps what it reads past the call.
             read: (offset, length)=>(length === 0 ? new Uint8Array(0)
                 : guest.snapshot(at() + offset, length)),
             write: (offset, bytes)=>{
@@ -1710,6 +1712,7 @@ export function createStorageFunctions(host){
                 guest.set32(buffer + size, 0);
                 const read = await callGuest(pointer, SLOT_LOCKBYTES.READ_AT,
                     [...quad(0), buffer, size, buffer + size], thread);
+                // A copy: the compound file is kept as a model past the call.
                 contents = read < 0 ? contents
                     : guest.snapshot(buffer, guest.u32(buffer + size));
                 host.heap.free(buffer);

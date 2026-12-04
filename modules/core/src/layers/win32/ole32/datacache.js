@@ -420,6 +420,7 @@ export function createDataCaches(context){
                 return { data: new Uint8Array(0), extent };
             }
             await gdi(thread, 'GDI32.dll', 'GetMetaFileBitsEx', [metafile, size, block]);
+            // A copy: the cache keeps the presentation; the block is given back.
             const data = guest.snapshot(block, size);
             env.heap.free(block);
             return { data, extent };
@@ -433,6 +434,7 @@ export function createDataCaches(context){
                 return { data: new Uint8Array(0), extent: { x: 0, y: 0 } };
             }
             await gdi(thread, 'GDI32.dll', 'GetEnhMetaFileBits', [handle, size, block]);
+            // A copy: the cache keeps the presentation; the block is given back.
             const data = guest.snapshot(block, size);
             env.heap.free(block);
             // The frame, in HIMETRIC hundredths of a millimetre already.
@@ -449,6 +451,7 @@ export function createDataCaches(context){
             return { data: new Uint8Array(0), extent: { x: 0, y: 0 } };
         }
         const bytes = util.globalBytes(handle);
+        // A copy: the cache keeps the presentation past the caller's handle.
         const data = bytes && bytes.size !== 0 ? guest.snapshot(bytes.at, bytes.size)
             : new Uint8Array(0);
         return { data, extent: dibExtent(data, 0) };

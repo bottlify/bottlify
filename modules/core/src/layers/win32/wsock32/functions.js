@@ -3391,6 +3391,7 @@ export function createWinsockFunctions(host){
                 }
                 const event =
                     !overlapped ? 0 : eventOf(overlapped);
+                // A copy: the payload waits for the delivery past the call.
                 const payload = !data || (dataLength >>> 0) === 0 ? null
                     : guest.snapshot(data, dataLength >>> 0);
                 /** @param {any} delivery @returns {{ error: number, bytes: number }} */

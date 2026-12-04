@@ -259,7 +259,7 @@ export function registerMmDevApiClasses(host){
 
     /** A PROPERTYKEY at an address, as `{fmtid} pid`. @param {number} at */
     const readKey = at=>{
-        const bytes = guest.snapshot(at, 20);
+        const bytes = guest.view(at, 20);
         return `${formatGuid(bytes)} ${new DataView(bytes.buffer, bytes.byteOffset, 20)
             .getUint32(16, true)}`;
     };

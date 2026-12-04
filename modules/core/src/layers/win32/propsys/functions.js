@@ -474,7 +474,7 @@ export function createPropsysFunctions(host){
             const bytesAt = (/** @type {number} */ at)=>{
                 const count = guest.u32(at + PV.cElems);
                 return count === 0 ? new Uint8Array(0)
-                    : guest.snapshot(guest.ptr(at + PV.pElems), count);
+                    : guest.view(guest.ptr(at + PV.pElems), count);
             };
             return bytesOrder(bytesAt(a), bytesAt(b));
         }
@@ -616,7 +616,7 @@ export function createPropsysFunctions(host){
                                      + 'VARIANT *)',
         handler: (/** @type {number[]} */ [data, size, out])=>{
             const bytes = (size >>> 0) === 0 ? new Uint8Array(0)
-                : guest.snapshot(data, size >>> 0);
+                : guest.view(data, size >>> 0);
             return recordOf(out, VT.ARRAY | VT.UI1, host.byteArray?.(bytes) ?? 0);
         } },
         InitPropVariantFromCLSID: { sig: 'HRESULT InitPropVariantFromCLSID(REFCLSID, '

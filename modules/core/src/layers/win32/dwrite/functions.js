@@ -272,6 +272,7 @@ export function createDwriteFunctions(host){
             {
                 return null;
             }
+            // A copy: the stream's fragment is released, guest code running, before it is used.
             const bytes = guest.snapshot(guest.ptr(out), size);
             await method(thread, stream, 4, [guest.ptr(out + 8)]);
             return bytes;
@@ -435,7 +436,7 @@ export function createDwriteFunctions(host){
     /** IDWriteNumberSubstitution: the method, locale and override it was made with. */
     descriptors.numberSubstitution = { id: IID.NUMBER_SUBSTITUTION, methods: [] };
 
-    /** A key a program passes, copied. @param {number} at @param {number} size */
+    /** A key a program passes, copied: the font file keeps it. @param {number} at @param {number} size */
     const keyAt = (at, size)=>guest.snapshot(at, size >>> 0);
     const createStream = async(/** @type {Uint8Array} */ key, /** @type {number} */ out)=>{
         if ((out >>> 0) === 0)
@@ -760,7 +761,7 @@ export function createDwriteFunctions(host){
                 {
                     return S_OK;
                 }
-                const read = guest.snapshot(codes, n * 4);
+                const read = guest.view(codes, n * 4);
                 const view = new DataView(read.buffer, read.byteOffset, read.byteLength);
                 const glyphs = new Uint8Array(n * 2);
                 for (let i = 0; i < n; i++)
@@ -1160,7 +1161,7 @@ export function createDwriteFunctions(host){
 
     /** LOGFONTW: its weight, italic and face name. @param {number} at */
     const readLogFont = at=>{
-        const raw = guest.snapshot(at, 92);
+        const raw = guest.view(at, 92);
         const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
         let name = '';
         for (let i = 0; i < 32; i++)

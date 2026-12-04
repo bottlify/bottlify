@@ -139,8 +139,7 @@ const LOCAL_SYSTEM = 'LocalSystem';
 
 /** SetServiceObjectSecurity's refusal of what is no descriptor. */
 const ERROR_INVALID_SECURITY_DESCR = 1338;
-/** A security descriptor's header, and what its control word says. */
-const SD_SIZE = 20;
+/** What a security descriptor's header says. */
 const SECURITY_DESCRIPTOR_REVISION = 1;
 const SE_DACL_PRESENT = 0x0004;
 const SE_SELF_RELATIVE = 0x8000;
@@ -489,19 +488,18 @@ export function createServiceFunctions(host){
         {
             return null;
         }
-        const head = guest.snapshot(at, SD_SIZE);
-        if (head[0] !== SECURITY_DESCRIPTOR_REVISION)
+        if (guest.u8(at) !== SECURITY_DESCRIPTOR_REVISION)
         {
             return null;
         }
-        const view = new DataView(head.buffer);
-        const control = view.getUint16(2, true);
+        const control = guest.u16(at + 2);
         const relative = (control & SE_SELF_RELATIVE) !== 0;
         /** @param {number} slot */
         const part = slot=>{
-            const value = view.getUint32(slot, true);
+            const value = guest.u32(at + slot);
             return value === 0 ? 0 : relative ? (at + value) >>> 0 : value;
         };
+        // Copies: the parts become the service's descriptor, kept past the call.
         /** @param {number} sid */
         const sidAt = sid=>(sid === 0 ? undefined
             : guest.snapshot(sid, 8 + 4 * guest.u8(sid + 1)));

@@ -218,6 +218,7 @@ export function sessionDefinition(host, revisions){
     });
     /** A session description as kept: its strings dropped, its name aside. */
     const keepSession = (/** @type {number} */ desc, /** @type {boolean} */ wide)=>{
+        // A copy: the session keeps its description past the call.
         const kept = guest.snapshot(desc, DESC.SIZE);
         sessionName = nameText(guest.ptr(desc + DESC.lpszSessionName), wide);
         kept.fill(0, DESC.lpszSessionName, DESC.lpszPassword + pointerSize);
@@ -254,6 +255,7 @@ export function sessionDefinition(host, revisions){
                 return DPERR_INVALIDPARAMS;
             }
             const id = nextPlayer++;
+            // A copy: the player keeps its data past the call.
             players.set(id, {
                 ...readName(name, wide),
                 data: data && size ? guest.snapshot(data, size >>> 0)
@@ -299,6 +301,7 @@ export function sessionDefinition(host, revisions){
             {
                 return DPERR_INVALIDPLAYER;
             }
+            // A copy: the player keeps its data past the call.
             player.data = data && size ? guest.snapshot(data, size >>> 0)
                 : new Uint8Array(0);
             return DP_OK;
@@ -355,6 +358,7 @@ export function sessionDefinition(host, revisions){
             {
                 return DPERR_INVALIDPLAYER;
             }
+            // A copy: the message waits in the queue past the call.
             const bytes = guest.snapshot(data, size >>> 0);
             const targets = to === DPID_ALLPLAYERS
                 ? [...players.keys()].filter(id=>id !== (from >>> 0)) : [to >>> 0];

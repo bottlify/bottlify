@@ -62,8 +62,7 @@ export function createCharacterFunctions(host, { A, W }){
             {
                 return 0;
             }
-            const word = guest.snapshot(block + 2, 2);
-            return word[0] | word[1] << 8;
+            return guest.u16(block + 2);
         }
         finally
         {
@@ -112,9 +111,9 @@ export function createCharacterFunctions(host, { A, W }){
             try
             {
                 through.handler(args(page, source, block, needed));
-                const kept = guest.snapshot(block, ((room | 0) - 1) * to.unit);
-                guest.setBytes(destination, kept);
-                guest.fill(destination + kept.length, 0, to.unit);
+                const length = ((room | 0) - 1) * to.unit;
+                guest.copy(destination, block, length);
+                guest.fill(destination + length, 0, to.unit);
                 return room | 0;
             }
             finally

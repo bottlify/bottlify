@@ -194,6 +194,7 @@ export function createRenderTargets(t){
         for (let row = box.top; row < box.bottom; row++)
         {
             const at = state.bits + (row * state.width + box.left) * 4;
+            // A working row, blended and written back through the write path.
             const pixels = guest.snapshot(at, width * 4);
             for (let column = 0; column < width; column++)
             {

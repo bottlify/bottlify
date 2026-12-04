@@ -83,6 +83,7 @@ export function createDescriptorCodec(guest){
             return null;
         }
         const count = guest.u8(sid + 1);
+        // Copies: callers keep the parts in an object's descriptor past the call.
         return guest.u8(sid) === 1 && count <= 15 ? guest.snapshot(sid, 8 + 4 * count) : null;
     };
 

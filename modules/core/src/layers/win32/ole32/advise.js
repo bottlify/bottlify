@@ -222,6 +222,7 @@ export function createAdviseFunctions(env){
                                     {
                                         return E_INVALIDARG;
                                     }
+                                    // A copy: the connection keeps its format past the call.
                                     const copy = guest.snapshot(format, F.SIZE);
                                     // The target device is the caller's; the copy keeps none.
                                     copy.fill(0, F.ptd, F.ptd + guest.pointerSize);

@@ -91,19 +91,16 @@
    "read branched": 2
   },
   "layers/win32/advapi32/lsa.js": {
-   "read branched": 3,
-   "read stored": 3
+   "read branched": 1
   },
   "layers/win32/advapi32/named-security.js": {
    "read kept": 1
   },
   "layers/win32/advapi32/services.js": {
-   "read branched": 2,
-   "read stored": 1
+   "read branched": 2
   },
   "layers/win32/advapi32/tokens.js": {
-   "read branched": 3,
-   "read stored": 1
+   "read branched": 3
   },
   "layers/win32/bcrypt/functions.js": {
    "read stored": 2
@@ -146,20 +143,11 @@
    "read branched": 1,
    "read stored": 1
   },
-  "layers/win32/d3dx9/font.js": {
-   "read stored": 1
-  },
   "layers/win32/d3dx9/mesh-object.js": {
    "read stored": 1
   },
-  "layers/win32/d3dx9/save-texture.js": {
-   "read branched": 1
-  },
   "layers/win32/d3dx9/texture.js": {
    "read branched": 1
-  },
-  "layers/win32/dbghelp/image-certificates.js": {
-   "read stored": 1
   },
   "layers/win32/devenum/devenum.js": {
    "read stored": 1
@@ -169,7 +157,7 @@
    "read stored": 2
   },
   "layers/win32/dwrite/functions.js": {
-   "read stored": 3
+   "read stored": 1
   },
   "layers/win32/dwrite/render-target.js": {
    "read stored": 1
@@ -190,14 +178,7 @@
    "read stored": 1
   },
   "layers/win32/gdiplus/image.js": {
-   "read branched": 2,
-   "read stored": 3
-  },
-  "layers/win32/gdiplus/text.js": {
-   "read stored": 1
-  },
-  "layers/win32/iphlpapi/functions.js": {
-   "read stored": 2
+   "read branched": 1
   },
   "layers/win32/kernel32/actctx.js": {
    "read stored": 1
@@ -375,9 +356,6 @@
    "read stored": 2
   },
   "layers/win32/ole32/functions.js": {
-   "read stored": 2
-  },
-  "layers/win32/ole32/mmdevapi.js": {
    "read stored": 1
   },
   "layers/win32/ole32/monikers.js": {
@@ -404,27 +382,13 @@
    "read handed": 1,
    "read stored": 4
   },
-  "layers/win32/oleaut32/functions.js": {
-   "read branched": 1,
-   "read stored": 7
-  },
-  "layers/win32/oleaut32/invoke.js": {
-   "read stored": 1
-  },
   "layers/win32/oleaut32/marshal.js": {
    "read kept": 1
   },
-  "layers/win32/oleaut32/objects.js": {
-   "read stored": 1
-  },
   "layers/win32/oleaut32/picture.js": {
-   "read branched": 3
-  },
-  "layers/win32/propsys/functions.js": {
    "read branched": 2
   },
   "layers/win32/quartz/acmwrapper.js": {
-   "read branched": 1,
    "read stored": 1
   },
   "layers/win32/quartz/splitters.js": {
@@ -446,23 +410,8 @@
    "read handed": 1,
    "read stored": 1
   },
-  "layers/win32/shell32/desktop.js": {
-   "read stored": 1
-  },
-  "layers/win32/shell32/functions.js": {
-   "read stored": 2
-  },
-  "layers/win32/shell32/idlist.js": {
-   "read stored": 1
-  },
-  "layers/win32/shlwapi/characters.js": {
-   "read stored": 2
-  },
   "layers/win32/shlwapi/datablocks.js": {
    "read handed": 1
-  },
-  "layers/win32/shlwapi/functions.js": {
-   "read stored": 1
   },
   "layers/win32/shlwapi/registry.js": {
    "read branched": 1
@@ -471,13 +420,7 @@
    "read branched": 1,
    "read stored": 1
   },
-  "layers/win32/shlwapi/ui.js": {
-   "read stored": 2
-  },
   "layers/win32/syssetup/functions.js": {
-   "read branched": 1
-  },
-  "layers/win32/urlmon/functions.js": {
    "read branched": 1
   },
   "layers/win32/user32/objects.js": {
@@ -496,12 +439,6 @@
    "read branched": 3
   },
   "layers/win32/uxtheme/functions.js": {
-   "read stored": 1
-  },
-  "layers/win32/version/functions.js": {
-   "read stored": 1
-  },
-  "layers/win32/windowscodecs/info.js": {
    "read stored": 1
   },
   "layers/win32/windowscodecs/objects.js": {

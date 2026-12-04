@@ -518,6 +518,7 @@ export function createParsers(base, host){
                 length, buffer];
             const answer = streaming ? await base.callStreaming(reader, READER.SyncRead, args)
                 : await base.call(reader, READER.SyncRead, args);
+            // A copy: the block is given back before the bytes are used.
             const bytes = (answer | 0) < 0 ? new Uint8Array(0)
                 : guest.snapshot(buffer, length);
             host.free(buffer);

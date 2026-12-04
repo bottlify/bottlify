@@ -272,16 +272,15 @@ export function createImageFunctions(kit, host){
                 guest.setBytes(at + x * bits / 8, piece.subarray(0, width * bits / 8));
                 continue;
             }
-            const bytes = guest.snapshot(at, rowLength(image));
             const mask = (1 << bits) - 1;
             for (let i = 0; i < width; i++)
             {
                 const value = piece[i * bits >> 3] >> (8 - bits - (i * bits & 7)) & mask;
                 const bit = (x + i) * bits;
                 const shift = 8 - bits - (bit & 7);
-                bytes[bit >> 3] = bytes[bit >> 3] & ~(mask << shift) | value << shift;
+                const byte = at + (bit >> 3);
+                guest.set8(byte, guest.u8(byte) & ~(mask << shift) | value << shift);
             }
-            guest.setBytes(at, bytes);
         }
     };
 
@@ -466,7 +465,7 @@ export function createImageFunctions(kit, host){
         if (isIndexed(format))
         {
             const used = guest.u32(info + 32) || 1 << depth;
-            const table = guest.snapshot(info + headerSize, used * 4);
+            const table = guest.view(info + headerSize, used * 4);
             image.palette = { flags: 0, entries: Array.from({ length: used }, (_, i)=>
                 (0xff000000 | table[i * 4 + 2] << 16 | table[i * 4 + 1] << 8 | table[i * 4])
                     >>> 0) };
@@ -616,7 +615,8 @@ export function createImageFunctions(kit, host){
         const bpp = keep ? bits : 32;
         const alpha = hasAlpha(image.format) || !keep;
         const rows = Array.from({ length: image.height }, (_, y)=>{
-            const bytes = guest.snapshot(rowAt(image, y), rowLength(image));
+            // Encoded before the call returns.
+            const bytes = guest.view(rowAt(image, y), rowLength(image));
             if (indexed || image.format === PixelFormat.RGB24 || image.format === PixelFormat.RGB32
                 || image.format === PixelFormat.ARGB32)
             {
@@ -708,7 +708,8 @@ export function createImageFunctions(kit, host){
         const swap = quarter % 2 === 1;
         const outWidth = swap ? height : width;
         const outHeight = swap ? width : height;
-        const rows = Array.from({ length: height }, (_, y)=>guest.snapshot(rowAt(image, y),
+        // Read whole into `out` before the image's block is given back or written.
+        const rows = Array.from({ length: height }, (_, y)=>guest.view(rowAt(image, y),
             rowLength(image)));
         /** @param {Uint8Array} row @param {number} x */
         const pixelOf = (row, x)=>{
@@ -956,7 +957,7 @@ export function createImageFunctions(kit, host){
                     // A 32-bit colour bitmap carries alpha in its fourth byte, which
                     // its format as GDI hands it (32bpp RGB) does not read.
                     const raw = colour?.format === PixelFormat.RGB32
-                        ? guest.snapshot(colour.scan0, colour.stride * height) : null;
+                        ? guest.view(colour.scan0, colour.stride * height) : null;
                     const ownAlpha = raw?.some((b, i)=>i % 4 === 3 && b !== 0) ?? false;
                     for (let i = 0; i < width * height; i++)
                     {
@@ -1733,6 +1734,7 @@ export function createImageFunctions(kit, host){
                 }
                 const length = guest.u32(item + 4);
                 const value = guest.ptr(item + (pointer === 8 ? 16 : 12));
+                // A copy: the image keeps its property past the call.
                 image.properties.set(guest.u32(item), { type: guest.u16(item + 8),
                     value: length === 0 ? new Uint8Array(0) : guest.snapshot(value, length) });
                 return Ok;

@@ -1512,6 +1512,7 @@ export function createRemoting(host){
             return RPC_E_DISCONNECTED;
         }
         const request = guest.ptr(message + MESSAGE.BUFFER);
+        // A copy: the request crosses to another apartment and waits there.
         const bytes = guest.snapshot(request, guest.u32(message + MESSAGE.BUFFER_LENGTH));
         const reply = await outgoing(thread, proxy.endpoint, { kind: 'ndr', object: proxy.object,
             iid, method: guest.u32(message + MESSAGE.METHOD), bytes });
@@ -1610,6 +1611,7 @@ export function createRemoting(host){
         // The request stays until the stub is done: what it unmarshaled in
         // place is read from there while the method runs.
         const replied = guest.ptr(rpc + MESSAGE.BUFFER);
+        // A copy: the reply outlives its block, given back below.
         const reply = replied !== request && replied !== 0
             ? guest.snapshot(replied, guest.u32(rpc + MESSAGE.BUFFER_LENGTH))
             : new Uint8Array(0);
