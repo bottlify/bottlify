@@ -175,6 +175,26 @@ test('drives do not see each other', async()=>{
     await filesystemModule.dispose();
 });
 
+test('a file moved to another drive is written from where its source holds it', async()=>{
+    // No chunk of its own between the two drives: each piece is written as
+    // the source hands it.
+    const source = createMemoryStore({ 'Save.DAT': 'a save moved to D:' });
+    source.read = ()=>assert.fail('read into an array of its own');
+    const fs = await filesystemModule.create({ pageFile: await testPageFile(),
+        drives: { C: { source, writable: createMemoryStore() }, D: {} } }, await logHost());
+
+    fs.rename('C:\\Save.DAT', 'D:\\Save.DAT');
+
+    const moved = fs.open('D:\\Save.DAT', { read: true });
+    const out = new Uint8Array(64);
+    const count = fs.readInto(moved, out.length,
+        (/** @type {Uint8Array} */ piece, /** @type {number} */ at)=>out.set(piece, at));
+    fs.close(moved);
+    assert.equal(text(out.subarray(0, count)), 'a save moved to D:');
+    assert.equal(fs.stat('C:\\Save.DAT'), null);
+    await filesystemModule.dispose();
+});
+
 test('a search path enumerates with its own pattern', async()=>{
     const fs = await volume();
 

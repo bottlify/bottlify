@@ -331,8 +331,8 @@ function parent(path){
 }
 
 /** @param {Record<string, any>} [extra]  More of the host, for the calls that need it. */
-function setup(extra = {}){
-    const memory = fakeMemory();
+function setup(extra = {}, memorySize = 0x1000){
+    const memory = fakeMemory(memorySize);
     const files = fakeFiles();
     const handles = createHandleTable();
     /** @type {{ code: number }} */
@@ -525,28 +525,76 @@ test('a write to a file lands at the position and moves it on', ()=>{
     assert.equal(fns.SetFilePointer.handler([handle, 0, 0, FILE_CURRENT]), 3);
 });
 
-test('a write hands the volume the guest\'s own bytes when the memory layer lends them', ()=>{
-    // A volume keeps a copy of what it is written; reading the buffer into a
-    // copy first, and copying that again, was most of an installer's write.
+test('every write hands the volume the guest\'s bytes where they lie, a frame at a time', ()=>{
+    // Two frames of the RAM need not be next to each other, so a span over a
+    // 64 KiB boundary is two views; one array of its own is a copy of the
+    // program's data outside its memory.
+    const FRAME = 0x10000;
+    const SPAN = 0x40;
+    const FROM = FRAME - SPAN / 2;
+    const thread = { id: 1 };
+    const { memory, files, fns, open } = setup({
+        currentThread: ()=>thread,
+        queueApc: ()=>{},
+        ports: { offsetOf: ()=>0, completed: ()=>false, closed: ()=>{}, bound: ()=>false },
+    }, 2 * FRAME);
+    for (let i = 0; i < SPAN; i++)
+    {
+        memory.bytes[FROM + i] = 0x41 + i % 26;
+    }
+    const expected = String.fromCharCode(...memory.bytes.subarray(FROM, FROM + SPAN));
     /** @type {Uint8Array[]} */
-    const handed = [];
-    const memory = { lent: /** @type {Uint8Array | null} */ (null) };
-    const { files, fns, open } = setup({
-        windowMemory: (/** @type {number} */ address, /** @type {number} */ length)=>{
-            memory.lent = new Uint8Array(64).fill(0x41).subarray(0, length);
-            return memory.lent;
-        },
-    });
-    files.put('C:\\GAME\\SAVE.DAT', 'abcd');
-    const handle = open('C:\\GAME\\SAVE.DAT', OPEN_EXISTING);
+    let handed = [];
     const write = files.write.bind(files);
     files.write = (/** @type {any} */ node, /** @type {number} */ at, /** @type {Uint8Array} */ bytes)=>{
         handed.push(bytes);
         return write(node, at, bytes);
     };
-    assert.equal(fns.WriteFile.handler([handle, BUFFER, 2, OUT_COUNT, 0]), 1);
-    assert.equal(handed[0], memory.lent, 'the lent bytes, not a copy of them');
-    assert.equal(files.text('C:\\GAME\\SAVE.DAT'), 'AAcd');
+    const natives = /** @type {any} */ (fns.CreateFileW).natives;
+    const calls = {
+        WriteFile: (/** @type {number} */ handle)=>fns.WriteFile.handler([handle, FROM, SPAN, OUT_COUNT, 0]),
+        NtWriteFile: (/** @type {number} */ handle)=>natives.NtWriteFile.handler(
+            [handle, 0, 0, 0, 0x500, FROM, SPAN, 0, 0]),
+        WriteFileEx: (/** @type {number} */ handle)=>fns.WriteFileEx.handler(
+            [handle, FROM, SPAN, 0x700, 0x401000]),
+        _lwrite: (/** @type {number} */ handle)=>fns._lwrite.handler([handle, FROM, SPAN]),
+    };
+    for (const [name, call] of Object.entries(calls))
+    {
+        files.put('C:\\GAME\\SAVE.DAT', '');
+        const handle = open('C:\\GAME\\SAVE.DAT', OPEN_EXISTING);
+        handed = [];
+        call(handle);
+        assert.equal(files.text('C:\\GAME\\SAVE.DAT'), expected, `${name}: the bytes written`);
+        assert.ok(handed.length > 0, `${name}: written through the volume`);
+        for (const bytes of handed)
+        {
+            assert.equal(bytes.buffer, memory.bytes.buffer,
+                `${name}: a view of the guest's memory`);
+            const at = bytes.byteOffset - memory.bytes.byteOffset;
+            assert.equal(Math.floor(at / FRAME), Math.floor((at + bytes.length - 1) / FRAME),
+                `${name}: within one frame`);
+        }
+    }
+    // A gather's pages, each where it lies.
+    files.put('C:\\GAME\\SAVE.DAT', '');
+    const handle = open('C:\\GAME\\SAVE.DAT', OPEN_EXISTING);
+    memory.putDword(0x300, FRAME - 0x1000);
+    memory.putDword(0x304, 0);
+    memory.bytes.set([0x58, 0x59, 0x5a], FRAME - 0x1000);
+    handed = [];
+    assert.equal(fns.WriteFileGather.handler([handle, 0x300, 3, 0, 0x500]), 1);
+    assert.equal(handed.length, 1);
+    assert.equal(handed[0].buffer, memory.bytes.buffer, 'WriteFileGather: a view of the page');
+    // And its mirror reads straight into the pages, through no array of its own.
+    const volume = /** @type {any} */ (files);
+    const own = readIntoBy(volume.read.bind(volume));
+    volume.readInto = own;
+    volume.read = ()=>assert.fail('read into an array of its own');
+    memory.bytes.fill(0, FRAME - 0x1000, FRAME);
+    assert.equal(fns.ReadFileScatter.handler([handle, 0x300, 3, 0, 0x500]), 1);
+    assert.equal(String.fromCharCode(...memory.bytes.subarray(FRAME - 0x1000, FRAME - 0x1000 + 3)),
+        'XYZ', 'ReadFileScatter: the bytes the gather wrote');
 });
 
 test('a write whose file is still being fetched parks, then reports its count', async()=>{
@@ -912,6 +960,18 @@ test('a copy goes through a symbolic link at either end, the link left as it is'
         [at(NAME, 'C:\\GAME\\NEW.DAT'), at(NAME2, 'C:\\GAME\\LINK.DAT'), 0]), 1);
     assert.equal(files.text('C:\\GAME\\TARGET.DAT'), 'new', 'written where it points');
     assert.equal(files.text('C:\\GAME\\LINK.DAT'), '', 'the link itself untouched');
+});
+
+test('a copy writes the source\'s bytes where the volume holds them, no chunk of its own', ()=>{
+    const { files, fns, at } = setup();
+    files.put('C:\\GAME\\SAVE.DAT', 'a save the program copies');
+    const volume = /** @type {any} */ (files);
+    volume.readInto = readIntoBy(volume.read.bind(volume));
+    volume.read = ()=>assert.fail('read into an array of its own');
+
+    assert.equal(fns.CopyFileA.handler(
+        [at(NAME, 'C:\\GAME\\SAVE.DAT'), at(NAME2, 'C:\\GAME\\COPY.DAT'), 0]), 1);
+    assert.equal(files.text('C:\\GAME\\COPY.DAT'), 'a save the program copies');
 });
 
 test('a copy from a bundle\'s file waits for its blocks and copies the whole of it', async()=>{

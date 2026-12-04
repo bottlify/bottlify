@@ -78,6 +78,8 @@ const ERROR_FILE_EXISTS = 80;
 const ERROR_INVALID_PARAMETER = 87;
 /** The unit a FILE_SEGMENT_ELEMENT names: one page of the caller's memory. */
 const PAGE_SIZE = 4096;
+/** The memory layer's frame: a span within one lies in one run of the RAM. */
+const GUEST_FRAME = 0x10000;
 /** GetFileAttributesEx's one information level. */
 const GET_FILE_EX_INFO_STANDARD = 0;
 const WIN32_FILE_ATTRIBUTE_DATA_SIZE = 36;
@@ -656,9 +658,6 @@ const FILE_OBJECTS = new Set(['file', 'directory', 'pipe-read', 'pipe-write', 'p
  * @property {ReturnType<typeof import('./pipes.js').createNamedPipes>} [pipes]
  *           Named pipes: CreateFile opens a client end by a pipe's name, a closed
  *           end is told, CancelIo and CancelIoEx cancel what waits on one.
- * @property {(address: number, length: number) => Uint8Array} [windowMemory]
- *           The guest's own bytes, not a copy, valid until the guest runs again:
- *           what a write hands a volume that keeps a copy of what it is given.
  * @property {FileSystem} files
  * @property {(path: string, sd: number) => void} [recordFileSecurity]
  *           Keeps the SECURITY_ATTRIBUTES' descriptor CreateFile or CreateDirectory
@@ -1052,6 +1051,57 @@ export function createFileFunctions(host){
             }
             throw e;
         }
+    };
+
+    /**
+     * `store` of `count` bytes of the program's memory from `address`, read
+     * where they lie: a view of each piece within one 64 KiB frame, since two
+     * frames of the RAM need not be next to each other and a view over both
+     * would be a copy. A piece refused leaves the pieces before it written,
+     * as a full disk keeps what fit.
+     *
+     * @param {any} node @param {number} at @param {number} address @param {number} count
+     * @param {boolean} [parks]
+     * @returns {number | Promise<number> | typeof DISK_FULL}
+     */
+    const storeFrom = (node, at, address, count, parks = true)=>{
+        if (count === 0)
+        {
+            return store(node, at, new Uint8Array(0), parks);
+        }
+        let done = 0;
+        /** @returns {number | Promise<number> | typeof DISK_FULL} */
+        const next = ()=>{
+            while (done < count)
+            {
+                const piece = Math.min(count - done, GUEST_FRAME - (address + done) % GUEST_FRAME);
+                const stored = store(node, at + done, guest.view(address + done, piece), parks);
+                if (stored === DISK_FULL)
+                {
+                    return DISK_FULL;
+                }
+                if (typeof stored !== 'number')
+                {
+                    return /** @type {Promise<number>} */ (stored).then(wrote=>{
+                        done += wrote;
+                        const rest = wrote < piece ? done : next();
+                        if (rest === DISK_FULL)
+                        {
+                            throw Object.assign(new Error('the volume is full'),
+                                { code: 'DISK_FULL' });
+                        }
+                        return /** @type {number | Promise<number>} */ (rest);
+                    });
+                }
+                done += stored;
+                if (stored < piece)
+                {
+                    break;
+                }
+            }
+            return done;
+        };
+        return next();
     };
 
     /** Most out-parameters here are optional, and a NULL one is not an error. */
@@ -2390,11 +2440,17 @@ export function createFileFunctions(host){
             for (let at = from; at < entry.size; at += COPY_CHUNK)
             {
                 const end = Math.min(at + COPY_CHUNK, entry.size);
-                const chunk = files.read(input, at, COPY_CHUNK);
-                if (typeof (/** @type {any} */ (chunk))?.then === 'function')
+                // Each piece the source hands is written where it lies, with no
+                // chunk of its own between the two files.
+                let full = false;
+                const reading = files.readInto(input, at, COPY_CHUNK,
+                    (/** @type {Uint8Array} */ piece, /** @type {number} */ offset)=>{
+                        full ||= store(output, at + offset, piece, false) === DISK_FULL;
+                    });
+                if (typeof (/** @type {any} */ (reading))?.then === 'function')
                 {
-                    return /** @type {Promise<Uint8Array>} */ (chunk).then(bytes=>{
-                        if (store(output, at, bytes, false) === DISK_FULL)
+                    return /** @type {Promise<number>} */ (reading).then(()=>{
+                        if (full)
                         {
                             return abort(true, true, ERROR_DISK_FULL);
                         }
@@ -2405,7 +2461,7 @@ export function createFileFunctions(host){
                         return 0;
                     });
                 }
-                if (store(output, at, /** @type {Uint8Array} */ (chunk), false) === DISK_FULL)
+                if (full)
                 {
                     return abort(true, parked, ERROR_DISK_FULL);
                 }
@@ -4234,9 +4290,7 @@ export function createFileFunctions(host){
             const count = length >>> 0;
             if (writing)
             {
-                const bytes = count === 0
-                    ? new Uint8Array(0) : guest.snapshot(wholeAddress(buffer), count);
-                const stored = store(file.node, at, bytes);
+                const stored = storeFrom(file.node, at, wholeAddress(buffer), count);
                 if (stored === DISK_FULL)
                 {
                     return finish(0, STATUS.DISK_FULL);
@@ -5703,14 +5757,6 @@ export function createFileFunctions(host){
                     writeDwordIf(wholeAddress(written), 0);
                     return fail(ERROR_INVALID_USER_BUFFER);
                 }
-                // The guest's own bytes where the memory layer lends them: a
-                // volume keeps a copy of what it is written, never the array,
-                // and an installer writes gigabytes through here -- read into
-                // a copy, then copied again, then stored.
-                const bytes = count === 0
-                    ? new Uint8Array(0)
-                    : host.windowMemory?.(wholeAddress(buffer), count)
-                        ?? guest.snapshot(wholeAddress(buffer), count);
                 const pointer = wholeAddress(overlapped);
                 const at = appendsOnly(handle) ? sizeOf(file)
                     : pointer !== 0 && host.ports ? host.ports.offsetOf(pointer)
@@ -5730,7 +5776,7 @@ export function createFileFunctions(host){
                     // a pool hangs if the packet its worker waits on never arrives.
                     return pointer !== 0 ? finishOverlapped(handle, file, stored, pointer) : 1;
                 };
-                const stored = store(file.node, at, bytes);
+                const stored = storeFrom(file.node, at, wholeAddress(buffer), count);
                 if (stored === DISK_FULL)
                 {
                     return fail(ERROR_DISK_FULL);
@@ -5767,20 +5813,21 @@ export function createFileFunctions(host){
                 {
                     return fail(ERROR_ACCESS_DENIED);
                 }
-                const bytes = new Uint8Array(length >>> 0);
-                for (let at = 0; at < bytes.length; at += PAGE_SIZE)
-                {
-                    const page = guest.u32(wholeAddress(segments) + at / PAGE_SIZE * 8);
-                    bytes.set(guest.view(page, Math.min(PAGE_SIZE, bytes.length - at)), at);
-                }
                 const at = host.ports.offsetOf(wholeAddress(overlapped));
-                const stored = store(file.node, at, bytes, false);
-                if (stored === DISK_FULL)
+                const total = length >>> 0;
+                let stored = 0;
+                for (let done = 0; done < total; done += PAGE_SIZE)
                 {
-                    return fail(ERROR_DISK_FULL);
+                    const page = guest.u32(wholeAddress(segments) + done / PAGE_SIZE * 8);
+                    const wrote = storeFrom(file.node, at + done, page,
+                        Math.min(PAGE_SIZE, total - done), false);
+                    if (wrote === DISK_FULL)
+                    {
+                        return fail(ERROR_DISK_FULL);
+                    }
+                    stored += /** @type {number} */ (wrote);
                 }
-                host.ports.completed(handle >>> 0, /** @type {number} */ (stored),
-                    wholeAddress(overlapped));
+                host.ports.completed(handle >>> 0, stored, wholeAddress(overlapped));
                 return 1;
             },
         },
@@ -5801,21 +5848,30 @@ export function createFileFunctions(host){
                 {
                     return fail(ERROR_ACCESS_DENIED);
                 }
-                /** @param {Uint8Array} bytes */
-                const deliver = bytes=>{
-                    for (let at = 0; at < bytes.length; at += PAGE_SIZE)
-                    {
-                        const page = guest.u32(wholeAddress(segments) + at / PAGE_SIZE * 8);
-                        guest.setBytes(page, bytes.subarray(at, at + PAGE_SIZE));
-                    }
-                    ports.completed(handle >>> 0, bytes.length, wholeAddress(overlapped));
+                /** @param {number} count */
+                const deliver = count=>{
+                    ports.completed(handle >>> 0, count, wholeAddress(overlapped));
                     return 1;
                 };
-                const bytes = files.read(file.node, ports.offsetOf(wholeAddress(overlapped)),
-                    length >>> 0);
-                return typeof (/** @type {any} */ (bytes))?.then === 'function'
-                    ? /** @type {Promise<Uint8Array>} */ (bytes).then(deliver)
-                    : deliver(/** @type {Uint8Array} */ (bytes));
+                // Each piece the volume hands is laid into the segments' pages
+                // where it lies, a page at a time.
+                /** @param {Uint8Array} piece @param {number} offset */
+                const lay = (piece, offset)=>{
+                    for (let done = 0; done < piece.length;)
+                    {
+                        const at = offset + done;
+                        const span = Math.min(piece.length - done, PAGE_SIZE - at % PAGE_SIZE);
+                        const page = guest.u32(wholeAddress(segments)
+                            + Math.floor(at / PAGE_SIZE) * 8);
+                        guest.setBytes(page + at % PAGE_SIZE, piece.subarray(done, done + span));
+                        done += span;
+                    }
+                };
+                const reading = files.readInto(file.node,
+                    ports.offsetOf(wholeAddress(overlapped)), length >>> 0, lay);
+                return typeof (/** @type {any} */ (reading))?.then === 'function'
+                    ? /** @type {Promise<number>} */ (reading).then(deliver)
+                    : deliver(/** @type {number} */ (reading));
             },
         },
 
@@ -5926,12 +5982,8 @@ export function createFileFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const count = length >>> 0;
-                const bytes = count === 0
-                    ? new Uint8Array(0)
-                    : guest.snapshot(wholeAddress(buffer), count);
-                const stored = store(file.node, overlappedPosition(guest.u32, layout, pointer),
-                    bytes, false);
+                const stored = storeFrom(file.node, overlappedPosition(guest.u32, layout, pointer),
+                    wholeAddress(buffer), length >>> 0, false);
                 if (stored === DISK_FULL)
                 {
                     return fail(ERROR_DISK_FULL);
@@ -6539,16 +6591,14 @@ export function createFileFunctions(host){
                 {
                     return fail(ERROR_INVALID_HANDLE, HFILE_ERROR);
                 }
-                const bytes = count === 0
-                    ? new Uint8Array(0)
-                    : guest.snapshot(wholeAddress(buffer), count >>> 0);
                 /** @param {number} stored */
                 const deliver = stored=>{
                     file.position += stored;
                     host.setLastError(ERROR_SUCCESS);
                     return stored;
                 };
-                const stored = store(file.node, file.position, bytes);
+                const stored = storeFrom(file.node, file.position, wholeAddress(buffer),
+                    count >>> 0);
                 if (stored === DISK_FULL)
                 {
                     return fail(ERROR_DISK_FULL, HFILE_ERROR);
