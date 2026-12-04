@@ -100,14 +100,14 @@ export function createCorkRuntime(env){
     const { openTranslator, coveredOut, coveredIn, attachTranslator, detachTranslator,
         closeTranslators, keepHanded
     } = join(rt, createTranslators(rt));
-    const { flushStore } = join(rt, createStore(rt));
+    const { flushStore, seenWith } = join(rt, createStore(rt));
     join(rt, createPublish(rt));
     join(rt, createRelink(rt));
     for (let n = 0; n < settings.translators; n++)
     {
         openTranslator();
     }
-    const { translateNow, seenWith } = join(rt, createForming(rt));
+    const { translateNow } = join(rt, createForming(rt));
 
     // The run loop's own: what the tier has retired in place of misses, all told, once it
     // is installed (not the translator's share); the misses noted since the last decay;

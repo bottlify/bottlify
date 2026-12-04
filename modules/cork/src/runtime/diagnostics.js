@@ -212,6 +212,7 @@ export function createDiagnostics(state){
         // (`publishBatch`): a forming the worker does not repeat, which is a bug to find.
         formedApart: 0,
         onceStops: 0,
+        unrunStops: 0,
         formedBlocks: 0,
         formedHeld: 0,
         // A changed record by why (`accepted`): formed as it says with other
@@ -731,6 +732,8 @@ export function createDiagnostics(state){
             // Code new regions did not take in because another region held it
             // (`translated-once.js`), and how much of the live regions' code is held twice.
             onceStops: counts.onceStops,
+            // Code new regions did not take in because it never ran (`unrunStops`).
+            unrunStops: counts.unrunStops,
             formedHeld: { blocks: counts.formedBlocks, held: counts.formedHeld },
             overlap: overlapOf(rt.regions),
             queueEvictions: counts.queueEvictions,

@@ -146,6 +146,10 @@ export function createMachine({ ramSize = 16 << 20, config = {}, trapPort, featu
     const regionChunk = config.yieldChunk ?? REGION_CHUNK;
     /** Jumps seen to each start not yet translated. @type {Map<number, number>} */
     const heat = new Map();
+    /** Every start a jump went to: a region is formed of code that ran (`seenWith`).
+     * @type {Set<number>} */
+    const jumpedTo = new Set();
+    runtime.seenWith?.(start=>jumpedTo.has(start));
     let noted = false;
     const eip = ()=>view().getUint32(layout.eip, true);
     const top = ()=>view().getUint8(layout.x87Top) & 7;
@@ -175,6 +179,7 @@ export function createMachine({ ramSize = 16 << 20, config = {}, trapPort, featu
                     {
                         return;
                     }
+                    jumpedTo.add(start);
                     const seen = (heat.get(start) ?? 0) + 1;
                     heat.set(start, seen);
                     if (seen === hotJumps)

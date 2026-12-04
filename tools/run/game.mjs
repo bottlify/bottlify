@@ -950,6 +950,7 @@ function describeCork(cork, say){
         say(`    overlap: ${regions} live regions hold ${bytes} bytes of guest code,`
             + ` ${distinctBytes} distinct (${(bytes / Math.max(1, distinctBytes)).toFixed(2)}x);`
             + ` ${cork.onceStops ?? 0} stops where another region held the code;`
+            + ` ${cork.unrunStops ?? 0} where the code never ran;`
             + ` ${cork.formedHeld?.held ?? 0} of the ${cork.formedHeld?.blocks ?? 0} blocks`
             + ' formed first another region held already');
     }

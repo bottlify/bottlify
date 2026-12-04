@@ -58,8 +58,6 @@ export function createForming(state){
      * and whether its region was a batched callee (`reachRows`, block-profile.js).
      * @type {Map<number, [number, boolean, number, boolean]>} */
     const formedReach = new Map();
-    /** @type {((address: number) => boolean) | null} */
-    let seen = null;
     /** When `translateNow` last looked, for `behindMs`. */
     let lookedAt = 0;
     /** Set while a step that takes over running regions (`Pending.alone`) posts. */
@@ -426,6 +424,7 @@ export function createForming(state){
             const record = recordBefore(step, store, eip, entryTop);
             const region = regionOfRecord(record, eip) ?? (record === null
                 ? formNew(eip, entryTop, shared) : formAt(eip, record.shape, shared));
+            const { seen } = rt;
             if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling && seen !== null
                 && record === null)
             {
@@ -462,7 +461,8 @@ export function createForming(state){
             for (const [callee, top] of callsOf(region, entryTop,
                 settings.summaries === false ? null : summaryOf(region, entryTop)))
             {
-                if (batch.length < ceiling
+                // A callee that never ran is no more than a stop's code (`unrunStops`).
+                if (batch.length < ceiling && (seen === null || seen(callee))
                     && entries.entryOf(callee, top) < 0 && translatable(callee)
                     && !batch.some(([queued])=>queued === keyOf(callee, top)))
                 {
@@ -635,10 +635,5 @@ export function createForming(state){
         translateNow,
         calleesBatched,
         formedReach,
-        get seen(){ return seen; },
-        /** @param {(address: number) => boolean} at  whether the interpreters jumped there */
-        seenWith(at){
-            seen = at;
-        },
     };
 }
