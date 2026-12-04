@@ -108,7 +108,7 @@ export function createStringOperations(host){
     /** The characters of a narrow counted string, as bytes. @param {number} at */
     const narrowBytes = at=>{
         const { length, buffer } = readDescriptor(wholeAddress(at));
-        return buffer === 0 || length === 0 ? new Uint8Array(0) : guest.snapshot(buffer, length);
+        return buffer === 0 || length === 0 ? new Uint8Array(0) : guest.view(buffer, length);
     };
 
     /** The units of a wide counted string. @param {number} at */
@@ -791,7 +791,7 @@ export function createStringOperations(host){
                     return STATUS.INVALID_PARAMETER;
                 }
                 const bytes = (length >>> 0) === 0 ? new Uint8Array(0)
-                    : guest.snapshot(wholeAddress(source), length >>> 0);
+                    : guest.view(wholeAddress(source), length >>> 0);
                 const { units, unmapped } = unitsFromUtf8(bytes);
                 // A unit at a time: a pair is cut where the buffer ends.
                 return emit(destination, maximum, written,

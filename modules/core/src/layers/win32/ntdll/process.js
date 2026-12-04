@@ -269,8 +269,13 @@ export function createProcessFunctions(host){
         {
             return '';
         }
-        const units = guest.snapshot((base + buffer) >>> 0, length & ~1);
-        return String.fromCharCode(...new Uint16Array(units.buffer, 0, units.length >> 1));
+        const units = guest.view((base + buffer) >>> 0, length & ~1);
+        let text = '';
+        for (let at = 0; at + 1 < units.length; at += 2)
+        {
+            text += String.fromCharCode(units[at] | units[at + 1] << 8);
+        }
+        return text;
     };
 
     /** A terminated wide copy in the process heap, or 0. @param {string} text */
@@ -342,6 +347,7 @@ export function createProcessFunctions(host){
             }
             previous = unit;
         }
+        // A copy: the block it is read from is freed before it is used.
         const bytes = guest.snapshot(from, Math.max(units, 2) * 2);
         if (current !== 0)
         {
@@ -1115,9 +1121,12 @@ export function createProcessFunctions(host){
                 {
                     return STATUS.INVALID_PARAMETER;
                 }
-                const units = guest.snapshot(imageName.value, imageName.size & ~1);
-                const image = String.fromCharCode(
-                    ...new Uint16Array(units.buffer, 0, units.length >> 1));
+                const units = guest.view(imageName.value, imageName.size & ~1);
+                let image = '';
+                for (let at = 0; at + 1 < units.length; at += 2)
+                {
+                    image += String.fromCharCode(units[at] | units[at + 1] << 8);
+                }
                 const made = spawn(image, wholeAddress(parameters),
                     ((processFlags >>> 0) & PROCESS_CREATE_FLAGS_INHERIT_HANDLES) !== 0);
                 /** @param {Spawned} child */

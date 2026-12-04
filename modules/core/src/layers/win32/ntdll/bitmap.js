@@ -39,6 +39,7 @@ export function createBitmapFunctions({ guest }){
     const open = header=>{
         const size = guest.u32(header);
         const buffer = bufferOf(header);
+        // A copy: its bits are changed here and written back through the write path.
         const bytes = guest.snapshot(buffer, Math.ceil(size / 8));
         return {
             size, bytes,
