@@ -655,6 +655,7 @@ test('where other executors run beside it, a back edge leaves on the interrupt w
     }
     assert.equal(createTestMachine().layout.interrupt, undefined,
         'one executor\'s layout has no word: its back edges look at the budget alone');
-    assert.equal(sharedLayout(ownLayout({ ramSize: 1 << 20, processors: 2 })).interrupt, undefined,
-        'nor the layout the other executors share');
+    const own = ownLayout({ ramSize: 1 << 20, processors: 2 });
+    assert.equal(sharedLayout(own).interrupt, /** @type {number} */ (own.interrupt) - own.regs,
+        'the shared layout has it from the state base: the process\'s own executor runs it too');
 });

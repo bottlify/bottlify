@@ -108,7 +108,11 @@ reads, which do not test their page, are not made to test from then on.
   ([cork's README](../cork/how-it-works.md)). Every process of a run adds its
   regions to that map when it flushes, to the map as the store holds it then, and writes it back
   only when it adds a 64th of it: a tool a game starts many times a run would otherwise write the
-  whole map each time. The processes of a run handed one store also share the batch modules they
+  whole map each time. A stored region lives in its batch's module; a batch no instance of
+  which runs here is taken unless the step wants under half of its regions and the rest is more
+  than `leaveBatchBytes` (64 KiB) of wasm; otherwise
+  the regions wanted are made again here, alone (`takesBatch`): one region taken with a batch of
+  hundreds held all of them. The processes of a run handed one store also share the batch modules they
   compiled, in the engine's thread
   ([`shared-modules.js`](../../modules/cork/src/runtime/shared-modules.js)): a store hit whose
   module an earlier process compiled is instantiated without compiling its bytes again, and with
@@ -228,11 +232,11 @@ reads, which do not test their page, are not made to test from then on.
     Their translations are shared: made for the
     process's shared layout (`sharedLayout`), which addresses the state block and the tables from
     two bases each instance is given, their bytes are the same on each of them, and the run's
-    cache of emitted functions serves them all and their translators. The process's own executor translates
-    for a layout of its own, the state and the tables at constant addresses, as with one executor:
-    the shared layout's bases cost a sixth more machine code in a small function and 7 % of the
-    benchmark, and the process's executor runs the first thread and any thread alone. So code run
-    on both sides is translated twice, never once per executor. The process keeps the run's
+    cache of emitted functions serves them all and their translators. The process's own executor
+    translates for the shared layout too, so code run on several executors is translated once
+    (A296); its translated code checks its interrupt word from its state base. The bases cost a
+    sixth more machine code in a small function and 7 % of the benchmark: the weight decides. A
+    process of one executor keeps the state and the tables at constant addresses. The process keeps the run's
     translation store, and the others' translators ask it through the process: a lookup is
     answered on its event loop and a record handed over unwaited, so a thread that ran on another
     executor in one run takes its regions from the store in the next.

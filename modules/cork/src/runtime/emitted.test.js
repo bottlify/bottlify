@@ -182,6 +182,8 @@ const EMITTED = {
     186: '8b489b5e68ebf995',
     // Each region's function marks its module entered (`entered`), whoever enters it.
     187: 'c9454adaff9607ca',
+    // The shared layout keeps the interrupt word: the process's own executor runs it too.
+    188: 'b4311435203ac2fe',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

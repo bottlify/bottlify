@@ -218,7 +218,8 @@ export function createDiagnostics(state){
         // A changed record by why (`accepted`): formed as it says with other
         // bytes, formed again by it with other bytes, or other modes (x87
         // precision, floats, the stack shape's tests).
-        cacheHits: 0, cacheMisses: 0, missNoRecord: 0, missNoModule: 0, missChanged: 0,
+        cacheHits: 0, cacheMisses: 0, missNoRecord: 0, missNoModule: 0, foreignBatchesLeft: 0,
+        missChanged: 0,
         missBytes: 0, missFormedOther: 0, missModes: 0, missPrecision: 0, missFloats: 0,
         hitsFormedAgain: 0, formedAsRecorded: 0,
         takenUnformed: 0, sharedModules: 0,
@@ -611,6 +612,9 @@ export function createDiagnostics(state){
             chargeRefused: counts.chargeRefused,
             overdrawnBytes: counts.overdrawnBytes,
             broughtBack: counts.broughtBack,
+            // The id of the layout translations are made for: the process's shared one
+            // on every executor of a process of several.
+            emitLayout: emitLayout.id,
             // The function table's length: what the regions' indices span.
             tableSize: table ? table.length : 0,
             entries: table ? entries.hashed() : entries.count(),
@@ -658,6 +662,9 @@ export function createDiagnostics(state){
             takenUnformed: counts.takenUnformed,
             toStoredRegion: counts.toStoredRegion,
             missNoModule: counts.missNoModule,
+            // Batches another runtime made that this one did not take, too few of their
+            // regions wanted: those regions made again here (`takesBatch`).
+            foreignBatchesLeft: counts.foreignBatchesLeft,
             // Store hits whose batch module a runtime sharing the store had
             // compiled already, and what the shared modules hold.
             sharedModules: counts.sharedModules,

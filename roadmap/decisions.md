@@ -2897,3 +2897,12 @@ once as a loss. Windows would have written it to a disk with room left; here eve
 wrote is inside the machine's one budget, and none is kept outside it. A piece the cache sent to a
 disk that is full too, and cannot bring back for its memory being all held, is a read refused, said
 once as a loss. *2026-12-04.*
+
+
+**A296. Every executor of a process of several translates for its shared layout, its own too.**
+The process's own executor kept a layout of its own (the state and the tables at constant
+addresses), which made its code a sixth smaller and the benchmark 7 % faster, and translated what
+it ran on another executor a second time: in Doom 3's demo 78 % of one layout's blocks (81 282 of
+104 698) were translated under the other as well, guest code 3.48 times over against 2.0 inside a
+layout. The owner's ruling (2026-12-04): the translations' weight decides, not their speed. A
+process of one executor keeps its own layout as before. *2026-12-04.*
