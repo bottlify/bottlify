@@ -12,7 +12,8 @@
  * of the caller's - and a loop translated before the function around it,
  * which the function enters rather than copies. Code reached on a straight
  * path - a far branch, a tail two entries share - stays copied: a stop there
- * is a transfer every time the region runs.
+ * is a transfer every time the region runs. Code that never ran is not
+ * translated at all (`unrunStops`): a stop too, until it runs and is hot.
  */
 
 import { calleeBlocks, waysOn } from '../region.js';
@@ -227,4 +228,77 @@ function loops(blocks, index, next){
         }
     }
     return out;
+}
+
+/**
+ * The addresses a region formed at its entry is to stop at because they never ran: a
+ * block of the entry's own function and a callee formed in, each reached only by a jump,
+ * a call or a return that the interpreters have not taken there (`seen`). The rare paths
+ * of a hot function - error branches, the cases a run never meets - are more than half of
+ * what forming reaches, and a stop leaves for the runtime instead, which interprets the
+ * code and forms it once it is hot. A fall-through is not stopped: the interpreters
+ * count no start they did not jump to, so its having run is not known.
+ *
+ * @param {import('../region.js').Region} region
+ * @param {(address: number) => boolean} seen
+ * @returns {number[]}
+ */
+export function unrunStops({ blocks, entry }, seen){
+    const byStart = new Map(blocks.map(block=>[block.start, block]));
+    /** The callees formed in, by their entries. @type {Set<number>} */
+    const callees = new Set();
+    /** Starts some block falls through to. @type {Set<number>} */
+    const fallen = new Set();
+    for (const { exit } of blocks)
+    {
+        const { kind, targets, predicted, next } = exit;
+        if (kind === 'call' || kind === 'indirect' && predicted)
+        {
+            targets.forEach(target=>callees.add(target));
+        }
+        else if (kind === 'fallthrough' || kind === 'trap')
+        {
+            fallen.add(next);
+        }
+        else if ((kind === 'jcc' || kind === 'loop') && exit.table === undefined)
+        {
+            fallen.add(next);
+        }
+    }
+    const inCallee = new Set([...callees].flatMap(callee=>calleeBlocks(byStart, callee)));
+    /** @param {number} start */
+    const stopped = start=>start !== entry && !fallen.has(start)
+        && (callees.has(start) || !inCallee.has(start)) && !seen(start);
+    // Only the stops the region still reaches from its entry: one past another stop is
+    // left out with it, and a record keeps no address that changes nothing.
+    /** @type {number[]} */
+    const stops = [];
+    const met = new Set([entry]);
+    const work = [entry];
+    while (work.length > 0)
+    {
+        const block = byStart.get(/** @type {number} */ (work.pop()));
+        if (block === undefined)
+        {
+            continue;
+        }
+        const { kind, targets, predicted } = block.exit;
+        const calls = kind === 'call' || kind === 'indirect' && predicted ? targets : [];
+        for (const at of [...waysOn(block), ...calls])
+        {
+            if (!met.has(at) && byStart.has(at))
+            {
+                met.add(at);
+                if (stopped(at))
+                {
+                    stops.push(at);
+                }
+                else
+                {
+                    work.push(at);
+                }
+            }
+        }
+    }
+    return stops.sort((a, b)=>a - b);
 }

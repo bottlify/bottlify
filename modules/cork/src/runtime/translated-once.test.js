@@ -46,8 +46,8 @@ const MAIN_CODE = [...Array.from({ length: COUNT }, (_, n)=>call(MAIN + n * 5, c
     call(MAIN + COUNT * 5, LOOPING), call(MAIN + COUNT * 5 + 5, OUTER), 0xf4].flat();
 
 /**
- * The program translated callee first, then each caller in a batch of its own, the inner
- * loop before the function around it (none of it with `interpret`); run to its end.
+ * The program run once, then translated callee first, each caller in a batch of its own,
+ * the inner loop before the function around it (none of it with `interpret`), and run again.
  * @param {Record<string, unknown>} config @param {boolean} [interpret]
  */
 async function run(config, interpret = false){
@@ -62,6 +62,10 @@ async function run(config, interpret = false){
         m.load(LOOPING, LOOPING_CODE);
         m.load(CALLEE, CALLEE_CODE);
         m.load(OUTER, OUTER_CODE);
+        // Run once first, nothing near hot: a region is formed of code that ran.
+        m.setReg('esp', STACK);
+        m.setReg('eip', MAIN);
+        await m.run({ maxInstructions: 100_000 });
         m.setReg('esp', STACK);
         m.setReg('eip', MAIN);
         for (const hot of [CALLEE, ...Array.from({ length: COUNT }, (_, n)=>callerAt(n)),

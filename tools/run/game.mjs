@@ -106,11 +106,15 @@ const REPO_ROOT = resolve(TOOL_ROOT, '..', '..');
  *   /move?x=&y=              the pointer moved there
  *   /key?code=Enter&hold=MS  a key press, by KeyboardEvent.code
  *   /eval?js=EXPR            an expression's value in the page (window.__bottlify__)
+ *   /snapshot                every worker's heap as a snapshot file, one at a time,
+ *                            with `--cpu-profile` (which attaches the workers);
+ *                            answers the files
  *   /stop                    the run ended now, as though its time were up
  *
  * @param {number} port
  * @param {{ shot: () => Promise<string | null>, frames: (count: number) => Promise<string>,
- *     evaluate: (expression: string) => Promise<any> }} page
+ *     evaluate: (expression: string) => Promise<any>,
+ *     snapshots: () => Promise<{ url: string, path: string }[] | string> }} page
  */
 function serveControl(port, page){
     /** @param {any} event */
@@ -144,6 +148,7 @@ function serveControl(port, page){
         },
         eval: query=>page.evaluate(query.get('js') ?? 'null'),
         stop: ()=>page.evaluate('window.__bottlify__.stop()'),
+        snapshot: ()=>page.snapshots(),
     };
     const server = createServer((request, response)=>{
         const url = new URL(request.url ?? '/', 'http://localhost');
@@ -161,7 +166,8 @@ function serveControl(port, page){
         });
     });
     server.listen(port, '127.0.0.1');
-    console.log(`  control: http://127.0.0.1:${port}/ (shot frames click move key eval stop)`);
+    console.log(`  control: http://127.0.0.1:${port}/ (shot frames click move key eval stop`
+        + ' snapshot)');
     return server;
 }
 const PACKAGE_DIR = join(REPO_ROOT, 'modules', 'core');
@@ -957,8 +963,22 @@ function describeCork(cork, say){
         say(`    overlap: ${regions} live regions hold ${bytes} bytes of guest code,`
             + ` ${distinctBytes} distinct (${(bytes / Math.max(1, distinctBytes)).toFixed(2)}x);`
             + ` ${cork.onceStops ?? 0} stops where another region held the code;`
+            + ` ${cork.unrunStops ?? 0} where the code never ran;`
             + ` ${cork.formedHeld?.held ?? 0} of the ${cork.formedHeld?.blocks ?? 0} blocks`
             + ' formed first another region held already');
+    }
+    if (cork.formedReach)
+    {
+        // The blocks regions were formed with that the interpreters had not jumped to,
+        // and of them those that ran by the end (`blockProfile`, cork's `reachRows`).
+        say('    formed with (region reach: blocks, guest bytes; not seen when formed:'
+            + ' blocks, bytes, ran later; ran by the end):');
+        for (const [name, row] of Object.entries(cork.formedReach)
+            .sort((a, b)=>b[1].bytes - a[1].bytes))
+        {
+            say(`      ${name}: ${row.blocks} ${row.bytes}; ${row.unseen} ${row.unseenBytes}`
+                + ` ${row.unseenRan}; ${row.ran}`);
+        }
     }
     say(`    x87 precision: ${cork.wide ? 'wide' : 'rounding'}`
         + `, switched ${cork.precisionSwitches ?? 0} times`);
@@ -2546,6 +2566,15 @@ export async function game(options){
                     const answer = await cdp.send('Runtime.evaluate', { expression,
                         returnByValue: true, awaitPromise: true }, sessionId);
                     return answer?.result?.value ?? answer?.exceptionDetails?.text ?? null;
+                },
+                snapshots: async()=>{
+                    if (profiler === null)
+                    {
+                        return 'not taken: --cpu-profile attaches the workers';
+                    }
+                    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+                    return profiler.snapshots(index=>join(REPORTS_DIR,
+                        `game-${stamp}-snapshot-${index}.heapsnapshot`));
                 },
             })
             : null;

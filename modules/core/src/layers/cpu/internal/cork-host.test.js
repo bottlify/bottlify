@@ -648,6 +648,18 @@ test('an ask of another executor the handler puts off is asked again at the gues
         `the guest went on between asks: ${asked}`);
 });
 
+test('a process of several executors translates on its own executor for the shared layout, and'
+    + ' one alone for its own', ()=>{
+    // One translation for every executor of the process: the process's own made
+    // its own, and code run there and on another executor was translated twice.
+    const several = host({ executors: 2 });
+    assert.equal(/** @type {any} */ (several.cork().diagnostics()).emitLayout,
+        engine.sharedLayout(several.stateLayout()).id);
+    const alone = host();
+    assert.equal(/** @type {any} */ (alone.cork().diagnostics()).emitLayout,
+        alone.stateLayout().id, 'one executor keeps its constant addresses');
+});
+
 test('a translated loop that stores nothing sees the interrupt word another thread stores, and'
     + ' leaves at its next back edge', async()=>{
     // The word is read with a plain load (`spentTest`): a compiler that took it
@@ -722,6 +734,35 @@ test('only a jump target is a hot start, not where a slice stopped', ()=>{
     }
     h.runSlice(100);
     assert.deepEqual(noted, [0x11007], 'the loop head its jnz reached twice, and nothing else');
+});
+
+test('hotness is a rate: a start met once in hundreds of instructions cools before it is hot,'
+    + ' a loop stays hot, and a threshold past what a count holds is held to its ceiling', ()=>{
+    // L: mov ecx, 200; M: dec ecx; jnz M; jmp L -- L once a pass of about 400.
+    /** @param {Record<string, any>} cork */
+    const notedWith = cork=>{
+        const h = host({ cork: { translate: false, wasmInterpreter: false, ...cork } });
+        load(h, 0x11000, [0xb9, 200, 0, 0, 0, 0x49, 0x75, 0xfd, 0xeb, 0xf6]);
+        const runtime = h.cork();
+        /** @type {Set<number>} */
+        const noted = new Set();
+        runtime.noteHot = (/** @type {number} */ address)=>{
+            noted.add(address);
+        };
+        h.writeReg32('eip', 0x11000);
+        for (let slice = 0; slice < 200; slice++)
+        {
+            h.runSlice(100);
+        }
+        return noted;
+    };
+    const counted = notedWith({ hotThreshold: 4 });
+    assert.ok(counted.has(0x11000) && counted.has(0x11005), 'by count both are hot');
+    const rate = notedWith({ hotThreshold: 4, hotDecay: 128 });
+    assert.ok(rate.has(0x11005), 'the loop is hot as a rate');
+    assert.ok(!rate.has(0x11000), 'the start met once a pass cools first');
+    assert.ok(notedWith({ hotThreshold: 1024 }).has(0x11005),
+        'a threshold no count reaches is held to the ceiling');
 });
 
 test('eflags read through the host folds the record a region left, a write replaces it',

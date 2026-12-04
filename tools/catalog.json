@@ -191,6 +191,18 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/read/heap-held.mjs",
+   "category": "read",
+   "browser": false,
+   "question": "What does a worker's heap hold at a moment, and what keeps it - not what was allocated?",
+   "command": "node tools/read/heap-held.mjs <file.heapsnapshot> [--held PATTERN] [--top N] (game.mjs --cpu-profile N --control PORT, then /snapshot)",
+   "tests": [],
+   "kind": "instrument",
+   "sample": "game-...-snapshot-4.heapsnapshot: 1376065 objects, 1008.25 MB shallow\nby kind (shallow MB, count):\n    967.27     40875  native\n     17.80    305726  array\n      7.92     55779  code\nheld array: 305726 (17.80 MB shallow), by what keeps them:\n     3112  elements<object:Array spans<{spans,named,tables,helpers} plan<{plan,bytes,pages,reads,formable} summary<{entry,pages,reads,formable,slots} 5<array table<object:Set\nheld {eip,fn,label,page,top}: 72892 (3.34 MB shallow), by what keeps them:\n    72891  slots<object:system / Context / scope @270195 context<closure:view view<...",
+   "source": "node tools/read/heap-held.mjs <snapshot-4> --top 3 --held '^(array|object:Array|{eip,fn,label,page,top})$' on a snapshot of the Doom 3 demo's second executor (bundle 3f84befac918afe335547b36, the launcher's configuration, stopped at 55.5 G guest instructions)",
+   "read": "\"by kind\" is shallow bytes by class or a plain object's first keys; \"native\" is array buffers and wasm memory, not the JS heap. Each \"held\" block is one kind the pattern names, by the chain of edges that keeps it (the nearest owner first): here 305 726 small arrays are the live regions' block spans (record.summary.plan.spans) and 72 892 objects the entry hash's slots."
+  },
+  {
    "path": "tools/read/trace-summary.mjs",
    "category": "read",
    "browser": true,

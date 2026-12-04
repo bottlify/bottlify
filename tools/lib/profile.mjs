@@ -278,6 +278,44 @@ export async function profileWorkers(cdp, pageSessionId, options = {}){
             return out;
         },
         /**
+         * Each worker's heap as a snapshot (`HeapProfiler.takeHeapSnapshot`), what it
+         * holds and what holds it, one worker at a time: the chunks the browser sends
+         * carry no session, so only one snapshot is in flight. Each is written to
+         * `pathFor(index)` as it comes.
+         *
+         * @param {(index: number) => string} pathFor
+         * @returns {Promise<{ url: string, path: string }[]>}
+         */
+        async snapshots(pathFor){
+            const { createWriteStream } = await import('node:fs');
+            const out = [];
+            let index = 0;
+            for (const [worker, { url }] of sessions)
+            {
+                const path = pathFor(index++);
+                const file = createWriteStream(path);
+                const off = cdp.on('HeapProfiler.addHeapSnapshotChunk', params=>{
+                    file.write(/** @type {any} */ (params).chunk);
+                });
+                try
+                {
+                    await cdp.send('HeapProfiler.enable', {}, worker);
+                    await cdp.send('HeapProfiler.takeHeapSnapshot', { reportProgress: false },
+                        worker, 600_000);
+                    out.push({ url, path });
+                }
+                catch {
+                    // Gone meanwhile: no snapshot of it.
+                }
+                finally
+                {
+                    off();
+                    await new Promise(done=>file.end(done));
+                }
+            }
+            return out;
+        },
+        /**
          * Each worker's heap as it stands: what the collector holds, and the
          * array buffers' bytes outside it, which push it to collect as well.
          *

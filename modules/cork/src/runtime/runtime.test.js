@@ -4765,3 +4765,62 @@ test('a region a run took from the store and never entered is forgotten; one it 
         assert.ok(String(forgotten[0]).includes(`/${OTHER.toString(16)}/`), String(forgotten[0]));
         assert.equal(second.forgotten, 1);
     });
+
+for (const answers of ['later', 'now', 'linked'])
+{
+    test(`a stored region whose batch this run mostly does not want is made a module of its own;`
+        + ` a batch mostly wanted is taken whole (a store answering ${answers})`, async()=>{
+    // An executor that met one function of another's batch of hundreds held the
+    // whole batch for it: Doom 3's third executor 50 MB for 180 regions.
+    /** @type {Map<string, Uint8Array>} */
+        const records = new Map();
+        const store = {
+            get: async(/** @type {string} */ key)=>records.get(key) ?? null,
+            put: async(/** @type {string} */ key, /** @type {Uint8Array} */ bytes)=>{
+                records.set(key, bytes);
+            },
+            ...answers === 'now' ? { getNow: (/** @type {string} */ key)=>records.get(key) ?? null }
+                : answers === 'linked' ? { getManyNow: (/** @type {string[]} */ keys)=>
+                    keys.map(key=>records.get(key) ?? null) } : {},
+        };
+        const LOOPS = Array.from({ length: 8 }, (_, i)=>CODE + i * 0x100);
+        /** @param {number[]} hot @param {number} [leaveBatchBytes]  0: any batch's rest counts */
+        const run = async(hot, leaveBatchBytes = 0)=>{
+            const m = machine({ store, bundleId: 'test', leafCalls: false, batchRegions: 8,
+                leaveBatchBytes });
+            for (const at of LOOPS)
+            {
+                m.write(at, COUNTDOWN);
+            }
+            for (const at of hot)
+            {
+                m.runtime.noteHot(at, 0, 8);
+            }
+            while (hot.some(at=>m.runtime.entryOf(at) < 0))
+            {
+                await m.runtime.translatePending();
+                await new Promise(resolve=>setTimeout(resolve, 0));
+            }
+            for (const at of hot)
+            {
+                assert.equal(m.runtime.run(m.runtime.entryOf(at, 0), 1_000_000).kind, 'halt');
+            }
+            await m.runtime.flush();
+            return m.runtime.diagnostics();
+        };
+        const whole = await run(LOOPS);
+        assert.equal(whole.modules, 1, 'the eight in one batch');
+        const one = await run([LOOPS[3]]);
+        assert.ok((one.heldBytes ?? 0) < (whole.heldBytes ?? 0) / 2,
+            `one region held ${one.heldBytes} bytes of the batch's ${whole.heldBytes}`);
+        assert.equal(one.foreignBatchesLeft, 1);
+        // A batch whose rest is a few kilobytes is taken whole: leaving it saves little.
+        const small = await run([LOOPS[5]], 64 << 10);
+        assert.equal(small.heldBytes, whole.heldBytes, 'the small batch taken whole');
+        assert.equal(small.foreignBatchesLeft, 0);
+        // Half of it wanted takes it whole: not the one the run before made alone.
+        const most = await run([LOOPS[0], LOOPS[1], LOOPS[2], LOOPS[4]]);
+        assert.equal(most.heldBytes, whole.heldBytes, 'four of eight take the batch');
+        assert.ok(most.cacheHits >= 4, `taken from the store: ${most.cacheHits}`);
+    });
+}

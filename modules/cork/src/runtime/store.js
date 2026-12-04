@@ -20,7 +20,7 @@
  */
 
 import { formRegion, formedWith } from '../region.js';
-import { stopsOf } from './translated-once.js';
+import { stopsOf, unrunStops } from './translated-once.js';
 import { CallStack } from '../emit/region.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { cacheKey, moduleKey, packRegion, unpackRegion } from './cache.js';
@@ -43,6 +43,58 @@ const FIXED = Object.freeze({ fixed: true });
  * (`sendBlocks`): a few kilobytes each, written by the store's writer, not this thread.
  */
 const BLOCKS_EVERY_MS = 3000;
+
+/** A batch module a lookup did not take (`takesBatch`): its regions are made again. */
+const LEFT = new Uint8Array(0);
+
+/**
+ * The regions of a batch module: its functions exported as `r<index>` (`emitBatch`),
+ * read off the export section of its bytes, or off a compiled module.
+ *
+ * @param {Uint8Array | WebAssembly.Module} module
+ */
+export function regionsIn(module){
+    if (module instanceof WebAssembly.Module)
+    {
+        return WebAssembly.Module.exports(module).filter(one=>one.kind === 'function'
+            && /^r\d+$/.test(one.name)).length;
+    }
+    let at = 8;
+    const leb = ()=>{
+        let value = 0;
+        for (let shift = 0; ; shift += 7)
+        {
+            const byte = module[at++];
+            value += (byte & 0x7f) * 2 ** shift;
+            if (byte < 0x80)
+            {
+                return value;
+            }
+        }
+    };
+    while (at < module.length)
+    {
+        const id = module[at++];
+        const size = leb();
+        const end = at + size;
+        if (id === 7)
+        {
+            let regions = 0;
+            for (let count = leb(); count > 0; count--)
+            {
+                const length = leb();
+                const name = String.fromCharCode(...module.subarray(at, at + length));
+                at += length;
+                const kind = module[at++];
+                leb();
+                regions += kind === 0 && /^r\d+$/.test(name) ? 1 : 0;
+            }
+            return regions;
+        }
+        at = end;
+    }
+    return 0;
+}
 
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
@@ -182,9 +234,13 @@ export function createStore(state){
         const index = rt.entries.entryOf(address, top);
         return index < 0 ? null : rt.recordOf.get(index)?.spans ?? null;
     };
+    /** Whether the interpreters have jumped to an address (`seenWith`); null where no host
+     * says, and then every address counts as run. @type {((address: number) => boolean)
+     * | null} */
+    let seen = null;
     /**
-     * A region formed for the first time: stopped where other regions hold its code
-     * (`translated-once.js`), unless `translateOnce` is off.
+     * A region formed for the first time: stopped where other regions hold its code, unless
+     * `translateOnce` is off, and where its code never ran (`translated-once.js`).
      *
      * @param {number} eip @param {number} entryTop
      * @param {import('../region.js').FormShared} [shared]
@@ -195,12 +251,15 @@ export function createStore(state){
         counts.formedBlocks += region.blocks.length;
         counts.formedHeld += region.blocks.filter(block=>block.start !== eip
             && holderAt(block.start, entryTop) !== null).length;
-        const stops = settings.translateOnce === false ? [] : stopsOf(region, entryTop, holderAt);
-        if (stops.length === 0)
+        const held = settings.translateOnce === false ? [] : stopsOf(region, entryTop, holderAt);
+        const unrun = seen === null ? [] : unrunStops(region, seen);
+        if (held.length === 0 && unrun.length === 0)
         {
             return region;
         }
-        counts.onceStops += stops.length;
+        counts.onceStops += held.length;
+        counts.unrunStops += unrun.length;
+        const stops = [...new Set([...held, ...unrun])].sort((a, b)=>a - b);
         return formAt(eip, { stops }, shared);
     };
 
@@ -540,6 +599,14 @@ export function createStore(state){
      */
     const settle = (one, cached, moduleBytes)=>{
         one.cached = cached;
+        if (cached !== null && moduleBytes === LEFT)
+        {
+            // Its batch mostly unwanted here (`takesBatch`): made again, alone.
+            one.cached = null;
+            counts.cacheMisses++;
+            trace('missed', one);
+            return;
+        }
         if (cached === null)
         {
             if (one.storedOther !== true)
@@ -597,6 +664,29 @@ export function createStore(state){
         }
         counts.answeredFirst++;
         return true;
+    };
+
+    /**
+     * Whether a batch module no instance of which runs here is taken for the regions
+     * of it this step wants: unless they are under half of its regions and the rest
+     * are more than `leaveBatchBytes` of wasm. One taken for a single region held all
+     * of them - Doom 3's third executor 50 MB of modules for 180 regions; the rest
+     * are made again here, alone. A small batch is taken whole: leaving it saves
+     * little, and a region made again is a module made again.
+     *
+     * @param {Uint8Array | WebAssembly.Module | null} module
+     * @param {number} wanted  this step's regions naming it
+     */
+    const takesBatch = (module, wanted)=>{
+        if (module === null)
+        {
+            return true;
+        }
+        const count = regionsIn(module);
+        const bytes = module instanceof WebAssembly.Module
+            ? rt.compiledBytes.get(module) ?? Infinity : module.length;
+        return wanted * 2 >= count
+            || bytes * (count - wanted) / Math.max(1, count) <= settings.leaveBatchBytes;
     };
 
     /**
@@ -872,6 +962,15 @@ export function createStore(state){
                 }
                 lookup.modules.set(key, moduleIn(bytes));
             }
+            for (const [key, module] of lookup.modules)
+            {
+                if (module !== LEFT && !takesBatch(module, lookup.cached.filter(cached=>
+                    cached?.moduleKey === key).length))
+                {
+                    lookup.modules.set(key, LEFT);
+                    counts.foreignBatchesLeft++;
+                }
+            }
         }
         catch {
             return 'later';
@@ -951,28 +1050,51 @@ export function createStore(state){
             }
             return pending;
         };
-        Promise.all(formed.map(async one=>{
-            try
-            {
-                const key = regionKey(one);
-                // Asked before it was formed (`askBefore`): not asked again.
-                const got = (/** @type {string} */ name)=>(known?.has(name) === true
-                    ? known.get(name) ?? null : store.get(name));
-                const bytes = await got(key);
-                const record = bytes === null ? null : unpackRegion(bytes, cacheVersion);
-                const other = besideKey(one, key, record);
-                const besideBytes = other === null ? null : await got(other);
-                const cached = accepted(one, record, besideBytes === null ? null
-                    : unpackRegion(besideBytes, cacheVersion));
-                const batchKey = moduleWanted(cached);
-                // Its batch's module, unless this run instantiated it already.
-                settle(one, cached,
-                    batchKey !== undefined ? await moduleBytes(batchKey) : undefined);
-            }
-            catch {
-                settle(one, null);
-            }
-        })).then(answered, answered);
+        /** @param {any} one */
+        const recordOf = async one=>{
+            const key = regionKey(one);
+            // Asked before it was formed (`askBefore`): not asked again.
+            const got = (/** @type {string} */ name)=>(known?.has(name) === true
+                ? known.get(name) ?? null : store.get(name));
+            const bytes = await got(key);
+            const record = bytes === null ? null : unpackRegion(bytes, cacheVersion);
+            const other = besideKey(one, key, record);
+            const besideBytes = other === null ? null : await got(other);
+            return accepted(one, record, besideBytes === null ? null
+                : unpackRegion(besideBytes, cacheVersion));
+        };
+        /** @type {Map<string, Promise<boolean>>} whether each batch is taken */
+        const taken = new Map();
+        Promise.all(formed.map(one=>recordOf(one).catch(()=>null))).then(records=>
+            Promise.all(formed.map(async(one, at)=>{
+                try
+                {
+                    const cached = records[at];
+                    const batchKey = moduleWanted(cached);
+                    if (batchKey === undefined)
+                    {
+                        settle(one, cached, undefined);
+                        return;
+                    }
+                    // Its batch's module, unless this run instantiated it already.
+                    const module = await moduleBytes(batchKey);
+                    let takes = taken.get(batchKey);
+                    if (takes === undefined)
+                    {
+                        takes = Promise.resolve(takesBatch(module, records.filter(record=>
+                            record?.moduleKey === batchKey).length));
+                        taken.set(batchKey, takes);
+                        if (!await takes)
+                        {
+                            counts.foreignBatchesLeft++;
+                        }
+                    }
+                    settle(one, cached, await takes ? module : LEFT);
+                }
+                catch {
+                    settle(one, null);
+                }
+            }))).then(answered, answered);
     };
     return {
         regionKey,
@@ -981,6 +1103,11 @@ export function createStore(state){
         shapeOf,
         formAt,
         formNew,
+        get seen(){ return seen; },
+        /** @param {(address: number) => boolean} at  whether the interpreters jumped there */
+        seenWith(at){
+            seen = at;
+        },
         accepted,
         storeHere,
         storedOwner,

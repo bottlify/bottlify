@@ -210,6 +210,24 @@ process 3600: the engine's own nudges in the window - every few ms off or not me
 
 From `live.mjs phases, profile and memory gc attached read-only to the shared launcher: Doom 3 (OpenGL) in its demo map on two executors, Chrome on the Parallels VM, 2026-12-03`. Attached commands need the shared browser; profile --file and diff read files. phases: frames are the presents the screen showed (by the device that owns the surface or by the presenter); e0 is the process's own executor, e1.. the others over their own clocks. Here main runs on e2, which spends a third of its slices waiting for answers, while e0 spends half the window waiting for e2: the thread crosses back about 7000 times a second, nearly all glDrawElements. profile: a line a worker, shares of its sampled time that overlap (a host call that waits is both); executors are executor-eN with their threads where the build names its workers, executor#n in attach order where it does not. memory gc: each thread by its worker; the engine's low memory notification collections are the ones the command asked for. In a view, self time is the function itself, inclusive with what it called; a stretch is time outside translated code.
 
+### What does a worker's heap hold at a moment, and what keeps it - not what was allocated?
+
+[`read/heap-held.mjs`](read/heap-held.mjs): `node tools/read/heap-held.mjs <file.heapsnapshot> [--held PATTERN] [--top N] (game.mjs --cpu-profile N --control PORT, then /snapshot)`
+
+```
+game-...-snapshot-4.heapsnapshot: 1376065 objects, 1008.25 MB shallow
+by kind (shallow MB, count):
+    967.27     40875  native
+     17.80    305726  array
+      7.92     55779  code
+held array: 305726 (17.80 MB shallow), by what keeps them:
+     3112  elements<object:Array spans<{spans,named,tables,helpers} plan<{plan,bytes,pages,reads,formable} summary<{entry,pages,reads,formable,slots} 5<array table<object:Set
+held {eip,fn,label,page,top}: 72892 (3.34 MB shallow), by what keeps them:
+    72891  slots<object:system / Context / scope @270195 context<closure:view view<...
+```
+
+From `node tools/read/heap-held.mjs <snapshot-4> --top 3 --held '^(array|object:Array|{eip,fn,label,page,top})$' on a snapshot of the Doom 3 demo's second executor (bundle 3f84befac918afe335547b36, the launcher's configuration, stopped at 55.5 G guest instructions)`. "by kind" is shallow bytes by class or a plain object's first keys; "native" is array buffers and wasm memory, not the JS heap. Each "held" block is one kind the pattern names, by the chain of edges that keeps it (the nearest owner first): here 305 726 small arrays are the live regions' block spans (record.summary.plan.spans) and 72 892 objects the entry hash's slots.
+
 ### Where did a person's DevTools trace go, by thread and function?
 
 [`read/trace-summary.mjs`](read/trace-summary.mjs): `node tools/read/trace-summary.mjs <Trace-*.json.gz> (a trace the person saved)`

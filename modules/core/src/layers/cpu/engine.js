@@ -188,7 +188,13 @@ export function engineContractProblem(engineModule, url){
  *
  * @typedef {Object} EngineConfig
  * @property {number} [hotThreshold]     Times the interpreter reaches a jump target before the
- *     address is a region candidate (the cork host's count). Default 2.
+ *     address is a region candidate (the cork host's count), 128 at most: past it no count
+ *     of a byte reaches it. Default 2.
+ * @property {number} [leaveBatchBytes]  A stored batch no instance of which runs here is left,
+ *     its wanted regions made again alone, only where it is mostly unwanted and the unwanted
+ *     part is more wasm than this. Default 65536.
+ * @property {number} [hotDecay]  Instructions a host retires between two halvings of every
+ *     hot count, which makes a count a rate (0: counts only grow). Default 0.
  * @property {number} [maxRegionBlocks]  Default 128.
  * @property {number} [hashSlots]  The entry hash's slots, a power of two: a block start
  *     past three quarters of them is reached from translated code only through the host.
@@ -557,6 +563,8 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [missPrecision]  Of the modes, for another x87 precision control.
  * @property {number} [missFloats]     Of the modes, with floats where this run rounds.
  * @property {number} [missNoModule]   Misses whose record named a module the store no longer had.
+ * @property {number} [foreignBatchesLeft]  Batch modules another runtime made, not taken for too
+ *     few of their regions wanted (under half): those regions made again here.
  * @property {number} [hitsFormedAgain]  Hits formed again as their record says, the region formed
  *     here otherwise (beside other regions, or before its callees were known).
  * @property {number} [formedAsRecorded]  Hits formed once, as their record says: the store
@@ -564,6 +572,7 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [takenUnformed]  Hits taken by their records' summaries, the region not
  *     formed (`summaries`).
  * @property {number} [onceStops]  Addresses new regions stopped at, other regions holding them.
+ * @property {number} [unrunStops]  Addresses new regions stopped at, the code never run there.
  * @property {{ blocks: number, held: number }} [formedHeld]  The blocks of regions formed for
  *     the first time, and of them those another region held as an entry when it was formed.
  * @property {{ regions: number, bytes: number, distinctBytes: number }} [overlap]  The live
@@ -628,6 +637,10 @@ export function engineContractProblem(engineModule, url){
  *     code is made of -- each instruction form's executions and the wasm bytes cork emits for
  *     it in the regions the run formed (emitted again without the profile's counts), the regions
  *     holding `held` of the counted executions.
+ * @property {Record<string, { blocks: number, bytes: number, unseen: number,
+ *     unseenBytes: number, unseenRan: number, ran: number }>} [formedReach]  With
+ *     `blockProfile`: the blocks of regions formed first, by how the region came and how
+ *     forming reached each (cork's `reachRows`).
  * @property {number} invalidations    Regions discarded by a write.
  * @property {number} volatilePages    Times a page written so often was left to the interpreter.
  * @property {number} [volatileNow]     The pages left to the interpreter now.
@@ -677,6 +690,8 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [evictedColdBytes]  Their wasm bytes.
  * @property {number} [evictedRegions]  Their regions.
  * @property {number} [broughtBack]  Regions of those published again (from the store).
+ * @property {string} [emitLayout]  The id of the layout translations are made for: the
+ *     process's shared one on every executor of a process of several.
  * @property {number} [crossingsAll]  Crossings out of placed modules since the start,
  *     modules gone included (`crossings` counts the running ones only).
  * @property {number} [gathers]  Gatherings of the hottest regions into one module.
@@ -745,6 +760,9 @@ export function engineContractProblem(engineModule, url){
  *     code then runs at an untranslated exit whose target has no region, going on at the
  *     entry it stops at, rather than leave, and its `entered`, which the translator's own
  *     share leaves out; false when the runtime has no function table to reach it through.
+ * @property {(seen: (address: number) => boolean) => void} [seenWith]  Whether the
+ *     interpreters have jumped to an address: a region is formed of code that ran, the rest
+ *     ways out (cork's `unrunStops`), and only a callee that ran is batched with its caller.
  * @property {(what: string, since: number, floorMs?: number) => void} [noteStall]
  *     A hold of the engine thread since that `performance.now`, kept when over the floor.
  * @property {(page: number) => boolean} holdsPage  Whether a published region spans the page.

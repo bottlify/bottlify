@@ -87,7 +87,11 @@ reads, which do not test their page, are not made to test from then on.
   ([`translated-once.js`](../../modules/cork/src/runtime/translated-once.js)): at a loop translated
   before the function around it, which the holder holds whole, and at a small callee another
   region holds, called rather than copied, unless the call is on a loop of the new region or the
-  callee has a loop of its own. Otherwise a small leaf callee
+  callee has a loop of its own. A region is formed of code that ran: a block of its function
+  or a callee reached only by a jump, a call or a return the interpreters never took there is a
+  way out too, and a callee is batched with its caller only once it ran; a stop that runs is
+  interpreted and formed once it is hot. A fall-through is kept, as the interpreters count only
+  jumps. Otherwise a small leaf callee
   is formed into each caller, for the call it saves; a conditional branch of the callee that
   reaches farther than `coldReach` (4096 bytes) goes to cold code - an error path a compiler laid
   out by profile megabytes away - and is a way out of the region rather than part of the callee,
@@ -98,7 +102,7 @@ reads, which do not test their page, are not made to test from then on.
 - **The store.** A translation is keyed by the cache version, the browser's features, the memory
   layout, the bundle id, the entry address, the x87 stack top (any top for a region with no x87 in
   it) and the run's modes. Its record says what forming made of it: a 64-bit FNV hash of the
-  region's bytes, the blocks it left to other regions (`stops`), the callees formed into it, its x87
+  region's bytes, the blocks it left out (`stops`), the callees formed into it, its x87
   precision, and a summary of the formed region
   ([`summary.js`](../../modules/cork/src/runtime/summary.js)): the spans of bytes the hash is
   taken over, the pages it read and was formed on, the calls it makes, the entries that do
@@ -111,7 +115,11 @@ reads, which do not test their page, are not made to test from then on.
   ([cork's README](../cork/how-it-works.md)). Every process of a run adds its
   regions to that map when it flushes, to the map as the store holds it then, and writes it back
   only when it adds a 64th of it: a tool a game starts many times a run would otherwise write the
-  whole map each time. The processes of a run handed one store also share the batch modules they
+  whole map each time. A stored region lives in its batch's module; a batch no instance of
+  which runs here is taken unless the step wants under half of its regions and the rest is more
+  than `leaveBatchBytes` (64 KiB) of wasm; otherwise
+  the regions wanted are made again here, alone (`takesBatch`): one region taken with a batch of
+  hundreds held all of them. The processes of a run handed one store also share the batch modules they
   compiled, in the engine's thread
   ([`shared-modules.js`](../../modules/cork/src/runtime/shared-modules.js)): a store hit whose
   module an earlier process compiled is instantiated without compiling its bytes again, and with
@@ -231,11 +239,11 @@ reads, which do not test their page, are not made to test from then on.
     Their translations are shared: made for the
     process's shared layout (`sharedLayout`), which addresses the state block and the tables from
     two bases each instance is given, their bytes are the same on each of them, and the run's
-    cache of emitted functions serves them all and their translators. The process's own executor translates
-    for a layout of its own, the state and the tables at constant addresses, as with one executor:
-    the shared layout's bases cost a sixth more machine code in a small function and 7 % of the
-    benchmark, and the process's executor runs the first thread and any thread alone. So code run
-    on both sides is translated twice, never once per executor. The process keeps the run's
+    cache of emitted functions serves them all and their translators. The process's own executor
+    translates for the shared layout too, so code run on several executors is translated once
+    (A296); its translated code checks its interrupt word from its state base. The bases cost a
+    sixth more machine code in a small function and 7 % of the benchmark: the weight decides. A
+    process of one executor keeps the state and the tables at constant addresses. The process keeps the run's
     translation store, and the others' translators ask it through the process: a lookup is
     answered on its event loop and a record handed over unwaited, so a thread that ran on another
     executor in one run takes its regions from the store in the next.
