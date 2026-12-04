@@ -119,13 +119,13 @@ export function jumpBytes(from, to){
 }
 
 /**
- * @param {number[]} bytes
+ * @param {Uint8Array | number[]} bytes
  * @returns {string}
  */
-const hexOf = bytes=>bytes.map(byte=>byte.toString(16).padStart(2, '0')).join(' ');
+const hexOf = bytes=>Array.from(bytes, byte=>byte.toString(16).padStart(2, '0')).join(' ');
 
 /**
- * @param {number[]} left
+ * @param {Uint8Array | number[]} left
  * @param {number[]} right
  */
 const bytesEqual = (left, right)=>left.length === right.length
@@ -165,7 +165,8 @@ function checkImage(entry, image){
  *
  * @param {SiteHookEntry} entry
  * @param {LoadedImage} image
- * @param {{ siteBytes: number[], resumeBytes: number[], functionBytes: number[] }} reads
+ * @param {{ siteBytes: Uint8Array | number[], resumeBytes: Uint8Array | number[],
+ *     functionBytes: Uint8Array | number[] }} reads
  *     What is currently at each of the three RVAs, read by the caller.
  * @returns {{ ok: true, siteAddress: number, resumeAddress: number,
  *     displacedLength: number, stackAdjust: number }

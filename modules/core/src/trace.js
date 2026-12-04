@@ -116,7 +116,7 @@ export function peekBytes({ memory }, address, length = PEEK_BYTES){
     let bytes;
     try
     {
-        bytes = memory.readBytes(address >>> 0, length);
+        bytes = memory.window(address >>> 0, length);
     }
     catch (e){
         void e;
@@ -169,7 +169,7 @@ function followsCall({ memory }, address){
     let bytes;
     try
     {
-        bytes = memory.readBytes((address - 7) >>> 0, 7);
+        bytes = memory.window((address - 7) >>> 0, 7);
     }
     catch (e){
         void e;

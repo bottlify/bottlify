@@ -16,7 +16,8 @@ import { foldName } from '../../system/text.js';
  * layer.
  *
  * @typedef {Object} LoaderMemory
- * @property {(address: number, length: number) => Uint8Array} readBytes
+ * @property {(address: number, length: number) => Uint8Array} window  the bytes in place
+ * @property {(to: number, from: number, length: number) => void} copyBytes
  * @property {(address: number, bytes: Uint8Array) => void} writeBytes
  * @property {(address: number) => number} readU32
  * @property {(address: number, value: number) => void} writeU32
@@ -55,17 +56,16 @@ function bindSiteHook(entry, image, memory, register, resolveHandler, allocate, 
     const siteLength = parseHexBytes(entry.site.bytes).length;
     const resumeLength = parseHexBytes(entry.resume.bytes).length;
     const functionLength = parseHexBytes(entry.function.bytes).length;
-    /** @type {{ siteBytes: number[], resumeBytes: number[], functionBytes: number[] }} */
+    /** @type {{ siteBytes: Uint8Array, resumeBytes: Uint8Array, functionBytes: Uint8Array }} */
     let reads;
     try
     {
         reads = {
-            siteBytes: [...memory.readBytes(
-                (image.base + Number(entry.site.rva)) >>> 0, siteLength)],
-            resumeBytes: [...memory.readBytes(
-                (image.base + Number(entry.resume.rva)) >>> 0, resumeLength)],
-            functionBytes: [...memory.readBytes(
-                (image.base + Number(entry.function.rva)) >>> 0, functionLength)],
+            siteBytes: memory.window((image.base + Number(entry.site.rva)) >>> 0, siteLength),
+            resumeBytes: memory.window(
+                (image.base + Number(entry.resume.rva)) >>> 0, resumeLength),
+            functionBytes: memory.window(
+                (image.base + Number(entry.function.rva)) >>> 0, functionLength),
         };
     }
     catch (e){
@@ -93,9 +93,8 @@ function bindSiteHook(entry, image, memory, register, resolveHandler, allocate, 
         return;
     }
 
-    const displaced = memory.readBytes(plan.siteAddress, plan.displacedLength);
     const trampoline = allocate(plan.displacedLength + 5);
-    memory.writeBytes(trampoline, displaced);
+    memory.copyBytes(trampoline, plan.siteAddress, plan.displacedLength);
     memory.writeBytes(trampoline + plan.displacedLength,
         jumpBytes(trampoline + plan.displacedLength, plan.siteAddress + plan.displacedLength));
 
