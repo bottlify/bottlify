@@ -155,6 +155,28 @@ const zeros = chunk=>void chunk.fill(0);
 export const writeZeros = (write, address, length)=>writeMade(write, address, length, zeros);
 
 /**
+ * memmove for memories without `copyBytes`, through windows in place: pieces no
+ * longer than the distance between the ranges never overlap, taken in the order
+ * that reads each byte before it is written over.
+ *
+ * @param {PortMemory} memory @param {number} to @param {number} from @param {number} length
+ */
+function moveInPlace(memory, to, from, length){
+    if (to === from)
+    {
+        return;
+    }
+    const piece = Math.min(Math.abs(to - from), 0x10000);
+    for (let done = 0; done < length;)
+    {
+        const size = Math.min(piece, length - done);
+        const at = to < from ? done : length - done - size;
+        memory.writeBytes(to + at, memory.window(from + at, size));
+        done += size;
+    }
+}
+
+/**
  * @param {PortMemory} memory
  * @param {4 | 8} [pointerSize]
  * @returns {Port}
@@ -262,8 +284,7 @@ export function createPort(memory, pointerSize = 4){
         fill: memory.fillBytes,
         setMade: (address, length, make)=>writeMade(writeBytes, address, length, make),
         // In place, as memmove (`copyBytes`): no copy of the bytes on the host.
-        copy: memory.copyBytes
-            ?? ((to, from, length)=>writeBytes(to, memory.readBytes(from, length))),
+        copy: memory.copyBytes ?? ((to, from, length)=>moveInPlace(memory, to, from, length)),
         load32: memory.loadU32 ?? readU32,
         compareExchange32: memory.compareExchangeU32 ?? ((address, expected, value)=>{
             const was = readU32(address);
@@ -390,5 +411,6 @@ export function bufferPort(bytes, pointerSize = 4){
         window: (at, length)=>bytes.subarray(at, at + length),
         writeBytes: (at, data)=>bytes.set(data, at),
         fillBytes: (at, value, length)=>void bytes.fill(value, at, at + length),
+        copyBytes: (to, from, length)=>void bytes.copyWithin(to, from, from + length),
     }, pointerSize);
 }
