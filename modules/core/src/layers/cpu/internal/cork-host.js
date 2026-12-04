@@ -1196,27 +1196,43 @@ export function createCorkHost(config){
         {
             return false;
         }
-        const run = wanted.length === end - first && wanted.length > 1
-            ? frames.takeRun(wanted.length) : null;
-        // The memory may have grown to the frames given: this thread's views with it.
-        fitRam();
-        if (run !== null)
+        // Each run of frames wanted one run of the RAM where it can be: after the RAM's
+        // frame of the one below it, then any run, frame by frame last - a span over a
+        // range that grew is then one run, read in place.
+        for (let at = 0; at < wanted.length;)
         {
-            wanted.forEach((frame, at)=>placeFrame(frame, run.page + at,
-                run.given.includes(run.page + at)));
-            return true;
-        }
-        for (let at = 0; at < wanted.length; at++)
-        {
-            const chosen = frames.take();
-            fitRam();
-            if (chosen === null)
+            let length = 1;
+            while (at + length < wanted.length && wanted[at + length] === wanted[at] + length)
             {
-                // What was placed stays the guest's; what was not is no charge.
-                giveGuestRam((wanted.length - at) * 0x10000);
-                return false;
+                length++;
             }
-            placeFrame(wanted[at], chosen.page, chosen.given);
+            const low = wanted[at];
+            const below = low > 0 && isBacked(low - 1) ? placed((low - 1) * 0x10000) >>> 16 : -1;
+            const run = (below >= 0 ? frames.takeAt(below + 1, length) : null)
+                ?? (length > 1 ? frames.takeRun(length) : null);
+            // The memory may have grown to the frames given: this thread's views with it.
+            fitRam();
+            if (run !== null)
+            {
+                for (let k = 0; k < length; k++)
+                {
+                    placeFrame(low + k, run.page + k, run.given.includes(run.page + k));
+                }
+                at += length;
+                continue;
+            }
+            for (let k = 0; k < length; k++, at++)
+            {
+                const chosen = frames.take();
+                fitRam();
+                if (chosen === null)
+                {
+                    // What was placed stays the guest's; what was not is no charge.
+                    giveGuestRam((wanted.length - at) * 0x10000);
+                    return false;
+                }
+                placeFrame(wanted[at], chosen.page, chosen.given);
+            }
         }
         return true;
     });

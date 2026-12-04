@@ -437,6 +437,24 @@ for (const [tier, cork] of /** @type {[string, any][]} */ ([
 // Every region is declared, and backed, before the host writes into it: a write into
 // a frame no region holds is a region nobody declared. Zeroes are the exception - a
 // frame not backed is zero when it is given - and leave the frame unbacked.
+// A range that grows (a heap's commit after commit, a stack, an image's sections) goes on in
+// the RAM's frames after its own where they are free: a span over its frames is one run,
+// read and written in place, not frames apart a reader joins into a copy.
+test('a space grows a range into the frames of the RAM after its own where they are free,'
+    + ' not into a hole below them, and into a run of its own where they are not', ()=>{
+    const h = spaceHost();
+    // A frame below the range, given back: the lowest free frame is a hole under it.
+    assert.equal(h.back(0x30000000, 0x30010000), true);
+    assert.equal(h.back(0x40000000, 0x40020000), true);
+    h.unback(0x30000000, 0x30010000);
+    assert.equal(h.back(0x40020000, 0x40030000), true);
+    assert.equal(h.placed(0x40020000), h.placed(0x40000000) + 0x20000, 'after its own');
+    // Another range takes the frames after it: the next growth is a run of its own.
+    assert.equal(h.back(0x50000000, 0x50010000), true);
+    assert.equal(h.back(0x40030000, 0x40050000), true);
+    assert.equal(h.placed(0x40040000), h.placed(0x40030000) + 0x10000, 'one run');
+});
+
 test('a space larger than the RAM refuses a host write into a frame not backed, and zeroes'
     + ' there hold nothing', ()=>{
     const h = spaceHost();
