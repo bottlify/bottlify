@@ -158,8 +158,9 @@ one run each, this VM, hardware adapter; renderer private commit / working set, 
 One memory in the renderer (no Cellar memory beside it): the run's guest memory, Cellar's
 `openPages` in its first page, the keeper on `pageArena` of it, the main process's frames and
 tables pages of it, growing with what is given. Frames presented in the 400 s: 1 075 against
-1 422 at 2 GiB, 1 192 against 1 755 at 512 MB - loose stacks are off in a space (A297), the cost
-not taken apart. Not yet: children in the same memory (each makes its own), the page file inside
+1 422 at 2 GiB, 1 192 against 1 755 at 512 MB, with loose stacks then off in a space; two loose
+stack paths that read elsewhere under moved frames are fixed since, and they are on again.
+Not yet: children in the same memory (each makes its own), the page file inside
 Cellar (stage 2).
 
 1. **The guest machine in Cellar.** Cellar owns the run's one memory, the bottle's size; the

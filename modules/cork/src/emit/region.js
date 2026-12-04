@@ -1834,7 +1834,10 @@ export class RegionEmitter {
         {
             b.op(I64.wrap);
         }
-        b.i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
+        // The frame of the byte below esp: esp at its stack's top lies on the frame past
+        // the stack's run, another region's or the null frame.
+        b.i32const(1).op(I32.sub)
+            .i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
             .load('i32', { offset: /** @type {any} */ (this.frames).at })
             .i32const(~Tables.MMU_BITS).op(I32.and).localSet(this.stackDelta());
     }

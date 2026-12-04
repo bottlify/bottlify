@@ -185,7 +185,8 @@ test('a program cannot tell where the table put its frames, translated or interp
 /** Compile a single test region and return its entry invocation.
  * @param {WebAssembly.Memory} memory @param {ReturnType<typeof ownLayout>} layout
  * @param {32 | 64} bits @param {number} pc @param {number} [frameFallback]
- * @param {() => number} [trap]
+ * @param {() => number} [trap] @param {number} [at]  the block entered
+ * @param {{ looseStacks?: boolean }} [options]  the module's own (`prepareModule`)
  */
 function translatedRead(memory, layout, bits, pc, frameFallback = 0, trap, at = pc, options = {}){
     const bytes = new Uint8Array(memory.buffer);
@@ -193,8 +194,8 @@ function translatedRead(memory, layout, bits, pc, frameFallback = 0, trap, at = 
     const region = formRegion(a=>bytes[layout.ramBase + a], pc,
         bits === 64 ? { mode: MODE_64 } : {});
     const builder = new ModuleBuilder();
-    const ctx = prepareModule(builder, layout, features(), options,
-        trap ? { trapPort: 0xb077 } : {});
+    const ctx = prepareModule(builder, layout, features(), {},
+        { ...options, ...trap ? { trapPort: 0xb077 } : {} });
     const unit = emitRegion(ctx, region, { frameFallback });
     finishModule(ctx, [unit.functionIndex]);
     builder.exportFunction('region', unit.functionIndex);
@@ -387,40 +388,6 @@ for (const bits of /** @type {const} */ ([32, 64]))
         assert.equal(view.getUint32(layout.regs, true), 0x13579bdf);
     });
 
-    // A loose module checks no window off esp (`emitGroupChecks`): a block entered from
-    // outside its region, its window inherited from a block before it, adds the stack's
-    // delta, not the window's, whose check never ran on that way in. The stack's frames
-    // lie elsewhere in the RAM, so a delta never loaded reads the wrong place.
-    test(`a loose module's block entered from outside reads its stack window through the`
-        + ` stack's delta, its frames elsewhere in the RAM (${bits})`, ()=>{
-        const layout = ownLayout({ ramSize: 1 << 20, bits });
-        const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
-        const view = new DataView(memory.buffer);
-        const pc = 0x10000;
-        const slot = bits / 8;
-        // sub esp, 16; jmp L; hlt; L: mov eax, [esp + 8]; hlt - L's window off esp is the
-        // entry block's, which a way in at L never ran.
-        new Uint8Array(memory.buffer).set([0x83, 0xec, 0x10, 0xeb, 0x01, 0xf4,
-            0x8b, 0x44, 0x24, 0x08, 0xf4], layout.ramBase + pc);
-        const [low, high] = [0x40000, 0x80000];
-        // The stack's four frames one run four frames up the RAM.
-        const table = new Uint32Array(memory.buffer, mmuAt(layout), Tables.MMU_SIZE / 4);
-        for (let frame = low >>> 16; frame < high >>> 16; frame++)
-        {
-            table[frame] = 0x40000;
-        }
-        markSeams(table, (low >>> 16) - 1, high >>> 16);
-        const sp = 0x7ff00;
-        view.setUint32(layout.ramBase + 0x40000 + sp + 8, 0x2b2b2b2b, true);
-        view.setUint32(layout.regs + 4 * slot, sp, true);
-        view.setUint32(layout.eip, pc + 6, true);
-        writeStackBounds(view, layout, low, high);
-        const exit = translatedRead(memory, layout, bits, pc, 0, undefined, pc + 6,
-            { looseStacks: true })();
-        assert.deepEqual([exit & 0xff, exit >>> 8], [Exit.HALT, 0]);
-        assert.equal(view.getUint32(layout.regs, true), 0x2b2b2b2b, 'read where the stack lies');
-    });
-
     test(`fixed-address fallback reads the tagged frame and preserves its fault PC (${bits})`, ()=>{
         const layout = ownLayout({ ramSize: 1 << 20, bits });
         const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
@@ -539,6 +506,99 @@ for (const word of /** @type {const} */ ([4, 8]))
         assert.deepEqual(stackWindow(region.blocks[0], word, moves),
             [{ delta: -word, low: -word, high: 0 }, { delta: 0, low: -word, high: 0 }]);
     });
+}
+
+/**
+ * Loose stacks' gate: every kind of access a loose module
+ * leaves untested through the stack - a run of pushes and pops, esp plus a displacement,
+ * a frame off ebp moved from esp in branches entered both ways, a call and its return, a
+ * push from esp at its stack's top, the other instructions that reach the stack, a block
+ * entered from outside its region whose window it inherits, as an exception's handler
+ * is, that window off ebp or off a register moved into esp - run with the thread's stack
+ * where it is and again with its run of frames elsewhere in the RAM. The program cannot
+ * tell: the registers and the stack's bytes, read through the table, are the same.
+ */
+const LOOSE_KINDS = /** @type {const} */ ([
+    // push eax; push ecx; push edx; push ebx; pop esi; pop edi; pop ebx; pop edx; hlt
+    ['a run of pushes and pops', [0x50, 0x51, 0x52, 0x53, 0x5e, 0x5f, 0x5b, 0x5a, 0xf4], 0x7ff00],
+    // sub esp, 32; mov [esp + 4], ecx; mov [esp + 28], edx; mov eax, [esp + 4];
+    // add eax, [esp + 28]; add esp, 32; hlt
+    ['esp and a displacement', [0x83, 0xec, 0x20, 0x89, 0x4c, 0x24, 0x04, 0x89, 0x54, 0x24,
+        0x1c, 0x8b, 0x44, 0x24, 0x04, 0x03, 0x44, 0x24, 0x1c, 0x83, 0xc4, 0x20, 0xf4], 0x7ff00],
+    // push ebp; mov ebp, esp; sub esp, 16; mov [ebp - 8], ecx; test ecx, ecx; jz L2;
+    // mov [ebp - 4], edx; jmp L3; L2: mov dword [ebp - 4], 7; L3: mov eax, [ebp - 4];
+    // add eax, [ebp - 8]; mov esp, ebp; pop ebp; hlt - L2 entered past the block that
+    // checked the frame's window, the way an exception's path is
+    ['a frame off ebp, a branch past its check', [0x55, 0x89, 0xe5, 0x83, 0xec, 0x10, 0x89,
+        0x4d, 0xf8, 0x85, 0xc9, 0x74, 0x05, 0x89, 0x55, 0xfc, 0xeb, 0x07, 0xc7, 0x45, 0xfc, 7, 0,
+        0, 0, 0x8b, 0x45, 0xfc, 0x03, 0x45, 0xf8, 0x89, 0xec, 0x5d, 0xf4], 0x7ff00],
+    // call L; hlt; L: mov eax, [esp]; push ecx; pop ebx; ret
+    ['a call and its return', [0xe8, 0x01, 0, 0, 0, 0xf4, 0x8b, 0x04, 0x24, 0x51, 0x5b, 0xc3],
+        0x7ff00],
+    // push ecx; push edx; mov eax, [esp + 4]; pop ebx; pop esi; hlt - from the stack's top
+    ["a push from esp at its stack's top", [0x51, 0x52, 0x8b, 0x44, 0x24, 0x04, 0x5b, 0x5e,
+        0xf4], 0x80000],
+    // sub esp, 16; mov dword [esp + 4], 7; inc dword [esp + 4]; xchg [esp + 4], ecx;
+    // add [esp + 8], ecx; mov eax, [esp + 8]; add esp, 16; hlt - an immediate, a
+    // read-modify-write and an exchange through esp
+    ['other instructions through esp', [0x83, 0xec, 0x10, 0xc7, 0x44, 0x24, 0x04, 7, 0, 0, 0,
+        0xff, 0x44, 0x24, 0x04, 0x87, 0x4c, 0x24, 0x04, 0x01, 0x4c, 0x24, 0x08, 0x8b, 0x44,
+        0x24, 0x08, 0x83, 0xc4, 0x10, 0xf4], 0x7ff00],
+    // push ebp; mov ebp, esp; sub esp, 16; jmp L; hlt; L: mov [ebp - 4], ecx;
+    // mov eax, [ebp - 4]; add eax, [ebp - 8]; mov esp, ebp; pop ebp; hlt - entered at L,
+    // ebp and esp as the first four instructions leave them
+    ['a block entered from outside its region', [0x55, 0x89, 0xe5, 0x83, 0xec, 0x10, 0xeb,
+        0x01, 0xf4, 0x89, 0x4d, 0xfc, 0x8b, 0x45, 0xfc, 0x03, 0x45, 0xf8, 0x89, 0xec, 0x5d,
+        0xf4], 0x7feec, 9, 0x7fefc],
+    // mov ecx, esp; sub ecx, 32; mov [ecx + 4], edx; mov esp, ecx; jmp L; hlt;
+    // L: mov eax, [esp + 4]; add esp, 32; hlt - entered at L: its window off esp stands
+    // for one off ecx, as after an `alloca`
+    ['a window moved into esp, entered from outside', [0x89, 0xe1, 0x83, 0xe9, 0x20, 0x89,
+        0x51, 0x04, 0x89, 0xcc, 0xeb, 0x01, 0xf4, 0x8b, 0x44, 0x24, 0x04, 0x83, 0xc4, 0x20,
+        0xf4], 0x7fee0, 13],
+]);
+
+for (const [kind, code, sp, entry = 0, ebp = 0x66666666] of LOOSE_KINDS)
+{
+    for (const ecx of [0, 0x1234])
+    {
+        test(`a loose stack's ${kind} reads and writes where the stack lies, its frames`
+            + ` anywhere (ecx ${ecx})`, ()=>{
+            const [low, high] = [0x40000, 0x80000];
+            /** @param {number} moved where the stack's run lies from where it is */
+            const runAt = moved=>{
+                const layout = ownLayout({ ramSize: 1 << 20 });
+                const memory = new WebAssembly.Memory({ initial: pagesFor(layout,
+                    tablesSize(layout)) });
+                const view = new DataView(memory.buffer);
+                const pc = 0x10000;
+                new Uint8Array(memory.buffer).set(code, layout.ramBase + pc);
+                const table = new Uint32Array(memory.buffer, mmuAt(layout), Tables.MMU_SIZE / 4);
+                for (let frame = low >>> 16; frame < high >>> 16; frame++)
+                {
+                    table[frame] = moved;
+                }
+                // What the stack holds around esp, where its frames lie.
+                const stack = new Uint8Array(memory.buffer, layout.ramBase + moved + sp - 0x40,
+                    0x80);
+                stack.forEach((_, at)=>{
+                    stack[at] = at * 7 + 1;
+                });
+                markSeams(table, (low >>> 16) - 1, high >>> 16);
+                const registers = [0x11111111, ecx, 0x33333333, 0x44444444, sp, ebp,
+                    0x77777777, 0x88888888];
+                registers.forEach((value, at)=>view.setUint32(layout.regs + 4 * at, value, true));
+                view.setUint32(layout.eip, pc + entry, true);
+                writeStackBounds(view, layout, low, high);
+                const exit = translatedRead(memory, layout, 32, pc, 0, undefined, pc + entry,
+                    { looseStacks: true })();
+                assert.deepEqual([exit & 0xff, exit >>> 8], [Exit.HALT, 0]);
+                return { registers: Array.from({ length: 8 }, (_, at)=>
+                    view.getUint32(layout.regs + 4 * at, true)), stack: [...stack] };
+            };
+            assert.deepEqual(runAt(0x40000), runAt(0), 'the same with the stack moved');
+        });
+    }
 }
 
 test('a hot fixed-address load runs translated after its frame requires CHECK', async()=>{

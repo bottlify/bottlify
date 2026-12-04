@@ -185,6 +185,7 @@ const EMITTED = {
     // The shared layout keeps the interrupt word: the process's own executor runs it too.
     188: 'b4311435203ac2fe',
     189: 'b4311435203ac2fe',
+    190: 'fcad0097bd257155',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

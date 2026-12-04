@@ -2719,12 +2719,17 @@ export function emitStreamWindow(e, streams, turns, forward = false, ranges = []
 
 /**
  * Whether a group is a window off esp alone in a loose module: one checked nowhere, whose
- * accesses add the stack's delta.
+ * accesses add the stack's delta. A window a block's entry tests again is judged by the
+ * group it stands for (`origin`), whose accesses add that group's delta: by the register
+ * holding its value at the entry, a window off a register moved into esp (an `alloca`)
+ * would go unchecked there, its delta loaded on no way in.
  *
- * @param {E} e @param {Group} group
+ * @param {E} e @param {Group} window
  */
-const looseStackGroup = (e, group)=>e.context.looseStacks === true && group.base === 4
-    && group.index < 0;
+const looseStackGroup = (e, window)=>{
+    const group = window.origin ?? window;
+    return e.context.looseStacks === true && group.base === 4 && group.index < 0;
+};
 
 /**
  * An access the block's plan took into a group: nothing to emit, the group's
@@ -2748,9 +2753,15 @@ function planned(e, size, store){
     plan.used = true;
     // The group's frame, found at its check: this access adds its delta. Its local
     // was made at the check, before the instruction: none is made in the middle of one.
-    // A loose stack's group has no check (`emitGroupChecks`), on any way into its block:
-    // its accesses add the stack's delta (`armStack`), loaded where esp was proven.
-    if (e.frames !== null && plan.group !== null && !looseStackGroup(e, plan.group))
+    // A window off esp in a loose module is checked nowhere (`emitGroupChecks`), so its
+    // delta is loaded on no way into its block: its accesses - through esp, or through a
+    // register the planner knows is esp moved, as ebp after `mov ebp, esp` - add the
+    // stack's (`armStack`), loaded where esp was proven; the stack is one run (B13).
+    if (e.frames !== null && plan.group !== null && looseStackGroup(e, plan.group))
+    {
+        armStack(e);
+    }
+    else if (e.frames !== null && plan.group !== null)
     {
         e.frames.armed = e.frameDeltas.get(plan.group) ?? -1;
     }
