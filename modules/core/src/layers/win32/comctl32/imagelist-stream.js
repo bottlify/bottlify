@@ -90,24 +90,6 @@ const headerBytes = fields=>{
 };
 
 /**
- * A DIB as a bitmap file: the file header, then the DIB's own.
- *
- * @param {import('./imagelist.js').Dib} dib
- * @returns {Uint8Array}
- */
-const bitmapFile = dib=>{
-    const headers = BITMAPFILEHEADER_SIZE + dib.info.length;
-    const bytes = new Uint8Array(headers + dib.bits.length);
-    const view = viewOf(bytes);
-    view.setUint16(0, BITMAP_MAGIC, true);
-    view.setUint32(2, headers, true);
-    view.setUint32(10, headers, true);
-    bytes.set(dib.info, BITMAPFILEHEADER_SIZE);
-    bytes.set(dib.bits, headers);
-    return bytes;
-};
-
-/**
  * @param {import('./imagelist.js').ImageListHost} host
  * @param {ReturnType<typeof import('./imagelist.js').createImageLists>} lists
  */
@@ -175,19 +157,29 @@ function createImageListStreams(host, lists){
     })) === true;
 
     /**
-     * The next `length` bytes of the stream through its own Read, or null
-     * when it fails or ends first: a list cut short is no list.
+     * The next `length` bytes of the stream read into guest memory at `at`
+     * through its own Read; whether they all came: a list cut short is no list.
      *
-     * @param {number} stream @param {number} length @param {unknown} thread
-     * @returns {Promise<Uint8Array | null>}
+     * @param {number} stream @param {number} at @param {number} length @param {unknown} thread
      */
-    const readStream = (stream, length, thread)=>lend(length + 4, async block=>{
-        guest.fill(block + length, 0, 4);
-        const hr = await callMethod(stream, SLOT_STREAM_READ, [block, length, block + length],
-            thread);
-        return hr < 0 || guest.u32(block + length) !== length ? null
-            : guest.snapshot(block, length);
-    });
+    const readInto = async(stream, at, length, thread)=>(await lend(4, async count=>{
+        guest.set32(count, 0);
+        const hr = await callMethod(stream, SLOT_STREAM_READ, [at, length, count], thread);
+        return hr >= 0 && guest.u32(count) === length;
+    })) === true;
+
+    /**
+     * The next `length` bytes of the stream handed to `read` where they lie,
+     * with their block; null when the stream fails or ends first.
+     *
+     * @template T
+     * @param {number} stream @param {number} length @param {unknown} thread
+     * @param {(bytes: Uint8Array, block: number) => T | null} read
+     * @returns {Promise<T | null>}
+     */
+    const readStream = (stream, length, thread, read)=>lend(length, async block=>
+        (await readInto(stream, block, length, thread) ? read(guest.view(block, length), block)
+            : null));
 
     /**
      * A bitmap file out of the stream, as the DIB it holds: its headers say
@@ -198,51 +190,58 @@ function createImageListStreams(host, lists){
      * @returns {Promise<import('./imagelist.js').Dib | null>}
      */
     const readDib = async(stream, thread)=>{
-        const head = await readStream(stream, BITMAPFILEHEADER_SIZE + BITMAPINFOHEADER_SIZE,
-            thread);
-        if (!head)
+        const HEAD = BITMAPFILEHEADER_SIZE + BITMAPINFOHEADER_SIZE;
+        // The headers say how big the rest is; the whole is read into one block
+        // where it then lies, the headers moved there guest to guest.
+        const made = await readStream(stream, HEAD, thread, (head, from)=>{
+            const view = viewOf(head);
+            const size = view.getUint32(BITMAPFILEHEADER_SIZE, true);
+            const width = view.getInt32(BITMAPFILEHEADER_SIZE + 4, true);
+            const height = view.getInt32(BITMAPFILEHEADER_SIZE + 8, true);
+            const bitCount = view.getUint16(BITMAPFILEHEADER_SIZE + 14, true);
+            const compression = view.getUint32(BITMAPFILEHEADER_SIZE + 16, true);
+            const used = view.getUint32(BITMAPFILEHEADER_SIZE + 32, true);
+            if (view.getUint16(0, true) !== BITMAP_MAGIC || size < BITMAPINFOHEADER_SIZE
+                || size > BITMAPV5HEADER_SIZE || width <= 0 || height === 0
+                || !DIB_BIT_COUNTS.has(bitCount)
+                || (compression !== BI_RGB && compression !== BI_BITFIELDS))
+            {
+                return null;
+            }
+            let table = 0;
+            if (bitCount <= 8)
+            {
+                table = (used > 0 && used < (1 << bitCount) ? used : 1 << bitCount) * 4;
+            }
+            else if (compression === BI_BITFIELDS && size === BITMAPINFOHEADER_SIZE)
+            {
+                table = 12;
+            }
+            const bits = ((width * bitCount + 31) >>> 5) * 4 * Math.abs(height);
+            if (bits > MAX_DIB_BITS)
+            {
+                return null;
+            }
+            const info = size + table;
+            const length = BITMAPFILEHEADER_SIZE + info + bits;
+            const at = scratch.allocate(length);
+            if (at === 0)
+            {
+                return null;
+            }
+            guest.copy(at, from, HEAD);
+            return { at, info, length, release: ()=>scratch.release(at) };
+        });
+        if (!made)
         {
             return null;
         }
-        const view = viewOf(head);
-        const size = view.getUint32(BITMAPFILEHEADER_SIZE, true);
-        const width = view.getInt32(BITMAPFILEHEADER_SIZE + 4, true);
-        const height = view.getInt32(BITMAPFILEHEADER_SIZE + 8, true);
-        const bitCount = view.getUint16(BITMAPFILEHEADER_SIZE + 14, true);
-        const compression = view.getUint32(BITMAPFILEHEADER_SIZE + 16, true);
-        const used = view.getUint32(BITMAPFILEHEADER_SIZE + 32, true);
-        if (view.getUint16(0, true) !== BITMAP_MAGIC || size < BITMAPINFOHEADER_SIZE
-            || size > BITMAPV5HEADER_SIZE || width <= 0 || height === 0
-            || !DIB_BIT_COUNTS.has(bitCount)
-            || (compression !== BI_RGB && compression !== BI_BITFIELDS))
+        if (!(await readInto(stream, made.at + HEAD, made.length - HEAD, thread)))
         {
+            made.release();
             return null;
         }
-        let table = 0;
-        if (bitCount <= 8)
-        {
-            table = (used > 0 && used < (1 << bitCount) ? used : 1 << bitCount) * 4;
-        }
-        else if (compression === BI_BITFIELDS && size === BITMAPINFOHEADER_SIZE)
-        {
-            table = 12;
-        }
-        const bits = ((width * bitCount + 31) >>> 5) * 4 * Math.abs(height);
-        if (bits > MAX_DIB_BITS)
-        {
-            return null;
-        }
-        const extra = size - BITMAPINFOHEADER_SIZE + table;
-        const rest = extra > 0 ? await readStream(stream, extra, thread) : new Uint8Array(0);
-        const pixels = rest ? await readStream(stream, bits, thread) : null;
-        if (!rest || !pixels)
-        {
-            return null;
-        }
-        const info = new Uint8Array(size + table);
-        info.set(head.subarray(BITMAPFILEHEADER_SIZE));
-        info.set(rest, BITMAPINFOHEADER_SIZE);
-        return { info, bits: pixels };
+        return made;
     };
 
     /** @type {import('./imagelist.js').Scratch} */
@@ -273,19 +272,34 @@ function createImageListStreams(host, lists){
                 {
                     return 0;
                 }
-                const pieces = [headerBytes(saved.fields), bitmapFile(saved.image)];
-                if (saved.mask)
+                const dibs = saved.mask ? [saved.image, saved.mask] : [saved.image];
+                try
                 {
-                    pieces.push(bitmapFile(saved.mask));
-                }
-                for (const piece of pieces)
-                {
-                    if (!(await writeStream(wholeAddress(stream), piece, thread)))
+                    if (!(await writeStream(wholeAddress(stream), headerBytes(saved.fields),
+                        thread)))
                     {
                         return 0;
                     }
+                    // Each DIB written as a bitmap file from the block it was laid in.
+                    for (const dib of dibs)
+                    {
+                        // bfSize is the headers' size, as Windows writes it.
+                        guest.set16(dib.at, BITMAP_MAGIC);
+                        guest.set32(dib.at + 2, BITMAPFILEHEADER_SIZE + dib.info);
+                        guest.set32(dib.at + 6, 0);
+                        guest.set32(dib.at + 10, BITMAPFILEHEADER_SIZE + dib.info);
+                        if (await callMethod(wholeAddress(stream), SLOT_STREAM_WRITE,
+                            [dib.at, dib.length, 0], thread) < 0)
+                        {
+                            return 0;
+                        }
+                    }
+                    return 1;
                 }
-                return 1;
+                finally
+                {
+                    dibs.forEach(dib=>dib.release());
+                }
             },
         },
 
@@ -321,34 +335,38 @@ function createImageListStreams(host, lists){
                 {
                     return 0;
                 }
-                const head = await readStream(wholeAddress(stream), ILHEAD.SIZE, thread);
-                if (!head)
-                {
-                    return 0;
-                }
-                const view = viewOf(head);
-                const headWord = (/** @type {number} */ at)=>view.getUint16(at, true);
-                const fields = {
-                    count: headWord(ILHEAD.cCurImage), max: headWord(ILHEAD.cMaxImage),
-                    grow: headWord(ILHEAD.cGrow), cx: headWord(ILHEAD.cx), cy: headWord(ILHEAD.cy),
-                    background: view.getUint32(ILHEAD.bkcolor, true), flags: headWord(ILHEAD.flags),
-                    overlays: [0, 1, 2, 3].map(index=>view.getInt16(ILHEAD.ovls + index * 2,
-                        true)),
-                };
-                if (headWord(ILHEAD.usMagic) !== IMAGELIST_MAGIC
-                    || headWord(ILHEAD.usVersion) !== IMAGELIST_VERSION
-                    || fields.cx === 0 || fields.cy === 0)
+                // The header read where it lies, its fields taken out at once.
+                const fields = await readStream(wholeAddress(stream), ILHEAD.SIZE, thread, head=>{
+                    const view = viewOf(head);
+                    const headWord = (/** @type {number} */ at)=>view.getUint16(at, true);
+                    const read = {
+                        count: headWord(ILHEAD.cCurImage), max: headWord(ILHEAD.cMaxImage),
+                        grow: headWord(ILHEAD.cGrow), cx: headWord(ILHEAD.cx),
+                        cy: headWord(ILHEAD.cy), background: view.getUint32(ILHEAD.bkcolor, true),
+                        flags: headWord(ILHEAD.flags),
+                        overlays: [0, 1, 2, 3].map(index=>view.getInt16(ILHEAD.ovls + index * 2,
+                            true)),
+                    };
+                    return headWord(ILHEAD.usMagic) !== IMAGELIST_MAGIC
+                        || headWord(ILHEAD.usVersion) !== IMAGELIST_VERSION
+                        || read.cx === 0 || read.cy === 0 ? null : read;
+                });
+                if (!fields)
                 {
                     return 0;
                 }
                 const image = await readDib(wholeAddress(stream), thread);
                 const masked = (fields.flags & ILC_MASK) !== 0;
                 const mask = image && masked ? await readDib(wholeAddress(stream), thread) : null;
-                if (!image || (masked && !mask))
+                try
                 {
-                    return 0;
+                    return !image || (masked && !mask) ? 0 : lists.restore(fields, image, mask);
                 }
-                return lists.restore(fields, image, mask, scratch);
+                finally
+                {
+                    image?.release();
+                    mask?.release();
+                }
             },
         },
     };

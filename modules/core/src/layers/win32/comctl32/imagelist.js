@@ -191,12 +191,18 @@ const IMAGELISTDRAWPARAMS = Object.freeze({
  */
 
 /**
- * A device-independent bitmap: its BITMAPINFOHEADER and colour table, and
- * its bits.
+ * A device-independent bitmap as a bitmap file in a block of guest memory:
+ * room for the BITMAPFILEHEADER, then its BITMAPINFOHEADER and colour table
+ * (`info` bytes), then its bits. Written to and read from a stream where it
+ * lies; `release` gives the block back.
  *
  * @typedef {Object} Dib
- * @property {Uint8Array} info @property {Uint8Array} bits
+ * @property {number} at @property {number} info @property {number} length
+ * @property {() => void} release
  */
+
+/** The BITMAPFILEHEADER a DIB's block keeps room for in front. */
+export const FILE_HEADER = 14;
 
 /**
  * Guest memory to pass a bitmap's bits to and from gdi32 in.
@@ -1551,11 +1557,10 @@ export function createImageLists(host){
                 }
                 const size = 1 << depthOf(list);
                 const wanted = Math.max(0, Math.min(entries >>> 0, size - (start >>> 0)));
-                const bytes = guest.snapshot(quads, wanted * 4);
                 list.colorsSet = true;
+                // Each RGBQUAD read where it lies: blue, green, red, the reserved byte dropped.
                 return setColors(list, start >>> 0, Array.from({ length: wanted },
-                    (_, index)=>bytes[index * 4] | bytes[index * 4 + 1] << 8
-                        | bytes[index * 4 + 2] << 16));
+                    (_, index)=>guest.u32(quads + index * 4) & 0xffffff));
             },
         },
 
@@ -1649,23 +1654,23 @@ export function createImageLists(host){
         const stride = ((width * depth + 31) >>> 5) * 4;
         const infoSize = BITMAPINFOHEADER_SIZE + (depth <= 8 ? (1 << depth) * 4 : 0);
         const total = infoSize + stride * height;
-        const block = scratch.allocate(total);
+        const block = scratch.allocate(FILE_HEADER + total);
         if (block === 0)
         {
             return null;
         }
+        let kept = false;
         try
         {
-            const laid = new Uint8Array(total);
-            const header = new DataView(laid.buffer, 0, BITMAPINFOHEADER_SIZE);
-            header.setUint32(0, BITMAPINFOHEADER_SIZE, true);
-            header.setInt32(4, width, true);
-            header.setInt32(8, height, true);
-            header.setUint16(12, 1, true);
-            header.setUint16(14, depth, true);
-            header.setUint32(16, BI_RGB, true);
-            header.setUint32(20, stride * height, true);
-            guest.setBytes(block, laid);
+            const info = block + FILE_HEADER;
+            guest.fill(block, 0, FILE_HEADER + total);
+            guest.set32(info, BITMAPINFOHEADER_SIZE);
+            guest.set32(info + 4, width);
+            guest.set32(info + 8, height);
+            guest.set16(info + 12, 1);
+            guest.set16(info + 14, depth);
+            guest.set32(info + 16, BI_RGB);
+            guest.set32(info + 20, stride * height);
             if (host.gdi32 && source !== 0)
             {
                 const grid = gdi('CreateBitmap', width, height, 1, depth === 1 ? 1 : 32, 0);
@@ -1678,48 +1683,45 @@ export function createImageLists(host){
                     }
                 });
                 const dc = gdi('CreateCompatibleDC', 0);
-                gdi('GetDIBits', dc, grid, 0, height, block + infoSize, block, DIB_RGB_COLORS);
+                gdi('GetDIBits', dc, grid, 0, height, info + infoSize, info, DIB_RGB_COLORS);
                 gdi('DeleteDC', dc);
                 gdi('DeleteObject', grid);
             }
-            return { info: guest.snapshot(block, infoSize),
-                bits: guest.snapshot(block + infoSize, total - infoSize) };
+            // The block itself is handed over, the stream written from it.
+            kept = true;
+            return { at: block, info: infoSize, length: FILE_HEADER + total,
+                release: ()=>scratch.release(block) };
         }
         finally
         {
-            scratch.release(block);
+            if (!kept)
+            {
+                scratch.release(block);
+            }
         }
     };
 
     /**
      * A DIB of images laid `columns` a row put into one of a list's bitmaps,
      * a strip, as many images as the list counts. The columns are as many
-     * as the DIB is wide for. False when there is no guest memory for it.
+     * as the DIB is wide for.
      *
      * @param {ImageList} list @param {number} target @param {Dib} dib
-     * @param {Scratch} scratch
      * @returns {boolean}
      */
-    const restoreDib = (list, target, dib, scratch)=>{
+    const restoreDib = (list, target, dib)=>{
         if (!host.gdi32 || target === 0)
         {
             return true;
         }
-        const header = new DataView(dib.info.buffer, dib.info.byteOffset, dib.info.byteLength);
-        const width = header.getInt32(4, true);
-        const height = Math.abs(header.getInt32(8, true));
-        const block = scratch.allocate(dib.info.length + dib.bits.length);
-        if (block === 0)
-        {
-            return false;
-        }
-        guest.setBytes(block, dib.info);
-        guest.setBytes(block + dib.info.length, dib.bits);
+        // Put into the list from the block it was read into, where it lies.
+        const info = dib.at + FILE_HEADER;
+        const width = guest.i32(info + 4);
+        const height = Math.abs(guest.i32(info + 8));
         const grid = gdi('CreateBitmap', width, height, 1, target === list.mask ? 1 : 32, 0);
         const dc = gdi('CreateCompatibleDC', 0);
-        gdi('SetDIBits', dc, grid, 0, height, block + dib.info.length, block, DIB_RGB_COLORS);
+        gdi('SetDIBits', dc, grid, 0, height, info + dib.info, info, DIB_RGB_COLORS);
         gdi('DeleteDC', dc);
-        scratch.release(block);
         const columns = Math.max(1, Math.floor(width / list.cx));
         withDCs([target, grid], (into, from)=>{
             for (let index = 0; index < list.count; index++)
@@ -1752,8 +1754,12 @@ export function createImageLists(host){
          * plane is. A list without a mask is opaque throughout. Null for no
          * list, no such image, no gdi32, or no guest memory to read through.
          *
+         * The two planes lie in one block, the mask's first, handed over: the
+         * icon is made from them where they lie, then `release` gives it back.
+         *
          * @param {number} handle @param {number} index @param {Scratch} scratch
-         * @returns {{ cx: number, cy: number, and: Uint8Array, xor: Uint8Array } | null}
+         * @returns {{ cx: number, cy: number, and: number, xor: number,
+         *     release: () => void } | null}
          */
         iconPlanes: (handle, index, scratch)=>{
             const list = listOf(handle);
@@ -1765,33 +1771,37 @@ export function createImageLists(host){
             const { cx, cy } = list;
             const colourSize = cx * 4 * cy;
             const maskSize = ((cx + 15) >>> 4) * 2 * cy;
-            const block = scratch.allocate(colourSize + maskSize);
+            const block = scratch.allocate(maskSize + colourSize);
             if (block === 0)
             {
                 return null;
             }
+            /** @param {number} source @param {number} depth @param {number} size @param {number} at */
+            const planeOf = (source, depth, size, at)=>{
+                const bitmap = gdi('CreateBitmap', cx, cy, 1, depth, 0);
+                withDCs([bitmap, source], (target, from)=>gdi('BitBlt', target, 0, 0, cx, cy,
+                    from, (index | 0) * cx, 0, SRCCOPY));
+                gdi('GetBitmapBits', bitmap, size, at);
+                gdi('DeleteObject', bitmap);
+            };
             try
             {
-                /** @param {number} source @param {number} depth @param {number} size @param {number} at */
-                const planeOf = (source, depth, size, at)=>{
-                    const bitmap = gdi('CreateBitmap', cx, cy, 1, depth, 0);
-                    withDCs([bitmap, source], (target, from)=>gdi('BitBlt', target, 0, 0, cx, cy,
-                        from, (index | 0) * cx, 0, SRCCOPY));
-                    gdi('GetBitmapBits', bitmap, size, at);
-                    gdi('DeleteObject', bitmap);
-                    return guest.snapshot(at, size);
-                };
-                return {
-                    cx, cy,
-                    xor: planeOf(list.image, 32, colourSize, block),
-                    and: list.mask !== 0 ? planeOf(list.mask, 1, maskSize, block + colourSize)
-                        : new Uint8Array(maskSize),
-                };
+                if (list.mask !== 0)
+                {
+                    planeOf(list.mask, 1, maskSize, block);
+                }
+                else
+                {
+                    guest.fill(block, 0, maskSize);
+                }
+                planeOf(list.image, 32, colourSize, block + maskSize);
             }
-            finally
-            {
+            catch (e){
                 scratch.release(block);
+                throw e;
             }
+            return { cx, cy, and: block, xor: block + maskSize,
+                release: ()=>scratch.release(block) };
         },
         /**
          * A list as ImageList_Write records it: the fields of its header,
@@ -1828,10 +1838,9 @@ export function createImageLists(host){
          * header says it had; zero when it cannot be made.
          *
          * @param {ListFields} fields @param {Dib} image @param {Dib | null} mask
-         * @param {Scratch} scratch
          * @returns {number} its handle
          */
-        restore: (fields, image, mask, scratch)=>{
+        restore: (fields, image, mask)=>{
             if (fields.cx <= 0 || fields.cy <= 0)
             {
                 return 0;
@@ -1845,8 +1854,8 @@ export function createImageLists(host){
             }
             Object.assign(list, { count: fields.count, background: fields.background >>> 0,
                 overlays: [...NO_OVERLAYS].map((none, at)=>fields.overlays[at] ?? none) });
-            if (!restoreDib(list, list.image, image, scratch)
-                || (mask !== null && !restoreDib(list, list.mask, mask, scratch)))
+            if (!restoreDib(list, list.image, image)
+                || (mask !== null && !restoreDib(list, list.mask, mask)))
             {
                 functions.ImageList_Destroy.handler([handle]);
                 return 0;
