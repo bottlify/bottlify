@@ -444,7 +444,7 @@ export function createCodecs(host){
                 dpiY: state.dpi[1] }),
             palette: async()=>state.palette,
             copy: async(caller, r)=>heldSource({ width, height, format: f.guid, dpiX: 0, dpiY: 0 },
-                ()=>null, ()=>({ bytes: guest.snapshot(address, stride * height), stride }))
+                ()=>null, ()=>({ bytes: guest.view(address, stride * height), stride }))
                 .copy(caller, r),
         };
         return make(CLSID.BITMAP, ['IWICBitmap'], {
@@ -752,7 +752,8 @@ export function createCodecs(host){
      * @property {(caller: unknown) => Promise<number>} size
      * @property {(caller: unknown, at: number, length: number) => Promise<Uint8Array>} read
      * @property {(caller: unknown, at: number, bytes: Uint8Array) => Promise<number>} write
-     *     the bytes written, short at the end of a fixed medium
+     *     the bytes written, short at the end of a fixed medium; `bytes` (which
+     *     may be a view of guest memory) is read before anything waits
      * @property {(caller: unknown) => Promise<void>} [rewind]
      *     back to the start, where a decoder that read it all leaves a stream of
      *     the program's (Wine's pngformat test asks it be short of the end)
@@ -788,9 +789,10 @@ export function createCodecs(host){
             return guest.snapshot(block + 16, Math.min(length, guest.u32(block)));
         }),
         write: (caller, at, bytes)=>withBlock(access, 16 + bytes.length, async block=>{
+            // Taken before anything waits: `bytes` may be a view of guest memory.
+            guest.setBytes(block + 16, bytes);
             await method(caller, pointer, 5, [at >>> 0, Math.floor(at / 0x100000000),
                 STREAM_SEEK.SET, 0]);
-            guest.setBytes(block + 16, bytes);
             const hr = await method(caller, pointer, 4, [block + 16, bytes.length, block]);
             if (hr < 0)
             {
@@ -961,7 +963,7 @@ export function createCodecs(host){
                     return STG_E_MEDIUMFULL;
                 }
                 const written = count === 0 ? 0 : await body.write(caller, state.position,
-                    guest.snapshot(buffer, count));
+                    guest.view(buffer, count));
                 state.position += written;
                 if (done !== 0)
                 {
@@ -1343,6 +1345,7 @@ export function createCodecs(host){
                     return E_INVALIDARG;
                 }
                 state.type = 1;
+                // A copy: the profile becomes the context's own, kept past the call.
                 state.profile = guest.snapshot(buffer, size);
                 return S_OK;
             },
@@ -1576,8 +1579,8 @@ export function createCodecs(host){
             const state = /** @type {{ address: number, stride: number }} */ (bitmap.state);
             for (let y = 0; y < height; y++)
             {
-                guest.setBytes(state.address + y * state.stride,
-                    guest.snapshot(wholeAddress(buffer) + y * stride, row));
+                guest.copy(state.address + y * state.stride, wholeAddress(buffer) + y * stride,
+                    row);
             }
             return hand(bitmap, 'IWICBitmap', out);
         },

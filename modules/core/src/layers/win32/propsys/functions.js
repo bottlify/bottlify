@@ -107,12 +107,16 @@ export function createPropsysFunctions(host){
     const { guest } = host;
     const PV = PROPVARIANT.at(guest.pointerSize);
     const { BOUNDS } = safeArrayLayout(guest.pointerSize);
-    /** Task memory holding the bytes, or 0. @param {Uint8Array} bytes */
-    const taskCopy = bytes=>{
-        const at = host.heap.allocate(Math.max(bytes.length, 1));
-        if (at !== 0 && bytes.length > 0)
+    /**
+     * `length` guest bytes at `from` copied into task memory where they lie, or 0.
+     *
+     * @param {number} from @param {number} length
+     */
+    const taskFrom = (from, length)=>{
+        const at = host.heap.allocate(Math.max(length, 1));
+        if (at !== 0)
         {
-            guest.setBytes(at, bytes);
+            guest.copy(at, from, length);
         }
         return at;
     };
@@ -144,34 +148,34 @@ export function createPropsysFunctions(host){
      */
     const valueOf = at=>{
         const vt = guest.u16(at);
-        const v = new DataView(guest.snapshot(at + PV.value, 8).buffer);
+        const value = at + PV.value;
         switch (vt)
         {
             case VT.EMPTY:
                 return { integer: 0n };
             case VT.I1:
-                return { integer: BigInt(v.getInt8(0)) };
+                return { integer: BigInt(guest.i8(value)) };
             case VT.UI1:
-                return { integer: BigInt(v.getUint8(0)) };
+                return { integer: BigInt(guest.u8(value)) };
             case VT.I2:
             case VT.BOOL:
-                return { integer: BigInt(v.getInt16(0, true)) };
+                return { integer: BigInt(guest.i16(value)) };
             case VT.UI2:
-                return { integer: BigInt(v.getUint16(0, true)) };
+                return { integer: BigInt(guest.u16(value)) };
             case VT.I4:
             case VT.INT:
-                return { integer: BigInt(v.getInt32(0, true)) };
+                return { integer: BigInt(guest.i32(value)) };
             case VT.UI4:
             case VT.UINT:
-                return { integer: BigInt(v.getUint32(0, true)) };
+                return { integer: BigInt(guest.u32(value)) };
             case VT.I8:
-                return { integer: v.getBigInt64(0, true) };
+                return { integer: guest.i64(value) };
             case VT.UI8:
-                return { integer: v.getBigUint64(0, true) };
+                return { integer: guest.u64(value) };
             case VT.R4:
-                return { real: v.getFloat32(0, true) };
+                return { real: guest.f32(value) };
             case VT.R8:
-                return { real: v.getFloat64(0, true) };
+                return { real: guest.f64(value) };
             case VT.LPWSTR:
             case VT.BSTR:
                 return { string: guest.optionalText(guest.ptr(at + PV.value), true) };
@@ -459,9 +463,9 @@ export function createPropsysFunctions(host){
         }
         if (vt === VT.CLSID)
         {
-            const left = guest.snapshot(guest.ptr(a + PV.value), 16);
+            const left = guest.view(guest.ptr(a + PV.value), 16);
             const held = valueOf(b);
-            const right = guest.u16(b) === VT.CLSID ? guest.snapshot(guest.ptr(b + PV.value), 16)
+            const right = guest.u16(b) === VT.CLSID ? guest.view(guest.ptr(b + PV.value), 16)
                 : held && 'string' in held && held.string !== null ? parseGuid(held.string) : null;
             return right ? bytesOrder(left, right) : -1;
         }
@@ -606,9 +610,7 @@ export function createPropsysFunctions(host){
         InitPropVariantFromBuffer: { sig: 'HRESULT InitPropVariantFromBuffer(const void *, UINT, '
                                          + 'PROPVARIANT *)',
         handler: (/** @type {number[]} */ [data, size, out])=>{
-            const bytes = (size >>> 0) === 0 ? new Uint8Array(0)
-                : guest.snapshot(data, size >>> 0);
-            return recordOf(out, VT.VECTOR | VT.UI1, taskCopy(bytes), bytes.length);
+            return recordOf(out, VT.VECTOR | VT.UI1, taskFrom(data, size >>> 0), size >>> 0);
         } },
         InitVariantFromBuffer: { sig: 'HRESULT InitVariantFromBuffer(const void *, UINT, '
                                      + 'VARIANT *)',
@@ -620,7 +622,7 @@ export function createPropsysFunctions(host){
         InitPropVariantFromCLSID: { sig: 'HRESULT InitPropVariantFromCLSID(REFCLSID, '
                                         + 'PROPVARIANT *)',
         handler: (/** @type {number[]} */ [clsid, out])=>
-            recordOf(out, VT.CLSID, taskCopy(guest.snapshot(clsid, 16))) },
+            recordOf(out, VT.CLSID, taskFrom(clsid, 16)) },
         /**
          * HRESULT InitPropVariantFromStringVector(PCWSTR *strings, ULONG count, PROPVARIANT *):
          * each string copied, the vector a pointer even when it is empty.
