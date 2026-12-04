@@ -1085,11 +1085,12 @@ export function createCorkHost(config){
             {
                 ram.fill(0, at, at + 0x10000);
             }
-            // Its pages' flags first, the entry last: CHECK where a page stays closed.
+            // Its pages' flags first, the entry last: CHECK where a page stays closed -
+            // the program's, the engine's, or below `closedBelow` (the null pointer's).
             let closed = false;
             for (let page = frame * 16; page < frame * 16 + 16; page++)
             {
-                if (!keptShut(page) && !engineHolds(page * 4096))
+                if (!keptShut(page) && !engineHolds(page * 4096) && page * 4096 >= closedBelow)
                 {
                     runtime.pages?.clearRange(page * 4096, 4096, PAGE_INACCESSIBLE);
                 }

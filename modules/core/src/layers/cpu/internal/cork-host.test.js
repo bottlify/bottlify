@@ -456,6 +456,18 @@ test('a space larger than the RAM keeps the engine\'s state past the RAM, none o
     assert.equal(h.readReg32('eax'), 7);
 });
 
+// A frame given over the closed low range (`closedBelow`, the null pointer's) opens
+// none of it: a store through NULL faults whatever else the frame holds.
+test('a space\'s frame given below closedBelow keeps that range closed', ()=>{
+    const h = host({ space: 2 ** 31, closedBelow: 0x10000 });
+    assert.equal(h.back(0, 0x30000), true);
+    // xor eax, eax; mov [eax+0x28], eax; hlt
+    load(h, 0x20000, [0x31, 0xc0, 0x89, 0x40, 0x28, 0xf4]);
+    h.runSlice(100);
+    assert.equal(h.fault()?.vector, 14, 'the store through NULL faulted');
+    assert.equal(h.fault()?.address, 0x28);
+});
+
 // A frame the guest holds no longer goes back to the RAM's frames: unmapped at once,
 // given again only zeroed, and counted off what the guest was given.
 test('a space larger than the RAM gives a frame back, and backs it again zeroed', ()=>{
