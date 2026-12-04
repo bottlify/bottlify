@@ -564,7 +564,8 @@ export function createVersionFunctions(host){
         {
             return 0;
         }
-        const block = guest.snapshot(base, total);
+        // Read in place: walked and answered before the guest runs again.
+        const block = guest.view(base, total);
 
         const path = subBlock.split('\\').filter(step=>step.length > 0);
         const node = find(block, path);

@@ -215,6 +215,7 @@ export function createStreams(host){
                         return new Uint8Array(0);
                     }
                     const count = guest.u32(at);
+                    // A copy: the scratch block is given back before the bytes are used.
                     return guest.snapshot(at + 4, count);
                 });
             },
@@ -338,6 +339,7 @@ export function createStreams(host){
                 {
                     return STG_E_INVALIDPOINTER;
                 }
+                // A copy: the backing keeps what is written past the call.
                 const bytes = guest.snapshot(buffer >>> 0, count >>> 0);
                 if (!await state.backing.write(state.position, bytes))
                 {
@@ -603,6 +605,7 @@ export function createStreams(host){
         /** A stream over a copy of the bytes, open to read and write. */
         SHCreateMemStream: {
             sig: 'IStream *SHCreateMemStream(const BYTE *pInit, UINT cbInit)',
+            // A copy: the stream's memory is its own past the call.
             /** @param {number[]} args */
             handler: ([initial, size])=>publishStream(memoryBacking(wholeAddress(initial) === 0
                 ? new Uint8Array(0) : guest.snapshot(wholeAddress(initial), size >>> 0)), 0x2),

@@ -665,7 +665,7 @@ export function createIphlpapiFunctions(host){
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const named = guest.snapshot(wholeAddress(row), 12);
+                const named = guest.view(wholeAddress(row), 12);
                 const view = new DataView(named.buffer, named.byteOffset, 12);
                 const luid = view.getBigUint64(0, true);
                 const index = view.getUint32(8, true);
@@ -728,7 +728,7 @@ export function createIphlpapiFunctions(host){
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const wanted = guest.snapshot(wholeAddress(guid), 16);
+                const wanted = guest.view(wholeAddress(guid), 16);
                 const one = interfaces().find(each=>guidBytes(each.guid)
                     .every((byte, i)=>byte === wanted[i]));
                 if (!one)

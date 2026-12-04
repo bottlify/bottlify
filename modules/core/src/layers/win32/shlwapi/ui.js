@@ -11,7 +11,6 @@
  * what these did.
  */
 
-import { u32Of } from './text.js';
 import { wholeAddress } from '../common/pointers.js';
 import { signedAll } from '../../../system/signature.js';
 
@@ -340,9 +339,8 @@ export function createUiFunctions(host, { A, W }){
                             return 0;
                         }
                         // WNDCLASS: hInstance at 16, lpszClassName at 36.
-                        const fields = guest.snapshot(wndclass, 40);
                         const known = scratch(48, at=>user32(`GetClassInfo${suffix}`,
-                            [u32Of(fields, 16), u32Of(fields, 36), at]), 0);
+                            [guest.u32(wndclass + 16), guest.u32(wndclass + 36), at]), 0);
                         return known !== 0 ? 1 : user32(`RegisterClass${suffix}`, [wndclass]);
                     },
                 } }), {})),
@@ -409,7 +407,7 @@ export function createUiFunctions(host, { A, W }){
                 {
                     return 0;
                 }
-                const bytes = guest.snapshot(guid, 16);
+                const bytes = guest.view(guid, 16);
                 const hex = [...bytes].map(byte=>byte.toString(16).padStart(2, '0')).join('');
                 return createCounter(W, hex, 0);
             },

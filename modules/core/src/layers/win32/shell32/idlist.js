@@ -47,8 +47,7 @@ export function createIdListFunctions(host){
     const { guest } = host;
     /** @param {number} at */
     const cbAt = at=>{
-        const bytes = guest.snapshot(at, 2);
-        return bytes[0] | bytes[1] << 8;
+        return guest.u16(at);
     };
 
     /**
@@ -77,7 +76,8 @@ export function createIdListFunctions(host){
     /** @param {number} list  The bytes of a list, its terminator with them. */
     const bytesOf = list=>{
         const { end } = walk(list);
-        return guest.snapshot(list, end - (list >>> 0) + 2);
+        // Read in place: every caller copies or compares it before the guest runs.
+        return guest.view(list, end - (list >>> 0) + 2);
     };
 
     /** @param {Uint8Array} bytes @returns {number} a list holding them, 0 for no memory */
@@ -91,7 +91,7 @@ export function createIdListFunctions(host){
     };
 
     /** @param {number} at  One item's bytes, `cb` and all. */
-    const itemBytes = at=>guest.snapshot(at, cbAt(at));
+    const itemBytes = at=>guest.view(at, cbAt(at));
 
     /** @param {...Uint8Array} parts @returns {Uint8Array} the items, then a terminator */
     const joined = (...parts)=>{
