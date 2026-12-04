@@ -130,8 +130,10 @@ test('mapping a frame past the RAM marks the seams about it, and taking it back 
         // Two frames past the RAM given the RAM's frames 0x21 and 0x20: apart.
         mapFrame(table, m.layout, a, 0x210000);
         mapFrame(table, m.layout, b, 0x200000);
-        assert.equal(table[a], (0x210000 - a * 0x10000 | Tables.MMU_SEAM) >>> 0, 'a: its next apart');
-        assert.equal(table[b], (0x200000 - b * 0x10000 | Tables.MMU_SEAM) >>> 0, 'b: next unmapped');
+        assert.equal(table[a], (0x210000 - a * 0x10000 | Tables.MMU_SEAM) >>> 0,
+            'a: its next apart');
+        assert.equal(table[b], (0x200000 - b * 0x10000 | Tables.MMU_SEAM) >>> 0,
+            'b: next unmapped');
         assert.equal(table[a - 1] & Tables.MMU_SEAM, Tables.MMU_SEAM, 'before a: unmapped, a seam');
         // b given the frame that follows a's: no seam between them.
         mapFrame(table, m.layout, b, 0x220000);
