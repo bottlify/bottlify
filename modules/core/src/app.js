@@ -3766,6 +3766,18 @@ const LONG_IMAGE_BASE = 0x00400000;
 const wideRam = window=>window - 65536;
 
 /**
+ * Whether the run's guest memory is made (`guestMemoryOf`): a space asked or not refused,
+ * a growing memory, a bottle of 2 GiB at most, shared memory there to make it of.
+ *
+ * @param {import('./app-options.js').AppOptions} options
+ */
+function guestMemoryAsked(options){
+    const bottle = options.memorySize ?? DEFAULT_MEMORY_SIZE;
+    return options.cpu?.space !== false && options.cpu?.grow !== false && bottle <= 2 ** 31
+        && typeof SharedArrayBuffer === 'function';
+}
+
+/**
  * The run's guest memory (`roadmap/one-machine-buffer.md`): one memory the RAM's size at
  * most, holding Cellar's account of its pages in its first page and growing as pages are
  * given - to a process whose space is larger than its RAM (`cpu.space`), its frames and
@@ -3777,12 +3789,11 @@ const wideRam = window=>window - 65536;
  * @returns {{ memory: WebAssembly.Memory, pages: import('@bottlify/cellar').Pages } | null}
  */
 function guestMemoryOf(options){
-    const bottle = options.memorySize ?? DEFAULT_MEMORY_SIZE;
-    if (options.cpu?.space === false || options.cpu?.grow === false || bottle > 2 ** 31
-        || typeof SharedArrayBuffer !== 'function')
+    if (!guestMemoryAsked(options))
     {
         return null;
     }
+    const bottle = options.memorySize ?? DEFAULT_MEMORY_SIZE;
     const ram = 2 ** Math.ceil(Math.log2(bottle));
     const memory = ownedMemory({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' },
         { initial: 1, maximum: ram / 65536, shared: true });
@@ -3937,9 +3948,14 @@ export async function createApp(options){
     // Windows's by its RAM. The tab's is bounded only where named.
     if (options.memoryBudget === undefined)
     {
+        // A cache in the guest's memory (`guestMemoryOf`) has no budget of its own: the
+        // bottle bounds it with the guest, and the guest's need lets its cold bodies go.
+        const inGuest = !options.system && (options.guestMemory !== undefined
+            || guestMemoryAsked(options));
         const memoryBudget = createRunAccount({
             machineMemory: options.machineMemory ?? options.memorySize ?? DEFAULT_MEMORY_SIZE,
-            tabMemory: options.tabMemory, cacheBytes: options.cache?.budget });
+            tabMemory: options.tabMemory,
+            cacheBytes: options.cache?.budget ?? (inGuest ? Infinity : undefined) });
         // In a tab, the tab's own: the page, the engine's thread, the graphics
         // and translators' workers, the browser's code mapped in. Held whatever
         // the tab's limit, as it is: past it, counted and said.

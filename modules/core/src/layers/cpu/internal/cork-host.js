@@ -556,7 +556,11 @@ export function createCorkHost(config){
     {
         if (executor === 0)
         {
-            const run = spacePages.takeRun(slotBytes / 65536);
+            // Pages of the guest's memory, the bottle's: the machine's to count, as the
+            // frames and the cache's segments beside them are, so its account has room
+            // only where the pages have it.
+            const run = machineBudget.take(slotBytes) ? spacePages.takeRun(slotBytes / 65536)
+                : null;
             if (run === null)
             {
                 throw Object.assign(new Error(`cpu: the machine's memory has no room for a`
@@ -784,7 +788,7 @@ export function createCorkHost(config){
                 : memory.buffer.byteLength - own.ramBase - memorySize;
     // Where the guest counts by what it was given, the first executor's tables
     // are the engine's, written as it translates (the others' as each opens).
-    if (!byLength && executor === 0
+    if (!byLength && !spaced && executor === 0
         && !tab.take(growing ? areaBytes : engineBytes, 'engine'))
     {
         throw Object.assign(new Error('cpu: the tab\'s memory has no room for a'
