@@ -13,7 +13,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { D3D_PRIVATE_DATA, createPrivateData } from './privatedata.js';
-import { portOver } from '../../memory/pointers.fixture.js';
+import { portOver, withPointers } from '../../memory/pointers.fixture.js';
 
 const GUID = 0x100;
 /** The program's object: its table at 0x200, AddRef at 0x1000, Release at 0x1100. */
@@ -99,4 +99,48 @@ test('an object that goes owes the program its entries\' Releases, made after it
     await owed.shift()?.(THREAD);
     assert.deepEqual(heard.splice(0), ['Release 300']);
     assert.equal(owed.length, 0);
+});
+
+test('the bytes an entry is given are kept in the heap, and go back with the entry and the '
+    + 'object', async()=>{
+    // Direct3D keeps them in the process's own memory: no host copy of them.
+    const bytes = new Uint8Array(0x10000);
+    const memory = withPointers({
+        readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
+            bytes.slice(at, at + length),
+        writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ data)=>
+            bytes.set(data, at),
+        window: (/** @type {number} */ at, /** @type {number} */ length)=>
+            bytes.subarray(at, at + length),
+    });
+    /** @type {Map<number, number>} */
+    const live = new Map();
+    let next = 0x8000;
+    const data = createPrivateData({
+        memory,
+        publisher: { objectAt: ()=>null, adapterFor: ()=>null },
+        rules: D3D_PRIVATE_DATA,
+        heap: { allocate: bytes2=>{
+            const at = next;
+            next += 0x100;
+            live.set(at, bytes2);
+            return at;
+        }, free: at=>void live.delete(at) },
+    });
+    bytes.set(Uint8Array.from({ length: 16 }, (_, i)=>i + 1), GUID);
+    bytes.set([1, 2, 3, 4, 5, 6], 0x400);
+    const surface = {};
+    const { SetPrivateData, GetPrivateData, FreePrivateData } = data.methods;
+    assert.equal(await SetPrivateData(surface, [GUID, 0x400, 6, 0]), 0);
+    const [[block]] = [...live];
+    assert.deepEqual([...bytes.subarray(block, block + 6)], [1, 2, 3, 4, 5, 6], 'in the heap');
+    bytes.fill(0, 0x400, 0x406);
+    new DataView(bytes.buffer).setUint32(0x500, 6, true);
+    assert.equal(await GetPrivateData(surface, [GUID, 0x600, 0x500]), 0);
+    assert.deepEqual([...bytes.subarray(0x600, 0x606)], [1, 2, 3, 4, 5, 6], 'read from there');
+    assert.equal(await FreePrivateData(surface, [GUID]), 0);
+    assert.equal(live.size, 0, 'freed with its entry');
+    assert.equal(await SetPrivateData(surface, [GUID, 0x400, 6, 0]), 0);
+    data.released(surface);
+    assert.equal(live.size, 0, 'and with its object');
 });

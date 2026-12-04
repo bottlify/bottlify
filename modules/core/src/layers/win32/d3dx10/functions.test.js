@@ -443,11 +443,11 @@ test('a texture made from memory is read from a block of the heap the file is co
     /** @type {Map<number, number>} */
     const live = new Map();
     const allocate = host.heap.allocate;
-    host.heap = { allocate: (/** @type {number} */ bytes)=>{
+    host.heap = /** @type {any} */ ({ allocate: (/** @type {number} */ bytes)=>{
         const at = allocate(bytes);
         live.set(at, bytes);
         return at;
-    }, free: (/** @type {number} */ at)=>void live.delete(at) };
+    }, free: (/** @type {number} */ at)=>void live.delete(at) });
     /** @type {number[]} */
     const seen = [];
     host.heap.allocate = (inner=>(/** @type {number} */ bytes)=>{
