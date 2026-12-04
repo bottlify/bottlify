@@ -186,6 +186,10 @@ export function createStore(state){
      * says, and then every address counts as run. @type {((address: number) => boolean)
      * | null} */
     let seen = null;
+    /** A profiling run's regions formed with stops of code that never ran: the span from
+     * their first block to their last, and those stops (`formedPast` in forming.js).
+     * @type {{ entry: number, from: number, to: number, stops: Set<number> }[]} */
+    const unrunHulls = [];
     /**
      * A region formed for the first time: stopped where other regions hold its code, unless
      * `translateOnce` is off, and where its code never ran (`translated-once.js`).
@@ -208,7 +212,13 @@ export function createStore(state){
         counts.onceStops += held.length;
         counts.unrunStops += unrun.length;
         const stops = [...new Set([...held, ...unrun])].sort((a, b)=>a - b);
-        return formAt(eip, { stops }, shared);
+        const stopped = formAt(eip, { stops }, shared);
+        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling && unrun.length > 0)
+        {
+            unrunHulls.push({ entry: eip, from: stopped.blocks[0].start,
+                to: stopped.blocks[stopped.blocks.length - 1].end, stops: new Set(unrun) });
+        }
+        return stopped;
     };
 
     /**
@@ -988,6 +998,7 @@ export function createStore(state){
         shapeOf,
         formAt,
         formNew,
+        unrunHulls,
         get seen(){ return seen; },
         /** @param {(address: number) => boolean} at  whether the interpreters jumped there */
         seenWith(at){
