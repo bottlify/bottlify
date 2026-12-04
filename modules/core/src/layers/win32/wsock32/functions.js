@@ -54,6 +54,7 @@ import { bufferPort } from '../../../system/port.js';
 import { struct } from '../../../system/layout.js';
 import { formatGuid } from '../../../system/guid.js';
 import { utf16z } from '../common/utf16.js';
+import { readToEnd } from '../common/stream-read.js';
 import { signed } from '../../../system/signature.js';
 
 /** The name this host answers to, and the only one it can resolve to itself. */
@@ -3111,47 +3112,51 @@ export function createWinsockFunctions(host){
                     {
                         return fail(WSAEINVAL, 0);
                     }
-                    /** @param {number} at @param {number} bytes */
-                    const taken = (at, bytes)=>(at === 0 || bytes === 0
-                        ? new Uint8Array(0) : guest.snapshot(at, bytes));
-                    const extra = !buffers ? null : {
-                        head: taken(guest.u32(buffers), guest.u32(buffers + 4)),
-                        tail: taken(guest.u32(buffers + 8),
-                            guest.u32(buffers + 12)),
-                    };
+                    // Where the program put the head and the tail: TRANSMIT_FILE_BUFFERS
+                    // stay as they are until the call completes.
+                    /** @param {number} at @returns {import('../common/stream-read.js').StreamBlock} */
+                    const given = at=>({ at: guest.u32(at), length: guest.u32(at + 4) });
+                    const head = buffers ? given(buffers) : null;
+                    const tail = buffers ? given(buffers + 8) : null;
                     const event = !overlapped ? 0 : eventOf(overlapped);
                     const wanted = total >>> 0;
-                    const scratch = !file ? 0
-                        : host.heap.allocate(TRANSMIT_CHUNK + 4);
-                    if (file !== 0 && scratch === 0)
+                    const count = !file ? 0 : host.heap.allocate(4);
+                    if (file !== 0 && count === 0)
                     {
                         return fail(WSA_NOT_ENOUGH_MEMORY, 0);
                     }
-                    /** @type {Uint8Array[]} */
-                    const parts = extra ? [extra.head] : [];
-                    let read = 0;
+                    const heap = { allocate: host.heap.allocate,
+                        free: (/** @type {number} */ at)=>host.heap.free?.(at), guest };
 
-                    /** @param {boolean} failed  Whether the file could not be read. */
-                    const finish = failed=>{
-                        if (scratch !== 0)
+                    /**
+                     * The whole sent once the file is read into one guest block;
+                     * a file that could not be read fails the call.
+                     *
+                     * @param {import('../common/stream-read.js').StreamBlock | null} block
+                     */
+                    const finish = block=>{
+                        if (count !== 0)
                         {
-                            host.heap.free?.(scratch);
+                            heap.free(count);
                         }
-                        if (failed)
+                        if (file !== 0 && !block)
                         {
                             return kernelFailure(0, WSA_INVALID_HANDLE);
                         }
-                        if (extra)
-                        {
-                            parts.push(extra.tail);
-                        }
+                        // The one copy: what is sent outlives the call.
+                        const parts = [head, block, tail]
+                            .filter(part=>part !== null && part.at !== 0 && part.length > 0);
                         const body = new Uint8Array(parts.reduce((sum, part)=>sum + part.length,
                             0));
                         let at = 0;
                         for (const part of parts)
                         {
-                            body.set(part, at);
+                            body.set(guest.view(part.at, part.length), at);
                             at += part.length;
+                        }
+                        if (block)
+                        {
+                            heap.free(block.at);
                         }
                         return sendAll(socket, body, null, outcome=>settleTransmit(outcome));
                     };
@@ -3174,47 +3179,20 @@ export function createWinsockFunctions(host){
                         return 1;
                     };
 
-                    /**
-                 * What one ReadFile came to: the call's answer once the file
-                 * is done with, or null to read on.
-                 *
-                 * @param {number} succeeded
-                 */
-                    const took = succeeded=>{
-                        if (succeeded === 0)
-                        {
-                            return finish(true);
-                        }
-                        const got = guest.u32(scratch + TRANSMIT_CHUNK);
-                        if (got === 0)
-                        {
-                            return finish(false);
-                        }
-                        parts.push(guest.snapshot(scratch, got));
-                        read += got;
-                        return wanted !== 0 && read >= wanted ? finish(false) : null;
+                    if (!file)
+                    {
+                        return finish(null);
+                    }
+                    /** @param {number} at @param {number} want */
+                    const read = (at, want)=>{
+                        const result = kernel('ReadFile')([file, at, want, count, 0]);
+                        /** @param {number} succeeded */
+                        const took = succeeded=>((succeeded | 0) === 0 ? -1 : guest.u32(count));
+                        return result instanceof Promise ? result.then(took) : took(result);
                     };
-
-                    /** @returns {number | Promise<number>} */
-                    const pump = ()=>{
-                        for (;;)
-                        {
-                            const ask = wanted === 0 ? TRANSMIT_CHUNK
-                                : Math.min(TRANSMIT_CHUNK, wanted - read);
-                            const result = kernel('ReadFile')(
-                                [file, scratch, ask, scratch + TRANSMIT_CHUNK, 0]);
-                            if (result instanceof Promise)
-                            {
-                                return result.then(value=>took(value) ?? pump());
-                            }
-                            const verdict = took(result);
-                            if (verdict !== null)
-                            {
-                                return verdict;
-                            }
-                        }
-                    };
-                    return !file ? finish(false) : pump();
+                    const block = readToEnd(heap, read,
+                        { chunk: TRANSMIT_CHUNK, limit: wanted === 0 ? Infinity : wanted });
+                    return block instanceof Promise ? block.then(finish) : finish(block);
                 })),
     };
 

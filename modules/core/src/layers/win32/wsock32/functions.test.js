@@ -1554,7 +1554,11 @@ test('TransmitFile sends the head, the file through ReadFile, and the tail as on
     fx.setDword(INFO + 8, TEXT2);
     fx.setDword(INFO + 12, 1);
     const ov = overlapped(fx);
+    // The file is read where it stays and the whole built once, never a snapshot.
+    const { snapshot } = fx.host.guest;
+    fx.host.guest.snapshot = ()=>assert.fail('a snapshot of what is sent');
     assert.equal(fx.call('TransmitFile', [client, 0x77, 0, 0, ov, INFO, 0]), 1);
+    fx.host.guest.snapshot = snapshot;
     assert.equal(fx.dword(ov + 4), 8);
     assert.deepEqual(fx.signalled, [EVENT]);
     assert.equal(await fx.call('recv', [accepted, BUFFER, 64, 0]), 8);
