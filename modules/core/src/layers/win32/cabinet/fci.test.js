@@ -82,14 +82,20 @@ test('FCI makes a cabinet through the program\'s callbacks, and FDI extracts it'
         open.set(handle, { name, at: 0, out: writing ? [] : null });
         return handle;
     };
+    /** @type {Set<number>} */
+    const live = new Set();
     const host = {
-        guest: guestOver(memory),
+        // A file added is never taken out to the host: it waits where it was read.
+        guest: Object.assign(guestOver(memory), {
+            snapshot: ()=>assert.fail('a file taken out to the host'),
+        }),
         allocate: (/** @type {number} */ bytes)=>{
             const at = top;
             top += (bytes + 15) & ~15;
+            live.add(at);
             return at;
         },
-        free: ()=>{},
+        free: (/** @type {number} */ at)=>void live.delete(at),
         callerThread: ()=>({}),
         call: (/** @type {number} */ entry, /** @type {number[]} */ args)=>{
             switch (entry)
@@ -204,6 +210,7 @@ test('FCI makes a cabinet through the program\'s callbacks, and FDI extracts it'
     assert.equal(await fns.FCIFlushCabinet.handler([fci, 0, E.next, E.progress]), 1);
     assert.equal(fns.FCIDestroy.handler([fci]), 1);
     assert.equal(fns.FCIDestroy.handler([fci]), 0, 'once');
+    assert.equal(live.size, 0, 'every block FCI took is given back');
     assert.deepEqual(placed, ['one.txt', 'two.txt']);
     const cabinet = disk.get('C:\\cabs\\made.cab');
     assert.ok(cabinet, 'written where CCAB says');
