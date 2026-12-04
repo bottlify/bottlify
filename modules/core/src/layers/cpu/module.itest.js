@@ -185,3 +185,19 @@ test('a disposed cpu answers as a never-booted one does, after a real boot', asy
         /cpu: boot\(\) must be called before the guest can run/);
 });
 
+
+test('a thread\'s saved context lies in the run\'s memory, its record reused at every switch',
+    async()=>{
+        // A kernel keeps a thread's registers in a record of its own memory: a
+        // record of ours made beside it was a second home for every thread.
+        const { api } = await booted(new Uint8Array([0xf4]), GUEST_CODE);
+        api.runSlice(100);
+        const context = api.captureContext();
+        assert.ok(context.block.buffer instanceof SharedArrayBuffer,
+            'the block in memory of our own');
+        const before = context.block;
+        api.writeReg32?.('ebx', 0x1234);
+        assert.equal(api.captureContext(context), context);
+        assert.equal(context.block, before, 'the same record');
+        await cpuModule.dispose();
+    });
