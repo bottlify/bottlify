@@ -8,22 +8,22 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { uploadable } from './uploadable.js';
 
-test('a resizable or shared buffer\'s view goes as a plain copy, as a browser queue wants', ()=>{
-    const resizable = new /** @type {any} */ (ArrayBuffer)(16, { maxByteLength: 64 });
-    new Uint8Array(resizable).set([1, 2, 3, 4, 5, 6, 7, 8], 4);
-    const fromResizable = uploadable(new Uint16Array(resizable, 4, 4));
-    assert.equal(/** @type {any} */ (fromResizable.buffer).resizable, false);
-    assert.ok(fromResizable instanceof Uint16Array);
-    assert.deepEqual([...new Uint8Array(fromResizable.buffer)], [1, 2, 3, 4, 5, 6, 7, 8]);
-
-    const shared = new SharedArrayBuffer(8);
-    new Uint8Array(shared).set([9, 8, 7]);
-    const fromShared = uploadable(new Uint8Array(shared, 0, 3));
-    assert.ok(!(fromShared.buffer instanceof SharedArrayBuffer));
-    assert.deepEqual([...fromShared], [9, 8, 7]);
+test('a plain view goes to the queue as it is', ()=>{
+    const view = new Uint8Array([1, 2, 3]);
+    assert.equal(uploadable(view), view);
 });
 
-test('a plain view goes as it is', ()=>{
-    const view = new Float32Array([1, 2]);
-    assert.equal(uploadable(view), view);
+test('the guest\'s bytes cross through one buffer that every upload reuses', ()=>{
+    const guest = new Uint8Array(new SharedArrayBuffer(64));
+    guest.set([9, 8, 7, 6], 16);
+    const first = uploadable(guest.subarray(16, 20));
+    assert.ok(!(first.buffer instanceof SharedArrayBuffer));
+    assert.deepEqual([...first], [9, 8, 7, 6]);
+    guest.set([1, 2], 32);
+    const second = uploadable(guest.subarray(32, 34));
+    assert.equal(second.buffer, first.buffer, 'no array of its own per upload');
+    assert.deepEqual([...second], [1, 2]);
+    const words = uploadable(new Uint32Array(guest.buffer, 0, 4));
+    assert.equal(words.constructor, Uint32Array);
+    assert.equal(words.length, 4);
 });

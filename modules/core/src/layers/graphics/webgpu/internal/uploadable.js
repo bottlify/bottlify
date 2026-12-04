@@ -5,13 +5,21 @@
  */
 
 /**
- * Bytes a GPU queue takes (writeBuffer, writeTexture): a browser refuses a view
- * of a resizable or shared buffer - the guest's memory is both - so such a view
- * is copied out first; node's fake queues take anything, which is how Doom 3's
- * engine thread failed only in a browser. A plain view goes as it is.
- *
- * ponytail: a copy per upload of guest bytes; a staging buffer the queue owns
- * would drop it if uploads of guest memory turn out hot.
+ * The one buffer the guest's bytes pass through on their way to a GPU queue,
+ * grown to the largest upload and kept. A browser refuses a queue a view of a
+ * resizable or shared buffer - the guest's memory is both - so its bytes cross
+ * once, through here; a queue copies what it is handed before it returns
+ * (writeBuffer, writeTexture), so one buffer serves every upload and none
+ * makes an array of its own (Doom 3: 340 MB of them in 200 s, a texture per
+ * present).
+ */
+let staging = new ArrayBuffer(0);
+
+/**
+ * Bytes a GPU queue takes (writeBuffer, writeTexture): a plain view as it is, one
+ * of shared or resizable memory through the staging buffer, valid until the next
+ * call - each caller hands it to the queue at once. Node's fake queues take
+ * anything, which is how Doom 3's engine thread failed only in a browser.
  *
  * @template {ArrayBufferView} T
  * @param {T} view
@@ -24,9 +32,13 @@ export function uploadable(view){
     {
         return view;
     }
-    const bytes = new Uint8Array(view.byteLength);
-    bytes.set(new Uint8Array(buffer, view.byteOffset, view.byteLength));
+    if (staging.byteLength < view.byteLength)
+    {
+        staging = new ArrayBuffer(Math.max(view.byteLength, staging.byteLength * 2));
+    }
+    new Uint8Array(staging, 0, view.byteLength)
+        .set(new Uint8Array(buffer, view.byteOffset, view.byteLength));
     const Kind = /** @type {any} */ (view.constructor);
-    return Kind === DataView ? /** @type {any} */ (new DataView(bytes.buffer))
-        : new Kind(bytes.buffer, 0, view.byteLength / (Kind.BYTES_PER_ELEMENT ?? 1));
+    return Kind === DataView ? /** @type {any} */ (new DataView(staging, 0, view.byteLength))
+        : new Kind(staging, 0, view.byteLength / (Kind.BYTES_PER_ELEMENT ?? 1));
 }

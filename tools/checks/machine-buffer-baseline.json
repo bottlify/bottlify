@@ -200,6 +200,12 @@
     "count": 1,
     "reason": "the run cache's keeper: 16 MiB segments, records, names (cache account 224 MiB): task 5"
    }
+  },
+  "modules/core/src/layers/graphics/webgpu/internal/uploadable.js": {
+   "new ArrayBuffer(n)": {
+    "count": 1,
+    "reason": "the one staging buffer the guest's bytes cross to a GPU queue, which refuses a view of shared memory; reused by every upload (it was an array per upload, not counted)"
+   }
   }
  }
 }
