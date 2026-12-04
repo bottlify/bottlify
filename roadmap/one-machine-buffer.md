@@ -118,7 +118,11 @@ Order agreed with the owner: frames given back (mmu.md B2) and the space the 32-
 (B7's first half) first, done; then a process's own range past the RAM (below, step 1 of the
 order, done: `ownLayout`'s `stateAt` puts executor 0's state page past the RAM before its tables,
 so nothing of the engine's lies in the RAM; the entry vector, read past the frame table, is read
-through it now); then one frame allocator for the run; the run cache waits on the owner.
+through it now); then one frame allocator for the run (done: the account of the RAM's frames in
+a header past the RAM, `ramHeader`, each process's own range at `slotAt`, single frames from the
+bottom and runs, `takeRun`, from the top; a process gone gives every frame back, `giveBackAll`;
+the app still makes one memory a process, so each has a header of its own until processes share
+one memory); the run cache and processes in one memory wait on the owner.
 
 Weighed (Doom 3's demo in play, the stand, 180 s, `--watch-buffers`, worker heaps): the guest
 memory 512 MiB (the guest given 234 of it); the run cache 260 MiB, a memory of its own beside it,

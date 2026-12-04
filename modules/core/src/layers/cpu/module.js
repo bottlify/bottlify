@@ -2189,6 +2189,8 @@ export function createCpuModule(){
                 await Promise.allSettled([...current.opening.values()]);
                 await Promise.all(current.remotes.map((/** @type {any} */ remote)=>remote.close()));
                 current.remotes = [];
+                // The RAM's frames it held go back to the run's account, its executors gone.
+                current.host?.giveBackAll?.();
                 current.bell = null;
                 current.host = null;
                 current.thunks = null;

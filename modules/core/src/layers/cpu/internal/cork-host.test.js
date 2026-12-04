@@ -14,7 +14,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { roomy } from '../../cache/testing.fixture.js';
-import { CORK_TSC_MHZ, cacheShare, createCorkHost } from './cork-host.js';
+import { CORK_TSC_MHZ, RAM_HEADER_BYTES, cacheShare, createCorkHost } from './cork-host.js';
 import { freshThreadFpu } from './context.js';
 import * as engine from '../../../../../cork/src/index.js';
 import { testLog } from '../../log/testing.fixture.js';
@@ -474,6 +474,47 @@ test('a space larger than the RAM gives a frame back, and backs it again zeroed'
     assert.equal(h.back(0x50000000, 0x50010000), true);
     assert.equal(h.placed(0x50000000) >>> 16, frame, 'the frame given back, the lowest free');
     assert.deepEqual([...h.readPhysical(0x50000100, 1)], [0], 'zeroed as it was given again');
+});
+
+// One RAM for several processes: each its own range past the RAM (`slotAt`), the RAM's
+// frames taken from one account in the run's header (`ramHeader`). A frame is never
+// given twice, whichever process or executor asks, and a process gone gives back every
+// frame it held, the others' as they were.
+test('processes in one memory take the RAM\'s frames from one account, never one twice, and'
+    + ' one gone gives all of its own back', ()=>{
+    const MiB = 2 ** 20;
+    const memory = new WebAssembly.Memory({ initial: 1152, maximum: 1152, shared: true });
+    const cork = { hashSlots: 1 << 16 };
+    const first = MEMORY + RAM_HEADER_BYTES;
+    const a = host({ space: 2 ** 31, executors: 2, memory, slotAt: first, cork });
+    const a1 = host({ space: 2 ** 31, executors: 2, executor: 1, memory, slotAt: first, cork });
+    const b = host({ space: 2 ** 31, memory, slotAt: first + 32 * MiB, cork });
+    const free = a.framesFree();
+    for (let k = 0; k < 8; k++)
+    {
+        assert.equal(a.back(0x40000000 + k * 0x10000, 0x40010000 + k * 0x10000), true);
+        assert.equal(a1.back(0x50000000 + k * 0x10000, 0x50010000 + k * 0x10000), true);
+        assert.equal(b.back(0x40000000 + k * 0x10000, 0x40010000 + k * 0x10000), true);
+    }
+    /** @param {any} h @param {number} base */
+    const framesOf = (h, base)=>Array.from({ length: 8 },
+        (_, k)=>h.placed(base + k * 0x10000) >>> 16);
+    const ofA = [...framesOf(a, 0x40000000), ...framesOf(a, 0x50000000)];
+    const ofB = framesOf(b, 0x40000000);
+    assert.equal(new Set([...ofA, ...ofB]).size, 24, 'no frame given twice');
+    assert.equal(free - a.framesFree(), 24, 'the one account counts them all');
+    for (const at of [0x40000000, 0x50000000])
+    {
+        a.writePhysical(at + 8, Uint8Array.of(0xa5));
+    }
+    b.writePhysical(0x40000008, Uint8Array.of(0x5b));
+    assert.equal(b.giveBackAll(), 8);
+    assert.equal(b.framesFree(), free - 16, 'every frame of the one gone given back');
+    assert.deepEqual([...a.readPhysical(0x40000008, 1), ...a.readPhysical(0x50000008, 1)],
+        [0xa5, 0xa5], 'the other\'s as they were');
+    assert.equal(a.back(0x60000000, 0x60080000), true);
+    assert.ok(framesOf(a, 0x60000000).some(frame=>ofB.includes(frame)), 'given to another');
+    assert.deepEqual([...a.readPhysical(0x60000008, 1)], [0], 'zeroed as it was given');
 });
 
 // Translated code keeps a frame's delta in a local while its region runs (`quiet.js`): a

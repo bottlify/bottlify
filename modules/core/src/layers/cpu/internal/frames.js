@@ -10,11 +10,14 @@
  * the bottle, so a 64 KiB frame of the space is backed by any frame of the RAM.
  * One whose own number is free takes it - the space below the RAM's end then
  * lies where it is, a stack or an image one run - and any other the lowest
- * free one. A frame given back is free again; the caller zeroes one it takes
- * again (`given` says which were given before).
+ * free one; a run of frames that must follow one another (a cache's segment) is
+ * taken from the top, so the two meet as late as they can. A frame given back is
+ * free again; the caller zeroes one it takes again (`given` says which were given
+ * before).
  *
- * The bits are the process's, in memory every executor shares, and taken with
- * Atomics: whichever executor backs a frame takes it from the same RAM.
+ * The bits are the run's, in its header past the RAM, which every executor of
+ * every process whose RAM it is shares, and taken with Atomics: whoever backs a
+ * frame takes it from the same RAM.
  *
  * @param {number} count  the RAM's frames
  * @param {{ used: Int32Array, dirty: Int32Array }} [bits]  a bit a frame each,
@@ -65,6 +68,51 @@ export function createFrames(count, bits){
                     {
                         return taken(frame);
                     }
+                }
+            }
+            return null;
+        },
+        /**
+         * `length` frames that follow one another, the highest such run that is free:
+         * the first of them and those given before (to zero); null where none is.
+         *
+         * @param {number} length
+         * @returns {{ frame: number, given: number[] } | null}
+         */
+        // ponytail: a scan of the whole RAM per run; a free-run index if a profile asks.
+        takeRun(length){
+            for (let start = count - length; start >= 0; start--)
+            {
+                let free = 0;
+                while (free < length && !isSet(used, start + free))
+                {
+                    free++;
+                }
+                if (free < length)
+                {
+                    continue;
+                }
+                let claimed = 0;
+                while (claimed < length && claim(start + claimed))
+                {
+                    claimed++;
+                }
+                if (claimed === length)
+                {
+                    const given = [];
+                    for (let frame = start; frame < start + length; frame++)
+                    {
+                        if (taken(frame).given)
+                        {
+                            given.push(frame);
+                        }
+                    }
+                    return { frame: start, given };
+                }
+                // Another took one of them meanwhile: those claimed go back.
+                for (let frame = start; frame < start + claimed; frame++)
+                {
+                    Atomics.and(used, frame >>> 5, ~(1 << (frame & 31)));
                 }
             }
             return null;

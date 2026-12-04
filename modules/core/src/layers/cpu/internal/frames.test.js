@@ -64,3 +64,17 @@ test('two takers over the same shared bits never take one frame twice', ()=>{
     first.give(40);
     assert.deepEqual(second.take(0x9000), { frame: 40, given: true }, 'given back by the other');
 });
+
+test('a run of frames is the highest free one, the frames below for one at a time', ()=>{
+    const frames = createFrames(64);
+    frames.take(60);
+    assert.deepEqual(frames.takeRun(4), { frame: 56, given: [] }, 'under the taken 60');
+    assert.equal(frames.take(-1)?.frame, 0, 'single frames from the bottom');
+    frames.give(57);
+    assert.deepEqual(frames.takeRun(2), { frame: 62, given: [] });
+    assert.deepEqual(frames.takeRun(1), { frame: 61, given: [] });
+    assert.equal(frames.takeRun(3)?.frame, 53, 'a hole of one at 57 is no room for three');
+    const again = frames.takeRun(1);
+    assert.deepEqual(again, { frame: 57, given: [57] }, 'given before: to be zeroed');
+    assert.equal(frames.takeRun(60), null);
+});
