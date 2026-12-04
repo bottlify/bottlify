@@ -292,6 +292,31 @@ export const CORK_TSC_MHZ = 3000;
 /** The least a runtime is given to hold its modules in: its own `cacheBytes` 0 would be none. */
 const LEAST_CACHE = 8 << 20;
 
+/** The bytes of a word that are not zero, as their top bits. @param {number} word */
+const nonzeroBytes = word=>(((word & 0x7f7f7f7f) + 0x7f7f7f7f) | word) & 0x80808080;
+
+/**
+ * Halves every hot count, four to a word, `halvings` times over: a count is then a
+ * rate (`hotDecay`). A count that was not zero stays 1 at least - a region is formed
+ * of the code that ran (`seenWith`), and a start halved to nothing read as never run,
+ * cutting regions there. A word of zeros is left unwritten: its page may never have
+ * been touched.
+ *
+ * @param {Uint32Array} words @param {number} halvings  1 to 8
+ */
+export function halveCounts(words, halvings){
+    const kept = (0xff >>> halvings) * 0x01010101;
+    for (let at = 0; at < words.length; at++)
+    {
+        const word = words[at];
+        if (word !== 0)
+        {
+            const halved = (word >>> halvings) & kept;
+            words[at] = halved | ((nonzeroBytes(word) & ~nonzeroBytes(halved)) >>> 7);
+        }
+    }
+}
+
 /**
  * The count a start becomes a translation candidate at (`hotThreshold`), held to the
  * highest power of two a count's byte holds: past it no count would ever reach it.
@@ -1842,18 +1867,10 @@ export function createCorkHost(config){
             return;
         }
         hotDecayedAt += halvings * hotDecay;
-        const kept = (0xff >>> halvings) * 0x01010101;
-        for (let word = 0; word < hotWords.length; word++)
-        {
-            // A word of zeros is left unwritten: its page may never have been touched.
-            if (hotWords[word] !== 0)
-            {
-                hotWords[word] = (hotWords[word] >>> halvings) & kept;
-            }
-        }
+        halveCounts(hotWords, halvings);
     };
-    // A region is formed of the code that ran: what these counts have seen a jump to.
-    // A count `hotDecay` halved to nothing reads as not run.
+    // A region is formed of the code that ran: what these counts have seen a jump to,
+    // which their halving keeps (`halveCounts`).
     runtime.seenWith?.((/** @type {number} */ address)=>hotCounts[(address >>> 2) & HOT_MASK] > 0);
     // Whether translated code runs the wasm tier at a miss of the entry hash
     // (`interpretWith`): from the tier's first run on this host.

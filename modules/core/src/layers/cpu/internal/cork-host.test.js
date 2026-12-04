@@ -14,7 +14,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { roomy } from '../../cache/testing.fixture.js';
-import { CORK_TSC_MHZ, cacheShare, createCorkHost } from './cork-host.js';
+import { CORK_TSC_MHZ, cacheShare, createCorkHost, halveCounts } from './cork-host.js';
 import { freshThreadFpu } from './context.js';
 import * as engine from '../../../../../cork/src/index.js';
 import { testLog } from '../../log/testing.fixture.js';
@@ -650,6 +650,18 @@ test('hotness is a rate: a start met once in hundreds of instructions cools befo
     assert.ok(notedWith({ hotThreshold: 1024 }).has(0x11005),
         'a threshold no count reaches is held to the ceiling');
 });
+
+test('hot counts halved keep a start that ran at 1 at least: a region is formed of what ran',
+    ()=>{
+        // Halved to nothing, a start read as never run, and a region was cut there:
+        // crc-x87 moved between its regions 70 604 times a run against 4.
+        const counts = new Uint8Array([0, 1, 2, 3, 64, 255, 0, 0, 7, 0, 0, 0]);
+        const words = new Uint32Array(counts.buffer);
+        halveCounts(words, 1);
+        assert.deepEqual([...counts], [0, 1, 1, 1, 32, 127, 0, 0, 3, 0, 0, 0]);
+        halveCounts(words, 8);
+        assert.deepEqual([...counts], [0, 1, 1, 1, 1, 1, 0, 0, 1, 0, 0, 0]);
+    });
 
 test('by default a start is a candidate once jumped to 64 times: a start met 40 times is not', ()=>{
     // Doom 3's demo to 40 G instructions, 2 runs an arm: a threshold of 2 and no decay
