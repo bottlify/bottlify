@@ -84,19 +84,17 @@ export function createDropFunctions(host, decode, encode){
         }
         try
         {
-            const header = guest.snapshot(at, 20);
-            const view = new DataView(header.slice().buffer);
-            const wide = view.getUint32(DROPFILES.fWide, true) !== 0;
+            const wide = guest.u32(at + DROPFILES.fWide) !== 0;
             const size = await kernel32('GlobalSize', [drop]);
-            const start = view.getUint32(DROPFILES.pFiles, true);
+            const start = guest.u32(at + DROPFILES.pFiles);
             const length = Math.max(0, Math.min(size || MOST_LIST, MOST_LIST) - start);
-            const raw = dropPaths(guest.snapshot(at + start, length), wide);
+            const raw = dropPaths(guest.view(at + start, length), wide);
             return {
                 paths: wide ? raw
                     : raw.map(path=>decode(Uint8Array.from(path, c=>c.charCodeAt(0)))),
-                x: view.getInt32(DROPFILES.x, true),
-                y: view.getInt32(DROPFILES.y, true),
-                client: view.getUint32(DROPFILES.fNC, true) === 0,
+                x: guest.i32(at + DROPFILES.x),
+                y: guest.i32(at + DROPFILES.y),
+                client: guest.u32(at + DROPFILES.fNC) === 0,
             };
         }
         finally

@@ -236,7 +236,7 @@ export function createStringOperations(host){
         handler: ([destination, maximum, written, source, length])=>{
             const count = Math.floor((length >>> 0) / unitIn);
             const all = count === 0 ? new Uint8Array(0)
-                : convert(guest.snapshot(wholeAddress(source), count * unitIn));
+                : convert(guest.view(wholeAddress(source), count * unitIn));
             const room = Math.floor((maximum >>> 0) / unitOut) * unitOut;
             const kept = all.subarray(0, Math.min(all.length, room));
             if (kept.length > 0)

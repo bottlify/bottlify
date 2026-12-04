@@ -241,6 +241,12 @@ function digitsAt(text, from, radix){
 }
 
 /**
+ * The address being parsed: the caller's sixteen bytes read in, parsed over and
+ * written back, so one held here serves every call - none is ever kept.
+ */
+const scratch = new Uint8Array(16);
+
+/**
  * Reads an IPv6 address at the start of `text` as ntdll does, into `bytes`.
  *
  * What it reads is stored as it is read: each group a following `:` closes,
@@ -561,7 +567,7 @@ export function createIpStringFunctions(host){
                 return STATUS_ACCESS_VIOLATION;
             }
             const text = width(wide).read(wholeAddress(string));
-            const read = parseIpv6(text, guest.snapshot(wholeAddress(address), 16));
+            const read = parseIpv6(text, guest.snapshot(wholeAddress(address), 16, scratch));
             if (read.end !== null)
             {
                 guest.set32(wholeAddress(terminator),
@@ -619,7 +625,7 @@ export function createIpStringFunctions(host){
             const bracketed = text.startsWith('[');
             const inner = bracketed ? text.slice(1) : text;
             // The address is stored as it is read, whatever comes after it.
-            const read = parseIpv6(inner, guest.snapshot(wholeAddress(address), 16));
+            const read = parseIpv6(inner, guest.snapshot(wholeAddress(address), 16, scratch));
             guest.setBytes(wholeAddress(address), read.bytes);
             if (read.error || read.prefixed || read.end === null)
             {

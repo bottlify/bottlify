@@ -401,6 +401,26 @@ test('a plaintext key blob imports, and an exportable one exports back', ()=>{
     assert.deepEqual(getBytes(BUFFER, needed), blob);
 });
 
+test('RC4 encrypts the caller\'s buffer in place to the published vector', ()=>{
+    const { fns, acquire, putBytes, putDword, getDword, getBytes } = setup();
+    const prov = acquire();
+    const keyBytes = ascii('Secret');
+    const blob = new Uint8Array(8 + 4 + keyBytes.length);
+    blob[0] = PLAINTEXTKEYBLOB;
+    blob[1] = 2;
+    blob.set(new Uint8Array([CALG_RC4 & 0xff, (CALG_RC4 >>> 8) & 0xff, 0, 0]), 4);
+    blob.set(new Uint8Array([keyBytes.length, 0, 0, 0]), 8);
+    blob.set(keyBytes, 12);
+    putBytes(BLOB, blob);
+    assert.equal(fns.CryptImportKey.handler([prov, BLOB, blob.length, 0, 0, OUT]), 1);
+    const key = getDword(OUT);
+    const plain = ascii('Attack at dawn');
+    putBytes(BUFFER, plain);
+    putDword(SIZE, plain.length);
+    assert.equal(fns.CryptEncrypt.handler([key, 0, 1, 0, BUFFER, SIZE, 256]), 1);
+    assert.equal(hex(getBytes(BUFFER, plain.length)), '45a01f645fc35b383552544b9bf5');
+});
+
 test('an RSA public key verifies a real signature and rejects a tampered one', ()=>{
     const { fns, state, acquire, hashOf, valueOf, putBytes, getDword } = setup();
     const prov = acquire();

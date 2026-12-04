@@ -59,9 +59,6 @@ const PERF_ATTRIB_BY_REFERENCE = 1;
  * @property {{ id: number, type: number, byReference: boolean }[]} counters
  */
 
-/** @param {Uint8Array} bytes */
-const guidKey = bytes=>[...bytes].map(byte=>byte.toString(16).padStart(2, '0')).join('');
-
 /**
  * Builds the function table: name -> { argBytes, handler }.
  *
@@ -89,7 +86,7 @@ export function createPerfFunctions(host){
         }
         // A pointer to memory of the provider's, not a kernel handle.
         const handle = host.allocate(16);
-        guest.setBytes(handle, guest.snapshot(guid, 16));
+        guest.copy(handle, guid, 16);
         providers.set(handle >>> 0, new Map());
         guest.set32(out, handle);
         return ERROR_SUCCESS;
@@ -193,7 +190,7 @@ export function createPerfFunctions(host){
                 {
                     return ERROR_INVALID_PARAMETER;
                 }
-                const key = guidKey(guest.snapshot(template, 16));
+                const key = guest.guid(template);
                 if (sets.has(key))
                 {
                     return ERROR_ALREADY_EXISTS;
@@ -227,7 +224,7 @@ export function createPerfFunctions(host){
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                const set = sets.get(guidKey(guest.snapshot(guid, 16)));
+                const set = sets.get(guest.guid(guid));
                 if (!set)
                 {
                     host.setLastError?.(ERROR_NOT_FOUND);
@@ -238,7 +235,7 @@ export function createPerfFunctions(host){
                 const size = nameAt + nameSize + 7 & ~7;
                 const bytes = new Uint8Array(size);
                 const view = new DataView(bytes.buffer);
-                bytes.set(guest.snapshot(guid, 16), 0);
+                bytes.set(guest.view(guid, 16), 0);
                 view.setUint32(16, size, true);
                 view.setUint32(20, id >>> 0, true);
                 view.setUint32(24, nameAt, true);

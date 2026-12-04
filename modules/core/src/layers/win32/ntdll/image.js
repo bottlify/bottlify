@@ -143,11 +143,9 @@ export function createImageFunctions(host){
                 + 'PUSHORT TypeOffset, LONG_PTR Delta)',
             /** @param {number[]} args */
             handler: ([page, count, entries, delta])=>{
-                const list = new DataView(guest.snapshot(wholeAddress(entries),
-                    (count >>> 0) * 2).buffer);
                 for (let i = 0; i < (count >>> 0); i++)
                 {
-                    const entry = list.getUint16(i * 2, true);
+                    const entry = guest.u16(wholeAddress(entries) + i * 2);
                     if (!relocate(entry >>> 12, (page + (entry & 0xfff)) >>> 0, delta | 0))
                     {
                         return 0;

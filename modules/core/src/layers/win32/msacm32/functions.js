@@ -319,19 +319,18 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
         {
             return null;
         }
-        const view = new DataView(guest.snapshot(address, WAVEFORMATEX.SIZE).buffer);
-        const tag = view.getUint16(WAVEFORMATEX.wFormatTag, true);
-        const channels = view.getUint16(WAVEFORMATEX.nChannels, true);
-        const blockAlign = view.getUint16(WAVEFORMATEX.nBlockAlign, true);
-        const extra = tag === WAVE_FORMAT_PCM ? 0 : view.getUint16(WAVEFORMATEX.cbSize, true);
+        const tag = guest.u16(address + WAVEFORMATEX.wFormatTag);
+        const channels = guest.u16(address + WAVEFORMATEX.nChannels);
+        const blockAlign = guest.u16(address + WAVEFORMATEX.nBlockAlign);
+        const extra = tag === WAVE_FORMAT_PCM ? 0 : guest.u16(address + WAVEFORMATEX.cbSize);
         /** @type {WaveFormat} */
         const format = {
             tag, channels, blockAlign,
-            rate: view.getUint32(WAVEFORMATEX.nSamplesPerSec, true),
-            bits: view.getUint16(WAVEFORMATEX.wBitsPerSample, true),
+            rate: guest.u32(address + WAVEFORMATEX.nSamplesPerSec),
+            bits: guest.u16(address + WAVEFORMATEX.wBitsPerSample),
             samplesPerBlock: 0,
             coefficients: [],
-            averageBytes: view.getUint32(WAVEFORMATEX.nAvgBytesPerSec, true),
+            averageBytes: guest.u32(address + WAVEFORMATEX.nAvgBytesPerSec),
             extra: extra > 0 ? guest.snapshot(address + WAVEFORMATEX.SIZE, Math.min(extra, 64))
                 : new Uint8Array(0),
         };

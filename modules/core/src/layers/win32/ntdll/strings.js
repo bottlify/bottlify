@@ -163,7 +163,7 @@ export function createCountedStringFunctions(host){
         handler: ([destination, source, allocateDestination])=>{
             const from = readDescriptor(wholeAddress(source));
             const text = from.buffer === 0 || from.length === 0 ? ''
-                : decode(guest.snapshot(from.buffer, from.length));
+                : decode(guest.view(from.buffer, from.length));
             const total = text.length * 2 + 2;
             if (total > MAX_MAXIMUM)
             {

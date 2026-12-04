@@ -129,7 +129,7 @@ export function createAdvpackFunctions(host){
         }
         const path = host.modulePath?.(module) ?? '';
         const systemRoot = host.folders?.Windows ?? '';
-        const parsed = parseInf(infText(guest.snapshot(base + found.rva, found.size)), {
+        const parsed = parseInf(infText(guest.view(base + found.rva, found.size)), {
             dirid: host.folders ? standardDirids(host.folders) : undefined,
             // The library's own entries are written last, over the predefined.
             strings: new Map([...predefined(path, systemRoot), ...table]),

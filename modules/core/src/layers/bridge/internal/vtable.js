@@ -764,7 +764,7 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
             return 0x80070057; // E_INVALIDARG
         }
 
-        const wanted = formatGuid(memory.readBytes(riid >>> 0, 16));
+        const wanted = formatGuid(memory.window(riid >>> 0, 16));
         // An object may answer QueryInterface for less than it is published
         // as (`queryFor`): an effect is handed out as ID3D10Effect and is
         // asked for it in vain.

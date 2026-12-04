@@ -26,7 +26,7 @@
 /**
  * @typedef {Object} WatchedCall
  * @property {(address: number) => number} readU32
- * @property {(address: number, length: number) => Uint8Array} readBytes
+ * @property {(address: number, length: number) => Uint8Array} window  the bytes in place
  * @property {(address: number, max: number) => string} readCString
  * @property {number} esp  the call's stack: the return address, then the arguments
  * @property {number} ecx
@@ -55,7 +55,7 @@ export function watchedArgument(where, call){
     const bytesAt = (at, length)=>{
         try
         {
-            return `0x${at.toString(16)}:${hex(call.readBytes(at, length))}`;
+            return `0x${at.toString(16)}:${hex(call.window(at, length))}`;
         }
         catch {
             return `0x${at.toString(16)}:unmapped`;

@@ -1537,6 +1537,7 @@ export function createSetupapiFunctions(host){
                     return fail(ERROR_INVALID_FLAGS);
                 }
                 const { fmtid, pid } = propKeyAt(keyPointer);
+                // A copy: the property store keeps the value past the call.
                 const bytes = removing ? new Uint8Array(0)
                     : guest.snapshot(buffer, size >>> 0);
                 const error = on.write(found.target, fmtid, pid, type >>> 0, bytes);
@@ -4411,9 +4412,8 @@ export function createSetupapiFunctions(host){
                     {
                         return fail(ERROR_INVALID_PARAMETER);
                     }
-                    const view = new DataView(guest.snapshot(params, 44).buffer);
                     /** @param {number} index */
-                    const field = index=>view.getUint32(index * 4, true);
+                    const field = index=>guest.u32(params + index * 4);
                     if ((field(0) !== 44 && field(0) !== 48) || field(10) !== 0)
                     {
                         return fail(ERROR_INVALID_PARAMETER);
@@ -5897,6 +5897,7 @@ export function createSetupapiFunctions(host){
                         return fail(!data ? ERROR_INVALID_PARAMETER
                             : ERROR_NO_SUCH_DEVINST);
                     }
+                    // A copy: the registry keeps the value past the call.
                     const bytes = !buffer ? null
                         : guest.snapshot(buffer, size >>> 0);
                     const error = writeProperty(host.registry, key, property >>> 0, bytes, wide);
@@ -6606,6 +6607,7 @@ export function createSetupapiFunctions(host){
                 {
                     return fail(ERROR_INVALID_USER_BUFFER);
                 }
+                // Copies: the hive keeps both blobs past the call.
                 const data = guest.snapshot(dataPointer, dataSize);
                 const { key } = hive.create(hive.root(HKEY_LOCAL_MACHINE),
                     `${COMPONENTS_KEY}\\${formatGuid(data.subarray(4, 20))}`);

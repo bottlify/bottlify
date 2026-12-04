@@ -102,7 +102,7 @@ export function createCefStrings(host, { utf8 = false } = {}){
             return '';
         }
         return wide ? guest.text(str, true, length * 2, true)
-            : UTF8.decode(guest.snapshot(str, length));
+            : UTF8.decode(guest.view(str, length));
     };
 
     /** @param {number} at @param {string} text @param {boolean} wide */

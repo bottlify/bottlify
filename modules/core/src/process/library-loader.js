@@ -247,7 +247,7 @@ export function createLibraryLoader(deps){
                 const call = { esp, ecx: cpu.readReg32('ecx') >>> 0,
                     edx: memory.readU32((frame.freeStack >>> 0) + 20) >>> 0,
                     readU32: at=>memory.readU32(at),
-                    readBytes: (at, length)=>memory.readBytes(at, length),
+                    window: (at, length)=>memory.window(at, length),
                     readCString: (at, max)=>memory.readCString(at, max) };
                 const named = strings.map(where=>watchedArgument(where, call));
                 pending.push({ label, esp, returnTo: memory.readU32(esp), named,

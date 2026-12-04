@@ -1028,13 +1028,12 @@ export function createGraphicsFunctions(kit, deps){
                 guest.setBytes(bits, new Uint8Array(new Uint32Array(count).fill(DC_KEY).buffer));
                 g.heldDc = memory;
                 g.release = ()=>{
-                    const drawn = new Uint32Array(guest.snapshot(bits, count * 4).buffer);
                     // Only what GDI drew goes back, opaque: the key marks the rest.
                     for (let i = 0; i < count; i++)
                     {
-                        if ((drawn[i] & 0xffffff) !== DC_KEY)
+                        const v = guest.u32(bits + i * 4);
+                        if ((v & 0xffffff) !== DC_KEY)
                         {
-                            const v = drawn[i];
                             images.writeBgra(image, i % image.width, Math.floor(i / image.width),
                                 1, 1,
                                 Uint8Array.of(v & 0xff, v >>> 8 & 0xff, v >>> 16 & 0xff, 255));

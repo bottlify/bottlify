@@ -453,15 +453,16 @@ export function createOle2Functions(env){
         {
             return stat.hr;
         }
-        const progId = stringOf(classesKey(`CLSID\\${formatGuid(stat.clsid)}\\ProgID`));
+        const progId = stringOf(classesKey(`CLSID\\${stat.clsid}\\ProgID`));
         const opened = await util.openStream(storage, COMP_OBJ_STREAM,
             STGM_CREATE | STGM_SHARE_EXCLUSIVE | STGM_READWRITE, true, thread);
         if (opened.hr < 0)
         {
             return opened.hr;
         }
+        const clsid = /** @type {Uint8Array} */ (parseGuid(stat.clsid));
         const hr = await util.writeStream(opened.stream,
-            encodeCompObj({ clsid: stat.clsid, userType, format, progId }), thread);
+            encodeCompObj({ clsid, userType, format, progId }), thread);
         await release(opened.stream, thread);
         return hr < 0 ? hr : S_OK;
     };
@@ -1281,7 +1282,7 @@ export function createOle2Functions(env){
                 {
                     return stat.hr;
                 }
-                const clsid = formatGuid(stat.clsid);
+                const clsid = stat.clsid;
                 let made = await makeObject(clsid, 'OleLoad', true);
                 if (made.hr === REGDB_E_CLASSNOTREG && env.defaultHandlers)
                 {
@@ -1540,8 +1541,8 @@ export function createOle2Functions(env){
                 {
                     return stat.hr;
                 }
-                guest.setBytes(out, stat.clsid);
-                const target = autoConvertOf(formatGuid(stat.clsid));
+                guest.setGuid(out, stat.clsid);
+                const target = autoConvertOf(stat.clsid);
                 if (target.hr < 0)
                 {
                     return target.hr;
@@ -1753,7 +1754,7 @@ export function createOle2Functions(env){
                 new DataView(bytes.buffer).setUint32(0, menu >>> 0, true);
                 if (wholeAddress(widths) !== 0)
                 {
-                    bytes.set(guest.snapshot(widths, MENU_WIDTHS_SIZE), 4);
+                    bytes.set(guest.view(widths, MENU_WIDTHS_SIZE), 4);
                 }
                 return util.lend(bytes);
             },
