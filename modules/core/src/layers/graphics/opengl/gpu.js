@@ -265,9 +265,14 @@ const ASTC_FORMATS = Object.freeze({
  *           (`app.debug.dumpFrames`, `app.debug.skipTexture`), read at each
  *           frame's end for the next
  * @property {string | null} [probeTexture]  read the target around its draws
+ * @property {boolean} [keepBlocks]  an S3TC texture the device takes as BC blocks keeps
+ *           its blocks after the upload as well: the reference arm of the gate that
+ *           holds letting them go to every answer and upload (`blocks-let-go.test.js`)
  * @property {boolean} [compressedTextures]  the device has `texture-compression-bc`:
  *           an S3TC texture whose every level kept its blocks travels as
  *           blocks instead of the texels the context decoded them into
+ * @property {(name: string, length: number) => import('../../cache/scratch.js').Held}
+ *     [holds]  memory of the run's cache a spilled level's bytes are taken back into
  * @property {import('../internal/texel-store.js').TexelCache | null} [texelCache]  the
  *           root's names in the run's cache (`channelSpace`), where texels no draw has
  *           needed wait (`spill`)
@@ -544,7 +549,8 @@ export function createGpuRenderer(services){
      * blocks of an S3TC level kept compressed (a device without them decodes
      * them at the upload).
      */
-    const levelSpill = createLevelSpill({ store: texelStore, kinds: ['texels', 'compressed'] });
+    const levelSpill = createLevelSpill({ store: texelStore, kinds: ['texels', 'compressed'],
+        holds: services.holds });
     const [spilledTexels, spilledBlocks] = levelSpill.kinds;
     const readLevel = levelSpill.readLevel;
     /** The key of the next bytes a frame keeps until its replay: each its own. */
@@ -1440,6 +1446,44 @@ export function createGpuRenderer(services){
     const releasedLevels = new WeakSet();
 
     /**
+     * A level of a texture's device copy in `format`, read back once what
+     * the context recorded before has run: its bytes as the copy holds them,
+     * or null where the copy is of another format or shape.
+     *
+     * @param {object} context @param {import('./objects.js').TextureObject} texture
+     * @param {number} key  the level's key (`levelKey`) @param {string} format
+     * @returns {Promise<Uint8Array | null> | null}
+     */
+    const readSurface = (context, texture, key, format)=>{
+        const copy = textures.get(texture);
+        const image = texture.levels.get(key);
+        const level = key % FACE_STRIDE;
+        const face = (key - level) / FACE_STRIDE;
+        if (texture.view || !copy || !image || copy.format !== format
+            || level >= copy.levels || face >= (copy.cube ? 6 : 1)
+            || image.width !== Math.max(1, copy.width >> level)
+            || image.height !== Math.max(1, copy.height >> level))
+        {
+            return null;
+        }
+        const surfaces = drawables.get(context);
+        const recorded = surfaces && recordings.has(context)
+            ? flush(context, surfaces, null) : chain;
+        /** @type {Uint8Array | null} */
+        let bytes = null;
+        chain = recorded.then(async()=>{
+            const frame = backend.beginFrame();
+            const read = frame.snapshot({ texture: copy.gpu.texture, width: image.width,
+                height: image.height, format, mipLevel: level, layer: face });
+            frame.end();
+            bytes = (await read()).data;
+        }).catch(error=>{
+            lose(error instanceof Error ? error.message : String(error));
+        });
+        return chain.then(()=>bytes);
+    };
+
+    /**
      * The rectangles of a level to send: the whole level for `null`; each
      * rectangle written apart where the device's copy is the only whole one
      * (texels let go here, or the level drawn or copied into there), since
@@ -1952,8 +1996,13 @@ export function createGpuRenderer(services){
             levels++;
         }
         const bcFormat = bcFormatOf(texture, levels, cube);
+        // BC blocks go once uploaded: the device keeps them exactly, and the
+        // rare reader reads them back (`readBlocks`). ASTC transcoded from DXT1
+        // does not give the program's blocks back, so those stay.
+        const blocksGo = bcFormat !== null && bcFormat !== ASTC_FROM_DXT1
+            && services.keepBlocks !== true;
         // Whether the levels' texels and blocks are let go of once uploaded (below).
-        const letsGo = !bcFormat && !fixedDump && probeSpec === null;
+        const letsGo = (!bcFormat || blocksGo) && !fixedDump && probeSpec === null;
         const format = bcFormat ?? TEXTURE_FORMAT;
         let record = textures.get(texture);
         /** The copy a changed shape replaces: what it holds of a let-go level is carried over. */
@@ -2088,12 +2137,28 @@ export function createGpuRenderer(services){
                         data: astc ?? (ordered ? blocks.slice() : blocks),
                     });
                 };
-                readLevel(blocksWait, ()=>/** @type {NonNullable<typeof image.compressed>} */ (
-                    image.compressed).bytes, uploadBlocks);
+                const writes = image.blockWrites;
+                if (image.compressed?.bytes === null)
+                {
+                    // The device holds the level's blocks: what was written
+                    // since goes up alone, a rectangle of blocks each.
+                    image.blockWrites = undefined;
+                    for (const write of writes ?? [])
+                    {
+                        upload({ texture: record.gpu.texture, format: bcFormat, mipLevel: level,
+                            width: write.width, height: write.height,
+                            origin: { x: write.x, y: write.y, z: face },
+                            data: ordered ? write.bytes.slice() : write.bytes });
+                    }
+                    continue;
+                }
+                readLevel(blocksWait, ()=>/** @type {Uint8Array} */ (
+                    /** @type {NonNullable<typeof image.compressed>} */ (image.compressed).bytes),
+                uploadBlocks);
                 continue;
             }
             const blockBytes = blocksWait === undefined
-                ? image.compressed?.bytes.byteLength ?? 0 : texelStore.lengthOf(blocksWait);
+                ? image.compressed?.bytes?.byteLength ?? 0 : texelStore.lengthOf(blocksWait);
             if (blockBytes > 0 && rect === null)
             {
                 stats.decoded.levels++;
@@ -2153,7 +2218,7 @@ export function createGpuRenderer(services){
                 const blocksWait = spilledBlocks.names.get(image);
                 const blocks = blocksWait === undefined
                     ? Object.getOwnPropertyDescriptor(image, 'compressed')?.value?.bytes
-                        .byteLength ?? 0
+                        ?.byteLength ?? 0
                     : texelStore.lengthOf(blocksWait);
                 if (level >= levels || !texels && !blocks)
                 {
@@ -2168,7 +2233,10 @@ export function createGpuRenderer(services){
                 if (blocks)
                 {
                     stats.blocksLetGo += blocks;
-                    image.compressed = null;
+                    // As BC the device holds the very blocks: the level stays
+                    // compressed, its bytes there alone.
+                    image.compressed = blocksGo && image.compressedFormat !== undefined
+                        ? { format: image.compressedFormat, bytes: null } : null;
                 }
                 releasedLevels.add(image);
             }
@@ -5804,30 +5872,34 @@ export function createGpuRenderer(services){
         readLevel(context, texture, key){
             const copy = textures.get(texture);
             const image = texture.levels.get(key);
-            const level = key % FACE_STRIDE;
-            const face = (key - level) / FACE_STRIDE;
-            if (texture.view || !copy || !image || copy.format !== TEXTURE_FORMAT
-                || level >= copy.levels || face >= (copy.cube ? 6 : 1)
-                || image.width !== Math.max(1, copy.width >> level)
-                || image.height !== Math.max(1, copy.height >> level))
+            if (copy && image && copy.format !== TEXTURE_FORMAT
+                && image.compressedFormat !== undefined)
             {
-                return null;
+                // A level the device holds as BC blocks: they are read back
+                // and decoded, as the blocks the program gave would decode.
+                return readSurface(context, texture, key, copy.format)?.then(blocks=>(blocks
+                    ? decodeS3tc(blocks, /** @type {number} */ (image.compressedFormat),
+                        image.width, image.height)
+                    : null)) ?? null;
             }
-            const surfaces = drawables.get(context);
-            const recorded = surfaces && recordings.has(context)
-                ? flush(context, surfaces, null) : chain;
-            /** @type {Uint8Array | null} */
-            let bytes = null;
-            chain = recorded.then(async()=>{
-                const frame = backend.beginFrame();
-                const read = frame.snapshot({ texture: copy.gpu.texture, width: image.width,
-                    height: image.height, format: TEXTURE_FORMAT, mipLevel: level, layer: face });
-                frame.end();
-                bytes = (await read()).data;
-            }).catch(error=>{
-                lose(error instanceof Error ? error.message : String(error));
-            });
-            return chain.then(()=>bytes);
+            return readSurface(context, texture, key, TEXTURE_FORMAT);
+        },
+
+        /**
+         * The blocks of a level the device holds as BC, read back: the very
+         * bytes the program gave, rows of whole blocks. Null where the device
+         * holds it in no BC copy of its shape.
+         *
+         * @param {object} context @param {import('./objects.js').TextureObject} texture
+         * @param {number} key  the level's key (`levelKey`)
+         * @returns {Promise<Uint8Array | null> | null}
+         */
+        readBlocks(context, texture, key){
+            const copy = textures.get(texture);
+            const image = texture.levels.get(key);
+            return copy && image?.compressedFormat !== undefined && copy.format !== TEXTURE_FORMAT
+                && copy.format !== ASTC_FROM_DXT1
+                ? readSurface(context, texture, key, copy.format) : null;
         },
 
         /**

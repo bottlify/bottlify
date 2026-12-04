@@ -1953,13 +1953,6 @@ export function createOpengl(services){
         glCompressedTexSubImage3DARB: a=>answer(current()?.glCompressedTexSubImage3DARB(
             a[0] >>> 0, a[1] | 0, a[2] | 0, a[3] | 0, a[4] | 0, a[5] | 0, a[6] | 0, a[7] | 0,
             a[8] >>> 0, a[9] | 0, a[10] >>> 0)),
-        glGetCompressedTexImageARB: ([target, level, out])=>call(context=>{
-            const blocks = context.glGetCompressedTexImageARB(target >>> 0, level | 0);
-            if (blocks && (out >>> 0) !== 0)
-            {
-                guest.setBytes(wholeAddress(out), blocks);
-            }
-        }),
 
         // --- display lists ---
 
@@ -2455,6 +2448,9 @@ export function createOpengl(services){
             return context ? deliverRead(out, context.namedBuffer('glGetBufferSubDataARB',
                 buffer >>> 0, [offset | 0, size | 0])) : 0;
         },
+        // A compressed level's blocks: the device answers a level it holds alone.
+        glGetCompressedTexImageARB: (/** @type {number[]} */ [target, level, out])=>readBack(
+            context=>context.glGetCompressedTexImageARB(target >>> 0, level | 0), writeAt(out)),
         // A level's image: the device answers a level whose texels it holds alone.
         glGetTexImage: (/** @type {number[]} */ [target, level, format, type, out])=>readBack(
             context=>context.glGetTexImage(target >>> 0, level | 0, format >>> 0, type >>> 0),
@@ -2500,6 +2496,7 @@ export function createOpengl(services){
             a[9] >>> 0, a[10] | 0), writeAt(a[11])),
     });
     swaps.glGetnTexImageARB = swaps.glGetnTexImage;
+    swaps.glGetCompressedTexImage = swaps.glGetCompressedTexImageARB;
     swaps.glGetBufferSubData = swaps.glGetBufferSubDataARB;
 
     /** @param {number} address @returns {import('./pixelformat.js').PixelFormat} */

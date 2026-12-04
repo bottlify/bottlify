@@ -102,6 +102,7 @@ export function createOpenglRoot(services){
                     astcTextures: services.astcTextures,
                     liveDump: services.liveDump,
                     texelCache: services.texelCache,
+                    holds: services.holds,
                 });
             }
             else
@@ -126,7 +127,7 @@ export function createOpenglRoot(services){
             if (!drawsOn && services.texelCache)
             {
                 processorLevels ??= createProcessorLevels({ cache: services.texelCache,
-                    forgetRgba, divergence: services.divergence ?? null });
+                    holds: services.holds, forgetRgba, divergence: services.divergence ?? null });
             }
             const context = createGlContext({
                 extensions: options.extensions,

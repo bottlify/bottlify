@@ -605,6 +605,9 @@ export function createGlContext(options = {}){
         readLevel: gpu?.readLevel
             ? (texture, key)=>(attached ? gpu.readLevel(context, texture, key) : null)
             : null,
+        readBlocks: gpu?.readBlocks
+            ? (texture, key)=>(attached ? gpu.readBlocks(context, texture, key) : null)
+            : null,
         fence: gpu?.fence
             ? ()=>(attached ? gpu.fence(context) : null)
             : null,
@@ -646,6 +649,13 @@ export function createGlContext(options = {}){
                 throw new TypeError('a GL context is handed its holds in the run cache');
             }
             return options.holds('gl/buffer', length);
+        },
+        holdBlocks: length=>{
+            if (!options.holds)
+            {
+                throw new TypeError('a GL context is handed its holds in the run cache');
+            }
+            return options.holds('gl/blocks', length);
         },
         currentVertex,
         currentAttributes,

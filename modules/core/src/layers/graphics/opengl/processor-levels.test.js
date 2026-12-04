@@ -133,7 +133,7 @@ async function run(seed, arm){
     const holds = createScratches((await testCache()).space('scratch').hold ?? null).hold;
     /** @type {string[]} */
     const said = [];
-    const levels = arm === 'reference' ? null : createProcessorLevels({ cache: texels,
+    const levels = arm === 'reference' ? null : createProcessorLevels({ cache: texels, holds,
         forgetRgba, divergence: detail=>said.push(detail) });
     const gl = /** @type {any} */ (createGlContext({ levels: levels ?? undefined, holds }));
     gl.attach({ width: 16, height: 16, doubleBuffered: false, depthBits: 24 });

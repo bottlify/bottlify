@@ -13,7 +13,12 @@
  * the bytes back as the level's own (a write in place meets them); set, it
  * lets them go; an upload reads them in place (`readLevel`). An accessor
  * already there (a sized level's RGBA, a view's) is not the level's bytes.
+ * Taken back, the bytes are memory held in the run's cache (`holds`), the
+ * level's own to write, let go of once nothing reads them.
  */
+
+/** What lets go of a level's bytes taken back once nothing reads them. */
+const TAKEN_HELD = new FinalizationRegistry((/** @type {() => void} */ release)=>release());
 
 /**
  * A kind of a level's bytes: `bytesOf` names the bytes a value holds and
@@ -39,9 +44,11 @@ const plain = (image, property, value)=>Object.defineProperty(image, property,
 
 /**
  * @param {{ store: import('../internal/texel-store.js').TexelStore,
- *     kinds: readonly Spillable['property'][] }} options
+ *     kinds: readonly Spillable['property'][],
+ *     holds?: (name: string, length: number) => import('../../cache/scratch.js').Held }}
+ *     options  `holds`: memory of the run's cache a level's bytes are taken back into
  */
-export function createLevelSpill({ store, kinds }){
+export function createLevelSpill({ store, kinds, holds }){
     const spillable = kinds.map(kindOf);
     // A key a level, never the texture's name and level: a name the program
     // deleted and made again would meet the bytes of the one before it until
@@ -59,8 +66,16 @@ export function createLevelSpill({ store, kinds }){
      * @param {Spillable} kind @param {object} image @param {string} key @param {number} format
      */
     const takeBack = (kind, image, key, format)=>{
+        if (!holds)
+        {
+            throw new TypeError('a level spill is handed its holds in the run cache');
+        }
         const length = store.lengthOf(key);
-        const value = kind.made(store.take(key) ?? new Uint8Array(length), format);
+        const held = holds('gl/level', length);
+        TAKEN_HELD.register(held.bytes, held.release);
+        store.with(key, bytes=>held.bytes.set(bytes));
+        store.drop(key);
+        const value = kind.made(held.bytes, format);
         plain(image, kind.property, value);
         kind.names.delete(image);
         spilledOf.delete(key);

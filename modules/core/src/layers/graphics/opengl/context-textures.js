@@ -248,6 +248,13 @@ const rgbaCache = new WeakMap();
 const RGBA_HELD = new FinalizationRegistry((/** @type {() => void} */ release)=>release());
 
 /**
+ * What lets go of a level's kept blocks held in the run's cache once nothing
+ * reads them: the view itself is watched, since the texel store may still be
+ * reading it after the level let it go (`level-spill.js`).
+ */
+const BLOCKS_HELD = new FinalizationRegistry((/** @type {() => void} */ release)=>release());
+
+/**
  * `level`'s RGBA kept: in `held`, the level's from now on.
  *
  * @param {object} level @param {import('../../cache/scratch.js').Held} held
@@ -2625,11 +2632,49 @@ export function installTextureCalls(context, kernel){
         {
             return;
         }
+        const kept = kernel.keepTexels && bytes ? keptBlocks(name, bytes.length) : null;
+        if (bytes && kept)
+        {
+            kept.set(bytes);
+        }
+        else if (kernel.keepTexels && bytes)
+        {
+            return;
+        }
         image.texture.levels.set(levelKey(level, image.face),
-            s3tcLevel(internal, width, height, border, kernel.keepTexels && bytes ? bytes.slice()
-                : null));
+            s3tcLevel(internal, width, height, border, kept));
         markDirty(image.texture, levelKey(level, image.face), null);
         kernel.shareGroup().used = true;
+    }
+
+    /**
+     * Memory for `length` bytes of a level's blocks, held in the run's cache
+     * and let go of once nothing reads it (`BLOCKS_HELD`): null where the cache
+     * has no room (GL_OUT_OF_MEMORY, said as a loss), the level left as it was.
+     *
+     * @param {string} name @param {number} length @returns {Uint8Array | null}
+     */
+    function keptBlocks(name, length){
+        /** @type {import('../../cache/scratch.js').Held} */
+        let held;
+        try
+        {
+            held = kernel.holdBlocks(length);
+        }
+        catch (e){
+            // The cache's refusal (`cache/scratch.js` NoRoom), known by its name: this
+            // layer does not import the cache's code.
+            if (/** @type {any} */ (e)?.name !== 'NoRoom')
+            {
+                throw e;
+            }
+            lose(`${name} found no room in the run's cache for ${length} bytes of blocks: the`
+                + ' level keeps what it had');
+            setError(GL.OUT_OF_MEMORY);
+            return null;
+        }
+        BLOCKS_HELD.register(held.bytes, held.release);
+        return held.bytes;
     }
 
     /**
@@ -2740,8 +2785,17 @@ export function installTextureCalls(context, kernel){
         {
             return;
         }
+        const kept = kernel.keepTexels && bytes ? keptBlocks(name, bytes.length) : null;
+        if (bytes && kept)
+        {
+            kept.set(bytes);
+        }
+        else if (kernel.keepTexels && bytes)
+        {
+            return;
+        }
         image.texture.levels.set(levelKey(level, image.face), sizedLevel(internal, sized, width,
-            height, depth, bytes && kernel.keepTexels ? bytes.slice() : null, null));
+            height, depth, kept, null));
         markDirty(image.texture, levelKey(level, image.face), null);
         kernel.shareGroup().used = true;
     }
@@ -3118,8 +3172,18 @@ export function installTextureCalls(context, kernel){
         {
             const format = level.compressedFormat;
             const blocks = blockFormat(format);
-            const bytes = level.compressed?.bytes.slice()
-                ?? new Uint8Array(storageBytes(blocks, level.width, level.height));
+            const length = storageBytes(blocks, level.width, level.height);
+            const bytes = kernel.keepTexels ? keptBlocks('a write into a compressed level', length)
+                : new Uint8Array(length);
+            if (!bytes)
+            {
+                return;
+            }
+            const was = level.compressed?.bytes;
+            if (was)
+            {
+                bytes.set(was);
+            }
             copyBox(bytes, blocks, level.width, level.height, box, raw, 'write');
             texture.levels.set(key, s3tcLevel(format, level.width, level.height, level.border,
                 kernel.keepTexels ? bytes : null));
@@ -3769,6 +3833,33 @@ export function installTextureCalls(context, kernel){
         // replay would take them for blocks.
         if (!enter(name, [target, level, x0, y0, width, height, format, size, bytes]))
         {
+            return;
+        }
+        if (bytes && existing.compressed && kernel.gpuBacked())
+        {
+            // On a device a rectangle of blocks stays blocks: written into the
+            // kept ones, or, where the device holds them alone, sent up alone.
+            const box = { x: x0, y: y0, z: 0, width, height, depth: 1 };
+            const kept = existing.compressed.bytes;
+            if (kept)
+            {
+                copyBox(kept, blockFormat(format), existing.width, existing.height, box, bytes,
+                    'write');
+                forgetRgba(existing);
+            }
+            else
+            {
+                const write = keptBlocks(name, bytes.length);
+                if (!write)
+                {
+                    return;
+                }
+                write.set(bytes);
+                (existing.blockWrites ??= []).push({ x: x0, y: y0, width, height,
+                    bytes: write });
+            }
+            markDirty(image.texture, levelKey(level, image.face), { x: x0, y: y0,
+                width, height });
             return;
         }
         const texels = bytes ? decodeS3tc(bytes, format, width, height) : null;
@@ -4787,7 +4878,7 @@ export function installTextureCalls(context, kernel){
          *
          * @param {number} target
          * @param {number} level
-         * @returns {Uint8Array | null}
+         * @returns {Uint8Array | Promise<Uint8Array> | null}
          */
         glGetCompressedTexImageARB(target, level){
             if (!enter('glGetCompressedTexImageARB', [target, level]))
@@ -4819,6 +4910,23 @@ export function installTextureCalls(context, kernel){
             }
             if (kernel.gpuBacked() && kernel.deviceHolds?.(stored))
             {
+                // The device holds the very blocks: read back, they are the
+                // answer, and the caller's thread waits as for glReadPixels.
+                const reading = image
+                    && kernel.readBlocks?.(image.texture, levelKey(level, image.face));
+                if (reading)
+                {
+                    return reading.then(read=>{
+                        if (!read)
+                        {
+                            lose('glGetCompressedTexImage could not read the level\'s blocks'
+                                + ' back from the device: it reads zeros');
+                        }
+                        return read ?? new Uint8Array(compressedBytes(
+                            /** @type {number} */ (stored.compressedFormat), stored.width,
+                            stored.height));
+                    });
+                }
                 lose('glGetCompressedTexImage was refused: the level\'s blocks were let go once'
                     + ' the device held what they decode to');
             }

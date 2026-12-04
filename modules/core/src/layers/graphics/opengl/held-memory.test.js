@@ -5,16 +5,22 @@
  */
 
 /**
- * A buffer object's store is memory held in the run's cache, as the driver's
- * memory is the machine's: made by glBufferData and glBufferStorage, let go of
- * when it is made again or the buffer is deleted, and GL_OUT_OF_MEMORY where
- * the cache has no room for it.
+ * What a context keeps of the program's data is memory held in the run's
+ * cache, as the driver's memory is the machine's: a buffer object's store,
+ * made by glBufferData and glBufferStorage and let go of when it is made again
+ * or the buffer is deleted; a compressed level's blocks. Where the cache has
+ * no room the call is GL_OUT_OF_MEMORY and nothing changes.
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { GL } from './constants.js';
 import { createGlContext } from './context.js';
+import { TEX } from './formats.js';
+import { createLevelSpill } from './level-spill.js';
+import { createTexelStore } from '../internal/texel-store.js';
+import { openRunCache } from '../../../process/run-cache.js';
+import { channelSpace } from '../../cache/module.js';
 import { roomy } from '../../cache/testing.fixture.js';
 import { NoRoom } from '../../cache/scratch.js';
 import { portOver } from '../../memory/pointers.fixture.js';
@@ -107,3 +113,76 @@ test('a store the cache has no room for is GL_OUT_OF_MEMORY, said as a loss, the
     assert.match(losses[1], /glBufferStorage found no room/);
     assert.equal(live.size, 1, 'the store it had is still held');
 });
+
+/** Eight bytes of one DXT1 block a 4x4 level is. */
+const BLOCK = Uint8Array.of(0xff, 0xff, 0, 0, 0x55, 0x55, 0x55, 0x55);
+
+test('a compressed level\'s blocks are kept in memory held in the run\'s cache', ()=>{
+    const { gl, live } = fixture();
+    const [texture] = gl.glGenTextures(1);
+    gl.glBindTexture(GL.TEXTURE_2D, texture);
+    gl.glCompressedTexImage2DARB(GL.TEXTURE_2D, 0, GL.COMPRESSED_RGB_S3TC_DXT1_EXT, 4, 4, 0, 8,
+        BLOCK);
+    assert.equal(gl.glGetError(), GL.NO_ERROR);
+    assert.deepEqual([...live.values()], [{ name: 'gl/blocks', length: 8 }]);
+    const level = gl.shareGroup.textures.objects.get(texture).levels.get(0);
+    assert.deepEqual([...level.compressed.bytes], [...BLOCK]);
+    assert.ok(!(level.compressed.bytes.buffer instanceof ArrayBuffer)
+        || level.compressed.bytes.buffer.byteLength > 8, 'not an array of its own');
+});
+
+test('blocks the cache has no room for are GL_OUT_OF_MEMORY, said as a loss, the level as it '
+    + 'was', ()=>{
+    const { gl, losses, full } = fixture();
+    const [texture] = gl.glGenTextures(1);
+    gl.glBindTexture(GL.TEXTURE_2D, texture);
+    gl.glCompressedTexImage2DARB(GL.TEXTURE_2D, 0, GL.COMPRESSED_RGB_S3TC_DXT1_EXT, 4, 4, 0, 8,
+        BLOCK);
+    full.on = true;
+    gl.glCompressedTexImage2DARB(GL.TEXTURE_2D, 0, GL.COMPRESSED_RGB_S3TC_DXT1_EXT, 4, 4, 0, 8,
+        Uint8Array.of(9, 9, 9, 9, 9, 9, 9, 9));
+    assert.equal(gl.glGetError(), GL.OUT_OF_MEMORY);
+    assert.match(losses[0] ?? '', /no room in the run's cache for 8 bytes of blocks/);
+    const level = gl.shareGroup.textures.objects.get(texture).levels.get(0);
+    assert.deepEqual([...level.compressed.bytes], [...BLOCK]);
+});
+
+test('a sized compressed level\'s blocks are kept in memory held in the run\'s cache', ()=>{
+    const { gl, live } = fixture();
+    const [texture] = gl.glGenTextures(1);
+    gl.glBindTexture(GL.TEXTURE_2D, texture);
+    const block = Uint8Array.of(255, 255, 0, 0, 0, 0, 0, 0);
+    gl.glCompressedTexImage2DARB(GL.TEXTURE_2D, 0, TEX.COMPRESSED_RED_RGTC1, 4, 4, 0, 8, block);
+    assert.equal(gl.glGetError(), GL.NO_ERROR);
+    assert.deepEqual([...live.values()], [{ name: 'gl/blocks', length: 8 }]);
+    const level = gl.shareGroup.textures.objects.get(texture).levels.get(0);
+    assert.deepEqual([...level.data], [...block]);
+});
+
+test('a level\'s bytes taken back from the texel store are memory held in the run\'s cache',
+    async()=>{
+        const run = await openRunCache({ budget: 16 << 20 });
+        const names = channelSpace(run.join(), run.serve('texels'));
+        try
+        {
+            /** @type {{ name: string, length: number }[]} */
+            const asked = [];
+            const spill = createLevelSpill({ store: createTexelStore({ cache: names }),
+                kinds: ['texels'], holds: (name, length)=>{
+                    asked.push({ name, length });
+                    return roomy.api.hold(name, length);
+                } });
+            const texels = Uint8Array.from({ length: 4096 }, (_, at)=>at & 0xff);
+            const level = { texels };
+            assert.equal(spill.spill({}, level), 4096);
+            const back = level.texels;
+            assert.deepEqual(asked, [{ name: 'gl/level', length: 4096 }]);
+            assert.notEqual(back, texels, 'the cache\'s memory, not the array it was given');
+            assert.deepEqual([...back.subarray(4090)], [...texels.subarray(4090)]);
+        }
+        finally
+        {
+            await names.close();
+            run.close();
+        }
+    });
