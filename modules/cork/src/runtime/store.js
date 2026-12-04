@@ -20,7 +20,7 @@
  */
 
 import { formRegion, formedWith } from '../region.js';
-import { stopsOf, unrunStops } from './translated-once.js';
+import { ownSpan, stopsOf, unrunStops } from './translated-once.js';
 import { CallStack } from '../emit/region.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { cacheKey, moduleKey, packRegion, unpackRegion } from './cache.js';
@@ -186,8 +186,8 @@ export function createStore(state){
      * says, and then every address counts as run. @type {((address: number) => boolean)
      * | null} */
     let seen = null;
-    /** A profiling run's regions formed with stops of code that never ran: the span from
-     * their first block to their last, and those stops (`formedPast` in forming.js).
+    /** A profiling run's regions formed with stops of code that never ran: the span of
+     * their own function (`ownSpan`), and those stops (`formedPast` in forming.js).
      * @type {{ entry: number, from: number, to: number, stops: Set<number> }[]} */
     const unrunHulls = [];
     /**
@@ -215,8 +215,8 @@ export function createStore(state){
         const stopped = formAt(eip, { stops }, shared);
         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling && unrun.length > 0)
         {
-            unrunHulls.push({ entry: eip, from: stopped.blocks[0].start,
-                to: stopped.blocks[stopped.blocks.length - 1].end, stops: new Set(unrun) });
+            const [from, to] = ownSpan(stopped);
+            unrunHulls.push({ entry: eip, from, to, stops: new Set(unrun) });
         }
         return stopped;
     };

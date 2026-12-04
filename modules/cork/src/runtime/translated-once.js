@@ -302,3 +302,20 @@ export function unrunStops({ blocks, entry }, seen){
     }
     return stops.sort((a, b)=>a - b);
 }
+
+/**
+ * The span of a region's own function: from the first to the end of the last of its blocks
+ * that are not a callee's formed in.
+ *
+ * @param {import('../region.js').Region} region
+ * @returns {[number, number]}
+ */
+export function ownSpan({ blocks }){
+    const byStart = new Map(blocks.map(block=>[block.start, block]));
+    const inCallee = new Set(blocks.flatMap(({ exit })=>(exit.kind === 'call'
+        || exit.kind === 'indirect' && exit.predicted ? exit.targets : []))
+        .flatMap(callee=>calleeBlocks(byStart, callee)));
+    const own = blocks.filter(block=>!inCallee.has(block.start));
+    return own.length === 0 ? [0, 0] : [Math.min(...own.map(block=>block.start)),
+        Math.max(...own.map(block=>block.end))];
+}
