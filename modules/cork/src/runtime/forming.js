@@ -59,12 +59,14 @@ export function createForming(state){
      * @type {Map<number, [number, boolean, number, boolean]>} */
     const formedReach = new Map();
     /** A profiling run's regions formed first, by where their entry lies: at a stop of
-     * code that never ran another region made (`unrunHulls`), elsewhere inside that
-     * region's span, or outside every such span - their count, blocks and guest bytes.
-     * @type {Record<'stop' | 'hull' | 'outside', { regions: number, blocks: number,
-     *     bytes: number }>} */
+     * code that never ran another region made (`unrunHulls`), in the code past such a stop
+     * (`pastStops`), elsewhere inside that region's own function, or outside every such
+     * function - their count, blocks and guest bytes.
+     * @type {Record<'stop' | 'past' | 'hull' | 'outside', { regions: number,
+     *     blocks: number, bytes: number }>} */
     const formedPast = { stop: { regions: 0, blocks: 0, bytes: 0 },
-        hull: { regions: 0, blocks: 0, bytes: 0 }, outside: { regions: 0, blocks: 0, bytes: 0 } };
+        past: { regions: 0, blocks: 0, bytes: 0 }, hull: { regions: 0, blocks: 0, bytes: 0 },
+        outside: { regions: 0, blocks: 0, bytes: 0 } };
     /** When `translateNow` last looked, for `behindMs`. */
     let lookedAt = 0;
     /** Set while a step that takes over running regions (`Pending.alone`) posts. */
@@ -439,7 +441,7 @@ export function createForming(state){
                 const hulls = rt.unrunHulls.filter(one=>one.entry !== eip
                     && eip >= one.from && eip < one.to);
                 const past = formedPast[hulls.some(one=>one.stops.has(eip)) ? 'stop'
-                    : hulls.length > 0 ? 'hull' : 'outside'];
+                    : rt.pastStops.has(eip) ? 'past' : hulls.length > 0 ? 'hull' : 'outside'];
                 past.regions++;
                 past.blocks += region.blocks.length;
                 past.bytes += region.blocks.reduce((sum, one)=>sum + one.end - one.start, 0);

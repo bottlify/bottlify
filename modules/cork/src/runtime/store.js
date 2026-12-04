@@ -190,6 +190,9 @@ export function createStore(state){
      * their own function (`ownSpan`), and those stops (`formedPast` in forming.js).
      * @type {{ entry: number, from: number, to: number, stops: Set<number> }[]} */
     const unrunHulls = [];
+    /** A profiling run's block starts past those stops, as forming at each reaches them
+     * before the region that stopped (`formedPast`). @type {Set<number>} */
+    const pastStops = new Set();
     /**
      * A region formed for the first time: stopped where other regions hold its code, unless
      * `translateOnce` is off, and where its code never ran (`translated-once.js`).
@@ -217,6 +220,18 @@ export function createStore(state){
         {
             const [from, to] = ownSpan(stopped);
             unrunHulls.push({ entry: eip, from, to, stops: new Set(unrun) });
+            // The code each stop leads to before it comes back into the region: what a
+            // region formed there would hold.
+            for (const stop of unrun)
+            {
+                for (const at of formAt(stop, { stops: stopped.entries }).entries)
+                {
+                    if (at !== stop)
+                    {
+                        pastStops.add(at);
+                    }
+                }
+            }
         }
         return stopped;
     };
@@ -999,6 +1014,7 @@ export function createStore(state){
         formAt,
         formNew,
         unrunHulls,
+        pastStops,
         get seen(){ return seen; },
         /** @param {(address: number) => boolean} at  whether the interpreters jumped there */
         seenWith(at){
