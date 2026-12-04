@@ -388,7 +388,7 @@ export function createClipboardFunctions(env){
                             }
                             if (from && to && from.size !== 0)
                             {
-                                guest.setBytes(to.at, guest.snapshot(from.at, from.size));
+                                guest.copy(to.at, from.at, from.size);
                             }
                             return S_OK;
                         },
@@ -405,7 +405,7 @@ export function createClipboardFunctions(env){
                             {
                                 return E_INVALIDARG;
                             }
-                            guest.setBytes(out, guest.snapshot(format, F.SIZE));
+                            guest.copy(out, format, F.SIZE);
                             guest.setPtr(out + F.ptd, 0);
                             return DATA_S_SAMEFORMATETC;
                         },

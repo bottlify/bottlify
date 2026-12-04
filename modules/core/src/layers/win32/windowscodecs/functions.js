@@ -136,6 +136,7 @@ export function gdiPixels(host, system){
                 {
                     return null;
                 }
+                // A copy: the pixels outlive GDI's scratch, given back below.
                 return { width, height, bgra: guest.snapshot(pixels, width * height * 4),
                     alpha: bits === 32 };
             }

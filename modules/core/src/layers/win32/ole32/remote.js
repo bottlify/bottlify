@@ -928,7 +928,7 @@ export function createRemoting(host){
         }
         guest.setBytes(block, new Uint8Array(GUID_BYTES + POINTER));
         await callSlot(pointer, SLOT_ERROR_GET_GUID, [block], thread);
-        const guid = formatGuid(guest.snapshot(block, GUID_BYTES));
+        const guid = guest.guid(block);
         /** @param {number} slot */
         const text = async slot=>{
             guest.setPtr(block + GUID_BYTES, 0);

@@ -190,60 +190,17 @@
   "layers/win32/ntdll/strings.js": {
    "read handed": 1
   },
-  "layers/win32/ole32/audio-client.js": {
-   "read kept": 1
-  },
-  "layers/win32/ole32/clipboard.js": {
-   "read handed": 2
-  },
-  "layers/win32/ole32/datacache.js": {
-   "read handed": 2
-  },
-  "layers/win32/ole32/functions.js": {
-   "read handed": 1
-  },
   "layers/win32/ole32/monikers.js": {
-   "read handed": 1,
-   "read kept": 3
-  },
-  "layers/win32/ole32/ole2.js": {
-   "read handed": 1
-  },
-  "layers/win32/ole32/oleutil.js": {
-   "read handed": 2,
-   "read kept": 1
-  },
-  "layers/win32/ole32/propset.js": {
-   "read handed": 1,
    "read kept": 2
   },
-  "layers/win32/ole32/remote.js": {
-   "read handed": 1
-  },
-  "layers/win32/ole32/storage.js": {
-   "read handed": 6
+  "layers/win32/ole32/propset.js": {
+   "read kept": 2
   },
   "layers/win32/ole32/usrmarshal.js": {
-   "read handed": 2
-  },
-  "layers/win32/oleaut32/functions.js": {
-   "read handed": 13
-  },
-  "layers/win32/oleaut32/invoke.js": {
-   "read handed": 2
-  },
-  "layers/win32/oleaut32/marshal.js": {
-   "read handed": 14,
-   "read kept": 1
-  },
-  "layers/win32/oleaut32/picture.js": {
-   "read handed": 4
-  },
-  "layers/win32/oleaut32/recordinfo.js": {
    "read handed": 1
   },
-  "layers/win32/propsys/functions.js": {
-   "read handed": 2
+  "layers/win32/oleaut32/marshal.js": {
+   "read kept": 1
   },
   "layers/win32/quartz/colorspace.js": {
    "read handed": 1
@@ -285,8 +242,7 @@
    "read kept": 1
   },
   "layers/win32/windowscodecs/objects.js": {
-   "read handed": 2,
-   "read kept": 2
+   "read kept": 1
   },
   "layers/win32/wininet/functions.js": {
    "read handed": 2

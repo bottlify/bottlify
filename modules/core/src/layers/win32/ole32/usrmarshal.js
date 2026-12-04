@@ -555,6 +555,7 @@ export function createUserMarshalFunctions(host){
                     fault(RPC_X_BAD_STUB_DATA);
                 }
                 const make = lent(host.gdi ? maker(host.gdi) : undefined, `${type}_UserUnmarshal`);
+                // A copy: the bits become the new metafile's own, as SetMetaFileBitsEx copies them.
                 setHandle(slot, make ? make(guest.snapshot(at + 16, length)) : 0);
                 return at + 16 + length;
             },
@@ -741,7 +742,7 @@ export function createUserMarshalFunctions(host){
                 {
                     fault(RPC_S_INVALID_BOUND);
                 }
-                const name = wideText(guest.snapshot(at + 20, (units - 1) * 2));
+                const name = wideText(guest.view(at + 20, (units - 1) * 2));
                 const format = host.clipboardFormats?.register(name) ?? 0;
                 if (format === 0)
                 {

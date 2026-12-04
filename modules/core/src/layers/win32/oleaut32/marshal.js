@@ -917,7 +917,9 @@ function createWire(side){
     };
 
     /**
-     * A stored value, taken out of memory.
+     * A stored value, taken out of memory. `bytes` may be a view of guest
+     * memory (`guest.view`): every path reads what it needs of them before it
+     * first waits, and what crosses is copied.
      *
      * @param {WireType} type @param {Uint8Array} bytes  The value as stored.
      * @param {WireContext} context
@@ -953,7 +955,7 @@ function createWire(side){
                 const to = /** @type {WireType} */ (type.to);
                 return at === 0
                     ? null
-                    : { value: await decode(to, guest.snapshot(at, size(to)), context) };
+                    : { value: await decode(to, guest.view(at, size(to)), context) };
             }
             case 'record': {
                 const record = recordIn(type, layout);
@@ -977,8 +979,8 @@ function createWire(side){
                 const elements = [];
                 for (let index = 0; index < count; index++)
                 {
-                    elements.push(await decode(to,
-                        guest.snapshot(at + index * size(to), size(to)), context));
+                    elements.push(await decode(to, guest.view(at + index * size(to), size(to)),
+                        context));
                 }
                 return elements;
             }
@@ -992,20 +994,18 @@ function createWire(side){
                 {
                     return null;
                 }
-                const head = guest.snapshot(at, DISPPARAMS.size);
-                const count = u32Of(head, DISPPARAMS.count);
-                const named = u32Of(head, DISPPARAMS.namedCount);
+                const count = guest.u32(at + DISPPARAMS.count);
+                const named = guest.u32(at + DISPPARAMS.namedCount);
+                const variants = guest.ptr(at);
+                const ids = guest.ptr(at + DISPPARAMS.named);
                 const args = [];
                 for (let index = 0; index < count; index++)
                 {
-                    args.push(await decodeVariant(
-                        guest.snapshot(pointerIn(head) + index * VARIANT, VARIANT),
+                    args.push(await decodeVariant(guest.view(variants + index * VARIANT, VARIANT),
                         context));
                 }
-                const ids = named === 0
-                    ? new Uint8Array(0)
-                    : guest.snapshot(pointerIn(head, DISPPARAMS.named), named * 4);
-                return { args, named: wordsOfBytes(ids) };
+                return { args, named: Array.from({ length: named }, (_, index)=>guest.u32(ids
+                    + index * 4)) };
             }
             default:
                 throw new Error(`cannot marshal ${type.why ?? type.kind}`);
@@ -1022,9 +1022,7 @@ function createWire(side){
         }
         if (vt & VT_ARRAY)
         {
-            const at = (vt & VT_BYREF)
-                ? pointerIn(guest.snapshot(pointerIn(bytes, 8), layout.pointer))
-                : pointerIn(bytes, 8);
+            const at = (vt & VT_BYREF) ? guest.ptr(pointerIn(bytes, 8)) : pointerIn(bytes, 8);
             return { vt, value: await decodeArray(at, context) };
         }
         if (base === VT_EMPTY || base === VT_NULL)
@@ -1043,7 +1041,7 @@ function createWire(side){
             // but the first, as COM hands it.
             const at = pointerIn(bytes, 8);
             return at === 0 ? { vt, value: null, absent: true }
-                : { vt, value: await decode(type, guest.snapshot(at, size(type)), context) };
+                : { vt, value: await decode(type, guest.view(at, size(type)), context) };
         }
         return { vt, value: await decode(type, bytes.subarray(8, 8 + size(type)), context) };
     };
@@ -1054,30 +1052,30 @@ function createWire(side){
         {
             return null;
         }
-        const head = guest.snapshot(at, SAFEARRAY.BOUNDS);
-        const dims = u16Of(head, 0);
-        const features = u16Of(head, 2);
-        const elementBytes = u32Of(head, 4);
+        const dims = guest.u16(at);
+        const features = guest.u16(at + 2);
+        const elementBytes = guest.u32(at + 4);
         const bounds = [];
         let count = 1;
         for (let index = 0; index < dims; index++)
         {
-            const bound = guest.snapshot(at + SAFEARRAY.BOUNDS + index * 8, 8);
-            bounds.push({ elements: u32Of(bound, 0), lower: u32Of(bound, 4) | 0 });
-            count *= u32Of(bound, 0);
+            const bound = at + SAFEARRAY.BOUNDS + index * 8;
+            bounds.push({ elements: guest.u32(bound), lower: guest.i32(bound + 4) });
+            count *= guest.u32(bound);
         }
         const vt = vartypeOfArray(features, elementBytes);
         const type = typeOfVartype(vt);
-        const data = pointerIn(head, SAFEARRAY.DATA);
+        const data = guest.ptr(at + SAFEARRAY.DATA);
         if (!type || type.kind === 'word')
         {
+            // A copy: the elements cross to the other side after the call that read them.
             return { vt, bounds, data: guest.snapshot(data, count * elementBytes) };
         }
         const elements = [];
         for (let index = 0; index < count; index++)
         {
-            elements.push(await decode(type,
-                guest.snapshot(data + index * elementBytes, elementBytes), context));
+            elements.push(await decode(type, guest.view(data + index * elementBytes, elementBytes),
+                context));
         }
         return { vt, bounds, elements };
     };
@@ -1239,9 +1237,8 @@ function createWire(side){
         {
             return 0;
         }
-        const head = guest.snapshot(at, SAFEARRAY.BOUNDS);
-        const data = pointerIn(head, SAFEARRAY.DATA);
-        const elementBytes = u32Of(head, 4);
+        const data = guest.ptr(at + SAFEARRAY.DATA);
+        const elementBytes = guest.u32(at + 4);
         if (wire.data)
         {
             guest.setBytes(data, wire.data);
@@ -1257,7 +1254,8 @@ function createWire(side){
 
     /**
      * Frees what a stored value owns. An interface whose reference already
-     * went with it (`transferred`) is left alone.
+     * went with it (`transferred`) is left alone. `bytes` may be a view of
+     * guest memory, read before the first wait as `decode` reads it.
      *
      * @param {WireType} type @param {Uint8Array} bytes
      * @param {WireContext} context @param {boolean} [transferred]
@@ -1292,18 +1290,20 @@ function createWire(side){
                     return;
                 }
                 const to = /** @type {WireType} */ (type.to);
-                await dispose(to, guest.snapshot(at, size(to)), context, transferred);
+                await dispose(to, guest.view(at, size(to)), context, transferred);
                 side.free(at);
                 return;
             }
-            case 'record':
-                for (const field of recordIn(type, layout).fields ?? [])
+            case 'record': {
+                // Its fields are taken before the first of them is waited on.
+                const fields = (recordIn(type, layout).fields ?? []).map(field=>({ type: field.type,
+                    stored: bytes.slice(field.offset, field.offset + size(field.type)) }));
+                for (const field of fields)
                 {
-                    await dispose(field.type,
-                        bytes.subarray(field.offset, field.offset + size(field.type)),
-                        context, transferred);
+                    await dispose(field.type, field.stored, context, transferred);
                 }
                 return;
+            }
             case 'array': {
                 if (at === 0)
                 {
@@ -1313,8 +1313,8 @@ function createWire(side){
                 const count = context.countOf(type.countFrom ?? -1);
                 for (let index = 0; index < count; index++)
                 {
-                    await dispose(to, guest.snapshot(at + index * size(to), size(to)),
-                        context, transferred);
+                    await dispose(to, guest.view(at + index * size(to), size(to)), context,
+                        transferred);
                 }
                 side.free(at);
                 return;
@@ -1352,15 +1352,16 @@ function createWire(side){
                 {
                     return;
                 }
-                const head = guest.snapshot(at, DISPPARAMS.size);
-                for (let index = 0; index < u32Of(head, DISPPARAMS.count); index++)
+                const count = guest.u32(at + DISPPARAMS.count);
+                const variants = guest.ptr(at);
+                const ids = guest.ptr(at + DISPPARAMS.named);
+                for (let index = 0; index < count; index++)
                 {
                     await dispose({ kind: 'variant' },
-                        guest.snapshot(pointerIn(head) + index * VARIANT, VARIANT),
-                        context, transferred);
+                        guest.view(variants + index * VARIANT, VARIANT), context, transferred);
                 }
-                side.free(pointerIn(head));
-                side.free(pointerIn(head, DISPPARAMS.named));
+                side.free(variants);
+                side.free(ids);
                 side.free(at);
                 return;
             }
@@ -1373,7 +1374,7 @@ function createWire(side){
     const disposeOwned = async context=>{
         for (const { type, address } of context.owned.splice(0))
         {
-            await dispose(type, guest.snapshot(address, size(type)), context);
+            await dispose(type, guest.view(address, size(type)), context);
             side.free(address);
         }
     };
@@ -1513,7 +1514,7 @@ export async function marshalRequest(side, method, args){
             layout));
         // A value passed by reference is read where the slot points.
         const at = byReference(parameter.type, layout)
-            ? guest.snapshot(layout.read(slot, 0), sizeOf(parameter.type, layout))
+            ? guest.view(layout.read(slot, 0), sizeOf(parameter.type, layout))
             : slot.subarray(0, sizeOf(parameter.type, layout));
         // A caller's array of results is a buffer, not a value: it crosses
         // as whether there is one, like a pointer that is only [out].
@@ -1629,7 +1630,7 @@ export async function marshalReply(side, method, request, call){
             reply[index] = await wire.decode(type, call.laid[index], context);
             continue;
         }
-        reply[index] = await wire.decode(to, guest.snapshot(at, sizeOf(to, layout)), context);
+        reply[index] = await wire.decode(to, guest.view(at, sizeOf(to, layout)), context);
     }
     for (const [index, parameter] of method.parameters.entries())
     {
@@ -1646,7 +1647,7 @@ export async function marshalReply(side, method, request, call){
                 else
                 {
                     await wire.dispose(/** @type {WireType} */ (type.to),
-                        guest.snapshot(at, sizeOf(/** @type {WireType} */ (type.to), layout)),
+                        guest.view(at, sizeOf(/** @type {WireType} */ (type.to), layout)),
                         context, true);
                     side.free(at);
                 }
@@ -1673,15 +1674,16 @@ export async function marshalReply(side, method, request, call){
 async function byrefValues(side, wire, at, context){
     const { layout } = wire;
     const { guest } = side;
-    const head = guest.snapshot(at, layout.dispParams.size);
+    const count = guest.u32(at + layout.dispParams.count);
+    const variants = guest.ptr(at);
     const updates = [];
-    for (let index = 0; index < u32Of(head, layout.dispParams.count); index++)
+    for (let index = 0; index < count; index++)
     {
-        const variant = guest.snapshot(layout.read(head, 0) + index * layout.variant,
-            layout.variant);
-        if (u16Of(variant, 0) & VT_BYREF)
+        const variant = variants + index * layout.variant;
+        if (guest.u16(variant) & VT_BYREF)
         {
-            updates.push({ index, value: await wire.decodeVariant(variant, context) });
+            updates.push({ index, value: await wire.decodeVariant(
+                guest.view(variant, layout.variant), context) });
         }
     }
     return updates;
@@ -1711,18 +1713,17 @@ export async function unmarshalReply(side, method, args, request, reply){
         }
         if (type.kind === 'dispparams')
         {
-            const head = guest.snapshot(at, layout.dispParams.size);
+            const variants = guest.ptr(at);
             for (const update of reply[index])
             {
-                const variant = guest.snapshot(layout.read(head, 0)
-                    + update.index * layout.variant, layout.variant);
-                const target = typeOfVartype(u16Of(variant, 0) & VT_TYPEMASK);
-                const cell = layout.read(variant, 8);
+                const variant = variants + update.index * layout.variant;
+                const target = typeOfVartype(guest.u16(variant) & VT_TYPEMASK);
+                const cell = guest.ptr(variant + 8);
                 if (!target || cell === 0 || update.value.absent)
                 {
                     continue;
                 }
-                await wire.dispose(target, guest.snapshot(cell, sizeOf(target, layout)), context);
+                await wire.dispose(target, guest.view(cell, sizeOf(target, layout)), context);
                 guest.setBytes(cell, await wire.encode(target, update.value.value, context));
             }
             continue;
@@ -1740,7 +1741,7 @@ export async function unmarshalReply(side, method, args, request, reply){
         const to = /** @type {WireType} */ (type.to);
         if ((parameter.flags & PARAMFLAG_FIN) !== 0)
         {
-            await wire.dispose(to, guest.snapshot(at, sizeOf(to, layout)), context);
+            await wire.dispose(to, guest.view(at, sizeOf(to, layout)), context);
         }
         guest.setBytes(at, await wire.encode(to, reply[index], context));
     }

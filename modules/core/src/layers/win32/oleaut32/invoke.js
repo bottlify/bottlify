@@ -458,7 +458,7 @@ export function createInvoker(host){
 
             if (wanted === VT_VARIANT)
             {
-                words.push(...wordsOf(guest.snapshot(argument, VARIANT_BYTES)));
+                words.push(...wordsOf(guest.view(argument, VARIANT_BYTES)));
                 continue;
             }
             if (wanted === VT_SAFEARRAY && (value.vt & VT_ARRAY) !== 0)
@@ -502,7 +502,7 @@ export function createInvoker(host){
             }
             if (retval !== null)
             {
-                const filled = variantOf(guest.snapshot(retval.at, SLOT_BYTES), retval.vt);
+                const filled = variantOf(guest.view(retval.at, SLOT_BYTES), retval.vt);
                 if (result !== 0 && filled !== null)
                 {
                     host.clearVariant(result);

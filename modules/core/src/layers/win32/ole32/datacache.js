@@ -22,7 +22,7 @@
  * or drawn, through gdi32.
  */
 
-import { GUID_NULL, formatGuid } from '../../../system/guid.js';
+import { GUID_NULL } from '../../../system/guid.js';
 import {
     FORMATETC, METAFILEPICT, STATDATA, STGMEDIUM, TYMED, DVASPECT_CONTENT,
 } from './oleutil.js';
@@ -358,8 +358,8 @@ export function createDataCaches(context){
             DIB_RGB_COLORS]);
         await gdi(thread, 'USER32.dll', 'ReleaseDC', [0, dc]);
         const dib = new Uint8Array(BITMAPINFOHEADER_BYTES + size);
-        dib.set(guest.snapshot(info, BITMAPINFOHEADER_BYTES), 0);
-        dib.set(guest.snapshot(buffer, size), BITMAPINFOHEADER_BYTES);
+        dib.set(guest.view(info, BITMAPINFOHEADER_BYTES), 0);
+        dib.set(guest.view(buffer, size), BITMAPINFOHEADER_BYTES);
         freeScratch();
         return dib;
     };
@@ -1317,7 +1317,7 @@ export function createDataCaches(context){
      */
     const load = async(state, storage, thread)=>{
         const stat = await util.storageClass(storage, thread);
-        state.clsid = stat.hr < 0 ? GUID_NULL : formatGuid(stat.clsid);
+        state.clsid = stat.hr < 0 ? GUID_NULL : stat.clsid;
         const picture = { [CLSID_PICTURE_DIB]: [CF_DIB, TYMED.HGLOBAL],
             [CLSID_PICTURE_METAFILE]: [CF_METAFILEPICT, TYMED.MFPICT],
             [CLSID_PICTURE_ENHMETAFILE]: [CF_ENHMETAFILE, TYMED.ENHMF] }[state.clsid];

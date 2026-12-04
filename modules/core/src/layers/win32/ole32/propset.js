@@ -811,6 +811,7 @@ export function createPropertySetFunctions(env){
         const fixed = FIXED_SIZE.get(vt);
         if (vt === VT.CLSID)
         {
+            // A copy: the value becomes the property set's own, kept past the call.
             return pointer === 0 ? null : { vt, value: guest.snapshot(pointer, 16) };
         }
         if (fixed !== undefined)
@@ -832,6 +833,7 @@ export function createPropertySetFunctions(env){
                     : decodeWide(guest.snapshot(pointer, Math.min(guest.u32(pointer - 4), MAX_TEXT))
                         .slice()) };
             case VT.BLOB:
+                // A copy: the blob becomes the property set's own, kept past the call.
                 return { vt, value: guest.snapshot(view.getUint32(12, true),
                     view.getUint32(8, true)) };
             case VT.CF: {
@@ -1147,7 +1149,7 @@ export function createPropertySetFunctions(env){
             [modified, created, accessed].forEach((pointer, index)=>{
                 if (pointer !== 0)
                 {
-                    times.set(guest.snapshot(pointer, 8), index * 8);
+                    times.set(guest.view(pointer, 8), index * 8);
                 }
             });
             return S_OK;
