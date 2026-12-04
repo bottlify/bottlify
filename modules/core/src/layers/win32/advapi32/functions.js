@@ -497,7 +497,8 @@ export function createRegistryFunctions(host){
             const length = guest.u32(address) & 0xffff;
             const buffer = guest.u32(address + 4);
             let text = '';
-            for (let at = 0; buffer !== 0 && at + 1 < (length & ~1); at += 2)
+            const end = buffer === 0 ? 0 : length & ~1;
+            for (let at = 0; at + 1 < end; at += 2)
             {
                 text += String.fromCharCode(guest.u16(buffer + at));
             }

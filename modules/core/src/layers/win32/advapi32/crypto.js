@@ -971,7 +971,7 @@ export function createCryptoFunctions(host){
                         key.permissions = guest.u32(data);
                         return 1;
                     case KP_SALT:
-                        // A copy: the provider keeps the salt past the call, as rsaenh does in its own memory.
+                        // A copy: the provider keeps the salt past the call, as rsaenh does.
                         key.salt = guest.snapshot(data, 11);
                         return 1;
                     case KP_SALT_EX:

@@ -2486,7 +2486,7 @@ export function createTokenFunctions(host){
                 }
                 const at = (index >>> 0) >= aces.length ? end
                     : (index >>> 0) === 0 ? ACL.HEADER : aces[(index >>> 0) - 1].next;
-                // In place, as RtlAddAce: the ACEs after the insertion point move up, then the list is copied in.
+                // In place, as RtlAddAce: the ACEs past it move up, then the list is copied in.
                 guest.copy(acl + at + size, acl + at, end - at);
                 guest.copy(acl + at, list, size);
                 guest.set16(acl + ACL.COUNT, aces.length + count);
