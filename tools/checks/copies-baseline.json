@@ -144,8 +144,7 @@
   },
   "layers/win32/d3dx9/effect.js": {
    "read branched": 1,
-   "read kept": 1,
-   "read stored": 2
+   "read stored": 1
   },
   "layers/win32/d3dx9/font.js": {
    "read stored": 1
@@ -165,9 +164,6 @@
   "layers/win32/devenum/devenum.js": {
    "read stored": 1
   },
-  "layers/win32/display/functions.js": {
-   "read handed": 1
-  },
   "layers/win32/dplayx/session.js": {
    "read branched": 2,
    "read stored": 2
@@ -183,8 +179,7 @@
    "read stored": 6
   },
   "layers/win32/gdi32/functions.js": {
-   "read branched": 2,
-   "read handed": 1,
+   "read branched": 3,
    "read stored": 10
   },
   "layers/win32/gdi32/metafiles.js": {
@@ -251,12 +246,10 @@
    "read stored": 1
   },
   "layers/win32/kernel32/process-memory.js": {
-   "read branched": 1,
-   "read handed": 1
+   "read branched": 2
   },
   "layers/win32/kernel32/process-policy.js": {
    "read branched": 2,
-   "read handed": 1,
    "read stored": 2
   },
   "layers/win32/kernel32/process.js": {
@@ -531,9 +524,6 @@
   },
   "process/controller.js": {
    "read stored": 1
-  },
-  "system/guid.js": {
-   "read handed": 1
   },
   "trace.js": {
    "read stored": 2

@@ -921,7 +921,7 @@ export function createDirect3D8Seam(
             {
                 return D3DERR_INVALIDCALL;
             }
-            const id = readGuid(memory, riid);
+            const id = readGuid(memory.guest, riid);
             if (surface.container)
             {
                 return queryAs(publisher, fields, surface.container,
@@ -1148,7 +1148,7 @@ export function createDirect3D8Seam(
                 return D3DERR_INVALIDCALL;
             }
             return queryAs(publisher, fields, volume.container, volumeTextureInterfaces,
-                readGuid(memory, riid), out);
+                readGuid(memory.guest, riid), out);
         },
         /** @param {any} volume @param {number[]} args */
         GetDesc: (volume, [out])=>writeVolumeDesc(volume, out),

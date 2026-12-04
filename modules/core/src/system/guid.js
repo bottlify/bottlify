@@ -124,13 +124,15 @@ export function canonicalGuid(text){
 }
 
 /**
- * @param {Pick<GuidMemory, 'readMemory'>} memory
+ * A GUID in guest memory, read where it lies.
+ *
+ * @param {{ view: (address: number, length: number) => Uint8Array }} port  the guest's
  * @param {number} address  A dword as a program passed it (a negative one is the
  *     same address read unsigned) or a whole address past 4 GiB.
  * @returns {string}
  */
-export function readGuid(memory, address){
-    return formatGuid(memory.readMemory(wholeAddress(address), GUID_SIZE));
+export function readGuid(port, address){
+    return formatGuid(port.view(wholeAddress(address), GUID_SIZE));
 }
 
 /**

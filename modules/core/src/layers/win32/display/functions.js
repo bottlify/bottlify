@@ -154,7 +154,13 @@ export const DWMAPI_ORDINALS = { 102: 'DwmEnableComposition' };
 /** @param {DisplayHost} host */
 export function createDwmapiFunctions(host){
     const { guest } = host;
-    /** What a program set, by window and attribute, read back as it was. @type {Map<string, Uint8Array>} */
+    /**
+     * What a program set, by window and attribute, read back as it was: DWM's
+     * own values, at most 64 bytes, kept as the bytes' numbers - nothing of the
+     * program's memory held a second time.
+     *
+     * @type {Map<string, number[]>}
+     */
     const set = new Map();
     return {
         /** Always on, as from Windows 8. */
@@ -194,12 +200,12 @@ export function createDwmapiFunctions(host){
                     return host.windowRect(hwnd >>> 0, out) ? S_OK : E_INVALIDARG;
                 }
                 const kept = set.get(`${hwnd >>> 0}:${which}`)
-                    ?? (which === DWMWA_CLOAKED ? dwordBytes(0) : null);
+                    ?? (which === DWMWA_CLOAKED ? [...dwordBytes(0)] : null);
                 if (!kept || (size >>> 0) < kept.length)
                 {
                     return E_INVALIDARG;
                 }
-                guest.setBytes(out, kept);
+                kept.forEach((byte, at)=>guest.set8(out + at, byte));
                 return S_OK;
             },
         },
@@ -214,8 +220,8 @@ export function createDwmapiFunctions(host){
                 {
                     return E_INVALIDARG;
                 }
-                set.set(`${hwnd >>> 0}:${attribute >>> 0}`,
-                    guest.snapshot(value, Math.min(size >>> 0, 64)));
+                set.set(`${hwnd >>> 0}:${attribute >>> 0}`, Array.from(
+                    { length: Math.min(size >>> 0, 64) }, (_, at)=>guest.u8(value + at)));
                 return S_OK;
             },
         },
