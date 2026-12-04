@@ -281,6 +281,7 @@ test('an answer to another executor moves its state between the two blocks, thro
             process.writeReg32('esp', 0x300000);
             process.writeReg32('eip', CODE);
         });
+        /** @param {any} source @param {number} [offset] */
         typed.set = function(source, offset){
             // A state block's length: the link's own words cross too, as they must.
             if ((source?.buffer instanceof SharedArrayBuffer)

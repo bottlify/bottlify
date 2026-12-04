@@ -95,11 +95,13 @@ test('an addition is written behind the record in the cache, the record not copi
         let out = 0;
         const typed = Object.getPrototypeOf(Uint8Array).prototype;
         const { slice, set } = typed;
+        /** @param {any[]} args */
         typed.slice = function(...args){
             const copy = slice.apply(this, args);
             out += this.buffer instanceof SharedArrayBuffer ? copy.byteLength : 0;
             return copy;
         };
+        /** @param {any} source @param {number} [offset] */
         typed.set = function(source, offset){
             const fromShared = source?.buffer instanceof SharedArrayBuffer;
             if (fromShared && !(this.buffer instanceof SharedArrayBuffer))
