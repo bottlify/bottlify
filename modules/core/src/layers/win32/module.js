@@ -2558,6 +2558,8 @@ export function createWin32Module(){
             const winmm = createWinmmFunctions({
                 timers: mmTimers,
                 guest,
+                allocate: bytes=>heap.allocate(bytes),
+                free: address=>heap.free(address),
                 // A film MCI opens is played as a filter graph plays one: the
                 // same decoder, clock, window and presenter.
                 film: ()=>quartz.film(),

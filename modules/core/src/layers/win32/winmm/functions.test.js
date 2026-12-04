@@ -860,10 +860,20 @@ test('PlaySound plays a WAVE image from memory, loops it, and null stops it', as
     /** @type {string[]} */
     const diverged = [];
     const mixer = createMixer({ made: soundMemory(), sampleRate: 48000 });
+    /** The heap blocks handed out and not given back, by address: their sizes. */
+    const live = new Map();
+    let next = 0x8000;
     const wave = /** @type {any} */ (createWinmmFunctions({
         guest: guestOver(memory),
         now: ()=>0,
         output: ()=>mixer,
+        allocate: bytes=>{
+            const at = next;
+            next += (bytes + 15) & ~15;
+            live.set(at, bytes);
+            return at;
+        },
+        free: at=>void live.delete(at),
         /** @param {string} api @param {string} detail */
         divergence: (api, detail)=>diverged.push(`${api}: ${detail}`),
     }));
@@ -882,6 +892,10 @@ test('PlaySound plays a WAVE image from memory, loops it, and null stops it', as
 
     assert.equal(winmm.PlaySoundA.handler([0x800, 0, 0x0001 | 0x0004 | 0x0008]), 1);
     assert.equal(mixer.diagnostics().tracks, 1);
+    // The samples kept while they play are a block of the heap, not a host copy.
+    const kept = [...live].find(([, size])=>size === 32);
+    assert.ok(kept, 'the samples in a block of the heap');
+    assert.ok(memory.subarray(kept[0], kept[0] + 32).every(byte=>byte === 0x40));
     const speaker = await deviceOf(mixer);
     for (let turn = 0; turn < 8; turn++)
     {
@@ -894,6 +908,7 @@ test('PlaySound plays a WAVE image from memory, loops it, and null stops it', as
 
     assert.equal(winmm.PlaySoundA.handler([0, 0, 0]), 1);
     assert.equal(mixer.diagnostics().tracks, 0, 'null stops what is playing');
+    assert.equal(live.has(kept[0]), false, 'and gives its samples back');
 
     assert.equal(winmm.PlaySoundA.handler([0x800, 0, 0x00020000]), 0);
     assert.equal(diverged.length, 1, 'a file is refused out loud, not silently');
