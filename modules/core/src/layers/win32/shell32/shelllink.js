@@ -288,6 +288,7 @@ function readList(host, list){
         }
         length += item;
     }
+    // A copy: the link keeps the list past the call.
     return guest.snapshot(list, length + 2);
 }
 
@@ -795,15 +796,14 @@ function createShellLink(host){
             {
                 return E_INVALIDARG;
             }
-            const header = guest.snapshot(block, 8);
-            const view = new DataView(header.slice().buffer);
-            const size = view.getUint32(0, true);
-            const signature = view.getUint32(4, true);
+            const size = guest.u32(block);
+            const signature = guest.u32(block + 4);
             if (size < 8)
             {
                 return E_INVALIDARG;
             }
             state.blocks = [...state.blocks.filter(known=>(known.signature >>> 0) !== signature),
+                // A copy: the link keeps the block past the call.
                 { signature, bytes: guest.snapshot(block, size) }];
             state.dirty = true;
             return S_OK;

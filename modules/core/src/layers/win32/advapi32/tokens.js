@@ -864,18 +864,21 @@ export function createTokenFunctions(host){
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
-            const head = guest.snapshot(sid, 8);
-            if (head[0] !== 1 || head[1] > 15)
+            const count = guest.u8(sid + 1);
+            if (guest.u8(sid) !== 1 || count > 15)
             {
                 return fail(ERROR_INVALID_PARAMETER);
             }
-            const body = guest.snapshot(sid, 8 + 4 * head[1]);
-            const view = new DataView(body.buffer, body.byteOffset, body.length);
-            const authority = view.getUint16(2) * 2 ** 32 + view.getUint32(4);
-            let text = `S-1-${authority >= 2 ** 32 ? `0x${authority.toString(16)}` : authority}`;
-            for (let at = 0; at < head[1]; at++)
+            // The identifier authority is six bytes, big-endian.
+            let authority = 0;
+            for (let at = 2; at < 8; at++)
             {
-                text += `-${view.getUint32(8 + at * 4, true)}`;
+                authority = authority * 256 + guest.u8(sid + at);
+            }
+            let text = `S-1-${authority >= 2 ** 32 ? `0x${authority.toString(16)}` : authority}`;
+            for (let at = 0; at < count; at++)
+            {
+                text += `-${guest.u32(sid + 8 + at * 4)}`;
             }
             const memory = encodeText(text, wide);
             const block = host.allocate(memory.length);
@@ -1066,10 +1069,9 @@ export function createTokenFunctions(host){
         {
             return null;
         }
-        const head = guest.snapshot(sid, 2);
-        return head[0] === 1 && head[1] <= 15 ? guest.snapshot(sid,
-            8 + 4 * head[1])
-            : null;
+        const count = guest.u8(sid + 1);
+        // A copy: the SID is kept in a token, an ACE list or a descriptor past the call.
+        return guest.u8(sid) === 1 && count <= 15 ? guest.snapshot(sid, 8 + 4 * count) : null;
     };
 
     /**
@@ -1084,9 +1086,8 @@ export function createTokenFunctions(host){
         {
             return null;
         }
-        const head = guest.snapshot(descriptor, 4);
-        return head[SD.REVISION] === SECURITY_DESCRIPTOR_REVISION
-            && ((head[2] | head[3] << 8) & SE_SELF_RELATIVE) === 0 ? descriptor >>> 0 : null;
+        return guest.u8(descriptor + SD.REVISION) === SECURITY_DESCRIPTOR_REVISION
+            && (guest.u16(descriptor + 2) & SE_SELF_RELATIVE) === 0 ? descriptor >>> 0 : null;
     };
 
     /**
@@ -1104,7 +1105,7 @@ export function createTokenFunctions(host){
             return null;
         }
         const at = wholeAddress(descriptor);
-        if (guest.snapshot(at, 1)[0] !== SECURITY_DESCRIPTOR_REVISION)
+        if (guest.u8(at) !== SECURITY_DESCRIPTOR_REVISION)
         {
             return null;
         }
@@ -1123,7 +1124,7 @@ export function createTokenFunctions(host){
     const aclLength = acl=>(acl === 0 ? 0 : guest.u16(acl + ACL.SIZE));
 
     /** @param {number} sid */
-    const sidLength = sid=>(sid === 0 ? 0 : 8 + 4 * guest.snapshot(sid, 2)[1]);
+    const sidLength = sid=>(sid === 0 ? 0 : 8 + 4 * guest.u8(sid + 1));
 
     /**
      * GetSecurityDescriptorOwner and Group: the SID's pointer, and whether
@@ -1220,13 +1221,12 @@ export function createTokenFunctions(host){
      *             at: number, next: number }[] | null}
      */
     const acesOf = acl=>{
-        const head = guest.snapshot(acl, ACL.HEADER);
-        if (!ACL_REVISIONS.has(head[ACL.REVISION]))
+        if (!ACL_REVISIONS.has(guest.u8(acl + ACL.REVISION)))
         {
             return null;
         }
-        const size = head[ACL.SIZE] | head[ACL.SIZE + 1] << 8;
-        const count = head[ACL.COUNT] | head[ACL.COUNT + 1] << 8;
+        const size = guest.u16(acl + ACL.SIZE);
+        const count = guest.u16(acl + ACL.COUNT);
         const aces = [];
         let at = ACL.HEADER;
         for (let index = 0; index < count; index++)
@@ -1235,14 +1235,13 @@ export function createTokenFunctions(host){
             {
                 return null;
             }
-            const ace = guest.snapshot(acl + at, 4);
-            const aceSize = ace[2] | ace[3] << 8;
+            const aceSize = guest.u16(acl + at + 2);
             if (aceSize < 8 || at + aceSize > size)
             {
                 return null;
             }
-            const type = ace[0];
-            const flags = ace[1];
+            const type = guest.u8(acl + at);
+            const flags = guest.u8(acl + at + 1);
             const mask = guest.u32(acl + at + 4);
             const sid = type <= SYSTEM_ALARM_ACE_TYPE ? sidAt((acl >>> 0) + at + 8) : null;
             aces.push({ type, flags, mask, sid, at, next: at + aceSize });
@@ -1292,9 +1291,9 @@ export function createTokenFunctions(host){
      * @param {number} acl @param {number} revision
      */
     const raiseRevision = (acl, revision)=>{
-        if ((revision >>> 0) > guest.snapshot(acl, 1)[0] && (revision >>> 0) <= 0xff)
+        if ((revision >>> 0) > guest.u8(acl) && (revision >>> 0) <= 0xff)
         {
-            guest.setBytes(acl, new Uint8Array([revision >>> 0]));
+            guest.set8(acl, revision >>> 0);
         }
     };
 
@@ -1604,7 +1603,7 @@ export function createTokenFunctions(host){
                 {
                     return ERROR_INVALID_ACL;
                 }
-                revision = guest.snapshot(old, 1)[0];
+                revision = guest.u8(old);
                 for (const ace of aces)
                 {
                     const bytes = guest.snapshot(old + ace.at,
@@ -2470,11 +2469,10 @@ export function createTokenFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const added = guest.snapshot(list, size);
                 let count = 0;
                 for (let at = 0; at < size; count++)
                 {
-                    const aceSize = added[at + 2] | added[at + 3] << 8;
+                    const aceSize = at + 4 > size ? 0 : guest.u16(list + at + 2);
                     if (aceSize < 8 || at + aceSize > size)
                     {
                         return fail(ERROR_INVALID_PARAMETER);
@@ -2488,9 +2486,9 @@ export function createTokenFunctions(host){
                 }
                 const at = (index >>> 0) >= aces.length ? end
                     : (index >>> 0) === 0 ? ACL.HEADER : aces[(index >>> 0) - 1].next;
-                const moved = guest.snapshot(acl + at, end - at);
-                guest.setBytes(acl + at, added);
-                guest.setBytes(acl + at + size, moved);
+                // In place, as RtlAddAce: the ACEs past it move up, then the list is copied in.
+                guest.copy(acl + at + size, acl + at, end - at);
+                guest.copy(acl + at, list, size);
                 guest.set16(acl + ACL.COUNT, aces.length + count);
                 raiseRevision(acl, revision);
                 return 1;
@@ -2541,9 +2539,7 @@ export function createTokenFunctions(host){
                 }
                 const gone = aces[index >>> 0];
                 const end = aces[aces.length - 1].next;
-                const moved = guest.snapshot(acl + gone.next,
-                    end - gone.next);
-                guest.setBytes(acl + gone.at, moved);
+                guest.copy(acl + gone.at, acl + gone.next, end - gone.next);
                 guest.set16(acl + ACL.COUNT, aces.length - 1);
                 return 1;
             },
@@ -3178,12 +3174,16 @@ export function createTokenFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const left = guest.snapshot(first, 8);
-                const length = 8 + 4 * left[1];
-                const whole = guest.snapshot(first, length);
-                const other = guest.snapshot(second, length);
+                const length = 8 + 4 * guest.u8(first + 1);
                 host.setLastError(ERROR_SUCCESS);
-                return whole.every((byte, at)=>byte === other[at]) ? 1 : 0;
+                for (let at = 0; at < length; at++)
+                {
+                    if (guest.u8(first + at) !== guest.u8(second + at))
+                    {
+                        return 0;
+                    }
+                }
+                return 1;
             },
         },
 
@@ -3330,13 +3330,12 @@ export function createTokenFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const length = 8 + 4 * guest.snapshot(source, 2)[1];
+                const length = 8 + 4 * guest.u8(source + 1);
                 if ((room >>> 0) < length)
                 {
                     return fail(ERROR_INSUFFICIENT_BUFFER);
                 }
-                guest.setBytes(destination, guest.snapshot(source,
-                    length));
+                guest.copy(destination, source, length);
                 return 1;
             },
         },
@@ -3376,7 +3375,7 @@ export function createTokenFunctions(host){
         GetLengthSid: {
             sig: 'DWORD GetLengthSid(PSID pSid)',
             /** @param {number[]} args */
-            handler: ([sid])=>8 + 4 * guest.snapshot(sid, 2)[1],
+            handler: ([sid])=>8 + 4 * guest.u8(sid + 1),
         },
 
         /**
@@ -3391,8 +3390,7 @@ export function createTokenFunctions(host){
                 {
                     return 0;
                 }
-                const head = guest.snapshot(sid, 2);
-                return head[0] === 1 && head[1] <= 8 ? 1 : 0;
+                return guest.u8(sid) === 1 && guest.u8(sid + 1) <= 8 ? 1 : 0;
             },
         },
 
@@ -3413,8 +3411,8 @@ export function createTokenFunctions(host){
                 {
                     return fail(ERROR_INVALID_PARAMETER);
                 }
-                const length = 8 + 4 * guest.snapshot(sid, 2)[1];
-                const member = isTokenMember(guest.snapshot(sid, length));
+                const length = 8 + 4 * guest.u8(sid + 1);
+                const member = isTokenMember(guest.view(sid, length));
                 guest.setBytes(out, new Uint8Array([member ? 1 : 0, 0, 0, 0]));
                 return 1;
             },

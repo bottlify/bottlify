@@ -272,7 +272,7 @@ export function createAssociations(host){
         {
             return null;
         }
-        return { value: text(guest.snapshot(scratch + 0x200, 0x200)),
+        return { value: text(guest.view(scratch + 0x200, 0x200)),
             expand: type === REG_EXPAND_SZ };
     });
 
@@ -289,7 +289,7 @@ export function createAssociations(host){
     /** @param {string} path @returns {string | null} its first subkey */
     const firstSubkey = path=>withKey(path, (key, scratch)=>(call('RegEnumKeyA',
         [key, 0, scratch + 0x200, 0x100]) === ERROR_SUCCESS
-        ? text(guest.snapshot(scratch + 0x200, 0x100)) : null));
+        ? text(guest.view(scratch + 0x200, 0x100)) : null));
 
     /**
      * The command a verb of a class runs, and the verb found: the one asked

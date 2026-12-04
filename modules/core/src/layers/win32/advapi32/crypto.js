@@ -325,6 +325,15 @@ export function createCryptoFunctions(host){
         return object && object.kind === 'key' ? object : null;
     };
 
+    /**
+     * The stream cipher run over the caller's buffer where it lies, a chunk at
+     * a time through the write path.
+     *
+     * @param {StreamCipher} stream @param {number} data @param {number} length
+     */
+    const cipherInPlace = (stream, data, length)=>guest.setMade(data, length,
+        (chunk, offset)=>void stream.transform(guest.view(data + offset, chunk.length), chunk));
+
 
     /**
      * Fills a caller buffer, honouring the size-query convention: a NULL
@@ -668,7 +677,7 @@ export function createCryptoFunctions(host){
                 return fail(ERROR_INVALID_PARAMETER);
             }
             const value = hashValue(hash);
-            const recovered = bigIntToBe(modPow(leToBigInt(guest.snapshot(signature, len)),
+            const recovered = bigIntToBe(modPow(leToBigInt(guest.view(signature, len)),
                 pub.rsa.e, pub.rsa.n), len);
             /** @param {boolean} noOid */
             const matches = noOid=>{
@@ -962,6 +971,7 @@ export function createCryptoFunctions(host){
                         key.permissions = guest.u32(data);
                         return 1;
                     case KP_SALT:
+                        // A copy: the provider keeps the salt past the call, as rsaenh does.
                         key.salt = guest.snapshot(data, 11);
                         return 1;
                     case KP_SALT_EX:
@@ -1092,7 +1102,7 @@ export function createCryptoFunctions(host){
                 const len = length >>> 0;
                 if (len > 0)
                 {
-                    hash.digest.update(guest.snapshot(data, len));
+                    hash.digest.update(guest.view(data, len));
                 }
                 return 1;
             },
@@ -1159,6 +1169,7 @@ export function createCryptoFunctions(host){
                 {
                     return fail(NTE_BAD_HASH_STATE);
                 }
+                // A copy: the hash keeps the value it is set to past the call.
                 hash.value = guest.snapshot(data, hash.size);
                 return 1;
             },
@@ -1365,12 +1376,12 @@ export function createCryptoFunctions(host){
                     }
                     if (len > 0)
                     {
-                        hash.digest.update(guest.snapshot(data, len));
+                        hash.digest.update(guest.view(data, len));
                     }
                 }
                 if (len > 0)
                 {
-                    guest.setBytes(data, key.stream.transform(guest.snapshot(data, len)));
+                    cipherInPlace(key.stream, data, len);
                 }
                 guest.set32(sizePointer, len);
                 if ((final >>> 0) !== 0)
@@ -1410,8 +1421,7 @@ export function createCryptoFunctions(host){
                 }
                 if (len > 0)
                 {
-                    const plain = key.stream.transform(guest.snapshot(data, len));
-                    guest.setBytes(data, plain);
+                    cipherInPlace(key.stream, data, len);
                     if ((hashHandle >>> 0) !== 0)
                     {
                         const hash = asHash(hashHandle);
@@ -1423,7 +1433,7 @@ export function createCryptoFunctions(host){
                         {
                             return fail(NTE_BAD_HASH_STATE);
                         }
-                        hash.digest.update(plain);
+                        hash.digest.update(guest.view(data, len));
                     }
                 }
                 guest.set32(sizePointer, len);
@@ -1507,7 +1517,8 @@ export function createCryptoFunctions(host){
                 {
                     return fail(NTE_BAD_DATA);
                 }
-                const blob = guest.snapshot(data, len);
+                // Read where it lies: what is kept of it (a session key's value) is sliced out.
+                const blob = guest.view(data, len);
                 const type = blob[0];
                 const version = blob[1];
                 const aiKeyAlg = readU32LE(blob, 4);

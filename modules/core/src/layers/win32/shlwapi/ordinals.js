@@ -17,7 +17,7 @@
 
 import { encodeAnsi } from '../kernel32/locale.js';
 import { GUID_NULL, parseGuid } from '../../../system/guid.js';
-import { dwordBytes, u32Of } from './text.js';
+import { dwordBytes } from './text.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 import { signed } from '../../../system/signature.js';
@@ -295,11 +295,11 @@ export function createOrdinalFunctions(host){
      * @param {number} info
      */
     const fdsa = info=>{
-        const bytes = guest.snapshot(wholeAddress(info), 16);
+        const at = wholeAddress(info);
         return {
-            count: u32Of(bytes, FDSA.count), mem: u32Of(bytes, FDSA.mem), room: u32Of(bytes,
-                FDSA.room),
-            inc: bytes[FDSA.inc], size: bytes[FDSA.size], flags: bytes[FDSA.flags],
+            count: guest.u32(at + FDSA.count), mem: guest.u32(at + FDSA.mem),
+            room: guest.u32(at + FDSA.room), inc: guest.u8(at + FDSA.inc),
+            size: guest.u8(at + FDSA.size), flags: guest.u8(at + FDSA.flags),
         };
     };
 
@@ -768,7 +768,7 @@ export function createOrdinalFunctions(host){
                     {
                         return status;
                     }
-                    const type = guest.snapshot(out, 2)[0] | guest.snapshot(out, 2)[1] << 8;
+                    const type = guest.u16(out);
                     if (type !== VT_I4 || (type & VT_BYREF) !== 0)
                     {
                         return DISP_E_BADVARTYPE;
@@ -799,7 +799,7 @@ export function createOrdinalFunctions(host){
                         [mapping, FILE_MAP_ALL_ACCESS, 0, 0, 0])) >>> 0;
                     if (view)
                     {
-                        guest.setBytes(view, guest.snapshot(wholeAddress(data), size >>> 0));
+                        guest.copy(view, wholeAddress(data), size >>> 0);
                         await kernel32('UnmapViewOfFile', [view]);
                     }
                 }
@@ -950,10 +950,9 @@ export function createOrdinalFunctions(host){
                 // Read as the arrays they are: one past what is mapped faults
                 // at once, as Windows' walk would when it got there.
                 const count = Math.max(0, length | 0);
-                const list = new DataView(guest.snapshot(wholeAddress(keys), count * 4).buffer);
                 for (let at = 0; at < count; at++)
                 {
-                    if (list.getInt32(at * 4, true) === (key | 0))
+                    if (guest.i32(wholeAddress(keys) + at * 4) === (key | 0))
                     {
                         return guest.u32(values + at * 4) | 0;
                     }
@@ -1021,7 +1020,7 @@ export function createOrdinalFunctions(host){
                     {
                         return -1;
                     }
-                    guest.setBytes(grown, guest.snapshot(mem, state.count * state.size));
+                    guest.copy(grown, mem, state.count * state.size);
                     if ((state.flags & FDSA_FLAG_OWN) !== 0)
                     {
                         await kernel32('LocalFree', [mem]);
@@ -1029,13 +1028,11 @@ export function createOrdinalFunctions(host){
                     mem = grown;
                     guest.set32(info + FDSA.mem, mem);
                     guest.set32(info + FDSA.room, room);
-                    guest.setBytes(info + FDSA.flags, Uint8Array.of(state.flags | FDSA_FLAG_OWN));
+                    guest.set8(info + FDSA.flags, state.flags | FDSA_FLAG_OWN);
                 }
-                const tail = guest.snapshot(mem + at * state.size,
+                guest.copy(mem + (at + 1) * state.size, mem + at * state.size,
                     (state.count - at) * state.size);
-                guest.setBytes(mem + (at + 1) * state.size, tail);
-                guest.setBytes(mem + at * state.size,
-                    guest.snapshot(wholeAddress(block), state.size));
+                guest.copy(mem + at * state.size, wholeAddress(block), state.size);
                 guest.set32(info + FDSA.count, state.count + 1);
                 return at;
             },
@@ -1052,9 +1049,8 @@ export function createOrdinalFunctions(host){
                     return 0;
                 }
                 const at = wholeAddress(where);
-                const tail = guest.snapshot(state.mem + (at + 1) * state.size,
+                guest.copy(state.mem + at * state.size, state.mem + (at + 1) * state.size,
                     (state.count - at - 1) * state.size);
-                guest.setBytes(state.mem + at * state.size, tail);
                 guest.set32(info + FDSA.count, state.count - 1);
                 return 1;
             },

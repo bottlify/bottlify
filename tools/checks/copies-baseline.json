@@ -39,41 +39,11 @@
    "read handed": 1,
    "read kept": 1
   },
-  "layers/win32/advapi32/cred.js": {
-   "read handed": 1
-  },
   "layers/win32/advapi32/crypto.js": {
-   "read handed": 5,
    "read kept": 3
-  },
-  "layers/win32/advapi32/descriptors.js": {
-   "read indexed": 1
-  },
-  "layers/win32/advapi32/eventlog.js": {
-   "read indexed": 1
-  },
-  "layers/win32/advapi32/functions.js": {
-   "read handed": 2
   },
   "layers/win32/advapi32/named-security.js": {
    "read kept": 1
-  },
-  "layers/win32/advapi32/perf.js": {
-   "read handed": 4
-  },
-  "layers/win32/advapi32/security.js": {
-   "read handed": 3,
-   "read indexed": 2
-  },
-  "layers/win32/advapi32/tokens.js": {
-   "read handed": 2,
-   "read indexed": 7
-  },
-  "layers/win32/advpack/functions.js": {
-   "read handed": 1
-  },
-  "layers/win32/bcrypt/functions.js": {
-   "read handed": 1
   },
   "layers/win32/cabinet/fci.js": {
    "read handed": 2
@@ -179,7 +149,7 @@
    "read handed": 1
   },
   "layers/win32/msacm32/functions.js": {
-   "read handed": 2
+   "read handed": 1
   },
   "layers/win32/msdmo/functions.js": {
    "read handed": 1
@@ -291,12 +261,6 @@
    "read handed": 1
   },
   "layers/win32/setupapi/functions.js": {
-   "read handed": 2
-  },
-  "layers/win32/shell32/associations.js": {
-   "read handed": 2
-  },
-  "layers/win32/shell32/drop.js": {
    "read handed": 1
   },
   "layers/win32/shell32/extras.js": {
@@ -306,25 +270,6 @@
    "read kept": 1
   },
   "layers/win32/shlwapi/datablocks.js": {
-   "read handed": 3
-  },
-  "layers/win32/shlwapi/ordinals.js": {
-   "read handed": 4,
-   "read indexed": 2
-  },
-  "layers/win32/shlwapi/registry.js": {
-   "read handed": 2
-  },
-  "layers/win32/shlwapi/strings.js": {
-   "read handed": 1
-  },
-  "layers/win32/shlwapi/unknown.js": {
-   "read handed": 3
-  },
-  "layers/win32/shlwapi/url.js": {
-   "read handed": 1
-  },
-  "layers/win32/shlwapi/uskey.js": {
    "read handed": 1
   },
   "layers/win32/steamclient/functions.js": {

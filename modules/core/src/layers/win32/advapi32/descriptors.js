@@ -82,9 +82,8 @@ export function createDescriptorCodec(guest){
         {
             return null;
         }
-        const head = guest.snapshot(sid, 2);
-        return head[0] === 1 && head[1] <= 15
-            ? guest.snapshot(sid, 8 + 4 * head[1]) : null;
+        const count = guest.u8(sid + 1);
+        return guest.u8(sid) === 1 && count <= 15 ? guest.snapshot(sid, 8 + 4 * count) : null;
     };
 
     /** An ACL in guest memory, its whole size as its header gives it. @param {number} acl */
@@ -139,7 +138,7 @@ export function createDescriptorCodec(guest){
      * @param {number} descriptor @returns {DescriptorParts | null}
      */
     const partsOf = descriptor=>{
-        if ((descriptor >>> 0) === 0 || guest.snapshot(descriptor, 1)[0] !== 1)
+        if ((descriptor >>> 0) === 0 || guest.u8(descriptor) !== 1)
         {
             return null;
         }

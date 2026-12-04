@@ -395,8 +395,9 @@ export function createShellExtras(host, parts){
                 {
                     return E_INVALIDARG;
                 }
+                const type = guest.u16(value);
+                // Copies: the store keeps the key and the value past the call.
                 const bytes = guest.snapshot(value, 16);
-                const type = bytes[0] | bytes[1] << 8;
                 const stored = { key: guest.snapshot(key, 20), bytes };
                 if (type === VT_LPWSTR)
                 {

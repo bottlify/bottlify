@@ -173,6 +173,7 @@ export function createRegistryHelpers(host){
                     return {
                         found: true,
                         type: guest.u32(scratch + 4),
+                        // A copy: the block is freed below, before the caller reads it.
                         data: size > 0 ? guest.snapshot(block, guest.u32(scratch + 8))
                             : new Uint8Array(0),
                     };
@@ -363,7 +364,7 @@ export function createRegistryHelpers(host){
                     }
                     return ERROR_MORE_DATA;
                 }
-                guest.setBytes(data, guest.snapshot(expanded, length * unit));
+                guest.copy(data, expanded, length * unit);
                 return ERROR_SUCCESS;
             }
             finally
@@ -424,8 +425,7 @@ export function createRegistryHelpers(host){
             if ((fallback >>> 0) !== 0 && (fallbackSize >>> 0) !== 0 && (sizeOut >>> 0) !== 0
                 && (data >>> 0) !== 0)
             {
-                guest.setBytes(data,
-                    guest.snapshot(wholeAddress(fallback), Math.min(fallbackSize >>> 0, room)));
+                guest.copy(data, wholeAddress(fallback), Math.min(fallbackSize >>> 0, room));
                 return ERROR_SUCCESS;
             }
             return ERROR_FILE_NOT_FOUND;

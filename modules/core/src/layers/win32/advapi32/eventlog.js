@@ -375,9 +375,9 @@ export function createEventLogFunctions(host){
                 const pointer = guest.u32(strings + at * 4);
                 texts.push(pointer === 0 ? '' : read(pointer, MAX_NAME));
             }
+            // Copies: the record keeps its SID and data past the call, as the log does.
             const sidBytes = (sid >>> 0) === 0 ? null
-                : guest.snapshot(sid, 8 + 4 * guest.snapshot(sid,
-                    2)[1]);
+                : guest.snapshot(sid, 8 + 4 * guest.u8(sid + 1));
             if ((type & 0xffff) === EVENTLOG_ERROR_TYPE)
             {
                 host.reportError?.(object.source, id >>> 0, texts);
@@ -1015,8 +1015,8 @@ export function createEventLogFunctions(host){
                     id[8] = (id[8] & 0x3f) | 0x80;
                     return id;
                 };
-                const given = ()=>guest.snapshot(pointer, 16).slice()
-                    ?? new Uint8Array(16);
+                // A copy: the thread keeps its activity id past the call.
+                const given = ()=>guest.snapshot(pointer, 16);
                 switch (code >>> 0)
                 {
                     case 1:

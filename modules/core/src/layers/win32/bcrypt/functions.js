@@ -179,7 +179,7 @@ export function createBcryptFunctions(host){
             data.fill(needed - length, length);
         }
         /** @type {Uint8Array} */
-        let chain = chained ? guest.snapshot(iv, AES_BLOCK)
+        let chain = chained ? guest.view(iv, AES_BLOCK)
             : new Uint8Array(AES_BLOCK);
         const out = new Uint8Array(needed);
         for (let at = 0; at < needed; at += AES_BLOCK)
@@ -364,7 +364,7 @@ export function createBcryptFunctions(host){
                 {
                     /** @type {Uint8Array} */
                     let key = !secretLength ? new Uint8Array(0)
-                        : guest.snapshot(secret, secretLength >>> 0);
+                        : guest.view(secret, secretLength >>> 0);
                     if (key.length > HASH_BLOCK)
                     {
                         const long = digestOf(opened.name);
@@ -395,7 +395,7 @@ export function createBcryptFunctions(host){
                 }
                 if ((length >>> 0) > 0)
                 {
-                    held.digest.update(guest.snapshot(input, length >>> 0));
+                    held.digest.update(guest.view(input, length >>> 0));
                 }
                 return STATUS_SUCCESS;
             },
@@ -512,6 +512,7 @@ export function createBcryptFunctions(host){
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
+                // A copy: the key keeps its secret past the call.
                 const secretBytes = guest.snapshot(secret, length);
                 const made = handle();
                 keys.set(made, { secret: secretBytes, aes: createAes(secretBytes),
@@ -589,15 +590,14 @@ export function createBcryptFunctions(host){
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
-                const blob = guest.snapshot(input, length);
-                const view = new DataView(blob.buffer);
-                const size = view.getUint32(8, true);
-                if (view.getUint32(0, true) !== KEY_DATA_BLOB_MAGIC || view.getUint32(4, true) !== 1
+                const size = guest.u32(input + 8);
+                if (guest.u32(input) !== KEY_DATA_BLOB_MAGIC || guest.u32(input + 4) !== 1
                     || KEY_DATA_BLOB_HEADER + size > length || ![16, 24, 32].includes(size))
                 {
                     return STATUS_INVALID_PARAMETER;
                 }
-                const secretBytes = blob.slice(KEY_DATA_BLOB_HEADER, KEY_DATA_BLOB_HEADER + size);
+                // A copy: the key keeps its secret past the call.
+                const secretBytes = guest.snapshot(input + KEY_DATA_BLOB_HEADER, size);
                 const made = handle();
                 keys.set(made, { secret: secretBytes, aes: createAes(secretBytes),
                     chaining: opened.chaining });
