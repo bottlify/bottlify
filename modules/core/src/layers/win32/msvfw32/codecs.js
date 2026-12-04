@@ -125,7 +125,8 @@ export const coloursOf = (/** @type {Header} */ header)=>(header.bitCount <= 8
  */
 function paletteOf(memory, header){
     const count = Math.min(coloursOf(header), 256);
-    return memory.snapshot(header.at + (header.size || HEADER_SIZE), count * 4);
+    // Read in place: every caller writes or decodes with it before the guest runs again.
+    return memory.view(header.at + (header.size || HEADER_SIZE), count * 4);
 }
 
 /**
@@ -537,6 +538,7 @@ const msrle = /** @type {Codec} */ ({
                         return ICERR_BADFORMAT;
                     }
                     const stride = strideOf(input.width, 8);
+                    // A copy: the frame is the next key's reference, kept past the call.
                     const bits = memory.snapshot(memory.ptr(first + C.lpInput),
                         stride * Math.abs(input.height));
                     const key = (flags & ICCOMPRESS_KEYFRAME) !== 0 || previous === null;

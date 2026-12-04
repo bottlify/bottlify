@@ -445,6 +445,8 @@ export function createIcm(host){
             width = source.width;
             height = source.height;
         }
+        // A copy: each try starts from the input header as it was, even where
+        // output and input are one block the tries write.
         const base = guest.snapshot(input, HEADER_SIZE);
         /** @param {number} w @param {number} h @param {number} bits @param {number} compression */
         const tryFormat = async(w, h, bits, compression)=>{
