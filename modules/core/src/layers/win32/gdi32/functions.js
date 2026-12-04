@@ -2327,7 +2327,8 @@ export function createGdiFunctions(host){
      *
      * @param {number} handle
      * @returns {{ size: number, read: () => Uint8Array,
-     *             write: (bytes: Uint8Array) => void } | null}
+     *             readInto: (address: number, length: number) => void,
+     *             writeFrom: (address: number, length: number) => void } | null}
      */
     const bitsOf = handle=>{
         const record = objects.get(handle);
@@ -2341,7 +2342,9 @@ export function createGdiFunctions(host){
         if (attributes.pixels)
         {
             const pixels = /** @type {Uint8Array} */ (attributes.pixels);
-            return { size, read: ()=>pixels, write: bytes=>pixels.set(bytes) };
+            return { size, read: ()=>pixels,
+                readInto: (address, length)=>guest.setBytes(address, pixels.subarray(0, length)),
+                writeFrom: (address, length)=>pixels.set(guest.view(address, length)) };
         }
         if ((attributes.section >>> 0) === 0)
         {
@@ -2361,10 +2364,32 @@ export function createGdiFunctions(host){
                 }
                 return bytes;
             },
-            write(bytes){
-                for (let y = 0; y * stride < bytes.length; y++)
+            // Row by row between the section and the program's bytes, guest to
+            // guest; a source over the section itself is read first whole, as the
+            // rows written would overwrite rows still to be read.
+            readInto(address, length){
+                for (let y = 0; y * stride < length; y++)
                 {
-                    guest.setBytes(rowAt(y), bytes.subarray(y * stride, (y + 1) * stride));
+                    guest.copy(address + y * stride, rowAt(y),
+                        Math.min(stride, length - y * stride));
+                }
+            },
+            writeFrom(address, length){
+                const first = rowAt(attributes.topDown ? 0 : attributes.height - 1);
+                const apart = address + length <= first
+                    || first + pitch * attributes.height <= address;
+                const from = apart ? null : guest.snapshot(address, length);
+                for (let y = 0; y * stride < length; y++)
+                {
+                    const n = Math.min(stride, length - y * stride);
+                    if (from)
+                    {
+                        guest.setBytes(rowAt(y), from.subarray(y * stride, y * stride + n));
+                    }
+                    else
+                    {
+                        guest.copy(rowAt(y), address + y * stride, n);
+                    }
                 }
             },
         };
@@ -3590,7 +3615,7 @@ export function createGdiFunctions(host){
                     return bits.size;
                 }
                 const wanted = (count | 0) < 0 ? bits.size : Math.min(count | 0, bits.size);
-                guest.setBytes(wholeAddress(out), bits.read().subarray(0, wanted));
+                bits.readInto(wholeAddress(out), wanted);
                 return wanted;
             },
         },
@@ -3605,8 +3630,7 @@ export function createGdiFunctions(host){
                     return 0;
                 }
                 const wanted = Math.min(count >>> 0, bits.size);
-                // A copy: a section's bits are written row by row and may overlap the source.
-                bits.write(guest.snapshot(wholeAddress(source), wanted));
+                bits.writeFrom(wholeAddress(source), wanted);
                 return wanted;
             },
         },

@@ -34,11 +34,14 @@ function processOf(protections, pointerSize = 4){
     const errors = [];
     /** @type {number[]} */
     const patched = [];
+    /** What the patcher was handed, each time. @type {Uint8Array[]} */
+    const handed = [];
     const memory = createProcessMemory({
         pointerSize,
         guest: guestOver(bytes),
         patchMemory: (address, data)=>{
             patched.push(address);
+            handed.push(data);
             bytes.set(data, address);
             return true;
         },
@@ -51,7 +54,8 @@ function processOf(protections, pointerSize = 4){
         setLastError: code=>errors.push(code),
     });
     const view = new DataView(bytes.buffer);
-    return { memory, bytes, errors, patched, view, native: /** @type {any} */ (memory)[VIRTUAL_MEMORY] };
+    return { memory, bytes, errors, patched, handed, view,
+        native: /** @type {any} */ (memory)[VIRTUAL_MEMORY] };
 }
 
 test('a page not committed, inaccessible or guarded ends what can be read, a read-only one writes',
@@ -211,4 +215,16 @@ test('a 64-bit process is told its counts whole, a SIZE_T eight bytes wide', ()=
     view.setBigUint64(count, 0xccccccccccccccccn, true);
     assert.equal(native.read([SELF, 0x100, 0x1100, 2, count]), 0);
     assert.equal(view.getBigUint64(count, true), 2n);
+});
+
+test('a write within the process hands the patcher the bytes where they lie, a copy only '
+    + 'where the two ranges overlap', ()=>{
+    const { native, bytes, handed } = processOf([PAGE_READWRITE, PAGE_READWRITE]);
+    bytes.set([1, 2, 3, 4, 5, 6, 7, 8], 0x100);
+    assert.equal(native.write([SELF, 0x800, 0x100, 8, 0x1000]), 0);
+    assert.equal(handed[0].buffer, bytes.buffer, 'the source itself, not a copy of it');
+    assert.deepEqual([...bytes.subarray(0x800, 0x808)], [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert.equal(native.write([SELF, 0x102, 0x100, 8, 0x1000]), 0);
+    assert.deepEqual([...bytes.subarray(0x102, 0x10a)], [1, 2, 3, 4, 5, 6, 7, 8],
+        'overlapping, moved as memmove would');
 });

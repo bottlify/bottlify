@@ -144,18 +144,22 @@ export function createProcessMemory(host){
         }
     };
 
-    /** @param {number} address @param {Uint8Array} bytes */
-    const store = (address, bytes)=>{
-        if (bytes.length === 0)
+    /**
+     * A write within this process: a move in its memory (memmove); a patch of
+     * code takes the bytes where they lie, or - only where the two ranges
+     * overlap and the patch would read what it has written - a copy of them.
+     *
+     * @param {number} to @param {number} from @param {number} length
+     */
+    const moveHere = (to, from, length)=>{
+        if (!host.patchMemory)
         {
+            guest.copy(to, from, length);
             return true;
         }
-        if (host.patchMemory)
-        {
-            return host.patchMemory(address, bytes);
-        }
-        guest.setBytes(address, bytes);
-        return true;
+        const apart = to + length <= from || from + length <= to;
+        return host.patchMemory(to, apart ? guest.view(from, length)
+            : guest.snapshot(from, length));
     };
 
     /**
@@ -165,12 +169,21 @@ export function createProcessMemory(host){
      * @param {number} base @param {number} buffer @param {number} count @param {number} read
      */
     const readHere = (base, buffer, count, read)=>{
-        const bytes = readable(base, count);
-        const room = bytes.length === 0 ? 0
-            : accessibleSpan(host.pageState, buffer, bytes.length, true);
-        if (room > 0)
+        // One memory, so a move within it (memmove), with no copy of the bytes.
+        const span = count === 0 ? 0 : accessibleSpan(host.pageState, base, count, false);
+        let room = span === 0 ? 0 : accessibleSpan(host.pageState, buffer, span, true);
+        try
         {
-            guest.setBytes(buffer, bytes.subarray(0, room));
+            if (room > 0)
+            {
+                guest.copy(buffer, base, room);
+            }
+        }
+        catch (e){
+            // Memory the page states call readable but the machine has not mapped:
+            // nothing read, as a read that faults.
+            void e;
+            room = 0;
         }
         writeCount(read, room);
         return room === count ? STATUS_SUCCESS : STATUS_PARTIAL_COPY;
@@ -206,8 +219,7 @@ export function createProcessMemory(host){
         // Up to the first page that cannot be written, unless the first page
         // is code WriteProcessMemory makes writable for the write.
         const room = lift && !open ? count : accessibleSpan(host.pageState, base, count, true);
-        // A copy: the write lands in this same memory and may overlap the buffer.
-        if (room > 0 && !store(base, guest.snapshot(buffer, room)))
+        if (room > 0 && !moveHere(base, buffer, room))
         {
             writeCount(written, 0);
             return STATUS_PARTIAL_COPY;
