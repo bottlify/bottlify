@@ -70,8 +70,15 @@ const MMU = USED + (1 << 18);
  * aligned in these 128 KiB from the RAM's start.
  */
 const NULL_FRAME = MMU + (1 << 18);
+/**
+ * Past the null frame, a byte per bucket of entries (`usedSlot`) that a region's
+ * function sets every time it is entered, the executor's own: the runtime reads
+ * and clears it (`evictCold`), and lets go a region not entered for `coldMs`
+ * while its module's other regions run.
+ */
+const ENTERED = NULL_FRAME + (1 << 17);
 /** The entry hash, last of the tables: its size is the layout's (`hashSlots`). */
-const HASH = NULL_FRAME + (1 << 17);
+const HASH = ENTERED + (1 << 18);
 
 export const Tables = Object.freeze({
     PAGE_FLAGS: 0,
@@ -97,6 +104,8 @@ export const Tables = Object.freeze({
     /** The entry's own bits: a delta is the entry less them. */
     MMU_BITS: 3,
     NULL_FRAME,
+    ENTERED,
+    ENTERED_SIZE: 1 << 18,
     HASH,
     /**
      * The entry hash's slots unless a layout says otherwise. A program of a

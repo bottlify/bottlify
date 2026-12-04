@@ -20,6 +20,7 @@
 import { TIER_SLOT, mathImports } from '../emit/region.js';
 import { buildHelpersModule } from '../emit/helpers.js';
 import { keyOf } from './entries.js';
+import { Tables, usedSlot } from './layout.js';
 import { createWeakInstances } from './weak-instances.js';
 import { sharedModulesOf } from './shared-modules.js';
 
@@ -206,13 +207,15 @@ export function createModules(state){
                 makeRoom(bytes);
                 const charged = keptInstances.has(instance) ? 0 : chargeFor(bytes);
                 held = { instance, bytes, records: new Set(), ran: rt.corkRetired,
-                    ranAt: rt.nowMs(), keepUntil: 0, charged,
+                    ranAt: rt.nowMs(), keepUntil: 0, charged, regions: 0,
                     entered: /** @type {WebAssembly.Global} */ (instance.exports.entered) };
                 heldModules.set(instance, held);
                 heldBytes += bytes;
             }
             held.records.add(record);
+            held.regions = Math.max(held.regions, held.records.size);
             record.held = held;
+            record.ranAt = rt.nowMs();
         }
     };
     /**
@@ -233,6 +236,29 @@ export function createModules(state){
                 held.ranAt = now;
             }
         }
+    };
+    /**
+     * Each held region marked as running now where its function was entered since
+     * the last look (`Tables.ENTERED`, this executor's, cleared as it is read). A
+     * bucket two regions share keeps both: one is kept a while longer, never let go
+     * while it runs.
+     */
+    const readRegionMarks = ()=>{
+        const now = rt.nowMs();
+        const marks = new Uint8Array(memory.buffer, layout.tables + Tables.ENTERED,
+            Tables.ENTERED_SIZE);
+        for (const held of heldModules.values())
+        {
+            for (const record of held.records)
+            {
+                const slot = usedSlot(record.entry);
+                if (marks[slot] !== 0)
+                {
+                    record.ranAt = now;
+                }
+            }
+        }
+        marks.fill(0);
     };
     /** A record out of its module, dropped or moved: the module is let go with its last.
      * @param {RegionRecord} record */
@@ -331,6 +357,21 @@ export function createModules(state){
      */
     const evict = held=>{
         const records = [...held.records];
+        letRegionsGo(records);
+        const key = instanceKeys.get(held.instance);
+        if (key !== undefined && batchInstances.get(key) === held.instance)
+        {
+            batchInstances.delete(key);
+        }
+        counts.evictions++;
+    };
+    /**
+     * Regions let go: they leave the entry hash and the table as `evict` says,
+     * their module with its last of them, and are brought back from the store.
+     *
+     * @param {RegionRecord[]} records
+     */
+    const letRegionsGo = records=>{
         for (const record of records)
         {
             const key = keyOf(record.entry, record.entryTop);
@@ -341,12 +382,6 @@ export function createModules(state){
             evictedKeys.set(key, (evictedKeys.get(key) ?? 0) + 1);
         }
         rt.unpublish(records);
-        const key = instanceKeys.get(held.instance);
-        if (key !== undefined && batchInstances.get(key) === held.instance)
-        {
-            batchInstances.delete(key);
-        }
-        counts.evictions++;
         counts.evictedRegions += records.length;
     };
 
@@ -369,6 +404,7 @@ export function createModules(state){
         sweptAt = now;
         sharedModules?.sweep(now, after);
         readMarks();
+        readRegionMarks();
         for (const held of [...heldModules.values()])
         {
             if (now - held.ranAt >= after)
@@ -376,6 +412,24 @@ export function createModules(state){
                 evict(held);
                 counts.evictedCold++;
                 counts.evictedColdBytes += held.bytes;
+                continue;
+            }
+            // A module another region of which runs: its regions not entered for
+            // `coldMs` go alone, and once those left are under half of what it
+            // held, they are relinked into a module of their own and it goes whole.
+            // A load's code in a batch beside one loop a level runs kept the batch.
+            const cold = [...held.records].filter(record=>now - (record.ranAt ?? now) >= after);
+            if (cold.length > 0)
+            {
+                letRegionsGo(cold);
+                counts.evictedColdRegions += cold.length;
+            }
+            if (held.records.size > 0 && held.records.size * 2 < held.regions
+                && held.relinking !== true)
+            {
+                held.relinking = true;
+                rt.relinkLater?.([...held.records]);
+                counts.relinkedLive += held.records.size;
             }
         }
     };

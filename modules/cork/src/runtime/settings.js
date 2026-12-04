@@ -103,7 +103,9 @@ export const SETTINGS = {
     coldMs: { kind: 'host', value: 10_000,
         doc: 'Milliseconds with none of a module\'s functions entered (by the host\'s loop or a'
             + ' tail call from another module) before it is let go to the store, brought back'
-            + ' from it if asked for again (0: never).' },
+            + ' from it if asked for again (0: never). A region not entered that long goes'
+            + ' alone while its module\'s others run; once those left are under half of the'
+            + ' module\'s regions they are relinked and the module goes.' },
     // A module the bound has no room for lets those gone longest without running
     // go until there is (`take` answers false where there is none).
     charge: { kind: 'host',

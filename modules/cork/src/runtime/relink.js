@@ -208,6 +208,17 @@ export function createRelink(state){
         return relinkChunk(chunk, store);
     };
 
+    /**
+     * Running regions to be gathered into modules of their own at the next steps,
+     * whatever a relink's schedule says: those left in a module most of whose
+     * regions went cold (`evictCold`), so the module goes once they have moved.
+     *
+     * @param {RegionRecord[]} records
+     */
+    const relinkLater = records=>{
+        relinkQueue = [...relinkQueue ?? [], ...chunksOf(records, settings.relinkRegions)];
+    };
+
     /** @param {RegionRecord[]} records @param {number} size @returns {RegionRecord[][]} */
     const chunksOf = (records, size)=>{
         /** @type {RegionRecord[][]} */
@@ -826,6 +837,7 @@ export function createRelink(state){
     return {
         copyPages,
         relinkStep,
+        relinkLater,
         readModules,
         profileAt,
         sampleCalls,

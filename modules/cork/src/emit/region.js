@@ -2108,6 +2108,9 @@ export class RegionEmitter {
         const used = usedAt(this.layout) + usedSlot(this.region.entry);
         this.b.i32const(used).load('i32_8u').op(0x45 /* i32.eqz */).if(EMPTY)
             .i32const(used).i32const(1).store('i32_8').end();
+        // And entered lately, the executor's own mark (`Tables.ENTERED`).
+        atTables(this.context, this.b).i32const(1).store('i32_8',
+            { offset: this.layout.tables + Tables.ENTERED + usedSlot(this.region.entry) });
         this.b.i32const(1).globalSet(this.context.entered);
         this.loadState(true);
         this.resetRun(true);
