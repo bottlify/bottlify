@@ -155,6 +155,14 @@ one run each, this VM, hardware adapter; renderer private commit / working set, 
 | one-ram db6704f23 | 1 910 / 1 447 | 1 333 / 1 285 |
 | the guest memory (one-ram) | 564 committed, 2 048 reserved | 512 committed, 512 reserved |
 
+Invalidated (2026-12-04): those one-ram runs did not play. On the stand every frame was black,
+the GPU refusing them (a GL vertex buffer made 4 bytes long, `gl-buffer:1023`); in the 512 MB
+bottle the guest's heap was refused, the run's cache holding 186 MiB of the same RAM and giving
+none back. Neither was in one-ram's runs before the cache moved into the guest's memory.
+Measured again with mmu 03d33128f merged, two runs each (MB): stand 1 945 / 1 864 and
+1 729 / 1 669, still black; 512 MB 1 355 / 1 276 and 1 304 / 1 221, still refused. mmu
+03d33128f: stand 1 904 / 1 640 and 1 771 / 1 536; 512 MB 1 821 / 1 583 and 1 981 / 1 706.
+
 One memory in the renderer (no Cellar memory beside it): the run's guest memory, Cellar's
 `openPages` in its first page, the keeper on `pageArena` of it, the main process's frames and
 tables pages of it, growing with what is given. Frames presented in the 400 s: 1 075 against
