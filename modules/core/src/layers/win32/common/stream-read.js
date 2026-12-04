@@ -36,7 +36,7 @@
 export function readToEnd(heap, read, { chunk, size = -1, limit = Infinity, shortEnds = false }){
     const most = size >= 0 ? size : limit;
     let room = Math.max(1, size >= 0 ? size : Math.min(chunk, limit));
-    let at = heap.allocate(room) >>> 0;
+    let at = heap.allocate(room);
     if (at === 0)
     {
         return null;
@@ -68,7 +68,7 @@ export function readToEnd(heap, read, { chunk, size = -1, limit = Infinity, shor
             {
                 // Grown as HeapReAlloc grows a block: moved within the guest.
                 const larger = Math.max(room * 2, length + want);
-                const grown = heap.allocate(larger) >>> 0;
+                const grown = heap.allocate(larger);
                 if (grown === 0)
                 {
                     return failed();
