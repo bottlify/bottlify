@@ -288,7 +288,7 @@ export const WRAP_SLACK = 2 * PAGE;
  *
  * @param {{ ramSize: number, hashSlots?: number, processors?: number,
  *     ramBase?: number, bits?: 32 | 64, tablesAt?: number, ramFloor?: number,
- *     window?: number, codeBase?: number, far?: number }} options
+ *     window?: number, codeBase?: number, far?: number, stateAt?: number }} options
  *     `hashSlots`: the entry hash's, a power of two (`Tables.HASH_SLOTS` unless given);
  *     `processors`: the process's executors, which `cpuid` says the machine has --
  *     a field only past one, so one processor's layout, and its translations, are
