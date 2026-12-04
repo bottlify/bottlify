@@ -187,13 +187,14 @@ test('a program cannot tell where the table put its frames, translated or interp
  * @param {32 | 64} bits @param {number} pc @param {number} [frameFallback]
  * @param {() => number} [trap]
  */
-function translatedRead(memory, layout, bits, pc, frameFallback = 0, trap, at = pc){
+function translatedRead(memory, layout, bits, pc, frameFallback = 0, trap, at = pc, options = {}){
     const bytes = new Uint8Array(memory.buffer);
     const view = new DataView(memory.buffer);
     const region = formRegion(a=>bytes[layout.ramBase + a], pc,
         bits === 64 ? { mode: MODE_64 } : {});
     const builder = new ModuleBuilder();
-    const ctx = prepareModule(builder, layout, features(), {}, trap ? { trapPort: 0xb077 } : {});
+    const ctx = prepareModule(builder, layout, features(), options,
+        trap ? { trapPort: 0xb077 } : {});
     const unit = emitRegion(ctx, region, { frameFallback });
     finishModule(ctx, [unit.functionIndex]);
     builder.exportFunction('region', unit.functionIndex);
@@ -384,6 +385,40 @@ for (const bits of /** @type {const} */ ([32, 64]))
         const exit = translatedRead(memory, layout, bits, pc, 0, undefined, pc + 4)();
         assert.deepEqual([exit & 0xff, exit >>> 8], [Exit.HALT, 0]);
         assert.equal(view.getUint32(layout.regs, true), 0x13579bdf);
+    });
+
+    // A loose module checks no window off esp (`emitGroupChecks`): a block entered from
+    // outside its region, its window inherited from a block before it, adds the stack's
+    // delta, not the window's, whose check never ran on that way in. The stack's frames
+    // lie elsewhere in the RAM, so a delta never loaded reads the wrong place.
+    test(`a loose module's block entered from outside reads its stack window through the`
+        + ` stack's delta, its frames elsewhere in the RAM (${bits})`, ()=>{
+        const layout = ownLayout({ ramSize: 1 << 20, bits });
+        const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
+        const view = new DataView(memory.buffer);
+        const pc = 0x10000;
+        const slot = bits / 8;
+        // sub esp, 16; jmp L; hlt; L: mov eax, [esp + 8]; hlt - L's window off esp is the
+        // entry block's, which a way in at L never ran.
+        new Uint8Array(memory.buffer).set([0x83, 0xec, 0x10, 0xeb, 0x01, 0xf4,
+            0x8b, 0x44, 0x24, 0x08, 0xf4], layout.ramBase + pc);
+        const [low, high] = [0x40000, 0x80000];
+        // The stack's four frames one run four frames up the RAM.
+        const table = new Uint32Array(memory.buffer, mmuAt(layout), Tables.MMU_SIZE / 4);
+        for (let frame = low >>> 16; frame < high >>> 16; frame++)
+        {
+            table[frame] = 0x40000;
+        }
+        markSeams(table, (low >>> 16) - 1, high >>> 16);
+        const sp = 0x7ff00;
+        view.setUint32(layout.ramBase + 0x40000 + sp + 8, 0x2b2b2b2b, true);
+        view.setUint32(layout.regs + 4 * slot, sp, true);
+        view.setUint32(layout.eip, pc + 6, true);
+        writeStackBounds(view, layout, low, high);
+        const exit = translatedRead(memory, layout, bits, pc, 0, undefined, pc + 6,
+            { looseStacks: true })();
+        assert.deepEqual([exit & 0xff, exit >>> 8], [Exit.HALT, 0]);
+        assert.equal(view.getUint32(layout.regs, true), 0x2b2b2b2b, 'read where the stack lies');
     });
 
     test(`fixed-address fallback reads the tagged frame and preserves its fault PC (${bits})`, ()=>{

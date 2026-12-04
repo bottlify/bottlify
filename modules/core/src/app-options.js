@@ -85,6 +85,10 @@
  *           The run's accounts (Cellar's, `createRunAccount`), the machine's and
  *           the tab's, made from `machineMemory`, `tabMemory` and `cache.budget` and
  *           carried to every process: set by the run.
+ * @property {{ memory: WebAssembly.Memory, pages: import('@bottlify/cellar').Pages }} [guestMemory]
+ *           The run's guest memory, the RAM at most, growing with the pages given (Cellar's
+ *           `openPages`): a 32-bit process's frames and tables in a space, and the run's
+ *           cache: set by the run.
  * @property {number} [memoryHolder]
  *           The holder of both accounts a process in a worker of its own holds
  *           what it takes on, claimed by its parent: set by the run.

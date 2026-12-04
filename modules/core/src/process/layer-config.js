@@ -172,6 +172,9 @@ export async function layerConfig(deps){
             memorySize: programLoaded.wide !== undefined ? programLoaded.wide.window - 4096
                 : spaced ? 2 ** Math.ceil(Math.log2(ramLimit)) : memorySize,
             ...spaced ? { space: memorySize } : {},
+            // In a space, the run's guest memory (`guestMemoryOf`): its frames and tables pages of
+            // it, beside the run's cache.
+            ...spaced && options.guestMemory ? { memory: options.guestMemory.memory } : {},
             // What the program may be given of it: its RAM (`AppOptions.memorySize`).
             ramLimit,
             ...(engineArea ? { engineArea } : {}),

@@ -545,6 +545,8 @@ export function createCpuModule(){
                 // A space larger than the RAM (`CorkHostConfig.space`): 32-bit, each frame
                 // of it given a frame of the RAM as the guest is given it.
                 space: config?.space,
+                // With `space`, the run's guest memory, its frames pages of it (`guestMemoryOf`).
+                memory: config?.memory,
                 // A gone process's memory, taken in place of a new one where it
                 // fits (`CorkHostConfig.reused`).
                 reused: config?.reused,
@@ -841,6 +843,7 @@ export function createCpuModule(){
                         memorySize: settings.memorySize,
                         ...settings.ramLimit === undefined ? {} : { ramLimit: settings.ramLimit },
                         ...settings.space === undefined ? {} : { space: settings.space },
+                        ...settings.memory === undefined ? {} : { memory: settings.memory },
                         trapPort: settings.trapPort,
                         entryVector: settings.entryVector,
                         initialStack: settings.initialStack,

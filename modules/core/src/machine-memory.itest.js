@@ -311,7 +311,10 @@ test('a guest growing past the machine\'s memory has the run\'s cache let cold b
     // guest's alone, A243): 318 and 322 MiB both are.
     const machineMemory = 320 * MiB;
     const app = await createApp({ executable: program, imagePath: 'C:\\App\\program.exe',
-        memorySize: 1024 * MiB, machineMemory, cpu: { cores: 1, guestCharge: 'given' },
+        // The growing memory's account, a commit counted as the heap reaches: a space
+        // charges a block's frames whole, and its own case of this is still to write.
+        memorySize: 1024 * MiB, machineMemory,
+        cpu: { cores: 1, guestCharge: 'given', space: false },
         // The run's folder, where the cache's only copies go for room.
         pageFile: { root: fakeOpfs().root },
         storage: { load: async()=>({ files: [{ path: 'C:\\App\\data.bin',

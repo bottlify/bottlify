@@ -2156,7 +2156,7 @@ export function emitGroupChecks(e, checks, at = -1){
         // code lies while the module is loose: neither a fault nor a code
         // store to find. The esp of a guest that moved it elsewhere goes
         // unwatched, which the runtime's `noteStack` accepts.
-        checks = checks.filter(group=>group.base !== 4 || group.index >= 0);
+        checks = checks.filter(group=>!looseStackGroup(e, group));
         if (checks.length === 0)
         {
             return;
@@ -2718,6 +2718,15 @@ export function emitStreamWindow(e, streams, turns, forward = false, ranges = []
 }
 
 /**
+ * Whether a group is a window off esp alone in a loose module: one checked nowhere, whose
+ * accesses add the stack's delta.
+ *
+ * @param {E} e @param {Group} group
+ */
+const looseStackGroup = (e, group)=>e.context.looseStacks === true && group.base === 4
+    && group.index < 0;
+
+/**
  * An access the block's plan took into a group: nothing to emit, the group's
  * check having covered it. Answers false for an access outside the plan.
  *
@@ -2739,7 +2748,9 @@ function planned(e, size, store){
     plan.used = true;
     // The group's frame, found at its check: this access adds its delta. Its local
     // was made at the check, before the instruction: none is made in the middle of one.
-    if (e.frames !== null && plan.group !== null)
+    // A loose stack's group has no check (`emitGroupChecks`), on any way into its block:
+    // its accesses add the stack's delta (`armStack`), loaded where esp was proven.
+    if (e.frames !== null && plan.group !== null && !looseStackGroup(e, plan.group))
     {
         e.frames.armed = e.frameDeltas.get(plan.group) ?? -1;
     }

@@ -544,7 +544,11 @@ export function createCorkHost(config){
     /** The bytes of the process's own range: its first executor's pages, the others', their record. */
     const slotBytes = !spaced ? 0 : (pagesFor(own, past + KEPT_CLOSED_BYTES)
         + (executors - 1) * executorPages + sharedPages) * 65536;
-    /** Where the process's own range begins: a run of frames its first executor takes. */
+    /**
+     * Where the process's own range begins: a run of frames its first executor takes.
+     *
+     * @type {number | undefined}
+     */
     let stateAt;
     if (spacePages !== null)
     {

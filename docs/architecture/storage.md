@@ -6,6 +6,12 @@ saves. The default is `http://127.0.0.1:5180`. With `TLS_DIR` the server listens
 address: from another machine, without a secure context, there is neither OPFS nor
 `SharedArrayBuffer`.
 
+The run's cache is guest memory: its keeper holds everything - its index, every body - in the
+run's one memory, its pages taken from the account a 32-bit process's frames are taken from
+(Cellar's `openPages` and `pageArena`), the memory growing with what is given, the bottle at
+most. A run that asks no space (`cpu.space: false`, or a bottle past 2 GiB) gives it a memory
+of its own.
+
 | Store | Where | What it holds | How it works |
 | --- | --- | --- | --- |
 | Block cache | The run's cache, space `blocks/<id>-<fingerprint>/`: shared memory, and the origin's store (`bottlify-cache.v1`) | bundle blocks already fetched from the server, decoded | A body of the run's Cellar keeper a block, named by its index, as a read hands it out (a deflate block inflated, a zstd block unpacked, as it is fetched), kept for later runs (`disk: 'kept'`). Hot, it lies in the run cache's shared memory within its one budget, and a read copies it from there into what the program asked for; idle 30 s, or pushed out for room, it goes cold into the store's packs, and a read brings it back from there at once. Every two seconds at most, and as the run ends, the keeper saves its index, which the next run's keeper reads; `order` beside the blocks is the order a start first read them in. `bundle.store: null` keeps them in memory alone (`disk: 'never'`). |
