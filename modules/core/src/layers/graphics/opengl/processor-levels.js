@@ -23,6 +23,7 @@ import { createLevelSpill } from './level-spill.js';
 
 /**
  * @param {{ cache: import('../internal/texel-store.js').TexelCache,
+ *     holds?: (name: string, length: number) => import('../../cache/scratch.js').Held,
  *     forgetRgba?: ((level: import('./objects.js').TextureLevel) => void) | null,
  *     divergence?: ((detail: string, severity?: 'loss') => void) | null }} options
  *     `cache`: the root's names in the run's cache, where idle levels wait;
@@ -31,11 +32,11 @@ import { createLevelSpill } from './level-spill.js';
  *     where a level the cache lost is said
  */
 export function createProcessorLevels(options){
-    const { cache, forgetRgba = null, divergence = null } = options;
+    const { cache, holds, forgetRgba = null, divergence = null } = options;
     const store = createTexelStore({ cache,
         divergence: (detail, severity)=>divergence?.(`a texture's ${detail}: it draws blank`,
             severity) });
-    const spill = createLevelSpill({ store, kinds: ['texels', 'data', 'compressed'] });
+    const spill = createLevelSpill({ store, kinds: ['texels', 'data', 'compressed'], holds });
     /** The levels sampled by a draw since the last look. @type {WeakSet<object>} */
     let drawn = new WeakSet();
     /** The levels the last look saw: one made since is not idle yet. @type {WeakSet<object>} */
