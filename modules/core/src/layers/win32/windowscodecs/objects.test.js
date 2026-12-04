@@ -23,7 +23,7 @@ const E_INVALIDARG = 0x80070057 | 0;
  *
  * @param {4 | 8} [pointerSize] @param {number} [base]
  */
-function setup(pointerSize = 4, base = 0){
+function setup(pointerSize = 4, base = 0, /** @type {Record<string, any>} */ extra = {}){
     const bytes = new Uint8Array(0x200000);
     const view = new DataView(bytes.buffer);
     const guest = guestOver(bytes, pointerSize, [], 0, base);
@@ -36,6 +36,8 @@ function setup(pointerSize = 4, base = 0){
     /** @type {string[]} */
     const said = [];
     const registry = createComRegistry();
+    /** The heap blocks handed out and not given back, by address: their sizes. */
+    const live = new Map();
     const host = {
         registry,
         vtables: {
@@ -59,9 +61,10 @@ function setup(pointerSize = 4, base = 0){
             allocate: (/** @type {number} */ size)=>{
                 const at = nextBlock;
                 nextBlock += (size + 15) & ~15;
+                live.set(at, size);
                 return at;
             },
-            free: ()=>{},
+            free: (/** @type {number} */ at)=>void live.delete(at),
         },
         guest,
         callGuest: ()=>Promise.reject(new Error('no guest objects here')),
@@ -69,6 +72,7 @@ function setup(pointerSize = 4, base = 0){
         readFile: async()=>null,
         divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
             said.push(`${api}: ${detail}`),
+        ...extra,
     };
     const exports = createWindowscodecs(/** @type {any} */ (host));
     let scratch = base + 0x180000;
@@ -113,7 +117,7 @@ function setup(pointerSize = 4, base = 0){
         return ptr(out);
     };
     return { bytes, view, guest, said, registry, exports, block, guidAt, call, u32, ptr, factory,
-        made };
+        made, live, records };
 }
 
 for (const [pointerSize, base] of /** @type {[4 | 8, number][]} */ ([[4, 0], [8, 2 ** 32]]))
@@ -325,4 +329,44 @@ test('IWICBitmapSource\'s methods pop `this` and their pointers: GetResolution t
     ()=>{
         assert.deepEqual(INTERFACES.IWICBitmapSource.methods, [['GetSize', 12],
             ['GetPixelFormat', 8], ['GetResolution', 12], ['CopyPalette', 8], ['CopyPixels', 20]]);
+    });
+
+test('a bitmap from an HBITMAP takes the pixels GDI wrote from their block, then gives it back',
+    async()=>{
+        // The pixels GetDIBits wrote are read where they lie, into the bitmap's
+        // own memory, with no host copy between; the block goes back after.
+        let freed = 0;
+        /** @type {any} */
+        let t;
+        t = setup(4, 0, { bitmapOf: ()=>{
+            const at = t.block(8);
+            t.bytes.set([10, 20, 30, 128, 40, 50, 60, 255], at);
+            return { width: 2, height: 1, at, alpha: true, free: ()=>freed++ };
+        } });
+        const f = await t.factory();
+        const bitmap = await t.made(f, 'CreateBitmapFromHBITMAP', [0x1234, 0, 1]);
+        assert.equal(freed, 1, 'the block given back');
+        const copy = t.block(8);
+        assert.equal(await t.call(bitmap, 'CopyPixels', [0, 8, 8, copy]), S_OK);
+        assert.deepEqual([...t.bytes.subarray(copy, copy + 8)], [5, 10, 15, 128, 40, 50, 60, 255],
+            'premultiplied in the memory of the bitmap itself');
+    });
+
+test('a colour context keeps the profile it is given in the heap, and lets it go when released',
+    async()=>{
+        const t = setup();
+        const f = await t.factory();
+        const context = await t.made(f, 'CreateColorContext');
+        const profile = t.block(8);
+        t.bytes.set([1, 2, 3, 4, 5, 6, 7, 8], profile);
+        assert.equal(await t.call(context, 'InitializeFromMemory', [profile, 8]), S_OK);
+        const blocks = [...t.live].filter(([, size])=>size === 8);
+        assert.equal(blocks.length, 1, 'the profile in a block of its own');
+        t.bytes.fill(0, profile, profile + 8);
+        const out = t.block(8);
+        const actual = t.block(4);
+        assert.equal(await t.call(context, 'GetProfileBytes', [8, out, actual]), S_OK);
+        assert.deepEqual([...t.bytes.subarray(out, out + 8)], [1, 2, 3, 4, 5, 6, 7, 8]);
+        t.records.get(context).object.release();
+        assert.equal(t.live.has(blocks[0][0]), false, 'gone with the context');
     });
