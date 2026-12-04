@@ -1325,15 +1325,17 @@ async function storeRootOf(options){
  * The run's page file (`page-file.js`): its volume's writable layers keep
  * their pieces in the run's cache, a space of their own (`pages/`), each the
  * only copy for the run: in its shared memory, and on its disk in the run's
- * folder for room (none without a folder). A put the cache has no room for is
- * said once, and the files stay in memory.
+ * folder for room (none without a folder); a piece being written is memory the
+ * cache holds. A put the cache refuses is said once, the piece kept held; what
+ * it will not hold or bring back is a loss, said once each: a write it has no
+ * room to hold is a full disk to the program.
  *
  * @param {any} events @param {import('@bottlify/cellar').Reader} reader  the run's cache
  */
 function openRunPageFile(events, reader){
     return createPageFile(cacheSpace(reader, 'pages', { onlyCopy: true, disk: 'run' }), {
-        onFailure: error=>events.emit('divergence', { api: 'filesystem',
-            detail: `${error.message}; what the program writes is kept in memory from here` }),
+        onFailure: (error, severity)=>events.emit(severity ?? 'divergence',
+            { api: 'filesystem', detail: error.message }),
     });
 }
 

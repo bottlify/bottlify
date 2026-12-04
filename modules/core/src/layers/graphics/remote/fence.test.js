@@ -22,7 +22,7 @@ import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
 import { playedOpengl, recordedOpengl } from './opengl.js';
 import { createFenceBuffer, createFenceReader, createLocker, LEND_PAGES_LEAST } from './fence.js';
 import { createPageHolds } from '../../memory/internal/page-holds.js';
-import { testScratch } from '../../cache/testing.fixture.js';
+import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 
 /**
@@ -68,6 +68,7 @@ function harness({ lend = true, holdsWait = true } = {}){
     let next = 24 << 20;
     const opengl = createOpengl({
         guest: portOver(bytes),
+        holds: roomy.api.hold,
         scratch: { allocate: (/** @type {number} */ length)=>{
             const at = next;
             next += length + 15 & ~15;
