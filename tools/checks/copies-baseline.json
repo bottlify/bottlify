@@ -4,30 +4,10 @@
   "layers/audio/dmusic/objects.js": {
    "read handed": 3
   },
-  "layers/graphics/glu/images.js": {
-   "read handed": 1
-  },
-  "layers/graphics/remote/replay.js": {
-   "read handed": 1,
-   "read kept": 1
-  },
   "layers/graphics/seam/d3d10-effect.js": {
-   "read handed": 3
-  },
-  "layers/graphics/seam/d3d8.js": {
-   "read handed": 1
-  },
-  "layers/graphics/seam/d3d9.js": {
-   "read handed": 1
-  },
-  "layers/graphics/seam/d3dcompiler.js": {
-   "read handed": 3
-  },
-  "layers/graphics/seam/exports.js": {
    "read handed": 1
   },
   "layers/graphics/seam/privatedata.js": {
-   "read handed": 1,
    "read kept": 1
   },
   "layers/win32/advapi32/crypto.js": {
@@ -55,32 +35,8 @@
    "read handed": 1,
    "read kept": 2
   },
-  "layers/win32/d3dx9/constants.js": {
-   "read handed": 1
-  },
   "layers/win32/d3dx9/effect.js": {
    "read kept": 1
-  },
-  "layers/win32/d3dx9/functions.js": {
-   "read handed": 2
-  },
-  "layers/win32/d3dx9/mesh-object.js": {
-   "read handed": 3
-  },
-  "layers/win32/d3dx9/mesh.js": {
-   "read handed": 3
-  },
-  "layers/win32/d3dx9/render-to-surface.js": {
-   "read kept": 1
-  },
-  "layers/win32/d3dx9/save-texture.js": {
-   "read handed": 1
-  },
-  "layers/win32/d3dx9/texture-tools.js": {
-   "read handed": 3
-  },
-  "layers/win32/d3dx9/texture.js": {
-   "read handed": 1
   },
   "layers/win32/display/functions.js": {
    "read handed": 1

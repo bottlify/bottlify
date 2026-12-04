@@ -54,9 +54,12 @@ export function withPointers(memory, pointerSize = 4){
         new DataView(bytes.buffer).setUint32(0, value >>> 0, true);
         write(address, bytes);
     };
-    const given = memory.windowMemory ?? memory.window ?? read;
+    // Looked up at each call: a test may hand the memory its window after this;
+    // `memory.window` is this function itself once assigned below.
     /** @param {number} address @param {number} length */
-    const window = (address, length)=>given.call(memory, address, length);
+    const window = (address, length)=>(memory.windowMemory
+        ?? (memory.window === window ? undefined : memory.window) ?? read)
+        .call(memory, address, length);
     /** @type {import('../../system/port.js').PortMemory} */
     const access = {
         readU8: address=>window(address, 1)[0],

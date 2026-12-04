@@ -335,6 +335,8 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
         {
             return { early: E_FAIL };
         }
+        // Copies: what a load reads is read after its first wait, and a processor's
+        // image is kept until CreateDeviceObject.
         if (size < 4 || guest.u32(data) !== DDS_MAGIC)
         {
             return { bytes: guest.snapshot(data, size) };
@@ -457,6 +459,7 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
             { sig: 'HRESULT Process(void *pData, SIZE_T cBytes)',
                 name: 'Process', invoke: (_self, [data, size])=>
                     (data === 0 || size === 0 ? E_FAIL
+                        // A copy: the image is kept until CreateDeviceObject.
                         : process(guest.snapshot(wholeAddress(data), size >>> 0))) },
             { sig: 'HRESULT CreateDeviceObject(void **ppDataObject)',
                 name: 'CreateDeviceObject', invoke: (_self, [object])=>

@@ -603,7 +603,7 @@ export function createDirect3D9Seam(
      */
     const readArray = (pointer, length)=>((pointer >>> 0) === 0 || !(length > 0)
         ? null
-        : memory.readMemory(wholeAddress(pointer), length));
+        : memory.guest.view(wholeAddress(pointer), length));
 
     /** A colour in a material is four floats, and a material is four of those plus a power. */
     const readMaterial = (/** @type {number} */ pointer)=>{
@@ -2739,7 +2739,7 @@ export function createDirect3D9Seam(
         SetPaletteEntries: (device, [number, entries])=>((entries >>> 0) === 0
             ? D3DERR_INVALIDCALL
             : device.SetPaletteEntries(number >>> 0,
-                memory.readMemory(wholeAddress(entries), PALETTE_BYTES))),
+                memory.guest.view(wholeAddress(entries), PALETTE_BYTES))),
         /** @param {any} device @param {number[]} args */
         GetPaletteEntries: (device, [number, out])=>{
             if ((out >>> 0) === 0)

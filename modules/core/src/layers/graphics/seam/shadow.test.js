@@ -1342,10 +1342,9 @@ test('a mirror the host writes from the device comes after the calls the ring ho
 });
 
 test('a host mirror writes what it read as it was read, with no second copy', ()=>{
-    // The port's copy reads bytes of their own, as the memory layer's
-    // readBytes does: a mirror that copied them again would hand the write
-    // another array, and every matrix, viewport and scissor mirrored would
-    // cost two copies.
+    // The port's copy hands the write the source's window, the bytes where they
+    // lie: a mirror that copied them would hand the write another array, and
+    // every matrix, viewport and scissor mirrored would cost a copy.
     /** @type {Uint8Array[]} */
     const reads = [];
     /** @type {Uint8Array[]} */
@@ -1354,7 +1353,7 @@ test('a host mirror writes what it read as it was read, with no second copy', ()
         // Every word 1: a viewport of some size at the origin.
         readU32: ()=>1,
         writeU32: ()=>{},
-        readBytes: (_at, length)=>{
+        window: (_at, length)=>{
             const bytes = new Uint8Array(length).fill(7);
             reads.push(bytes);
             return bytes;

@@ -924,7 +924,8 @@ export function createConstantTableObjects(host){
     /**
      * An ID3DXConstantTable over a CTAB block, its pointer written to `out`.
      *
-     * @param {Uint8Array} block   The block as `findConstantTable` locates it, copied.
+     * @param {Uint8Array | { at: number, size: number }} block  A block compiled here, or
+     *     where `findConstantTable` located one in a program's shader.
      * @param {number} version     The version token of the shader the block came from.
      * @param {number} out
      * @returns {number}  An HRESULT.
@@ -935,14 +936,23 @@ export function createConstantTableObjects(host){
         {
             return D3DERR_INVALIDCALL;
         }
-        const size = block.length;
+        const size = block instanceof Uint8Array ? block.length : block.size;
         const base = heap.allocate(Math.max(size, 4));
         if (base === 0)
         {
             return E_OUTOFMEMORY;
         }
-        guest.setBytes(base, block);
-        const parsed = parseConstantTable(new DataView(block.buffer, block.byteOffset, size),
+        // The table's own copy, made in guest memory and parsed where it lies.
+        if (block instanceof Uint8Array)
+        {
+            guest.setBytes(base, block);
+        }
+        else
+        {
+            guest.copy(base, block.at, size);
+        }
+        const copied = guest.view(base, size);
+        const parsed = parseConstantTable(new DataView(copied.buffer, copied.byteOffset, size),
             base);
         const pixel = ((version & 0xffff0000) >>> 0) === 0xffff0000;
         const state = heap.allocate(BLOCK_BYTES);
@@ -1013,8 +1023,7 @@ export function createConstantTableObjects(host){
                 {
                     return D3DERR_INVALIDCALL;
                 }
-                return publish(guest.snapshot(found.at, found.size), found.version,
-                    out);
+                return publish(found, found.version, out);
             },
         },
     };

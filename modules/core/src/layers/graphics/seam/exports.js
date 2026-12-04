@@ -633,8 +633,7 @@ export function createGraphicsLibraries(
         const at = moduleExportAddress?.('D3D9.dll', DEVICE_VTABLE_COPY) ?? 0;
         if (at !== 0 && pointer !== 0)
         {
-            memory.writeMemory(at, memory.readMemory(fields.readU32(pointer),
-                DEVICE_VTABLE_WORDS * 4));
+            memory.guest.copy(at, fields.readU32(pointer), DEVICE_VTABLE_WORDS * 4);
         }
     };
 

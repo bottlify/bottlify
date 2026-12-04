@@ -1345,7 +1345,7 @@ export function createDirect3D8Seam(
      */
     const readArray = (pointer, length)=>((pointer >>> 0) === 0 || !(length > 0)
         ? null
-        : memory.readMemory(wholeAddress(pointer), length));
+        : memory.guest.view(wholeAddress(pointer), length));
 
     /**
      * An answer of floats -- a matrix, a plane, shader constants -- as one
@@ -2441,7 +2441,7 @@ export function createDirect3D8Seam(
         SetPaletteEntries: (device, [number, entries])=>((entries >>> 0) === 0
             ? D3DERR_INVALIDCALL
             : device.SetPaletteEntries(number >>> 0,
-                memory.readMemory(wholeAddress(entries), PALETTE_BYTES))),
+                memory.guest.view(wholeAddress(entries), PALETTE_BYTES))),
         /** @param {any} device @param {number[]} args */
         GetPaletteEntries: (device, [number, out])=>{
             if ((out >>> 0) === 0)

@@ -348,7 +348,7 @@ export function createEffectSeam(context){
             const room = storage
                 ? Math.max(0, storage.bytes.length - storage.at - (offset >>> 0))
                 : 0;
-            return variable.SetRawValue(memory.readMemory(wholeAddress(data),
+            return variable.SetRawValue(memory.guest.view(wholeAddress(data),
                 Math.min(count >>> 0, room)), offset >>> 0);
         },
         /** @param {any} variable @param {number[]} args */
@@ -745,8 +745,8 @@ export function createEffectSeam(context){
         {
             return object.ComputeStateBlockMask(null);
         }
-        const mask = Uint8Array.from(
-            memory.readMemory(wholeAddress(maskAt), STATE_BLOCK_MASK_SIZE));
+        // The mask is changed, then written back through the write path: one copy.
+        const mask = memory.guest.snapshot(wholeAddress(maskAt), STATE_BLOCK_MASK_SIZE);
         const hr = object.ComputeStateBlockMask(mask);
         memory.writeMemory(wholeAddress(maskAt), mask);
         return hr;
@@ -935,6 +935,7 @@ export function createEffectSeam(context){
             clear();
             return E_INVALIDARG;
         }
+        // The effect keeps the bytes parsed for its life, as the runtime keeps its own copy.
         const parsed = parseEffect(memory.readMemory(wholeAddress(data), size >>> 0));
         const error = 'error' in parsed ? parsed.error : stateIndexNotTaken(parsed.effect);
         if (error || !('effect' in parsed))

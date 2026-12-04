@@ -228,7 +228,8 @@ export function createTextureSaver(host, buffers){
         const bytes = new Uint8Array(layout.rowBytes * layout.rows);
         for (let row = 0; row < layout.rows; row++)
         {
-            bytes.set(guest.snapshot(bits + row * pitch, layout.rowBytes), row * layout.rowBytes);
+            guest.snapshot(bits + row * pitch, layout.rowBytes,
+                bytes.subarray(row * layout.rowBytes, (row + 1) * layout.rowBytes));
         }
         return bytes;
     };

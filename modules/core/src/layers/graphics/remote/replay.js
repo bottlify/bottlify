@@ -1014,7 +1014,7 @@ export function createRecording(options){
             if (slot >= 0)
             {
                 lent.push({ address, length: extent, slot });
-                checking()?.sent(address, guest.snapshot(address, extent));
+                checking()?.sent(address, guest.view(address, extent));
             }
             else
             {
@@ -2262,7 +2262,8 @@ export function createRecording(options){
             }
             if (depth > 0)
             {
-                (writes ??= []).push({ address, bytes: guest.snapshot(address, length) });
+                // Shipped when the call ends, before anything else runs: the bytes where they lie.
+                (writes ??= []).push({ address, bytes: guest.view(address, length) });
                 return;
             }
             const bytes = guest.view(address, length);

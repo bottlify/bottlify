@@ -87,8 +87,8 @@ export const DDRAW_PRIVATE_DATA = Object.freeze({
  *
  * @param {any} memory @param {number} address
  */
-const keyOf = (memory, address)=>Array.from(memory.readMemory(wholeAddress(address), 16),
-    (/** @type {number} */ byte)=>byte.toString(16).padStart(2, '0')).join('');
+const keyOf = (memory, address)=>Array.from({ length: 16 }, (_, i)=>memory.guest
+    .u8(wholeAddress(address) + i).toString(16).padStart(2, '0')).join('');
 
 /**
  * @param {Object} deps
@@ -195,6 +195,7 @@ export function createPrivateData({ memory, publisher, rules, callGuest, current
                 }
                 else
                 {
+                    // The object's own copy, as SetPrivateData's: the program may free its buffer.
                     entry.bytes = memory.readMemory(wholeAddress(data), size >>> 0);
                 }
                 if ((flags & VOLATILE) !== 0 && rules.expired !== undefined)

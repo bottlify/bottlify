@@ -91,6 +91,7 @@ export function nearestPower(size){
  * @typedef {Object} ImageHost
  * @property {(address: number, length: number) => Uint8Array} readMemory
  * @property {(address: number, bytes: Uint8Array) => void} writeMemory
+ * @property {{ view: (address: number, length: number) => Uint8Array }} guest  the port
  */
 
 /** The unpack state's fields, and what a tight layout sets them to. */
@@ -138,7 +139,7 @@ export function createImages(host){
         {
             return GLU.INVALID_ENUM;
         }
-        const texels = unpackImage(host.readMemory(wholeAddress(address), needed), width, height,
+        const texels = unpackImage(host.guest.view(wholeAddress(address), needed), width, height,
             format,
             type, unpack);
         return texels ?? GLU.INVALID_ENUM;
