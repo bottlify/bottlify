@@ -1088,7 +1088,7 @@ export function createDirectSound({
                         + ` a span (0x${(answer >>> 0).toString(16)}); it is heard as written`);
                 }
             }
-            buffer.setEffected?.(from, guest.snapshot(data, length));
+            buffer.setEffected?.(from, guest.view(data, length));
         }
     };
 
