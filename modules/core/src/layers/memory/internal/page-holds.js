@@ -75,7 +75,7 @@ export function createPageHolds({ close, open, lost }){
      * Every hold over the pages waited out and let go.
      *
      * @param {number} first @param {number} last  pages
-     * @param {string} what  the write, for a reader that did not finish
+     * @param {string} what  the write or the free, for a reader that did not finish
      */
     const waitOut = (first, last, what)=>{
         const over = holds.filter(hold=>hold.first <= last && hold.last >= first);
@@ -93,7 +93,7 @@ export function createPageHolds({ close, open, lost }){
                     figures.timedOut++;
                     lost(`${what} waited for the graphics worker to read pages`
                         + ` 0x${(hold.first * 4096).toString(16)}-0x${(hold.last * 4096 + 4095)
-                            .toString(16)} it was lent, and it did not: the write goes on over`
+                            .toString(16)} it was lent, and it did not: it goes on over`
                         + ' bytes it has not read');
                 }
             }
@@ -165,18 +165,21 @@ export function createPageHolds({ close, open, lost }){
             return true;
         },
         /**
-         * Before a host write: the holds over it waited out.
+         * Before a host write, or before the RAM under the range is given back (a
+         * frame a reader still reads is no frame to give another owner): the holds
+         * over it waited out.
          *
          * @param {number} address @param {number} length
+         * @param {string} [what]  what waits, for a reader that did not finish
          */
-        writing(address, length){
+        writing(address, length, what = `a write of ${length} bytes`){
             if (holds.length === 0 || length <= 0)
             {
                 return;
             }
             sweep();
             waitOut(Math.floor(address / 4096), Math.floor((address + length - 1) / 4096),
-                `a write of ${length} bytes at 0x${address.toString(16)}`);
+                `${what} at 0x${address.toString(16)}`);
         },
         /**
          * The program's access to a page it found closed: whether a hold

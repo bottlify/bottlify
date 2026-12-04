@@ -453,11 +453,12 @@ accesses - a stand workload is almost nothing else.
    step 5). A fixed RAM makes a leak of frames a failure, not a size.
    Done (2026-12-04): the host's `unback` unmaps a frame at once and gives its RAM frame after
    the quiet; the arena's allocator gives back the frames a freed block leaves whole (a heap
-   block, a release, an image unloaded through the library space, a far chunk), a decommit the
-   frames of a reservation with no page committed, `memory.release` a gone thread's stack
-   (`cork-host.test.js`: a frame given back is not given again while another executor is in
-   its slice; `heap.test.js`, `memory/module.test.js`). Not yet: an image the loader placed
-   outside the heap, a process gone (its whole memory goes today).
+   block, a release, a far chunk), a decommit the frames of a reservation with no page
+   committed, `memory.release` a gone thread's stack and an unloaded library; a frame with a
+   page lent in place waits for its reader first (`cork-host.test.js`: a frame given back is
+   not given again while another executor is in its slice; `heap.test.js`,
+   `memory/module.test.js`, `space.itest.js`). Not yet: a process gone (its whole memory
+   goes today).
 3. A process's size at its start: the machine charges its whole RAM when it starts; a child the
    machine has no room for waits `machineWaitMs` and then fails to start as Windows fails a
    process with no commit left. `machine-memory.itest.js` rewritten for it: a library with no room

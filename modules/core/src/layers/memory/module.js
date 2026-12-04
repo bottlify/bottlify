@@ -162,6 +162,20 @@ export function createMemoryModule(){
                 },
             });
             machine.onHeldPage?.((/** @type {number} */ address)=>holds.faulted(address));
+            /**
+             * Gives back the RAM under the whole frames of [from, to) (the cpu layer's
+             * `unback`), once every thread reading a page of them in place is done: a
+             * frame still lent goes to no one else.
+             *
+             * @param {number} from @param {number} to
+             */
+            const unback = (from, to)=>{
+                if (to > from)
+                {
+                    holds.writing(from, to - from, `a free of ${to - from} bytes`);
+                    machine.unback(from, to);
+                }
+            };
             state.accessors = createAccessors({
                 raw: cpu, regions: state.regions, charge: account.charge,
                 reader: state.reader, holds,
@@ -340,8 +354,7 @@ export function createMemoryModule(){
                     publish();
                     const low = Math.floor(base / FRAME) * FRAME;
                     const high = Math.ceil((base + size) / FRAME) * FRAME;
-                    /** @type {any} */ (cpu).unback(
-                        state.regions.occupied(low, base - low) ? low + FRAME : low,
+                    unback(state.regions.occupied(low, base - low) ? low + FRAME : low,
                         state.regions.occupied(base + size, high - base - size) ? high - FRAME
                             : high);
                 },
@@ -425,14 +438,14 @@ export function createMemoryModule(){
                 /**
                  * Gives back the RAM under the whole frames of [from, to), which the
                  * guest holds no longer (the cpu layer's `unback`): a block freed, a
-                 * decommit.
+                 * decommit. A page of them lent in place is read out first.
                  *
                  * @param {number} from @param {number} to
                  */
                 unback: (from, to)=>{
                     if (live())
                     {
-                        /** @type {any} */ (cpu).unback(from, to);
+                        unback(from, to);
                     }
                 },
                 /**

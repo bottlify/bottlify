@@ -74,6 +74,42 @@ test('a region released gives back the frames no other region touches', async()=
     await memoryModule.dispose();
 });
 
+// A page lent to another thread to read in place (`holdPages`, the graphics worker's) lies
+// in a frame the program frees: the frame goes to no one until the reader is done with it.
+for (const how of ['unback', 'release'])
+{
+    test(`a frame with a page lent in place is given back only once the lend ends (${how})`,
+        async()=>{
+            /** @type {string[]} */
+            const events = [];
+            const memory = await open(await testLog(), {
+                holdPages: ()=>true,
+                unback: (/** @type {number} */ from, /** @type {number} */ to)=>{
+                    events.push(`unback ${from.toString(16)}-${to.toString(16)}`);
+                } });
+            memory.register({ name: 'block', base: 0x400000, size: 0x10000, kind: 'stack',
+                access: 'rw' });
+            let read = false;
+            assert.equal(memory.holdPages(0x404000, 0x2000, {
+                settled: ()=>read,
+                wait: ()=>{
+                    events.push('the reader done');
+                    read = true;
+                    return true;
+                } }), true);
+            if (how === 'unback')
+            {
+                memory.unback(0x400000, 0x410000);
+            }
+            else
+            {
+                memory.release('block');
+            }
+            assert.deepEqual(events, ['the reader done', 'unback 400000-410000']);
+            await memoryModule.dispose();
+        });
+}
+
 test('the diagnostics table is the cold path', async()=>{
     const memory = await open(await testLog());
     memory.register({ name: 'stack', base: 0x300000, size: 0x10000, kind: 'stack', access: 'rw' });

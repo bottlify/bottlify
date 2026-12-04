@@ -460,7 +460,7 @@ export function createLibraryLoader(deps){
             if (held.fromFile)
             {
                 modules.remove(held);
-                memory.unregister(held.region);
+                memory.release(held.region);
                 librarySpace.giveBack(held.base);
                 // Room given back: a library refused for want of it may fit now.
                 absentLibraries.clear();
@@ -763,7 +763,7 @@ export function createLibraryLoader(deps){
                             resourceOfImage(file, RT_MANIFEST, ISOLATIONAWARE_MANIFEST), path);
                     if (own && 'refused' in own)
                     {
-                        memory.unregister(region);
+                        memory.release(region);
                         librarySpace.giveBack(base);
                         events.emit('libraries-missing', { names: [name], reason: own.refused });
                         return 0;
@@ -858,7 +858,7 @@ export function createLibraryLoader(deps){
                         const refuse = async reason=>{
                             deps.threadBlocks()?.removeModule(base);
                             modules.remove(held);
-                            memory.unregister(region);
+                            memory.release(region);
                             librarySpace.giveBack(base);
                             for (const other of brought)
                             {
@@ -1078,7 +1078,7 @@ export function createLibraryLoader(deps){
             }
             if (held.region)
             {
-                memory.unregister(held.region);
+                memory.release(held.region);
                 librarySpace.giveBack(held.base);
                 absentLibraries.clear();
             }

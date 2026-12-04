@@ -17,8 +17,11 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createApp } from './app.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
+import { bigLibrary } from './big-library.fixture.js';
 
 const MiB = 2 ** 20;
+/** @param {number} value */
+const u32 = value=>[value & 255, value >>> 8 & 255, value >>> 16 & 255, value >>> 24 & 255];
 
 /**
  * @param {string} name @param {Record<string, unknown>} cpu
@@ -89,4 +92,46 @@ test('a thread reaching 256 KiB down its stack in a space larger than its RAM', 
     {
         await app.dispose();
     }
+});
+
+/**
+ * A program that loads a library of 24 MiB, frees it where `free` says, and exits 0;
+ * 1 where it did not load.
+ *
+ * @param {boolean} free
+ */
+const loadsBig = free=>buildExe({
+    imports: { 'KERNEL32.dll': ['LoadLibraryA', 'FreeLibrary', 'ExitProcess'] },
+    data: { name: [...'big.dll'].map(character=>character.charCodeAt(0)).concat(0) },
+    code: ({ iat, at })=>[
+        0x68, ...u32(at('name')), 0xff, 0x15, ...u32(iat('LoadLibraryA')),
+        0x85, 0xc0, 0x74, free ? 15 : 8,
+        ...free ? [0x50, 0xff, 0x15, ...u32(iat('FreeLibrary'))] : [],
+        0x6a, 0, 0xff, 0x15, ...u32(iat('ExitProcess')),
+        0x6a, 1, 0xff, 0x15, ...u32(iat('ExitProcess')),
+    ],
+});
+
+// A library unloaded gives its frames back (`memory.release`, `roadmap/mmu.md` B2): a
+// program that frees one it loaded holds what one that never loaded it does.
+test('a library unloaded gives the RAM under it back', async()=>{
+    /** @param {boolean} free */
+    const given = async free=>{
+        const app = await createApp({ memorySize: 512 * MiB, imagePath: 'C:\\App\\load.exe',
+            executable: loadsBig(free), storage: { load: async()=>({ files: [
+                { path: 'C:\\App\\big.dll', bytes: bigLibrary(24) }] }) } });
+        try
+        {
+            assert.equal(await app.run({ timeoutMs: 60000 }), 0);
+            const cpu = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'cpu');
+            return cpu.metrics.guestMemory.given;
+        }
+        finally
+        {
+            await app.dispose();
+        }
+    };
+    const kept = await given(false);
+    const freed = await given(true);
+    assert.ok(kept - freed >= 24 * MiB, `${kept} given with the library kept, ${freed} freed`);
 });
