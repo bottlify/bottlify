@@ -413,9 +413,17 @@ export function createFonts(host, sprites){
         const unit = isWide ? 2 : 1;
         const length = count < 0 ? host.guest.stringBytes(at, isWide, 4096).length
             : count * unit;
-        const bytes = host.guest.snapshot(at, length);
-        return isWide ? [...new Uint16Array(bytes.buffer, bytes.byteOffset, length >> 1)]
-            : [...bytes];
+        const bytes = host.guest.view(at, length);
+        if (!isWide)
+        {
+            return [...bytes];
+        }
+        const out = [];
+        for (let index = 0; index + 1 < length; index += 2)
+        {
+            out.push(bytes[index] | bytes[index + 1] << 8);
+        }
+        return out;
     };
 
     /**

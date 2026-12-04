@@ -787,6 +787,7 @@ export function createCodecs(host){
             {
                 throw new CodecError(hr, 'IStream::Read');
             }
+            // A copy: the block is given back before the bytes are used.
             return guest.snapshot(block + 16, Math.min(length, guest.u32(block)));
         }),
         write: (caller, at, bytes)=>withBlock(access, 16 + bytes.length, async block=>{
@@ -809,6 +810,7 @@ export function createCodecs(host){
     /** @param {number} address @param {number} length @returns {StreamBody} */
     const memoryBody = (address, length)=>({
         size: async()=>length,
+        // A copy: a read answers after a wait, when the guest may have written the memory.
         read: async(_, at, count)=>(at >= length ? new Uint8Array(0)
             : guest.snapshot(address + at, Math.min(count, length - at))),
         write: async(_, at, bytes)=>{
