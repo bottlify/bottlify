@@ -1514,7 +1514,9 @@ export class RegionEmitter {
             // Copies of the blocks a way in from outside reaches before a loop's
             // head, and only those: from a copy every other one is past a head,
             // which the region's function is entered at. The rest have no entry.
-            const kept = this.reachedInLoops([...reentered]);
+            // The region's entry is a way in from outside too, wherever its loops put it.
+            const kept = this.reachedInLoops([...reentered,
+                this.region.blocks.findIndex(block=>block.start === this.region.entry)]);
             this.closed = this.copies.filter(at=>!kept.has(at));
             this.copies = this.copies.filter(at=>kept.has(at));
         }
