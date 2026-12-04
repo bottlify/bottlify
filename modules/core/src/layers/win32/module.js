@@ -6456,6 +6456,7 @@ export function createWin32Module(){
                         canWrite,
                         // A provider's handle is a pointer into its own memory.
                         allocate: bytes=>heap.allocate(bytes),
+                        free: address=>heap.free(address),
                     }),
                     // There is one user, so a child started as whichever user a
                     // token names is started as that one: CreateProcess, the token
