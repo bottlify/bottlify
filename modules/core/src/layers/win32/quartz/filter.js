@@ -116,7 +116,9 @@ const PIN_STREAM = { EndOfStream: 14, BeginFlush: 15, EndFlush: 16, NewSegment: 
  * What a filter pushes downstream: a sample's bytes and what is said of them.
  *
  * @typedef {Object} Outgoing
- * @property {Uint8Array} data
+ * @property {Uint8Array} [data]  bytes the filter made
+ * @property {{ at: number, length: number }} [held]  or bytes in guest memory, a block
+ *           the filter holds until the delivery is done, copied from there guest to guest
  * @property {number} [start]   The stream time it starts at, in REFERENCE_TIME; none where absent.
  * @property {number} [stop]
  * @property {boolean} [sync]   A sync point: a key frame, or any sample of uncompressed data.
@@ -366,8 +368,16 @@ export function createFilterBase(host){
         // not fit is not written, as a buffer's end is the allocator's.
         const capacity = await invoke(media, SAMPLE.GetSize, []) | 0;
         const buffer = guest.ptr(scratch + 4);
-        const size = buffer === 0 ? 0 : Math.max(0, Math.min(sample.data.length, capacity));
-        guest.setBytes(buffer, sample.data.subarray(0, size));
+        const length = sample.held ? sample.held.length : sample.data?.length ?? 0;
+        const size = buffer === 0 ? 0 : Math.max(0, Math.min(length, capacity));
+        if (sample.held)
+        {
+            guest.copy(buffer, sample.held.at, size);
+        }
+        else if (sample.data)
+        {
+            guest.setBytes(buffer, sample.data.subarray(0, size));
+        }
         await invoke(media, SAMPLE.SetActualDataLength, [size]);
         if (sample.start !== undefined)
         {

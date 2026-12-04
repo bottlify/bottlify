@@ -41,6 +41,7 @@ import { createMciVideo } from './mci-video.js';
 import { wholeAddress } from '../common/pointers.js';
 import { bufferPort } from '../../../system/port.js';
 import { signed } from '../../../system/signature.js';
+import { keepBlock, keepBytes } from '../common/kept.js';
 
 /** Success, and the errors a caller distinguishes. */
 const MMSYSERR_NOERROR = 0;
@@ -619,6 +620,9 @@ const MMTIME_SIZE = 12;
  *           fails to load its driver, as on a machine without one.
  * @property {(key: number) => boolean} [keyDown]
  *           Whether a virtual key is held now: a film's break key.
+ * @property {(bytes: number) => number} [allocate]  the process heap, where a sound
+ *           PlaySound plays is kept while it plays
+ * @property {(address: number) => void} [free]
  */
 
 
@@ -1147,12 +1151,16 @@ export function createWinmmFunctions(host){
     /**
      * The one sound PlaySound plays at a time: starting another stops it.
      *
-     * @type {{ track: any, pcm: Uint8Array, frames: number, loop: boolean } | null}
+     * @type {{ track: any, at: number, length: number, frames: number, loop: boolean } | null}
      */
     let playing = null;
 
     const stopSound = ()=>{
         playing?.track?.close();
+        if (playing?.at)
+        {
+            host.free?.(playing.at);
+        }
         playing = null;
     };
 
@@ -1180,11 +1188,23 @@ export function createWinmmFunctions(host){
         }
         // The RIFF header carries the image's own length, so the whole of it
         // can be read without the caller saying how much there is.
-        const wave = parseWave(guest.snapshot(sound, 8 + guest.u32(sound + 4)));
-        if (!wave)
+        const image = guest.view(sound, 8 + guest.u32(sound + 4));
+        const wave = parseWave(image);
+        if (!wave || !host.allocate)
         {
             return 0;
         }
+        // The samples are kept while they play, a loop feeding them again: in
+        // the heap, where winmm keeps them, copied there once guest to guest
+        // (decoded ones, ADPCM's, put there as made).
+        const inImage = wave.pcm.buffer === image.buffer;
+        const at = inImage ? keepBlock(guest, host.allocate, sound + wave.pcm.byteOffset
+            - image.byteOffset, wave.pcm.length) : keepBytes(guest, host.allocate, wave.pcm);
+        if (at === 0)
+        {
+            return 0;
+        }
+        const length = wave.pcm.length;
         stopSound();
         if ((flags & SND_ASYNC) === 0)
         {
@@ -1197,8 +1217,9 @@ export function createWinmmFunctions(host){
         }
         playing = {
             track,
-            pcm: wave.pcm,
-            frames: track ? track.write(wave.pcm) : 0,
+            at,
+            length,
+            frames: track ? track.write(guest.view(at, length)) : 0,
             loop: (flags & SND_LOOP) !== 0,
         };
         return 1;
@@ -1456,8 +1477,9 @@ export function createWinmmFunctions(host){
                     return MMSYSERR_INVALPARAM;
                 }
 
-                // The extension too, where the tag says there is one.
-                const header = guest.snapshot(format,
+                // The extension too, where the tag says there is one: read where it
+                // lies, the open done with it before the program runs again.
+                const header = guest.view(format,
                     guest.u16(format + WAVEFORMATEX.wFormatTag) === WAVE_FORMAT_EXTENSIBLE
                         ? 40 : WAVEFORMATEX.size);
                 const fields = bufferPort(header);
@@ -1580,16 +1602,15 @@ export function createWinmmFunctions(host){
                 device.queue.push({ header: at, length });
                 device.written++;
                 device.bytesWritten += length;
-                // The bytes are copied out now rather than referred to. The buffer
-                // stays the caller's and it is entitled to refill it the moment the
-                // header comes back, which is long before the sound in it has been
-                // heard.
+                // The bytes go into the track's ring now, read where they lie: the
+                // buffer stays the caller's and it is entitled to refill it the moment
+                // the header comes back, long before the sound in it is heard.
                 if (device.track && length > 0)
                 {
-                    const bytes = guest.snapshot(guest.ptr(at + WAVEHDR.lpData), length);
-                    device.track.write(device.companded ? Uint8Array.from(new Uint8Array(
-                        Int16Array.from(bytes, byte=>expandG711(byte,
-                            device.companded === WAVE_FORMAT_ALAW)).buffer)) : bytes);
+                    const bytes = guest.view(guest.ptr(at + WAVEHDR.lpData), length);
+                    device.track.write(device.companded ? new Uint8Array(Int16Array.from(bytes,
+                        byte=>expandG711(byte, device.companded === WAVE_FORMAT_ALAW)).buffer)
+                        : bytes);
                 }
                 return MMSYSERR_NOERROR;
             })),
@@ -1911,7 +1932,7 @@ export function createWinmmFunctions(host){
             // the seam between two falls where the file's own end is.
             if (playing?.loop && playing.track && playing.track.pending() < playing.frames)
             {
-                playing.track.write(playing.pcm);
+                playing.track.write(guest.view(playing.at, playing.length));
             }
         },
 

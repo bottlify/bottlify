@@ -382,8 +382,9 @@ export function createDataBlockFunctions(host){
                     const count = scratch;
                     const position = scratch + 4;
                     const block = scratch + 16;
-                    /** @type {Uint8Array[]} */
-                    const blocks = [];
+                    // The list is built as it is read, each block put straight into
+                    // it from the scratch it was read into, guest to guest.
+                    guest.setPtr(slot, 0);
                     for (;;)
                     {
                         let status = yield* readExactly(stream, block, 4, count);
@@ -411,11 +412,12 @@ export function createDataBlockFunctions(host){
                         {
                             return status;
                         }
-                        // A copy: the next block is read into the same scratch.
-                        blocks.push(guest.snapshot(block, size));
+                        if (!replaceList(slot, [...blocksIn(slot), guest.view(block, size)]))
+                        {
+                            return E_OUTOFMEMORY;
+                        }
                     }
-                    guest.setPtr(slot, 0);
-                    return replaceList(slot, blocks) ? S_OK : E_OUTOFMEMORY;
+                    return S_OK;
                 });
             },
         },

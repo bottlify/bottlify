@@ -391,6 +391,8 @@ const S3TC_OF_FOURCC = Object.freeze({
  * @param {<T>(thread: unknown, fn: () => T) => T} [deps.answering]
  *        Runs `fn` as the call of `thread`, for what the windows hear of a
  *        mode once the window placed in it has been told.
+ * @param {{ allocate: (bytes: number) => number, free: (address: number) => void }}
+ *     [deps.privateHeap]  The process heap, where SetPrivateData keeps the bytes it is given.
  * @param {{ allocate: (bytes: number) => number }} [deps.scratch]
  *        Guest memory for the descriptor a callback is shown. One block is
  *        taken and reused: a descriptor is the callback's to read while it
@@ -443,7 +445,7 @@ const S3TC_OF_FOURCC = Object.freeze({
  */
 export function createDirectDrawSeam(
     { publisher, memory, screen, gdi, present, flipQueued, callGuest, currentThread, scratch,
-        scratches,
+        scratches, privateHeap,
         extraInterfaces = [], extraSurfaceInterfaces = [], now = ()=>performance.now(),
         refresh = ()=>REFRESH_HZ, schedule = (ms, run)=>{
             setTimeout(run, ms);
@@ -505,6 +507,7 @@ export function createDirectDrawSeam(
     };
 
     const privateData = createPrivateData({ memory, publisher, rules: DDRAW_PRIVATE_DATA,
+        heap: privateHeap,
         callGuest, currentThread });
 
     /**

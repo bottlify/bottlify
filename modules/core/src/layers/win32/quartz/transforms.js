@@ -256,24 +256,23 @@ export function createTransforms(base, host, icm, passThru){
         const start = Number(guest.i64(scratch + 4));
         const stop = Number(guest.i64(scratch + 12));
         host.free(scratch);
-        // The input's header says how much this frame is.
-        const input = guest.snapshot(state.input, BITMAP_BYTES);
-        viewOf(input).setUint32(20, length >>> 0, true);
-        guest.setBytes(state.input, input);
+        // The input's header says how much this frame is: biSizeImage.
+        guest.set32(state.input + 20, length >>> 0);
         const size = out.type.sampleSize;
         const bits = host.allocate(Math.max(1, size));
         const answer = await icm.decompress(state.hic, sync ? 0 : ICDECOMPRESS_NOTKEYFRAME,
             state.input, data, state.output, bits) | 0;
-        const frame = guest.snapshot(bits, size);
-        host.free(bits);
         if (answer !== ICERR_OK)
         {
             // A frame the codec could not make is dropped, as Windows' does.
+            host.free(bits);
             return S_OK;
         }
         const times = timed === S_OK ? { start, stop }
             : timed === VFW_S_NO_STOP_TIME ? { start } : {};
-        return base.deliver(out, { data: frame, ...times, sync: true }, true);
+        // The frame goes downstream from the block the codec wrote, held until then.
+        return base.deliver(out, { held: { at: bits, length: size }, ...times, sync: true }, true)
+            .finally(()=>host.free(bits));
     };
 
     const define = base.defineFilter({

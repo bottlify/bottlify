@@ -74,7 +74,9 @@ export const DDRAW_PRIVATE_DATA = Object.freeze({
 
 /**
  * @typedef {Object} PrivateEntry
- * @property {Uint8Array | null} bytes
+ * @property {Uint8Array | null} bytes  the bytes, where the seam was made with no heap
+ * @property {number} at  or the block of the heap that holds them, the runtime's own memory
+ * @property {number} length
  * @property {number} pointer   The interface pointer, for an interface entry.
  * @property {any} adapter      Who holds the reference that entry took, if it took one.
  * @property {string | null} held  The interface that reference was taken through.
@@ -98,8 +100,11 @@ const keyOf = (memory, address)=>Array.from({ length: 16 }, (_, i)=>memory.guest
  * @param {(call: { entry: number, args: number[], thread?: any }) => Promise<number>}
  *     [deps.callGuest]  A call into the program, for its own objects' AddRef and Release.
  * @param {() => any} [deps.currentThread]
+ * @param {{ allocate: (bytes: number) => number, free: (address: number) => void }} [deps.heap]
+ *     The process heap, where Direct3D keeps the bytes it is given; without it (a seam
+ *     made for a test) they are copied into the host.
  */
-export function createPrivateData({ memory, publisher, rules, callGuest, currentThread }){
+export function createPrivateData({ memory, publisher, rules, callGuest, currentThread, heap }){
     const fields = createFields(memory);
     /**
      * A program's object's AddRef (slot 1) or Release (slot 2), called as the
@@ -141,6 +146,15 @@ export function createPrivateData({ memory, publisher, rules, callGuest, current
         return store;
     };
 
+    /** The heap block an entry kept its bytes in goes back. @param {PrivateEntry | undefined} entry */
+    const forgetBytes = entry=>{
+        if (entry && entry.at !== 0)
+        {
+            heap?.free(entry.at);
+            entry.at = 0;
+        }
+    };
+
     /**
      * The reference an entry took, given back now.
      *
@@ -148,12 +162,13 @@ export function createPrivateData({ memory, publisher, rules, callGuest, current
      * @returns {unknown} a promise while the program's Release runs
      */
     const letGo = entry=>{
+        forgetBytes(entry);
         entry?.adapter?.release(entry?.held ?? undefined);
         return holdsGuest(entry) ? callUnknown(/** @type {PrivateEntry} */ (entry).pointer, 2) : 0;
     };
 
     /** @param {PrivateEntry} entry */
-    const sizeOf = entry=>(entry.bytes ? entry.bytes.length : 4);
+    const sizeOf = entry=>(entry.at !== 0 ? entry.length : entry.bytes ? entry.bytes.length : 4);
 
     /**
      * The adapter of an object this layer published, with a reference taken
@@ -180,7 +195,8 @@ export function createPrivateData({ memory, publisher, rules, callGuest, current
                 }
                 /** @type {PrivateEntry} */
                 const entry = {
-                    bytes: null, pointer: 0, adapter: null, held: null, stamp: null, guest: false,
+                    bytes: null, at: 0, length: 0, pointer: 0, adapter: null, held: null,
+                    stamp: null, guest: false,
                 };
                 if ((flags & IUNKNOWN) !== 0)
                 {
@@ -193,9 +209,20 @@ export function createPrivateData({ memory, publisher, rules, callGuest, current
                     entry.held = entry.adapter ? publisher.interfaceAt(entry.pointer) : null;
                     entry.guest = !entry.adapter && entry.pointer !== 0 && !!callGuest;
                 }
+                else if (heap)
+                {
+                    // The object's own copy, as SetPrivateData's - the program may free its
+                    // buffer - in the heap, the runtime's memory.
+                    entry.length = size >>> 0;
+                    entry.at = heap.allocate(Math.max(entry.length, 1));
+                    if (entry.at === 0)
+                    {
+                        return 0x8007000e;
+                    }
+                    memory.guest.copy(entry.at, wholeAddress(data), entry.length);
+                }
                 else
                 {
-                    // The object's own copy, as SetPrivateData's: the program may free its buffer.
                     entry.bytes = memory.readMemory(wholeAddress(data), size >>> 0);
                 }
                 if ((flags & VOLATILE) !== 0 && rules.expired !== undefined)
@@ -252,7 +279,11 @@ export function createPrivateData({ memory, publisher, rules, callGuest, current
                 {
                     return rules.invalid;
                 }
-                if (entry.bytes)
+                if (entry.at !== 0)
+                {
+                    memory.guest.copy(wholeAddress(data), entry.at, entry.length);
+                }
+                else if (entry.bytes)
                 {
                     memory.writeMemory(wholeAddress(data), entry.bytes);
                 }
@@ -318,6 +349,7 @@ export function createPrivateData({ memory, publisher, rules, callGuest, current
             holders.delete(object);
             for (const entry of store?.values() ?? [])
             {
+                forgetBytes(entry);
                 entry.adapter?.release(entry.held ?? undefined);
                 if (holdsGuest(entry))
                 {

@@ -263,6 +263,8 @@ const MAX_SHADER_DWORDS = 1 << 16;
  *     (`guestsBut`).
  * @param {(bytes: number) => number} [deps.allocate]  Guest memory, for a device's
  *     block of the state its setters write without leaving the guest.
+ * @param {{ allocate: (bytes: number) => number, free: (address: number) => void }}
+ *     [deps.privateHeap]  The process heap, where SetPrivateData keeps the bytes it is given.
  * @param {number} [deps.ringBytes]  A device's command ring's size (`shadow.js`).
  * @param {(bytes: number, unbroken?: boolean) => number} [deps.allocateCode]  Pages of
  *     their own for those setters' code, which no slice ends inside unless `unbroken`
@@ -275,6 +277,7 @@ const MAX_SHADER_DWORDS = 1 << 16;
  */
 export function createDirect3D9Seam(
     { focus: focusWindows = null, publisher, memory, screen, divergence, cursor, placeCursor,
+        privateHeap,
         cursorAt, devicePublished, resolution,
         identity, callGuest, currentThread,
         windowClientSize, windowShown, shownIn, gdi, now = ()=>performance.now(), waitUntil,
@@ -324,6 +327,7 @@ export function createDirect3D9Seam(
     const LOCKED_RECT = long ? D3DLOCKED_RECT64 : D3DLOCKED_RECT;
     const LOCKED_BOX = long ? D3DLOCKED_BOX64 : D3DLOCKED_BOX;
     const privateData = createPrivateData({ memory, publisher, rules: D3D_PRIVATE_DATA,
+        heap: privateHeap,
         callGuest, currentThread });
     /**
      * The rate of the mode the device runs in: the one a full-screen device

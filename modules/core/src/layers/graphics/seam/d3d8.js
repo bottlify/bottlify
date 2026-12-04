@@ -340,6 +340,8 @@ export function cursorMoved(device, x, y, cursorAt, placeCursor){
  * @param {(bytes: number) => number} [deps.allocate]
  *        Guest memory for the state a program sets without crossing into the
  *        host; without it every setter stays a trap.
+ * @param {{ allocate: (bytes: number) => number, free: (address: number) => void }}
+ *     [deps.privateHeap]  The process heap, where SetPrivateData keeps the bytes it is given.
  * @param {number} [deps.ringBytes]  A device's command ring's size (`shadow.js`).
  * @param {(bytes: number, unbroken?: boolean) => number} [deps.allocateCode]
  *        Pages of their own for the guest code this seam writes, where a store
@@ -385,7 +387,7 @@ export function cursorMoved(device, x, y, cursorAt, placeCursor){
  * @param {import('./shadow.js').ShadowPhases} [deps.phases]  Where a device's entry work is timed.
  */
 export function createDirect3D8Seam(
-    { focus: focusWindows = null, publisher, memory, screen, allocate, allocateCode,
+    { focus: focusWindows = null, publisher, memory, screen, allocate, allocateCode, privateHeap,
         divergence, cursor, placeCursor, cursorAt, resolution, identity, callGuest, currentThread,
         windowClientSize, windowShown, shownIn, now = ()=>performance.now(), waitUntil, presented,
         refresh = ()=>REFRESH_HZ,
@@ -458,6 +460,7 @@ export function createDirect3D8Seam(
         return wait > 0 ? waitUntil(now() + wait, hr) : hr;
     };
     const privateData = createPrivateData({ memory, publisher, rules: D3D_PRIVATE_DATA,
+        heap: privateHeap,
         callGuest, currentThread });
 
     /**

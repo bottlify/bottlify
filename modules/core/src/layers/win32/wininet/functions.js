@@ -993,7 +993,8 @@ export function createWininetFunctions(host){
             return fail(ERROR_INVALID_PARAMETER);
         }
         const bodyLength = optionalLength >>> 0;
-        // A copy: the request sends it after the call has returned.
+        // A copy that has to be: fetch takes no view on shared memory, and the
+        // request sends it after the call has returned.
         const body = optional !== 0 && bodyLength > 0
             ? guest.snapshot(optional, bodyLength)
             : null;
@@ -1040,7 +1041,7 @@ export function createWininetFunctions(host){
             const firstLength = guest.u32(base + BUFFERS.dwBufferLength);
             if (first !== 0 && firstLength > 0)
             {
-                // A copy: the request sends it after the call has returned.
+                // A copy that has to be: fetch takes no view on shared memory.
                 chunks.push(guest.snapshot(first, firstLength));
             }
         }
@@ -2130,7 +2131,7 @@ export function createWininetFunctions(host){
                 const length = count >>> 0;
                 if (length > 0)
                 {
-                    // A copy: the request sends it after the call has returned.
+                    // A copy that has to be: fetch takes no view on shared memory.
                     request.state.pending.chunks.push(guest.snapshot(buffer, length));
                 }
                 writeDwordIf(written, length);

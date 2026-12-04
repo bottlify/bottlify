@@ -502,7 +502,29 @@ export function createParsers(base, host){
 
     /**
      * Reads from the source through its IAsyncReader, on the thread asking or
-     * on the streaming thread.
+     * on the streaming thread, into a block of the heap the caller frees; null
+     * where the read failed.
+     *
+     * @param {number} reader @param {boolean} streaming @param {number} offset
+     * @param {number} length
+     */
+    const readHeld = async(reader, streaming, offset, length)=>{
+        const buffer = host.allocate(length);
+        const args = [offset % 0x1_0000_0000 >>> 0, Math.floor(offset / 0x1_0000_0000) >>> 0,
+            length, buffer];
+        const answer = streaming ? await base.callStreaming(reader, READER.SyncRead, args)
+            : await base.call(reader, READER.SyncRead, args);
+        if ((answer | 0) < 0)
+        {
+            host.free(buffer);
+            return null;
+        }
+        return { at: buffer, length };
+    };
+
+    /**
+     * Reads for a parser, which keeps what it reads past its awaits: a copy that
+     * has to be until a parser reads the source where it lies.
      *
      * @param {number} reader @param {boolean} streaming
      */
@@ -513,15 +535,13 @@ export function createParsers(base, host){
             {
                 return new Uint8Array(0);
             }
-            const buffer = host.allocate(length);
-            const args = [offset % 0x1_0000_0000 >>> 0, Math.floor(offset / 0x1_0000_0000) >>> 0,
-                length, buffer];
-            const answer = streaming ? await base.callStreaming(reader, READER.SyncRead, args)
-                : await base.call(reader, READER.SyncRead, args);
-            // A copy: the block is given back before the bytes are used.
-            const bytes = (answer | 0) < 0 ? new Uint8Array(0)
-                : guest.snapshot(buffer, length);
-            host.free(buffer);
+            const held = await readHeld(reader, streaming, offset, length);
+            // A copy: the parser keeps these bytes across its awaits, after the block goes.
+            const bytes = held ? guest.snapshot(held.at, length) : new Uint8Array(0);
+            if (held)
+            {
+                host.free(held.at);
+            }
             return bytes;
         };
 
@@ -545,7 +565,6 @@ export function createParsers(base, host){
         const state = stateOf(filter);
         const file = /** @type {ParsedFile} */ (state.file);
         const outputs = filter.pins.filter(pin=>pin.spec.direction === 'output');
-        const read = reading(state.reader, true);
         /** @type {Set<number>} streams a peer refused */
         const done = new Set();
         const from = state.current;
@@ -581,9 +600,16 @@ export function createParsers(base, host){
             {
                 continue;
             }
-            const data = await read(packet.offset, packet.length);
-            const answer = await base.deliver(pin, { data, start: packet.start - from,
-                stop: packet.stop - from, sync: packet.sync });
+            // A packet goes downstream from the block it was read into, held until then.
+            const held = packet.length > 0
+                ? await readHeld(state.reader, true, packet.offset, packet.length) : null;
+            const answer = await base.deliver(pin, {
+                ...held ? { held } : { data: new Uint8Array(0) },
+                start: packet.start - from, stop: packet.stop - from, sync: packet.sync });
+            if (held)
+            {
+                host.free(held.at);
+            }
             if (answer !== S_OK)
             {
                 done.add(packet.stream);
