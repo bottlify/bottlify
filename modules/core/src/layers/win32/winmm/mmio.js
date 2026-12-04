@@ -438,6 +438,7 @@ export function createMmioFunctions(host){
         if (file.memory)
         {
             const count = Math.max(0, Math.min(length, file.end - at));
+            // A copy: the reader takes it across the guest's running.
             return guest.snapshot(file.buffer + at, count);
         }
         return then(flush(file), ()=>storeOf(file).read(at, length));
@@ -757,6 +758,7 @@ export function createMmioFunctions(host){
             }
             /** @type {number} */
             const count = yield send(file, MMIOM_READ, buffer, length);
+            // A copy: the procedure's buffer is the program's, written again later.
             return count > 0 ? guest.snapshot(buffer, Math.min(count, length))
                 : new Uint8Array(0);
         }

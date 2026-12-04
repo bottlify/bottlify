@@ -129,6 +129,7 @@ export function createCefStrings(host, { utf8 = false } = {}){
         return at;
     };
 
+    // A copy: TextDecoder refuses shared memory, and a set may free its own source first.
     /** @param {number} address @param {number} count  Bytes, or up to the NUL when -1. */
     const bytesAt = (address, count)=>{
         if (!address)

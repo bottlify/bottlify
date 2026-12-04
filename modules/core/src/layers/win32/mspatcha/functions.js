@@ -386,6 +386,7 @@ export function createMspatchaFunctions(host){
         {
             return fail(ERROR_INVALID_PARAMETER);
         }
+        // Copies: the progress callback runs guest code while they are read.
         const patch = guest.snapshot(patchAt, patchSize >>> 0);
         const old = oldAt === 0 ? null : guest.snapshot(oldAt, oldSize >>> 0);
         const given = newBufferAt === 0 ? 0 : guest.ptr(newBufferAt);

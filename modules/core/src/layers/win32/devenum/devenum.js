@@ -330,6 +330,7 @@ export function createDeviceEnumeration(host, store){
             {
                 // A vector: its bytes where pvData points, as many as its one bound counts.
                 const array = safeArrayLayout(guest.pointerSize);
+                // A copy: the registration keeps the property past the call.
                 written = guest.snapshot(guest.ptr(data + array.DATA),
                     guest.u32(data + array.BOUNDS));
             }

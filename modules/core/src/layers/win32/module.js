@@ -3605,6 +3605,8 @@ export function createWin32Module(){
                 imagePath: ()=>modules.imagePath(),
                 moduleResource: (base, type, id)=>{
                     const entry = modules.findResource?.(base, type, id) ?? null;
+                    // A copy: callers keep a resource across the guest's running,
+                    // and a view of guest pages is good only until it runs.
                     return entry ? guest.snapshot((modules.moduleBase?.(base) ?? base) + entry.rva,
                         entry.size) : null;
                 },
@@ -3665,6 +3667,7 @@ export function createWin32Module(){
                     const at = heap.allocate(count + 4);
                     try
                     {
+                        // A copy: the block is given back before the bytes are used.
                         return await callAs(thread, 'ReadFile', [input, at + 4, count, at, 0])
                             ? guest.snapshot(at + 4, memory.readU32(at)) : null;
                     }
@@ -5745,6 +5748,7 @@ export function createWin32Module(){
                         resource: (module, name, type)=>{
                             const entry = modules.findResource?.(module, type, name) ?? null;
                             const base = modules.moduleBase?.(module) ?? 0;
+                            // A copy: as moduleResource's, kept across the guest's running.
                             return entry ? guest.snapshot(base + entry.rva, entry.size) : null;
                         },
                     };
