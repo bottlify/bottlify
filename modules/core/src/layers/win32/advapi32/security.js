@@ -427,12 +427,12 @@ export function createSecurityFunctions(host){
             let present = 0;
             if (wholeAddress(objectType) !== 0)
             {
-                bytes.set(guest.snapshot(objectType, 16), BY_SID.OBJECT_TYPE);
+                bytes.set(guest.view(objectType, 16), BY_SID.OBJECT_TYPE);
                 present |= ACE_OBJECT_TYPE_PRESENT;
             }
             if (wholeAddress(inheritedType) !== 0)
             {
-                bytes.set(guest.snapshot(inheritedType, 16), BY_SID.INHERITED_TYPE);
+                bytes.set(guest.view(inheritedType, 16), BY_SID.INHERITED_TYPE);
                 present |= ACE_INHERITED_OBJECT_TYPE_PRESENT;
             }
             const view = new DataView(bytes.buffer);
@@ -582,7 +582,7 @@ export function createSecurityFunctions(host){
         argBytes: 16,
         /** @param {number[]} args */
         handler: (/** @type {number[]} */ [descriptor, present, acl, defaulted])=>{
-            if ((descriptor >>> 0) === 0 || guest.snapshot(descriptor, 1)[0] !== 1)
+            if ((descriptor >>> 0) === 0 || guest.u8(descriptor) !== 1)
             {
                 return fail(ERROR_INVALID_SECURITY_DESCR);
             }
@@ -718,7 +718,7 @@ export function createSecurityFunctions(host){
                 const head = new Uint8Array(8);
                 head[0] = 1;
                 head[1] = count & 0xff;
-                head.set(guest.snapshot(authority, 6), 2);
+                head.set(guest.view(authority, 6), 2);
                 guest.setBytes(sid, head);
                 return 1;
             },
@@ -1018,8 +1018,7 @@ export function createSecurityFunctions(host){
                 + 'SECURITY_DESCRIPTOR_CONTROL ControlBitsToSet)',
             /** @param {number[]} args */
             handler: ([descriptor, interest, set])=>{
-                if (wholeAddress(descriptor) === 0 || guest.snapshot(descriptor,
-                    1)[0] !== 1)
+                if (wholeAddress(descriptor) === 0 || guest.u8(descriptor) !== 1)
                 {
                     return fail(ERROR_INVALID_SECURITY_DESCR);
                 }

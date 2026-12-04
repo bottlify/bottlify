@@ -496,11 +496,10 @@ export function createRegistryFunctions(host){
             }
             const length = guest.u32(address) & 0xffff;
             const buffer = guest.u32(address + 4);
-            const units = buffer === 0 ? new Uint8Array(0) : guest.snapshot(buffer, length & ~1);
             let text = '';
-            for (let at = 0; at + 1 < units.length; at += 2)
+            for (let at = 0; buffer !== 0 && at + 1 < (length & ~1); at += 2)
             {
-                text += String.fromCharCode(units[at] | units[at + 1] << 8);
+                text += String.fromCharCode(guest.u16(buffer + at));
             }
             return text;
         };
@@ -742,6 +741,7 @@ export function createRegistryFunctions(host){
                     sig: 'NTSTATUS NtSetValueKey(HANDLE, PUNICODE_STRING ValueName, '
                         + 'ULONG TitleIndex, ULONG Type, PVOID Data, ULONG DataSize)',
                     handler: onHeld((key, [, name, , type, data, size])=>{
+                        // A copy: the hive keeps the value past the call, as the registry does.
                         const bytes = (size >>> 0) === 0 ? new Uint8Array(0)
                             : guest.snapshot(data, size >>> 0);
                         // The hive keeps a string in the ANSI page, as a W call stores it.
@@ -1524,24 +1524,19 @@ export function createRegistryFunctions(host){
         let counted = length;
         if (STRING_TYPES.has(type >>> 0) && length >= text.unit)
         {
-            /** @type {Uint8Array | null} */
-            let edge = null;
+            const unitAt = (/** @type {number} */ at)=>(text.unit === 2 ? guest.u16(at) : guest.u8(at));
             try
             {
-                edge = guest.snapshot(data + length - text.unit, text.unit * 2);
+                if (unitAt(data + length - text.unit) !== 0 && unitAt(data + length) === 0)
+                {
+                    counted += text.unit;
+                }
             }
             catch {
                 // The count reaches the end of what is mapped: nothing follows.
             }
-            const unitAt = (/** @type {Uint8Array} */ bytes, /** @type {number} */ at)=>
-                (text.unit === 2 ? bytes[at] | bytes[at + 1] << 8 : bytes[at]);
-            if (edge && unitAt(edge, 0) !== 0 && unitAt(edge, text.unit) === 0)
-            {
-                counted += text.unit;
-            }
         }
-        // The memory layer may hand back a view onto guest memory, and what is
-        // stored here outlives the call.
+        // A copy: the hive keeps the value past the call, as the registry does.
         const bytes = counted === 0 ? new Uint8Array(0) : guest.snapshot(data, counted);
         hive.setValue(key, name ?? '', type >>> 0, text.store(type >>> 0, bytes), true);
         return ERROR_SUCCESS;
@@ -2106,7 +2101,7 @@ export function createRegistryFunctions(host){
                     : guest.u32(result);
                 const answer = wholeAddress(buffer) === 0
                     ? { unicode: false, passed: 0 }
-                    : isTextUnicode(guest.snapshot(buffer, length), asked);
+                    : isTextUnicode(guest.view(buffer, length), asked);
                 if (wholeAddress(result) !== 0)
                 {
                     const out = new Uint8Array(4);
@@ -2172,7 +2167,7 @@ export function createRegistryFunctions(host){
                 const bytes = new Uint8Array(size);
                 bytes[0] = 1;
                 bytes[1] = wanted;
-                bytes.set(guest.snapshot(authority, 6), 2);
+                bytes.set(guest.view(authority, 6), 2);
                 for (let at = 0; at < wanted; at++)
                 {
                     const value = rest[at] >>> 0;

@@ -302,6 +302,7 @@ export function createCredFunctions(host){
                 const entry = {
                     flags: field(CREDENTIAL.FLAGS), type, target,
                     comment: guest.optionalText(field(CREDENTIAL.COMMENT), false, 0x8000),
+                    // A copy: the vault keeps the secret past the call.
                     blob: blobSize === 0 || field(CREDENTIAL.BLOB) === 0 ? new Uint8Array(0)
                         : guest.snapshot(field(CREDENTIAL.BLOB), blobSize),
                     persist, user,
@@ -487,7 +488,7 @@ export function createCredFunctions(host){
                     {
                         return fail(ERROR_INVALID_PARAMETER);
                     }
-                    body = encode(guest.snapshot(credential + 4, CERT_HASH_LENGTH));
+                    body = encode(guest.view(credential + 4, CERT_HASH_LENGTH));
                 }
                 else if ((kind >>> 0) === UsernameTargetCredential)
                 {
