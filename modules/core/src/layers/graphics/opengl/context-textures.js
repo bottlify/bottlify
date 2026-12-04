@@ -30,12 +30,12 @@ import { createMatrixStacks } from './matrix.js';
 import { CONVENTIONAL_UNITS, TEXTURE_UNITS } from './state.js';
 import {
     baseFormatOf, compressedBytes, conformTexels, createTextureEnvironment, decodeS3tc,
-    imageBytes, unpackImage,
+    imageBytes, imageRows, unpackImage,
 } from './texture.js';
 import { SIZED_FORMATS, TEX, modelTexelBytes, sizedFormatOf } from './formats.js';
 import {
-    clientBytes, decodeClient, decodeStorage, encodeStorage, packFromStorage, transferError,
-    unpackToStorage,
+    clientBytes, copyGuest, decodeClient, decodeStorage, encodeStorage, packFromStorage,
+    transferError, unpackToStorage,
 } from './texture-transfer.js';
 import {
     blankStorage, copyBox, rgbaOf, sizedLevelAnswer, storageBytes, uncompressedTwin,
@@ -1175,6 +1175,21 @@ export function installTextureCalls(context, kernel){
         const source = guestSource(pixels, needed);
         if (!source)
         {
+            return null;
+        }
+        if (!kernel.keepTexels)
+        {
+            // A model keeps no texels: reading the rows is what tells the
+            // recording which bytes the played side is handed, and nothing is made.
+            const rows = imageRows(source, width, height, format, type, unpack);
+            if (!rows)
+            {
+                return 'refused';
+            }
+            for (let y = 0; y < height; y++)
+            {
+                rows.rowOf(y);
+            }
             return null;
         }
         // Kept by the level: made where it is kept, in the run's cache.
@@ -2678,7 +2693,11 @@ export function installTextureCalls(context, kernel){
                 : null);
             return;
         }
-        const bytes = guestBytes(data, size);
+        const { bytes, held } = blocksFrom(name, data, size);
+        if (held && !bytes)
+        {
+            return;
+        }
         if (bytes)
         {
             digestBlocks(bytes);
@@ -2693,19 +2712,44 @@ export function installTextureCalls(context, kernel){
         {
             return;
         }
-        const kept = kernel.keepTexels && bytes ? keptBlocks(name, bytes.length) : null;
-        if (bytes && kept)
+        const kept = held ? bytes
+            : kernel.keepTexels && bytes ? keptBlocks(name, bytes.length) : null;
+        if (!held && kernel.keepTexels && bytes)
         {
+            if (!kept)
+            {
+                return;
+            }
             kept.set(bytes);
-        }
-        else if (kernel.keepTexels && bytes)
-        {
-            return;
         }
         image.texture.levels.set(levelKey(level, image.face),
             s3tcLevel(internal, width, height, border, kept));
         markDirty(image.texture, levelKey(level, image.face), null);
         kernel.shareGroup().used = true;
+    }
+
+    /**
+     * A compressed level's blocks from the program: copied once, a page at a
+     * time, straight into memory held for them where the level keeps them - a
+     * window over the whole straddles what the played side was lent and sent,
+     * and is copied first. `held` with no bytes is a cache with no room.
+     *
+     * @param {string} name @param {number | Uint8Array | null} data @param {number} size
+     * @returns {{ bytes: Uint8Array | null, held: boolean }}
+     */
+    function blocksFrom(name, data, size){
+        const memory = kernel.memory();
+        if (typeof data !== 'number' || data === 0 || !kernel.keepTexels || !memory
+            || record(GL.PIXEL_UNPACK_BUFFER_BINDING).values[0] !== 0)
+        {
+            return { bytes: guestBytes(data, size), held: false };
+        }
+        const kept = keptBlocks(name, size);
+        if (kept)
+        {
+            copyGuest(memory.guest, data, size, kept);
+        }
+        return { bytes: kept, held: true };
     }
 
     /**

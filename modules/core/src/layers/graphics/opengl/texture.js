@@ -270,6 +270,31 @@ function expand(format, c){
 }
 
 /**
+ * A guest image's rows, each read where it lies: null when the layout is not
+ * one this reads or the bytes given fall short of it.
+ *
+ * @param {Uint8Array | ((offset: number, length: number) => Uint8Array)} source
+ * @param {number} width @param {number} height @param {number} format @param {number} type
+ * @param {UnpackState} unpack
+ * @returns {{ layout: NonNullable<ReturnType<typeof rowLayout>>,
+ *     rowOf: (y: number) => Uint8Array } | null}
+ */
+export function imageRows(source, width, height, format, type, unpack){
+    const layout = rowLayout(width, format, type, unpack);
+    if (!layout || (typeof source !== 'function'
+        && source.byteLength < imageBytes(width, height, format, type, unpack)))
+    {
+        return null;
+    }
+    const rowBytes = width * layout.pixelBytes;
+    return { layout, rowOf: y=>{
+        const at = (unpack.skipRows + y) * layout.stride + unpack.skipPixels * layout.pixelBytes;
+        return typeof source === 'function' ? source(at, rowBytes)
+            : source.subarray(at, at + rowBytes);
+    } };
+}
+
+/**
  * Reads a guest image into RGBA texels.
  *
  * @param {Uint8Array | ((offset: number, length: number) => Uint8Array)} source  the
@@ -284,25 +309,14 @@ function expand(format, c){
  * @returns {Uint8Array | null} the texels, or null when the layout is not one this reads
  */
 export function unpackImage(source, width, height, format, type, unpack, into){
-    const layout = rowLayout(width, format, type, unpack);
-    if (!layout)
+    const rows = imageRows(source, width, height, format, type, unpack);
+    if (!rows)
     {
         return null;
     }
+    const { layout, rowOf } = rows;
     const packed = PACKED_TYPES.get(type);
     const components = /** @type {number} */ (FORMAT_COMPONENTS.get(format));
-    if (typeof source !== 'function'
-        && source.byteLength < imageBytes(width, height, format, type, unpack))
-    {
-        return null;
-    }
-    const rowBytes = width * layout.pixelBytes;
-    /** @param {number} y */
-    const rowOf = y=>{
-        const at = (unpack.skipRows + y) * layout.stride + unpack.skipPixels * layout.pixelBytes;
-        return typeof source === 'function' ? source(at, rowBytes)
-            : source.subarray(at, at + rowBytes);
-    };
     const texels = into ?? new Uint8Array(width * height * 4);
     if (type === GL.UNSIGNED_BYTE && (format === GL.RGBA || format === GL.BGRA
         || format === GL.RGB || format === GL.BGR))

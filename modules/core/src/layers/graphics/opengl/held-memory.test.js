@@ -154,6 +154,59 @@ test('a level\'s texels are unpacked into memory held in the run\'s cache, read 
     assert.ok(reads.length > 0 && reads.every(length=>length <= 6), `windows ${reads}`);
 });
 
+test('a model context reads a level\'s rows, which says what the played side is handed, and '
+    + 'makes no texels', ()=>{
+    const memory = new Uint8Array(0x10000);
+    /** @type {[number, number][]} */
+    const reads = [];
+    const gl = /** @type {any} */ (createGlContext({
+        keepTexels: false,
+        memory: { guest: portOver(memory, {
+            window: (at, length)=>{
+                reads.push([at, length]);
+                return memory.subarray(at, at + length);
+            },
+        }) },
+        holds: ()=>assert.fail('a model holds no texels'),
+    }));
+    gl.attach({ width: 8, height: 8, doubleBuffered: false, depthBits: 24 });
+    const [texture] = gl.glGenTextures(1);
+    gl.glBindTexture(GL.TEXTURE_2D, texture);
+    gl.glTexImage2D(GL.TEXTURE_2D, 0, GL.RGB, 2, 2, 0, GL.RGB, GL.UNSIGNED_BYTE, 0x1000);
+    assert.equal(gl.glGetError(), GL.NO_ERROR);
+    assert.deepEqual(reads, [[0x1000, 6], [0x1008, 6]], 'each row read once');
+    assert.equal(gl.shareGroup.textures.objects.get(texture).levels.get(0).texels, null);
+});
+
+test('a compressed level\'s blocks are copied from the program into their hold a page at a '
+    + 'time', ()=>{
+    const memory = new Uint8Array(0x10000);
+    /** @type {number[]} */
+    const reads = [];
+    const gl = /** @type {any} */ (createGlContext({
+        memory: { guest: portOver(memory, {
+            window: (at, length)=>{
+                reads.push(length);
+                return memory.subarray(at, at + length);
+            },
+        }) },
+        holds: roomy.api.hold,
+    }));
+    gl.attach({ width: 8, height: 8, doubleBuffered: false, depthBits: 24 });
+    // 64 by 64 in DXT1: 2 KiB of blocks, from an address 3 KiB into a page.
+    const blocks = Uint8Array.from({ length: 2048 }, (_, i)=>i * 7);
+    memory.set(blocks, 0x1c00);
+    const [texture] = gl.glGenTextures(1);
+    gl.glBindTexture(GL.TEXTURE_2D, texture);
+    gl.glCompressedTexImage2DARB(GL.TEXTURE_2D, 0, GL.COMPRESSED_RGB_S3TC_DXT1_EXT, 64, 64, 0,
+        2048, 0x1c00);
+    assert.equal(gl.glGetError(), GL.NO_ERROR);
+    const level = gl.shareGroup.textures.objects.get(texture).levels.get(0);
+    assert.deepEqual([...level.compressed.bytes], [...blocks]);
+    assert.ok(level.compressed.bytes.buffer.byteLength > 2048, 'not an array of its own');
+    assert.deepEqual(reads, [1024, 1024], 'a page at a time, never a window over both');
+});
+
 test('texels the cache has no room for are GL_OUT_OF_MEMORY, said as a loss, the level as it '
     + 'was', ()=>{
     const { gl, losses, full } = fixture();
