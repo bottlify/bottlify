@@ -4572,7 +4572,6 @@ export function createWin32Module(){
                                 refusedOpens.shift();
                             }
                         },
-                        windowMemory: (address, length)=>memory.window(address, length),
                         files: volume,
                         // What CreateFile and CreateDirectory were given is
                         // kept as the file's security (advapi32's store).
