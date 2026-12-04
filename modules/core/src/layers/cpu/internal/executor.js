@@ -10,9 +10,9 @@
  * raises, with the process's own host and handlers.
  *
  * A trap or a fault on another executor is answered as if it had happened on
- * this one: the process's state block is set aside, the other executor's block
- * put in its place, the handler run -- Win32, the kernel, whatever reads and
- * writes "the processor" through the host -- and the two put back. A block is
+ * this one: the process's state block and the other executor's swap places,
+ * the handler runs - Win32, the kernel, whatever reads and writes "the
+ * processor" through the host - and they swap back. A block is
  * every register, the flags and their record, x87 and SSE: what a handler
  * reads is the executor's, and what it writes reaches the executor before its
  * slice goes on. Guest memory is one for both, so arguments, structures and
@@ -295,37 +295,30 @@ export async function createRemoteExecutor({ host, index, engineUrl, config,
         throw e;
     }
     const own = /** @type {Uint8Array} */ (host.block());
-    const theirs = new Uint8Array(memory.buffer, host.executorBase(index), own.length);
-    const aside = new Uint8Array(own.length);
+    // The two state blocks as words: an answer swaps them in place, so the
+    // other executor's state is the process's for the handler and its own
+    // goes back after, with no third copy of either in memory of our own.
+    const ownWords = new Int32Array(own.buffer, own.byteOffset, own.length >> 2);
+    const theirBlock = new Uint8Array(memory.buffer, host.executorBase(index), own.length);
+    const theirWords = new Int32Array(memory.buffer, host.executorBase(index), own.length >> 2);
     // The retired-instruction word in a block is the executor's, not the
     // thread's (`restoreBlockContext` leaves it where it is for the same
-    // reason): carried across with the rest, the process's own count, folded
-    // in a handler -- a frame presented inside another executor's call --
-    // read the other executor's word and jumped by its difference.
+    // reason): swapped with the rest, the process's own count, folded in a
+    // handler -- a frame presented inside another executor's call -- read the
+    // other executor's word and jumped by its difference.
     const { counter, regs } = host.blockLayout();
-    const counterAt = counter - regs;
-    /**
-     * Every byte of a block into another but the retired-instruction word.
-     *
-     * @param {Uint8Array} to @param {Uint8Array} from
-     */
-    const carry = (to, from)=>{
-        if (counterAt < 0)
+    const counterWord = counter - regs >= 0 ? (counter - regs) >> 2 : -1;
+    /** Swaps the two blocks but for the retired-instruction word. */
+    const swap = ()=>{
+        for (let i = 0; i < ownWords.length; i++)
         {
-            to.set(from);
-            return;
+            if (i !== counterWord)
+            {
+                const word = ownWords[i];
+                ownWords[i] = theirWords[i];
+                theirWords[i] = word;
+            }
         }
-        // The word kept by hand rather than two views made around it: this
-        // runs at every answer between executors, and the views were garbage.
-        const b0 = to[counterAt];
-        const b1 = to[counterAt + 1];
-        const b2 = to[counterAt + 2];
-        const b3 = to[counterAt + 3];
-        to.set(from);
-        to[counterAt] = b0;
-        to[counterAt + 1] = b1;
-        to[counterAt + 2] = b2;
-        to[counterAt + 3] = b3;
     };
 
     /**
@@ -335,8 +328,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config,
      * @param {() => number} handler  answers flags of its own to add
      */
     const answer = handler=>{
-        aside.set(own);
-        carry(own, theirs);
+        swap();
         const halted = host.halted();
         const stopped = host.stopRequested();
         host.setHaltedFlag(0);
@@ -349,8 +341,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config,
         finally
         {
             flags |= (host.halted() ? Said.HALTED : 0) | (host.stopRequested() ? Said.STOPPED : 0);
-            carry(theirs, own);
-            carry(own, aside);
+            swap();
             host.setHaltedFlag(halted ? 1 : 0);
             host.setStopRequested(stopped);
         }
@@ -545,7 +536,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config,
             });
         },
         /** The executor's block: the state of the thread it runs. */
-        block: ()=>theirs,
+        block: ()=>theirBlock,
         /** Its runs of guest code so far, odd while one is on (`Word.EPOCH`). */
         epoch: ()=>Atomics.load(state, Word.EPOCH),
         /** What the slice out has retired so far; 0 with none out (`Word.RETIRED`). */
