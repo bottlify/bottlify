@@ -982,8 +982,10 @@ export function createGraphicsModule(){
                     // the processor: a root in the graphics worker is given names
                     // of its own there.
                     texelCache: remote ? null : ownTexels(),
-                    // The RGBA a context drawn on the processor here samples.
-                    holds: remote ? undefined : holds,
+                    // The RGBA a context drawn on the processor here samples, and
+                    // every buffer object's store, which a recorded context keeps
+                    // too: it answers the program's reads of it.
+                    holds,
                     presenter: ()=>state.shown,
                     frameQueued,
                     // The same per-draw account the Direct3D 8 device takes, on

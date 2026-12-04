@@ -16,7 +16,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
+import { deviceRooms, roomy, testScratch } from '../../cache/testing.fixture.js';
 import { playedAtOnce, playedDirect3D, recordedDirect3D } from './direct3d.js';
 import { playedDirect3D7, recordedDirect3D7 } from './d3d7.js';
 import { playedDirect3D10, recordedDirect3D10 } from './d3d10.js';
@@ -311,6 +311,7 @@ test('OpenGL: the mirror lets go of the pixels a call read and of the buffers ma
     let played = null;
     const opengl = createOpengl({
         guest: portOver(memory.ram, {}, 4, memory.base),
+        holds: roomy.api.hold,
         scratch: { allocate: memory.allocate, free: memory.free },
         screen: ()=>({ width: 16, height: 16 }),
         present: ()=>{},

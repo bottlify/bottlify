@@ -2888,3 +2888,12 @@ hold none of it. Why: Doom 3's demo under a 2 GiB machine had 0.48 GB of engine 
 translation in the one account, and its heap, its file reads and its `LoadLibrary` were refused;
 a ceiling on translation inside it (A294) starved its hot code. Whether the tab's account should
 have a default limit (a phone's tab is ended near 1.7 GB) is open. *2026-12-03.*
+
+**A295. The disk is full when the run's memory has no room to hold what a program writes.** A
+piece of a file being written is memory the run's cache holds (`page-file.js`); where the cache
+has none left, even once the pieces being written are put as bodies it can take to its disk, the
+write is refused whole as a full disk is on Windows (ERROR_DISK_FULL, STATUS_DISK_FULL) and said
+once as a loss. Windows would have written it to a disk with room left; here every byte the program
+wrote is inside the machine's one budget, and none is kept outside it. A piece the cache sent to a
+disk that is full too, and cannot bring back for its memory being all held, is a read refused, said
+once as a loss. *2026-12-04.*

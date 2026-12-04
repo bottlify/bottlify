@@ -121,7 +121,10 @@ const MIPMAP_FILTERS = new Set([
  * @property {number} size
  * @property {number} usage
  * @property {number} access
- * @property {Uint8Array} data
+ * @property {Uint8Array} data  its store: memory held in the run's cache (`held`), or
+ *           none while it has no size
+ * @property {import('../../cache/scratch.js').Held | null} [held]  the store's room, let
+ *           go of when the store is made again or the buffer goes
  * @property {boolean} [captured]  transform feedback has written it on the device
  * @property {boolean} immutable  its store was made by glBufferStorage (4.4)
  * @property {number} storageFlags  GL_BUFFER_STORAGE_FLAGS: what the store may be

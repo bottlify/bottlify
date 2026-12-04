@@ -28,8 +28,12 @@ export async function pieceSpace(cacheSpace, { budget = 64 << 20,
     segmentBytes = Math.min(budget, 16 << 20), quota = Infinity, disk = true } = {})
 {
     const opfs = fakeOpfs({ quota });
+    // A clock that moves a millisecond a look: the keeper remembers a search
+    // for room that found none for the rest of its tick, and a clock that
+    // stood still would make one refusal every later one.
+    let clock = 0;
     const keeper = await openKeeper({
-        budget, segmentBytes, coldAfterMs: 1e9, now: ()=>0,
+        budget, segmentBytes, coldAfterMs: 1e9, now: ()=>clock++,
         disk: disk ? opfsDisk(await opfs.root.getDirectoryHandle('cache', { create: true })) : null,
     });
     const reader = createReader({ shared: keeper.shared,

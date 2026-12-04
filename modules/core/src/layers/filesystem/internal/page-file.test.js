@@ -30,6 +30,19 @@ function random(seed){
 /** Bytes compared by their digest: a deep comparison of a mebibyte is seconds. @param {Uint8Array} bytes */
 const digest = bytes=>`${bytes.length}:${createHash('sha1').update(bytes).digest('hex')}`;
 
+/**
+ * The page file's bodies in the cache and, apart, the memory it holds for the
+ * pieces being written (`w...`): both under `pages/`.
+ *
+ * @param {any} keeper
+ */
+const pagesOf = keeper=>{
+    const all = keeper.under('pages/');
+    const held = keeper.under('pages/w');
+    return { bodies: all.bodies - held.bodies, bytes: all.bytes - held.bytes,
+        heldPieces: held.bodies, heldBytes: held.bytes };
+};
+
 /** @param {() => any} action */
 const answer = action=>{
     try
@@ -244,7 +257,10 @@ test('they answer alike when nothing is held being written and the cache sends p
 
 test('what is held in memory stays within the bound being written; the rest are the cache\'s '
     + 'bodies, read in place', async()=>{
-    const { keeper, space } = await pieceSpace(cacheSpace, { budget: 16 << 20 });
+    // Held memory takes segments of its own: one of the three the budget
+    // holds is the pieces being written, the rest bodies.
+    const { keeper, space } = await pieceSpace(cacheSpace, { budget: 24 << 20,
+        segmentBytes: 8 << 20 });
     const bound = 4 * PIECE_SIZE;
     const pageFile = createPageFile(space, { workingBytes: bound });
     const store = createPageFileStore(pageFile);
@@ -256,9 +272,10 @@ test('what is held in memory stays within the bound being written; the rest are 
         assert.ok(pageFile.workingBytes() <= bound);
     }
     assert.equal(store.heldBytes?.(), pageFile.workingBytes());
-    const kept = keeper.under('pages/');
+    const kept = pagesOf(keeper);
     assert.equal(kept.bodies, 64 - 4, 'each piece written out a body of the cache');
     assert.equal(kept.bytes, 60 * PIECE_SIZE);
+    assert.equal(kept.heldBytes, pageFile.workingBytes(), 'the pieces being written held there');
     assert.equal(pageFile.diagnostics().put, 60, 'each put once, not once a write');
     assert.ok(keeper.figures().cooled > 40, 'past the budget the cache sent them to its disk');
     assert.deepEqual([...store.read('setup.cab', 5 * PIECE_SIZE + 32 * 1024 - 1, 2)],
@@ -268,7 +285,7 @@ test('what is held in memory stays within the bound being written; the rest are 
     for (let index = 0; index < 64; index += 3)
     {
         store.write('setup.cab', index * PIECE_SIZE + 7, Uint8Array.of(1));
-        assert.equal(keeper.under('pages/').bytes + pageFile.workingBytes(), 64 * PIECE_SIZE,
+        assert.equal(keeper.under('pages/').bytes, 64 * PIECE_SIZE,
             `piece ${index} written again: held once`);
     }
 });
@@ -283,47 +300,66 @@ test('a piece one write fills whole is put in the cache from where its bytes lie
     store.write('lib.dll', 0, whole);
     assert.equal(pageFile.diagnostics().workingPieces, 1,
         'only the piece the write did not fill is held');
-    assert.equal(keeper.under('pages/').bodies, 4, 'the four whole pieces are bodies at once');
+    assert.equal(pagesOf(keeper).bodies, 4, 'the four whole pieces are bodies at once');
     assert.deepEqual(store.read('lib.dll', 0, whole.length), whole, 'read back as written');
     // Written into again, a whole piece comes back into memory as before.
     store.write('lib.dll', PIECE_SIZE + 3, Uint8Array.of(9));
     assert.equal(store.read('lib.dll', PIECE_SIZE + 3, 1)[0], 9);
-    assert.deepEqual([keeper.under('pages/').bodies, pageFile.diagnostics().workingPieces], [3, 2],
-        'every piece in one place');
+    assert.deepEqual([pagesOf(keeper).bodies, pagesOf(keeper).heldPieces,
+        pageFile.diagnostics().workingPieces], [3, 2, 2], 'every piece in one place');
 });
 
-test('once the cache has no room, a piece written again is held once, and pieces go back to the '
-    + 'cache once it has room again', async()=>{
+test('once the cache has no room to hold a piece, a write is a full disk: refused whole, said '
+    + 'once, the file as it was; room let go of, writes go on', async()=>{
     // No disk: the cache's memory is all it has, as a run with no folder. Room
     // for two pieces, each a segment of its own, beside the shared spare.
     const { keeper, space } = await pieceSpace(cacheSpace, { budget: 4 * PIECE_SIZE,
         segmentBytes: 2 * PIECE_SIZE, disk: false });
-    const pageFile = createPageFile(space, { workingBytes: PIECE_SIZE });
+    /** @type {Error[]} */
+    const said = [];
+    const pageFile = createPageFile(space, { workingBytes: PIECE_SIZE,
+        onFailure: error=>said.push(error) });
     const store = createPageFileStore(pageFile);
-    const held = ()=>keeper.under('pages/').bytes + pageFile.workingBytes();
-    // Each piece a half at a time: filled a write at a time, held until put.
+    // Each piece a half at a time, the second half reaching into the next
+    // piece: a write that needs two pieces held.
     const half = PIECE_SIZE / 2;
-    for (let index = 0; index < 6; index++)
+    /** @type {any} */
+    let refused = null;
+    let written = 0;
+    store.write('big.bin', 0, new Uint8Array(0));
+    for (let index = 0; index < 8 && !refused; index++)
     {
-        store.write('big.bin', index * PIECE_SIZE, new Uint8Array(half).fill(index + 1));
-        store.write('big.bin', index * PIECE_SIZE + half, new Uint8Array(half).fill(index + 1));
+        const at = index * PIECE_SIZE + half;
+        const before = store.read('big.bin', 0, at + PIECE_SIZE);
+        try
+        {
+            store.write('big.bin', at, new Uint8Array(PIECE_SIZE).fill(index + 1));
+            written = index + 1;
+        }
+        catch (e){
+            refused = e;
+            assert.deepEqual(store.read('big.bin', 0, at + PIECE_SIZE), before,
+                'nothing of the refused write landed');
+        }
     }
-    assert.ok(pageFile.diagnostics().refused);
-    assert.equal(pageFile.diagnostics().stalled, true);
-    for (let index = 0; index < 6; index++)
-    {
-        store.write('big.bin', index * PIECE_SIZE + 1, Uint8Array.of(9));
-        assert.equal(held(), 6 * PIECE_SIZE, `piece ${index} written again: held once`);
-    }
-    // The file goes: its bodies with it, and the next file's pieces are put.
+    assert.equal(refused?.code, 'DISK_FULL');
+    assert.ok(written >= 1, `${written} writes before the disk was full`);
+    const size = store.stat('big.bin')?.size;
+    assert.throws(()=>store.write('big.bin', 0, new Uint8Array(3 * PIECE_SIZE).fill(7)),
+        { code: 'DISK_FULL' });
+    assert.equal(store.stat('big.bin')?.size, size, 'the size as it was');
+    assert.equal(said.filter(error=>/** @type {any} */ (error).code === 'DISK_FULL').length, 1,
+        'a full disk said once');
+    assert.ok(keeper.under('pages/').bytes <= 4 * PIECE_SIZE, 'nothing held past the budget');
+    // The file goes: its bodies and held memory with it, and the next file's
+    // pieces are held and put again.
     store.remove('big.bin');
     for (let at = 0; at < 3 * PIECE_SIZE; at += half)
     {
         store.write('next.bin', at, new Uint8Array(half).fill(5));
     }
     assert.equal(pageFile.workingBytes(), PIECE_SIZE, 'within the bound again');
-    assert.equal(keeper.under('pages/').bytes, 2 * PIECE_SIZE, 'the rest put in the cache');
-    assert.equal(pageFile.diagnostics().stalled, false);
+    assert.equal(pagesOf(keeper).bytes, 2 * PIECE_SIZE, 'the rest put in the cache');
     assert.equal(store.read('next.bin', 2 * PIECE_SIZE + 3, 1)[0], 5);
 });
 
@@ -372,30 +408,53 @@ test('contents handed out keep their bytes, and are copied a piece at a time, no
     assert.throws(()=>contents.paged.read(0, 1), /released/);
 });
 
-test('a put the cache has no room for is said once, and what was written stays readable', async()=>{
-    // Room for two pieces (each a segment of its own, beside the shared spare)
-    // and a disk of one: the cache holds three pieces' bodies at most.
+test('a put the cache has no room for is said once; every write lands whole or is a full disk, '
+    + 'and what landed reads back or is said lost', async()=>{
+    // Room for a few pieces (each a segment of its own) and a disk of one.
     const { space } = await pieceSpace(cacheSpace,
-        { budget: 4 * PIECE_SIZE, segmentBytes: 2 * PIECE_SIZE, quota: PIECE_SIZE + 65536 });
+        { budget: 6 * PIECE_SIZE, segmentBytes: 2 * PIECE_SIZE, quota: PIECE_SIZE + 65536 });
     /** @type {Error[]} */
     const said = [];
     const pageFile = createPageFile(space, { workingBytes: PIECE_SIZE,
         onFailure: error=>said.push(error) });
     const store = createPageFileStore(pageFile);
-    for (let index = 0; index < 6; index++)
+    /** @type {number[]} */
+    const landed = [];
+    for (let index = 0; index < 10; index++)
     {
-        store.write('big.bin', index * PIECE_SIZE, new Uint8Array(PIECE_SIZE).fill(index + 1));
+        try
+        {
+            store.write(`big${index}.bin`, 0, new Uint8Array(PIECE_SIZE).fill(index + 1));
+            landed.push(index);
+        }
+        catch (e){
+            assert.equal(/** @type {any} */ (e).code, 'DISK_FULL');
+            assert.equal(store.stat(`big${index}.bin`)?.size, 0, 'nothing of it kept');
+        }
     }
-    assert.equal(said.length, 1);
+    assert.ok(landed.length >= 3, `${landed.length} landed`);
+    assert.ok(landed.length < 10, 'the cache could not take them all');
     assert.match(pageFile.diagnostics().refused ?? '', /no room/);
-    const before = pageFile.diagnostics().takenOut;
-    for (let index = 0; index < 6; index++)
+    assert.equal(said.filter(error=>/no room for what/.test(error.message)).length, 1,
+        'the refused put said once');
+    // A piece the full disk took cannot come back while the cache's memory
+    // is all only copies the disk will not take: a read refused, said once,
+    // never other bytes.
+    let unread = 0;
+    for (const index of landed)
     {
-        assert.equal(store.read('big.bin', index * PIECE_SIZE + 9, 1)[0], index + 1);
+        try
+        {
+            assert.equal(store.read(`big${index}.bin`, 9, 1)[0], index + 1);
+        }
+        catch (e){
+            assert.match(/** @type {Error} */ (e).message, /no room to bring back/);
+            unread++;
+        }
     }
-    // The piece its disk took is brought back for room this file's own hot
-    // pieces made, taken into memory: the cache's memory was all only copies.
-    assert.ok(pageFile.diagnostics().takenOut > before, 'pieces taken out of the cache for room');
+    assert.ok(unread < landed.length, 'what is in memory reads back');
+    assert.equal(said.filter(error=>/no room to bring back/.test(error.message)).length,
+        unread > 0 ? 1 : 0, 'a piece not brought back said once');
 });
 
 test('the page file is done once the contents a save still reads are released', async()=>{
