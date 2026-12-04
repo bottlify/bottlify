@@ -522,10 +522,43 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
         write(address, scratch.subarray(0, length));
     };
 
+    /**
+     * Copies `length` bytes from `from` to `to` inside the guest's memory as memmove
+     * does, nothing made on the host: each piece read in place, within one 64 KiB
+     * frame so it is one run of the RAM, and written through the write path (its
+     * charge, its watch, the translator told). Overlapping ranges go from the far end.
+     *
+     * @param {number} to @param {number} from @param {number} length
+     */
+    const copy = (to, from, length)=>{
+        if (length <= 0 || to === from)
+        {
+            return;
+        }
+        /** The pieces of [from, from + length) that stay within a frame, in order. */
+        const pieces = [];
+        for (let done = 0; done < length;)
+        {
+            const piece = Math.min(length - done, 0x10000 - ((from + done) & 0xffff));
+            pieces.push([done, piece]);
+            done += piece;
+        }
+        // A destination past the source within it would be overwritten before it is read.
+        if (to > from && to < from + length)
+        {
+            pieces.reverse();
+        }
+        for (const [done, piece] of pieces)
+        {
+            write(to + done, view(from + done, piece));
+        }
+    };
+
     return {
         readBytes: read,
         writeBytes: write,
         fillBytes: fill,
+        copyBytes: copy,
 
         /**
          * Bytes another thread wrote into the guest's memory in place -- a

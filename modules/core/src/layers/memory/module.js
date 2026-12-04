@@ -485,6 +485,14 @@ export function createMemoryModule(){
                         state.accessors.fillBytes(address, value, length);
                     }
                 },
+                copyBytes: (/** @type {number} */ to, /** @type {number} */ from,
+                    /** @type {number} */ length)=>
+                {
+                    if (live())
+                    {
+                        state.accessors.copyBytes(to, from, length);
+                    }
+                },
                 window: (/** @type {number} */ address, /** @type {number} */ length)=>
                     live() ? state.accessors.window(address, length) : EMPTY,
                 /**

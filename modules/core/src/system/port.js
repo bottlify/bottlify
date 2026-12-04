@@ -42,6 +42,8 @@
  *     The bytes where they lie, until anything else runs.
  * @property {(address: number, bytes: Uint8Array) => void} writeBytes
  * @property {(address: number, value: number, length: number) => void} fillBytes
+ * @property {(to: number, from: number, length: number) => void} [copyBytes]  memmove in
+ *     place; absent, the port copies through a read
  * @property {(address: number, count: number, into: Float32Array | number[]) => void}
  *     [readF32sInto]  the memory layer's floats read with one check of their span
  * @property {(address: number) => number} [loadU32]  the memory layer's ordered read
@@ -259,9 +261,9 @@ export function createPort(memory, pointerSize = 4){
         setBytes: writeBytes,
         fill: memory.fillBytes,
         setMade: (address, length, make)=>writeMade(writeBytes, address, length, make),
-        // The memory layer's read is a copy already, so the source is read
-        // whole before the destination is written: an overlap moves as memmove.
-        copy: (to, from, length)=>writeBytes(to, memory.readBytes(from, length)),
+        // In place, as memmove (`copyBytes`): no copy of the bytes on the host.
+        copy: memory.copyBytes
+            ?? ((to, from, length)=>writeBytes(to, memory.readBytes(from, length))),
         load32: memory.loadU32 ?? readU32,
         compareExchange32: memory.compareExchangeU32 ?? ((address, expected, value)=>{
             const was = readU32(address);
