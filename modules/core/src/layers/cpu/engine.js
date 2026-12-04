@@ -714,6 +714,8 @@ export function engineContractProblem(engineModule, url){
  *
  * @typedef {Object} Runtime
  * @property {(eip: number, x87Top?: number) => number} entryOf  Function index, or -1.
+ * @property {(entry: number) => object | undefined} [recordOf]  The record of the region an
+ *     entry is in, for a reader: what the runtime keeps of it while it runs.
  * @property {(entry: number, budget: number) => ExitRecord} run
  * @property {(eip: number, x87Top?: number, hotness?: number) => void} noteHot
  *     A candidate from the layer's

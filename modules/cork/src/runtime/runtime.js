@@ -132,6 +132,9 @@ export function createCorkRuntime(env){
     /** @type {Runtime & { pages: import('./pages.js').PageTable }} */
     const api = {
         pages,
+        /** The record of the region an entry is in, for a reader: what it keeps while it runs.
+         * @param {number} entry */
+        recordOf: entry=>rt.recordOf.get(entry),
         entryOf(eip, top = 0){
             const entry = entries.entryOf(eip, top);
             if (entry < 0 && (entries.isSpecialised(eip) || entries.isBlocked(eip)))

@@ -19,6 +19,7 @@
 import { formRegion, formedWith } from '../region.js';
 import { relinkBatch } from './emit-built.js';
 import { readableFrameOffset } from './pages.js';
+import { spansHold } from './spans.js';
 
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
 /** @typedef {import('./state.js').Placed} Placed */
@@ -564,7 +565,7 @@ export function createRelink(state){
             // formed after the call's first due, or formed again without it, takes
             // its callees as the first did.
             const spanning = [...byPage.get(site >>> 12) ?? []]
-                .filter(record=>record.spans.some(([start, end])=>site >= start && site < end));
+                .filter(record=>spansHold(record.spans, site));
             const log = import.meta.BOTTLIFY_DIAGNOSTICS !== false ? logOf(site) : undefined;
             if (log)
             {

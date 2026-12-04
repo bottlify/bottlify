@@ -18,6 +18,7 @@
 
 import { calleeBlocks, waysOn } from '../region.js';
 import { isX87, trackRegion } from '../emit/x87.js';
+import { spansHold } from './spans.js';
 
 /**
  * The addresses a region formed at its entry is to stop at, each one `holderAt` names
@@ -28,7 +29,7 @@ import { isX87, trackRegion } from '../emit/x87.js';
  *
  * @param {import('../region.js').Region} region  formed without stops
  * @param {number} entryTop
- * @param {(address: number, top: number) => [number, number][] | null} holderAt  the
+ * @param {(address: number, top: number) => import('./spans.js').Spans | null} holderAt  the
  *     blocks' spans of the region with an entry at the address and top, in address order,
  *     or null
  * @returns {number[]}
@@ -97,7 +98,7 @@ export function stopsOf(region, entryTop, holderAt){
         }
         const loop = loopOf[at];
         if (loop === null ? callees.has(address) && !looping.has(address)
-            : loop.every(other=>holds(spans, blocks[other].start)))
+            : loop.every(other=>spansHold(spans, blocks[other].start)))
         {
             stops.push(address);
         }
@@ -125,27 +126,6 @@ export function stopsOf(region, entryTop, holderAt){
     return [...new Set(stops)].sort((a, b)=>a - b);
 }
 
-/**
- * Whether a region's spans hold a block start.
- * @param {[number, number][]} spans  in address order @param {number} start
- */
-function holds(spans, start){
-    let lo = 0;
-    let hi = spans.length;
-    while (lo < hi)
-    {
-        const mid = (lo + hi) >> 1;
-        if (spans[mid][1] <= start)
-        {
-            lo = mid + 1;
-        }
-        else
-        {
-            hi = mid;
-        }
-    }
-    return lo < spans.length && spans[lo][0] <= start;
-}
 
 /**
  * By block, the blocks of the loop it is on (its strongly connected component, when that

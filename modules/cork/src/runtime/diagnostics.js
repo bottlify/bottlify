@@ -24,6 +24,7 @@ import { blockCounts, mechanismCounts, reachRows, topBlocks, transferTargets }
     from './block-profile.js';
 import { profileForms } from './profile-forms.js';
 import { NanRecord } from '../emit/x87.js';
+import { spanCount, spanPairs } from './spans.js';
 
 /** @typedef {import('../../../core/src/layers/cpu/engine.js').Runtime} Runtime */
 /** @typedef {import('../../../core/src/layers/cpu/engine.js').ExitKind} ExitKind */
@@ -74,20 +75,13 @@ export function stateBytesOf({ regions, entries, remembered, pageBytes }){
     {
         records += B.record + (record.pages.size + (record.reads?.size ?? 0)
             + (record.formable?.size ?? 0)) * B.setEntry
-            + (record.spans.length + record.extents.size) * B.pair
+            + spanCount(record.spans) * 8 + record.extents.size * B.pair
             + record.slots.length * B.number + record.labels.length;
         for (const source of record.sources ?? [])
         {
             sources += B.bytesBeside + source.bytes.length;
         }
-        const summary = record.summary;
-        if (summary)
-        {
-            summaries += B.summary + (summary.pages.length + summary.reads.length
-                + summary.formable.length) * B.number
-                + (summary.read.length + summary.calls.length + summary.empties.length
-                    + summary.crt.length) * B.pair;
-        }
+        summaries += record.summaryText?.length ?? 0;
     }
     let codePages = 0;
     for (const bytes of pageBytes.values())
@@ -521,7 +515,7 @@ export function createDiagnostics(state){
                     + (owner === undefined ? '' : ` in 0x${owner.entry.toString(16)}`
                         + `@${owner.entryTop}${owner.loose ? ' loose' : ''}`
                         + `${owner.wrapped ? ' wrapped' : ''}${owner.checked ? ' checked' : ''}`
-                        + ` ${owner.spans.length} blocks`) };
+                        + ` ${spanCount(owner.spans)} blocks`) };
             one.count++;
             forcedAt.set(at, one);
         }
@@ -562,8 +556,9 @@ export function createDiagnostics(state){
                     // callee, so the counts above say how much of the translated code ran
                     // how often and why it was made (what a store keeps for what use).
                     regionBytes: [...rt.regions.values()].map(record=>[record.entry,
-                        record.spans.reduce((sum, [start, end])=>sum + end - start, 0),
-                        record.spans.map(([start, end])=>[start, end]),
+                        [...spanPairs(record.spans)].reduce((sum, [start, end])=>sum + end - start,
+                            0),
+                        [...spanPairs(record.spans)],
                         rt.calleesBatched.has(record.entry)]),
                     mechanisms: mechanismCounts(view(), layout), forms: hotForms(blocks),
                     transferTargets: transferTargets(view(), layout),
@@ -851,7 +846,7 @@ export function createDiagnostics(state){
  * How much of the live regions' code more than one of them holds: the regions, their
  * guest code's bytes counted once a region (`bytes`) and once in all (`distinctBytes`).
  *
- * @param {Iterable<{ spans: [number, number][] }>} regions
+ * @param {Iterable<{ spans: import('./spans.js').Spans }>} regions
  */
 export function overlapOf(regions){
     /** @type {Map<number, number>} by block start, its length */
@@ -861,7 +856,7 @@ export function overlapOf(regions){
     for (const { spans } of regions)
     {
         count++;
-        for (const [start, end] of spans)
+        for (const [start, end] of spanPairs(spans))
         {
             bytes += end - start;
             once.set(start, end - start);
