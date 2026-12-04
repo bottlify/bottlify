@@ -1167,7 +1167,7 @@ test('with the RAM shared, a take reads the ring where it lies: no copy or windo
     const handed = [];
     const reader = createCommandReader({
         block, ring,
-        shared: ()=>memory,
+        shared: ()=>memory, placedRun: address=>address,
         guest: portOver(memory, {
             readU32: address=>{
                 reads++;
@@ -1209,6 +1209,48 @@ test('with the RAM shared, a take reads the ring where it lies: no copy or windo
     assert.equal(reads, 0, 'queued and holds read in place too');
 });
 
+// In a space the block and the ring lie where the frame table puts them (`placedRun`), not
+// at their guest addresses; a reader told nothing of where they lie reads them through the
+// memory, never at the guest address as if it were their place.
+for (const placed of [true, false])
+{
+    test(`with the RAM shared, a take reads the block and the ring ${placed
+        ? 'where the frame table puts them'
+        : 'through the memory, told nothing of where they lie'}`,
+    ()=>{
+        const memory = new Uint8Array(new SharedArrayBuffer(0x40000));
+        const words = new DataView(memory.buffer);
+        const [block, ring, moved] = [0x1000, 0x2000, 0x20000];
+        /** @type {Uint8Array[]} */
+        const handed = [];
+        const reader = createCommandReader({
+            block, ring, shared: ()=>memory,
+            ...placed ? { placedRun: (/** @type {number} */ address)=>address + moved } : {},
+            // The memory's own reads go where the frames lie, as the memory layer's do.
+            guest: portOver(memory, {
+                readU32: address=>words.getUint32(address + moved, true),
+                loadU32: address=>words.getUint32(address + moved, true),
+                window: (address, length)=>memory.subarray(address + moved,
+                    address + moved + length),
+                writeU32: (address, value)=>words.setUint32(address + moved, value, true),
+            }),
+            take: records=>{
+                handed.push(records.slice());
+                return records.byteLength / 8;
+            },
+            refuse: detail=>assert.fail(detail),
+        });
+        words.setUint32(moved + ring + COMMAND.SLOT, 7, true);
+        words.setUint32(moved + ring + COMMAND.BYTES, 8, true);
+        words.setUint32(moved + block + SHADOW.COMMAND_HEAD, 8, true);
+        // What lies at the guest addresses themselves is another's.
+        words.setUint32(block + SHADOW.COMMAND_HEAD, 0x7fff0, true);
+        reader.take();
+        assert.equal(handed.length, 1, 'the record taken');
+        assert.equal(new DataView(handed[0].buffer).getUint32(COMMAND.SLOT, true), 7);
+    });
+}
+
 test('a take in place and a take through the memory hand on the same records, start the ring '
     + 'over alike and count alike, over seeded runs', ()=>{
     for (let seed = 1; seed <= 20; seed++)
@@ -1227,7 +1269,7 @@ test('a take in place and a take through the memory hand on the same records, st
             const records = [];
             const reader = createCommandReader({
                 block, ring,
-                ...inPlace ? { shared: ()=>memory } : {},
+                ...inPlace ? { shared: ()=>memory, placedRun: address=>address } : {},
                 guest: portOver(memory),
                 take: bytes=>{
                     records.push([...new Uint32Array(bytes.slice().buffer)]);
