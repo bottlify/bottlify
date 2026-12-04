@@ -1182,6 +1182,8 @@ export function createDirect3D7(ddraw, services = {}){
                         values)=>{
                         if (values)
                         {
+                            // A copy: the depths are packed into the surface's
+                            // bytes and written back through the checked write.
                             const bytes = guest.snapshot(surface.buffer,
                                 surface.pitch * surface.height);
                             packDepths(bytes, depthPixels(surface), surface.pixelFormat,

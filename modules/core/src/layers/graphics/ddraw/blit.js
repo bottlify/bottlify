@@ -66,7 +66,6 @@ import { compressedBytes, decodeS3tc, encodeS3tc } from '../../media/internal/s3
 
 /**
  * @typedef {Object} BlitMemory
- * @property {(address: number, length: number) => Uint8Array} readMemory
  * @property {(address: number, bytes: Uint8Array) => void} writeMemory
  * @property {(address: number, length: number) => Uint8Array} windowMemory
  *     The bytes themselves rather than a copy, valid until the guest runs:
@@ -194,7 +193,7 @@ const roomsOf = rooms=>{
  */
 function readRow(memory, surface, y, x, count){
     const bpp = surface.bytesPerPixel;
-    const bytes = memory.readMemory(surface.buffer + y * surface.pitch + x * bpp, count * bpp);
+    const bytes = memory.windowMemory(surface.buffer + y * surface.pitch + x * bpp, count * bpp);
     const out = new Uint32Array(count);
     for (let index = 0; index < count; index++)
     {
@@ -618,9 +617,6 @@ function bltIntoBlocks(request){
     }
     /** @type {BlitMemory} */
     const both = {
-        readMemory: (at, length)=>(at >= DECODED_AT
-            ? texels.slice(at - DECODED_AT, at - DECODED_AT + length)
-            : memory.readMemory(at, length)),
         windowMemory: (at, length)=>(at >= DECODED_AT
             ? texels.subarray(at - DECODED_AT, at - DECODED_AT + length)
             : memory.windowMemory(at, length)),

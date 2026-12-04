@@ -1,41 +1,18 @@
 {
  "about": "Copies of the kinds the copy inventory counted, in core today (check-copies.mjs). Only shrinks: take a copy out (a view in place of a read, a buffer handed rather than duplicated), then --write.",
  "files": {
-  "app.js": {
-   "read branched": 1
-  },
-  "layers/audio/asi/provider.js": {
-   "read stored": 1
-  },
   "layers/audio/dmusic/objects.js": {
    "read handed": 2,
    "read stored": 1
   },
-  "layers/audio/dsound/seam.js": {
-   "read stored": 2
-  },
   "layers/graphics/d3d7/device.js": {
    "read stored": 1
-  },
-  "layers/graphics/d3d7/execute.js": {
-   "read branched": 1
   },
   "layers/graphics/d3d7/process.js": {
    "read stored": 1
   },
-  "layers/graphics/d3d8/render.js": {
-   "read branched": 1,
-   "read stored": 3
-  },
   "layers/graphics/d3d8/verify-dynamic.js": {
    "read stored": 1
-  },
-  "layers/graphics/ddraw/blit.js": {
-   "read branched": 1,
-   "read stored": 1
-  },
-  "layers/graphics/glu/exports.js": {
-   "read branched": 1
   },
   "layers/graphics/opengl/context-arrays.js": {
    "read stored": 1
@@ -47,32 +24,17 @@
   "layers/graphics/opengl/context-textures.js": {
    "read branched": 1
   },
-  "layers/graphics/seam/cursor.js": {
-   "read stored": 1
-  },
   "layers/graphics/seam/d3d10-effect.js": {
    "read handed": 1,
    "read stored": 1
   },
   "layers/graphics/seam/d3d10.js": {
-   "read branched": 7
-  },
-  "layers/graphics/seam/d3d7.js": {
-   "read branched": 1
-  },
-  "layers/graphics/seam/ddraw.js": {
-   "read stored": 1
+   "read branched": 2
   },
   "layers/graphics/seam/privatedata.js": {
    "read kept": 1
   },
-  "layers/graphics/seam/shader-validator.js": {
-   "read stored": 1
-  },
   "layers/graphics/webgpu/internal/presenter.js": {
-   "read stored": 1
-  },
-  "layers/loader/module.js": {
    "read stored": 1
   },
   "layers/memory/module.js": {
@@ -360,12 +322,6 @@
   },
   "layers/win32/wsock32/functions.js": {
    "read branched": 1,
-   "read stored": 2
-  },
-  "process/controller.js": {
-   "read stored": 1
-  },
-  "trace.js": {
    "read stored": 2
   }
  }

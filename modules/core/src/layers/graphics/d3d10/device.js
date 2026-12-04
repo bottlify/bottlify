@@ -1017,6 +1017,20 @@ function createDevice(options = {}){
     /** Shaders made, and their distinct bytecodes. @type {{ objects: number, distinct: Set<string> }} */
     const shaderCount = { objects: 0, distinct: new Set() };
     /**
+     * A program's shader kept in the run's cache for the shader's life: what it
+     * parses to points into these bytes (a pipeline built later reads its
+     * chunks), and the program's buffer is its own to free.
+     *
+     * @param {Uint8Array} bytecode @returns {import('../../cache/scratch.js').Held}
+     */
+    const keepBytecode = bytecode=>{
+        const held = /** @type {NonNullable<DeviceOptions['holds']>} */ (options.holds)(
+            'd3d10/shader', bytecode.length);
+        held.bytes.set(bytecode);
+        return held;
+    };
+
+    /**
      * A shader is made from a container holding a program of the kind the
      * create is for. Anything else -- an older shader model's tokens, a pixel
      * shader handed to the vertex create -- is the plain bad-argument code.
@@ -1028,11 +1042,12 @@ function createDevice(options = {}){
      * @param {string} iid
      * @param {number} kind  A SHADER_KIND.
      * @param {{ shader?: any }} out
-     * @param {Uint8Array | null} bytecode
+     * @param {Uint8Array | null} bytecode  the program's, read in place
      * @param {any} [made]  the container, parsed already
+     * @param {import('../../cache/scratch.js').Held | null} [held]  the bytes it was parsed from
      * @returns {number}
      */
-    const createShader = (iid, kind, out, bytecode, made = null)=>{
+    const createShader = (iid, kind, out, bytecode, made = null, held = null)=>{
         out.shader = null;
         // How many shaders a program made, and how many distinct bytecodes
         // among them, by the container's own checksum: a program that makes
@@ -1043,16 +1058,15 @@ function createDevice(options = {}){
             shaderCount.distinct.add(Array.from(bytecode.subarray(4, 20), byte=>
                 byte.toString(16).padStart(2, '0')).join(''));
         }
-        const container = made ?? (bytecode ? parseShaderOfKind(bytecode, kind, shaderModel)
+        const kept = held ?? (bytecode && !made ? keepBytecode(bytecode) : null);
+        const container = made ?? (kept ? parseShaderOfKind(kept.bytes, kind, shaderModel)
             : null);
         if (!container || (kind >= SHADER_KIND.HULL
-            && /** @type {any} */ (container.shader).major < 5))
+            && /** @type {any} */ (container.shader).major < 5)
+            || (featureLevel < D3D_FEATURE_LEVEL.LEVEL_11_0
+                && declaresBufferViews(/** @type {any} */ (container.shader))))
         {
-            return E_INVALIDARG;
-        }
-        if (featureLevel < D3D_FEATURE_LEVEL.LEVEL_11_0
-            && declaresBufferViews(/** @type {any} */ (container.shader)))
-        {
+            kept?.release();
             return E_INVALIDARG;
         }
         out.shader = attachCom({
@@ -1071,7 +1085,10 @@ function createDevice(options = {}){
             interfaces: [kind >= SHADER_KIND.HULL ? IID.ID3D11DeviceChild : IID.ID3D10DeviceChild,
                 iid],
             onFirstRef: retainDevice,
-            onLastRef: releaseDevice,
+            onLastRef: ()=>{
+                kept?.release();
+                releaseDevice();
+            },
         });
         return S_OK;
     };
@@ -1605,9 +1622,11 @@ function createDevice(options = {}){
             // From level 11 the stage before may be the domain shader: what
             // the tessellator made is streamed out.
             const eleven = featureLevel >= D3D_FEATURE_LEVEL.LEVEL_11_0;
-            const container = bytecode ? (parseShaderOfKind(bytecode, SHADER_KIND.GEOMETRY,
-                shaderModel) ?? parseShaderOfKind(bytecode, SHADER_KIND.VERTEX, shaderModel)
-                ?? (eleven ? parseShaderOfKind(bytecode, SHADER_KIND.DOMAIN, shaderModel) : null))
+            const kept = bytecode ? keepBytecode(bytecode) : null;
+            const code = kept?.bytes;
+            const container = code ? (parseShaderOfKind(code, SHADER_KIND.GEOMETRY,
+                shaderModel) ?? parseShaderOfKind(code, SHADER_KIND.VERTEX, shaderModel)
+                ?? (eleven ? parseShaderOfKind(code, SHADER_KIND.DOMAIN, shaderModel) : null))
                 : null;
             if (!container || !validStreamOutput({
                 outputs: container.outputs, entries: declaration, strides, rasterizedStream,
@@ -1615,10 +1634,11 @@ function createDevice(options = {}){
                 vertex: /** @type {any} */ (container.shader).kind !== SHADER_KIND.GEOMETRY,
             }))
             {
+                kept?.release();
                 return E_INVALIDARG;
             }
             const hr = createShader(IID.ID3D10GeometryShader, SHADER_KIND.GEOMETRY, out, null,
-                container);
+                container, kept);
             if (out.shader)
             {
                 out.shader.rasterizedStream = rasterizedStream;

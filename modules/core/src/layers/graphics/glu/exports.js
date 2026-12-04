@@ -163,9 +163,10 @@ export function createGlu(deps){
         && address < LOCAL + local.length;
     /** The guest's memory, with the handlers' scratch at LOCAL. */
     const routed = guestMemory({
+        // Both in place: the helpers read what they are handed before anything runs.
         readMemory: (address, length)=>(inLocal(address)
             ? local.subarray(address - LOCAL, address - LOCAL + length)
-            : memory.readMemory(address, length)),
+            : memory.guest.view(address, length)),
         writeMemory: (address, bytes)=>{
             if (inLocal(address))
             {

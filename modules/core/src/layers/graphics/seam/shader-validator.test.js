@@ -22,10 +22,12 @@ function harness(){
     /** @type {{ file: number, line: number, id: number, message: number, context: number }[]} */
     const heard = [];
     const memory = {
-        /** @param {number} at @param {number} length */
-        readMemory: (at, length)=>bytes.slice(at, at + length),
         /** @param {number} at @param {Uint8Array} data */
         writeMemory: (at, data)=>bytes.set(data, at),
+        guest: {
+            /** @param {number} at @param {number} length */
+            view: (at, length)=>bytes.subarray(at, at + length),
+        },
     };
     const validator = createShaderValidator({
         memory,

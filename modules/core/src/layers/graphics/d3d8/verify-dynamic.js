@@ -191,6 +191,7 @@ export function createDynamicVerify(guest){
                         declared: `${declared.from}..${declared.to}`, ...more });
                 }
             }
+            // A copy: the GPU's bytes are checked against these after the frame.
             const expected = guest.snapshot(source.base + from, to - from);
             const copy = wrapper.bytes(from, to - from);
             const found = differing(expected, copy);

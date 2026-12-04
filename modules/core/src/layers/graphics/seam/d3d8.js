@@ -3172,7 +3172,7 @@ export function createDirect3D8Seam(
     };
 
     /** Tells the taker the cursor the device holds, when it changed. */
-    const tellCursor = cursor ? createCursorTeller(cursor, memory.readMemory) : ()=>{};
+    const tellCursor = cursor ? createCursorTeller(cursor, memory.guest.view) : ()=>{};
 
     // A device made without FPU_PRESERVE sets the calling thread's x87 as
     // Direct3D does, in the guest, before the method's trap (`fpu.js`).

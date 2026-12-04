@@ -305,6 +305,15 @@ function siteMachine(corrupt = {}){
         /** @param {number} address @param {number} length */
         readBytes: (address, length)=>Uint8Array.from(
             { length }, (_, i)=>bytes.get(address + i) ?? 0),
+        // A sparse memory has no bytes to show in place: its window is a read.
+        /** @param {number} address @param {number} length */
+        window: (address, length)=>Uint8Array.from(
+            { length }, (_, i)=>bytes.get(address + i) ?? 0),
+        /** @param {number} to @param {number} from @param {number} length */
+        copyBytes: (to, from, length)=>{
+            const moved = Array.from({ length }, (_, i)=>bytes.get(from + i) ?? 0);
+            moved.forEach((value, i)=>bytes.set(to + i, value));
+        },
         /** @param {number} address @param {Uint8Array} data */
         writeBytes: (address, data)=>data.forEach((value, i)=>bytes.set(address + i, value)),
         /** @param {number} address */
@@ -404,7 +413,7 @@ test('a site rva nothing backs is refused by name rather than throwing out of bi
     async()=>{
         const memory = {
             /** @param {number} address @param {number} length */
-            readBytes: (address, length)=>{
+            window: (address, length)=>{
                 throw new Error(`Unmapped read at 0x${(address >>> 0).toString(16)}, `
                     + `length ${length}`);
             },
@@ -444,8 +453,11 @@ test('a site the region map does not recognise is refused rather than throwing o
             parseHexBytes(SITE_ENTRY.function.bytes));
         const memory = {
             /** @param {number} address @param {number} length */
-            readBytes: (address, length)=>Uint8Array.from(
+            window: (address, length)=>Uint8Array.from(
                 { length }, (_, i)=>bytes.get(address + i) ?? 0),
+            /** @param {number} to @param {number} from @param {number} length */
+            copyBytes: (to, from, length)=>Array.from({ length }, (_, i)=>bytes.get(from + i) ?? 0)
+                .forEach((value, i)=>bytes.set(to + i, value)),
             /** @param {number} address @param {Uint8Array} data */
             writeBytes: (address, data)=>data.forEach((value, i)=>bytes.set(address + i, value)),
             find: ()=>undefined,
