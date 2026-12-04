@@ -1205,7 +1205,8 @@ export function installTextureCalls(context, kernel){
 
     /**
      * Bytes a program handed over, whether as an address or as the bytes
-     * themselves.
+     * themselves: the guest's read in place, valid inside the call - a caller
+     * that keeps them takes a copy of its own (a display list does, `enter`).
      *
      * @param {number | Uint8Array | null} data
      * @param {number} length
@@ -1225,7 +1226,7 @@ export function installTextureCalls(context, kernel){
             return buffer ? buffer.data.subarray(data, data + length) : null;
         }
         const memory = kernel.memory();
-        return data && memory ? memory.guest.snapshot(data, length) : null;
+        return data && memory ? memory.guest.view(data, length) : null;
     }
 
     /**
@@ -2625,7 +2626,8 @@ export function installTextureCalls(context, kernel){
             return;
         }
         image.texture.levels.set(levelKey(level, image.face),
-            s3tcLevel(internal, width, height, border, kernel.keepTexels ? bytes : null));
+            s3tcLevel(internal, width, height, border, kernel.keepTexels && bytes ? bytes.slice()
+                : null));
         markDirty(image.texture, levelKey(level, image.face), null);
         kernel.shareGroup().used = true;
     }

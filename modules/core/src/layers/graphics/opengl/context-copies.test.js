@@ -242,3 +242,16 @@ test('a compressed level\'s blocks are answered as they are kept', ()=>{
     assert.deepEqual([...blocks], [...block]);
     assert.equal(copies, 0);
 });
+
+test('a texture image the program hands by address is read where it lies, not copied first', ()=>{
+    const { gl, bytes } = fixture();
+    gl.glGenTextures(1);
+    gl.glBindTexture(GL.TEXTURE_2D, 1);
+    bytes.fill(0x7f, 0x1000, 0x1000 + 4 * 4 * 4);
+    const copies = counted(Uint8Array.prototype, 'slice',
+        (/** @type {any} */ view)=>view.buffer === bytes.buffer, ()=>{
+            gl.glTexImage2D(GL.TEXTURE_2D, 0, GL.RGBA, 4, 4, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0x1000);
+        });
+    assert.equal(copies, 0, 'no copy of the guest\'s texels before they are unpacked');
+    assert.equal(gl.glGetError(), GL.NO_ERROR);
+});
