@@ -401,8 +401,10 @@ test('a bundle kept on this device crosses as its file and is read from it a ran
             bundle: { file: new Blob([bytes]), id: 'local', store: null },
         });
         const { bundle } = built();
-        assert.deepEqual([...await bundle.fetch(1000, 4)], [232, 233, 234, 235]);
-        await assert.rejects(()=>bundle.fetch(4090, 10), /past the bundle's end/);
+        const into = new Uint8Array(2);
+        await bundle.fetch(1000, [into, 1, new Uint8Array(0)]);
+        assert.deepEqual([...into], [232, 233], 'its bytes where they go, a byte passed over');
+        await assert.rejects(()=>bundle.fetch(4090, [new Uint8Array(10)]), /past the bundle's end/);
         assert.equal(bundle.local, true, 'a file on this device: a miss reads what it asks');
     });
 

@@ -26,10 +26,10 @@ flowchart TD
   W -->|"yes"| OV["Layer of writes over the bundle"]
   W -->|"no"| BIT{"Block kept,<br/>hot or cold?"}
   BIT -->|"yes"| SL["Read where the keeper holds it,<br/>brought back from OPFS first if cold"]
-  BIT -->|"no"| F["Range request for the block<br/>the program thread parks, others run"]
-  F --> CRC["CRC-32 check"]
-  CRC --> DEC["Decoded: deflate inflated,<br/>zstd unpacked"]
-  DEC --> PUT["Put in the bundle's keeper (Cellar)"]
+  BIT -->|"no"| F["Range request into the block's room<br/>the program thread parks, others run"]
+  F --> CRC["CRC-32 check where it landed"]
+  CRC --> DEC["Decoded into its room: deflate inflated,<br/>zstd unpacked"]
+  DEC --> PUT["Committed in the bundle's keeper (Cellar)"]
   PUT --> SL
   SL --> OUT["Bytes to the program"]
   OV --> OUT
@@ -39,6 +39,16 @@ flowchart TD
   so a block read from it is not checked against its CRC-32 nor read again on a mismatch - the
   same bytes would come back. Only a block fetched from a server is checked, and asked for again
   when it arrived damaged.
+- **A block's bytes go straight to where they are kept:** before a range is asked for, each of
+  its blocks is given its room in the run's cache, and the source puts the bytes there
+  (`bundle.fetch(offset, places)`, [`bundle-fetch.js`](../../modules/core/src/bundle-fetch.js)):
+  a response's or a file's stream chunk by chunk, a file on a host's disk read into each room. No
+  array of the range is made. A zstd block's packed bytes are held in the cache until it is
+  decoded; a deflated block's are an array of its own, as the platform's inflate takes no view
+  of shared memory. A range that fails, short or damaged, is asked for again into the same
+  rooms, and nothing is committed before its checksums pass. A room is one request's: a block on
+  its way is waited for, and a read of a bottle on this device that wants one is given it in an
+  array of its own rather than wait for the wider read behind it.
 - **The block cache does not keep the bundle in memory:** a program can be larger than a gigabyte.
   What is hot is under the keeper's budget; the rest is on the disk, or fetched again.
 - **Synchronous handles** (`createSyncAccessHandle`) exist only in a worker. In return, a read from
@@ -65,6 +75,7 @@ flowchart TD
   of such blocks at most (`UNKEPT_BYTES`), so the read gets its bytes rather than a miss.
 
 Where to look in the code: [`core/src/layers/filesystem/internal/bundle/cache.js`](../../modules/core/src/layers/filesystem/internal/bundle/cache.js) (blocks),
+[`core/src/process/bundle-mount.js`](../../modules/core/src/process/bundle-mount.js) (fetching them),
 [`core/src/layers/filesystem/internal/opfs-disk.js`](../../modules/core/src/layers/filesystem/internal/opfs-disk.js) (the keeper's disk),
 [`core/src/bundle-saved.js`](../../modules/core/src/bundle-saved.js) (what a page reads of it:
 a file or folder not there is no block, any other refusal of the origin's rejects),

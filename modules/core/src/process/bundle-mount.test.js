@@ -1,0 +1,332 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * A bundle's blocks fetched into where the run's cache keeps them: no array of
+ * the range on our side, the checksums checked where the bytes landed, and
+ * one request for a block's room.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import zlib from 'node:zlib';
+import { mountBundle } from './bundle-mount.js';
+import { openRunCache } from './run-cache.js';
+import { createEvents } from '../events.js';
+import { writeBundle } from '../bundle-node.js';
+import { Codec, HEADER_SIZE } from '../layers/filesystem/internal/bundle/format.js';
+import { BLOCK_MISS } from '../layers/filesystem/internal/bundle/source.js';
+import { fromBytes, fromRead } from '../bundle-fetch.fixture.js';
+
+const BLOCK = 4096;
+
+/**
+ * Whether a request is for the container's blocks rather than its header or
+ * its index: the blocks lie between the two.
+ *
+ * @param {number} offset @param {Uint8Array} container
+ */
+const inBlocks = (offset, container)=>offset >= HEADER_SIZE && offset < Number(
+    new DataView(container.buffer, container.byteOffset).getBigUint64(0x10, true));
+const QUICK = { attempts: 2, baseDelayMs: 1, maxDelayMs: 2 };
+
+/**
+ * A bundle of one file, `game.dat`, whose blocks are stored as their first
+ * byte says: `S` stored, `D` deflated, `Z` zstd.
+ *
+ * @param {string} codecs  one letter a block
+ */
+async function containerOf(codecs){
+    const file = new Uint8Array(codecs.length * BLOCK);
+    for (let index = 0; index < codecs.length; index++)
+    {
+        const block = file.subarray(index * BLOCK, (index + 1) * BLOCK);
+        // Compressible, and each block its own.
+        block.fill(index + 1);
+        block[0] = codecs.charCodeAt(index);
+        block[1] = index;
+    }
+    const directory = await mkdtemp(join(tmpdir(), 'bottlify-mount-'));
+    try
+    {
+        await writeFile(join(directory, 'game.dat'), file);
+        await writeBundle({ root: directory, output: join(directory, 'b.btl'), blockSize: BLOCK,
+            pack: (/** @type {Buffer} */ block)=>{
+                const letter = String.fromCharCode(block[0]);
+                if (letter === 'D')
+                {
+                    return { codec: Codec.DEFLATE_RAW, bytes: zlib.deflateRawSync(block) };
+                }
+                if (letter === 'Z')
+                {
+                    return { codec: Codec.ZSTD, bytes: zlib.zstdCompressSync(block) };
+                }
+                return { codec: Codec.STORED, bytes: block };
+            } });
+        return { file, container: new Uint8Array(await readFile(join(directory, 'b.btl'))) };
+    }
+    finally
+    {
+        await rm(directory, { recursive: true, force: true });
+    }
+}
+
+/**
+ * The bundle mounted on a run's cache, its `fetch` seeing every request.
+ *
+ * @param {import('../bundle-fetch.js').BundleFetch} fetch
+ * @param {{ budget?: number, local?: boolean, retry?: any, home?: any }} [options]
+ */
+async function mounted(fetch, { budget = 4 << 20, local = false, retry = QUICK, home } = {}){
+    const run = home ?? await openRunCache({ budget });
+    const events = createEvents();
+    /** @type {any[]} */
+    const retries = [];
+    events.on('bundle-retry', (/** @type {any} */ payload)=>retries.push(payload));
+    const bundle = /** @type {any} */ (await mountBundle({ options: { bundle: {
+        fetch, store: null, prefetch: false, prefix: '', local, retry } }, events, home: run }));
+    return { run, bundle, retries, close(){
+        bundle.stop();
+        run.close();
+    } };
+}
+
+/**
+ * `length` bytes of `game.dat` at `offset`, each part handed to `put` where it
+ * lies; the blocks a miss names fetched first.
+ *
+ * @param {any} bundle @param {number} offset @param {number} length
+ * @param {(bytes: Uint8Array, at: number) => void} [put]
+ */
+async function readOf(bundle, offset, length, put){
+    const out = new Uint8Array(length);
+    for (let tries = 0; ; tries++)
+    {
+        try
+        {
+            /** @param {Uint8Array} bytes @param {number} at */
+            const each = (bytes, at)=>{
+                out.set(bytes, at);
+                put?.(bytes, at);
+            };
+            bundle.source.readInto('game.dat', offset, length, each);
+            return out;
+        }
+        catch (e){
+            const miss = /** @type {any} */ (e);
+            if (miss.code !== BLOCK_MISS || tries > 4)
+            {
+                throw miss;
+            }
+            await bundle.fetch(miss.blocks);
+        }
+    }
+}
+
+/** A container's fetch that records each request's places as it is made. @param {Uint8Array} container */
+function recording(container){
+    const fetch = fromBytes(container);
+    /** @type {{ offset: number, places: import('../bundle-fetch.js').Places }[]} */
+    const asked = [];
+    return { asked, fetch: /** @type {import('../bundle-fetch.js').BundleFetch} */ (
+        async(offset, places)=>{
+            asked.push({ offset, places });
+            await fetch(offset, places);
+        }) };
+}
+
+test('a stored block is fetched into its room in the run\'s cache, no array of the range between',
+    async()=>{
+        const { file, container } = await containerOf('SSSS');
+        const { asked, fetch } = recording(container);
+        const run = await mounted(fetch);
+        try
+        {
+            /** @type {Uint8Array[]} */
+            const read = [];
+            const bytes = await readOf(run.bundle, 0, file.length, part=>read.push(part));
+            assert.deepEqual(bytes, file);
+            const views = asked.filter(({ offset })=>inBlocks(offset, container))
+                .flatMap(({ places })=>places).filter(place=>typeof place !== 'number');
+            assert.equal(views.length, 4, 'a place a block, never one for the range');
+            assert.ok(views.every(view=>view.length === BLOCK));
+            for (const part of read)
+            {
+                assert.ok(views.some(view=>view.buffer === part.buffer
+                    && view.byteOffset === part.byteOffset),
+                'what a read finds is where the source wrote it');
+            }
+        }
+        finally
+        {
+            run.close();
+        }
+    });
+
+test('a block that lands damaged is asked for again, checked where it landed; one that never '
+    + 'lands whole leaves nothing reserved', async()=>{
+    const { file, container } = await containerOf('SDZS');
+    const fetch = fromBytes(container);
+    let damage = 1;
+    /** @type {import('../bundle-fetch.js').BundleFetch} */
+    const flaky = async(offset, places)=>{
+        await fetch(offset, places);
+        const last = places.filter(place=>typeof place !== 'number').at(-1);
+        if (damage > 0 && inBlocks(offset, container) && last instanceof Uint8Array)
+        {
+            damage--;
+            last[last.length - 1] ^= 0xff;
+        }
+    };
+    const run = await mounted(flaky);
+    try
+    {
+        assert.deepEqual(await readOf(run.bundle, 0, file.length), file);
+        assert.equal(run.retries.length, 1, 'the damaged request was asked for again');
+        assert.match(run.retries[0].reason, /arrived damaged/);
+    }
+    finally
+    {
+        run.close();
+    }
+
+    damage = Infinity;
+    const broken = await mounted(flaky);
+    try
+    {
+        await assert.rejects(readOf(broken.bundle, 0, file.length), /did not arrive in 2 attempts/);
+        const held = broken.run.under('blocks/');
+        assert.deepEqual([held.bodies, held.bytes], [0, 0],
+            'no room or packed bytes left reserved');
+    }
+    finally
+    {
+        broken.close();
+    }
+});
+
+test('an answer short or long is a failure asked for again', async()=>{
+    const { file, container } = await containerOf('SS');
+    for (const cut of [-1, 1])
+    {
+        let wrong = 1;
+        const fetch = fromRead((offset, length)=>container.subarray(offset,
+            offset + length + (inBlocks(offset, container) && wrong-- > 0 ? cut : 0)));
+        const run = await mounted(fetch);
+        try
+        {
+            assert.deepEqual(await readOf(run.bundle, 0, file.length), file);
+            assert.equal(run.retries.length, 1, `${cut < 0 ? 'short' : 'long'}: asked again`);
+            assert.match(run.retries[0].reason, cut < 0 ? /short read/ : /long read/);
+        }
+        finally
+        {
+            run.close();
+        }
+    }
+});
+
+test('with no room in the cache, a block a read waits on is held for it and one nobody waits on '
+    + 'is passed over', async()=>{
+    const { file, container } = await containerOf('SSDZSS');
+    const { asked, fetch } = recording(container);
+    const { createRunAccount } = await import('../layers/cache/account.js');
+    const { openAccount } = await import('@bottlify/cellar');
+    const account = createRunAccount({ machineMemory: 32 << 20 });
+    const home = await openRunCache({ account: account.machine });
+    const guest = openAccount(account.machine);
+    const { limit, used } = guest.figures();
+    assert.equal(guest.take(/** @type {number} */ (limit) - used, 'guest'), true, 'the machine full');
+    const run = await mounted(fetch, { home });
+    try
+    {
+        // Blocks 1 and 3 only: the rest of the window is fetched ahead of any read.
+        assert.deepEqual(await readOf(run.bundle, BLOCK, BLOCK), file.subarray(BLOCK, 2 * BLOCK));
+        assert.deepEqual(await readOf(run.bundle, 3 * BLOCK, BLOCK),
+            file.subarray(3 * BLOCK, 4 * BLOCK));
+        const blocks = asked.filter(({ offset })=>inBlocks(offset, container));
+        assert.ok(blocks.length > 0);
+        const views = blocks.flatMap(({ places })=>places).filter(place=>typeof place !== 'number');
+        // Block 1 and block 3 (zstd, its packed bytes), and the deflated block 2's packed
+        // bytes the platform reads: the rest passed over.
+        assert.ok(views.length <= 3, `${views.length} places for two blocks a read waited on`);
+        assert.ok(views.every(view=>view.buffer.byteLength === view.length),
+            'no room: arrays of their own');
+    }
+    finally
+    {
+        run.close();
+    }
+});
+
+test('a compressed block\'s packed bytes are held where its decoder reads them, and let go once '
+    + 'it is decoded', async()=>{
+    const { file, container } = await containerOf('DZ');
+    const { asked, fetch } = recording(container);
+    const run = await mounted(fetch);
+    try
+    {
+        /** @type {ArrayBufferLike[]} */
+        const kept = [];
+        assert.deepEqual(await readOf(run.bundle, 0, file.length, part=>kept.push(part.buffer)),
+            file);
+        const [deflated, zstd] = asked.filter(({ offset })=>inBlocks(offset, container))
+            .flatMap(({ places })=>places).filter(place=>typeof place !== 'number');
+        assert.ok(kept.length === 2 && kept.every(buffer=>buffer === zstd.buffer),
+            'zstd: its packed bytes in the run\'s cache, beside its body');
+        assert.notEqual(deflated.buffer, zstd.buffer,
+            'deflate: an array the platform\'s inflate takes as it is');
+        const held = run.run.under('blocks/');
+        assert.equal(held.bodies, 2, `the two blocks and no packed bytes (${held.bodies})`);
+    }
+    finally
+    {
+        run.close();
+    }
+});
+
+test('a block of a file on this device that is on its way is read for the read that wants it, '
+    + 'never into a room another request holds', async()=>{
+    const { file, container } = await containerOf('SSSS');
+    const fetch = fromBytes(container);
+    let requests = 0;
+    /** @type {(() => void)[]} */
+    const held = [];
+    /** @type {import('../bundle-fetch.js').BundleFetch} */
+    const slow = async(offset, places)=>{
+        // What comes in behind the first read waits until the test lets it go.
+        if (inBlocks(offset, container) && ++requests === 2)
+        {
+            await new Promise(resolve=>held.push(()=>resolve(undefined)));
+        }
+        await fetch(offset, places);
+    };
+    const run = await mounted(slow, { local: true });
+    try
+    {
+        // Block 0 alone, the rest behind it, held on its way.
+        assert.deepEqual(await readOf(run.bundle, 0, BLOCK), file.subarray(0, BLOCK));
+        assert.equal(held.length, 1, 'the blocks behind the read are on their way');
+        const reading = readOf(run.bundle, BLOCK, BLOCK);
+        const read = await Promise.race([reading,
+            new Promise(resolve=>setTimeout(()=>resolve(null), 2000))]);
+        assert.deepEqual(read, file.subarray(BLOCK, 2 * BLOCK),
+            'the read did not wait for the request behind it');
+        held[0]();
+        await new Promise(resolve=>setTimeout(resolve, 50));
+        // A second reservation of block 1 would have let the first go: the request
+        // behind would have lost its block.
+        assert.equal(run.run.under('blocks/').bodies, 4, 'the request behind kept its blocks');
+        assert.deepEqual(await readOf(run.bundle, 0, file.length), file);
+    }
+    finally
+    {
+        run.close();
+    }
+});

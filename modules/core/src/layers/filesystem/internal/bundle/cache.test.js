@@ -14,16 +14,7 @@ import { fakeOpfs } from '../opfs.fixture.js';
 import { openRunCache } from '../../../../process/run-cache.js';
 import { STORE_FOLDER } from '../../../cache/store.js';
 import { buffersListed, watchBuffers } from '../../../../system/buffers.js';
-
-/**
- * A decoded block kept as the mount keeps it (`fill`): written into its room in
- * the run's cache, or held as it is where there is none.
- *
- * @param {any} cache @param {number} index @param {Uint8Array} bytes @param {boolean} [wanted]
- */
-const putBlock = (cache, index, bytes, wanted = false)=>cache.fill(index, bytes.length,
-    (/** @type {Uint8Array | null} */ into)=>(into === null ? bytes : (into.set(bytes), into)),
-    wanted);
+import { putBlock } from './cache.fixture.js';
 
 
 const BLOCK = 4096;

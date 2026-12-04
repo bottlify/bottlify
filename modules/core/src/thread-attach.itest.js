@@ -27,6 +27,7 @@ import { join } from 'node:path';
 import { createApp } from './app.js';
 import { writeBundle } from './bundle-node.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
+import { fromRead } from './bundle-fetch.fixture.js';
 
 /** @param {number} value @returns {number[]} */
 const u32 = value=>[
@@ -244,11 +245,11 @@ async function run(executable, cores){
         cpu: { cores },
         bundle: {
             prefix: 'App',
-            fetch: async(/** @type {number} */ offset, /** @type {number} */ length)=>{
+            fetch: fromRead(async(/** @type {number} */ offset, /** @type {number} */ length)=>{
                 const buffer = Buffer.alloc(length);
                 await handle.read(buffer, 0, length, offset);
                 return new Uint8Array(buffer);
-            },
+            }),
         },
     });
     try

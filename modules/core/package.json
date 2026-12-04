@@ -57,6 +57,7 @@
     "LICENSE",
     "THIRD-PARTY-NOTICES.md",
     "dist",
+    "src/bundle-fetch.js",
     "src/bundle-in-place.js",
     "src/bundle-node.js",
     "src/bundle.js",
