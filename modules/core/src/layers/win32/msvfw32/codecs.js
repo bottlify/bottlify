@@ -355,7 +355,7 @@ function decompressor(memory, codec, rest = ()=>ICERR_UNSUPPORTED){
                 }
                 const length = from.sizeImage || strideOf(from.width,
                     from.bitCount) * Math.abs(from.height);
-                codec.decode(from, memory.snapshot(call.input, length),
+                codec.decode(from, memory.view(call.input, length),
                     paletteOf(memory, from), to, call.output, 0, 0);
                 return ICERR_OK;
             }
@@ -396,7 +396,7 @@ function decompressor(memory, codec, rest = ()=>ICERR_UNSUPPORTED){
                     const length = from.sizeImage || strideOf(from.width,
                         from.bitCount) * Math.abs(from.height);
                     // The rectangle's top-left corner, in rows from the picture's bottom.
-                    codec.decode(from, memory.snapshot(call.input, length),
+                    codec.decode(from, memory.view(call.input, length),
                         paletteOf(memory, from), to, call.output, call.xDst,
                         Math.abs(to.height) - call.yDst - call.dyDst);
                 }

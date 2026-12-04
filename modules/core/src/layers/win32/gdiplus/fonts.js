@@ -683,7 +683,7 @@ export function createFontFunctions({ host, handle, isGraphics }){
                 {
                     return InvalidParameter;
                 }
-                const added = fontFamilies(guest.snapshot(memory, length | 0));
+                const added = fontFamilies(guest.view(memory, length | 0));
                 if (added.length === 0)
                 {
                     return 1;
