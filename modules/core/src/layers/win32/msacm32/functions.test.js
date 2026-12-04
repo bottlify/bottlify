@@ -209,15 +209,22 @@ test('a codec another layer installs is a driver like Windows\' own', async()=>{
     const view = new DataView(bytes.buffer);
     /** @type {number[][]} */
     const calls = [];
+    let closed = 0;
     /** @type {import('./functions.js').AcmCodec} */
     const codec = {
         tag: 0x55, short: 'MPEG Layer-3 Codec', long: 'MPEG Layer-3', comp: 'l3ac',
         tagName: 'MPEG Layer-3', formats: [],
         converts: (from, to)=>to.tag === 1 && to.rate === from.rate,
+        // It reads and writes the guest itself, where the buffers lie.
         open: ()=>({
-            convert: (source, room)=>({ consumed: source.length,
-                output: new Uint8Array(Math.min(room, 8)).fill(7) }),
+            convert: (sourceAt, sourceLength, destinationAt, room)=>{
+                bytes.fill(7, destinationAt, destinationAt + Math.min(room, 8));
+                return { consumed: sourceLength, produced: Math.min(room, 8) };
+            },
             size: bytesIn=>bytesIn * 10,
+            close: ()=>{
+                closed++;
+            },
         }),
     };
     const fns = createAcmFunctions({
@@ -255,6 +262,8 @@ test('a codec another layer installs is a driver like Windows\' own', async()=>{
     assert.equal(view.getUint32(HEADER + 20, true), 5, 'cbSrcLengthUsed');
     assert.equal(view.getUint32(HEADER + 36, true), 8, 'cbDstLengthUsed');
     assert.equal(bytes[0x2000], 7);
+    assert.equal(fns.acmStreamClose.handler([stream, 0]), 0);
+    assert.equal(closed, 1, 'closing the stream lets the codec give back what it holds');
     writeFormat(view, DESTINATION, { tag: 1, channels: 2, rate: 44100, blockAlign: 4, bits: 16 });
     assert.equal(fns.acmStreamOpen.handler([HANDLE, 0, SOURCE, DESTINATION, 0, 0, 0, 1]), 0x200,
         'what the codec cannot do is ACMERR_NOTPOSSIBLE');

@@ -13,8 +13,8 @@ import { DSBSTATUS_PLAYING } from './dsound/buffers.js';
 import { createMixer } from './output/mixer.js';
 import { TABLE_BYTES } from './output/mix.js';
 import { createMp3Provider } from './asi/provider.js';
-import { createMinimp3Decoder } from './asi/minimp3.js';
 import { splitFrames } from './asi/mp3.js';
+import { decodeLayer3Frame, LAYER3_STATE_BYTES } from './asi/layer3.js';
 
 /** The level at which the program writes the primary buffer itself. */
 const DSSCL_WRITEPRIMARY = 4;
@@ -101,11 +101,8 @@ export function createAudioModule(){
             // exist, because what plays a segment's waves is the one and what
             // decodes them is the other.
             const win32 = host.requireApi('win32');
-            // The class registry DirectMusic's classes and the standard effects
-            // go in, and the codec manager Windows keeps the MPEG Layer-3 codec
-            // in, for an engine that decodes its MP3 WAVs there.
+            // The class registry DirectMusic's classes and the standard effects go in.
             const com = win32.com();
-            win32.installAcmCodec(createMp3AcmCodec());
             /** @type {any} */
             let dmusic = null;
 
@@ -126,11 +123,24 @@ export function createAudioModule(){
             let openTracks = 0;
 
             let nextAddress = 0x50000000;
-            const allocate = config?.allocate ?? ((/** @type {number} */ bytes)=>{
-                const address = nextAddress;
-                nextAddress += (bytes + 0xfff) & ~0xfff;
+            /** @type {(bytes: number, alignment?: number) => number} */
+            const allocate = config?.allocate ?? ((bytes, alignment = 0x1000)=>{
+                const address = Math.ceil(nextAddress / alignment) * alignment;
+                nextAddress = address + ((bytes + 0xfff) & ~0xfff);
                 return address;
             });
+            /** @type {(address: number) => void} */
+            const free = config?.free ?? (()=>{});
+            /** @param {string} api */
+            const loss = api=>(/** @type {string} */ text)=>config?.divergence?.(api, text, 'loss');
+
+            // The codec manager Windows keeps the MPEG Layer-3 codec in, for an
+            // engine that decodes its MP3 WAVs there.
+            win32.installAcmCodec(createMp3AcmCodec({
+                window: (address, length)=>memory.window(address, length),
+                writeBytes: (address, bytes)=>memory.writeBytes(address, bytes),
+                allocate, free, lose: loss('msacm32 MPEG Layer-3'),
+            }));
 
             // The mixer asks for sound before every mix, and that is where the
             // DirectSound buffers are read out. Whoever drives the machine reaches
@@ -198,12 +208,6 @@ export function createAudioModule(){
             // The standard effects SetFX names, for COM to find.
             registerStandardEffects(com, { guest, divergence: config?.divergence });
 
-            // What decodes behind the provider. The library asks for its samples
-            // in a call and holds a lock while it asks, so a decoder that answers
-            // later parks the guest thread and everything waiting on that lock
-            // with it; minimp3 answers in the call.
-            const decoder = config?.decoder ?? createMinimp3Decoder();
-
             /**
              * Decodes a compressed wave's frames into interleaved 16-bit PCM.
              *
@@ -223,34 +227,25 @@ export function createAudioModule(){
                 {
                     return null;
                 }
-                return await new Promise((resolve, reject)=>{
-                    /** @type {Int16Array[]} */
-                    const parts = [];
-                    let total = 0;
-                    const stream = decoder.open(frames[0].header,
-                        (/** @type {Int16Array} */ pcm)=>{
-                            parts.push(pcm);
-                            total += pcm.length;
-                        },
-                        (/** @type {Error} */ error)=>reject(error));
-                    for (const frame of frames)
+                // ponytail: the wave and its samples are held outside the
+                // guest's memory, as DirectMusic's player holds every wave;
+                // they move into it with the player.
+                const state = new Uint8Array(LAYER3_STATE_BYTES);
+                const samples = new Int16Array(frames.reduce((sum, { header })=>
+                    sum + header.samples * header.channels, 0));
+                let at = 0;
+                for (const { offset, header } of frames)
+                {
+                    const count = header.samples * header.channels;
+                    if (!decodeLayer3Frame(state, bytes.subarray(offset, offset + header.length),
+                        samples.subarray(at, at + count)))
                     {
-                        const end = frame.offset + frame.header.length;
-                        stream.feed(bytes.subarray(frame.offset, end), frame.header);
+                        loss('DirectMusic')('a frame of a wave decoded as silence');
                     }
-                    Promise.resolve(stream.flush()).then(()=>{
-                        stream.close();
-                        const samples = new Int16Array(total);
-                        let at = 0;
-                        for (const part of parts)
-                        {
-                            samples.set(part, at);
-                            at += part.length;
-                        }
-                        resolve({ samples, sampleRate: frames[0].header.sampleRate,
-                            channels: frames[0].header.channels });
-                    }, reject);
-                });
+                    at += count;
+                }
+                return { samples, sampleRate: frames[0].header.sampleRate,
+                    channels: frames[0].header.channels };
             };
 
             dmusic = registerDirectMusic({
@@ -292,17 +287,20 @@ export function createAudioModule(){
             const mp3 = createMp3Provider({
                 /** @param {number} address @param {number} length */
                 readMemory: (address, length)=>memory.readBytes(address, length),
+                /** @param {number} address @param {number} length */
+                window: (address, length)=>memory.window(address, length),
                 /** @param {number} address @param {Uint8Array} bytes */
                 writeMemory: (address, bytes)=>memory.writeBytes(address, bytes),
                 allocate,
+                free,
                 callGuest: config?.callGuest
                     ?? ((/** @type {number} */ entry, /** @type {number[]} */ args,
                         /** @type {any} */ thread)=>bridge.callGuest({ entry, args, thread })),
                 currentThread: config?.currentThread ?? (()=>undefined),
                 resolveImport: config?.resolveImport ?? (()=>null),
-                decoder,
                 /** @param {string} text */
                 warn: text=>config?.divergence?.('Mp3dec.asi', text),
+                lose: loss('Mp3dec.asi'),
             });
 
             /**
@@ -587,9 +585,6 @@ export function createAudioModule(){
                 /** The MPEG provider, for whoever is measuring. */
                 mp3: ()=>mp3,
 
-                /** Which decoder stands behind it, and how its streams were served. */
-                decoder: ()=>decoder.diagnostics?.() ?? { name: 'custom' },
-
                 /**
                  * Where a sound API sends its samples.
                  *
@@ -654,7 +649,6 @@ export function createAudioModule(){
                     libraries: current ? Object.keys(current.libraries()) : [],
                     ...(current ? current.dsound().diagnostics() : {}),
                     mp3: current ? current.mp3().diagnostics() : null,
-                    decoder: current ? current.decoder() : null,
                     ...(current ? current.output().diagnostics() : {}),
                     behindTurns: current ? current.behind() : 0,
                     ...(current ? current.feeding() : {}),

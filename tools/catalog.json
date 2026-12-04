@@ -981,6 +981,16 @@
    ]
   },
   {
+   "path": "tools/generators/mp3-fixtures.mjs",
+   "category": "generators",
+   "kind": "generator",
+   "browser": false,
+   "question": "Rewrite the reference samples the MPEG layer III decoder is held to (minimp3 from git history)",
+   "command": "node tools/generators/mp3-fixtures.mjs --reference <dir>/minimp3.js",
+   "tests": [],
+   "parts": []
+  },
+  {
    "path": "tools/generators/x64-decode-fixture.mjs",
    "category": "generators",
    "kind": "generator",
