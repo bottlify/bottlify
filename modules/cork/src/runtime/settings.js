@@ -301,14 +301,14 @@ export const SETTINGS = {
             + ' with it.' },
 
     // --- For tests ---
-    hotThreshold: { kind: 'test', value: undefined, shown: '2 (`createMachine`: 50)',
+    hotThreshold: { kind: 'test', value: undefined, shown: '64 (`createMachine`: 50)',
         doc: 'Jumps to a target before it is a candidate, 128 at most: past it no count'
             + ' of a byte reaches it.' },
     leaveBatchBytes: { kind: 'test', value: 64 << 10, shown: '64 KiB',
         doc: 'A stored batch no instance of which runs here is left, its wanted regions made'
             + ' again alone, only where it is mostly unwanted and the unwanted part is more'
             + ' wasm than this.' },
-    hotDecay: { kind: 'test', value: 0,
+    hotDecay: { kind: 'test', value: 2 ** 27, shown: '2^27',
         doc: 'Instructions a host retires between two halvings of every hot count, which makes'
             + ' a count a rate (0: counts only grow).' },
     // The slice sampler sees only where budgets run out, and a stub reached

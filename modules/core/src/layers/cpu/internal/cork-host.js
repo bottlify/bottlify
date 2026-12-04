@@ -298,7 +298,7 @@ const LEAST_CACHE = 8 << 20;
  *
  * @param {{ hotThreshold?: number } | undefined} cork
  */
-const hotThresholdOf = cork=>Math.min(cork?.hotThreshold ?? 2, 128);
+const hotThresholdOf = cork=>Math.min(cork?.hotThreshold ?? 64, 128);
 
 /**
  * An executor's part of what its process's translators may hold of their
@@ -1808,15 +1808,12 @@ export function createCorkHost(config){
     // Hotness in cork mode, counted by the interpreter itself: a start run
     // `hotThreshold` times becomes a candidate, and the layer's feed forms it.
     // A translated start is never interpreted again, so the count stops there.
-    // Two under cork, not the sampler's two thousand: there is no compiled
-    // second executor to carry the code in the meantime, so a start costs a
-    // translation on its second visit. A title's loader runs millions of
-    // instructions each met once or twice, and every one met twice is a
-    // candidate -- which is why the runtime drains its queue hottest first:
-    // the count keeps growing while a candidate waits and is handed over at
-    // every power of two, so the loop met forty thousand times is formed
-    // before the code met twice, and the queue's length costs nothing but
-    // memory.
+    // 64, with the counts halved every `hotDecay` instructions (a rate): a
+    // threshold of 2 made a title's loader, millions of instructions each met
+    // once or twice, translated - Doom 3's demo to 40 G instructions made 180 MB
+    // of wasm and held 150, against 110 and 85 (2 runs an arm), in the same time.
+    // The runtime drains its queue hottest first: the count keeps growing while a
+    // candidate waits and is handed over at every power of two.
     const hotThreshold = hotThresholdOf(corkConfig);
     // The counts live in a flat array rather than a map: one byte per four
     // bytes of the first sixteen megabytes of address space, wrapping there.
@@ -1834,7 +1831,7 @@ export function createCorkHost(config){
     // burst and never again cools before it is translated; a loop stays hot. Counted in
     // the guest's instructions, not time: what is translated is then the same however
     // fast or busy the machine. 0: counts only grow.
-    const hotDecay = corkConfig?.hotDecay ?? 0;
+    const hotDecay = corkConfig?.hotDecay ?? 2 ** 27;
     const hotWords = new Uint32Array(hotCounts.buffer, hotCounts.byteOffset, HOT_SLOTS >>> 2);
     let hotRetired = 0;
     let hotDecayedAt = 0;

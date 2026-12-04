@@ -46,7 +46,10 @@ const ENTRY_VECTOR = 0x7000;
 function hostFor(image, store, { cork = {}, module = engine, memorySize = 16 << 20 } = {}){
     const host = createCorkHost({ memoryBudget: testAccount(),
         engine: module, memorySize, trapPort: 0xb077, entryVector: ENTRY_VECTOR,
-        initialStack: 0x800000, cork: { store, bundleId: 'bench', timings: true, ...cork },
+        // The store is what these count, over every start the images run twice: a count,
+        // not the host's rate (`hotThreshold` 64, halved every `hotDecay`).
+        initialStack: 0x800000, cork: { store, bundleId: 'bench', timings: true, hotThreshold: 2,
+            hotDecay: 0, ...cork },
     });
     host.writePhysical(IMAGE_BASE, image);
     const vector = new Uint8Array(4);
