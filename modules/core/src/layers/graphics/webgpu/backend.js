@@ -1391,10 +1391,19 @@ export function createBackend(options){
                  */
                 snapshot(surface){
                     closeCurrentPass();
-                    const texel = surface.bytesPerTexel
-                        ?? (surface.format ? blockInfo(surface.format).bytesPerBlock : 4);
-                    const bytesPerRow = Math.ceil(surface.width * texel / 256) * 256;
-                    const size = bytesPerRow * surface.height;
+                    // A compressed surface is read as its blocks: rows of
+                    // whole blocks over its physical size.
+                    const info = surface.format ? blockInfo(surface.format) : null;
+                    const compressed = info?.compressed === true;
+                    const columns = compressed
+                        ? Math.ceil(surface.width / /** @type {any} */ (info).blockWidth)
+                        : surface.width;
+                    const rows = compressed
+                        ? Math.ceil(surface.height / /** @type {any} */ (info).blockHeight)
+                        : surface.height;
+                    const texel = surface.bytesPerTexel ?? (info ? info.bytesPerBlock : 4);
+                    const bytesPerRow = Math.ceil(columns * texel / 256) * 256;
+                    const size = bytesPerRow * rows;
                     let staging;
                     if (spareStaging && spareStaging.size === size)
                     {
@@ -1412,14 +1421,18 @@ export function createBackend(options){
                     encoder.copyTextureToBuffer(
                         { texture: surface.texture, mipLevel: surface.mipLevel ?? 0,
                             origin: { x: 0, y: 0, z: surface.layer ?? 0 } },
-                        { buffer: staging, bytesPerRow, rowsPerImage: surface.height },
-                        { width: surface.width, height: surface.height, depthOrArrayLayers: 1 });
+                        { buffer: staging, bytesPerRow, rowsPerImage: rows },
+                        { width: compressed ? columns * /** @type {any} */ (info).blockWidth
+                            : surface.width,
+                        height: compressed ? rows * /** @type {any} */ (info).blockHeight
+                            : surface.height,
+                        depthOrArrayLayers: 1 });
                     return async()=>{
                         await staging.mapAsync(MapMode.READ);
                         const mapped = new Uint8Array(staging.getMappedRange());
-                        const rowBytes = surface.width * texel;
-                        const data = new Uint8Array(rowBytes * surface.height);
-                        for (let row = 0; row < surface.height; row++)
+                        const rowBytes = columns * texel;
+                        const data = new Uint8Array(rowBytes * rows);
+                        for (let row = 0; row < rows; row++)
                         {
                             data.set(mapped.subarray(row * bytesPerRow,
                                 row * bytesPerRow + rowBytes), row * rowBytes);

@@ -605,6 +605,9 @@ export function createGlContext(options = {}){
         readLevel: gpu?.readLevel
             ? (texture, key)=>(attached ? gpu.readLevel(context, texture, key) : null)
             : null,
+        readBlocks: gpu?.readBlocks
+            ? (texture, key)=>(attached ? gpu.readBlocks(context, texture, key) : null)
+            : null,
         fence: gpu?.fence
             ? ()=>(attached ? gpu.fence(context) : null)
             : null,
