@@ -20,7 +20,7 @@
 import { TIER_SLOT, mathImports } from '../emit/region.js';
 import { buildHelpersModule } from '../emit/helpers.js';
 import { keyOf } from './entries.js';
-import { Tables, usedSlot } from './layout.js';
+import { Tables, enteredSlot } from './layout.js';
 import { createWeakInstances } from './weak-instances.js';
 import { sharedModulesOf } from './shared-modules.js';
 
@@ -251,7 +251,7 @@ export function createModules(state){
         {
             for (const record of held.records)
             {
-                const slot = usedSlot(record.entry);
+                const slot = enteredSlot(record.entry);
                 if (marks[slot] !== 0)
                 {
                     record.ranAt = now;

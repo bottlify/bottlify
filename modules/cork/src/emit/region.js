@@ -63,7 +63,7 @@ import { importHelpers } from './helpers.js';
 import { LONG_SCRATCH, WIDTH_32, registerLocal, widthOf } from './width.js';
 import { atState, atTables, importBases, intoState, intoTables } from './bases.js';
 import { Mechanism, STACK_SLACK, Tables, blockProfileAt, blockSlot, hashSlotsOf, mechanismAt,
-    mmuAt, pageFlagsAt, transferTargetAt, usedAt, usedSlot }
+    enteredSlot, mmuAt, pageFlagsAt, transferTargetAt, usedAt, usedSlot }
     from '../runtime/layout.js';
 import { PageFlag } from '../runtime/pages.js';
 import { ANY_TOP } from '../runtime/entries.js';
@@ -2110,7 +2110,7 @@ export class RegionEmitter {
             .i32const(used).i32const(1).store('i32_8').end();
         // And entered lately, the executor's own mark (`Tables.ENTERED`).
         atTables(this.context, this.b).i32const(1).store('i32_8',
-            { offset: this.layout.tables + Tables.ENTERED + usedSlot(this.region.entry) });
+            { offset: this.layout.tables + Tables.ENTERED + enteredSlot(this.region.entry) });
         this.b.i32const(1).globalSet(this.context.entered);
         this.loadState(true);
         this.resetRun(true);
