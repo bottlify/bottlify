@@ -27,6 +27,7 @@
 import { cabinetChecksum, COMPRESSION } from './cabinet.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { CCAB_LAYOUT, ERF } from './structs.js';
+import { readToEnd } from '../common/stream-read.js';
 
 /** FCIERR values an ERF's erfOper carries. */
 export const FCIERR = Object.freeze({
@@ -414,31 +415,20 @@ export function createFciFunctions(host){
                         {
                             return fail(context.erf, FCIERR.OPEN_SRC, guest.u32(err));
                         }
-                        const buffer = memory.block(CHUNK);
-                        /** @type {Uint8Array[]} */
-                        const parts = [];
-                        for (;;)
-                        {
-                            const got = (await host.call(context.read, [file, buffer, CHUNK, err,
-                                context.pv], thread)) | 0;
-                            if (got < 0)
-                            {
-                                await host.call(context.close, [file, err, context.pv], thread);
-                                return fail(context.erf, FCIERR.READ_SRC, guest.u32(err));
-                            }
-                            if (got === 0)
-                            {
-                                break;
-                            }
-                            parts.push(guest.snapshot(buffer, got));
-                        }
+                        const { allocate, free } = host;
+                        const block = await readToEnd({ allocate, free, guest },
+                            async(at, want)=>(await host.call(context.read,
+                                [file, at, want, err, context.pv], thread)) | 0,
+                            { chunk: CHUNK });
                         await host.call(context.close, [file, err, context.pv], thread);
-                        const data = new Uint8Array(parts.reduce((sum, part)=>sum + part.length,
-                            0));
-                        parts.reduce((at, part)=>{
-                            data.set(part, at);
-                            return at + part.length;
-                        }, 0);
+                        if (!block)
+                        {
+                            return fail(context.erf, FCIERR.READ_SRC, guest.u32(err));
+                        }
+                        // The one copy: the folder keeps the file until the cabinet is
+                        // written, through the program's own callbacks.
+                        const data = guest.snapshot(block.at, block.length);
+                        free(block.at);
                         if (context.folder && context.folder.compression !== compression)
                         {
                             closeFolder(context);
