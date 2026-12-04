@@ -30,6 +30,7 @@
  *                                  [--user-data-dir DIR] [--port N] [--store local] [--quota MB]
  *                                  [--prefetch]
  *                                  [--cpu-profile SECONDS] [--heap-profile [old]] [--copies]
+ *                                  [--allocations]
  *                                  [--memory-dump SECONDS]
  *                                  [--export-translations FILE]
  *                                  [--watch SECONDS] [--press LABEL|LABEL... [--press-settle MS]]
@@ -393,7 +394,9 @@ function parse(argv){
         // collection pause was paid for.
         // Every copy of the guest's memory the workers make, by the line that makes
         // it (`copy-probe.mjs`): what keeps the program's bytes outside its memory.
-        copies: argv.includes('--copies'),
+        copies: argv.includes('--copies') || argv.includes('--allocations'),
+        // And every buffer the workers make, whatever its bytes are (`copy-probe.mjs`).
+        allocations: argv.includes('--allocations'),
         // At SECONDS into the run, what every browser process holds by allocator
         // (`memory-dump.mjs`): the tab's figure in Task Manager, taken apart.
         memoryDump: number('--memory-dump', 0),
@@ -1928,8 +1931,10 @@ function describe(result, context, calls, symbols){
     if (result.copies)
     {
         say('');
-        say('copies of the guest memory, by worker and the line that made them:');
-        for (const line of copyLines(result.copies))
+        say(result.allocationsCounted
+            ? 'copies of the guest memory and buffers made, by worker and the line that made them:'
+            : 'copies of the guest memory, by worker and the line that made them:');
+        for (const line of copyLines(result.copies, result.allocationsCounted ? 40 : 25))
         {
             say(`  ${line}`);
         }
@@ -2279,7 +2284,8 @@ export async function game(options){
         /** @type {Awaited<ReturnType<typeof profileWorkers>> | null} */
         const profiler = options.cpuProfile > 0 && options.worker
             ? await profileWorkers(cdp, sessionId, { heap: options.heapProfile }) : null;
-        const copies = options.copies ? await watchCopies(cdp, sessionId) : null;
+        const copies = options.copies
+            ? await watchCopies(cdp, sessionId, { allocations: options.allocations }) : null;
         /** @type {Promise<any> | null} */
         let memoryDumped = null;
         const memoryTimer = options.memoryDump > 0 ? setTimeout(()=>{
@@ -2627,6 +2633,7 @@ export async function game(options){
             if (copies !== null)
             {
                 result.copies = await copies.collect();
+                result.allocationsCounted = options.allocations;
             }
             if (memoryTimer !== null)
             {
