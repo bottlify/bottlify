@@ -334,8 +334,7 @@ test('a program reads a chunk straight out of the buffer, advancing at its end',
     }
 });
 
-test('mmio reads, writes and flushes its buffer where the bytes lie, nothing taken out',
-    async()=>{
+test('mmio reads, writes and flushes its buffer where the bytes lie', async()=>{
     // A five-byte buffer: ten bytes read across two refills and the buffer's end.
     const { memory, files, fns, guest } = build();
     const record = memory.allocate(INFO.size);
