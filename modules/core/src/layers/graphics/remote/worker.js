@@ -786,7 +786,7 @@ export function serveGraphics(scope, deps){
                 writeBack: wrote,
                 // What a call reads, lent where it lies: the fence past it once played.
                 fenced: memory && lending && 'fence' in lending
-                    ? createFenceReader({ fence: lending.fence,
+                    ? createFenceReader({ fence: lending.fence, frames: lending.frames ?? -1,
                         memory: ()=>/** @type {Uint8Array} */ (memory) })
                     : undefined,
                 divergence: (/** @type {string} */ detail, /** @type {'loss' | undefined} */ severity)=>

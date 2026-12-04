@@ -24,6 +24,7 @@ import { createFenceBuffer, createFenceReader, createLocker, LEND_PAGES_LEAST } 
 import { createPageHolds } from '../../memory/internal/page-holds.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { placeOf } from './lending.js';
 
 /**
  * A program's OpenGL over a recorded root and a played one on one thread,
@@ -348,6 +349,24 @@ test('a read with fewer whole pages than the least is not lent; one past it lend
     assert.deepEqual(held, [[0x2000, LEND_PAGES_LEAST]]);
     const refused = createLocker({ fence, flush: ()=>{}, pages: { hold: ()=>false } });
     assert.equal(refused.lend(0, 1 << 20), null, 'pages that cannot be held are copied');
+});
+
+// In a space a lend's pages lie where the frame table puts them: the reader reads them
+// there, and the lender lends no span whose frames lie apart.
+test('a lend is read where the frame table puts its pages, and frames apart are not lent', ()=>{
+    const fence = createFenceBuffer();
+    const memory = new Uint8Array(new SharedArrayBuffer(0x80000));
+    const frames = 0x40000;
+    const table = new Int32Array(memory.buffer, frames, 0x10000);
+    // Frame 1's bytes two frames up; frame 2 apart from it, at its own place.
+    table[1] = 0x20000;
+    memory.fill(7, 0x30000, 0x30000 + 0x2000);
+    const reader = createFenceReader({ fence, memory, frames });
+    assert.deepEqual([...reader.view(0x10000, 4)], [7, 7, 7, 7], 'read where it lies');
+    const locker = createLocker({ fence, flush: ()=>{}, pages: { hold: ()=>true },
+        placed: (address, length)=>placeOf(memory, frames, 0, address, length) });
+    assert.notEqual(locker.lend(0x10000, 0x8000), null, 'one frame lent');
+    assert.equal(locker.lend(0x1c000, 0x8000), null, 'two frames apart copied');
 });
 
 test('a write the played side never reads for is let through after the wait, said as a loss',

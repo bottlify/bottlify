@@ -16,7 +16,7 @@
 import { createSender, sharedNow } from './channel.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
 import { mayWait } from '@bottlify/cellar';
-import { createLendingBuffers } from './lending.js';
+import { createLendingBuffers, placeOf } from './lending.js';
 import { createFenceBuffer } from './fence.js';
 import { recordedDirect3D } from './direct3d.js';
 import { recordedDirect3D7 } from './d3d7.js';
@@ -659,7 +659,10 @@ export function connectGraphicsWorker(options){
             {
                 case 'opengl':
                     return recordedOpengl(factory, services, sender, fence && holdPages
-                        ? { fence, pages: { hold: holdPages } } : null);
+                        ? { fence, pages: { hold: holdPages },
+                            placed: (/** @type {number} */ address, /** @type {number} */ length)=>
+                                placeOf(sharedMemory?.() ?? memory, framesAt?.() ?? -1, 0,
+                                    address, length) } : null);
                 case 'd3d7':
                     return recordedDirect3D7(services.ddraw, services, sender);
                 case 'd3d10':
