@@ -104,9 +104,9 @@ export function mediaTypes(guest, heap){
                 {
                     return false;
                 }
-                guest.setBytes(block, guest.snapshot(format, bytes));
+                guest.copy(block, format, bytes);
             }
-            guest.setBytes(to, guest.snapshot(from, T.SIZE));
+            guest.copy(to, from, T.SIZE);
             guest.set32(to + T.cbFormat, block ? bytes : 0);
             guest.setPtr(to + T.pbFormat, block);
             return true;
