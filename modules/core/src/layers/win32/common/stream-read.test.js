@@ -55,7 +55,7 @@ test('a stream read to its end lands in one guest block, nothing joined on the h
     assert.ok(!freed.includes(block.at));
 });
 
-test('a short read ends a stream that promises one at its end; a failure frees the block', async()=>{
+test('a short read ends a stream that promises one; a failure frees the block', async()=>{
     const data = Uint8Array.from({ length: 300 }, (_, i)=>i);
     const short = setup(data);
     const block = /** @type {{ at: number, length: number }} */ (readToEnd(short.heap,
