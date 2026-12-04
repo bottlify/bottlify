@@ -2652,7 +2652,7 @@ export function createOleFunctions(host){
                     [...args, block + GUID_SIZE], thread);
                 hr = await writeStream(stream, encodeCustomHeader(
                     /** @type {Uint8Array} */ (parseGuid(iid)),
-                    guest.snapshot(block, GUID_SIZE),
+                    guest.view(block, GUID_SIZE),
                     guest.u32(block + GUID_SIZE)), thread);
                 if (hr >= 0)
                 {

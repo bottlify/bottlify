@@ -467,21 +467,30 @@ export function createMonikerFunctions(env){
     };
 
     /**
-     * Bytes lent to a call for its duration.
+     * Bytes lent to a call for its duration: the bytes given, or that many
+     * zeroes, made in the block itself.
      *
      * @template T
-     * @param {Uint8Array} bytes
+     * @param {Uint8Array | number} bytes
      * @param {(address: number) => Promise<T>} use
      * @param {T} failed  What answers when nothing fits.
      * @returns {Promise<T>}
      */
     const lend = async(bytes, use, failed)=>{
-        const block = env.heap.allocate(Math.max(bytes.length, 4));
+        const length = typeof bytes === 'number' ? bytes : bytes.length;
+        const block = env.heap.allocate(Math.max(length, 4));
         if (block === 0)
         {
             return failed;
         }
-        guest.setBytes(block, bytes);
+        if (typeof bytes === 'number')
+        {
+            guest.fill(block, 0, length);
+        }
+        else
+        {
+            guest.setBytes(block, bytes);
+        }
         try
         {
             return await use(block);
@@ -499,7 +508,7 @@ export function createMonikerFunctions(env){
      * @param {(slot: number) => Promise<number>} make
      * @returns {Promise<{ hr: number, value: number }>}
      */
-    const outCall = make=>lend(new Uint8Array(P), async slot=>{
+    const outCall = make=>lend(P, async slot=>{
         const hr = await make(slot);
         return { hr: hr | 0, value: guest.ptr(slot) };
     }, { hr: E_OUTOFMEMORY, value: 0 });
@@ -561,9 +570,10 @@ export function createMonikerFunctions(env){
      * @param {number} stream @param {number} length @param {unknown} thread
      * @returns {Promise<{ hr: number, bytes: Uint8Array }>}
      */
-    const readStream = (stream, length, thread)=>lend(new Uint8Array(length + 4), async block=>{
+    const readStream = (stream, length, thread)=>lend(length + 4, async block=>{
         const hr = await call(stream, SLOT.STREAM_READ, [block, length, block + length], thread);
         const read = Math.min(guest.u32(block + length), length);
+        // A copy: the record becomes the moniker's own state after its block goes back.
         return { hr, bytes: guest.snapshot(block, read) };
     }, { hr: E_OUTOFMEMORY, bytes: new Uint8Array(0) });
 
@@ -1234,7 +1244,7 @@ export function createMonikerFunctions(env){
             {
                 return { hr, value: 0 };
             }
-            const made = await lend(new Uint8Array(P), async slot=>{
+            const made = await lend(P, async slot=>{
                 const created = await env.createInstance(clsid, 0, CLSCTX_SERVER,
                     IID_IPERSISTFILE, slot, thread);
                 return { hr: created | 0, value: guest.ptr(slot) };
@@ -1566,10 +1576,11 @@ export function createMonikerFunctions(env){
         if (sized.hr >= 0 || sized.hr === E_OUTOFMEMORY)
         {
             const length = sized.value;
-            answer = await lend(new Uint8Array(length + 4), async block=>{
+            answer = await lend(length + 4, async block=>{
                 const hr = await call(data.value, SLOT.GET_COMPARISON_DATA,
                     [block, length, block + length], thread);
                 const size = Math.min(guest.u32(block + length), length);
+                // A copy: the data is the moniker's own, compared after its block goes back.
                 return { hr, bytes: guest.snapshot(block, size) };
             }, { hr: E_OUTOFMEMORY, bytes: new Uint8Array(0) });
         }
@@ -1583,15 +1594,11 @@ export function createMonikerFunctions(env){
      * @param {number} object @param {number} stream @param {unknown} thread
      */
     const saveToStream = async(object, stream, thread)=>{
-        const classed = await lend(new Uint8Array(GUID_SIZE), async block=>{
+        // The class is written to the stream from the block it was asked into.
+        const written = await lend(GUID_SIZE, async block=>{
             const hr = await call(object, SLOT.GET_CLASS_ID, [block], thread);
-            return { hr, bytes: guest.snapshot(block, GUID_SIZE) };
-        }, { hr: E_OUTOFMEMORY, bytes: new Uint8Array(0) });
-        if (classed.hr < 0)
-        {
-            return classed.hr;
-        }
-        const written = await writeStream(stream, classed.bytes, thread);
+            return hr < 0 ? hr : call(stream, SLOT.STREAM_WRITE, [block, GUID_SIZE, 0], thread);
+        }, E_OUTOFMEMORY);
         if (written < 0)
         {
             return written;
@@ -1623,7 +1630,7 @@ export function createMonikerFunctions(env){
         }
         else
         {
-            made = await lend(new Uint8Array(P), async slot=>{
+            made = await lend(P, async slot=>{
                 const hr = await env.createInstance(clsid, 0, CLSCTX_INPROC_SERVER, IID_IMONIKER,
                     slot, thread);
                 return { hr: hr | 0, value: guest.ptr(slot) };
@@ -1959,7 +1966,7 @@ export function createMonikerFunctions(env){
                 size = 20;
                 for (const part of state.parts)
                 {
-                    const answer = await lend(new Uint8Array(8), async block=>{
+                    const answer = await lend(8, async block=>{
                         const hr = await call(part, SLOT.GET_SIZE_MAX, [block], thread);
                         return { hr, size: guest.u32(block) };
                     }, { hr: E_OUTOFMEMORY, size: 0 });
@@ -2164,7 +2171,7 @@ export function createMonikerFunctions(env){
                     await addRef(piece, thread);
                 }
                 const leftOf = await fromParts(prefix, thread);
-                const answer = await lend(new Uint8Array(2 * P), async block=>{
+                const answer = await lend(2 * P, async block=>{
                     guest.setPtr(block, leftOf);
                     const hr = await call(part, SLOT.REDUCE, [context, howFar,
                         leftOf === 0 ? 0 : block, block + P], thread);
@@ -2962,7 +2969,7 @@ export function createMonikerFunctions(env){
                 return parseWith(parser, parseArgs, thread);
             }
             case 'class':
-                return parseWith(await parserOf(iid=>lend(new Uint8Array(P), async slot=>{
+                return parseWith(await parserOf(iid=>lend(P, async slot=>{
                     const hr = await bindClass(state.clsid, context, left, iid, slot, thread);
                     return { hr: hr | 0, value: guest.ptr(slot) };
                 }, { hr: E_OUTOFMEMORY, value: 0 }), thread), parseArgs, thread);
@@ -2982,7 +2989,7 @@ export function createMonikerFunctions(env){
                 // object bound from the file does otherwise.
                 const { hr, clsid } = await classOfFile(state.path);
                 const options = await bindOptions(context, thread);
-                const fromClass = hr < 0 ? { hr, value: 0 } : await lend(new Uint8Array(P),
+                const fromClass = hr < 0 ? { hr, value: 0 } : await lend(P,
                     async slot=>({ hr: (await env.getClassObject(clsid, options.classContext,
                         IID_IPARSEDISPLAYNAME, slot, thread)) | 0, value: guest.ptr(slot) }),
                     { hr: E_OUTOFMEMORY, value: 0 });
@@ -3161,7 +3168,7 @@ export function createMonikerFunctions(env){
             let hr = S_OK;
             for (const half of [left, right])
             {
-                hr = await lend(new Uint8Array(4), async slot=>{
+                hr = await lend(4, async slot=>{
                     const answer = (await marshaling.sizeMax(slot, IID_IMONIKER, half, context,
                         destination, flags)) | 0;
                     total += guest.u32(slot) + OBJREF_CUSTOM_HEADER;
@@ -3260,7 +3267,7 @@ export function createMonikerFunctions(env){
             {
                 return E_POINTER;
             }
-            return lend(new Uint8Array(8), async slot=>{
+            return lend(8, async slot=>{
                 const hr = (await sizeMax(state, slot, thread)) | 0;
                 if (hr >= 0)
                 {
@@ -3302,7 +3309,7 @@ export function createMonikerFunctions(env){
             (state.target === 0 || !env.marshaling ? E_UNEXPECTED
                 : env.marshaling.marshal(stream, IID_IUNKNOWN, state.target, context, destination,
                     flags))),
-        monikerMethod('UnmarshalInterface', 16, (state, [stream, iid, out])=>lend(new Uint8Array(P),
+        monikerMethod('UnmarshalInterface', 16, (state, [stream, iid, out])=>lend(P,
             async slot=>{
                 const hr = env.marshaling
                     ? (await env.marshaling.unmarshal(stream, IID_IUNKNOWN, slot)) | 0
@@ -3462,7 +3469,7 @@ export function createMonikerFunctions(env){
             }
             if (size > BIND_OPTS.FLAGS)
             {
-                object.state.options.set(guest.snapshot(options + BIND_OPTS.FLAGS,
+                object.state.options.set(guest.view(options + BIND_OPTS.FLAGS,
                     size - BIND_OPTS.FLAGS), BIND_OPTS.FLAGS);
             }
             return S_OK;
@@ -3654,11 +3661,11 @@ export function createMonikerFunctions(env){
         {
             return failed;
         }
-        const parser = await parserOf(iid=>lend(new Uint8Array(P), async slot=>{
+        const parser = await parserOf(iid=>lend(P, async slot=>{
             const hr = await bindClass(clsid, context, 0, iid, slot, thread);
             return { hr: hr | 0, value: guest.ptr(slot) };
         }, { hr: E_OUTOFMEMORY, value: 0 }), thread);
-        return lend(new Uint8Array(2 * P), async block=>{
+        return lend(2 * P, async block=>{
             const hr = await parseWith(parser, [context, nameAt, block, block + P], thread);
             return { hr, value: guest.ptr(block + P), eaten: guest.u32(block) };
         }, { hr: E_OUTOFMEMORY, value: 0, eaten: 0 });
@@ -3752,7 +3759,7 @@ export function createMonikerFunctions(env){
         let eaten = first.eaten;
         while (eaten < text.length)
         {
-            const step = await lend(new Uint8Array(2 * P), async block=>{
+            const step = await lend(2 * P, async block=>{
                 const hr = await call(moniker, SLOT.PARSE_DISPLAY_NAME,
                     [context, 0, nameAt + eaten * 2, block, block + P], thread);
                 return { hr, value: guest.ptr(block + P), eaten: guest.u32(block) };
@@ -3824,7 +3831,7 @@ export function createMonikerFunctions(env){
             }
             clsid = found.clsid;
         }
-        const made = await lend(new Uint8Array(P), async slot=>{
+        const made = await lend(P, async slot=>{
             const hr = await env.createInstance(/** @type {string} */ (clsid), outer, classContext,
                 IID_IUNKNOWN, slot, thread);
             return { hr: hr | 0, value: guest.ptr(slot) };
