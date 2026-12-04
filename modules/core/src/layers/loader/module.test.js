@@ -10,6 +10,9 @@ import { createLoaderModule, loaderModule } from './module.js';
 import { bridgeModule } from '../bridge/module.js';
 import { parseHexBytes } from './internal/hooks.js';
 import { testLog } from '../log/testing.fixture.js';
+import { readFileSync } from 'node:fs';
+import { bindImports, mapImage } from './internal/image.js';
+import { portOver } from '../memory/pointers.fixture.js';
 
 const IMAGE = {
     name: 'program.exe', base: 0x400000, sizeOfImage: 0x271f000, timeDateStamp: 0x414221a3,
@@ -692,3 +695,53 @@ test('a module placed later writes the bytes it would have written at once, its 
             1,
             'placed once');
     });
+
+test('an image is laid out and bound where it is mapped, no copy written there', async()=>{
+    // Laid out in a host buffer and written over, an image was the guest's twice
+    // and the host's once more for every bind (39 MB made for Doom 3's).
+    const file = new Uint8Array(readFileSync(new URL('../../../test/fixtures/hello.exe',
+        import.meta.url)));
+    // Away from its own base, so its fixups are applied in place too.
+    const base = 0x1000000;
+    for (const how of ['load', 'map'])
+    {
+        const ram = new Uint8Array(0x400000);
+        const guest = portOver(ram, {}, 4, base);
+        /** @type {number[]} */
+        const written = [];
+        const memory = {
+            writer: ()=>-1,
+            Access: { READ_WRITE_EXECUTE: 7 }, RegionKind: { IMAGE: 'image' },
+            /** @type {any[]} */ regions: /** @type {any[]} */ ([]),
+            /** @param {any} region */ register(region){
+                this.regions.push(region);
+            },
+            port: ()=>guest,
+            /** @param {number} _at @param {Uint8Array} bytes */
+            writeBytes: (_at, bytes)=>void written.push(bytes.length),
+        };
+        const host = /** @type {any} */ ({
+            requireApi: (/** @type {string} */ name)=>({ memory })[name],
+        });
+        const loader = await loaderModule.create({}, host);
+        const resolveImport = ()=>0x7000;
+        if (how === 'load')
+        {
+            loader.load(file, { base, resolveImport });
+        }
+        else
+        {
+            const mapped = loader.map(file, { base });
+            loader.bind(mapped, resolveImport);
+            loader.bindDelayed(mapped, resolveImport);
+        }
+        assert.deepEqual(written, [], `${how}: nothing written over the mapping`);
+        // What a host buffer holds, bound as the loader binds it.
+        const bound = mapImage(file, base);
+        bindImports(bound, resolveImport);
+        assert.deepEqual(memory.regions.map(region=>[region.base, region.size]),
+            [[base, bound.size]], `${how}: its region`);
+        assert.deepEqual(ram.subarray(0, bound.size), bound.bytes,
+            `${how}: the guest holds the image laid out, relocated and bound`);
+    }
+});

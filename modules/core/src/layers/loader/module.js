@@ -174,6 +174,17 @@ export function createLoaderModule(){
             // A process's own account: what the previous instance bound is not
             // what this one has.
             hookResults = { bound: [], refused: [], pending: [] };
+            /**
+             * Where `mapImage` maps an image: its region made, and the guest's own
+             * memory it is laid out and bound in.
+             *
+             * @param {string} name @param {number} access
+             * @returns {import('./internal/image.js').Place}
+             */
+            const placeIn = (name, access)=>(base, size)=>{
+                memory.register({ name, base, size, kind: memory.RegionKind.IMAGE, access });
+                return { guest: memory.port(), at: base };
+            };
 
             /**
              * A synthesised image written at `base`: its code read-only and
@@ -229,25 +240,17 @@ export function createLoaderModule(){
                  *     caller that wants them once; the loader keeps no copy
                  */
                 load(file, { resolveImport, base, missing, name = 'image', bits = 32 }){
-                    const image = buildImage(file, { resolveImport, base, missing, bits });
+                    // Phase 1 maps the image as one span with the widest access its
+                    // sections ask for. Per-section permissions arrive when the
+                    // loader stops being the only thing writing here.
+                    const image = buildImage(file, { resolveImport, base, missing, bits,
+                        place: placeIn(name, memory.Access.READ_WRITE_EXECUTE) });
                     // Both tables. A delay-load slot left as the linker wrote it is
                     // resolved by the program's own helper, which walks an export
                     // directory by hand and refuses an address it does not believe;
                     // what the program then sees is not a missing function but its
                     // own data failing to open.
                     image.unresolved.push(...bindDelayImports(image, resolveImport, missing));
-
-                    memory.register({
-                        name,
-                        base: image.base,
-                        size: image.bytes.length,
-                        kind: memory.RegionKind.IMAGE,
-                        // Phase 1 maps the image as one span with the widest access its
-                        // sections ask for. Per-section permissions arrive when the
-                        // loader stops being the only thing writing here.
-                        access: memory.Access.READ_WRITE_EXECUTE,
-                    });
-                    memory.writeBytes(image.base, image.bytes);
 
                     const record = {
                         base: image.base,
@@ -275,16 +278,8 @@ export function createLoaderModule(){
                  * @returns {any} the mapped image, to be handed back to `bind`
                  */
                 map(file, { base, name = 'image', bits = 32 }){
-                    const image = mapImage(file, base, { bits });
-
-                    memory.register({
-                        name,
-                        base: image.base,
-                        size: image.bytes.length,
-                        kind: memory.RegionKind.IMAGE,
-                        access: memory.Access.READ_WRITE_EXECUTE,
-                    });
-                    memory.writeBytes(image.base, image.bytes);
+                    const image = mapImage(file, base, { bits,
+                        place: placeIn(name, memory.Access.READ_WRITE_EXECUTE) });
 
                     const record = { base: image.base, entryPoint: image.entryPoint,
                         unresolved: [], name };
@@ -293,8 +288,7 @@ export function createLoaderModule(){
                 },
 
                 /**
-                 * Writes resolved addresses into a mapped image's IAT, and puts the
-                 * result back into guest memory.
+                 * Writes resolved addresses into a mapped image's IAT, where it lies.
                  *
                  * @param {any} mapped  What `map` returned.
                  * @param {ImportResolver} resolveImport
@@ -304,9 +298,6 @@ export function createLoaderModule(){
                  */
                 bind(mapped, resolveImport, missing){
                     const unresolved = bindImports(mapped.image, resolveImport, missing);
-                    // Written again because binding edited the mapped bytes in
-                    // place, and the guest reads guest memory, not our copy.
-                    memory.writeBytes(mapped.image.base, mapped.image.bytes);
                     mapped.record.unresolved = unresolved;
                     return unresolved;
                 },
@@ -328,7 +319,6 @@ export function createLoaderModule(){
                  */
                 bindDelayed(mapped, resolveImport, missing){
                     const unresolved = bindDelayImports(mapped.image, resolveImport, missing);
-                    memory.writeBytes(mapped.image.base, mapped.image.bytes);
                     // Appended, not replaced: an image binds both directories, and
                     // the record is the only place either is reported.
                     mapped.record.unresolved = [...mapped.record.unresolved, ...unresolved];

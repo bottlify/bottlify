@@ -4,15 +4,16 @@
  * See LICENSE for details
  */
 
-import { parsePe, readImports, relocateImage } from './pe.js';
+import { bufferPort } from '../../../system/port.js';
+import { parsePe, readImports, relocateImage, spaceOf } from './pe.js';
 
 /**
- * Turning a parsed PE into a laid-out image.
- *
- * The image is built in a host-side buffer first and written to the guest in one
- * go. That keeps the ordering rules — zero, map, relocate, bind — enforced by
- * the structure of this function rather than by a comment, and it means a caller
- * can inspect the finished image without an engine running.
+ * Turning a parsed PE into a laid-out image, where it is mapped: zeroed,
+ * its headers and sections placed, relocated and bound through a port onto
+ * the memory it lies in (`place`), the guest's own in a process - never a
+ * host copy written over afterwards. Without a place it is laid out in bytes
+ * of the host's own, a port over them at 0: a caller that inspects an image
+ * with no engine running, or reads a file as one.
  */
 
 /** The section alignment an image that names none is mapped at. */
@@ -25,7 +26,11 @@ const align = (value, to)=>Math.ceil(value / to) * to;
  * @typedef {Object} LoadedImage
  * @property {number} base          Address the image is loaded at.
  * @property {number} entryPoint    Absolute address of the entry point.
- * @property {Uint8Array} bytes     The mapped image, indexed by RVA.
+ * @property {Uint8Array} [bytes]   The mapped image, indexed by RVA, where it was
+ *                                  laid out in bytes of the host's own (no `place`).
+ * @property {import('../../../system/port.js').Port} guest  The port it lies on.
+ * @property {number} at            Where its first byte is on that port.
+ * @property {number} size          Its length, SizeOfImage.
  * @property {Uint8Array} file      The bytes it was read from; a directory that
  *                                  is read by file offset needs them.
  * @property {import('./pe.js').PeImage} image
@@ -34,6 +39,21 @@ const align = (value, to)=>Math.ceil(value / to) * to;
  * @property {string[]} unresolved  Imports nothing claimed, as "dll!name".
  */
 
+/**
+ * @overload
+ * @param {Uint8Array} file
+ * @param {{ resolveImport: Resolver, base?: number, missing?: Resolver, wide?: boolean,
+ *     bits?: 32 | 64 }} options
+ * @returns {LoadedImage & { bytes: Uint8Array }}
+ */
+/**
+ * @overload
+ * @param {Uint8Array} file
+ * @param {{ resolveImport: Resolver, base?: number, missing?: Resolver, wide?: boolean,
+ *     bits?: 32 | 64, place: Place }} options
+ * @returns {LoadedImage}
+ */
+/** @typedef {(dll: string, name: string | null, ordinal: number | null) => number | null} Resolver */
 /**
  * @param {Uint8Array} file  Raw executable bytes.
  * @param {Object} options
@@ -45,10 +65,13 @@ const align = (value, to)=>Math.ceil(value / to) * to;
  * @param {32 | 64} [options.bits]  The process's machine: only an image of it is taken.
  * @param {(dll: string, name: string | null, ordinal: number | null) => number | null}
  *        [options.missing]  Where a call to an import nothing claims should land.
+ * @param {Place} [options.place]  Where it is mapped (`mapImage`): without one,
+ *        in bytes of the host's own, answered as `bytes`.
  * @returns {LoadedImage}
  */
-export function buildImage(file, { resolveImport, base, missing, wide = false, bits }){
-    const mapped = mapImage(file, base, { wide, bits });
+export function buildImage(file, { resolveImport, base, missing, wide = false, bits, place }){
+    const mapped = place ? mapImage(file, base, { wide, bits, place })
+        : mapImage(file, base, { wide, bits });
     // Taken before binding writes over them: what the file left in the IAT is
     // in the mapping only until then.
     const unbound = importSlots(mapped);
@@ -59,14 +82,43 @@ export function buildImage(file, { resolveImport, base, missing, wide = false, b
  * Each import's IAT slot as the file left it, read from the mapped image
  * before it is bound.
  *
- * @param {{ bytes: Uint8Array, file: Uint8Array, image: import('./pe.js').PeImage }} mapped
+ * @param {Mapped} mapped
  * @returns {{ rva: number, value: Uint8Array }[]}
  */
-export function importSlots({ bytes, file, image }){
+export function importSlots(mapped){
+    const { file, image } = mapped;
+    const { guest, at } = spaceOf(mapped);
     const width = image.bits === 64 ? 8 : 4;
     return readImports(file, image).flatMap(({ entries })=>entries.map(({ iatRva })=>
-        ({ rva: iatRva, value: bytes.slice(iatRva, iatRva + width) })));
+        ({ rva: iatRva, value: guest.snapshot(at + iatRva, width) })));
 }
+
+/**
+ * A mapped image as binding reads and writes it: its file, its headers, and
+ * where it lies - a port and an address, or bytes of the host's own.
+ *
+ * @typedef {{ file: Uint8Array, image: import('./pe.js').PeImage, bytes?: Uint8Array,
+ *     guest?: import('../../../system/port.js').Port, at?: number }} Mapped
+ */
+
+/**
+ * Where an image of `size` bytes is mapped at `base`, asked once its headers
+ * are read and before a byte of it is written: the region made, and the port
+ * and address it lies at answered.
+ *
+ * @typedef {(base: number, size: number) => import('./pe.js').ImageSpace} Place
+ */
+
+/**
+ * An image laid out: where it is and where it lies.
+ *
+ * @typedef {{ base: number, entryPoint: number, file: Uint8Array,
+ *     image: import('./pe.js').PeImage, guest: import('../../../system/port.js').Port,
+ *     at: number, size: number }} Laid
+ */
+
+/** Bytes of the host's own, a port over them at 0. @type {Place} */
+const hostBytes = (_base, size)=>({ guest: bufferPort(new Uint8Array(size)), at: 0 });
 
 /**
  * Maps an image and relocates it, without binding a single import.
@@ -78,13 +130,26 @@ export function importSlots({ bytes, file, image }){
  * step works exactly until two libraries refer to each other, which is the
  * ordinary case among the libraries a game ships with.
  *
- * @param {Uint8Array} file
- * @param {number} [base]
- * @param {{ wide?: boolean, bits?: 32 | 64 }} [options]  `wide`: a 64-bit (PE32+)
- *     image is taken; `bits`: only an image of the process's machine (`parsePe`).
- *     A file that is no image it can lay out throws with code BAD_EXE_FORMAT.
- * @returns {{ base: number, entryPoint: number, bytes: Uint8Array, file: Uint8Array,
- *             image: import('./pe.js').PeImage }}
+ * `wide`: a 64-bit (PE32+) image is taken; `bits`: only an image of the
+ * process's machine (`parsePe`); `place`: where it is mapped, bytes of the
+ * host's own without one, answered as `bytes`. A file that is no image it can
+ * lay out throws with code BAD_EXE_FORMAT.
+ *
+ * @overload
+ * @param {Uint8Array} file @param {number} [base]
+ * @param {{ wide?: boolean, bits?: 32 | 64 }} [options]
+ * @returns {Laid & { bytes: Uint8Array }}
+ */
+/**
+ * @overload
+ * @param {Uint8Array} file @param {number | undefined} base
+ * @param {{ wide?: boolean, bits?: 32 | 64, place: Place }} options
+ * @returns {Laid}
+ */
+/**
+ * @param {Uint8Array} file @param {number} [base]
+ * @param {{ wide?: boolean, bits?: 32 | 64, place?: Place }} [options]
+ * @returns {Laid & { bytes?: Uint8Array }}
  */
 export function mapImage(file, base, options = {}){
     try
@@ -132,9 +197,9 @@ function refuseMalformed(image){
  * `mapImage`'s work, any failure of it thrown as it came.
  *
  * @param {Uint8Array} file @param {number | undefined} base
- * @param {{ wide?: boolean, bits?: 32 | 64 }} options
+ * @param {{ wide?: boolean, bits?: 32 | 64, place?: Place }} options
  */
-function layOut(file, base, { wide = false, bits } = {}){
+function layOut(file, base, { wide = false, bits, place = hostBytes } = {}){
     const image = parsePe(file, { wide, bits });
     const loadBase = base ?? image.imageBase;
 
@@ -149,16 +214,18 @@ function layOut(file, base, { wide = false, bits } = {}){
 
     refuseMalformed(image);
 
-    // Allocated zeroed: everything not backed by file bytes — BSS tails, gaps
-    // between sections, the slack inside the header page — must read as zero,
-    // exactly as a fresh mapping would.
-    const bytes = new Uint8Array(image.sizeOfImage);
+    const size = image.sizeOfImage;
+    const { guest, at } = place(loadBase, size);
+    // Zeroed first: everything not backed by file bytes - BSS tails, gaps
+    // between sections, the slack inside the header page - must read as zero,
+    // exactly as a fresh mapping would, whatever the memory held before.
+    guest.fill(at, 0, size);
 
     // An image aligned below a page is mapped flat, as Windows maps it: the
     // file as it is, each section at the offset it is stored at.
     const flat = image.sectionAlignment < PAGE;
-    bytes.set(file.subarray(0, Math.min(flat ? bytes.length : image.sizeOfHeaders,
-        file.length)), 0);
+    guest.setBytes(at, file.subarray(0, Math.min(flat ? size : image.sizeOfHeaders,
+        file.length)));
 
     for (const section of image.sections)
     {
@@ -178,18 +245,25 @@ function layOut(file, base, { wide = false, bits } = {}){
         const extent = align(section.virtualSize || section.rawSize,
             image.sectionAlignment || PAGE);
         const span = Math.max(0, Math.min(source.length, extent,
-            bytes.length - section.virtualAddress));
-        bytes.set(source.subarray(0, span), section.virtualAddress);
+            size - section.virtualAddress));
+        if (span > 0)
+        {
+            guest.setBytes(at + section.virtualAddress, source.subarray(0, span));
+        }
     }
 
-    relocateImage(bytes, image, loadBase);
+    relocateImage({ guest, at }, image, loadBase, size);
 
     return {
         base: loadBase,
         entryPoint: loadBase + image.entryPointRva,
-        bytes,
+        // Where it is the host's own, its bytes: a caller with no engine reads them.
+        ...place === hostBytes ? { bytes: guest.view(at, size) } : {},
         file,
         image,
+        guest,
+        at,
+        size,
     };
 }
 
@@ -206,24 +280,25 @@ function layOut(file, base, { wide = false, bits } = {}){
  * zero and dies as an invalid opcode with nothing naming the import. `missing`
  * is the chance to put a stub there instead; the entry is recorded either way.
  *
- * @param {{ bytes: Uint8Array, file: Uint8Array, image: import('./pe.js').PeImage }} mapped
+ * @param {Mapped} mapped
  * @param {(dll: string, name: string | null, ordinal: number | null) => number | null}
  *        resolveImport
  * @param {(dll: string, name: string | null, ordinal: number | null) => number | null}
  *        [missing]  Where a call to an import nothing claims should land.
  * @returns {string[]} what nothing claimed, as "dll!name"
  */
-export function bindImports({ bytes, file, image }, resolveImport, missing){
+export function bindImports(mapped, resolveImport, missing){
+    const { file, image } = mapped;
+    const { guest, at: origin } = spaceOf(mapped);
     /** @type {string[]} */
     const unresolved = [];
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     // A PE32+ slot is a pointer eight bytes wide, the address
     // whole: an entry past 4 GiB (a wide window's image) keeps its upper half, and
     // a dword some bitwise operator made negative is the address it names.
     /** @param {number} at @param {number} address */
     const setSlot = (at, address)=>(image.bits === 64
-        ? view.setBigUint64(at, BigInt(address < 0 ? address >>> 0 : address), true)
-        : view.setUint32(at, address >>> 0, true));
+        ? guest.set64(origin + at, BigInt(address < 0 ? address >>> 0 : address))
+        : guest.set32(origin + at, address >>> 0));
 
     for (const { dll, entries } of readImports(file, image))
     {
