@@ -221,6 +221,17 @@ const BLOB = struct([['cbData', 'u32'], ['pbData', 'ptr']]);
 const ENHKEY_USAGE = struct([['cUsageIdentifier', 'u32'], ['rgpszUsageIdentifier', 'ptr']]);
 
 /**
+ * A blob's bytes in place, read before anything else runs; none for a count of 0.
+ *
+ * @param {import('../common/guest.js').Guest} guest @param {number} at
+ */
+function blobView(guest, at){
+    const blob = BLOB.at(guest.pointerSize);
+    const size = guest.u32(at + blob.cbData);
+    return size === 0 ? new Uint8Array(0) : guest.view(guest.ptr(at + blob.pbData), size);
+}
+
+/**
  * A blob's bytes, a copy the caller keeps; none for a count of 0.
  *
  * @param {import('../common/guest.js').Guest} guest @param {number} at
@@ -896,6 +907,7 @@ export function createCertificateFunctions(host){
         }
         try
         {
+            // A copy: the certificate parsed keeps slices of its encoding.
             return parseCertificate(guest.snapshot(pointer, length));
         }
         catch (e){
@@ -1812,7 +1824,7 @@ export function createCertificateFunctions(host){
             sig: 'BOOL CertCompareCertificateName(DWORD dwCertEncodingType, '
                 + 'PCERT_NAME_BLOB pCertName1, PCERT_NAME_BLOB pCertName2)',
             handler: (/** @type {number[]} */ [, first, second])=>{
-                return sameBytes(blobBytes(guest, first), blobBytes(guest, second)) ? 1 : 0;
+                return sameBytes(blobView(guest, first), blobView(guest, second)) ? 1 : 0;
             },
         },
 
