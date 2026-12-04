@@ -10,6 +10,8 @@
  * does (IStream::Read is slot 3, Write 4).
  */
 
+import { readToEnd } from '../common/stream-read.js';
+
 /** How much one IStream::Read asks for. */
 const CHUNK = 0x10000;
 
@@ -61,33 +63,20 @@ export function createGuestStreams(host){
          * @param {number} stream
          * @returns {Promise<Uint8Array | null>}
          */
-        read: stream=>withBlock(CHUNK + 4, async at=>{
-            /** @type {Uint8Array[]} */
-            const parts = [];
-            let total = 0;
-            for (;;)
+        read: stream=>withBlock(4, async count=>{
+            const { allocate, free } = host;
+            const block = await readToEnd({ allocate, free, guest }, async(at, want)=>{
+                const hr = await method(stream, 3, [at, want, count]);
+                return hr < 0 ? -1 : Math.min(guest.u32(count), want);
+            }, { chunk: CHUNK, shortEnds: true });
+            if (!block)
             {
-                const hr = await method(stream, 3, [at + 4, CHUNK, at]);
-                if (hr < 0)
-                {
-                    return null;
-                }
-                const got = Math.min(guest.u32(at), CHUNK);
-                parts.push(guest.snapshot(at + 4, got));
-                total += got;
-                if (got < CHUNK)
-                {
-                    break;
-                }
+                return null;
             }
-            const out = new Uint8Array(total);
-            let offset = 0;
-            for (const part of parts)
-            {
-                out.set(part, offset);
-                offset += part.length;
-            }
-            return out;
+            // The one copy: a decoder keeps views of what it decoded from.
+            const bytes = guest.snapshot(block.at, block.length);
+            free(block.at);
+            return bytes;
         }),
         /**
          * Bytes written where the stream stands, whole: the HRESULT, or

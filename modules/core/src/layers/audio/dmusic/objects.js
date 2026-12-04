@@ -22,6 +22,7 @@
  */
 
 import { createComObject } from '../../win32/ole32/objects.js';
+import { readToEnd } from '../../win32/common/stream-read.js';
 import { GUID_NULL } from '../../../system/guid.js';
 import { parseSegment, parseWave, musicToMs, PPQ } from './riff.js';
 import { createPlayer, volumeToGain } from './player.js';
@@ -418,12 +419,12 @@ export function createDirectMusic(host){
         const readFn = guest.u32(vtable + SLOT_STREAM_READ * 4);
         const seekFn = guest.u32(vtable + SLOT_STREAM_SEEK * 4);
         const chunk = 1 << 16;
-        // The count Read writes and the 64-bit position Seek writes, past the
-        // sample buffer.
-        const countAt = chunk;
-        const positionAt = chunk + 4;
-        const scratch = (host.allocate?.(chunk + 16) ?? 0) >>> 0;
-        if (scratch === 0)
+        // The count Read writes and the 64-bit position Seek writes.
+        const countAt = 0;
+        const positionAt = 4;
+        const { allocate, free } = host;
+        const scratch = allocate?.(16) ?? 0;
+        if (scratch === 0 || !allocate || !free)
         {
             host.divergence?.('IPersistStream::Load', 'no room for a read buffer');
             return null;
@@ -448,50 +449,34 @@ export function createDirectMusic(host){
                 }
             }
         }
-        /** @type {Uint8Array[]} */
-        const parts = [];
-        let total = 0;
-        try
-        {
-            for (;;)
+        const { callGuest } = host;
+        /** @param {number} at @param {number} want */
+        const read = async(at, want)=>{
+            answer32(scratch + countAt, 0);
+            const hr = (await callGuest(readFn, [stream, at, want, scratch + countAt],
+                thread)) | 0;
+            const got = Math.min(guest.u32(scratch + countAt), want);
+            if (hr < 0 || got < want)
             {
-                const want = remaining < 0 ? chunk : Math.min(chunk, remaining - total);
-                if (want <= 0)
-                {
-                    break;
-                }
-                answer32(scratch + countAt, 0);
-                const hr = (await host.callGuest(readFn,
-                    [stream, scratch, want, scratch + countAt], thread)) | 0;
-                const got = Math.min(guest.u32(scratch + countAt), want);
-                if (got > 0)
-                {
-                    parts.push(guest.snapshot(scratch, got));
-                    total += got;
-                }
-                if (hr < 0 || got < want)
-                {
-                    host.divergence?.('IPersistStream::Load',
-                        `read hr=0x${(hr >>> 0).toString(16)} bytes=${got} of ${want}`);
-                    break;
-                }
+                host.divergence?.('IPersistStream::Load',
+                    `read hr=0x${(hr >>> 0).toString(16)} bytes=${got} of ${want}`);
             }
-        }
-        finally
+            return hr < 0 ? 0 : got;
+        };
+        const block = await readToEnd({ allocate, free, guest }, read,
+            { chunk, size: remaining, shortEnds: true });
+        free(scratch);
+        if (!block || block.length === 0)
         {
-            host.free?.(scratch);
-        }
-        if (total === 0)
-        {
+            if (block)
+            {
+                free(block.at);
+            }
             return null;
         }
-        const bytes = new Uint8Array(total);
-        let at = 0;
-        for (const part of parts)
-        {
-            bytes.set(part, at);
-            at += part.length;
-        }
+        // The one copy: the player keeps a segment's bytes outside guest memory (G3).
+        const bytes = guest.snapshot(block.at, block.length);
+        free(block.at);
         return bytes;
     };
 

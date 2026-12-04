@@ -52,6 +52,8 @@ function richEdit(source, step = 7){
     let heap = 0x8000;
     let offered = 0;
     /** @type {number[]} */
+    const allocated = [];
+    /** @type {number[]} */
     const released = [];
     /** @type {any[]} */
     const toEdit = [];
@@ -61,11 +63,16 @@ function richEdit(source, step = 7){
     const states = new WeakMap();
     const view = new DataView(memory.buffer);
     const CALLBACK = 0x401000;
+    // The stream's bytes are read where the callback put them, never taken out.
+    const guest = Object.assign(guestOver(memory), {
+        snapshot: ()=>assert.fail('the stream taken out to the host'),
+    });
     const host = /** @type {any} */ ({
-        guest: guestOver(memory),
+        guest,
         allocate: (/** @type {number} */ bytes)=>{
             const at = heap;
             heap += bytes;
+            allocated.push(at);
             return at;
         },
         release: (/** @type {number} */ at)=>released.push(at),
@@ -116,17 +123,19 @@ function richEdit(source, step = 7){
     /** @param {number} message @param {number} wParam @param {number} lParam */
     const send = (message, wParam, lParam)=>definitions[0].procedure(record,
         { hwnd: record.hwnd, message, wParam, lParam });
-    return { definitions, record, send, memory, view, STREAM, released, toEdit, toolkit, sent };
+    return { definitions, record, send, memory, view, STREAM, allocated, released, toEdit, toolkit,
+        sent };
 }
 
 test('EM_STREAMIN reads the program\'s stream through its callback, RTF as its text', async()=>{
     const rtf = latin1('{\\rtf1\\ansi{\\fonttbl{\\f0 Arial;}}Read me.\\par Then agree.}');
-    const { definitions, record, send, view, STREAM, released } = richEdit(rtf);
+    const { definitions, record, send, view, STREAM, allocated, released } = richEdit(rtf);
     assert.deepEqual(definitions.map(each=>each.name), RICHEDIT_CLASSES);
     assert.equal(await send(EM_STREAMIN, SF_RTF, STREAM), 'Read me.\r\nThen agree.'.length);
     assert.equal(record.title, 'Read me.\r\nThen agree.');
     assert.equal(view.getUint32(STREAM + 4, true), 0, 'no error');
-    assert.equal(released.length, 1, 'the buffer it lent the callback is given back');
+    assert.deepEqual([...released].sort(), [...allocated].sort(),
+        'every block it lent the callback is given back');
 
     const RANGE = 0x200;
     const TEXT = 0x300;

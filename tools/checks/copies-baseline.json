@@ -2,7 +2,7 @@
  "about": "Copies of the kinds the copy inventory counted, in core today (check-copies.mjs). Only shrinks: take a copy out (a view in place of a read, a buffer handed rather than duplicated), then --write.",
  "files": {
   "layers/audio/dmusic/objects.js": {
-   "read handed": 3
+   "read handed": 2
   },
   "layers/graphics/seam/d3d10-effect.js": {
    "read handed": 1
@@ -12,9 +12,6 @@
   },
   "layers/win32/advapi32/named-security.js": {
    "read kept": 1
-  },
-  "layers/win32/cabinet/fci.js": {
-   "read handed": 1
   },
   "layers/win32/comctl32/imagelist.js": {
    "read kept": 2
@@ -36,9 +33,6 @@
    "read handed": 1
   },
   "layers/win32/gdi32/functions.js": {
-   "read handed": 1
-  },
-  "layers/win32/gdiplus/stream.js": {
    "read handed": 1
   },
   "layers/win32/kernel32/cross-process.js": {
@@ -77,9 +71,6 @@
   "layers/win32/quartz/transforms.js": {
    "read handed": 1
   },
-  "layers/win32/riched/richedit.js": {
-   "read handed": 1
-  },
   "layers/win32/rpcrt4/midl.js": {
    "read kept": 1
   },
@@ -96,9 +87,6 @@
    "read handed": 1
   },
   "layers/win32/winmm/mmio.js": {
-   "read handed": 3
-  },
-  "layers/win32/wsock32/functions.js": {
    "read handed": 1
   },
   "system/guid.js": {

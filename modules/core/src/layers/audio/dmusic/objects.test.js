@@ -393,6 +393,55 @@ test('Load asks a stream for exactly what is left, not a chunk past its end', as
     assert.equal(object.state.parsed.waves.length, 1, 'the segment arrived whole');
 });
 
+test('a stream longer than a read lands where it stays, each read past the last', async()=>{
+    const { segment } = segmentWithWave();
+    // The segment, then bytes past its RIFF: three reads of 64 KiB and a short one.
+    const bytes = new Uint8Array(3 * 0x10000 + 100);
+    bytes.set(segment);
+    const SEEK_ENTRY = 0x00600000;
+    const READ_ENTRY = 0x00600004;
+    /** @type {number[]} */
+    const readsAt = [];
+    /** @type {number} */
+    let stream = 0;
+    const { dm } = rig((host, space)=>{
+        const vtable = space.alloc(16 * 4);
+        stream = space.alloc(8);
+        space.writeU32(vtable + 3 * 4, READ_ENTRY);
+        space.writeU32(vtable + 5 * 4, SEEK_ENTRY);
+        space.writeU32(stream, vtable);
+        host.allocate = (/** @type {number} */ size)=>space.alloc(size);
+        host.free = ()=>{};
+        host.callerThread = ()=>({});
+        let position = 0;
+        host.callGuest = async(/** @type {number} */ entry, /** @type {number[]} */ args)=>{
+            if (entry === SEEK_ENTRY)
+            {
+                position = (args[3] >>> 0) === 2 ? bytes.length : 0;
+                space.writeU32(args[4], position);
+                space.writeU32(args[4] + 4, 0);
+                return S_OK;
+            }
+            if (entry !== READ_ENTRY)
+            {
+                return 0x80004001 | 0;
+            }
+            const want = args[2] >>> 0;
+            readsAt.push(args[1] >>> 0);
+            space.writeBytes(args[1], bytes.subarray(position, position + want));
+            space.writeU32(args[3], want);
+            position += want;
+            return S_OK;
+        };
+    });
+    const object = createComObject(ids.CLSID_DIRECTMUSIC_SEGMENT, dm.segment());
+    assert.equal(await call(object, ids.IID_IPERSIST_STREAM, 'Load', [stream]), S_OK);
+    assert.equal(readsAt.length, 4);
+    // One block for a known size: each read lands past the one before, not in
+    // a buffer read again and gathered on the host.
+    readsAt.slice(1).forEach((at, i)=>assert.equal(at - readsAt[i], 0x10000));
+});
+
 test('a segment\'s wave is read through the loader its stream names', async()=>{
     const samples = new Int16Array(2000);
     const wave = wavFile(samples, { sampleRate: 1000, channels: 1 });
