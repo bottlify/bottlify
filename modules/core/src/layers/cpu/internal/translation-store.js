@@ -140,21 +140,39 @@ export function createCacheTranslationStore(home, name){
     const breakOn = (what, e)=>{
         brokenBy ??= `${what}: ${e?.message ?? e}`;
     };
-    /** @param {string} recordName @param {Uint8Array} framed */
-    const keep = (recordName, framed)=>{
-        if (reader.put(bodyOf(recordName), framed, KEPT))
+    /** A record written or refused, counted and named. @param {string} recordName @param {boolean} written */
+    const kept = (recordName, written)=>{
+        if (!written)
         {
-            counts.puts++;
-            if (!names.has(recordName))
-            {
-                names.add(recordName);
-                namesChanged = true;
-            }
-            persistSoon();
-            return true;
+            counts.refused++;
+            return false;
         }
-        counts.refused++;
-        return false;
+        counts.puts++;
+        if (!names.has(recordName))
+        {
+            names.add(recordName);
+            namesChanged = true;
+        }
+        persistSoon();
+        return true;
+    };
+    /** @param {string} recordName @param {Uint8Array} framed */
+    const keep = (recordName, framed)=>kept(recordName,
+        reader.put(bodyOf(recordName), framed, KEPT));
+    /**
+     * Writes a record of `length` bytes where the cache keeps it, `write` filling it.
+     *
+     * @param {string} recordName @param {number} length
+     * @param {(view: Uint8Array) => void} write
+     */
+    const keepWith = (recordName, length, write)=>{
+        const body = bodyOf(recordName);
+        const view = reader.reserve(body, length, KEPT);
+        if (view !== null)
+        {
+            write(view);
+        }
+        return kept(recordName, view !== null && reader.commit(body));
     };
     /** The record as stored (framed), copied out; null where there is none. @param {string} recordName */
     const framedOf = recordName=>reader.with(bodyOf(recordName), body=>body.slice(),
@@ -222,13 +240,25 @@ export function createCacheTranslationStore(home, name){
      */
     const appendNow = async(key, bytes)=>{
         const recordName = fileNameOf(key);
-        const before = framedOf(recordName);
-        const head = before === null ? null : before[0] === 0 ? before
-            : await unframeLater(before).then(record=>(record === null ? null : plain(record)));
-        const whole = new Uint8Array((head?.length ?? 1) + bytes.length);
-        whole.set(head ?? [0]);
-        whole.set(bytes, head?.length ?? 1);
-        keep(recordName, whole);
+        /** @param {Uint8Array} head */
+        const grow = head=>keepWith(recordName, head.length + bytes.length, view=>{
+            view.set(head);
+            view.set(bytes, head.length);
+        });
+        // A plain record grows from where it lies into its new body: copied out
+        // and joined at every addition, a record of a few megabytes made that
+        // traffic hundreds of times a run. A compressed one is made plain once.
+        const compressed = reader.with(bodyOf(recordName),
+            body=>(body[0] === 0 ? (grow(body), null) : body.slice()), { wait: true });
+        if (compressed === undefined)
+        {
+            grow(Uint8Array.of(0));
+        }
+        else if (compressed !== null)
+        {
+            const record = await unframeLater(compressed);
+            grow(record === null ? Uint8Array.of(0) : plain(record));
+        }
     };
 
     /** Seeds being taken in: a lookup waits for them (`get`), `getNow` answers later. */
