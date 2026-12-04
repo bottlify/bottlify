@@ -45,7 +45,7 @@ export function createPublish(state){
         placedOf,
         precisionFlags, precisionJob, precisionOf, recordAt, recordOf, refused, refusedWhy,
         regions, relaxedFlagReads, roundedKeys, shapeOf, share, sourcesChanged, stackCodeSeen,
-        stackPages, stamp, stopsIn, storeKey, storeModule, storeVersionFor, throughStack, trace,
+        stackPages, stamp, storeKey, storeModule, storeVersionFor, throughStack, trace,
         uncoverKeys, unpublish, watched } = rt;
     // The milliseconds emitted on this thread, read on every build: what a
     // host's pool takes as a want for a worker (`translatedHere`). The
@@ -320,16 +320,6 @@ export function createPublish(state){
             {
                 entries.noteStart(start);
             }
-        }
-        for (const stop of record.stops ?? [])
-        {
-            let holders = stopsIn.get(stop);
-            if (holders === undefined)
-            {
-                holders = new Set();
-                stopsIn.set(stop, holders);
-            }
-            holders.add(record);
         }
         for (const start of closed)
         {

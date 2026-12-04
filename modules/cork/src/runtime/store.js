@@ -192,11 +192,10 @@ export function createStore(state){
      *
      * @param {number} eip @param {number} entryTop
      * @param {import('../region.js').FormShared} [shared]
-     * @param {[number, number[]][]} [targets]  the callees its indirect calls were seen to go to
      * @returns {import('../region.js').Region}
      */
-    const formNew = (eip, entryTop, shared, targets)=>{
-        const region = formAt(eip, { targets }, shared);
+    const formNew = (eip, entryTop, shared)=>{
+        const region = formAt(eip, {}, shared);
         counts.formedBlocks += region.blocks.length;
         counts.formedHeld += region.blocks.filter(block=>block.start !== eip
             && holderAt(block.start, entryTop) !== null).length;
@@ -209,7 +208,7 @@ export function createStore(state){
         counts.onceStops += held.length;
         counts.unrunStops += unrun.length;
         const stops = [...new Set([...held, ...unrun])].sort((a, b)=>a - b);
-        return formAt(eip, { targets, stops }, shared);
+        return formAt(eip, { stops }, shared);
     };
 
     /**

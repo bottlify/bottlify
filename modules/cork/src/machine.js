@@ -162,9 +162,6 @@ export function createMachine({ ramSize = 16 << 20, config = {}, trapPort, featu
     const interpretFrom = (budget, force)=>{
         state.syncIn();
         state.eip = eip();
-        // Where control came to from translated code counts as a jump's target, as the
-        // hosts' interpreters count it.
-        jumpedTo.add(state.eip);
         state.halted = false;
         const before = state.retired;
         /** @type {Omit<MachineStop, 'retired' | 'translated'> | null} */

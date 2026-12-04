@@ -416,17 +416,6 @@ export function createCorkRuntime(env){
             {
                 return;
             }
-            // Code a region stopped at because it had not run: that region is formed again
-            // with it, rather than a region beside it that each way between them crosses.
-            const stoppedBy = rt.stopsIn.get(eip);
-            if (stoppedBy !== undefined && rt.seen?.(eip) === true)
-            {
-                for (const record of stoppedBy)
-                {
-                    rt.regrowWanted.add(record);
-                }
-                return;
-            }
             const key = keyOf(eip, top & 7);
             const since = inFlight.get(key);
             if (since !== undefined)

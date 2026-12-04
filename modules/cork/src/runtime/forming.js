@@ -296,8 +296,7 @@ export function createForming(state){
             postingAlone = true;
             try
             {
-                if (copiesWanted.size > 0 && copiesStep(keeps)
-                    || rt.regrowWanted.size > 0 && rt.regrowStep(keeps))
+                if (copiesWanted.size > 0 && copiesStep(keeps))
                 {
                     return 0;
                 }
