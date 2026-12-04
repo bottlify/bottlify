@@ -1433,17 +1433,14 @@ export function createFilesystemModule(){
                     });
                     try
                     {
-                        // A chunk at a time: what a program moves is as large as
-                        // what it shipped, and holding one whole is a move that
-                        // works in a test and fails on a real install.
-                        for (;;)
+                        // Each piece written from where the source holds it, in
+                        // order: what a program moves is as large as what it
+                        // shipped, and no array of its own sits between the two.
+                        while (state.files.readInto(source, MOVE_CHUNK,
+                            (/** @type {Uint8Array} */ piece)=>state.files.write(destination,
+                                piece)) > 0)
                         {
-                            const chunk = state.files.read(source, MOVE_CHUNK);
-                            if (chunk.length === 0)
-                            {
-                                break;
-                            }
-                            state.files.write(destination, chunk);
+                            // Until the source has no more.
                         }
                     }
                     finally

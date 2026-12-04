@@ -962,6 +962,18 @@ test('a copy goes through a symbolic link at either end, the link left as it is'
     assert.equal(files.text('C:\\GAME\\LINK.DAT'), '', 'the link itself untouched');
 });
 
+test('a copy writes the source\'s bytes where the volume holds them, no chunk of its own', ()=>{
+    const { files, fns, at } = setup();
+    files.put('C:\\GAME\\SAVE.DAT', 'a save the program copies');
+    const volume = /** @type {any} */ (files);
+    volume.readInto = readIntoBy(volume.read.bind(volume));
+    volume.read = ()=>assert.fail('read into an array of its own');
+
+    assert.equal(fns.CopyFileA.handler(
+        [at(NAME, 'C:\\GAME\\SAVE.DAT'), at(NAME2, 'C:\\GAME\\COPY.DAT'), 0]), 1);
+    assert.equal(files.text('C:\\GAME\\COPY.DAT'), 'a save the program copies');
+});
+
 test('a copy from a bundle\'s file waits for its blocks and copies the whole of it', async()=>{
     // A file a bundle has not fetched yet answers a read with a promise. The
     // copy parks until the bytes come and goes on from there; it was refused

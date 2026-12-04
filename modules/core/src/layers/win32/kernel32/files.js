@@ -2440,11 +2440,17 @@ export function createFileFunctions(host){
             for (let at = from; at < entry.size; at += COPY_CHUNK)
             {
                 const end = Math.min(at + COPY_CHUNK, entry.size);
-                const chunk = files.read(input, at, COPY_CHUNK);
-                if (typeof (/** @type {any} */ (chunk))?.then === 'function')
+                // Each piece the source hands is written where it lies, with no
+                // chunk of its own between the two files.
+                let full = false;
+                const reading = files.readInto(input, at, COPY_CHUNK,
+                    (/** @type {Uint8Array} */ piece, /** @type {number} */ offset)=>{
+                        full ||= store(output, at + offset, piece, false) === DISK_FULL;
+                    });
+                if (typeof (/** @type {any} */ (reading))?.then === 'function')
                 {
-                    return /** @type {Promise<Uint8Array>} */ (chunk).then(bytes=>{
-                        if (store(output, at, bytes, false) === DISK_FULL)
+                    return /** @type {Promise<number>} */ (reading).then(()=>{
+                        if (full)
                         {
                             return abort(true, true, ERROR_DISK_FULL);
                         }
@@ -2455,7 +2461,7 @@ export function createFileFunctions(host){
                         return 0;
                     });
                 }
-                if (store(output, at, /** @type {Uint8Array} */ (chunk), false) === DISK_FULL)
+                if (full)
                 {
                     return abort(true, parked, ERROR_DISK_FULL);
                 }
