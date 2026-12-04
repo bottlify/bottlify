@@ -203,7 +203,7 @@ export function createStore(state){
         ...(one.copies === true ? { copies: true } : {}),
         ...summed(one) });
     /** A region's summary as its record's shape holds it: the formed region's, or
-     * the one a running region's record kept (`RegionRecord.summary`).
+     * the one a running region's record kept (`RegionRecord.summaryText`).
      * @param {{ region: any, entryTop: number,
      *     summary?: import('./summary.js').RegionSummary }} one */
     const summed = one=>{

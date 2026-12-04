@@ -14,7 +14,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { roomy } from '../../cache/testing.fixture.js';
-import { CORK_TSC_MHZ, cacheShare, createCorkHost } from './cork-host.js';
+import { CORK_TSC_MHZ, cacheShare, createCorkHost, halveCounts } from './cork-host.js';
 import { freshThreadFpu } from './context.js';
 import * as engine from '../../../../../cork/src/index.js';
 import { testLog } from '../../log/testing.fixture.js';
@@ -599,7 +599,7 @@ test('the interpreter stops only at an entry for the top the machine has', async
 });
 
 test('only a jump target is a hot start, not where a slice stopped', ()=>{
-    const h = host({ cork: { translate: false } });
+    const h = host({ cork: { translate: false, hotThreshold: 2 } });
     // mov ecx, 3; nop; nop; L: dec ecx; jnz L; hlt
     load(h, 0x11000, [0xb9, 3, 0, 0, 0, 0x90, 0x90, 0x49, 0x75, 0xfd, 0xf4]);
     const runtime = h.cork();
@@ -649,6 +649,35 @@ test('hotness is a rate: a start met once in hundreds of instructions cools befo
     assert.ok(!rate.has(0x11000), 'the start met once a pass cools first');
     assert.ok(notedWith({ hotThreshold: 1024 }).has(0x11005),
         'a threshold no count reaches is held to the ceiling');
+});
+
+test('hot counts halved keep a start that ran at 1 at least: a region is formed of what ran',
+    ()=>{
+        // Halved to nothing, a start read as never run, and a region was cut there:
+        // crc-x87 moved between its regions 70 604 times a run against 4.
+        const counts = new Uint8Array([0, 1, 2, 3, 64, 255, 0, 0, 7, 0, 0, 0]);
+        const words = new Uint32Array(counts.buffer);
+        halveCounts(words, 1);
+        assert.deepEqual([...counts], [0, 1, 1, 1, 32, 127, 0, 0, 3, 0, 0, 0]);
+        halveCounts(words, 8);
+        assert.deepEqual([...counts], [0, 1, 1, 1, 1, 1, 0, 0, 1, 0, 0, 0]);
+    });
+
+test('by default a start is a candidate once jumped to 64 times: a start met 40 times is not', ()=>{
+    // Doom 3's demo to 40 G instructions, 2 runs an arm: a threshold of 2 and no decay
+    // made 179-180 MB of wasm and held 145-150; 64 with counts halved every 2^27
+    // instructions 108-111 MB and 82-87.
+    const h = host({ cork: { translate: false, wasmInterpreter: false } });
+    // mov ecx, 40; L: dec ecx; jnz L; hlt
+    load(h, 0x11000, [0xb9, 40, 0, 0, 0, 0x49, 0x75, 0xfd, 0xf4]);
+    /** @type {number[]} */
+    const noted = [];
+    h.cork().noteHot = (/** @type {number} */ address)=>{
+        noted.push(address);
+    };
+    h.writeReg32('eip', 0x11000);
+    h.runSlice(1000);
+    assert.deepEqual(noted, []);
 });
 
 test('eflags read through the host folds the record a region left, a write replaces it',
