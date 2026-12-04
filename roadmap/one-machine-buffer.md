@@ -112,7 +112,7 @@ Calls between the guest and our Windows stay as they are: a guest-to-host call r
 bytes in place through the guest port (K4); no copy is needed for that, only for what a device must
 hold (the GPU's own textures).
 
-## The machine in Cellar (plan, stage 1 begun; 2026-12-04)
+## The machine in Cellar (plan, stage 1 done for one process; 2026-12-04)
 
 The owner's direction (2026-12-04): Cellar is the module that keeps data hot and cold; what we
 have moves into it. First the guest machine with its RAM; then the page file inside Cellar, which
@@ -145,6 +145,22 @@ quiet (mmu.md B2); the space the 32-bit default (B7's first half); executor 0's 
 tables out of the guest's space (`ownLayout`'s `stateAt`); one account of the RAM's frames
 shared by every process and executor over one memory (`ramHeader`, `slotAt`, `takeRun`,
 `giveBackAll`; core's `frames.js`, moved into Cellar in stage 1).
+
+Stage 1 as it stands (measured 2026-12-04, Doom 3's demo in play, the stand `run.ps1` at ~306 s,
+one run each, this VM, hardware adapter; renderer private commit / working set, MB):
+
+| | stand (2 GiB bottle) | 512 MB bottle |
+| --- | --- | --- |
+| mmu cf14cb881 | 2 080 / 1 616 | 2 136 / 1 936 |
+| one-ram db6704f23 | 1 910 / 1 447 | 1 333 / 1 285 |
+| the guest memory (one-ram) | 564 committed, 2 048 reserved | 512 committed, 512 reserved |
+
+One memory in the renderer (no Cellar memory beside it): the run's guest memory, Cellar's
+`openPages` in its first page, the keeper on `pageArena` of it, the main process's frames and
+tables pages of it, growing with what is given. Frames presented in the 400 s: 1 075 against
+1 422 at 2 GiB, 1 192 against 1 755 at 512 MB - loose stacks are off in a space (A297), the cost
+not taken apart. Not yet: children in the same memory (each makes its own), the page file inside
+Cellar (stage 2).
 
 1. **The guest machine in Cellar.** Cellar owns the run's one memory, the bottle's size; the
    guest's RAM is its frames, given and taken through Cellar's page arena (atomic, shared by every
