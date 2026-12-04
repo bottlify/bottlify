@@ -268,8 +268,7 @@ export function createInvoker(host){
      * @returns {VariantValue | null} null when a reference points nowhere
      */
     const loadVariant = pvar=>{
-        const head = guest.snapshot(pvar, 2);
-        const declared = head[0] | (head[1] << 8);
+        const declared = guest.u16(pvar);
         const vt = declared & VT_TYPEMASK;
         const byref = (declared & VT_BYREF) !== 0;
         const at = byref ? guest.u32(pvar + VARIANT_VALUE) : pvar + VARIANT_VALUE;

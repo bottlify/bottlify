@@ -251,13 +251,16 @@ export function createPictureObjects(host){
             const lines = host.gdi32('GetDIBits',
                 [screen, bitmap, 0, height, info + infoBytes, info, DIB_RGB_COLORS]) | 0;
             host.user32('ReleaseDC', [0, screen]);
-            return lines === 0 ? null : guest.snapshot(info, file.length - 14);
+            if (lines !== 0)
+            {
+                file.set(guest.view(info, file.length - 14), 14);
+            }
+            return lines !== 0;
         });
         if (!filled)
         {
             return null;
         }
-        file.set(filled, 14);
         // GetDIBits may write what it understood into the header; the file's
         // own counts stand.
         view.setUint32(14 + 32, colours, true);
@@ -345,6 +348,7 @@ export function createPictureObjects(host){
             const lines = host.gdi32('GetDIBits',
                 [screen, bitmap, 0, height, at + 48, at, DIB_RGB_COLORS]) | 0;
             host.user32('ReleaseDC', [0, screen]);
+            // The bits outlive the lent block, freed on return.
             return lines === 0 ? null : guest.snapshot(at + 48, stride * height);
         });
     };
@@ -382,6 +386,7 @@ export function createPictureObjects(host){
         {
             return null;
         }
+        // The records outlive the lent block, freed on return.
         return lend(size, at=>((host.gdi32('GetEnhMetaFileBits',
             [metafile, size, at]) >>> 0) === size ? guest.snapshot(at, size) : null));
     };

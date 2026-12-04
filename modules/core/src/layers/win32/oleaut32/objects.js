@@ -729,8 +729,7 @@ export function createTypeLibraryObjects(host){
                 {
                     return E_INVALIDARG;
                 }
-                const room = guest.snapshot(count, 2);
-                const wanted = room[0] | (room[1] << 8);
+                const wanted = guest.u16(count);
                 const found = findByName(state.library, guest.wstr(wholeAddress(nameBuffer), WHOLE))
                     .slice(0, wanted);
                 found.forEach((hit, index)=>{
@@ -738,8 +737,7 @@ export function createTypeLibraryObjects(host){
                         typeInfoFor(state, hit.type.hreftype, hit.type));
                     guest.set32(wholeAddress(memberIds) + index * WORD, hit.memberId);
                 });
-                guest.setBytes(count,
-                    Uint8Array.from([found.length & 0xff, found.length >> 8]));
+                guest.set16(count, found.length);
                 return S_OK;
             } },
         { name: 'ReleaseTLibAttr', argBytes: 8,
