@@ -614,7 +614,7 @@ export function createDrawingFunctions(
      * @returns {{ x: number, y: number }[]}
      */
     const pointsAt = (address, count)=>{
-        const bytes = guest.snapshot(address, Math.max(0, count) * 8);
+        const bytes = guest.view(address, Math.max(0, count) * 8);
         const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         return Array.from({ length: Math.floor(bytes.byteLength / 8) }, (_, at)=>(
             { x: view.getInt32(at * 8, true), y: view.getInt32(at * 8 + 4, true) }));
@@ -1112,6 +1112,7 @@ export function createDrawingFunctions(
         const readColors = ()=>(header.bitCount <= 8
             ? readColorTable(info + header.size, count, usage, dc, colorEntryBytes(header))
             : []);
+        // A copy: the bits are kept by the bitmap or read after the call goes on.
         const readBits = ()=>guest.snapshot(bits, rle ? header.sizeImage : stride * rows);
         if (!lazy)
         {
@@ -1229,7 +1230,7 @@ export function createDrawingFunctions(
      * @returns {TriVertex}
      */
     const readVertex = (dc, address)=>{
-        const bytes = guest.snapshot(address, TRIVERTEX_SIZE);
+        const bytes = guest.view(address, TRIVERTEX_SIZE);
         const view = new DataView(bytes.buffer, bytes.byteOffset, TRIVERTEX_SIZE);
         const point = toDevice(dc, { x: view.getInt32(0, true), y: view.getInt32(4, true) });
         return {
@@ -1933,7 +1934,7 @@ export function createDrawingFunctions(
                     return refuse(ERROR_INVALID_PARAMETER);
                 }
                 const corners = (mode >>> 0) === GRADIENT_FILL_TRIANGLE ? 3 : 2;
-                const indices = guest.snapshot(wholeAddress(mesh), (entries >>> 0) * corners * 4);
+                const indices = guest.view(wholeAddress(mesh), (entries >>> 0) * corners * 4);
                 const view = new DataView(indices.buffer, indices.byteOffset, indices.byteLength);
                 const listed = Array.from({ length: entries >>> 0 }, (_, entry)=>
                     Array.from({ length: corners }, (__, corner)=>
@@ -2364,7 +2365,7 @@ export function createDrawingFunctions(
                     return 0;
                 }
                 const types = total === 0 ? new Uint8Array(0)
-                    : guest.snapshot(wholeAddress(kinds), total);
+                    : guest.view(wholeAddress(kinds), total);
                 const through = pointsAt(wholeAddress(points), total);
                 const began = { ...dc.position };
                 const path = dc.path?.open ? dc.path : null;
@@ -3450,7 +3451,7 @@ export function createDrawingFunctions(
                 {
                     return regionHolding(rects);
                 }
-                const bytes = guest.snapshot(wholeAddress(xform), 24);
+                const bytes = guest.view(wholeAddress(xform), 24);
                 const view = new DataView(bytes.buffer, bytes.byteOffset, 24);
                 const [m11, m12, m21, m22, dx, dy] = Array.from({ length: 6 }, (_, index)=>
                     view.getFloat32(index * 4, true));
@@ -4083,9 +4084,7 @@ export function createDrawingFunctions(
                     {
                         break;
                     }
-                    const bytes = guest.snapshot(entries + index * PALETTEENTRY_SIZE, 4);
-                    held[first + index] = (bytes[0] | bytes[1] << 8
-                        | bytes[2] << 16 | bytes[3] << 24) >>> 0;
+                    held[first + index] = guest.u32(entries + index * PALETTEENTRY_SIZE);
                     written++;
                 }
                 refreshDependents(record);
@@ -4765,7 +4764,7 @@ export function createDrawingFunctions(
         const length = count >>> 0;
         const bytes = (string >>> 0) === 0 || length === 0
             ? new Uint8Array(0)
-            : guest.snapshot(wholeAddress(string), wide ? length * 2 : length);
+            : guest.view(wholeAddress(string), wide ? length * 2 : length);
         let text = '';
         if (!wide)
         {
@@ -4783,8 +4782,7 @@ export function createDrawingFunctions(
         const advances = (dx >>> 0) === 0 || length === 0
             ? spacedAdvances(dcOf(handle), text) ?? undefined
             : [...Array(length).keys()].map(index=>{
-                const word = guest.snapshot(wholeAddress(dx) + index * 4, 4);
-                return (word[0] | word[1] << 8 | word[2] << 16 | word[3] << 24) | 0;
+                return guest.i32(wholeAddress(dx) + index * 4);
             });
         return interfaces.extTextOutA(handle >>> 0, x | 0, y | 0, options >>> 0,
             (rect >>> 0) === 0 ? null : readRect(guest, rect), text, advances) ? 1 : 0;
