@@ -18,6 +18,7 @@ import { D3DISSUE, D3DQUERYTYPE, createDirect3D9 } from '../d3d9/device.js';
 import { COUNT_STATE, QUERY } from '../seam/block.js';
 import { D3DCLEAR, D3DFMT, D3DPT, D3DSWAPEFFECT, D3D_OK } from '../d3d8/constants.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
+import { createLendingBuffers } from './lending.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 
 /** A program's memory of its own, for a root that records. */
@@ -898,71 +899,85 @@ test('a client\'s process gone however it went takes every root made through it 
             'and a second word, or one for a client never seen, closes nothing more');
     });
 
-test('an occlusion count that lands in its query\'s block is not sent to the program\'s thread'
-    + ' as well; one the program is told is', async()=>{
-    const gpu = createFakeDevice({ occlusionSamples: index=>17 + index });
-    Object.assign(gpu.device, { queue: gpu.queue });
-    const memory = new Uint8Array(new SharedArrayBuffer(1 << 16));
-    const words = new Int32Array(memory.buffer);
-    /** @type {any} */
-    const scope = { postMessage: ()=>{}, onmessage: null };
-    serveGraphics(scope, { hold: roomyHold,
-        gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
-            requestDevice: async()=>gpu.device }) },
-        canvas: (width, height)=>Object.assign(gpu.canvas, { width, height,
-            transferToImageBitmap: ()=>({ width, height, close: ()=>{} }) }),
-    });
-    scope.onmessage({ data: { type: 'open', frames: 'bitmap' } });
-    await settle();
-    const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {},
-        memory });
-    /** @type {any[]} */
-    const told = [];
-    sender.hearCounts(counts=>told.push(counts));
-    const d3d = recordedDirect3D(createDirect3D9, { ...recording(), countsInGuest: true },
-        sender);
-    /** @type {{ device?: any }} */
-    const out = {};
-    assert.equal(d3d.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
-        backBufferWidth: 8, backBufferHeight: 8, backBufferFormat: D3DFMT.X8R8G8B8 }, out),
-    D3D_OK);
-    const device = out.device;
-    const block = 0x1000;
-    /** @param {boolean} inGuest  whether the count goes into the block @returns {Promise<void>} */
-    const measure = async inGuest=>{
-        /** @type {{ query?: any }} */
-        const made = {};
-        assert.equal(device.CreateQuery(D3DQUERYTYPE.OCCLUSION, made), D3D_OK);
-        if (inGuest)
+// The block's frame at its own place, and elsewhere in the RAM by the frame table
+// (`roadmap/mmu.md`): the count lands where the block lies.
+for (const moved of [false, true])
+{
+    test('an occlusion count that lands in its query\'s block is not sent to the program\'s'
+        + ` thread as well; one the program is told is (${moved ? 'its frame moved' : 'in place'})`,
+    async()=>{
+        const gpu = createFakeDevice({ occlusionSamples: index=>17 + index });
+        Object.assign(gpu.device, { queue: gpu.queue });
+        const memory = new Uint8Array(new SharedArrayBuffer(1 << 20));
+        const words = new Int32Array(memory.buffer);
+        const frames = moved ? 0x80000 : -1;
+        if (moved)
         {
-            // As the seam numbers a measurement whose count the played side writes.
-            words[(block + QUERY.STATE) >> 2] = (1 << COUNT_STATE.SHIFT) | COUNT_STATE.WRITTEN;
-            made.query.countInto(block, 1);
+        // Frame 0's bytes two frames up.
+            words[frames >> 2] = 0x20000;
         }
-        device.BeginScene();
-        made.query.Issue(D3DISSUE.BEGIN);
-        device.Clear(0, null, D3DCLEAR.TARGET, 0xff000000, 1, 0);
-        made.query.Issue(D3DISSUE.END);
-        device.EndScene();
-        await device.Present();
-        await device.idle();
-        await settle(40);
-    };
-    try
-    {
-        await measure(true);
-        assert.equal(words[(block + QUERY.STATE) >> 2],
-            (1 << COUNT_STATE.SHIFT) | COUNT_STATE.BACK, 'the count landed in the block');
-        assert.equal(told.length, 0, 'and nothing more was sent for it');
-        await measure(false);
-        assert.equal(told.length, 1, 'a count the guest does not read goes to the program');
-        assert.equal(told[0].length, 2, 'with every count held not sent before');
-    }
-    finally
-    {
-        sender.close();
-    }
-});
+        /** @type {any} */
+        const scope = { postMessage: ()=>{}, onmessage: null };
+        serveGraphics(scope, { hold: roomyHold,
+            gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
+                requestDevice: async()=>gpu.device }) },
+            canvas: (width, height)=>Object.assign(gpu.canvas, { width, height,
+                transferToImageBitmap: ()=>({ width, height, close: ()=>{} }) }),
+        });
+        scope.onmessage({ data: { type: 'open', frames: 'bitmap' } });
+        await settle();
+        const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {},
+            memory, lending: createLendingBuffers(frames) });
+        /** @type {any[]} */
+        const told = [];
+        sender.hearCounts(counts=>told.push(counts));
+        const placed = moved ? 0x20000 : 0;
+        const d3d = recordedDirect3D(createDirect3D9, { ...recording(), countsInGuest: true },
+            sender);
+        /** @type {{ device?: any }} */
+        const out = {};
+        assert.equal(d3d.CreateDevice({ swapEffect: D3DSWAPEFFECT.DISCARD, backBufferCount: 1,
+            backBufferWidth: 8, backBufferHeight: 8, backBufferFormat: D3DFMT.X8R8G8B8 }, out),
+        D3D_OK);
+        const device = out.device;
+        const block = 0x1000;
+        /** @param {boolean} inGuest  whether the count goes into the block @returns {Promise<void>} */
+        const measure = async inGuest=>{
+        /** @type {{ query?: any }} */
+            const made = {};
+            assert.equal(device.CreateQuery(D3DQUERYTYPE.OCCLUSION, made), D3D_OK);
+            if (inGuest)
+            {
+            // As the seam numbers a measurement whose count the played side writes.
+                words[(placed + block + QUERY.STATE) >> 2] = (1 << COUNT_STATE.SHIFT)
+                | COUNT_STATE.WRITTEN;
+                made.query.countInto(block, 1);
+            }
+            device.BeginScene();
+            made.query.Issue(D3DISSUE.BEGIN);
+            device.Clear(0, null, D3DCLEAR.TARGET, 0xff000000, 1, 0);
+            made.query.Issue(D3DISSUE.END);
+            device.EndScene();
+            await device.Present();
+            await device.idle();
+            await settle(40);
+        };
+        try
+        {
+            await measure(true);
+            assert.equal(words[(placed + block + QUERY.STATE) >> 2],
+                (1 << COUNT_STATE.SHIFT) | COUNT_STATE.BACK, 'the count landed in the block');
+            assert.equal(told.length, 0, 'and nothing more was sent for it');
+            await measure(false);
+            assert.equal(told.length, 1, 'a count the guest does not read goes to the program');
+            assert.equal(told[0].length, 2, 'with every count held not sent before');
+        }
+        finally
+        {
+            sender.close();
+        }
+    });
+}
 
 test('roots opened and closed every way leave nothing open: every ring closed, both sides\' waits'
     + ' ended, no root left', async t=>{
@@ -1038,6 +1053,69 @@ test('a batch sent after the guest\'s memory grew waits for the longer view, sen
         sender.close();
     }
 });
+
+// A memory that grows with the frames it is given (a space) grows while a root is still
+// being made: the view sent then is the root's once it is made, not lost.
+test('a view of the grown memory sent before its root is ready is given to the root when it is',
+    async()=>{
+        const { scope, posted } = await openedWorker();
+        const memory = new Uint8Array(new SharedArrayBuffer(1 << 16));
+        const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {},
+            memory });
+        const grown = new Uint8Array(new SharedArrayBuffer(1 << 17));
+        scope.onmessage({ data: { type: 'memory', root: sender.id, memory: grown, number: 1 } });
+        sender.grew(1);
+        try
+        {
+            const on = deviceOn(sender);
+            await on.frame();
+            await settle();
+            assert.equal(posted.filter(message=>message.type === 'frame').length, 1,
+                'the frame after the mark is played');
+        }
+        finally
+        {
+            sender.close();
+        }
+    });
+
+// A space's memory grows as a call takes memory (a device's surfaces, a texture's levels),
+// in the middle of the call's record: the batch is not sent with half a record, or the
+// played side would make the object without the memory the recording side took for it.
+test('a texture made while the guest memory grows is played whole, its memory with it',
+    async()=>{
+        const { scope, posted } = await openedWorker();
+        const memory = new Uint8Array(new SharedArrayBuffer(1 << 16));
+        const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {},
+            memory });
+        let grown = 0;
+        let next = 0x10000;
+        try
+        {
+            const on = deviceOn(sender, { allocate: (/** @type {number} */ bytes)=>{
+                const address = next;
+                next += Math.ceil(bytes / 0x1000) * 0x1000;
+                grown++;
+                scope.onmessage({ data: { type: 'memory', root: sender.id,
+                    memory: new Uint8Array(new SharedArrayBuffer(next)), number: grown } });
+                sender.grew(grown);
+                return address;
+            } });
+            /** @type {{ texture?: any }} */
+            const made = {};
+            assert.equal(on.device.CreateTexture(16, 16, 1, 0, D3DFMT.A8R8G8B8, 1, made), D3D_OK);
+            await on.frame();
+            await settle();
+            assert.deepEqual(posted.filter(message=>message.type === 'divergence'
+                || message.type === 'failed'), []);
+            assert.equal(posted.filter(message=>message.type === 'frame').length, 1,
+                'the frame after it is played');
+        }
+        finally
+        {
+            sender.close();
+        }
+    });
 
 /**
  * The run's cache on a thread of its own, as the engine's thread keeps it

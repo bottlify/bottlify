@@ -610,7 +610,8 @@ export function connectGraphicsWorker(options){
             // that does not lend has its read-backs written here, as bytes.
             const plain = { ...plainOf(services), pointerSize };
             worker.postMessage({ type: 'root', id, api, options: plain, rings,
-                memory: lending || fence ? memory : null, lending: lending ?? (fence && { fence }),
+                memory: lending || fence ? memory : null, lending: lending
+                    ?? (fence && { fence, frames: framesAt?.() ?? -1 }),
                 source, frameLatency: maxFrameLatency,
                 cache: joined && served
                     ? { shared: joined.shared, ...served } : null });
@@ -636,7 +637,8 @@ export function connectGraphicsWorker(options){
                     divergence, lost, failed,
                 },
                 gapMs: BATCH_GAP_MS,
-                lending: lending && memory && { ...lending, memory },
+                lending: lending && memory
+                    && { ...lending, memory: ()=>sharedMemory?.() ?? memory },
             });
             if (lending || fence)
             {

@@ -57,6 +57,13 @@ const FIXED_HEAP_HANDLE = 0x40;
 const FIXED_HEAP_ALIGNMENT = 0x10000;
 const FIXED_HEAP_OVERHEAD = 0x600;
 const FIXED_HEAP_LARGEST = 0x7fff8;
+/**
+ * A block this large or larger takes whole 64 KiB frames of its own, as Windows gives a
+ * growable heap's block past its virtual-memory threshold (0x7F000) a VirtualAlloc of
+ * its own: it shares no frame with a neighbour, so a space backs it as one run of the
+ * RAM (`back`) and a host's view of it is the memory itself.
+ */
+const OWN_FRAMES_FROM = 0x7f000;
 const FIXED_HEAP_LARGEST_64 = 0xfff00;
 const BLOCK_HEADER = 8;
 
@@ -926,14 +933,24 @@ export function createHeapAllocator({ base, size, alignment: least = ALIGNMENT, 
         allocate(bytes, { alignment = least, owner = null, reserving = false } = {}){
             // A zero-byte request still yields a distinct pointer, because a
             // program compares it against NULL to decide whether it failed.
-            const capacity = Math.max(least, roundUp(bytes, least));
+            const own = !reserving && bytes >= OWN_FRAMES_FROM;
+            const capacity = own ? roundUp(bytes, FRAME)
+                : Math.max(least, roundUp(bytes, least));
+            if (own)
+            {
+                alignment = Math.max(alignment, FRAME);
+            }
             if (capacity > size)
             {
                 return refuse('larger than the arena', bytes);
             }
             // Room for the padding a coarser alignment may need in front: a
             // span begins on the least alignment, so at most this much.
-            const span = fit(capacity + (alignment > least ? alignment - least : 0));
+            // Else a span of the size alone whose start the alignment already falls on.
+            const exact = alignment > least ? fit(capacity) : null;
+            const span = fit(capacity + (alignment > least ? alignment - least : 0))
+                ?? (exact !== null && roundUp(exact.base, alignment) + capacity
+                    <= exact.base + exact.size ? exact : null);
             if (span === null)
             {
                 return refuse('no free span', bytes);

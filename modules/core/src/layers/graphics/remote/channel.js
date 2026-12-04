@@ -204,7 +204,8 @@ function ownViews(value){
  * @param {number} [options.gapMs]  at least this long between batches no call waits for,
  *     with a timer sending one the turns leave behind; zero sends one every turn
  * @param {(send: () => void, ms: number) => unknown} [options.timer]
- * @param {{ slots: SharedArrayBuffer, stash: SharedArrayBuffer, memory: Uint8Array,
+ * @param {{ slots: SharedArrayBuffer, stash: SharedArrayBuffer,
+ *     memory: Uint8Array | (() => Uint8Array),
  *     base?: number, least?: number } | null} [options.lending]
  *     where the played side reads guest memory in place, the parts of a
  *     lending (`lending.js`) it was sent, and the smallest allocation it lends
@@ -245,6 +246,20 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         waits.set(name, held);
     };
     let pending = false;
+    /** Records begun and not ended yet (`writing`), and the mark that waits for them. */
+    let open = 0;
+    let markAfter = 0;
+    /** A record ended (`called`): the growth said in it is marked once none is open. */
+    const recordEnded = ()=>{
+        open = Math.max(0, open - 1);
+        if (open === 0 && markAfter > 0)
+        {
+            const number = markAfter;
+            markAfter = 0;
+            flush();
+            out.mark(number);
+        }
+    };
     let serial = 0;
     /** @type {Map<number, (reply: any, parts?: { queued?: number, held?: number, back?: number }) => void>} */
     const waiting = new Map();
@@ -492,6 +507,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             if (wait === WAIT.ANSWER && name === 'diagnostics')
             {
                 writer.u8(WAIT.NONE);
+                recordEnded();
                 asked++;
                 soon();
                 return { answer: diagnostics, outs: [] };
@@ -501,12 +517,17 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             {
                 const number = ++serial;
                 writer.u32(number);
+                recordEnded();
                 flush();
                 const since = now();
                 return new Promise(resolve=>waiting.set(number, (reply, parts)=>{
                     waited(name, since, parts);
                     resolve(reply);
                 }));
+            }
+            if (wait !== WAIT.ANSWER)
+            {
+                recordEnded();
             }
             if (wait === WAIT.PACED)
             {
@@ -586,8 +607,21 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
          * @param {number} number
          */
         grew(number){
+            // In the middle of a record (the memory grew under a call): after it ends
+            // (`called`), so the batch never ends inside one. What the record itself
+            // reads it read before.
+            if (open > 0)
+            {
+                markAfter = number;
+                return;
+            }
             flush();
             out.mark(number);
+        },
+
+        /** A call's record is begun: a growth said before it ends is marked after it. */
+        writing(){
+            open++;
         },
 
         /** Takes what the played side has said and not been read yet. */

@@ -399,6 +399,9 @@ function visit(value, bind){
  *     the listener is told the occlusion counts the played side sends unasked
  * @property {(name: string, bytes: number) => void} [recordedCall]
  *     a call's record is whole, this many bytes of the batch, copies included
+ * @property {() => void} [writing]
+ *     a call's record is begun - written before the call, finished after it, ended
+ *     by `called` - and nothing may send the batch before it ends
  * @property {import('./lending.js').Lender | null} [lender]
  *     where the played side reads guest memory in place: what an unlock let
  *     the program write is lent rather than copied
@@ -1628,6 +1631,7 @@ export function createRecording(options){
             }
             /** @type {any[] | null} */
             let replies = null;
+            transport.writing?.();
             const start = writer.size();
             if (nameId < 0)
             {

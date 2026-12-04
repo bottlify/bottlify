@@ -785,6 +785,22 @@ test('a freed block gives back the frames it leaves wholly free, and no other', 
     assert.deepEqual(given.at(-1), [2 * GRANULARITY, 3 * GRANULARITY]);
 });
 
+// A block past the virtual-memory threshold is a VirtualAlloc of its own on Windows: here it
+// takes whole frames, so the space backs it as one run (`back` given the block alone).
+test('a block of 0x7F000 bytes or more starts on a frame of its own and shares none', ()=>{
+    /** @type {[number, number][]} */
+    const backed = [];
+    const allocator = createHeapAllocator({ base: GRANULARITY, size: 64 * GRANULARITY,
+        back: (from, to)=>backed.push([from, to]) > 0 });
+    const small = allocator.allocate(0x100);
+    const large = allocator.allocate(0x7f000);
+    const after = allocator.allocate(0x100);
+    assert.equal(large % GRANULARITY, 0, 'on a frame');
+    assert.ok(large >= small + GRANULARITY, 'not on the frame of the small block');
+    assert.deepEqual(backed[1], [large, large + 0x80000], 'whole frames, backed at once');
+    assert.ok(after < large || after >= large + 0x80000, 'and no block after it on its frames');
+});
+
 test('a decommit gives back the frames of a reservation that hold no page it still commits',
     ()=>{
         /** @type {[number, number][]} */

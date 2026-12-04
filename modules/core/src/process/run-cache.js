@@ -228,8 +228,9 @@ export async function openRunCache(opened = {}){
         return keeper.reserve(name, length, flags, place, writer);
     };
     // Its one memory, which every segment is a range of, listed with the caches
-    // whose bodies it holds, as named when the list is read.
-    const unlist = heldBuffers({ layer: 'cellar', kind: 'cache',
+    // whose bodies it holds, as named when the list is read; a memory it was given
+    // (the guest's) is its maker's to list, under the one name it has.
+    const unlist = memory ? ()=>{} : heldBuffers({ layer: 'cellar', kind: 'cache',
         get purpose(){
             return `run cache (${[...spaces].sort().join(', ') || 'nothing reserved yet'})`;
         } }, ()=>[keeper.shared.memory.buffer]);

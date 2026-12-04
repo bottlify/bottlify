@@ -993,8 +993,9 @@ export function createFakeDevice(options = {}){
                 offset: layout.offset ?? 0, bytesPerRow: layout.bytesPerRow }, destination, size);
                 return;
             }
-            moveTexels({ buffer: { bytes: Uint8Array.prototype.slice.call(data) },
-                offset: layout.offset ?? 0, bytesPerRow: layout.bytesPerRow },
+            moveTexels({ buffer: { bytes: new Uint8Array(noteBuffer(FAKE_WRITE,
+                Uint8Array.prototype.slice.call(data).buffer)) },
+            offset: layout.offset ?? 0, bytesPerRow: layout.bytesPerRow },
             destination, size);
             calls.push({
                 op: 'writeTexture',

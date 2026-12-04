@@ -98,10 +98,10 @@ import { trackDevice } from '../webgpu/ledger.js';
 import { createCapture } from './capture.js';
 import { SAID_STRINGS, createReceiver, sharedNow } from './channel.js';
 import { KIND, openRingOut } from './ring.js';
-import { createBorrower } from './lending.js';
+import { createBorrower, placeOf } from './lending.js';
 import { createFenceReader } from './fence.js';
 import { playedDirect3D } from './direct3d.js';
-import { storeCount as storeCountIn } from '../seam/block.js';
+import { QUERY, storeCount as storeCountIn } from '../seam/block.js';
 import { playedOpengl } from './opengl.js';
 import { playedDirect3D7 } from './d3d7.js';
 import { playedDirect3D10 } from './d3d10.js';
@@ -605,8 +605,8 @@ export function serveGraphics(scope, deps){
      * @param {string} api @param {any} options
      * @param {import('./channel.js').RootRings} rings
      * @param {Uint8Array | null} given  the guest's RAM, where it is shared
-     * @param {{ slots: SharedArrayBuffer, stash: SharedArrayBuffer }
-     *     | { fence: SharedArrayBuffer } | null} lending
+     * @param {{ slots: SharedArrayBuffer, stash: SharedArrayBuffer, frames?: number }
+     *     | { fence: SharedArrayBuffer, frames?: number } | null} lending
      *     the parts of a lending, where the engine lends guest memory rather than copying it:
      *     a Direct3D 8 or 9 root's slots and stash, an OpenGL root's fence (`fence.js`)
      * @param {number | undefined} source  the process it draws for
@@ -658,6 +658,22 @@ export function serveGraphics(scope, deps){
             holds: (/** @type {string} */ name, /** @type {number} */ length)=>
                 rooms.hold(name, length),
         };
+        /** The frame table's place in the guest's memory (`placeOf`), -1 for none. */
+        const table = lending?.frames ?? -1;
+        /**
+         * Where a span of guest memory lies in the shared RAM, whole and in bounds, or -1:
+         * a guest address goes through the frame table (`roadmap/mmu.md`).
+         *
+         * @param {number} address @param {number} length
+         */
+        const placed = (address, length)=>{
+            if (memory === null)
+            {
+                return -1;
+            }
+            const at = placeOf(memory, table, 0, address, length);
+            return at >= 0 && at + length <= memory.length ? at : -1;
+        };
         /**
          * What the played device wrote outside a call -- a read-back the
          * program waits on -- into guest memory: in place where it is shared,
@@ -666,9 +682,10 @@ export function serveGraphics(scope, deps){
          * @param {number} address @param {Uint8Array} bytes
          */
         const wrote = (address, bytes)=>{
-            if (memory && address + bytes.length <= memory.length)
+            const at = placed(address, bytes.length);
+            if (at >= 0)
             {
-                memory.set(bytes, address);
+                memory?.set(bytes, at);
                 post({ type: 'wrote', writes: [{ address, length: bytes.length }] });
                 return;
             }
@@ -693,8 +710,12 @@ export function serveGraphics(scope, deps){
         let landed = false;
         const storeCount = words
             ? (/** @type {number} */ block, /** @type {number} */ measurement,
-                /** @type {number} */ count)=>(landed = storeCountIn(
-                /** @type {Int32Array} */ (words), block, measurement, count))
+                /** @type {number} */ count)=>
+            {
+                const at = placed(block, QUERY.SIZE);
+                landed = at >= 0 && storeCountIn(/** @type {Int32Array} */ (words), at,
+                    measurement, count);
+            }
             : undefined;
         const occlusionCounted = ()=>{
             if (landed)
@@ -903,6 +924,12 @@ export function serveGraphics(scope, deps){
      *
      * @param {any} data @param {Set<() => void>} ends @param {Map<number, RootControl>} roots
      */
+    /**
+     * The grown memory said of a root not made yet, by its id (`toRoot`).
+     *
+     * @type {Map<number, { memory: Uint8Array | null, number: number }>}
+     */
+    const grownEarly = new Map();
     const takeRoot = (data, ends, roots)=>{
         const id = Number(data.id);
         root(data.api, data.cache ? { ...data.options, cacheLink: data.cache } : data.options ?? {},
@@ -912,6 +939,12 @@ export function serveGraphics(scope, deps){
             control=>{
                 roots.set(id, control);
                 ends.add(()=>roots.delete(id));
+                const early = grownEarly.get(id);
+                grownEarly.delete(id);
+                if (early)
+                {
+                    control.memory(early.memory, early.number);
+                }
             }).catch(e=>{
             // Said on its ring back, which then closes: the root is no more.
             const said = openRingOut(data.rings.replies, { strings: SAID_STRINGS });
@@ -926,7 +959,20 @@ export function serveGraphics(scope, deps){
      * @param {any} data @param {Map<number, RootControl>} roots
      */
     const toRoot = (data, roots)=>{
-        roots.get(Number(data.root))?.memory(data.memory ?? null, Number(data.number) || 0);
+        const id = Number(data.root);
+        const number = Number(data.number) || 0;
+        const control = roots.get(id);
+        if (control)
+        {
+            control.memory(data.memory ?? null, number);
+            return;
+        }
+        // Its root still being made (`root` waits for the device): the latest view is
+        // its own once it is, or its batches past the mark would wait for it for ever.
+        if (number > (grownEarly.get(id)?.number ?? 0))
+        {
+            grownEarly.set(id, { memory: data.memory ?? null, number });
+        }
     };
     /** The roots made through this worker's own messages; they end with their rings. */
     const ownEnds = new Set();
