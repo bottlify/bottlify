@@ -85,6 +85,49 @@ test('a record grows by its additions, read whole', async()=>{
     run.close();
 });
 
+test('an addition is written behind the record in the cache, the record not copied out',
+    async()=>{
+        const run = await runOn(null);
+        const store = createCacheTranslationStore(run, 'game');
+        const part = new Uint8Array(256 << 10).map((_, i)=>i * 31);
+        await store.append('blocks', part);
+        // Bytes read out of shared memory into memory of our own while the record grows.
+        let out = 0;
+        const typed = Object.getPrototypeOf(Uint8Array).prototype;
+        const { slice, set } = typed;
+        /** @param {any[]} args */
+        typed.slice = function(...args){
+            const copy = slice.apply(this, args);
+            out += this.buffer instanceof SharedArrayBuffer ? copy.byteLength : 0;
+            return copy;
+        };
+        /** @param {any} source @param {number} [offset] */
+        typed.set = function(source, offset){
+            const fromShared = source?.buffer instanceof SharedArrayBuffer;
+            if (fromShared && !(this.buffer instanceof SharedArrayBuffer))
+            {
+                out += source.byteLength;
+            }
+            return set.call(this, source, offset);
+        };
+        try
+        {
+            await store.append('blocks', Uint8Array.of(7));
+            await store.append('blocks', Uint8Array.of(8));
+        }
+        finally
+        {
+            typed.slice = slice;
+            typed.set = set;
+        }
+        assert.equal(out, 0, 'bytes of the record copied out to grow it');
+        const whole = store.getNow('blocks');
+        assert.equal(whole?.length, part.length + 2);
+        assert.deepEqual([whole?.[1000], whole?.[part.length], whole?.[part.length + 1]],
+            [part[1000], 7, 8]);
+        run.close();
+    });
+
 test('a record whose frame does not read is a miss, counted and let go of', async()=>{
     const run = await runOn(null);
     const store = createCacheTranslationStore(run, 'game');

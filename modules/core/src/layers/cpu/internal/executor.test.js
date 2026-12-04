@@ -256,6 +256,59 @@ test('an answer to another executor leaves the process\'s own count where it is'
     }
 });
 
+test('an answer to another executor moves its state between the two blocks, through no memory of '
+    + 'our own', async()=>{
+    const process = createCorkHost({ ...CONFIG, engine, executors: 2 });
+    const remote = await createRemoteExecutor({ storeFailed: failOnStore,
+        account: testAccountCalls,
+        host: process, index: 1, engineUrl: ENGINE_URL,
+        config: { ...CONFIG, executors: 2 } });
+    // Bytes moved between shared memory and memory of our own while the answers run.
+    let crossed = 0;
+    const typed = Object.getPrototypeOf(Uint8Array).prototype;
+    const { set } = typed;
+    try
+    {
+        // mov edx, TRAP_PORT; mov ecx, 50; L: out dx, eax; dec ecx; jnz L; hlt.
+        process.writePhysical(CODE, new Uint8Array([0xba, ...u32(TRAP_PORT), 0xb9, ...u32(50),
+            0xef, 0x49, 0x75, 0xfc, 0xf4]));
+        let answers = 0;
+        process.onTrap(()=>{
+            answers++;
+            process.writeReg32('ebx', answers);
+        });
+        remote.onBlock(()=>{
+            process.writeReg32('esp', 0x300000);
+            process.writeReg32('eip', CODE);
+        });
+        /** @param {any} source @param {number} [offset] */
+        typed.set = function(source, offset){
+            // A state block's length: the link's own words cross too, as they must.
+            if ((source?.buffer instanceof SharedArrayBuffer)
+                !== (this.buffer instanceof SharedArrayBuffer)
+                && source?.byteLength === process.block().length)
+            {
+                crossed += source.byteLength;
+            }
+            return set.call(this, source, offset);
+        };
+        let slice = remote.runSlice(10_000);
+        for (let turn = 1; turn < 100 && !slice.halted; turn++)
+        {
+            await settle();
+            slice = remote.runSlice(10_000);
+        }
+        typed.set = set;
+        assert.equal(answers, 50, 'every trap answered on the process');
+        assert.equal(crossed, 0, 'bytes of a state block put aside in memory of our own');
+    }
+    finally
+    {
+        typed.set = set;
+        await remote.close();
+    }
+});
+
 test('another executor\'s translator keeps its regions in the run\'s store through the process, '
     + 'and the next run there takes them and translates nothing', async()=>{
     /** @type {Map<string, Uint8Array>} */
