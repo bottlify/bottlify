@@ -1829,6 +1829,7 @@ export function createWindowFunctions(host){
         if (message === WM_COPYDATA && lParam !== 0)
         {
             const [data, count, at] = [0, 4, 8].map(offset=>guest.u32(lParam + offset));
+            // A copy: the data goes to the receiving thread's window, maybe another process's.
             const bytes = count > 0 && at !== 0 ? guest.snapshot(at, count)
                 : new Uint8Array();
             return { kind: 'copydata', data, bytes };
@@ -2015,6 +2016,7 @@ export function createWindowFunctions(host){
             settleElsewhere(id);
             return null;
         }
+        // A copy: the reply goes back to the sending thread, maybe another process's.
         const bytes = entry.carried?.kind === 'room'
             ? guest.snapshot(entry.lent, entry.carried.bytes) : undefined;
         settleElsewhere(id);

@@ -1123,7 +1123,7 @@ export function createObjectFunctions(options){
             let bytes;
             try
             {
-                bytes = guest.snapshot(wholeAddress(address), size);
+                bytes = guest.view(wholeAddress(address), size);
             }
             catch {
                 return 0;
@@ -1620,7 +1620,7 @@ export function createObjectFunctions(options){
             {
                 return 0;
             }
-            const bytes = guest.snapshot((base + found.rva) >>> 0, found.size);
+            const bytes = guest.view((base + found.rva) >>> 0, found.size);
             /** @type {AcceleratorEntry[]} */
             const entries = [];
             for (let at = 0; at + ACCEL_RESOURCE_SIZE <= bytes.length; at += ACCEL_RESOURCE_SIZE)
@@ -1749,7 +1749,7 @@ export function createObjectFunctions(options){
             host.setLastError?.(ERROR_INVALID_PARAMETER);
             return 0;
         }
-        const bytes = guest.snapshot(at, Math.min(length, 0x100000));
+        const bytes = guest.view(at, Math.min(length, 0x100000));
         const image = bytes.subarray(skip);
         const view = new DataView(image.buffer, image.byteOffset, image.byteLength);
         const png = image[0] === 0x89 && image[1] === 0x50 && image[2] === 0x4e
@@ -1778,7 +1778,7 @@ export function createObjectFunctions(options){
         {
             return 0;
         }
-        const bytes = guest.snapshot(wholeAddress(table), entries * ACCEL_SIZE);
+        const bytes = guest.view(wholeAddress(table), entries * ACCEL_SIZE);
         /** @type {AcceleratorEntry[]} */
         const read = [];
         for (let index = 0; index < entries; index++)
@@ -2943,12 +2943,14 @@ export function createObjectFunctions(options){
                 // A plane not given is a bitmap made without bits: all zero.
                 /** @param {number} plane */
                 const read = plane=>((plane >>> 0) === 0
-                    ? new Uint8Array(size) : guest.snapshot(wholeAddress(plane), size));
+                    ? new Uint8Array(size) : guest.view(wholeAddress(plane), size));
                 const hotSpot = { x: x | 0, y: y | 0 };
                 const andPlane = read(and);
                 const xorPlane = read(xor);
-                const bits = { width: across, height: down, colour: null,
-                    mask: Uint8Array.from([...andPlane, ...xorPlane]) };
+                const mask = new Uint8Array(size * 2);
+                mask.set(andPlane);
+                mask.set(xorPlane, size);
+                const bits = { width: across, height: down, colour: null, mask };
                 return host.handles.open('cursor', {
                     hotSpot, width: across, height: down, bits,
                     picture: { width: across, height: down, hotSpot,
@@ -2978,15 +2980,20 @@ export function createObjectFunctions(options){
                 }
                 /** @param {number} plane @param {number} size */
                 const read = (plane, size)=>((plane >>> 0) === 0
-                    ? new Uint8Array(size) : guest.snapshot(wholeAddress(plane), size));
+                    ? new Uint8Array(size) : guest.view(wholeAddress(plane), size));
                 const mask = read(and, ((across + 15) >>> 4) * 2 * down);
                 const colour = read(xor, ((across * depth + 15) >>> 4) * 2 * down);
                 const hotSpot = { x: across >> 1, y: down >> 1 };
                 // A one-bit icon is monochrome: its mask the two planes, no colour.
+                const kept = new Uint8Array(mask.length + (depth === 1 ? colour.length : 0));
+                kept.set(mask);
+                if (depth === 1)
+                {
+                    kept.set(colour, mask.length);
+                }
                 const bits = depth === 1
-                    ? { width: across, height: down, colour: null,
-                        mask: Uint8Array.from([...mask, ...colour]) }
-                    : { width: across, height: down, mask,
+                    ? { width: across, height: down, colour: null, mask: kept }
+                    : { width: across, height: down, mask: kept,
                         colour: bitsFromPicture({ width: across, height: down,
                             bgra: ddbToBgra(across, down, depth,
                                 new Uint8Array(mask.length), colour) }).colour };

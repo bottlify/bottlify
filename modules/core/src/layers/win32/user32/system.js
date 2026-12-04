@@ -1168,7 +1168,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
         const read = (type, key)=>{
             const found = /** @type {{ rva: number, size: number } | null} */ (
                 host.findResource?.(/** @type {number} */ (instance), type, key) ?? null);
-            return found ? guest.snapshot((base + found.rva) >>> 0, found.size) : null;
+            return found ? guest.view((base + found.rva) >>> 0, found.size) : null;
         };
         const group = base === 0 || name === undefined
             ? null : read(cursor ? RT_GROUP_CURSOR : RT_GROUP_ICON, name);
@@ -4872,7 +4872,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                 {
                     return 0;
                 }
-                const units = guest.snapshot(wholeAddress(source), (count >>> 0) * 2);
+                const units = guest.view(wholeAddress(source), (count >>> 0) * 2);
                 let text = '';
                 for (let at = 0; at + 1 < units.length; at += 2)
                 {
@@ -6072,6 +6072,7 @@ export function createSystemFunctions({ host, live, windows, elsewhere = ()=>nul
                     host.setLastError?.(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
+                // A copy: the queue keeps it as the thread's keyboard state.
                 const bytes = guest.snapshot(wholeAddress(state), 256);
                 host.queue?.setSyncedKeyboard?.(bytes);
                 host.setKeyboardState?.(bytes);
