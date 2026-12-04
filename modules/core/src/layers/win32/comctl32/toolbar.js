@@ -309,7 +309,7 @@ export function createToolbarProcedure(host, tk, images, resources = {}){
 
     /** @param {number} address @param {boolean} wide @returns {Button} */
     const readButton = (address, wide)=>{
-        const bytes = guest.snapshot(address, TBBUTTON_SIZE);
+        const bytes = guest.view(address, TBBUTTON_SIZE);
         const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         const string = view.getInt32(16, true);
         return {

@@ -185,6 +185,7 @@ function createImageListStreams(host, lists){
         guest.fill(block + length, 0, 4);
         const hr = await callMethod(stream, SLOT_STREAM_READ, [block, length, block + length],
             thread);
+        // A copy: the lent block goes back once the read answers.
         return hr < 0 || guest.u32(block + length) !== length ? null
             : guest.snapshot(block, length);
     });
