@@ -45,19 +45,19 @@ const FORCED_KEPT = 256;
  * Chrome's are smaller), so what `stateBytesOf` answers is an estimate from
  * counts, not a measure. A region's record with its empty sets, maps and
  * arrays and its hash; an entry of a set; an element of an array of pairs, or
- * of a map to pairs; a number in an array or a map; a kept array of bytes
+ * of a map to pairs; a number in an array or a map; a kept typed array
  * beside its bytes; an entry's key and its places; a queued or remembered
- * address.
+ * address; a one-byte string beside its characters (a summary's text).
  */
 const STATE_BYTES = Object.freeze({
     record: 580, setEntry: 12, pair: 78, number: 14, bytesBeside: 260, entry: 30,
-    remembered: 40, summary: 600,
+    remembered: 40, text: 24,
 });
 
 /**
  * What a runtime's state holds of the JS heap, estimated by kind from what it
  * counts (`STATE_BYTES`): its regions' records, the code bytes some of them
- * keep (`sources`, counted whole), their summaries, the entries, the queue and
+ * keep (`sources`, counted whole), their summaries' text, the entries, the queue and
  * the addresses it remembers, and the code pages it keeps copies of (counted
  * whole).
  *
@@ -75,13 +75,13 @@ export function stateBytesOf({ regions, entries, remembered, pageBytes }){
     {
         records += B.record + (record.pages.size + (record.reads?.size ?? 0)
             + (record.formable?.size ?? 0)) * B.setEntry
-            + spanCount(record.spans) * 8 + record.extents.size * B.pair
+            + B.bytesBeside + record.spans.byteLength + record.extents.size * B.pair
             + record.slots.length * B.number + record.labels.length;
         for (const source of record.sources ?? [])
         {
             sources += B.bytesBeside + source.bytes.length;
         }
-        summaries += record.summaryText?.length ?? 0;
+        summaries += record.summaryText === undefined ? 0 : B.text + record.summaryText.length;
     }
     let codePages = 0;
     for (const bytes of pageBytes.values())
