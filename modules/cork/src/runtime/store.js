@@ -20,7 +20,7 @@
  */
 
 import { formRegion, formedWith } from '../region.js';
-import { stopsOf, unrunStops } from './translated-once.js';
+import { ownSpan, stopsOf, unrunStops } from './translated-once.js';
 import { CallStack } from '../emit/region.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { cacheKey, moduleKey, packRegion, unpackRegion } from './cache.js';
@@ -203,7 +203,7 @@ export function createStore(state){
         ...(one.copies === true ? { copies: true } : {}),
         ...summed(one) });
     /** A region's summary as its record's shape holds it: the formed region's, or
-     * the one a running region's record kept (`RegionRecord.summary`).
+     * the one a running region's record kept (`RegionRecord.summaryText`).
      * @param {{ region: any, entryTop: number,
      *     summary?: import('./summary.js').RegionSummary }} one */
     const summed = one=>{
@@ -238,6 +238,13 @@ export function createStore(state){
      * says, and then every address counts as run. @type {((address: number) => boolean)
      * | null} */
     let seen = null;
+    /** A profiling run's regions formed with stops of code that never ran: the span of
+     * their own function (`ownSpan`), and those stops (`formedPast` in forming.js).
+     * @type {{ entry: number, from: number, to: number, stops: Set<number> }[]} */
+    const unrunHulls = [];
+    /** A profiling run's block starts past those stops, as forming at each reaches them
+     * before the region that stopped (`formedPast`). @type {Set<number>} */
+    const pastStops = new Set();
     /**
      * A region formed for the first time: stopped where other regions hold its code, unless
      * `translateOnce` is off, and where its code never ran (`translated-once.js`).
@@ -260,7 +267,25 @@ export function createStore(state){
         counts.onceStops += held.length;
         counts.unrunStops += unrun.length;
         const stops = [...new Set([...held, ...unrun])].sort((a, b)=>a - b);
-        return formAt(eip, { stops }, shared);
+        const stopped = formAt(eip, { stops }, shared);
+        if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling && unrun.length > 0)
+        {
+            const [from, to] = ownSpan(stopped);
+            unrunHulls.push({ entry: eip, from, to, stops: new Set(unrun) });
+            // The code each stop leads to before it comes back into the region: what a
+            // region formed there would hold.
+            for (const stop of unrun)
+            {
+                for (const at of formAt(stop, { stops: stopped.entries }).entries)
+                {
+                    if (at !== stop)
+                    {
+                        pastStops.add(at);
+                    }
+                }
+            }
+        }
+        return stopped;
     };
 
     /**
@@ -1103,6 +1128,8 @@ export function createStore(state){
         shapeOf,
         formAt,
         formNew,
+        unrunHulls,
+        pastStops,
         get seen(){ return seen; },
         /** @param {(address: number) => boolean} at  whether the interpreters jumped there */
         seenWith(at){

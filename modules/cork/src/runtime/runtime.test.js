@@ -4824,3 +4824,26 @@ for (const answers of ['later', 'now', 'linked'])
         assert.ok(most.cacheHits >= 4, `taken from the store: ${most.cacheHits}`);
     });
 }
+
+test('a running region\'s record keeps its blocks\' spans flat and its summary as text: no'
+    + ' small array a block for as long as it runs', async()=>{
+    // Doom 3's second executor held 305 726 two-element arrays (17.8 MB) for 4 094
+    // running regions: their spans, by the record and its summary.
+    const m = machine({ leafCalls: false });
+    // mov ecx, 3; L: dec ecx; jz out; nop; jmp L; out: hlt
+    m.write(CODE, [0xb9, 3, 0, 0, 0, 0x49, 0x74, 0x03, 0x90, 0xeb, 0xf9, 0xf4]);
+    m.runtime.noteHot(CODE, 0, 8);
+    while (m.runtime.entryOf(CODE) < 0)
+    {
+        await m.runtime.translatePending();
+        await new Promise(resolve=>setTimeout(resolve, 0));
+    }
+    const record = /** @type {any} */ (m.runtime).recordOf(m.runtime.entryOf(CODE));
+    assert.ok(record.spans instanceof Uint32Array, 'spans flat');
+    assert.ok(record.spans.length >= 4 && record.spans.length % 2 === 0);
+    assert.equal(record.spans[0] <= CODE && CODE < record.spans[1], true);
+    assert.equal(record.summary, undefined, 'no summary of objects');
+    assert.equal(typeof record.summaryText, 'string');
+    assert.deepEqual(JSON.parse(record.summaryText).plan.spans[0], [record.spans[0],
+        record.spans[1]]);
+});

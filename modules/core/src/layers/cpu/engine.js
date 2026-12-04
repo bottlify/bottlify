@@ -189,12 +189,12 @@ export function engineContractProblem(engineModule, url){
  * @typedef {Object} EngineConfig
  * @property {number} [hotThreshold]     Times the interpreter reaches a jump target before the
  *     address is a region candidate (the cork host's count), 128 at most: past it no count
- *     of a byte reaches it. Default 2.
+ *     of a byte reaches it. Default 64.
  * @property {number} [leaveBatchBytes]  A stored batch no instance of which runs here is left,
  *     its wanted regions made again alone, only where it is mostly unwanted and the unwanted
  *     part is more wasm than this. Default 65536.
  * @property {number} [hotDecay]  Instructions a host retires between two halvings of every
- *     hot count, which makes a count a rate (0: counts only grow). Default 0.
+ *     hot count, which makes a count a rate (0: counts only grow). Default 134217728.
  * @property {number} [maxRegionBlocks]  Default 128.
  * @property {number} [hashSlots]  The entry hash's slots, a power of two: a block start
  *     past three quarters of them is reached from translated code only through the host.
@@ -641,6 +641,9 @@ export function engineContractProblem(engineModule, url){
  *     unseenBytes: number, unseenRan: number, ran: number }>} [formedReach]  With
  *     `blockProfile`: the blocks of regions formed first, by how the region came and how
  *     forming reached each (cork's `reachRows`).
+ * @property {Record<string, { regions: number, blocks: number, bytes: number }>} [formedPast]
+ *     With `blockProfile`: the regions formed first by where their entry lies - at a stop of
+ *     code that never ran another region made, inside that region's span, or outside.
  * @property {number} invalidations    Regions discarded by a write.
  * @property {number} volatilePages    Times a page written so often was left to the interpreter.
  * @property {number} [volatileNow]     The pages left to the interpreter now.
@@ -714,6 +717,8 @@ export function engineContractProblem(engineModule, url){
  *
  * @typedef {Object} Runtime
  * @property {(eip: number, x87Top?: number) => number} entryOf  Function index, or -1.
+ * @property {(entry: number) => object | undefined} [recordOf]  The record of the region an
+ *     entry is in, for a reader: what the runtime keeps of it while it runs.
  * @property {(entry: number, budget: number) => ExitRecord} run
  * @property {(eip: number, x87Top?: number, hotness?: number) => void} noteHot
  *     A candidate from the layer's

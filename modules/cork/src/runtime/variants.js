@@ -19,6 +19,7 @@
 import { keyOf } from './entries.js';
 import { SharedSwitch } from './shared-code.js';
 import { throughStack, usesX87 } from './summary.js';
+import { spansHold } from './spans.js';
 
 /** @typedef {import('../emit/region.js').X87Precision} X87Precision */
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
@@ -108,7 +109,7 @@ export function createVariants(state){
     const frameMissed = (eip, mask)=>{
         const going = [...byPage.get(eip >>> 12) ?? []].filter(record=>
             ((record.frameFallback ?? 0) & mask) === 0
-            && record.spans.some(([from, to])=>from <= eip && eip < to));
+            && spansHold(record.spans, eip));
         for (const record of going)
         {
             const key = keyOf(record.entry, record.entryTop);
@@ -234,7 +235,7 @@ export function createVariants(state){
         const under = single ? 'narrow' : 'wide';
         const going = [...byPage.get(eip >>> 12) ?? []].filter(record=>
             (single ? record.wide : record.narrow) === true
-            && record.spans.some(([from, to])=>eip >= from && eip < to));
+            && spansHold(record.spans, eip));
         for (const record of going)
         {
             const known = precisionAt.get(record.entry);
@@ -271,7 +272,7 @@ export function createVariants(state){
     const heldMissed = eip=>{
         const going = [...byPage.get(eip >>> 12) ?? []].filter(record=>record.ownWindows !== true
             && !ownKeys.has(keyOf(record.entry, record.entryTop))
-            && record.spans.some(([from, to])=>eip >= from && eip < to)
+            && spansHold(record.spans, eip)
             && (record.heldMisses = (record.heldMisses ?? 0) + 1) >= heldOwn);
         for (const record of going)
         {
@@ -295,7 +296,7 @@ export function createVariants(state){
     const floatMissed = eip=>{
         counts.floatMisses++;
         const going = [...byPage.get(eip >>> 12) ?? []].filter(record=>record.floats === true
-            && record.spans.some(([from, to])=>eip >= from && eip < to)
+            && spansHold(record.spans, eip)
             && (record.floatMisses = (record.floatMisses ?? 0) + 1) >= settings.checkedAfter);
         for (const record of going)
         {

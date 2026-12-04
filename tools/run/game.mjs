@@ -973,6 +973,14 @@ function describeCork(cork, say){
         // and of them those that ran by the end (`blockProfile`, cork's `reachRows`).
         say('    formed with (region reach: blocks, guest bytes; not seen when formed:'
             + ' blocks, bytes, ran later; ran by the end):');
+        if (cork.formedPast)
+        {
+            // Where the regions formed first begin: at a stop of code that never ran another
+            // region made, elsewhere inside that region's span, or outside every such span.
+            say('    formed first, by entry (regions, blocks, guest bytes): '
+                + Object.entries(cork.formedPast).map(([where, one])=>
+                    `${where} ${one.regions} ${one.blocks} ${one.bytes}`).join('; '));
+        }
         for (const [name, row] of Object.entries(cork.formedReach)
             .sort((a, b)=>b[1].bytes - a[1].bytes))
         {

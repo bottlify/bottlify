@@ -24,6 +24,7 @@ import { Tables } from './layout.js';
 import { packRegion } from './cache.js';
 import { codeSpansOf, crtOf, emptiesOf, spansOf, summaryOf } from './summary.js';
 import { usesX87 } from './variants.js';
+import { flatSpans } from './spans.js';
 
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
 /** @typedef {import('./state.js').Pending} Pending */
@@ -206,8 +207,8 @@ export function createPublish(state){
         const record = {
             entry: region.entry, pages: region.pages, reads: region.reads,
             formable: region.formable, slots: [], table: -1,
-            spans: summary?.plan.spans ?? spansOf(region), extents,
-            ...(summary === null ? {} : { summary }),
+            spans: flatSpans(summary?.plan.spans ?? spansOf(region)), extents,
+            ...(summary === null ? {} : { summaryText: JSON.stringify(summary) }),
             entryTop: one.entryTop, hash: region.hash, labels: JSON.stringify(built.labels),
             linked: built.linked === true, wide: one.wide === true, loose: one.loose === true,
             wrapped: one.wrapped === true,
@@ -646,7 +647,9 @@ export function createPublish(state){
                 frameFallback: record.frameFallback, ownWindows: record.ownWindows,
                 loose: record.loose,
                 wrapped: record.wrapped, targets: record.targets,
-                anyTop: record.anyTop, byHash: record.byHash, summary: record.summary };
+                anyTop: record.anyTop, byHash: record.byHash,
+                ...(record.summaryText === undefined ? {}
+                    : { summary: JSON.parse(record.summaryText) }) };
             store.put(storeKey(one), packRegion({ ...region,
                 module: new Uint8Array(0), moduleKey: key, linked: true, shape: shapeOf(one) },
             cacheVersion), key === undefined ? undefined : { needs: key }).catch(()=>{});
