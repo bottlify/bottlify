@@ -1236,6 +1236,15 @@
    "tests": []
   },
   {
+   "path": "tools/lib/memory-dump.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "What each browser process holds by allocator (V8, array buffers, malloc, GPU), the tab's Task Manager figure taken apart, for game.mjs --memory-dump",
+   "command": "",
+   "tests": []
+  },
+  {
    "path": "tools/lib/device-lag.mjs",
    "category": "lib",
    "kind": "library",

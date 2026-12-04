@@ -30,6 +30,7 @@
  *                                  [--user-data-dir DIR] [--port N] [--store local] [--quota MB]
  *                                  [--prefetch]
  *                                  [--cpu-profile SECONDS] [--heap-profile [old]] [--copies]
+ *                                  [--memory-dump SECONDS]
  *                                  [--export-translations FILE]
  *                                  [--watch SECONDS] [--press LABEL|LABEL... [--press-settle MS]]
  *                                  [--route] [--shots-every SECONDS] [--dump-at SECONDS]
@@ -59,6 +60,7 @@ import { serveStatic } from '../lib/server.mjs';
 import { describeProfile, profileWorkers, summarise, summariseAllocations } from '../lib/profile.mjs';
 import { describeDevice, watchDevice } from '../lib/device-lag.mjs';
 import { copyLines, watchCopies } from '../lib/copy-probe.mjs';
+import { dumpMemory, memoryLines } from '../lib/memory-dump.mjs';
 import { describeBuffers, describeProcesses, describeRunCache } from '../lib/run-report.mjs';
 import { openBundle } from '../lib/btl.mjs';
 import { placementOf } from '../../modules/installer/src/prefix.js';
@@ -386,6 +388,9 @@ function parse(argv){
         // Every copy of the guest's memory the workers make, by the line that makes
         // it (`copy-probe.mjs`): what keeps the program's bytes outside its memory.
         copies: argv.includes('--copies'),
+        // At SECONDS into the run, what every browser process holds by allocator
+        // (`memory-dump.mjs`): the tab's figure in Task Manager, taken apart.
+        memoryDump: number('--memory-dump', 0),
         heapProfile: argv.includes('--heap-profile')
             ? argv[argv.indexOf('--heap-profile') + 1] === 'old' ? 'old' : 'all'
             : null,
@@ -1879,6 +1884,17 @@ function describe(result, context, calls, symbols){
         say(`  [page] ${line}`);
     }
 
+    if (result.memoryDump)
+    {
+        say('');
+        say('memory of every browser process, by allocator:');
+        for (const line of typeof result.memoryDump === 'string' ? [result.memoryDump]
+            : memoryLines(result.memoryDump))
+        {
+            say(`  ${line}`);
+        }
+    }
+
     if (result.copies)
     {
         say('');
@@ -2234,6 +2250,11 @@ export async function game(options){
         const profiler = options.cpuProfile > 0 && options.worker
             ? await profileWorkers(cdp, sessionId, { heap: options.heapProfile }) : null;
         const copies = options.copies ? await watchCopies(cdp, sessionId) : null;
+        /** @type {Promise<any> | null} */
+        let memoryDumped = null;
+        const memoryTimer = options.memoryDump > 0 ? setTimeout(()=>{
+            memoryDumped = dumpMemory(cdp).catch(e=>`not measured: ${e?.message ?? e}`);
+        }, options.memoryDump * 1000) : null;
         const deviceWatched = await device.install({ attach: profiler === null });
         let profilingFrom = Date.now();
         /** @type {{ url: string, profile: any, allocations: any, windowMs: number, from: number }[] | null} */
@@ -2567,6 +2588,12 @@ export async function game(options){
             if (copies !== null)
             {
                 result.copies = await copies.collect();
+            }
+            if (memoryTimer !== null)
+            {
+                clearTimeout(memoryTimer);
+                result.memoryDump = memoryDumped === null ? 'not measured: the run ended first'
+                    : await memoryDumped;
             }
             if (result.tooLarge?.length > 0)
             {

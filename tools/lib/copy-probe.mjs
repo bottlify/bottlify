@@ -20,13 +20,13 @@ const PROBE = `(()=>{
     Error.stackTraceLimit = Math.max(Error.stackTraceLimit, 16);
     const sites = new Map();
     const shared = buffer=>buffer instanceof SharedArrayBuffer;
-    // The copying line and the one that called it: the probe's own frames are this
+    // The copying line and the two that called it: the probe's own frames are this
     // script's, which has no URL.
     const caller = ()=>{
         const lines = String(new Error().stack).split('\\n').slice(1)
             .filter(line=>!line.includes('<anonymous>'))
             .map(line=>line.trim().replace(/^at /, ''));
-        return lines.length === 0 ? 'unknown' : lines.slice(0, 2).join(' <- ');
+        return lines.length === 0 ? 'unknown' : lines.slice(0, 3).join(' <- ');
     };
     const note = (kind, bytes)=>{
         const key = kind + ' ' + caller();
