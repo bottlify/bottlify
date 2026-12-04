@@ -177,6 +177,7 @@ test('the exports write the device\'s answer into the program\'s memory once it 
         let next = 0x100;
         const opengl = createOpengl({
             guest: portOver(bytes),
+            holds: roomy.api.hold,
             screen: ()=>({ width: 16, height: 16 }),
             scratch: { allocate: (/** @type {number} */ size)=>{
                 const at = next;
