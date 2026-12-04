@@ -205,10 +205,9 @@ export function createLsaFunctions(host){
         {
             return null;
         }
-        const head = guest.snapshot(at, 8);
-        const length = head[0] | head[1] << 8;
-        const buffer = (head[4] | head[5] << 8 | head[6] << 16 | head[7] << 24) >>> 0;
-        const bytes = buffer === 0 ? new Uint8Array(0) : guest.snapshot(buffer, length & ~1);
+        const length = guest.u16(at);
+        const buffer = guest.u32(at + 4);
+        const bytes = buffer === 0 ? new Uint8Array(0) : guest.view(buffer, length & ~1);
         let text = '';
         for (let index = 0; index + 1 < bytes.length; index += 2)
         {
@@ -222,9 +221,9 @@ export function createLsaFunctions(host){
         {
             return null;
         }
-        const head = guest.snapshot(at, 2);
-        return head[0] === 1 && head[1] <= 15
-            ? guest.snapshot(at, 8 + 4 * head[1]) : null;
+        const count = guest.u8(at + 1);
+        // Read before the guest runs again: the lookups take it in the call.
+        return guest.u8(at) === 1 && count <= 15 ? guest.view(at, 8 + 4 * count) : null;
     };
 
     /**
@@ -388,9 +387,9 @@ export function createLsaFunctions(host){
                 {
                     return secrets.remove(name) ? STATUS_SUCCESS : STATUS_OBJECT_NAME_NOT_FOUND;
                 }
-                const head = guest.snapshot(data, 8);
-                const length = head[0] | head[1] << 8;
-                const buffer = (head[4] | head[5] << 8 | head[6] << 16 | head[7] << 24) >>> 0;
+                const length = guest.u16(data);
+                const buffer = guest.u32(data + 4);
+                // The secret becomes the registry's own value: its bytes kept there.
                 secrets.set(name, buffer === 0 ? new Uint8Array(0)
                     : guest.snapshot(buffer, length));
                 return STATUS_SUCCESS;
