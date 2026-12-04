@@ -70,16 +70,8 @@ const MMU = USED + (1 << 18);
  * aligned in these 128 KiB from the RAM's start.
  */
 const NULL_FRAME = MMU + (1 << 18);
-/**
- * Past the null frame, a byte per bucket of entries (`enteredSlot`) that a region's
- * function sets every time it is entered, the executor's own: the runtime reads
- * and clears it (`evictCold`), and lets go a region not entered for `coldMs`
- * while its module's other regions run. 64 KiB: an executor's pages have 20 MiB
- * of the process's engine range (`engineAreaFor`), and filled it to 128 KiB.
- */
-const ENTERED = NULL_FRAME + (1 << 17);
 /** The entry hash, last of the tables: its size is the layout's (`hashSlots`). */
-const HASH = ENTERED + (1 << 16);
+const HASH = NULL_FRAME + (1 << 17);
 
 export const Tables = Object.freeze({
     PAGE_FLAGS: 0,
@@ -105,8 +97,6 @@ export const Tables = Object.freeze({
     /** The entry's own bits: a delta is the entry less them. */
     MMU_BITS: 3,
     NULL_FRAME,
-    ENTERED,
-    ENTERED_SIZE: 1 << 16,
     HASH,
     /**
      * The entry hash's slots unless a layout says otherwise. A program of a
@@ -877,15 +867,6 @@ export const usedAt = layout=>layout.used ?? layout.tables + Tables.USED;
  * @param {number} eip
  */
 export const usedSlot = eip=>Math.imul(eip | 0, 0x9e3779b1) >>> 14;
-
-/**
- * The byte of `Tables.ENTERED` an entry sets: a quarter as many buckets as
- * `usedSlot`'s. Two regions sharing one are let go together, never one while the
- * other runs.
- *
- * @param {number} eip
- */
-export const enteredSlot = eip=>Math.imul(eip | 0, 0x9e3779b1) >>> 16;
 
 /**
  * Bytes an executor past the first keeps of a memory for its own, past the

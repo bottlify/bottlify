@@ -184,8 +184,6 @@ const EMITTED = {
     187: 'c9454adaff9607ca',
     // The shared layout keeps the interrupt word: the process's own executor runs it too.
     188: 'b4311435203ac2fe',
-    // Each region's function marks itself entered in its executor's tables (`Tables.ENTERED`).
-    189: '443feeda56a8a111',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

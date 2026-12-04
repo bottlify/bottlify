@@ -357,15 +357,14 @@ test('every module let go is told to the host by its bytes (`letGo`), none twice
  * @param {number} [budget]  a slice's: one past the loop's whole run leaves no slice ending in
  *     the callee, so the runtime's loop never enters it, only the loop's tail calls do
  */
-async function loadThenLoop(config, frames, budget = 200, oneBatch = false){
+async function loadThenLoop(config, frames, budget = 200){
     let clock = 0;
     const DRIVER = 0x2000;
     const LOOP = 0x2800;
     const FUNCTIONS = 0x3000;
     const DATA = 0x9000;
-    const batch = oneBatch ? 16 : 1;
-    const m = machine({ leafCalls: false, batchRegions: batch, maxBatchRegions: batch,
-        relinkAfter: 0, store: memoryTranslationStore(), bundleId: 'test', ...config }, ()=>clock);
+    const m = machine({ leafCalls: false, batchRegions: 1, maxBatchRegions: 1, relinkAfter: 0,
+        store: memoryTranslationStore(), bundleId: 'test', ...config }, ()=>clock);
     try
     {
         // f_i: add eax, k; add [DATA + 4 i], eax; ret
@@ -390,16 +389,11 @@ async function loadThenLoop(config, frames, budget = 200, oneBatch = false){
         code.push(...call(LOOP + head, loopee));
         code.push(0x49, 0x0f, 0x85, ...le32(head - (code.length + 7)), 0xf4);
         m.write(LOOP, code);
-        const starts = [...functions, DRIVER, LOOP];
-        for (const at of starts)
+        for (const at of [...functions, DRIVER, LOOP])
         {
             m.runtime.noteHot(at, 0, 64);
-            if (!oneBatch)
-            {
-                await until(m, ()=>m.runtime.entryOf(at) >= 0);
-            }
+            await until(m, ()=>m.runtime.entryOf(at) >= 0);
         }
-        await until(m, ()=>starts.every(at=>m.runtime.entryOf(at) >= 0));
         m.setReg(4, 0x80000);
         await runToHalt(m, DRIVER, { held: [], budget: 200 });
         for (let frame = 0; frame < frames; frame++)
@@ -463,19 +457,4 @@ async()=>{
     assert.equal(swept.d.broughtBack, 0, 'nothing let go was asked for again');
     assert.equal(swept.d.heldModules, 2, 'the loop and its callee held');
     assert.equal(taken, swept.d.heldBytes, 'what is charged is what is held');
-});
-
-test('the regions of one module the engine has not entered for `coldMs` while it runs another'
-    + ' are let go alone, and the module goes once the ones it runs are relinked', async()=>{
-    // A load's code formed in one batch with the loop a level runs: the loop kept
-    // the batch whole while the module was the unit let go.
-    const whole = await loadThenLoop({ coldMs: 0 }, 60, 200, true);
-    assert.equal(whole.d.heldModules, 1, 'all of it one module');
-    const swept = await loadThenLoop({ coldMs: 100 }, 60, 200, true);
-    assert.deepEqual(swept.state, whole.state, 'the program runs as it does without');
-    assert.equal(swept.loaded, 0, 'the functions called once no longer have an entry');
-    assert.equal(swept.d.evictedColdRegions, 5, 'the four called once and the code calling them');
-    assert.equal(swept.d.relinkedLive, 2, 'the loop and its callee moved out');
-    assert.ok(swept.d.heldBytes < whole.d.heldBytes / 2,
-        `held ${swept.d.heldBytes} bytes of the batch's ${whole.d.heldBytes}`);
 });

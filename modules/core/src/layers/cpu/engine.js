@@ -364,9 +364,7 @@ export function engineContractProblem(engineModule, url){
  *     the engine's tables (`cacheShare`). Its diagnostics say what it holds (`heldBytes`).
  * @property {number} [coldMs]  Milliseconds with none of a module's functions entered, by the
  *     host's loop or a tail call from another module, before it is let go and brought back
- *     from the store when asked for (0: never). A region not entered that long goes alone
- *     while its module's others run; once those left are under half of the module's regions
- *     they are relinked and the module goes. Default 10000.
+ *     from the store when asked for (0: never). Default 10000.
  * @property {{ take(bytes: number): boolean, overdraw(bytes: number): void,
  *     give(bytes: number): void } | null} [charge]
  *     Where the host bounds what its runtimes hold together (the tab's memory): each
@@ -683,9 +681,6 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [evictedCold]  Modules let go for not being entered for `coldMs`.
  * @property {number} [evictedColdBytes]  Their wasm bytes.
  * @property {number} [evictedRegions]  Their regions.
- * @property {number} [evictedColdRegions]  Regions let go alone, not entered for `coldMs` while
- *     their module's others ran.
- * @property {number} [relinkedLive]  The regions left in such a module relinked so it could go.
  * @property {number} [broughtBack]  Regions of those published again (from the store).
  * @property {string} [emitLayout]  The id of the layout translations are made for: the
  *     process's shared one on every executor of a process of several.

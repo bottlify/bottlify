@@ -240,13 +240,11 @@ export function baseState({ memory, ram, layout, sharedLayout = undefined, confi
  * time (`ranAt`) when one of its functions was last seen entered (its
  * `entered`, read by `readMarks`), and until when one brought back after an
  * eviction is kept whatever that says; `charged`, its bytes taken from the
- * host's bound (`charge`); `regions`, the most it held at once, and `relinking`,
- * those left asked to move out once most went cold (`evictCold`).
+ * host's bound (`charge`).
  *
  * @typedef {{ instance: WebAssembly.Instance, bytes: number,
  *     records: Set<RegionRecord>, ran: number, ranAt: number,
- *     keepUntil: number, charged: number, entered: WebAssembly.Global, regions: number,
- *     relinking?: boolean }} Held
+ *     keepUntil: number, charged: number, entered: WebAssembly.Global }} Held
  */
 
 /**
@@ -284,7 +282,6 @@ export function baseState({ memory, ram, layout, sharedLayout = undefined, confi
  * @property {number} [blocks]  how many blocks it has: a label from twice as many is a copy's
  * @property {Placed} [module]  the placed module its table index is in (`placeModule`)
  * @property {Held} [held]  the module its function is in (`cacheBytes`)
- * @property {number} [ranAt]  when its function was last seen entered (`Tables.ENTERED`)
  * @property {number} [heat]  its entries and the crossings into it, halved at each
  *     reading (`foldHeat`)
  * @property {number} [crossed]  crossings into it read since the last reading

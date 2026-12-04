@@ -249,8 +249,7 @@ export function createDiagnostics(state){
         // Modules let go past `cacheBytes`, their regions, and the regions of
         // them published again; the crossings counted by modules no longer placed.
         evictions: 0, evictedCold: 0, evictedColdBytes: 0,
-        evictedRegions: 0, evictedColdRegions: 0, relinkedLive: 0, broughtBack: 0,
-        crossingsGone: 0,
+        evictedRegions: 0, broughtBack: 0, crossingsGone: 0,
         // The regions taken from the store this run and forgotten at its end, never entered.
         forgotten: 0,
         chargeRefused: 0, overdrawnBytes: 0,
@@ -603,10 +602,6 @@ export function createDiagnostics(state){
             evictedCold: counts.evictedCold,
             evictedColdBytes: counts.evictedColdBytes,
             evictedRegions: counts.evictedRegions,
-            // Regions let go alone, not entered for `coldMs` while their module's others
-            // ran, and the regions left relinked so that module could go (`evictCold`).
-            evictedColdRegions: counts.evictedColdRegions,
-            relinkedLive: counts.relinkedLive,
             // Where the host bounds the modules (`charge`): the times it had no
             // room for one, and the bytes taken past it where nothing was left
             // to let go (`overdraw`).
