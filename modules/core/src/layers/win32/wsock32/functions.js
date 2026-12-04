@@ -506,18 +506,51 @@ export function createWinsockFunctions(host){
         }, first);
 
     /**
+     * What a send hands over, taken from `at` on each time the connection takes
+     * some: bytes made here, or the program's where they lie, viewed again at
+     * each try since guest code runs between them. The connection copies what
+     * it takes at once.
+     *
+     * @typedef {{ length: number, from: (at: number) => Uint8Array }} Outgoing
+     */
+    /** @param {Uint8Array | Outgoing} what @returns {Outgoing} */
+    const outgoing = what=>(what instanceof Uint8Array
+        ? { length: what.length, from: at=>what.subarray(at) } : what);
+    /**
+     * The program's blocks one after another, each viewed where it lies.
+     *
+     * @param {{ at: number, length: number }[]} blocks @returns {Outgoing}
+     */
+    const outgoingBlocks = blocks=>({
+        length: blocks.reduce((sum, block)=>sum + block.length, 0),
+        from: at=>{
+            let start = 0;
+            for (const block of blocks)
+            {
+                if (at < start + block.length)
+                {
+                    return guest.view(block.at + at - start, start + block.length - at);
+                }
+                start += block.length;
+            }
+            return new Uint8Array(0);
+        },
+    });
+
+    /**
      * A stream send past its first try, waiting for room until every byte is
      * handed over: a blocking or overlapped send answers only when it has all
      * gone, as on Windows. An error after some went is the answer, the rest
      * lost with the connection.
      *
-     * @param {any} socket @param {Uint8Array} bytes @param {number} sent
+     * @param {any} socket @param {Uint8Array | Outgoing} what @param {number} sent
      * @returns {Promise<any>}
      */
-    const sendRest = async(socket, bytes, sent)=>{
+    const sendRest = async(socket, what, sent)=>{
+        const bytes = outgoing(what);
         while (sent < bytes.length)
         {
-            const outcome = registry.send(socket, bytes.subarray(sent));
+            const outcome = registry.send(socket, bytes.from(sent));
             if (outcome.error === WSAEWOULDBLOCK)
             {
                 if (socket.closed)
@@ -539,12 +572,13 @@ export function createWinsockFunctions(host){
     /**
      * Every byte sent, now or once the connection has room for them.
      *
-     * @param {any} socket @param {Uint8Array} bytes
+     * @param {any} socket @param {Uint8Array | Outgoing} what
      * @param {{ host: number, port: number } | null} target
      * @param {(outcome: any) => any} settle
      */
-    const sendAll = (socket, bytes, target, settle)=>{
-        const first = registry.send(socket, bytes, target);
+    const sendAll = (socket, what, target, settle)=>{
+        const bytes = outgoing(what);
+        const first = registry.send(socket, bytes.from(0), target);
         if (first.error === WSAEWOULDBLOCK)
         {
             return sendRest(socket, bytes, 0).then(settle);
@@ -553,7 +587,23 @@ export function createWinsockFunctions(host){
         {
             return settle(first);
         }
-        return sendRest(socket, bytes, first.value).then(settle);
+        // The next parts at once while the connection takes them; waiting only
+        // once it is full.
+        let sent = first.value;
+        while (sent < bytes.length)
+        {
+            const outcome = registry.send(socket, bytes.from(sent));
+            if (outcome.error === WSAEWOULDBLOCK)
+            {
+                return sendRest(socket, bytes, sent).then(settle);
+            }
+            if (outcome.error)
+            {
+                return settle(outcome);
+            }
+            sent += outcome.value;
+        }
+        return settle({ value: sent });
     };
 
     /** @param {any} outcome */
@@ -3143,23 +3193,18 @@ export function createWinsockFunctions(host){
                         {
                             return kernelFailure(0, WSA_INVALID_HANDLE);
                         }
-                        // The one copy: what is sent outlives the call.
+                        // Sent from where each part lies; the file's block is kept
+                        // until the send is done with it.
                         const parts = [head, block, tail].filter(/** @returns {part is
                             import('../common/stream-read.js').StreamBlock} */ part=>part !== null
                             && part.at !== 0 && part.length > 0);
-                        const body = new Uint8Array(parts.reduce((sum, part)=>sum + part.length,
-                            0));
-                        let at = 0;
-                        for (const part of parts)
-                        {
-                            body.set(guest.view(part.at, part.length), at);
-                            at += part.length;
-                        }
-                        if (block)
-                        {
-                            heap.free(block.at);
-                        }
-                        return sendAll(socket, body, null, outcome=>settleTransmit(outcome));
+                        return sendAll(socket, outgoingBlocks(parts), null, outcome=>{
+                            if (block)
+                            {
+                                heap.free(block.at);
+                            }
+                            return settleTransmit(outcome);
+                        });
                     };
 
                     /** What the send of the whole came to. @param {any} outcome */

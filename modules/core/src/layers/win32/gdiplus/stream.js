@@ -57,13 +57,15 @@ export function createGuestStreams(host){
     };
     return {
         /**
-         * Every byte from where the stream stands to its end; null when a read
-         * failed or no memory was left.
+         * Every byte from where the stream stands to its end, handed to `use`
+         * where it was read and given back after: what `use` answers, or null
+         * when a read failed or no memory was left.
          *
-         * @param {number} stream
-         * @returns {Promise<Uint8Array | null>}
+         * @template T
+         * @param {number} stream @param {(bytes: Uint8Array) => T} use  reads them at once
+         * @returns {Promise<T | null>}
          */
-        read: stream=>withBlock(4, async count=>{
+        read: (stream, use)=>withBlock(4, async count=>{
             const { allocate, free } = host;
             const block = await readToEnd({ allocate, free, guest }, async(at, want)=>{
                 const hr = await method(stream, 3, [at, want, count]);
@@ -73,10 +75,14 @@ export function createGuestStreams(host){
             {
                 return null;
             }
-            // The one copy: a decoder keeps views of what it decoded from.
-            const bytes = guest.snapshot(block.at, block.length);
-            free(block.at);
-            return bytes;
+            try
+            {
+                return use(guest.view(block.at, block.length));
+            }
+            finally
+            {
+                free(block.at);
+            }
         }),
         /**
          * Bytes written where the stream stands, whole: the HRESULT, or

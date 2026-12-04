@@ -92,7 +92,11 @@ test('in a 64-bit process an image is read from an IStream through its eight-byt
         const stream = m.slot(8);
         m.guest.setPtr(stream, vtable);
         const image = out(m);
+        // Decoded where the stream put it: the image is never taken out to the host.
+        const { snapshot } = m.guest;
+        m.guest.snapshot = ()=>assert.fail('the stream taken out to the host');
         assert.equal(await m.call('GdipCreateBitmapFromStream', [stream, image]), Ok);
+        m.guest.snapshot = snapshot;
         assert.deepEqual(calls[0], [READ, stream], 'IStream::Read, whole, on the stream whole');
         const width = m.slot(4);
         m.call('GdipGetImageWidth', [m.guest.ptr(image), width]);

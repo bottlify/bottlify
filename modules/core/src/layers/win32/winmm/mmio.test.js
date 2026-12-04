@@ -334,9 +334,9 @@ test('a program reads a chunk straight out of the buffer, advancing at its end',
     }
 });
 
-test('mmioRead moves bytes out of the buffer into the caller\'s, nothing taken out', async()=>{
+test('mmio reads, writes and flushes its buffer where the bytes lie', async()=>{
     // A five-byte buffer: ten bytes read across two refills and the buffer's end.
-    const { memory, fns, guest } = build();
+    const { memory, files, fns, guest } = build();
     const record = memory.allocate(INFO.size);
     memory.setU32(record + INFO.cchBuffer, 5);
     const handle = fns.mmioOpenA.handler([memory.put('C:\\click.wav'), record, MMIO_READ]);
@@ -355,6 +355,9 @@ test('mmioRead moves bytes out of the buffer into the caller\'s, nothing taken o
     memory.bytes.fill(0x5a, source, source + 8);
     assert.equal(fns.mmioWrite.handler([written, source, 8]), 8);
     assert.equal(fns.mmioSeek.handler([written, 0, SEEK_CUR]), 8);
+    // The buffer flushed to the volume from where it lies.
+    assert.equal(await fns.mmioClose.handler([written, 0]), 0);
+    assert.deepEqual([...files.files['C:\\put.bin']], new Array(8).fill(0x5a));
 });
 
 test('a seek inside the buffer keeps it, one outside empties it', async()=>{

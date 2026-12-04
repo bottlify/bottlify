@@ -203,6 +203,8 @@ export async function writeCabinet(spec){
  * @property {number} pv
  * @property {CabinetFolderSpec[]} folders  Closed folders.
  * @property {CabinetFolderSpec | null} folder  The one being filled.
+ * @property {number[]} blocks  The added files' bytes, in the process's heap until
+ *     the cabinet is written or the context destroyed.
  */
 
 /**
@@ -258,6 +260,11 @@ export function createFciFunctions(host){
                 held.splice(0).forEach(at=>host.free(at));
             },
         };
+    };
+
+    /** The added files' blocks given back: written, or never to be. @param {FciContext} context */
+    const releaseFiles = context=>{
+        context.blocks.splice(0).forEach(at=>host.free(at));
     };
 
     /** The folder being filled closed, if there is one. @param {FciContext} context */
@@ -321,6 +328,7 @@ export function createFciFunctions(host){
             }
             await host.call(context.close, [file, err, context.pv], thread);
             context.folders = [];
+            releaseFiles(context);
             return FCIERR.NONE;
         }
         finally
@@ -362,7 +370,7 @@ export function createFciFunctions(host){
                     open: open,
                     read: read, write: write,
                     close: close, ccab: copy,
-                    pv: pv, folders: [], folder: null });
+                    pv: pv, folders: [], folder: null, blocks: [] });
                 fail(erf, FCIERR.NONE);
                 return handle;
             },
@@ -425,27 +433,29 @@ export function createFciFunctions(host){
                         {
                             return fail(context.erf, FCIERR.READ_SRC, guest.u32(err));
                         }
-                        // The one copy: the folder keeps the file until the cabinet is
-                        // written, through the program's own callbacks.
-                        const data = guest.snapshot(block.at, block.length);
-                        free(block.at);
+                        // The file stays in the block it was read into until the cabinet
+                        // is written: its bytes are taken where they lie when it is.
+                        context.blocks.push(block.at);
+                        const { length } = block;
                         if (context.folder && context.folder.compression !== compression)
                         {
                             closeFolder(context);
                         }
                         context.folder ??= { compression, files: [] };
-                        context.folder.files.push({ name, data, date: guest.u16(date),
-                            time: guest.u16(time),
+                        context.folder.files.push({ name,
+                            get data(){
+                                return guest.view(block.at, length);
+                            },
+                            date: guest.u16(date), time: guest.u16(time),
                             attribs: guest.u16(attribs) | ((execute >>> 0) !== 0 ? A_EXEC : 0) });
                         if (progress
                             && ((await host.call(progress,
-                                [statusFile, data.length, data.length, context.pv], thread)) | 0)
-                            === -1)
+                                [statusFile, length, length, context.pv], thread)) | 0) === -1)
                         {
                             return fail(context.erf, FCIERR.USER_ABORT);
                         }
                         await host.call(context.placed, [context.ccab, namePointer,
-                            data.length, 0, context.pv], thread);
+                            length, 0, context.pv], thread);
                         fail(context.erf, FCIERR.NONE);
                         return 1;
                     }
@@ -517,6 +527,7 @@ export function createFciFunctions(host){
                     return 0;
                 }
                 host.free(context.ccab);
+                releaseFiles(context);
                 contexts.delete(handle >>> 0);
                 return 1;
             },

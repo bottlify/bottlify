@@ -17,6 +17,8 @@
  *   resource is then held twice, in guest memory and in a host buffer.
  * - `read indexed`: one value read out of such a read (`readMemory(at, 2)[0]`),
  *   which the port reads in place (`u8`, `u16`, `u32`).
+ * - `read stored`: such a read put in a variable and used later.
+ * - `read branched`: such a read made on one branch of a choice (`? :`).
  * - `copy posted`: a typed array duplicated (`.slice(`, `structuredClone(`,
  *   `.from(`) inside the arguments of a `postMessage`, `post`, `writeBuffer`
  *   or `writeTexture`, which copy what they are handed already.
@@ -147,6 +149,16 @@ export function occurrences(text){
             // A field, an element or an object's member (not a ternary's branch):
             // kept beside guest memory.
             add('read kept');
+        }
+        else if (/(?<![\w$.\]])[\w$]+\s*=$/.test(lead))
+        {
+            // Stored in a variable and used later: the copy is the same one.
+            add('read stored');
+        }
+        else if (last === '?' || last === ':')
+        {
+            // One branch of a choice: the copy is made on that branch.
+            add('read branched');
         }
     }
     for (const match of code.matchAll(POSTING))
