@@ -59,6 +59,10 @@ const keptStore = cache=>({ space: cache.space(KEPT_SPACE, KEPT_OPTIONS), prefix
  * engine, the translator's state in it, its compiled code (`roadmap/decisions.md` A245).
  */
 const EXECUTOR_BYTES = 12 << 20;
+/** The run cache's space a thread's saved registers are held in (`captureContext`). */
+const CONTEXT_SPACE = 'cpu/contexts';
+/** Lets a thread's held registers go once its record is gone. */
+const CONTEXTS_HELD = new FinalizationRegistry((/** @type {() => void} */ release)=>release());
 
 /**
  * Whether the tab's account has room for one more executor's worker, taken on
@@ -730,7 +734,33 @@ export function createCpuModule(){
              * @param {any} [into]  the thread's last record, written over: a record
              *     is its thread's alone
              */
-            const captureCurrentContext = into=>started().captureContext(into);
+            const captureCurrentContext = into=>started().captureContext(into ?? newContext());
+            /** The run's cache, where a thread's saved state block is held. */
+            const contexts = cache.space(CONTEXT_SPACE);
+            let contextsMade = 0;
+            /**
+             * A thread's first record: its state block held in the run's memory,
+             * as a kernel keeps a thread's registers in its own, let go of with
+             * the record. One the cache has no room for is a loss, kept in ours.
+             */
+            const newContext = ()=>{
+                const host = started();
+                const length = /** @type {Uint8Array} */ (host.block()).length;
+                const held = contexts.hold(String(++contextsMade), length);
+                if (held === null)
+                {
+                    loss(`a thread's saved registers (${length} bytes): no room in the run's`
+                        + ' memory, kept apart');
+                }
+                const record = { block: held?.bytes ?? new Uint8Array(length),
+                    reg32: new Array(8).fill(0), eip: 0, previousIp: 0, inHlt: 0, fsBase: 0,
+                    gsBase: 0, layout: host.blockLayout() };
+                if (held !== null)
+                {
+                    CONTEXTS_HELD.register(record, held.release);
+                }
+                return record;
+            };
 
             const activeFpu = ()=>started().fpu();
             const fpu = {
@@ -2085,13 +2115,11 @@ export function createCpuModule(){
                     eip: instance.host.eip(),
                     // And the frame it is in: the current thread's registers,
                     // which the kernel's saved contexts do not hold for it.
-                    registers: (()=>{
-                        const context = instance.host.captureContext?.();
-                        const names = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
-                        return context?.reg32 ? names.map((name, i)=>
-                            `${name}=${(context.reg32[i] >>> 0).toString(16)}`).join(' ')
-                            : 'not measured';
-                    })(),
+                    registers: typeof instance.host.readReg32 === 'function'
+                        ? ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'].map(name=>
+                            `${name}=${(instance.host.readReg32(name) >>> 0).toString(16)}`)
+                            .join(' ')
+                        : 'not measured',
                     // Where every slice since boot has gone, by address bucket.
                     // `top` is reported by the bucket's own address rather than
                     // by rank, so a caller polling this once a second (the
