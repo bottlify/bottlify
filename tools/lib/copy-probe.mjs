@@ -139,6 +139,9 @@ export async function watchCopies(cdp, pageSessionId){
             await new Promise(done=>setTimeout(done, 250));
         }
     }
+    // The page too: without --worker the engine runs in it, before it is started.
+    await cdp.send('Runtime.evaluate', { expression: PROBE }, pageSessionId);
+    workers.set(pageSessionId, 'page');
     const read = `JSON.stringify(globalThis.__bottlifyCopies ? { seconds: (performance.now()
         - globalThis.__bottlifyCopies.since) / 1000, sites: [...globalThis.__bottlifyCopies.sites] }
         : null)`;

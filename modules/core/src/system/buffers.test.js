@@ -6,8 +6,9 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BUFFERS_KEY, LISTED_BYTES, buffersListed, buffersTable, heldBuffers, noteBuffer,
-    ownedBuffer, ownedMemory, runBuffers, watchBuffers, watchingBuffers } from './buffers.js';
+import { BUFFERS_KEY, LISTED_BYTES, buffersListed, buffersTable, heldBuffers, listedFrom,
+    noteBuffer, ownedBuffer, ownedMemory, runBuffers, watchBuffers, watchingBuffers }
+    from './buffers.js';
 
 const MIB = 0x100000;
 
@@ -106,4 +107,23 @@ test('a holder lists what it holds now, a package found by its key names its own
         stop();
     }
     assert.equal(/** @type {any} */ (globalThis)[BUFFERS_KEY], undefined);
+});
+
+test('the watch lists buffers down to the size it is asked for', ()=>{
+    assert.equal(listedFrom(true), LISTED_BYTES);
+    assert.equal(listedFrom(4096), 4096);
+    assert.equal(listedFrom(false), 0);
+    assert.equal(listedFrom(undefined), 0);
+    const stop = watchBuffers('test', 4096);
+    try
+    {
+        const kept = new ArrayBuffer(8192);
+        const listed = buffersListed().filter(one=>one.bytes === 8192);
+        assert.equal(listed.length, 1, 'an 8 KiB buffer is listed at a 4 KiB threshold');
+        assert.ok(kept.byteLength > 0);
+    }
+    finally
+    {
+        stop();
+    }
 });

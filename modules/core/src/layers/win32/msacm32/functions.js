@@ -270,13 +270,15 @@ function largestFormat(drivers){
  */
 
 /**
- * One conversion through an installed codec.
+ * One conversion through an installed codec, which reads the source and
+ * writes the destination where they lie in the guest's memory.
  *
  * @typedef {Object} AcmCodecStream
- * @property {(source: Uint8Array, room: number)
- *     => { consumed: number, output: Uint8Array }} convert
- *     As much of `source` as fits `room` bytes of output.
+ * @property {(sourceAt: number, sourceLength: number, destinationAt: number, room: number)
+ *     => { consumed: number, produced: number }} convert
+ *     As much of the source as fits `room` bytes of output at `destinationAt`.
  * @property {(bytes: number, toDestination: boolean) => number} size
+ * @property {() => void} [close]  The stream is closed: what it holds goes back.
  */
 
 /**
@@ -1087,8 +1089,16 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
         },
         acmStreamClose: {
             sig: 'MMRESULT acmStreamClose(HACMSTREAM has, DWORD fdwClose)',
-            handler: ([handle])=>(streams.delete(handle >>> 0)
-                ? MMSYSERR_NOERROR : MMSYSERR_INVALHANDLE),
+            handler: ([handle])=>{
+                const stream = streams.get(handle >>> 0);
+                if (!stream)
+                {
+                    return MMSYSERR_INVALHANDLE;
+                }
+                streams.delete(handle >>> 0);
+                stream.codec?.close?.();
+                return MMSYSERR_NOERROR;
+            },
         },
         /**
          * From the source, what it converts to; from the destination, the
@@ -1207,13 +1217,14 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                 const destinationLength = guest.u32(header + HEADER.cbDstLength);
                 let used;
                 /** @type {Uint8Array} */
-                let output;
+                let output = new Uint8Array(0);
+                let produced = 0;
                 if (stream.codec)
                 {
-                    const converted = stream.codec.convert(
-                        guest.snapshot(sourceAt, sourceLength), destinationLength);
+                    const converted = stream.codec.convert(sourceAt, sourceLength, destinationAt,
+                        destinationLength);
                     used = converted.consumed;
-                    output = converted.output;
+                    produced = converted.produced;
                 }
                 else if (from.tag === WAVE_FORMAT_PCM)
                 {
@@ -1254,9 +1265,10 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                 if (output.length > 0)
                 {
                     guest.setBytes(destinationAt, output);
+                    produced = output.length;
                 }
                 guest.set32(header + HEADER.cbSrcLengthUsed, used);
-                guest.set32(header + HEADER.cbDstLengthUsed, output.length);
+                guest.set32(header + HEADER.cbDstLengthUsed, produced);
                 guest.set32(header + HEADER.fdwStatus, (status | ACMSTREAMHEADER_STATUSF_DONE)
                     & ~ACMSTREAMHEADER_STATUSF_INQUEUE);
                 return MMSYSERR_NOERROR;

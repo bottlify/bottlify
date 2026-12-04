@@ -1549,8 +1549,7 @@ export function createDirectSound({
             // heap hands out again still holds whatever was there, which the
             // loop would play over and over. The primary buffer too: under
             // DSSCL_WRITEPRIMARY it is played as the program left it.
-            guest.setBytes(address, new Uint8Array(bytes)
-                .fill(resolved.bitsPerSample === 8 ? 0x80 : 0));
+            guest.fill(address, resolved.bitsPerSample === 8 ? 0x80 : 0, bytes);
 
             const buffer = createSoundBuffer({
                 bytes, address, format: resolved, now, primary, capabilities: flags,

@@ -11,7 +11,7 @@
  * of its own (`app.js` mounts it for one).
  */
 
-import { openBundle } from '../layers/filesystem/internal/bundle/format.js';
+import { Codec, openBundle } from '../layers/filesystem/internal/bundle/format.js';
 import { createBlockCache, resolveBlockStore } from '../layers/filesystem/internal/bundle/cache.js';
 import { blockCacheName } from '../layers/filesystem/internal/bundle/saved.js';
 import { NOT_MEASURED } from '../memory-zones.js';
@@ -19,6 +19,7 @@ import { BLOCK_MISS, createBundleSource } from '../layers/filesystem/internal/bu
 import { decompressZstd } from '../zstd.js';
 import { inflateRaw } from '../storage.js';
 import { crc32 } from '../system/hash.js';
+import { placesLength } from '../bundle-fetch.js';
 import { createUnionSource } from '../layers/filesystem/internal/union-source.js';
 import { keepOriginStorageWithin } from '../storage-budget.js';
 
@@ -41,47 +42,47 @@ import { keepOriginStorageWithin } from '../storage-budget.js';
  * bundle is immutable, so asking for it again is always safe and always yields
  * the same bytes. Nothing else in the system can say that about a retry.
  *
- * A short read counts as a failure. A truncated range is the ordinary shape of
- * a glitch -- a proxy closing a connection early answers with fewer bytes and
- * no error at all -- and accepting it would put wrong bytes into a guest's file
- * with nothing downstream in a position to notice.
+ * A short read counts as a failure (the source says it, `pour`). A truncated
+ * range is the ordinary shape of a glitch -- a proxy closing a connection early
+ * answers with fewer bytes and no error at all -- and accepting it would put
+ * wrong bytes into a guest's file with nothing downstream in a position to
+ * notice.
  *
  * Each wait is jittered downwards. A stall usually strands many blocks at once,
  * and an unjittered backoff would march them all at the same instant into the
  * server that just failed.
  *
+ * The bytes go into the places a caller gives (`bundle-fetch.js`), and an
+ * attempt that fails leaves them to the next, which fills them whole again.
+ *
  * @param {any} deps
- * @returns {(offset: number, length: number,
- *            verify?: (bytes: Uint8Array) => string | null) => Promise<Uint8Array>}
+ * @returns {(offset: number, places: import('../bundle-fetch.js').Places,
+ *            verify?: () => string | null) => Promise<void>}
  */
 export function retryingFetch({ fetch, events, retry }){
     const attempts = retry?.attempts ?? 6;
     const baseDelayMs = retry?.baseDelayMs ?? 250;
     const maxDelayMs = retry?.maxDelayMs ?? 10000;
 
-    return async(offset, length, verify)=>{
+    return async(offset, places, verify)=>{
+        const length = placesLength(places);
         /** @type {any} */
         let failure = null;
         for (let attempt = 1; attempt <= attempts; attempt++)
         {
             try
             {
-                const bytes = await fetch(offset, length);
-                if (bytes.length !== length)
-                {
-                    throw new Error(
-                        `short read: ${bytes.length} of ${length} bytes`);
-                }
+                await fetch(offset, places);
                 // Checked here rather than by the caller so that bytes which
                 // arrived damaged are asked for again, like any other failure.
                 // Damage is what a retry is for; a caller outside this loop
                 // could only turn it into an error.
-                const wrong = verify?.(bytes);
+                const wrong = verify?.();
                 if (wrong)
                 {
                     throw new Error(wrong);
                 }
-                return bytes;
+                return;
             }
             catch (e){
                 failure = e;
@@ -687,14 +688,26 @@ async function mountOneBundle(deps){
     const recentMs = [];
     const ROUND_TRIPS_KEPT = 8;
     /** @type {typeof retrying} */
-    const fetchRange = async(offset, length, verify)=>{
+    const fetchInto = async(offset, places, verify)=>{
         const began = performance.now();
-        const bytes = await retrying(offset, length, verify);
+        await retrying(offset, places, verify);
         recentMs.push(performance.now() - began);
         if (recentMs.length > ROUND_TRIPS_KEPT)
         {
             recentMs.shift();
         }
+    };
+    /**
+     * A range as an array of its own, for what is parsed or handed on whole
+     * rather than kept in the cache: the header, the index, a member read
+     * before the program runs.
+     *
+     * @param {number} offset @param {number} length
+     * @param {(bytes: Uint8Array) => string | null} [verify]
+     */
+    const fetchRange = async(offset, length, verify)=>{
+        const bytes = new Uint8Array(length);
+        await fetchInto(offset, [bytes], verify && (()=>verify(bytes)));
         return bytes;
     };
     const roundTrip = ()=>(recentMs.length === 0 ? 0 : Math.min(...recentMs));
@@ -704,8 +717,8 @@ async function mountOneBundle(deps){
      * asynchronous step: deflate by the platform's inflate, zstd by this
      * project's own decoder (`zstd.js`). A read finds it decoded.
      *
-     * Decoded into `into` where it is given, the block's body in the run's
-     * cache, with no array of its own between.
+     * A compressed block is decoded into `into` where it is given, the
+     * block's body in the run's cache, with no array of its own between.
      *
      * @param {number} codec
      * @param {Uint8Array} bytes
@@ -728,11 +741,6 @@ async function mountOneBundle(deps){
             decoded.bytes += plain.length;
             decoded.ms += performance.now() - startedAt;
             return plain;
-        }
-        if (into !== null)
-        {
-            into.set(bytes);
-            return into.subarray(0, bytes.length);
         }
         return bytes;
     };
@@ -867,67 +875,161 @@ async function mountOneBundle(deps){
     }
 
     /**
-     * Brings in one run of blocks: one request, then split and checked.
+     * Brings in one run of blocks: one request, each block's bytes landing
+     * where they are kept.
      *
-     * The checksums are per block, so a group is verified block by block and a
-     * group with one bad block is asked for again whole. Damage is rare enough
-     * that paying for the neighbours beats tracking which part to re-ask for.
+     * Before the request goes out, each block is given its room in the run's
+     * cache and its place: a stored block's is its room, a zstd one's memory
+     * in the cache for its packed bytes (`packed`), a deflated one's an array
+     * of its own, which the platform's inflate takes as it is; a compressed
+     * block is decoded into its room once its bytes are in. One the cache has
+     * no room for is put in an array of its own where a read waits on it
+     * (`hold`), and passed over where none does: it is fetched again when
+     * wanted. So no array of the range is made, and a stored block is written
+     * once, by its source.
      *
-     * Each block is decoded from a view of the request and put where the
-     * cache holds it, the one copy it takes: the request is let go of whole.
+     * The checksums are per block and checked where the bytes landed, before
+     * anything is committed; a group with one bad block is asked for again
+     * whole. Damage is rare enough that paying for the neighbours beats
+     * tracking which part to re-ask for.
+     *
+     * A block's room is one request's: one whose room another request holds
+     * (`elsewhere`) lands in an array of its own, held for the read that
+     * wanted it.
      *
      * @param {{ start: number, end: number, blocks: any[] }} group
      */
     const fetchGroup = async group=>{
-        const twice = refetchedIn(group, bundle, has);
-        refetched.blocks += twice.blocks;
-        refetched.bytes += twice.bytes;
-        const span = group.end - group.start;
-        ranges.requests++;
-        ranges.bytes += span;
-        // A file on this device is the only copy of the bottle: read again, a
-        // block is the same bytes, and nothing could bring a good one, so its
-        // blocks are taken as they are. Checked, a game whose files outgrew the
-        // block cache had the engine's thread computing the same blocks'
-        // checksums over and over while its reads waited.
-        const whole = await fetchRange(group.start, span, spec.local === true ? undefined : bytes=>{
-            for (const block of group.blocks)
+        const landings = group.blocks.map(block=>{
+            const { codec, length, crc } = bundle.block(block.index);
+            if (codec === Codec.STORED && block.packed !== length)
             {
-                const expected = bundle.block(block.index).crc;
-                if (expected === null)
+                // The bundle is wrong, not the read: a short block would
+                // otherwise be handed out as zeroes.
+                throw new Error(`Block ${block.index} of this bundle is stored in `
+                    + `${block.packed} bytes, not ${length}`);
+            }
+            return { block, codec, length, crc, wanted: waitedOn.has(block.index),
+                /** @type {Uint8Array | null} */ room: null, held: false, done: false,
+                /** @type {Uint8Array | null} */ into: null };
+        });
+        try
+        {
+            for (const one of landings)
+            {
+                const { block } = one;
+                one.room = block.elsewhere === true ? null : cache.room(block.index, one.length);
+                if (one.room === null && !one.wanted)
                 {
                     continue;
                 }
-                const at = block.offset - group.start;
-                const found = crc32(bytes.subarray(at, at + block.packed));
-                if (found !== expected)
+                if (one.codec === Codec.STORED)
                 {
-                    return `block ${block.index} arrived damaged `
-                        + `(checksum ${found}, expected ${expected})`;
+                    one.into = one.room ?? new Uint8Array(one.length);
+                    continue;
+                }
+                // The platform's inflate takes no view of shared memory and would
+                // copy one: a deflated block's packed bytes are an array of the
+                // block's own, the platform's to read. zstd reads them in place.
+                const packed = one.codec === Codec.ZSTD
+                    ? cache.packed(block.index, block.packed) : null;
+                one.held = packed !== null;
+                one.into = packed ?? new Uint8Array(block.packed);
+            }
+            if (landings.every(one=>one.into === null))
+            {
+                return;
+            }
+            /** @type {import('../bundle-fetch.js').Places} */
+            const places = [];
+            let at = group.start;
+            for (const { block, into } of landings)
+            {
+                if (block.offset > at)
+                {
+                    places.push(block.offset - at);
+                }
+                places.push(into ?? block.packed);
+                at = block.offset + block.packed;
+            }
+            const twice = refetchedIn(group, bundle, has);
+            refetched.blocks += twice.blocks;
+            refetched.bytes += twice.bytes;
+            ranges.requests++;
+            ranges.bytes += group.end - group.start;
+            // A file on this device is the only copy of the bottle: read again, a
+            // block is the same bytes, and nothing could bring a good one, so its
+            // blocks are taken as they are. Checked, a game whose files outgrew the
+            // block cache had the engine's thread computing the same blocks'
+            // checksums over and over while its reads waited.
+            await fetchInto(group.start, places, spec.local === true ? undefined : ()=>{
+                for (const { block, crc, into } of landings)
+                {
+                    const found = into === null || crc === null ? crc : crc32(into);
+                    if (found !== crc)
+                    {
+                        return `block ${block.index} arrived damaged `
+                            + `(checksum ${found}, expected ${crc})`;
+                    }
+                }
+                return null;
+            });
+
+            for (const one of landings)
+            {
+                const { block, into } = one;
+                if (into === null)
+                {
+                    continue;
+                }
+                if (one.codec !== Codec.STORED)
+                {
+                    const bytes = await decode(one.codec, into, one.length, one.room);
+                    if (bytes.length !== one.length)
+                    {
+                        // The bundle or the decoder is wrong, not the read.
+                        throw new Error(`Block ${block.index} of this bundle decoded to `
+                            + `${bytes.length} bytes, not ${one.length}`);
+                    }
+                    keep(one, bytes);
+                    continue;
+                }
+                keep(one, into);
+            }
+        }
+        finally
+        {
+            for (const one of landings)
+            {
+                if (one.room !== null && !one.done)
+                {
+                    cache.abandon(one.block.index);
+                }
+                if (one.held)
+                {
+                    cache.release(one.block.index);
                 }
             }
-            return null;
-        });
-
-        for (const block of group.blocks)
-        {
-            const at = block.offset - group.start;
-            const { codec, length } = bundle.block(block.index);
-            const packed = whole.subarray(at, at + block.packed);
-            // One the cache had no room for is held for the read waiting on
-            // it; one fetched ahead of any read is fetched again when wanted.
-            await cache.fill(block.index, length, async into=>{
-                const bytes = await decode(codec, packed, length, into);
-                if (bytes.length !== length)
-                {
-                    // The bundle or the decoder is wrong, not the read: a short
-                    // block would otherwise be handed out as zeroes.
-                    throw new Error(`Block ${block.index} of this bundle decoded to `
-                        + `${bytes.length} bytes, not ${length}`);
-                }
-                return bytes;
-            }, waitedOn.has(block.index));
         }
+    };
+
+    /**
+     * A block's bytes in, where they landed: its room committed, or, with
+     * none, held for the read waiting on it.
+     *
+     * @param {{ block: any, room: Uint8Array | null, done: boolean }} one
+     * @param {Uint8Array} bytes
+     */
+    const keep = (one, bytes)=>{
+        one.done = true;
+        if (one.room === null)
+        {
+            cache.hold(one.block.index, bytes);
+            return;
+        }
+        // A commit too late (the keeper took the room back) leaves the block
+        // absent: a read that wants it fetches it again.
+        cache.commit(one.block.index);
     };
 
     /** Blocks a read waits on now (`demand`). @type {Set<number>} */
@@ -995,11 +1097,13 @@ async function mountOneBundle(deps){
                 expected.shift();
             }
         }
-        // A file on this device costs a miss no round trip: the read waits for its own
-        // blocks alone, read again rather than waited for inside a wider read under way,
-        // and what is around and ahead of them comes in behind it. Waited for, that was
-        // eight blocks for each one asked, and a game seeking through its films stood
-        // still for all of them at each.
+        // A file on this device costs a miss no round trip: the read asks for its own
+        // blocks alone, and what is around and ahead of them comes in behind it. Waited
+        // for, that was eight blocks for each one asked, and a game seeking through its
+        // films stood still for all of them at each. So one of its blocks already on its
+        // way is read again, but into an array of its own held for the read (`elsewhere`):
+        // its room is the other request's, and a room reserved twice is the second taking
+        // the first's place while its bytes are still arriving.
         const local = spec.local === true;
         const asked = new Set(absent.map(block=>block.index));
         for (const index of asked)
@@ -1008,10 +1112,13 @@ async function mountOneBundle(deps){
         }
         const borrowed = local ? [] : [...new Set(reaching.map(block=>inFlight.get(block.index)))]
             .filter(promise=>promise !== undefined);
-        const own = local ? absent : reaching.filter(block=>!inFlight.has(block.index));
+        const own = local
+            ? absent.map(block=>(inFlight.has(block.index) ? { ...block, elsewhere: true } : block))
+            : reaching.filter(block=>!inFlight.has(block.index));
+        const owned = own.filter(block=>block.elsewhere !== true);
         waiting++;
         const request = inParallel(groupBlocks(own), MAX_CONCURRENT_REQUESTS, fetchGroup);
-        for (const block of own)
+        for (const block of owned)
         {
             inFlight.set(block.index, request);
         }
@@ -1043,7 +1150,7 @@ async function mountOneBundle(deps){
         finally
         {
             waiting--;
-            for (const block of own)
+            for (const block of owned)
             {
                 inFlight.delete(block.index);
             }

@@ -11,12 +11,15 @@
  * WAVs through a stream. An engine that finds no such driver may refuse to
  * start its sound at all, the uncompressed effects included.
  *
- * Decoding is minimp3's, a frame at a time through one decoder per stream,
- * so the bit reservoir carries from frame to frame.
+ * A stream decodes in place: each frame from the program's source buffer
+ * where it lies, into a region of guest memory the stream owns, and from
+ * there into the program's destination. Held between calls, in the guest, is
+ * only what the calls leave over: a frame cut at the source's end, frames
+ * whose samples did not fit, and the samples of one frame.
  */
 
 import { scanFrames, id3Length } from './mp3.js';
-import { createMinimp3Decoder } from './minimp3.js';
+import { decodeLayer3Frame, resetLayer3, LAYER3_STATE_BYTES } from './layer3.js';
 
 const WAVE_FORMAT_PCM = 1;
 const WAVE_FORMAT_MPEGLAYER3 = 0x55;
@@ -28,6 +31,17 @@ const MPEGLAYER3_ID_MPEG = 1;
 const MPEGLAYER3_FLAG_PADDING_OFF = 2;
 /** The decoder delay the Windows codec states for its formats. */
 const CODEC_DELAY = 1393;
+
+/** The most samples one frame holds: MPEG-1, two channels. */
+const FRAME_SAMPLES = 1152 * 2;
+/**
+ * A stream's region: one frame's samples, the decoder's state, and room for
+ * what a call leaves over; aligned to its size, so it lies whole in one of
+ * the guest's 64 KiB frames and its views are the bytes themselves.
+ */
+const REGION_BYTES = 0x8000;
+const STATE_AT = FRAME_SAMPLES * 2;
+const PENDING_AT = STATE_AT + LAYER3_STATE_BYTES;
 
 /** Samples per channel a frame carries: MPEG-1 rates, and the halved ones after it. */
 /** @param {number} rate */
@@ -70,10 +84,21 @@ function listFormats(){
 }
 
 /**
+ * @typedef {Object} Mp3AcmHost
+ * @property {(address: number, length: number) => Uint8Array} window
+ *           The guest's bytes in place, valid until guest code runs again.
+ * @property {(address: number, bytes: Uint8Array) => void} writeBytes
+ * @property {(bytes: number, alignment?: number) => number} allocate
+ * @property {(address: number) => void} free
+ * @property {(text: string) => void} [lose]  something the program made that did not happen
+ */
+
+/**
+ * @param {Mp3AcmHost} host
  * @returns {import('../../win32/msacm32/functions.js').AcmCodec}
  */
-export function createMp3AcmCodec(){
-    const decoder = createMinimp3Decoder();
+export function createMp3AcmCodec(host){
+    const { window, writeBytes, allocate, free } = host;
     return {
         tag: WAVE_FORMAT_MPEGLAYER3,
         short: 'MPEG Layer-3 Codec',
@@ -90,11 +115,6 @@ export function createMp3AcmCodec(){
             && from.rate > 0 && to.rate === from.rate && to.channels === from.channels
             && (from.channels === 1 || from.channels === 2),
         open(from){
-            /** @type {Int16Array[]} */
-            const decoded = [];
-            const stream = decoder.open({ version: from.rate >= 32000 ? 1 : 2, bitrate: 0,
-                sampleRate: from.rate, channels: from.channels, length: 0,
-                samples: samplesPerFrame(from.rate) }, pcm=>decoded.push(pcm), ()=>{});
             const frameOutput = samplesPerFrame(from.rate) * from.channels * 2;
             // A frame's size, from the format's block size or its byte rate.
             const declared = from.extra && from.extra.length >= MPEGLAYER3.SIZE
@@ -102,53 +122,108 @@ export function createMp3AcmCodec(){
                     .getUint16(MPEGLAYER3.nBlockSize, true) : 0;
             const frameBytes = Math.max(1, declared || Math.floor(
                 samplesPerFrame(from.rate) * (from.averageBytes ?? 0) / from.rate) || 1);
-            let first = true;
-            // As the Windows codec: every byte handed in is taken, a cut frame
-            // waits here for the rest of itself, and decoded samples that do
-            // not fit the room wait for the next call. A streaming caller
-            // that never reads cbSrcLengthUsed refills from where its file
-            // read left off, and bytes handed back to it are lost.
-            let pending = new Uint8Array(0);
-            let owed = new Uint8Array(0);
+
+            const region = allocate(REGION_BYTES, REGION_BYTES);
+            resetLayer3(window(region + STATE_AT, LAYER3_STATE_BYTES));
+            /** Where what a call leaves over is held, how much room that has, and how much is there. */
+            let pendingAt = region + PENDING_AT;
+            let pendingRoom = REGION_BYTES - PENDING_AT;
+            let pendingLength = 0;
+            /** The last frame's samples in the region, in bytes, and how many are handed over. */
+            let samplesLength = 0;
+            let samplesGiven = 0;
+            /** Bytes of an ID3 tag at the stream's front still to drop; -1 before the first call. */
+            let tag = -1;
+
+            /** @param {number} length */
+            const holdRoom = length=>{
+                if (length <= pendingRoom)
+                {
+                    return;
+                }
+                // ponytail: grows to the most a caller hands in beyond its
+                // destination's room, and stays so until the stream closes.
+                const room = 2 ** Math.ceil(Math.log2(length));
+                const grown = allocate(room);
+                writeBytes(grown, window(pendingAt, pendingLength));
+                if (pendingAt !== region + PENDING_AT)
+                {
+                    free(pendingAt);
+                }
+                pendingAt = grown;
+                pendingRoom = room;
+            };
+
             return {
-                convert(source, room){
-                    const joined = new Uint8Array(pending.length + source.length);
-                    joined.set(pending);
-                    joined.set(source, pending.length);
-                    const start = first ? id3Length(joined) : 0;
-                    first = false;
-                    const { frames, next } = scanFrames(joined, start, joined.length, true);
-                    /** @type {Uint8Array[]} */
-                    const parts = [owed];
-                    let length = owed.length;
-                    for (const frame of frames)
-                    {
-                        const whole = frame.header.samples * frame.header.channels * 2;
-                        decoded.length = 0;
-                        stream.feed(
-                            joined.subarray(frame.offset, frame.offset + frame.header.length),
-                            frame.header);
-                        for (const pcm of decoded)
+                // As the Windows codec: every byte handed in is taken, a cut
+                // frame waits here for the rest of itself, and decoded samples
+                // that do not fit the room wait for the next call. A streaming
+                // caller that never reads cbSrcLengthUsed refills from where
+                // its file read left off, and bytes handed back to it are lost.
+                convert(sourceAt, sourceLength, destinationAt, room){
+                    let produced = 0;
+                    /** What the last frame decoded still holds, as the room allows. */
+                    const handOver = ()=>{
+                        const count = Math.min(samplesLength - samplesGiven, room - produced);
+                        if (count > 0)
                         {
-                            const bytes = new Uint8Array(pcm.buffer, pcm.byteOffset,
-                                Math.min(whole, pcm.length * 2));
-                            parts.push(bytes);
-                            length += bytes.length;
+                            writeBytes(destinationAt + produced,
+                                window(region + samplesGiven, count));
+                            samplesGiven += count;
+                            produced += count;
                         }
-                    }
-                    pending = joined.slice(frames.length > 0
-                        ? frames[frames.length - 1].offset + frames[frames.length - 1].header.length
-                        : Math.max(start, next));
-                    const all = new Uint8Array(length);
-                    let at = 0;
-                    for (const part of parts)
+                    };
+                    handOver();
+
+                    if (tag < 0)
                     {
-                        all.set(part, at);
-                        at += part.length;
+                        tag = id3Length(window(sourceAt, Math.min(sourceLength, 10)));
                     }
-                    const output = all.slice(0, Math.min(room, length));
-                    owed = all.slice(output.length);
-                    return { consumed: source.length, output };
+                    const skip = Math.min(tag, sourceLength);
+                    tag -= skip;
+                    // The source where it lies, unless something waits from
+                    // before it: then the source goes after that.
+                    let workAt = sourceAt + skip;
+                    let workLength = sourceLength - skip;
+                    if (pendingLength > 0)
+                    {
+                        holdRoom(pendingLength + workLength);
+                        writeBytes(pendingAt + pendingLength, window(workAt, workLength));
+                        pendingLength += workLength;
+                        workAt = pendingAt;
+                        workLength = pendingLength;
+                    }
+                    const work = window(workAt, workLength);
+                    const { frames, next } = scanFrames(work, 0, workLength, true);
+                    let used = frames.length > 0 ? 0 : next;
+                    for (const { offset, header } of frames)
+                    {
+                        if (produced >= room)
+                        {
+                            break;
+                        }
+                        const pcm = window(region, FRAME_SAMPLES * 2);
+                        if (!decodeLayer3Frame(window(region + STATE_AT, LAYER3_STATE_BYTES),
+                            work.subarray(offset, offset + header.length),
+                            new Int16Array(pcm.buffer, pcm.byteOffset, FRAME_SAMPLES)))
+                        {
+                            host.lose?.('a frame decoded as silence: its main data reaches back'
+                                + ' past what is held, or its code is broken');
+                        }
+                        samplesLength = header.samples * header.channels * 2;
+                        samplesGiven = 0;
+                        handOver();
+                        used = offset + header.length;
+                    }
+                    // What is left of the work waits for the next call.
+                    const left = workLength - used;
+                    if (workAt !== pendingAt)
+                    {
+                        holdRoom(left);
+                    }
+                    writeBytes(pendingAt, window(workAt + used, left));
+                    pendingLength = left;
+                    return { consumed: sourceLength, produced };
                 },
                 // From the source, room for every frame it can start; from the
                 // destination, the whole frames that fit in it. A caller that
@@ -159,6 +234,13 @@ export function createMp3AcmCodec(){
                 size: (bytes, toDestination)=>(toDestination
                     ? Math.ceil(bytes / frameBytes) * frameOutput
                     : Math.floor(bytes / frameOutput) * frameBytes),
+                close(){
+                    if (pendingAt !== region + PENDING_AT)
+                    {
+                        free(pendingAt);
+                    }
+                    free(region);
+                },
             };
         },
     };

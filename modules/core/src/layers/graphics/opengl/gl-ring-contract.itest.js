@@ -37,6 +37,7 @@ import { commandCode } from '../seam/routines/command.js';
 import { GL_COMMANDS } from './commands.js';
 import { createOpengl } from './exports.js';
 import { GL } from './constants.js';
+import { roomy } from '../../cache/testing.fixture.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
 import { portThrough } from '../../memory/pointers.fixture.js';
 
@@ -196,6 +197,7 @@ const pair = processor=>{
         const opengl = createOpengl({
             guest: portThrough((at, length)=>host.readPhysical(at >>> 0, length),
                 (at, bytes)=>host.writePhysical(at >>> 0, bytes)),
+            holds: roomy.api.hold,
             screen: ()=>({ width: SIDE, height: SIDE }),
             currentThread: ()=>calling.thread + 1,
             currentTeb: routines ? ()=>TEBS[calling.thread] : undefined,

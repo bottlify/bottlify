@@ -885,3 +885,41 @@ test('a string is decoded where it lies in shared memory, ANSI and UTF-16, with 
     }
     assert.equal(copies, 0, 'nothing copied out to be decoded');
 });
+
+test('a copy inside guest memory moves as memmove, both ways, across frames, by the write path',
+    ()=>{
+        const raw = machineMemory(0x40000);
+        const regions = createRegionMap();
+        regions.register({
+            name: 'data', base: 0x8000, size: 0x30000,
+            kind: RegionKind.THUNK_DATA, access: Access.READ_WRITE,
+        });
+        const accessors = createAccessors({ raw, regions });
+        /**
+         * What memmove leaves, from a plain copy of the bytes.
+         * @param {number} to @param {number} from @param {number} length
+         */
+        const expected = (to, from, length)=>{
+            const after = raw.bytes.slice();
+            after.copyWithin(to, from, from + length);
+            return after;
+        };
+        for (const [to, from, length] of [
+            [0x1fff0, 0xff00, 0x10200],
+            [0xfff8, 0x10000, 0x10100],
+            [0x9000, 0x20000, 0x800],
+        ])
+        {
+            for (let at = 0x8000; at < 0x38000; at++)
+            {
+                raw.bytes[at] = (at * 7 + (at >>> 8)) & 0xff;
+            }
+            const want = expected(to, from, length);
+            raw.took.length = 0;
+            accessors.copyBytes(to, from, length);
+            assert.ok(raw.bytes.every((byte, at)=>byte === want[at]),
+                `a copy of 0x${length.toString(16)} from 0x${from.toString(16)}`
+                + ` to 0x${to.toString(16)}`);
+            assert.ok(raw.took.length > 0, 'written through the write path');
+        }
+    });

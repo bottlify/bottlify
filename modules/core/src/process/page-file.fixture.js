@@ -16,6 +16,10 @@ import { createPageFile } from '../layers/filesystem/internal/page-file.js';
 import { pieceSpace } from '../layers/filesystem/internal/page-space.fixture.js';
 import { cacheSpace } from '../layers/cache/module.js';
 
-export async function testPageFile(){
-    return createPageFile((await pieceSpace(cacheSpace, { budget: 256 << 20 })).space);
+/**
+ * @param {{ budget?: number, segmentBytes?: number, disk?: boolean }} [cache]  the cache's,
+ *     a quarter of a gibibyte with a disk by default
+ */
+export async function testPageFile(cache = {}){
+    return createPageFile((await pieceSpace(cacheSpace, { budget: 256 << 20, ...cache })).space);
 }

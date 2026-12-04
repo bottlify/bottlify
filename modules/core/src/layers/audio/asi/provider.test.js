@@ -7,6 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMp3Provider, PROVIDER_LIBRARY, ATTRIB } from './provider.js';
+import { decodeLayer3Frame, LAYER3_STATE_BYTES } from './layer3.js';
+import { makeStream } from './layer3-frames.fixture.js';
 
 const RIB_HANDLE = 0x7100;
 const RIB_REGISTER = 0x7200;
@@ -35,12 +37,22 @@ function mp3Stream(count){
 }
 
 /**
- * A flat guest, a sound library that records what the provider tells it and
- * answers a fetch a chunk at a time, and a decoder that turns every frame into
- * samples carrying the frame's index -- when the test lets it.
+ * Stands in for the decoder over `mp3Stream`'s frames: every sample of a
+ * frame is the frame's own fill byte, its index plus one.
  *
- * @param {{ file?: Uint8Array, chunk?: number, open?: import('./mp3.js').Decoder['open'],
- *     held?: boolean, slowFetch?: boolean, high?: number }} [options]
+ * @type {typeof decodeLayer3Frame}
+ */
+const stamp = (_state, frame, pcm)=>{
+    pcm.fill(frame[4], 0, 1152 * 2);
+    return true;
+};
+
+/**
+ * A flat guest, and a sound library that records what the provider tells it
+ * and answers a fetch a chunk at a time.
+ *
+ * @param {{ file?: Uint8Array, chunk?: number, decode?: typeof decodeLayer3Frame | null,
+ *     slowFetch?: boolean, high?: number }} [options]
  */
 function fixture(options = {}){
     const bytes = new Uint8Array(0x100000);
@@ -56,58 +68,29 @@ function fixture(options = {}){
     /** @type {Map<string, number>} */
     const exports = new Map();
     let nextExport = EXPORTS_AT;
-
-    /** Frames fed and not yet turned into samples. */
-    /** @type {{ header: import('./mp3.js').FrameHeader, index: number }[]} */
-    const pending = [];
-    let fedCount = 0;
-    /** @type {((samples: Int16Array) => void) | null} */
-    let emit = null;
-    let flushed = false;
-    let closed = false;
-    // Held back, a fed frame comes out only when the test releases it.
-    const held = options.held ?? false;
-    /** @type {import('./mp3.js').Decoder['open']} */
-    const open = options.open ?? ((header, onPcm)=>{
-        emit = onPcm;
-        return {
-            feed: (_bytes, frame)=>{
-                pending.push({ header: frame, index: fedCount++ });
-                if (!held)
-                {
-                    release(1);
-                }
-            },
-            flush: ()=>{
-                flushed = true;
-                release(Infinity);
-                return Promise.resolve();
-            },
-            close: ()=>{
-                closed = true;
-            },
-        };
-    });
-    /** Lets the decoder turn up to `count` fed frames into samples. */
-    const release = (/** @type {number} */ count)=>{
-        while (pending.length > 0 && count-- > 0)
-        {
-            const { header, index } = /** @type {any} */ (pending.shift());
-            emit?.(new Int16Array(header.samples * header.channels).fill(index + 1));
-        }
-    };
+    /** @type {[number, number][]} */
+    const allocations = [];
+    /** @type {number[]} */
+    const freed = [];
+    /** @type {string[]} */
+    const losses = [];
+    let decodes = 0;
+    const decode = options.decode === null ? undefined : options.decode ?? stamp;
 
     // A 64-bit program's data past 4 GiB (`options.high`) is these same bytes.
     const below = (/** @type {number} */ address)=>(options.high !== undefined
         && address >= options.high ? address - options.high : address);
     const provider = createMp3Provider({
-        readMemory: (address, length)=>bytes.subarray(below(address), below(address) + length),
+        readMemory: (address, length)=>bytes.slice(below(address), below(address) + length),
+        window: (address, length)=>bytes.subarray(below(address), below(address) + length),
         writeMemory: (address, data)=>bytes.set(data, below(address)),
-        allocate: size=>{
-            const address = nextAddress;
-            nextAddress += (size + 0xf) & ~0xf;
+        allocate: (size, alignment = 16)=>{
+            const address = Math.ceil(nextAddress / alignment) * alignment;
+            nextAddress = address + size;
+            allocations.push([size, alignment]);
             return address;
         },
+        free: address=>freed.push(address),
         callGuest: (entry, args, thread)=>{
             calls.push({ entry, args, thread });
             if (entry === RIB_HANDLE)
@@ -149,23 +132,24 @@ function fixture(options = {}){
             }
             return /** @type {number} */ (exports.get(name));
         },
-        decoder: { open },
+        decode: decode && ((state, frame, pcm)=>{
+            decodes++;
+            return decode(state, frame, pcm);
+        }),
+        lose: text=>losses.push(text),
     });
     /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any }>} */
     const table = provider.libraries[PROVIDER_LIBRARY];
 
     return {
-        bytes, view, calls, provider, table, exports, file,
+        bytes, view, calls, provider, table, exports, file, allocations, freed, losses,
         fetches: ()=>calls.filter(call=>call.entry === FETCH)
             .map(call=>[call.args[2], call.args[3]]),
         /** Repositions the library's stream, as it does itself before a seek. */
         reposition: (/** @type {number} */ at)=>{
             fileAt = at;
         },
-        release,
-        fed: ()=>fedCount,
-        flushed: ()=>flushed,
-        closed: ()=>closed,
+        decoded: ()=>decodes,
         /** @param {string} name @param {number[]} args */
         call: (name, args)=>table[name].handler(args),
         /** @param {number} address */
@@ -265,7 +249,7 @@ test('opening a stream reads until its first frame and describes it', async()=>{
     assert.deepEqual(f.fetches(), [[10, -1], [417 + 4 - 10, -1]],
         'the size of a tag header, then the first frame and the header that confirms it');
     assert.equal(f.calls.find(call=>call.entry === FETCH)?.args[0], 0x55, 'the user word');
-    assert.equal(f.fed(), 1, 'nothing past the first frame is read');
+    assert.equal(f.decoded(), 0, 'nothing is decoded before it is asked for');
 
     const attribute = (/** @type {number} */ which)=>f.call('ASI_stream_attribute', [handle, which]);
     assert.equal(attribute(ATTRIB.INPUT_BIT_RATE), 128000);
@@ -284,36 +268,23 @@ test('opening a stream reads until its first frame and describes it', async()=>{
 
 test('the rest of a stream is read as samples are asked for, continuing each time', async()=>{
     const file = mp3Stream(40); // 16680 bytes: five chunks of 4096
-    const f = fixture({ file, held: true });
-    // Opening waits for the lead to be decoded out of the first chunk.
-    const opening = f.call('ASI_stream_open', [1, FETCH, 4096]);
-    await new Promise(resolve=>setImmediate(resolve));
-    f.release(8);
-    const handle = await opening;
+    const f = fixture({ file });
+    const handle = await f.call('ASI_stream_open', [1, FETCH, 4096]);
     const buffer = 0x80000;
     const perFrame = 1152 * 2 * 2;
 
-    // Nine frames fit the first chunk; asking for twelve reads on, and waits
-    // for the decoder to catch up rather than answering short.
+    // Past what is read: the request reads on rather than answering short.
     const pending = f.call('ASI_stream_process', [handle, buffer, perFrame * 12]);
     assert.ok(pending instanceof Promise);
-    await new Promise(resolve=>setImmediate(resolve));
-    assert.ok(f.fed() >= 12, `fed ${f.fed()} frames to cover the request`);
-    f.release(12);
     assert.equal(await pending, perFrame * 12);
     assert.equal(f.view.getInt16(buffer, true), 1);
     assert.equal(f.view.getInt16(buffer + perFrame * 11, true), 12);
     assert.ok(f.fetches().every(([, offset])=>offset === -1),
         'no read names an offset: the library serves sequentially');
 
-    // Everything else: the reads reach the end, the decoder is flushed, and the
-    // stream ends with a zero.
-    f.release(Infinity);
-    const rest = f.call('ASI_stream_process', [handle, buffer, perFrame * 100]);
-    await new Promise(resolve=>setImmediate(resolve));
-    f.release(Infinity);
-    assert.equal(await rest, perFrame * 28);
-    assert.ok(f.flushed(), 'input spent: the decoder was flushed');
+    // Everything else: the reads reach the end and the stream ends with a zero.
+    assert.equal(await f.call('ASI_stream_process', [handle, buffer, perFrame * 100]),
+        perFrame * 28);
     assert.equal(f.call('ASI_stream_process', [handle, buffer, perFrame]), 0);
     assert.equal(f.call('ASI_stream_attribute', [handle, ATTRIB.PERCENT_DONE]), 97,
         'against what was read, since the size word was not the stream');
@@ -321,49 +292,7 @@ test('the rest of a stream is read as samples are asked for, continuing each tim
     assert.equal(f.provider.diagnostics().samplesOut, 40 * 1152 * 2);
 });
 
-test('a lead is decoded before a stream is handed over, and requests come out of it', async()=>{
-    const file = mp3Stream(40);
-    const f = fixture({ file, held: true });
-    const buffer = 0x80000;
-    const perFrame = 1152 * 2 * 2;
-
-    // The first frame has not come back, so the decoder answers later: the
-    // open reads a lead of eight and waits for it, once, rather than every
-    // request waiting.
-    const opening = f.call('ASI_stream_open', [1, FETCH, 4096]);
-    await new Promise(resolve=>setImmediate(resolve));
-    assert.equal(f.fed(), 8);
-    let opened = false;
-    opening.then(()=>{
-        opened = true;
-    });
-    f.release(7);
-    await new Promise(resolve=>setImmediate(resolve));
-    assert.equal(opened, false, 'seven of eight is not the lead');
-    f.release(1);
-    const handle = await opening;
-    assert.equal(f.provider.streams().get(handle)?.decoded, 8 * 1152 * 2);
-
-    // Answered at once, without a promise, for as long as the lead covers it.
-    assert.equal(f.call('ASI_stream_process', [handle, buffer, perFrame * 3]), perFrame * 3);
-    assert.equal(f.view.getInt16(buffer, true), 1);
-    assert.equal(f.call('ASI_stream_process', [handle, buffer, perFrame * 5]), perFrame * 5);
-    assert.equal(f.view.getInt16(buffer + perFrame * 4, true), 8);
-    assert.equal(f.provider.diagnostics().waits, 0);
-
-    // Past the lead the request waits -- and the read that answers it runs a
-    // lead ahead of the request, so the wait that follows restores it.
-    const pending = f.call('ASI_stream_process', [handle, buffer, perFrame * 2]);
-    assert.ok(pending instanceof Promise);
-    await new Promise(resolve=>setImmediate(resolve));
-    assert.ok(f.fed() >= 8 + 2 + 8, `fed ${f.fed()}: the request and a lead past it`);
-    f.release(Infinity);
-    assert.equal(await pending, perFrame * 2);
-    assert.equal(f.view.getInt16(buffer, true), 9);
-    assert.equal(f.provider.diagnostics().waits, 1);
-});
-
-test('a request the decoder has already answered is answered at once', async()=>{
+test('a request the window already holds is answered at once', async()=>{
     const f = fixture();
     const handle = await f.call('ASI_stream_open', [1, FETCH, f.file.length]);
     const buffer = 0x80000;
@@ -378,54 +307,113 @@ test('a request the decoder has already answered is answered at once', async()=>
     assert.equal(f.call('ASI_stream_process', [handle, buffer, perFrame / 2]), perFrame / 2);
     assert.equal(f.view.getInt16(buffer, true), 2);
     assert.equal(f.call('ASI_stream_attribute', [handle, ATTRIB.PERCENT_DONE]), 25);
-    assert.equal(f.provider.diagnostics().waits, 0);
 });
 
-test('seeking names a byte of the input, and lands on the frame that holds it', async()=>{
+test('seeking names a byte the library now serves from, and decoding starts over there', async()=>{
     const f = fixture();
     const handle = await f.call('ASI_stream_open', [1, FETCH, f.file.length]);
     const buffer = 0x80000;
     const perFrame = 1152 * 2 * 2;
     assert.equal(await f.call('ASI_stream_process', [handle, buffer, perFrame * 4]), perFrame * 4);
+    // The library moves its stream to the byte named before it seeks the
+    // provider: what it serves next starts there.
+    f.reposition(417 * 2 + 5);
     assert.equal(await f.call('ASI_stream_seek', [handle, 417 * 2 + 5]), 0);
-    assert.equal(f.call('ASI_stream_process', [handle, buffer, perFrame]), perFrame);
+    assert.equal(await f.call('ASI_stream_process', [handle, buffer, perFrame]), perFrame);
     assert.equal(f.view.getInt16(buffer, true), 4, 'the frame after the byte named');
-    assert.equal(await f.call('ASI_stream_seek', [handle, -1]), 0, 'a reset with nothing to reset');
+    assert.equal(f.call('ASI_stream_attribute', [handle, ATTRIB.POSITION]), 417 * 3);
+    assert.equal(await f.call('ASI_stream_seek', [handle, -1]), 0,
+        'the decoder reset, nothing else');
+    f.reposition(0);
     assert.equal(await f.call('ASI_stream_seek', [handle, 0]), 0);
-    assert.equal(f.call('ASI_stream_process', [handle, buffer, perFrame]), perFrame);
+    assert.equal(await f.call('ASI_stream_process', [handle, buffer, perFrame]), perFrame);
     assert.equal(f.view.getInt16(buffer, true), 1);
     assert.equal(f.call('ASI_stream_close', [handle]), 0);
-    assert.ok(f.closed());
     assert.equal(f.call('ASI_stream_process', [handle, buffer, perFrame]), 0, 'closed');
     assert.equal(f.provider.diagnostics().open, 0);
+    assert.equal(f.freed.length, 1, 'its region went back');
 });
 
-test('a seek past what is held continues from the byte named; back to the start replays', async()=>{
+test('a seek past what is read continues from the byte named; back to the start replays', async()=>{
     const file = mp3Stream(40);
     const f = fixture({ file });
     const handle = await f.call('ASI_stream_open', [1, FETCH, file.length]);
-    // The library has moved its stream to the byte named before asking, and
-    // serves from there: the bytes between are never seen.
     f.reposition(417 * 30);
     assert.equal(f.call('ASI_stream_seek', [handle, 417 * 30]), 0);
     const buffer = 0x80000;
-    const pending = f.call('ASI_stream_process', [handle, buffer, 1152 * 4]);
-    assert.equal(await pending, 1152 * 4);
-    // The second frame fed, and it is the one at the byte named.
-    assert.equal(f.view.getInt16(buffer, true), 2);
-    assert.equal(f.provider.streams().get(1)?.frames[1]?.offset, 417 * 30);
+    assert.equal(await f.call('ASI_stream_process', [handle, buffer, 1152 * 4]), 1152 * 4);
+    assert.equal(f.view.getInt16(buffer, true), 31, 'the frame at the byte named');
     assert.ok(f.fetches().every(([, offset])=>offset === -1), 'every read continued');
-    // To the end, then back to the start: what is held replays, and the bytes
-    // the library serves again are dropped rather than appended.
+    // To the end, then back to the start: the library serves the stream
+    // again and it is decoded again, every frame of it once.
     assert.equal(await f.call('ASI_stream_process', [handle, buffer, 1152 * 4 * 60]), 1152 * 4 * 9);
-    const held = f.provider.streams().get(1)?.frames.length;
     f.reposition(0);
     assert.equal(f.call('ASI_stream_seek', [handle, 0]), 0);
-    assert.equal(f.call('ASI_stream_process', [handle, buffer, 1152 * 4]), 1152 * 4);
+    assert.equal(await f.call('ASI_stream_process', [handle, buffer, 1152 * 4]), 1152 * 4);
     assert.equal(f.view.getInt16(buffer, true), 1);
     assert.equal(await f.call('ASI_stream_process', [handle, buffer, 1152 * 4 * 60]),
-        1152 * 4 * ((held ?? 0) - 1));
-    assert.equal(f.provider.streams().get(1)?.frames.length, held, 'no frame twice');
+        1152 * 4 * 39);
+    assert.equal(f.view.getInt16(buffer + 1152 * 4 * 38, true), 40);
+});
+
+test('a stream holds one region in the guest, sized and aligned to lie in one frame, and nothing'
+    + ' that grows with it', async()=>{
+    const file = mp3Stream(400);
+    const f = fixture({ file });
+    const handle = await f.call('ASI_stream_open', [1, FETCH, 4096]);
+    const before = f.allocations.length;
+    const buffer = 0x80000;
+    let taken = 0;
+    for (;;)
+    {
+        const count = await f.call('ASI_stream_process', [handle, buffer, 4608]);
+        taken += count;
+        if (count < 4608)
+        {
+            break;
+        }
+    }
+    assert.equal(taken, 400 * 4608);
+    assert.equal(f.allocations.length, before, 'nothing allocated while it played');
+    const region = f.allocations.find(([size])=>size === 0x8000);
+    assert.deepEqual(region, [0x8000, 0x8000], 'one 32 KiB region on a 32 KiB boundary');
+    const [stream] = f.provider.diagnostics().streams;
+    assert.equal(stream.held, 0x8000);
+    assert.equal(stream.frames, 400);
+});
+
+test('the stream decodes in place what the decoder decodes from the frames themselves', async()=>{
+    const frames = makeStream({ version: 3, rate: 0, mode: 1, extension: 2, kind: 'long' }, 11, 6);
+    const file = new Uint8Array(frames.reduce((sum, { frame })=>sum + frame.length, 0));
+    let at = 0;
+    for (const { frame } of frames)
+    {
+        file.set(frame, at);
+        at += frame.length;
+    }
+    const f = fixture({ file, decode: null, chunk: 300 });
+    const handle = await f.call('ASI_stream_open', [1, FETCH, file.length]);
+    const buffer = 0x80000;
+    assert.equal(await f.call('ASI_stream_process', [handle, buffer, 6 * 4608]), 6 * 4608);
+    const state = new Uint8Array(LAYER3_STATE_BYTES);
+    const expected = new Int16Array(6 * 2304);
+    frames.forEach(({ frame }, index)=>{
+        decodeLayer3Frame(state, frame, expected.subarray(index * 2304, (index + 1) * 2304));
+    });
+    assert.deepEqual(new Int16Array(f.bytes.buffer, buffer, 6 * 2304), expected);
+    assert.deepEqual(f.losses, []);
+});
+
+test('a frame decoded as silence is a loss, said and counted', async()=>{
+    const f = fixture({ decode: (_state, frame, pcm)=>{
+        pcm.fill(0, 0, 2304);
+        return frame[4] !== 2;
+    } });
+    const handle = await f.call('ASI_stream_open', [1, FETCH, f.file.length]);
+    assert.equal(await f.call('ASI_stream_process', [handle, 0x80000, 4 * 4608]), 4 * 4608);
+    assert.equal(f.losses.length, 1);
+    assert.match(f.losses[0], /silence/);
+    assert.equal(f.provider.diagnostics().streams[0].silent, 1);
 });
 
 test('a preference is kept and its previous value returned', async()=>{
@@ -459,78 +447,18 @@ test('a 64-bit program\'s preference past 4 GiB is read where it is', async()=>{
     assert.equal(f.call('ASI_stream_attribute', [handle, rate]), 22050);
 });
 
-test('a stream with no frames in it does not open, and says why', async()=>{
+test('a stream with no frames in it does not open, says why, and gives its region back', async()=>{
     const f = fixture({ file: new Uint8Array(1000).fill(7) });
     assert.equal(await f.call('ASI_stream_open', [1, FETCH, 1000]), 0);
     assert.equal(f.string(f.call('ASI_error', [])),
         'MPEG audio header not found or is badly formatted');
     assert.equal(f.provider.diagnostics().failedOpens, 1);
-});
-
-test('a decoder that fails ends the stream instead of hanging the caller', async()=>{
-    /** @type {(error: Error) => void} */
-    let failWith = ()=>{};
-    const f = fixture({ open: (_header, _onPcm, onError)=>{
-        failWith = onError;
-        return { feed: ()=>{}, flush: ()=>Promise.resolve(), close: ()=>{} };
-    } });
-    // The open is waiting for its lead when the decoder gives up; it opens
-    // anyway, as a stream that is over, and every request answers zero.
-    const opening = f.call('ASI_stream_open', [1, FETCH, f.file.length]);
-    await new Promise(resolve=>setImmediate(resolve));
-    failWith(new Error('no codec'));
-    const handle = await opening;
-    assert.equal(f.call('ASI_stream_process', [handle, 0x80000, 4608]), 0);
-    assert.match(f.provider.diagnostics().lastError, /no codec/);
-});
-
-test('a platform that cannot open a decoder refuses the stream', async()=>{
-    const f = fixture({ open: ()=>{
-        throw new Error('no MPEG audio decoder on this platform');
-    } });
-    assert.equal(await f.call('ASI_stream_open', [1, FETCH, f.file.length]), 0);
-    assert.match(f.provider.diagnostics().lastError, /no decoder/);
-});
-
-test('a decoder that answers in the call never parks a request', async()=>{
-    const file = mp3Stream(40);
-    let fed = 0;
-    // Shaped like the hosted decoder: the samples for a frame are delivered
-    // inside feed, and nothing is left pending anywhere.
-    const f = fixture({ file, open: (_header, onPcm)=>({
-        feed: (_bytes, frame)=>onPcm(new Int16Array(frame.samples * frame.channels).fill(++fed)),
-        flush: ()=>Promise.resolve(),
-        close: ()=>{},
-    }) });
-    const handle = await f.call('ASI_stream_open', [1, FETCH, 4096]);
-    assert.equal(f.provider.diagnostics().waits, 0, 'the open did not wait for its lead');
-    const buffer = 0x80000;
-    const perFrame = 1152 * 2 * 2;
-
-    // Read for as the request needs it; the decoder answers inside the read.
-    assert.equal(await f.call('ASI_stream_process', [handle, buffer, perFrame * 9]), perFrame * 9);
-    assert.equal(f.view.getInt16(buffer + perFrame * 8, true), 9);
-
-    // Past it: the read through the library's callback is the only thing the
-    // request waits on, and the count comes back whole.
-    assert.equal(await f.call('ASI_stream_process', [handle, buffer, perFrame * 12]),
-        perFrame * 12);
-    assert.equal(f.view.getInt16(buffer, true), 10);
-    assert.equal(f.view.getInt16(buffer + perFrame * 11, true), 21);
-    assert.equal(await f.call('ASI_stream_process', [handle, buffer, perFrame * 100]),
-        perFrame * 19);
-    assert.equal(f.call('ASI_stream_process', [handle, buffer, perFrame]), 0, 'the end');
-    assert.equal(f.provider.diagnostics().waits, 0, 'no request was ever parked on the decoder');
-    assert.equal(f.provider.diagnostics().samplesOut, 40 * 1152 * 2);
+    assert.equal(f.freed.length, 1);
 });
 
 test('requests that overlap on one stream read its input once each, in order', async()=>{
     const file = mp3Stream(60);
-    const f = fixture({ file, slowFetch: true, open: (_header, onPcm)=>({
-        feed: (bytes, frame)=>onPcm(new Int16Array(frame.samples * frame.channels).fill(bytes[8])),
-        flush: ()=>Promise.resolve(),
-        close: ()=>{},
-    }) });
+    const f = fixture({ file, slowFetch: true });
     const handle = await f.call('ASI_stream_open', [1, FETCH, 4096]);
     const perFrame = 1152 * 2 * 2;
     const a = 0x80000;

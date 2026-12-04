@@ -23,6 +23,7 @@ import { GL, PFD, WGL } from './constants.js';
 import { registryArguments } from './extensions.js';
 import { PIXELFORMATDESCRIPTOR, PIXEL_FORMATS, encodePixelFormat } from './pixelformat.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { roomy } from '../../cache/testing.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 
 /** The dword a guest pushes for a GLfloat. @param {number} value */
@@ -99,6 +100,7 @@ function library(options = {}){
         now: options.now,
         waitUntil: options.waitUntil,
         divergence: options.divergence,
+        holds: roomy.api.hold,
     });
     return { box, opengl, presented, presentedFor, table: /** @type {Table} */ (opengl.table) };
 }

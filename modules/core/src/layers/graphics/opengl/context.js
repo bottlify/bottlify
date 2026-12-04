@@ -640,6 +640,13 @@ export function createGlContext(options = {}){
             }
             return options.holds('gl/rgba', length);
         },
+        holdBuffer: length=>{
+            if (!options.holds)
+            {
+                throw new TypeError('a GL context is handed its holds in the run cache');
+            }
+            return options.holds('gl/buffer', length);
+        },
         currentVertex,
         currentAttributes,
         side: {},

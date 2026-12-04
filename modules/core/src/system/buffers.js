@@ -23,8 +23,22 @@
  * and the graphics worker's (`buffers` table), each process worker its own.
  */
 
-/** The smallest buffer listed: a megabyte. */
+/** The smallest buffer listed unless the watch asks for smaller: a megabyte. */
 export const LISTED_BYTES = 0x100000;
+
+/** The smallest buffer this thread lists (`watchBuffers`). */
+let listedBytes = LISTED_BYTES;
+
+/**
+ * The smallest buffer `AppOptions.watchBuffers` asks to list, in bytes: true for a
+ * megabyte, a number for itself; 0 where buffers are not watched.
+ *
+ * @param {boolean | number | undefined} option
+ */
+export function listedFrom(option){
+    return option === true ? LISTED_BYTES
+        : typeof option === 'number' && option > 0 ? option : 0;
+}
 
 /**
  * Who holds a buffer and for what.
@@ -88,7 +102,7 @@ const isShared = made=>{
 
 /** @param {object} made @param {BufferOwner} owner @param {boolean} named @param {string} [site] */
 const record = (made, owner, named, site)=>{
-    if (!watchingBuffers() || lengthOf(made) < LISTED_BYTES
+    if (!watchingBuffers() || lengthOf(made) < listedBytes
         && !(made instanceof WebAssembly.Memory))
     {
         return;
@@ -229,15 +243,16 @@ const TYPED = ['Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Ui
  * constructor. Returns a stop, which puts the constructors back and forgets
  * the list.
  *
- * @param {string} realm
+ * @param {string} realm @param {number} [smallest]  the smallest buffer listed, in bytes
  * @returns {() => void}
  */
-export function watchBuffers(realm){
+export function watchBuffers(realm, smallest = LISTED_BYTES){
     // Watched already: the thread keeps the name it was first given.
     if (state.restore)
     {
         return state.restore;
     }
+    listedBytes = smallest;
     /** @type {(() => void)[]} */
     const undo = [];
     const scope = /** @type {Record<string, any>} */ (globalThis);
@@ -261,7 +276,7 @@ export function watchBuffers(realm){
                 {
                     const buffer = bufferOf(made, args);
                     if (buffer !== null && (buffer instanceof WebAssembly.Memory
-                        || lengthOf(buffer) >= LISTED_BYTES))
+                        || lengthOf(buffer) >= listedBytes))
                     {
                         const site = creationSite();
                         record(buffer, unnamedOwner(site), false, site);
@@ -286,7 +301,7 @@ export function watchBuffers(realm){
         prototype.slice = function slice(/** @type {any[]} */ ...args){
             const made = original.apply(this, args);
             const buffer = made instanceof ArrayBuffer || isShared(made) ? made : made?.buffer;
-            if (naming === 0 && buffer && lengthOf(buffer) >= LISTED_BYTES)
+            if (naming === 0 && buffer && lengthOf(buffer) >= listedBytes)
             {
                 const site = creationSite();
                 record(buffer, { ...unnamedOwner(site), purpose: `unnamed ${what} copy` }, false,
@@ -362,7 +377,7 @@ export function buffersListed(){
     const listed = [];
     for (const [buffer, owner] of held)
     {
-        if (lengthOf(buffer) >= LISTED_BYTES)
+        if (lengthOf(buffer) >= listedBytes)
         {
             listed.push({ realm: state.realm, layer: owner.layer, purpose: owner.purpose,
                 kind: owner.kind ?? null, bytes: lengthOf(buffer), shared: isShared(buffer),
@@ -386,7 +401,7 @@ export function buffersListed(){
             continue;
         }
         // A wasm memory is watched from its start, listed once it is large.
-        if (lengthOf(made) < LISTED_BYTES)
+        if (lengthOf(made) < listedBytes)
         {
             continue;
         }

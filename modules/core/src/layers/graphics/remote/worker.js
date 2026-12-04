@@ -109,7 +109,7 @@ import { createDirect3D10 } from '../d3d10/root.js';
 import { gpuFeaturesOf, gpuLimitsOf } from '../webgpu/features.js';
 import { channelSpace } from '../../cache/module.js';
 import { createScratches } from '../../cache/scratch.js';
-import { watchBuffers } from '../../../system/buffers.js';
+import { listedFrom, watchBuffers } from '../../../system/buffers.js';
 
 /** @type {Record<string, (services: any) => any>} */
 const FACTORIES = { d3d8: createDirect3D8, d3d9: createDirect3D9 };
@@ -936,9 +936,9 @@ export function serveGraphics(scope, deps){
         {
             case 'open':
                 frames = data.frames ?? 'none';
-                if (data.watchBuffers === true)
+                if (listedFrom(data.watchBuffers) > 0)
                 {
-                    watchBuffers('graphics worker');
+                    watchBuffers('graphics worker', listedFrom(data.watchBuffers));
                 }
                 if (data.capture === true && capture === null)
                 {
