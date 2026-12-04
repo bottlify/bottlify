@@ -438,6 +438,33 @@ export async function attachTranslations(path, seed, { level = 9, store = false 
 }
 
 /**
+ * A bundle's bytes out of a file on this disk as `bundle.fetch` asks for them
+ * (`bundle-fetch.js`): each view read where it is, a count passed over.
+ *
+ * @param {import('node:fs/promises').FileHandle} handle
+ * @returns {import('./bundle-fetch.js').BundleFetch}
+ */
+export function fileFetcher(handle){
+    return async(offset, places)=>{
+        let at = offset;
+        for (const place of places)
+        {
+            if (typeof place === 'number')
+            {
+                at += place;
+                continue;
+            }
+            const { bytesRead } = await handle.read(place, 0, place.length, at);
+            if (bytesRead !== place.length)
+            {
+                throw new Error(`short read: ${bytesRead} of ${place.length} bytes at ${at}`);
+            }
+            at += place.length;
+        }
+    };
+}
+
+/**
  * Opens a bundle for reading: the header and the index, and nothing else until
  * something is actually read.
  *

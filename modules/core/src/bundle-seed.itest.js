@@ -24,6 +24,7 @@ import {
 } from './layers/cpu/internal/translation-store.js';
 import { createDirectoryTranslationStore } from './process/directory-translation-store.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
+import { fromRead } from './bundle-fetch.fixture.js';
 
 /**
  * A layer's report from the app's own graph: every graph has module objects of
@@ -86,12 +87,12 @@ async function bundleOf(translations){
         seedSpan,
         ranges,
         /** @param {number} offset @param {number} length */
-        fetch: async(offset, length)=>{
+        fetch: fromRead(async(offset, length)=>{
             ranges.push([offset, length]);
             const buffer = Buffer.alloc(length);
             await handle.read(buffer, 0, length, offset);
             return new Uint8Array(buffer);
-        },
+        }),
         cleanup: async()=>{
             await handle.close();
             await rm(root, { recursive: true, force: true });

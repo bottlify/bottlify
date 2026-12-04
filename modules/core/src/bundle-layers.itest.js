@@ -31,6 +31,7 @@ import { writeBundle } from './bundle-node.js';
 import { fakeOpfs } from './layers/filesystem/internal/opfs.fixture.js';
 import { createHive, HKEY_LOCAL_MACHINE, REG_DWORD, REG_SZ } from './layers/win32/advapi32/registry.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
+import { fromRead } from './bundle-fetch.fixture.js';
 
 /** Small blocks, so the layer's larger file spans several and a read of it misses. */
 const BLOCK_SIZE = 64 * 1024;
@@ -274,14 +275,13 @@ async function pack(files, hive){
     const fetched = { calls: 0, bytes: 0 };
     return {
         fetched,
-        /** @param {number} offset @param {number} length */
-        fetch: async(offset, length)=>{
+        fetch: fromRead(async(offset, length)=>{
             fetched.calls++;
             fetched.bytes += length;
             const buffer = Buffer.alloc(length);
             await handle.read(buffer, 0, length, offset);
             return new Uint8Array(buffer);
-        },
+        }),
         cleanup: async()=>{
             await handle.close();
             await rm(root, { recursive: true, force: true });
@@ -445,12 +445,12 @@ test('a layer that fails to mount fails the run, and the bottle mounted beside i
                     progress: ()=>{
                         preloading = true;
                     },
-                    fetch: (/** @type {number} */ offset, /** @type {number} */ length)=>{
+                    fetch: (/** @type {number} */ offset, /** @type {any[]} */ places)=>{
                         if (preloading)
                         {
                             throw new Error('the layer is out of reach');
                         }
-                        return layer.fetch(offset, length);
+                        return layer.fetch(offset, places);
                     } }] },
             storage: { load: async()=>({ files: [], registry: SESSION_HIVE }) },
         }), /the layer is out of reach/);

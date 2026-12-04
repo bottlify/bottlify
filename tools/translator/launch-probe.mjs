@@ -32,7 +32,7 @@ import { ENGINE } from '../lib/chromium-v8.mjs';
 import { createWriteStream, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { openBundle } from '../lib/btl.mjs';
+import { fileFetcher, openBundle } from '../lib/btl.mjs';
 import { diskDirectory } from '../lib/disk-directory.mjs';
 import { createApp } from '../../modules/core/src/app.js';
 import { describeRunCache } from '../lib/run-report.mjs';
@@ -540,12 +540,7 @@ async function main(){
     const path = fileURLToPath(new URL('bundle.btl', directory));
 
     const handle = await (await import('node:fs/promises')).open(path, 'r');
-    /** @param {number} offset @param {number} length */
-    const fetch = async(offset, length)=>{
-        const buffer = Buffer.alloc(length);
-        await handle.read(buffer, 0, length, offset);
-        return new Uint8Array(buffer);
-    };
+    const fetch = fileFetcher(handle);
 
     // Which executable to start. A bundle names the game, but it may also name
     // a launcher, and the launcher is a different program with a different
