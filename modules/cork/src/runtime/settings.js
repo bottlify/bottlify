@@ -307,6 +307,9 @@ export const SETTINGS = {
     // through such exits alone never appears there.
     missThreshold: { kind: 'test', value: 64,
         doc: 'Untranslated exits to one address before it is a candidate.' },
+    regrowHeat: { kind: 'test', value: 64,
+        doc: 'How hot code a region stopped at, not having run it, gets before the region is'
+            + ' formed again with it.' },
     maxQueued: { kind: 'test', value: 8192,
         doc: 'Candidates waiting; past it the coldest is dropped.' },
     batchRegions: { kind: 'test', value: 32, doc: 'Regions per wasm module.' },

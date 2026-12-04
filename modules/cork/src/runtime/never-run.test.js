@@ -77,8 +77,10 @@ test('a branch target and a callee that never ran are neither formed in nor batc
 });
 
 test('a stop that runs hot is formed into the region that stopped there, once', async()=>{
-    const formed = await run({}, MAIN2_CODE);
+    // As hot as the machine notes a start (`hotThreshold`, 50 jumps).
+    const formed = await run({ regrowHeat: 2 }, MAIN2_CODE);
     const interpreted = await run({ translate: false }, MAIN2_CODE);
+    assert.equal((await run({ regrowHeat: 1e9 }, MAIN2_CODE)).regrown, 0, 'never as hot');
     assert.equal(formed.stop, 'halt');
     assert.equal(formed.ebx, interpreted.ebx);
     assert.equal(formed.ebx, 200 + 200 * 100);
