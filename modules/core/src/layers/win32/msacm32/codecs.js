@@ -52,9 +52,10 @@ export const msSamplesPerBlock = (blockAlign, channels)=>
  * @param {Uint8Array} block  `blockAlign` bytes
  * @param {number} channels
  * @param {number} samplesPerBlock  per channel
- * @param {Int16Array} out  `samplesPerBlock * channels`, interleaved
+ * @param {(index: number, sample: number) => void} put  takes each of the
+ *     `samplesPerBlock * channels` samples, interleaved, where it goes
  */
-export function decodeImaBlock(block, channels, samplesPerBlock, out){
+export function decodeImaBlock(block, channels, samplesPerBlock, put){
     const view = new DataView(block.buffer, block.byteOffset, block.byteLength);
     const predictor = new Int32Array(channels);
     const index = new Int32Array(channels);
@@ -62,7 +63,7 @@ export function decodeImaBlock(block, channels, samplesPerBlock, out){
     {
         predictor[channel] = view.getInt16(channel * 4, true);
         index[channel] = Math.min(88, Math.max(0, block[channel * 4 + 2]));
-        out[channel] = predictor[channel];
+        put(channel, predictor[channel]);
     }
     let at = 4 * channels;
     let sample = 1;
@@ -96,7 +97,7 @@ export function decodeImaBlock(block, channels, samplesPerBlock, out){
                     const position = sample + byte * 2 + half;
                     if (position < samplesPerBlock)
                     {
-                        out[position * channels + channel] = predictor[channel];
+                        put(position * channels + channel, predictor[channel]);
                     }
                 }
             }
@@ -115,9 +116,9 @@ export function decodeImaBlock(block, channels, samplesPerBlock, out){
  * @param {number} channels
  * @param {number} samplesPerBlock  per channel
  * @param {readonly (readonly number[])[]} coefficients
- * @param {Int16Array} out
+ * @param {(index: number, sample: number) => void} put  as for `decodeImaBlock`
  */
-export function decodeMsBlock(block, channels, samplesPerBlock, coefficients, out){
+export function decodeMsBlock(block, channels, samplesPerBlock, coefficients, put){
     const view = new DataView(block.buffer, block.byteOffset, block.byteLength);
     const first = new Int32Array(channels);
     const second = new Int32Array(channels);
@@ -132,8 +133,8 @@ export function decodeMsBlock(block, channels, samplesPerBlock, coefficients, ou
         delta[channel] = view.getInt16(channels + channel * 2, true);
         first[channel] = view.getInt16(channels * 3 + channel * 2, true);
         second[channel] = view.getInt16(channels * 5 + channel * 2, true);
-        out[channel] = second[channel];
-        out[channels + channel] = first[channel];
+        put(channel, second[channel]);
+        put(channels + channel, first[channel]);
     }
     let at = channels * 7;
     let written = 2 * channels;
@@ -151,7 +152,7 @@ export function decodeMsBlock(block, channels, samplesPerBlock, coefficients, ou
             second[channel] = first[channel];
             first[channel] = value;
             delta[channel] = Math.max(16, (MS_ADAPT[code] * delta[channel]) >> 8);
-            out[written++] = value;
+            put(written++, value);
         }
         at++;
     }

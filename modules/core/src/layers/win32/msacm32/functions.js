@@ -423,24 +423,36 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
      * and source frames passed so far), so a stream converted a piece at a
      * time joins up.
      *
-     * @param {Uint8Array} source @param {WaveFormat} from @param {WaveFormat} to
+     * Read where the program's samples lie and written straight to its
+     * destination, a sample at a time: the sound is never an array of the host's.
+     *
+     * @param {number} sourceAt @param {number} destinationAt
+     * @param {WaveFormat} from @param {WaveFormat} to
      * @param {number} frames  source frames given
      * @param {number} room  output frames there is room for
      * @param {{ position: number, base: number }} carry
-     * @returns {{ output: Uint8Array, consumed: number }}
+     * @returns {{ produced: number, consumed: number }}  bytes written, source frames used
      */
-    const convertPcm = (source, from, to, frames, room, carry)=>{
-        const inView = new DataView(source.buffer, source.byteOffset, source.byteLength);
+    const convertPcm = (sourceAt, destinationAt, from, to, frames, room, carry)=>{
         const inStride = from.channels * (from.bits / 8);
-        /** @param {number} frame @returns {number[]} */
-        const read = frame=>{
-            /** @param {number} channel */
-            const sample = channel=>{
-                const at = frame * inStride
-                    + Math.min(channel, from.channels - 1) * (from.bits / 8);
-                return from.bits === 16 ? inView.getInt16(at, true) : (source[at] - 128) << 8;
-            };
-            return [sample(0), sample(1)];
+        const outBytes = to.bits / 8;
+        /** @param {number} frame @param {number} channel */
+        const sample = (frame, channel)=>{
+            const at = sourceAt + frame * inStride
+                + Math.min(channel, from.channels - 1) * (from.bits / 8);
+            return from.bits === 16 ? guest.i16(at) : (guest.u8(at) - 128) << 8;
+        };
+        /** @param {number} at @param {number} value */
+        const put = (at, value)=>{
+            const whole = Math.max(-32768, Math.min(32767, Math.round(value)));
+            if (to.bits === 16)
+            {
+                guest.set16(at, whole & 0xffff);
+            }
+            else
+            {
+                guest.set8(at, (whole >> 8) + 128);
+            }
         };
         /**
          * The source frame, counted from the stream's start, output frame j holds.
@@ -452,44 +464,32 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                 ? (/** @type {number} */ j)=>Math.floor(((2 * j + 1) * from.rate) / (2 * to.rate))
                 : (/** @type {number} */ j)=>Math.floor((2 * j * from.rate + to.rate - 1)
                     / (2 * to.rate));
-        /** @type {number[][]} */
-        const produced = [];
+        let made = 0;
         let position = carry.position;
-        while (produced.length < room)
+        while (made < room)
         {
             const frame = held(position) - carry.base;
             if (frame >= frames)
             {
                 break;
             }
-            produced.push(read(Math.max(0, frame)));
+            const source = Math.max(0, frame);
+            const left = sample(source, 0);
+            const right = sample(source, 1);
+            const values = to.channels === 1 && from.channels === 2
+                ? [left + right] : to.channels === 2 ? [left, right] : [left];
+            values.forEach((value, channel)=>
+                put(destinationAt + (made * to.channels + channel) * outBytes, value));
+            made++;
             position++;
         }
         // Every frame given is used up unless the room ran out first: then up to
         // the one the next output frame holds.
-        const consumed = produced.length < room ? frames
+        const consumed = made < room ? frames
             : Math.max(0, Math.min(frames, held(position) - carry.base));
         carry.position = position;
         carry.base += consumed;
-        const out = new Uint8Array(produced.length * to.channels * (to.bits / 8));
-        const outView = new DataView(out.buffer);
-        produced.forEach(([left, right], frame)=>{
-            const values = to.channels === 1 && from.channels === 2
-                ? [left + right] : to.channels === 2 ? [left, right] : [left];
-            values.forEach((value, channel)=>{
-                const at = (frame * to.channels + channel) * (to.bits / 8);
-                const whole = Math.max(-32768, Math.min(32767, Math.round(value)));
-                if (to.bits === 16)
-                {
-                    outView.setInt16(at, whole, true);
-                }
-                else
-                {
-                    out[at] = (whole >> 8) + 128;
-                }
-            });
-        });
-        return { output: out, consumed };
+        return { produced: made * to.channels * outBytes, consumed };
     };
 
     /**
@@ -1216,9 +1216,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                 const destinationAt = guest.ptr(header + HEADER.pbDst);
                 const destinationLength = guest.u32(header + HEADER.cbDstLength);
                 let used;
-                /** @type {Uint8Array} */
-                let output = new Uint8Array(0);
-                let produced = 0;
+                let produced;
                 if (stream.codec)
                 {
                     const converted = stream.codec.convert(sourceAt, sourceLength, destinationAt,
@@ -1231,41 +1229,37 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
                     const inFrame = from.channels * (from.bits / 8);
                     const outFrame = to.channels * (to.bits / 8);
                     const frames = Math.floor(sourceLength / inFrame);
-                    const converted = convertPcm(guest.snapshot(sourceAt, frames * inFrame),
-                        from, to, frames, Math.floor(destinationLength / outFrame),
-                        stream.carry);
+                    const converted = convertPcm(sourceAt, destinationAt, from, to, frames,
+                        Math.floor(destinationLength / outFrame), stream.carry);
                     used = converted.consumed * inFrame;
-                    output = converted.output;
+                    produced = converted.produced;
                 }
                 else
                 {
                     const blocks = Math.min(Math.floor(sourceLength / from.blockAlign),
                         Math.floor(destinationLength / blockOutput(from)));
                     used = blocks * from.blockAlign;
-                    const samples = new Int16Array(blocks * from.samplesPerBlock * from.channels);
-                    const source = guest.snapshot(sourceAt, used);
+                    // Each block read where it lies, each sample written to its place.
+                    const perBlock = from.samplesPerBlock * from.channels;
                     for (let block = 0; block < blocks; block++)
                     {
-                        const bytes = source.subarray(block * from.blockAlign,
-                            (block + 1) * from.blockAlign);
-                        const into = samples.subarray(block * from.samplesPerBlock * from.channels,
-                            (block + 1) * from.samplesPerBlock * from.channels);
+                        const bytes = guest.view(sourceAt + block * from.blockAlign,
+                            from.blockAlign);
+                        const base = destinationAt + block * perBlock * 2;
+                        /** @param {number} index @param {number} sample */
+                        const put = (index, sample)=>
+                            guest.set16(base + index * 2, sample & 0xffff);
                         if (from.tag === WAVE_FORMAT_IMA_ADPCM)
                         {
-                            decodeImaBlock(bytes, from.channels, from.samplesPerBlock, into);
+                            decodeImaBlock(bytes, from.channels, from.samplesPerBlock, put);
                         }
                         else
                         {
                             decodeMsBlock(bytes, from.channels, from.samplesPerBlock,
-                                from.coefficients, into);
+                                from.coefficients, put);
                         }
                     }
-                    output = new Uint8Array(samples.buffer);
-                }
-                if (output.length > 0)
-                {
-                    guest.setBytes(destinationAt, output);
-                    produced = output.length;
+                    produced = blocks * perBlock * 2;
                 }
                 guest.set32(header + HEADER.cbSrcLengthUsed, used);
                 guest.set32(header + HEADER.cbDstLengthUsed, produced);
