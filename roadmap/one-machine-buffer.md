@@ -112,6 +112,31 @@ Calls between the guest and our Windows stay as they are: a guest-to-host call r
 bytes in place through the guest port (K4); no copy is needed for that, only for what a device must
 hold (the GPU's own textures).
 
+## One RAM for the run (plan, no code; 2026-12-04)
+
+Weighed (Doom 3's demo in play, the stand, 180 s, `--watch-buffers`, worker heaps): the guest
+memory 512 MiB (the guest given 234 of it); the run cache 260 MiB, a memory of its own beside it,
+full (1 188 bodies refused at its 224 MiB); worker heaps 392 MB allocated (the engine's worker 179,
+executors 94 and 8, translators 47 and 51, graphics 13); the GPU process 265 MB private; the tab
+account's `engine` 570 MB is a sum of constants (`RUN_ENGINE_BYTES` and per-process shares), not a
+measurement. The renderer's private bytes were not caught (not recorded).
+
+The MMU gives the shape: one memory for the run holds the RAM (the bottle) and, past it, each
+process's tables (frame table, page flags, entry hash, executors' states); a process's layout
+points at its own tables, as an executor's already does. One allocator hands out the RAM's frames
+to every process's frame table and to the run's own bodies, so a cache body, a ring and a page of
+the program are the same kind of thing and fit one limit.
+
+1. One frame allocator over a given RAM (cpu layer): today each process backs its own frames
+   (`backsByFrame`); the run's allocator in shared memory, frames given back after the quiet
+   (`afterQuiet`). Test: two hosts in one memory, a frame never given twice.
+2. Processes in one memory: each process's tables at an offset the run gives (`tablesAt`), the run's
+   memory handed to every process (`given`); spare memories go.
+3. The run cache on the RAM: the keeper opened on an arena of the RAM's frames; its own memory and
+   224 MiB ceiling go, the machine's account limit is the RAM.
+4. Rings, links, journals, tables (step 5 above) take frames from the same allocator.
+Not in it: a wide window's memory64 RAM (64-bit) stays its own memory for now.
+
 ## Open for the owner
 
 - Decided (owner, 2026-11-30): the page file is twice the RAM, at most 8 GB (512 MB -> 1 GB,
