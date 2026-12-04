@@ -304,7 +304,11 @@ export const SETTINGS = {
 
     // --- For tests ---
     hotThreshold: { kind: 'test', value: undefined, shown: '2 (`createMachine`: 50)',
-        doc: 'Jumps to a target before it is a candidate.' },
+        doc: 'Jumps to a target before it is a candidate, 128 at most: past it no count'
+            + ' of a byte reaches it.' },
+    hotDecay: { kind: 'test', value: 0,
+        doc: 'Instructions a host retires between two halvings of every hot count, which makes'
+            + ' a count a rate (0: counts only grow).' },
     // The slice sampler sees only where budgets run out, and a stub reached
     // through such exits alone never appears there.
     missThreshold: { kind: 'test', value: 64,

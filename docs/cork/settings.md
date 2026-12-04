@@ -91,7 +91,8 @@ default is the product's.
 <!-- settings: test -->
 | Setting | Default | What it moves |
 | --- | --- | --- |
-| `hotThreshold` | 2 (`createMachine`: 50) | Jumps to a target before it is a candidate. |
+| `hotThreshold` | 2 (`createMachine`: 50) | Jumps to a target before it is a candidate, 128 at most: past it no count of a byte reaches it. |
+| `hotDecay` | 0 | Instructions a host retires between two halvings of every hot count, which makes a count a rate (0: counts only grow). |
 | `missThreshold` | 64 | Untranslated exits to one address before it is a candidate. |
 | `maxQueued` | 8192 | Candidates waiting; past it the coldest is dropped. |
 | `batchRegions` | 32 | Regions per wasm module. |

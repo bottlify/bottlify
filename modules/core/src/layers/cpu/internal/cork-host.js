@@ -293,6 +293,14 @@ export const CORK_TSC_MHZ = 3000;
 const LEAST_CACHE = 8 << 20;
 
 /**
+ * The count a start becomes a translation candidate at (`hotThreshold`), held to the
+ * highest power of two a count's byte holds: past it no count would ever reach it.
+ *
+ * @param {{ hotThreshold?: number } | undefined} cork
+ */
+const hotThresholdOf = cork=>Math.min(cork?.hotThreshold ?? 2, 128);
+
+/**
  * An executor's part of what its process's translators may hold of their
  * modules: each executor's runtime makes instances of its own, so the zone is
  * split, not given whole to each. One executor (a phone's) holds it all. With
@@ -1279,7 +1287,7 @@ export function createCorkHost(config){
     const wasmTier = wasmWanted
         ? engine.createWasmInterpreter({ memory, ram: ramMemory, layout, area: wasmArea,
             statics: stateBase + WASM_INTERPRETER_STATICS_AT,
-            hotThreshold: corkConfig?.hotThreshold ?? 2, trapPort, parkBase,
+            hotThreshold: hotThresholdOf(corkConfig), trapPort, parkBase,
             precise: corkConfig?.precise === true, atomic: corkConfig?.atomic === true,
             ...lowLayout === null ? {} : { lowHash: lowLayout.tables + Tables.HASH } })
         : null;
@@ -1809,7 +1817,7 @@ export function createCorkHost(config){
     // every power of two, so the loop met forty thousand times is formed
     // before the code met twice, and the queue's length costs nothing but
     // memory.
-    const hotThreshold = corkConfig?.hotThreshold ?? 2;
+    const hotThreshold = hotThresholdOf(corkConfig);
     // The counts live in a flat array rather than a map: one byte per four
     // bytes of the first sixteen megabytes of address space, wrapping there.
     // A map grew an entry for every instruction a straight-line loader ran
@@ -1821,6 +1829,32 @@ export function createCorkHost(config){
     const HOT_MASK = HOT_SLOTS - 1;
     const hotCounts = wasmTier?.hotCounts.length === HOT_SLOTS
         ? wasmTier.hotCounts : new Uint8Array(HOT_SLOTS);
+    // Hotness as a rate: every `hotDecay` instructions this host retires, the counts
+    // halve, so a start's count says how often it ran lately. Code a load meets in a
+    // burst and never again cools before it is translated; a loop stays hot. Counted in
+    // the guest's instructions, not time: what is translated is then the same however
+    // fast or busy the machine. 0: counts only grow.
+    const hotDecay = corkConfig?.hotDecay ?? 0;
+    const hotWords = new Uint32Array(hotCounts.buffer, hotCounts.byteOffset, HOT_SLOTS >>> 2);
+    let hotRetired = 0;
+    let hotDecayedAt = 0;
+    const decayHot = ()=>{
+        const halvings = Math.min(8, Math.floor((hotRetired - hotDecayedAt) / hotDecay));
+        if (halvings <= 0)
+        {
+            return;
+        }
+        hotDecayedAt += halvings * hotDecay;
+        const kept = (0xff >>> halvings) * 0x01010101;
+        for (let word = 0; word < hotWords.length; word++)
+        {
+            // A word of zeros is left unwritten: its page may never have been touched.
+            if (hotWords[word] !== 0)
+            {
+                hotWords[word] = (hotWords[word] >>> halvings) & kept;
+            }
+        }
+    };
     // Whether translated code runs the wasm tier at a miss of the entry hash
     // (`interpretWith`): from the tier's first run on this host.
     let tierInstalled = false;
@@ -2480,6 +2514,10 @@ export function createCorkHost(config){
             setEip(long ? Number(ramData.getBigUint64(ramOffset(entryVector), true))
                 : ramData.getUint32(ramOffset(entryVector), true));
         }
+        if (hotDecay > 0)
+        {
+            decayHot();
+        }
         let remaining = maxInstructions;
         let ran = 0;
         const startedAt = eip();
@@ -2685,6 +2723,7 @@ export function createCorkHost(config){
         {
             recent.shift();
         }
+        hotRetired += ran;
         return ran;
     };
 
