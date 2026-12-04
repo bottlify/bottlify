@@ -1826,6 +1826,8 @@ export function createCorkHost(config){
     const HOT_MASK = HOT_SLOTS - 1;
     const hotCounts = wasmTier?.hotCounts.length === HOT_SLOTS
         ? wasmTier.hotCounts : new Uint8Array(HOT_SLOTS);
+    // A region is formed of the code that ran: what these counts have seen a jump to.
+    runtime.seenWith?.((/** @type {number} */ address)=>hotCounts[(address >>> 2) & HOT_MASK] > 0);
     // Whether translated code runs the wasm tier at a miss of the entry hash
     // (`interpretWith`): from the tier's first run on this host.
     let tierInstalled = false;
@@ -3861,6 +3863,11 @@ function twoBlockRuntime(image, low){
         noteStack: (base, size)=>{
             image.noteStack(base, size);
             low.noteStack(base, size);
+        },
+        /** @param {(address: number) => boolean} seen */
+        seenWith: seen=>{
+            image.seenWith?.(seen);
+            low.seenWith?.(seen);
         },
         /** @param {any} entry @param {() => number} entered */
         interpretWith: (entry, entered)=>{

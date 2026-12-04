@@ -140,3 +140,92 @@ export function transferTargets(data, layout, top = 200){
     }
     return out.sort((one, two)=>two[1] - one[1]).slice(0, top);
 }
+
+/**
+ * How forming reached a block, the way a block reached two ways counts as the first: the
+ * entry, a jump's target, a conditional branch's taken target, a switch's case, the return
+ * after a call, a callee formed in, a conditional branch's fall-through, code a block ran
+ * into. The interpreters count a start only when control jumps to it (`countHot`), so
+ * the last two are never seen by the hot counts, run or not.
+ */
+export const REACHES = ['entry', 'jump', 'taken', 'case', 'return', 'callee', 'notTaken',
+    'ranInto'];
+
+/**
+ * By block start, how forming reached it (an index into `REACHES`).
+ *
+ * @param {import('../region.js').Region} region
+ * @returns {Map<number, number>}
+ */
+export function reachesOf(region){
+    const held = new Set(region.entries);
+    const reach = new Map([[region.entry, 0]]);
+    /** @param {number} at @param {number} kind */
+    const note = (at, kind)=>{
+        if (held.has(at) && !((reach.get(at) ?? Infinity) <= kind))
+        {
+            reach.set(at, kind);
+        }
+    };
+    for (const { exit } of region.blocks)
+    {
+        if (exit.table !== undefined)
+        {
+            exit.targets.forEach(at=>note(at, 3));
+            continue;
+        }
+        switch (exit.kind)
+        {
+            case 'jump': note(exit.targets[0], 1); break;
+            case 'jcc': case 'loop':
+                note(exit.targets[0], exit.targets[0] === exit.next ? 6 : 2);
+                note(exit.next, 6);
+                break;
+            case 'fallthrough': note(exit.next, 7); break;
+            case 'call': case 'indirect': case 'trap':
+                note(exit.next, 4);
+                if (exit.kind === 'call' || exit.predicted === true)
+                {
+                    exit.targets.forEach(at=>note(at, 5));
+                }
+                break;
+            default: break;
+        }
+    }
+    return reach;
+}
+
+/**
+ * The blocks of the regions formed first, by how their region came (a hot entry, or a
+ * callee batched with a region that calls it) and how forming reached them: blocks and
+ * guest bytes, those whose start the hot counts had not seen when formed, and of those
+ * the ones that ran by now - translated (`counts`, the block profile) or interpreted
+ * (`seen` now).
+ *
+ * @param {Map<number, [number, boolean, number, boolean]>} formed  by block start: its
+ *     reach, seen when formed, guest bytes, batched as a callee
+ * @param {Map<number, number>} counts  executions by block start
+ * @param {(address: number) => boolean} seen
+ */
+export function reachRows(formed, counts, seen){
+    /** @type {Record<string, { blocks: number, bytes: number, unseen: number,
+     *     unseenBytes: number, unseenRan: number, ran: number }>} */
+    const rows = {};
+    for (const [start, [reach, seenThen, bytes, callee]] of formed)
+    {
+        const name = `${callee ? 'callee' : 'hot'} ${REACHES[reach] ?? 'other'}`;
+        const row = rows[name] ??= { blocks: 0, bytes: 0, unseen: 0, unseenBytes: 0,
+            unseenRan: 0, ran: 0 };
+        const ran = (counts.get(start) ?? 0) > 0 || seen(start);
+        row.blocks++;
+        row.bytes += bytes;
+        row.ran += ran ? 1 : 0;
+        if (!seenThen)
+        {
+            row.unseen++;
+            row.unseenBytes += bytes;
+            row.unseenRan += ran ? 1 : 0;
+        }
+    }
+    return rows;
+}
