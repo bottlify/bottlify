@@ -14,7 +14,6 @@
  * The answers to a comparison are CompareString's less one, -1, 0 or 1.
  */
 
-import { u32Of } from './text.js';
 import { formatToString } from '../msvcrt/format.js';
 import { wholeAddress } from '../common/pointers.js';
 import { foldName } from '../../../system/text.js';
@@ -306,9 +305,8 @@ export function createStringFunctions(host, { A, W }){
         {
             return E_FAIL;
         }
-        const head = guest.snapshot(strret, 8);
-        const kind = u32Of(head, 0);
-        const field = u32Of(head, STRRET_UNION);
+        const kind = guest.u32(strret);
+        const field = guest.u32(strret + STRRET_UNION);
         /** @type {string | null} */
         let text = null;
         if (kind === STRRET_WSTR)
@@ -1030,8 +1028,7 @@ export function createStringFunctions(host, { A, W }){
             /** @param {number[]} args */
             handler: (/** @type {number[]} */ [destination, room, format, list])=>{
                 const words = (list >>> 0) === 0 ? []
-                    : [...new Uint32Array(guest.snapshot(list,
-                        4 * 32).buffer)];
+                    : Array.from({ length: 32 }, (_, at)=>guest.u32(list + at * 4));
                 return handler([destination, room, format, ...words]);
             },
         };

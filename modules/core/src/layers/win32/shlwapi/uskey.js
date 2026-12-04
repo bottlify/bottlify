@@ -16,7 +16,6 @@
  * here, by that address.
  */
 
-import { u32Of } from './text.js';
 import { wholeAddress } from '../common/pointers.js';
 import { signedAll } from '../../../system/signature.js';
 
@@ -322,7 +321,7 @@ export function createUsKeyFunctions(host){
                 && (sizeOut >>> 0) !== 0)
                 {
                     const length = Math.min(fallbackSize >>> 0, room);
-                    guest.setBytes(data, guest.snapshot(wholeAddress(fallback), length));
+                    guest.copy(data, wholeAddress(fallback), length);
                     guest.set32(sizeOut, length);
                     return ERROR_SUCCESS;
                 }
@@ -410,10 +409,10 @@ export function createUsKeyFunctions(host){
                     const info = /** @type {(bytes: number) => number} */ (host.allocate)(8);
                     registry('RegQueryInfoKeyW', [child, 0, 0, 0, info, 0, 0, info + 4, 0, 0, 0,
                         0]);
-                    const counts = guest.snapshot(info, 8);
+                    const filled = guest.u32(info) !== 0 || guest.u32(info + 4) !== 0;
                     host.free?.(info);
                     registry('RegCloseKey', [child]);
-                    status = u32Of(counts) !== 0 || u32Of(counts, 4) !== 0 ? ERROR_KEY_HAS_CHILDREN
+                    status = filled ? ERROR_KEY_HAS_CHILDREN
                         : registry(`RegDeleteKey${width}`, [open, subKey]);
                 }
                 return status;

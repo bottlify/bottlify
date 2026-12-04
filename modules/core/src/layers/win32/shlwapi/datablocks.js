@@ -108,7 +108,7 @@ export function blocksOf(bytes){
         const inner = u32Of(bytes, at + 4) === CONTAINER
             ? at + HEADER : at;
         const blockSize = inner === at ? size : u32Of(bytes, inner);
-        out.push({ at: inner, block: bytes.slice(inner, inner + blockSize), entry: at, size });
+        out.push({ at: inner, block: bytes.subarray(inner, inner + blockSize), entry: at, size });
         at += size;
     }
     return out;
@@ -130,18 +130,20 @@ export function createDataBlockFunctions(host){
         return typeof answer === 'number' ? answer >>> 0 : 0;
     };
 
-    /** A list's bytes, read to its terminator. @param {number} list */
+    /** A list's bytes in place, read to its terminator. @param {number} list */
     const listBytes = list=>{
         let at = wholeAddress(list);
         for (let size = guest.u32(at); size >= HEADER; size = guest.u32(at))
         {
             at += size;
         }
-        return guest.snapshot(list, at - (list >>> 0) + 4);
+        return guest.view(list, at - (list >>> 0) + 4);
     };
 
     /**
      * The list replaced by one of these blocks, freed when there are none.
+     * The blocks may lie in the old list: it is freed only after the new one
+     * is written.
      *
      * @param {number} slot  Where the caller keeps its list.
      * @param {Uint8Array[]} blocks
@@ -270,13 +272,12 @@ export function createDataBlockFunctions(host){
                 {
                     return 0;
                 }
-                const head = guest.snapshot(item, HEADER);
-                const size = u32Of(head);
-                if (size < HEADER || u32Of(head, 4) === CONTAINER)
+                const size = guest.u32(item);
+                if (size < HEADER || guest.u32(item + 4) === CONTAINER)
                 {
                     return 0;
                 }
-                return replaceList(slot, [...blocksIn(slot), guest.snapshot(item, size)]) ? 1 : 0;
+                return replaceList(slot, [...blocksIn(slot), guest.view(item, size)]) ? 1 : 0;
             },
         },
 
@@ -410,6 +411,7 @@ export function createDataBlockFunctions(host){
                         {
                             return status;
                         }
+                        // A copy: the next block is read into the same scratch.
                         blocks.push(guest.snapshot(block, size));
                     }
                     guest.setPtr(slot, 0);
@@ -493,7 +495,7 @@ export function createDataBlockFunctions(host){
                 const status = yield* method(stream, STAT, at, STATFLAG_NONAME);
                 if (status >= 0 && wholeAddress(out) !== 0)
                 {
-                    guest.setBytes(out, guest.snapshot(at + STATSTG.SIZE, 8));
+                    guest.copy(out, at + STATSTG.SIZE, 8);
                 }
                 return status;
             }),

@@ -558,7 +558,7 @@ export function createUnknownFunctions(host){
                 {
                     return E_NOINTERFACE;
                 }
-                const wanted = guest.snapshot(iid, 16);
+                const wanted = guest.view(iid, 16);
                 const isUnknown = sameBytes(wanted, IID_IUNKNOWN_BYTES);
                 for (let at = wholeAddress(entries); ; at += 8)
                 {
@@ -567,7 +567,7 @@ export function createUnknownFunctions(host){
                     {
                         return E_NOINTERFACE;
                     }
-                    if (isUnknown || sameBytes(guest.snapshot(entry, 16), wanted))
+                    if (isUnknown || sameBytes(guest.view(entry, 16), wanted))
                     {
                         const found = (wholeAddress(base) + guest.u32(at + 4)) >>> 0;
                         guest.setPtr(out, found);
@@ -663,8 +663,8 @@ export function createUnknownFunctions(host){
                     if (persist !== 0)
                     {
                         same = await callMethod(persist, SLOT_GET_CLASS_ID, [got], thread) >= 0
-                            && sameBytes(guest.snapshot(got, 16),
-                                guest.snapshot(clsid, 16));
+                            && sameBytes(guest.view(got, 16),
+                                guest.view(clsid, 16));
                         await callMethod(persist, SLOT_RELEASE, [], thread);
                     }
                     await callMethod(object, SLOT_RELEASE, [], thread);
