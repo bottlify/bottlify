@@ -6,7 +6,9 @@
 
 /**
  * A translation store's record as it lies in the records file: a byte that says
- * how, then the bytes. 0: as they are; 1: compressed, raw deflate (RFC 1951).
+ * how, then the bytes. 0: as they are; 2: compressed, raw deflate (RFC 1951),
+ * behind the record's own length (a 32-bit word); 1: compressed with no length,
+ * as records were written before, still read.
  *
  * Translated code is wasm, which deflate makes five to six times smaller (a
  * cold run of Crysis's CPU benchmark: 1.19 GB of records, its first 200 MB to
@@ -14,29 +16,34 @@
  * `CompressionStream` as it is written, which is asynchronous as the write is,
  * and read back by `unframe` here, synchronously: an executor reads records
  * through a synchronous handle of its own between two slices, and the
- * platform's `DecompressionStream` has no synchronous form.
+ * platform's `DecompressionStream` has no synchronous form. The length lets the
+ * record be read into one array of its size: guessed and grown, a read made
+ * three of them (Doom 3: 900 MB of arrays over a run).
  */
 
 /** Records under this many bytes are kept as they are: a region's few hundred. */
 const SMALLEST_COMPRESSED = 1024;
 
+/** The kind byte and the record's length ahead of the compressed bytes. */
+const HEAD = 5;
+
 /**
- * The record framed, compressed where that makes it smaller.
+ * The record framed, compressed where that makes it smaller: its length and a
+ * writer that lays it into memory of that length, which the store reserves
+ * where it keeps the record.
  *
  * @param {Uint8Array} bytes
- * @returns {Promise<Uint8Array>}
+ * @returns {Promise<{ length: number, write: (into: Uint8Array) => void }>}
  */
-export async function frame(bytes){
+export async function framing(bytes){
     if (bytes.length >= SMALLEST_COMPRESSED && typeof CompressionStream === 'function')
     {
         const part = /** @type {BlobPart} */ (bytes);
         const reader = new Blob([part]).stream()
             .pipeThrough(new CompressionStream('deflate-raw')).getReader();
-        // The stream's pieces go straight behind the kind byte: joined by the
-        // platform first (`Response.arrayBuffer`), they were copied twice.
         /** @type {Uint8Array[]} */
         const pieces = [];
-        let length = 1;
+        let length = HEAD;
         for (let read = await reader.read(); !read.done; read = await reader.read())
         {
             pieces.push(read.value);
@@ -44,18 +51,35 @@ export async function frame(bytes){
         }
         if (length < bytes.length)
         {
-            const out = new Uint8Array(length);
-            out[0] = 1;
-            let at = 1;
-            for (const piece of pieces)
-            {
-                out.set(piece, at);
-                at += piece.length;
-            }
-            return out;
+            return { length, write: into=>{
+                into[0] = 2;
+                new DataView(into.buffer, into.byteOffset, HEAD).setUint32(1, bytes.length, true);
+                let at = HEAD;
+                for (const piece of pieces)
+                {
+                    into.set(piece, at);
+                    at += piece.length;
+                }
+            } };
         }
     }
-    return plain(bytes);
+    return { length: bytes.length + 1, write: into=>{
+        into[0] = 0;
+        into.set(bytes, 1);
+    } };
+}
+
+/**
+ * The record framed, in an array of its own: a seed's record.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {Promise<Uint8Array>}
+ */
+export async function frame(bytes){
+    const framed = await framing(bytes);
+    const out = new Uint8Array(framed.length);
+    framed.write(out);
+    return out;
 }
 
 /**
@@ -68,6 +92,9 @@ export function plain(bytes){
     out.set(bytes, 1);
     return out;
 }
+
+/** A compressed frame's record length. @param {Uint8Array} framed */
+const lengthOf = framed=>new DataView(framed.buffer, framed.byteOffset, HEAD).getUint32(1, true);
 
 /**
  * The record's bytes back, or null for a frame of no known kind (another
@@ -85,15 +112,19 @@ export function unframe(framed){
     {
         return framed.subarray(1);
     }
-    if (framed[0] === 1)
+    try
     {
-        try
+        if (framed[0] === 2 && framed.length > HEAD)
+        {
+            return inflateRaw(framed.subarray(HEAD), new Uint8Array(lengthOf(framed)));
+        }
+        if (framed[0] === 1)
         {
             return inflateRaw(framed.subarray(1));
         }
-        catch {
-            return null;
-        }
+    }
+    catch {
+        return null;
     }
     return null;
 }
@@ -106,16 +137,35 @@ export function unframe(framed){
  * @returns {Promise<Uint8Array | null>}
  */
 export async function unframeLater(framed){
-    if (framed === null || framed[0] !== 1 || typeof DecompressionStream !== 'function')
+    if (framed === null || (framed[0] !== 1 && framed[0] !== 2)
+        || typeof DecompressionStream !== 'function')
     {
         return framed === null ? null : unframe(framed);
     }
     try
     {
-        const part = /** @type {BlobPart} */ (framed.subarray(1));
+        const from = framed[0] === 2 ? HEAD : 1;
+        const part = /** @type {BlobPart} */ (framed.subarray(from));
         const stream = new Blob([part]).stream()
             .pipeThrough(new DecompressionStream('deflate-raw'));
-        return new Uint8Array(await new Response(stream).arrayBuffer());
+        if (framed[0] === 1)
+        {
+            return new Uint8Array(await new Response(stream).arrayBuffer());
+        }
+        // Read into one array of the record's length, not joined after.
+        const out = new Uint8Array(lengthOf(framed));
+        const reader = stream.getReader();
+        let at = 0;
+        for (let read = await reader.read(); !read.done; read = await reader.read())
+        {
+            if (at + read.value.length > out.length)
+            {
+                return null;
+            }
+            out.set(read.value, at);
+            at += read.value.length;
+        }
+        return at === out.length ? out : null;
     }
     catch {
         return null;
@@ -142,28 +192,32 @@ const MAX_BITS = 15;
 /**
  * A canonical Huffman code as a lookup table over its longest code's bits, read
  * least significant first as deflate packs them: each entry the symbol in its
- * low 16 bits and its code's length above, 0 for no code.
+ * low 16 bits and its code's length above, 0 for no code. Made in `table`, an
+ * array of the largest size kept for its kind of code and reused, as `count`
+ * and `next` are: a table a block was most of what an inflate made.
  *
  * @param {Uint8Array} lengths  a code length per symbol, 0 for none
+ * @param {Int32Array} [table]  where to make it; a new array where not given
  * @returns {{ table: Int32Array, bits: number }}
  */
-function huffman(lengths){
+function huffman(lengths, table){
     let bits = 0;
-    const count = new Uint16Array(MAX_BITS + 1);
+    count.fill(0);
     for (const length of lengths)
     {
         count[length]++;
         bits = Math.max(bits, length);
     }
     count[0] = 0;
-    const next = new Uint16Array(MAX_BITS + 2);
     let code = 0;
     for (let length = 1; length <= MAX_BITS; length++)
     {
         code = (code + count[length - 1]) << 1;
         next[length] = code;
     }
-    const table = new Int32Array(1 << Math.max(bits, 1));
+    const size = 1 << Math.max(bits, 1);
+    const made = table ?? new Int32Array(size);
+    made.fill(0, 0, size);
     for (let symbol = 0; symbol < lengths.length; symbol++)
     {
         const length = lengths[symbol];
@@ -177,13 +231,23 @@ function huffman(lengths){
         {
             reversed = (reversed << 1) | (c & 1);
         }
-        for (let fill = reversed; fill < table.length; fill += 1 << length)
+        for (let fill = reversed; fill < size; fill += 1 << length)
         {
-            table[fill] = (length << 16) | symbol;
+            made[fill] = (length << 16) | symbol;
         }
     }
-    return { table, bits };
+    return { table: made, bits };
 }
+
+/** A code's counts by length and next code, made once. */
+const count = new Uint16Array(MAX_BITS + 1);
+const next = new Uint16Array(MAX_BITS + 2);
+/** The tables of a dynamic block's codes, each the size of the longest code's, made once. */
+const tables = { lengths: new Int32Array(1 << 7), literals: new Int32Array(1 << MAX_BITS),
+    distances: new Int32Array(1 << MAX_BITS) };
+/** A dynamic block's code lengths: literals and distances, at most 288 + 32 as counted. */
+const codeLengths = new Uint8Array(19);
+const blockLengths = new Uint8Array(288 + 32);
 
 /** The fixed codes (section 3.2.6), made once. */
 let fixed = /** @type {{ literals: ReturnType<typeof huffman>,
@@ -191,10 +255,12 @@ let fixed = /** @type {{ literals: ReturnType<typeof huffman>,
 
 /**
  * @param {Uint8Array} input
+ * @param {Uint8Array} [into]  the output's array, of its exact length where known: then
+ *     never grown, and output past it is no record
  * @returns {Uint8Array}
  */
-export function inflateRaw(input){
-    let out = new Uint8Array(Math.max(1024, input.length * 4));
+export function inflateRaw(input, into){
+    let out = into ?? new Uint8Array(Math.max(1024, input.length * 4));
     let written = 0;
     let at = 0;
     let bitBuffer = 0;
@@ -241,6 +307,10 @@ export function inflateRaw(input){
     const room = n=>{
         if (written + n > out.length)
         {
+            if (into !== undefined)
+            {
+                throw new Error('deflate: longer than the record says');
+            }
             const grown = new Uint8Array(Math.max(out.length * 2, written + n));
             grown.set(out.subarray(0, written));
             out = grown;
@@ -297,13 +367,14 @@ export function inflateRaw(input){
             const literalCount = take(5) + 257;
             const distanceCount = take(5) + 1;
             const codeCount = take(4) + 4;
-            const codeLengths = new Uint8Array(19);
+            codeLengths.fill(0);
             for (let i = 0; i < codeCount; i++)
             {
                 codeLengths[CODE_LENGTH_ORDER[i]] = take(3);
             }
-            const lengthCode = huffman(codeLengths);
-            const lengths = new Uint8Array(literalCount + distanceCount);
+            const lengthCode = huffman(codeLengths, tables.lengths);
+            const lengths = blockLengths.subarray(0, literalCount + distanceCount);
+            lengths.fill(0);
             for (let i = 0; i < lengths.length;)
             {
                 const s = symbol(lengthCode);
@@ -334,8 +405,8 @@ export function inflateRaw(input){
                 lengths.fill(value, i, i + repeat);
                 i += repeat;
             }
-            literals = huffman(lengths.subarray(0, literalCount));
-            distances = huffman(lengths.subarray(literalCount));
+            literals = huffman(lengths.subarray(0, literalCount), tables.literals);
+            distances = huffman(lengths.subarray(literalCount), tables.distances);
         }
         else
         {
@@ -389,6 +460,10 @@ export function inflateRaw(input){
                 }
             }
         }
+    }
+    if (into !== undefined && written !== into.length)
+    {
+        throw new Error('deflate: shorter than the record says');
     }
     return out.subarray(0, written);
 }

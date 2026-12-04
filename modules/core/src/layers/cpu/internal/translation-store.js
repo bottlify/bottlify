@@ -23,7 +23,7 @@
 
 import { reserveFlags } from '@bottlify/cellar';
 import { fnv1aString } from '../../../system/hash.js';
-import { frame, plain, unframe, unframeLater } from './record-frame.js';
+import { framing, unframe, unframeLater } from './record-frame.js';
 import { utf8 } from '../../../system/text.js';
 import { forgetLater } from '../../cache/store.js';
 
@@ -240,24 +240,25 @@ export function createCacheTranslationStore(home, name){
      */
     const appendNow = async(key, bytes)=>{
         const recordName = fileNameOf(key);
-        /** @param {Uint8Array} head */
-        const grow = head=>keepWith(recordName, head.length + bytes.length, view=>{
-            view.set(head);
-            view.set(bytes, head.length);
+        /** @param {Uint8Array} record  the record as it is, with no frame */
+        const grow = record=>keepWith(recordName, 1 + record.length + bytes.length, view=>{
+            view[0] = 0;
+            view.set(record, 1);
+            view.set(bytes, 1 + record.length);
         });
         // A plain record grows from where it lies into its new body: copied out
         // and joined at every addition, a record of a few megabytes made that
         // traffic hundreds of times a run. A compressed one is made plain once.
         const compressed = reader.with(bodyOf(recordName),
-            body=>(body[0] === 0 ? (grow(body), null) : body.slice()), { wait: true });
+            body=>(body[0] === 0 ? (grow(body.subarray(1)), null) : body.slice()),
+            { wait: true });
         if (compressed === undefined)
         {
-            grow(Uint8Array.of(0));
+            grow(new Uint8Array(0));
         }
         else if (compressed !== null)
         {
-            const record = await unframeLater(compressed);
-            grow(record === null ? Uint8Array.of(0) : plain(record));
+            grow(await unframeLater(compressed) ?? new Uint8Array(0));
         }
     };
 
@@ -336,8 +337,9 @@ export function createCacheTranslationStore(home, name){
             {
                 return Promise.resolve();
             }
-            return track(frame(bytes).then(framed=>{
-                keep(fileNameOf(key), framed);
+            // Framed straight into the body the cache reserves for it.
+            return track(framing(bytes).then(framed=>{
+                keepWith(fileNameOf(key), framed.length, framed.write);
             }, e=>breakOn('a put', e)).catch(e=>breakOn('a put', e)));
         },
         /**
