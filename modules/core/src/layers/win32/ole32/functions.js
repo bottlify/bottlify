@@ -954,6 +954,7 @@ export function createOleFunctions(host){
         const hr = (await callMethod(stream, SLOT_STREAM_READ, [block, bytes, block + bytes],
             thread)) | 0;
         const read = Math.min(guest.u32(block + bytes), bytes);
+        // A copy: the block is given back before the bytes are used.
         const data = guest.snapshot(block, read);
         host.heap.free(block);
         return hr < 0 ? null : data;
@@ -1927,7 +1928,7 @@ export function createOleFunctions(host){
         const classed = (await callMethod(moniker, SLOT_PERSIST_GET_CLASS_ID, [work + OUT_SLOT],
             thread)) | 0;
         const name = guest.ptr(work);
-        const clsid = guest.snapshot(work + OUT_SLOT, GUID_SIZE);
+        const clsid = hexOf(guest.view(work + OUT_SLOT, GUID_SIZE));
         host.heap.free(work);
         if (named < 0 || name === 0)
         {
@@ -1940,7 +1941,7 @@ export function createOleFunctions(host){
             return null;
         }
         const units = utf16z(text);
-        return hexOf(clsid) + hexOf(units);
+        return clsid + hexOf(units);
     };
 
     /**
