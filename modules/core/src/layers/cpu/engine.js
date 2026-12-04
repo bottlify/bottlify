@@ -557,6 +557,8 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [missPrecision]  Of the modes, for another x87 precision control.
  * @property {number} [missFloats]     Of the modes, with floats where this run rounds.
  * @property {number} [missNoModule]   Misses whose record named a module the store no longer had.
+ * @property {number} [foreignBatchesLeft]  Batch modules another runtime made, not taken for too
+ *     few of their regions wanted (under half): those regions made again here.
  * @property {number} [hitsFormedAgain]  Hits formed again as their record says, the region formed
  *     here otherwise (beside other regions, or before its callees were known).
  * @property {number} [formedAsRecorded]  Hits formed once, as their record says: the store

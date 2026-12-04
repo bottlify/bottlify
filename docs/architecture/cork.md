@@ -104,7 +104,10 @@ reads, which do not test their page, are not made to test from then on.
   ([cork's README](../cork/how-it-works.md)). Every process of a run adds its
   regions to that map when it flushes, to the map as the store holds it then, and writes it back
   only when it adds a 64th of it: a tool a game starts many times a run would otherwise write the
-  whole map each time. The processes of a run handed one store also share the batch modules they
+  whole map each time. A stored region lives in its batch's module; a batch no instance of
+  which runs here is taken only when the step wants at least half of its regions, and otherwise
+  the regions wanted are made again here, alone (`takesBatch`): one region taken with a batch of
+  hundreds held all of them. The processes of a run handed one store also share the batch modules they
   compiled, in the engine's thread
   ([`shared-modules.js`](../../modules/cork/src/runtime/shared-modules.js)): a store hit whose
   module an earlier process compiled is instantiated without compiling its bytes again, and with
