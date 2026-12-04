@@ -23,3 +23,21 @@ export function keepBlock(guest, allocate, from, length){
     }
     return at;
 }
+
+/**
+ * Bytes a library made itself (a parsed file, a list it builds) put where its
+ * kept blocks live, so a library keeps one kind of block whatever made it.
+ *
+ * @param {import('./guest.js').Guest} guest
+ * @param {(bytes: number) => number} allocate
+ * @param {Uint8Array} bytes
+ * @returns {number} the block, 0 where the heap had no room
+ */
+export function keepBytes(guest, allocate, bytes){
+    const at = allocate(Math.max(bytes.length, 1));
+    if (at !== 0)
+    {
+        guest.setBytes(at, bytes);
+    }
+    return at;
+}

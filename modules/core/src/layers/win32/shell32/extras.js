@@ -93,6 +93,8 @@ const E_FAIL = 0x80004005 | 0;
 const SCALAR_TYPES = Object.freeze(new Set([0, 1, 2, 3, 4, 5, 11, 16, 17, 18, 19, 20, 21, 22,
     23, 64]));
 const VT_LPWSTR = 31;
+/** A PROPERTYKEY: its format GUID and property id. */
+const PROPERTYKEY_BYTES = 20;
 
 /** SIID_MAX_ICONS: the stock icons are numbered from 0 to one below it. */
 const SIID_MAX_ICONS = 181;
@@ -366,7 +368,7 @@ export function createShellExtras(host, parts){
                 {
                     return E_INVALIDARG;
                 }
-                guest.setBytes(key, found.key);
+                guest.copy(key, found.at, PROPERTYKEY_BYTES);
                 return S_OK;
             } },
         { sig: 'HRESULT GetValue(REFPROPERTYKEY key, PROPVARIANT *pv)',
@@ -384,7 +386,8 @@ export function createShellExtras(host, parts){
                 }
                 else if (found)
                 {
-                    bytes.set(found.bytes);
+                    guest.copy(value, found.at + PROPERTYKEY_BYTES, 16);
+                    return S_OK;
                 }
                 guest.setBytes(value, bytes);
                 return S_OK;
@@ -396,21 +399,29 @@ export function createShellExtras(host, parts){
                     return E_INVALIDARG;
                 }
                 const type = guest.u16(value);
-                // Copies: the store keeps the key and the value past the call.
-                const bytes = guest.snapshot(value, 16);
-                const stored = { key: guest.snapshot(key, 20), bytes };
-                if (type === VT_LPWSTR)
-                {
-                    object.state.values.set(keyOf(key),
-                        { ...stored, text: guest.optionalText(guest.ptr(value + 8), true, 0x8000)
-                            ?? '' });
-                    return S_OK;
-                }
-                if (!SCALAR_TYPES.has(type))
+                if (type !== VT_LPWSTR && !SCALAR_TYPES.has(type))
                 {
                     return E_NOTIMPL;
                 }
-                object.state.values.set(keyOf(key), stored);
+                // The store keeps the key and the value past the call: in the heap,
+                // one block of the two, as a property store's own memory.
+                const at = host.allocate?.(PROPERTYKEY_BYTES + 16) ?? 0;
+                if (at === 0)
+                {
+                    return E_OUTOFMEMORY;
+                }
+                guest.copy(at, key, PROPERTYKEY_BYTES);
+                guest.copy(at + PROPERTYKEY_BYTES, value, 16);
+                const values = object.state.values;
+                const name = keyOf(key);
+                const old = values.get(name);
+                if (old)
+                {
+                    host.free?.(old.at);
+                }
+                values.set(name, type === VT_LPWSTR
+                    ? { at, text: guest.optionalText(guest.ptr(value + 8), true, 0x8000) ?? '' }
+                    : { at });
                 return S_OK;
             } },
         /** The values are kept as they are set. */
@@ -719,8 +730,17 @@ export function createShellExtras(host, parts){
                 {
                     return E_OUTOFMEMORY;
                 }
-                const adapter = createAdapter({ values: new Map() },
-                    { [IID_IPROPERTYSTORE]: propertyStoreMethods });
+                /** @type {Map<string, { at: number, text?: string }>} */
+                const values = new Map();
+                const adapter = createAdapter({ values },
+                    { [IID_IPROPERTYSTORE]: propertyStoreMethods }, ()=>{
+                        // What the store kept goes with it.
+                        for (const kept of values.values())
+                        {
+                            host.free?.(kept.at);
+                        }
+                        values.clear();
+                    });
                 const pointer = host.publish(adapter, IID_IPROPERTYSTORE);
                 answerOut(out, pointer);
                 return pointer ? S_OK : E_OUTOFMEMORY;

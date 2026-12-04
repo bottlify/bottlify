@@ -2923,6 +2923,8 @@ export function createWin32Module(){
                 guest,
                 /** @param {number} bytes */
                 allocate: bytes=>heap.allocate(bytes),
+                /** @param {number} address */
+                free: address=>heap.free(address),
                 files: volume,
                 divergence: config?.divergence,
             };
