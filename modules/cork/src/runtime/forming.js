@@ -58,6 +58,15 @@ export function createForming(state){
      * and whether its region was a batched callee (`reachRows`, block-profile.js).
      * @type {Map<number, [number, boolean, number, boolean]>} */
     const formedReach = new Map();
+    /** A profiling run's regions formed first, by where their entry lies: at a stop of
+     * code that never ran another region made (`unrunHulls`), in the code past such a stop
+     * (`pastStops`), elsewhere inside that region's own function, or outside every such
+     * function - their count, blocks and guest bytes.
+     * @type {Record<'stop' | 'past' | 'hull' | 'outside', { regions: number,
+     *     blocks: number, bytes: number }>} */
+    const formedPast = { stop: { regions: 0, blocks: 0, bytes: 0 },
+        past: { regions: 0, blocks: 0, bytes: 0 }, hull: { regions: 0, blocks: 0, bytes: 0 },
+        outside: { regions: 0, blocks: 0, bytes: 0 } };
     /** When `translateNow` last looked, for `behindMs`. */
     let lookedAt = 0;
     /** Set while a step that takes over running regions (`Pending.alone`) posts. */
@@ -429,6 +438,13 @@ export function createForming(state){
                 && record === null)
             {
                 const callee = calleesBatched.has(eip);
+                const hulls = rt.unrunHulls.filter(one=>one.entry !== eip
+                    && eip >= one.from && eip < one.to);
+                const past = formedPast[hulls.some(one=>one.stops.has(eip)) ? 'stop'
+                    : rt.pastStops.has(eip) ? 'past' : hulls.length > 0 ? 'hull' : 'outside'];
+                past.regions++;
+                past.blocks += region.blocks.length;
+                past.bytes += region.blocks.reduce((sum, one)=>sum + one.end - one.start, 0);
                 for (const [at, reach] of reachesOf(region))
                 {
                     if (!formedReach.has(at))
@@ -635,5 +651,6 @@ export function createForming(state){
         translateNow,
         calleesBatched,
         formedReach,
+        formedPast,
     };
 }

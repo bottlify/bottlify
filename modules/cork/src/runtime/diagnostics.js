@@ -568,7 +568,8 @@ export function createDiagnostics(state){
                     mechanisms: mechanismCounts(view(), layout), forms: hotForms(blocks),
                     transferTargets: transferTargets(view(), layout),
                     ...rt.seen === null ? {} : { formedReach: reachRows(rt.formedReach,
-                        new Map(blocks.map(([address, count])=>[address, count])), rt.seen) } }
+                        new Map(blocks.map(([address, count])=>[address, count])), rt.seen),
+                    formedPast: rt.formedPast } }
                 : {}),
             regions: rt.regions.size,
             crtFormed: { ...rt.crtFormed },
