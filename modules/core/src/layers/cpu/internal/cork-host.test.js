@@ -14,8 +14,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { roomy } from '../../cache/testing.fixture.js';
-import { CORK_TSC_MHZ, RAM_HEADER_BYTES, cacheShare, createCorkHost, halveCounts }
-    from './cork-host.js';
+import { CORK_TSC_MHZ, cacheShare, createCorkHost, halveCounts } from './cork-host.js';
 import { freshThreadFpu } from './context.js';
 import * as engine from '../../../../../cork/src/index.js';
 import { testLog } from '../../log/testing.fixture.js';
@@ -44,6 +43,21 @@ function host(config = {}){
         ...rest,
         cork: { sliceMs: Infinity, ...cork },
     });
+}
+
+/** A space's RAM in these tests: the guest's frames and its process's tables, a run of them. */
+const SPACE_RAM = 64 << 20;
+
+/**
+ * A host whose 2 GiB space is backed by frames of a RAM of `SPACE_RAM`, its tables a run
+ * of those frames, the entry hash small enough that they leave room for the guest.
+ *
+ * @param {Record<string, any>} [config]
+ */
+function spaceHost(config = {}){
+    const { cork = {}, ...rest } = config;
+    return host({ space: 2 ** 31, memorySize: SPACE_RAM, ...rest,
+        cork: { hashSlots: 1 << 16, ...cork } });
 }
 
 test('the translator is given what its zone leaves under the iOS hack, elsewhere no ceiling', ()=>{
@@ -301,8 +315,7 @@ for (const [tier, cork] of /** @type {[string, any][]} */ ([
     test(`a space larger than the RAM backs what the guest is given with frames of the RAM, on`
         + ` the ${tier} tier: a loop stores and reads there, past the RAM; a frame not backed`
         + ` faults; the RAM's frames run out`, ()=>{
-        const h = host({ space: 2 ** 31, cork });
-        const memoryBytes = h.wasmMemory().buffer.byteLength;
+        const h = spaceHost({ cork });
         // mov ebx, 0x40000000; mov ecx, 400000;
         // L: mov [ebx+0x100], ecx; mov eax, [ebx+0x100]; dec ecx; jnz L;
         // mov eax, 0x11223344; mov [ebx+0xfffe], eax; mov edx, [ebx+0xfffe];
@@ -339,8 +352,9 @@ for (const [tier, cork] of /** @type {[string, any][]} */ ([
         const fault = h.fault();
         assert.equal(fault?.vector, 14, 'the store past the backed frames faulted');
         assert.equal(fault?.address, 0x40020000);
-        assert.equal(h.wasmMemory().buffer.byteLength, memoryBytes, 'the memory as it was made');
-        assert.equal(h.back(0x50000000, 0x50000000 + MEMORY), false, 'no frame left for it');
+        assert.ok(h.wasmMemory().buffer.byteLength < SPACE_RAM,
+            `the memory as long as the frames given: ${h.wasmMemory().buffer.byteLength}`);
+        assert.equal(h.back(0x50000000, 0x50000000 + SPACE_RAM), false, 'no frame left for it');
     });
 }
 
@@ -425,7 +439,7 @@ for (const [tier, cork] of /** @type {[string, any][]} */ ([
 // frame not backed is zero when it is given - and leave the frame unbacked.
 test('a space larger than the RAM refuses a host write into a frame not backed, and zeroes'
     + ' there hold nothing', ()=>{
-    const h = host({ space: 2 ** 31 });
+    const h = spaceHost();
     assert.throws(()=>h.writePhysical(0x40000000, Uint8Array.of(1)), /no region holds/);
     assert.throws(()=>h.writeData(0x40000000, Uint8Array.of(1)), /no region holds/);
     assert.throws(()=>h.writeU32Data(0x40000000, 1), /no region holds/);
@@ -438,18 +452,23 @@ test('a space larger than the RAM refuses a host write into a frame not backed, 
     assert.deepEqual([...h.readPhysical(0x4001fff0, 4)], [0, 0, 0, 0], 'the backed one zeroed');
 });
 
-// The RAM is the guest's alone: the state page lies past it with the tables, the
-// process's own range, so another process's RAM may be the same memory (one RAM for the
-// run). Nothing of the engine's is backed in the guest's space or takes a frame of it.
-test('a space larger than the RAM keeps the engine\'s state past the RAM, none of it in the'
-    + ' guest\'s space', ()=>{
-    const h = host({ space: 2 ** 31, executors: 2 });
+// The process's state page and tables are a run of the RAM's frames, as anything else
+// is (owner, 2026-12-04), so another process's RAM may be the same memory, and the
+// memory is as long as the frames given. Nothing of the engine's is in the guest's space.
+test('a space keeps the engine\'s state in a run of the RAM\'s frames, none of it in the'
+    + ' guest\'s space, the memory as long as what was given', ()=>{
+    const h = spaceHost({ executors: 2 });
     const layout = h.stateLayout();
-    assert.ok(layout.regs >= MEMORY && layout.tables > layout.regs, `state at ${layout.regs}`);
+    const slot = h.slotAt();
+    assert.ok(slot >= 0x10000 && slot % 0x10000 === 0 && layout.regs === slot,
+        `state at ${layout.regs}`);
+    const length = h.wasmMemory().buffer.byteLength;
+    assert.ok(length < SPACE_RAM / 2, `the memory holds the tables, not the RAM: ${length}`);
     assert.throws(()=>h.writePhysical(0x1000, Uint8Array.of(1)), /no region holds/,
         'the guest\'s first frame is no one\'s until it is given');
     assert.equal(h.back(0, 0x10000), true);
-    assert.equal(h.placed(0x1000), 0x1000, 'the RAM\'s first frame was free for it');
+    assert.equal(h.placed(0x1000), length + 0x1000, 'the lowest free frame, past the tables');
+    assert.equal(h.wasmMemory().buffer.byteLength, length + 0x10000, 'grown by it');
     // mov eax, 7; hlt - on the state past the RAM.
     assert.equal(h.back(0x20000, 0x30000), true);
     load(h, 0x20000, [0xb8, 7, 0, 0, 0, 0xf4]);
@@ -460,7 +479,7 @@ test('a space larger than the RAM keeps the engine\'s state past the RAM, none o
 // A frame given over the closed low range (`closedBelow`, the null pointer's) opens
 // none of it: a store through NULL faults whatever else the frame holds.
 test('a space\'s frame given below closedBelow keeps that range closed', ()=>{
-    const h = host({ space: 2 ** 31, closedBelow: 0x10000 });
+    const h = spaceHost({ closedBelow: 0x10000 });
     assert.equal(h.back(0, 0x30000), true);
     // xor eax, eax; mov [eax+0x28], eax; hlt
     load(h, 0x20000, [0x31, 0xc0, 0x89, 0x40, 0x28, 0xf4]);
@@ -472,7 +491,7 @@ test('a space\'s frame given below closedBelow keeps that range closed', ()=>{
 // A frame the guest holds no longer goes back to the RAM's frames: unmapped at once,
 // given again only zeroed, and counted off what the guest was given.
 test('a space larger than the RAM gives a frame back, and backs it again zeroed', ()=>{
-    const h = host({ space: 2 ** 31 });
+    const h = spaceHost();
     assert.equal(h.back(0x40000000, 0x40010000), true);
     const frame = h.placed(0x40000000) >>> 16;
     h.writePhysical(0x40000100, Uint8Array.of(7));
@@ -495,13 +514,12 @@ test('a space larger than the RAM gives a frame back, and backs it again zeroed'
 // frame it held, the others' as they were.
 test('processes in one memory take the RAM\'s frames from one account, never one twice, and'
     + ' one gone gives all of its own back', ()=>{
-    const MiB = 2 ** 20;
-    const memory = new WebAssembly.Memory({ initial: 1152, maximum: 1152, shared: true });
-    const cork = { hashSlots: 1 << 16 };
-    const first = MEMORY + RAM_HEADER_BYTES;
-    const a = host({ space: 2 ** 31, executors: 2, memory, slotAt: first, cork });
-    const a1 = host({ space: 2 ** 31, executors: 2, executor: 1, memory, slotAt: first, cork });
-    const b = host({ space: 2 ** 31, memory, slotAt: first + 32 * MiB, cork });
+    const memory = new WebAssembly.Memory({ initial: 1, maximum: SPACE_RAM / 0x10000,
+        shared: true });
+    const a = spaceHost({ executors: 2, memory });
+    const a1 = spaceHost({ executors: 2, executor: 1, memory, slotAt: a.slotAt() });
+    const b = spaceHost({ memory });
+    assert.ok(b.slotAt() > a.slotAt(), 'each process its own range of frames');
     const free = a.framesFree();
     for (let k = 0; k < 8; k++)
     {
@@ -535,9 +553,9 @@ test('processes in one memory take the RAM\'s frames from one account, never one
 // slice it was in when the frame was taken, so its stores land in a frame nobody holds.
 test('a frame given back is not given again before the other executors leave their slices',
     ()=>{
-        const first = host({ space: 2 ** 31, executors: 2 });
-        const second = host({ space: 2 ** 31, executors: 2, executor: 1,
-            memory: first.wasmMemory() });
+        const first = spaceHost({ executors: 2 });
+        const second = spaceHost({ executors: 2, executor: 1, memory: first.wasmMemory(),
+            slotAt: first.slotAt() });
         assert.equal(first.back(0x20000, 0x30000), true, 'the code\'s frame');
         assert.equal(first.back(0x40000000, 0x40010000), true);
         const frame = first.placed(0x40000000) >>> 16;

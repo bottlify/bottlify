@@ -63,7 +63,7 @@ import { importHelpers } from './helpers.js';
 import { LONG_SCRATCH, WIDTH_32, registerLocal, widthOf } from './width.js';
 import { atState, atTables, importBases, intoState, intoTables } from './bases.js';
 import { Mechanism, STACK_SLACK, Tables, blockProfileAt, blockSlot, hashSlotsOf, mechanismAt,
-    mmuAt, pageFlagsAt, transferTargetAt, usedAt, usedSlot }
+    mmuAt, pageFlagsAt, tablesSize, transferTargetAt, usedAt, usedSlot }
     from '../runtime/layout.js';
 import { PageFlag } from '../runtime/pages.js';
 import { ANY_TOP } from '../runtime/entries.js';
@@ -485,8 +485,15 @@ export function prepareModule(m, layout, features, memory = {},
     // page it loaded the word as well (a switch's table entry, x64).
     const ramPages = layout.ramMemory !== undefined ? 1
         : Math.ceil(((layout.ramBase ?? 0) + (layout.ramFloor ?? layout.ramSize)) / 65536);
+    // No more than the tables' end where they lie inside the RAM (`stateAt`): such a
+    // memory grows with the frames given, and holds only its tables when a module is
+    // made. Elsewhere the RAM is the bound (a growing memory's floor).
+    const tablesEnd = layout.shared === true ? mmuAt(layout) + Tables.MMU_SIZE
+        : layout.tables + tablesSize(layout);
+    const heldPages = layout.ramFloor !== undefined ? ramPages
+        : Math.min(ramPages, Math.ceil(tablesEnd / 65536));
     m.importMemory('env', 'memory', {
-        min: Math.max(1, Math.min(ramPages, memory.maxPages ?? ramPages)),
+        min: Math.max(1, Math.min(heldPages, memory.maxPages ?? heldPages)),
         ...(memory.maxPages === undefined ? {} : { max: memory.maxPages }),
         shared: memory.shared ?? false,
     });

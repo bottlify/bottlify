@@ -17,7 +17,7 @@ const GiB = 2 ** 30;
 // A process's own range of a memory whose RAM is not only its own (`roadmap/one-machine-
 // buffer.md`, one RAM for the run): its state page and tables past the RAM, nothing of
 // the engine's in the guest's space.
-test('a state page past the RAM: every state field from it, the tables a page past it', ()=>{
+test('a state page where the host puts it: every state field from it, the tables past it', ()=>{
     const ramSize = 512 << 20;
     const stateAt = ramSize + 3 * PAGE;
     const low = /** @type {Record<string, any>} */ (ownLayout({ ramSize, ramBase: 0,
@@ -32,7 +32,7 @@ test('a state page past the RAM: every state field from it, the tables a page pa
     }
     assert.equal(layout.tables, stateAt + PAGE);
     assert.notEqual(layout.id, low.id, 'a translation for one is no translation for the other');
-    assert.throws(()=>ownLayout({ ramSize, ramBase: 0, stateAt: ramSize - PAGE }), /past the RAM/);
+    assert.throws(()=>ownLayout({ ramSize, ramBase: 0, stateAt: PAGE + 8 }), /not a page/);
     assert.throws(()=>ownLayout({ ramSize, stateAt }), /RAM is at 0/);
     assert.throws(()=>ownLayout({ ramSize, ramBase: 0, bits: 64, stateAt }), /32-bit/);
     assert.throws(()=>ownLayout({ ramSize, ramBase: 0, tablesAt: PAGE * 32, ramFloor: 1 << 27,
