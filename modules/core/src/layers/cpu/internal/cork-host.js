@@ -414,7 +414,9 @@ export function createCorkHost(config){
      * are given (Cellar's `openPages`, its account in the first page), and the process's
      * own range - its state page, tables, other executors' pages - a run of those frames.
      */
-    const spaced = !long && space > memorySize && config.engineArea === undefined
+    // A space as large as the RAM (a 2 GiB bottle) is one too: its frames lie anywhere.
+    const spaced = !long && config.space !== undefined && space >= memorySize
+        && config.engineArea === undefined
         && wideWindow === undefined && typeof engine?.mapFrame === 'function';
     // Whether the guest's memory counts by its length, not by what it was given.
     // A wide window is 8 GiB long whatever its program takes of it, more than
@@ -1768,6 +1770,10 @@ export function createCorkHost(config){
             // On the guest's clock the translation is done on this thread: a
             // worker's answers come back when the event loop has them.
             ...virtualClock ? { worker: false } : {},
+            // A space's frames lie anywhere in the RAM, and a loose stack's accesses
+            // (`looseStacks`) are not all proven under the frame table yet: off there
+            // until they are (decisions.md A297, temporary).
+            ...spaced && corkConfig?.looseStacks === undefined ? { looseStacks: false } : {},
             // The tables are zero as the runtime starts: a memory just made, or
             // one zeroed where they lie (`reused`, `makeRoomFor`).
             tablesZeroed: true,

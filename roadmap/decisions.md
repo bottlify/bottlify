@@ -2906,3 +2906,15 @@ it ran on another executor a second time: in Doom 3's demo 78 % of one layout's 
 104 698) were translated under the other as well, guest code 3.48 times over against 2.0 inside a
 layout. The owner's ruling (2026-12-04): the translations' weight decides, not their speed. A
 process of one executor keeps its own layout as before. *2026-12-04.*
+
+**A297. A space runs its translations with loose stacks off (temporary).** A loose module
+(`looseStacks`, the default) leaves an access through esp untested and adds one delta for the
+whole stack, B13's run. Under frames at their own place a delta never loaded is 0 and right; in a
+space whose memory grows with the frames given (one-machine-buffer.md, stage 1) the frames lie
+anywhere, and two such paths read and wrote elsewhere: one fixed (a window off esp added its
+group's delta, loaded only where a check ran - cxxeh, `emit/memory.js` `looseStackGroup`), one
+not yet found (Doom 3's demo, a 512 MB bottle: a guest null read at 0x60f667 after 32 frames;
+with the run's cache kept apart, a translated region's out of bounds at r0068574b; with loose
+stacks off it plays). A bridge until every loose stack path is proven under the frame table by
+a gate over moved frames; that work turns loose stacks back on in a space and removes this entry.
+Its cost in speed is not measured. *2026-12-04.*
