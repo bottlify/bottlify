@@ -667,15 +667,27 @@ export function createStore(state){
     };
 
     /**
-     * Whether a batch module another runtime made is taken for the regions of it
-     * this step wants: only when they are at least half of its regions. One taken
-     * for a single region held all of them - Doom 3's third executor 50 MB of
-     * modules for 180 regions; the rest are made again here, alone.
+     * Whether a batch module no instance of which runs here is taken for the regions
+     * of it this step wants: unless they are under half of its regions and the rest
+     * are more than `leaveBatchBytes` of wasm. One taken for a single region held all
+     * of them - Doom 3's third executor 50 MB of modules for 180 regions; the rest
+     * are made again here, alone. A small batch is taken whole: leaving it saves
+     * little, and a region made again is a module made again.
      *
      * @param {Uint8Array | WebAssembly.Module | null} module
      * @param {number} wanted  this step's regions naming it
      */
-    const takesBatch = (module, wanted)=>module === null || wanted * 2 >= regionsIn(module);
+    const takesBatch = (module, wanted)=>{
+        if (module === null)
+        {
+            return true;
+        }
+        const count = regionsIn(module);
+        const bytes = module instanceof WebAssembly.Module
+            ? rt.compiledBytes.get(module) ?? Infinity : module.length;
+        return wanted * 2 >= count
+            || bytes * (count - wanted) / Math.max(1, count) <= settings.leaveBatchBytes;
+    };
 
     /**
      * The batch module a store hit still needs read, by its key: none for a region

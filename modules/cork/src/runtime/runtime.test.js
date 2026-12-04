@@ -4784,9 +4784,10 @@ for (const answers of ['later', 'now', 'linked'])
                     keys.map(key=>records.get(key) ?? null) } : {},
         };
         const LOOPS = Array.from({ length: 8 }, (_, i)=>CODE + i * 0x100);
-        /** @param {number[]} hot */
-        const run = async hot=>{
-            const m = machine({ store, bundleId: 'test', leafCalls: false, batchRegions: 8 });
+        /** @param {number[]} hot @param {number} [leaveBatchBytes]  0: any batch's rest counts */
+        const run = async(hot, leaveBatchBytes = 0)=>{
+            const m = machine({ store, bundleId: 'test', leafCalls: false, batchRegions: 8,
+                leaveBatchBytes });
             for (const at of LOOPS)
             {
                 m.write(at, COUNTDOWN);
@@ -4813,6 +4814,10 @@ for (const answers of ['later', 'now', 'linked'])
         assert.ok((one.heldBytes ?? 0) < (whole.heldBytes ?? 0) / 2,
             `one region held ${one.heldBytes} bytes of the batch's ${whole.heldBytes}`);
         assert.equal(one.foreignBatchesLeft, 1);
+        // A batch whose rest is a few kilobytes is taken whole: leaving it saves little.
+        const small = await run([LOOPS[5]], 64 << 10);
+        assert.equal(small.heldBytes, whole.heldBytes, 'the small batch taken whole');
+        assert.equal(small.foreignBatchesLeft, 0);
         // Half of it wanted takes it whole: not the one the run before made alone.
         const most = await run([LOOPS[0], LOOPS[1], LOOPS[2], LOOPS[4]]);
         assert.equal(most.heldBytes, whole.heldBytes, 'four of eight take the batch');

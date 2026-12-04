@@ -190,6 +190,9 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [hotThreshold]     Times the interpreter reaches a jump target before the
  *     address is a region candidate (the cork host's count), 128 at most: past it no count
  *     of a byte reaches it. Default 2.
+ * @property {number} [leaveBatchBytes]  A stored batch no instance of which runs here is left,
+ *     its wanted regions made again alone, only where it is mostly unwanted and the unwanted
+ *     part is more wasm than this. Default 65536.
  * @property {number} [hotDecay]  Instructions a host retires between two halvings of every
  *     hot count, which makes a count a rate (0: counts only grow). Default 0.
  * @property {number} [maxRegionBlocks]  Default 128.
