@@ -386,7 +386,7 @@ and guard state is kept and restored.
 Where it lives (the owner, 2026-12-03): virtual memory over one shared buffer is not Bottlify's
 alone, so its generic part goes to Cellar, once it has settled here. Built first in this tree as one
 module importing nothing from core: the frame table's format (`delta | SEAM | CHECK`, `mapFrame`,
-`markSeams`, the null frame), the RAM's frame account (`cpu/internal/frames.js`), quiescence
+`markSeams`, the null frame), the RAM's frame account (Cellar's `openPages`, once `cpu/internal/frames.js`), quiescence
 (`cpu/internal/quiet.js`), the page file (64 KiB slots in OPFS laid out at the bottle's start,
 `evict`/`restore` with a generation, a frame pinned during its I/O), one eviction across everything
 Cellar holds under the machine's budget, and commit charged apart from residency. Once it passes

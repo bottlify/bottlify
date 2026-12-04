@@ -122,6 +122,18 @@ else, no fixed number of slots, and a process with no room waits `machineWaitMs`
 start as one with no commit does; a process holds the frames it was given, the machine's limit
 the RAM's frames. Cellar's part goes to its `dev` branch (1.3), core takes it by its range.
 
+Cellar 1.2 has the mechanisms already, and stages 1-2 are built on them, not on new ones
+(coordinator, 2026-12-04): `openKeeper({ memory })` takes an arena or the host's own `{ memory,
+take, give }` and puts the keeper's index, every body and its account in that memory;
+`keeper.shared` hands each thread the memory and the index's root; `evict` writes pages to the
+disk from where they lie and frees their memory, `restore` reads them back in place, `drop`
+forgets a freed page and its copy; `segmentAlign` starts every segment on a frame the host names,
+so a body maps into a program's pages through the frame table. Where Cellar does not fit what core
+needs, Cellar itself changes (dev, 1.3, with its tests), never a wrapper or a private mechanism in
+core around it (owner, 2026-12-04: «Менять cellar можно - хакать вокруг не надо»). The first such
+change: one memory's page account, shared by every thread (`openPages`, and `pageArena` for a
+keeper on those pages) - core's `frames.js` was a private one beside Cellar's arena, and goes.
+
 The measure is the process walk of the renderer (committed and resident private bytes by
 allocation). On mmu (Doom 3's demo in play, the stand at ~300 s, measured by the coordinator):
 renderer 1 979 MB committed / ~1 450 resident; the guest memory 512 / 260; Cellar's own memory
@@ -132,11 +144,11 @@ Done before this direction, kept (they are the MMU's either way): frames given b
 quiet (mmu.md B2); the space the 32-bit default (B7's first half); executor 0's state page and
 tables out of the guest's space (`ownLayout`'s `stateAt`); one account of the RAM's frames
 shared by every process and executor over one memory (`ramHeader`, `slotAt`, `takeRun`,
-`giveBackAll`; core's `frames.js`, to move into Cellar in stage 1).
+`giveBackAll`; core's `frames.js`, moved into Cellar in stage 1).
 
 1. **The guest machine in Cellar.** Cellar owns the run's one memory, the bottle's size; the
    guest's RAM is its frames, given and taken through Cellar's page arena (atomic, shared by every
-   thread, in the memory's own header) - what core's `frames.js` does now, moved there. Every
+   thread, in the memory's own header: `openPages`, what core's `frames.js` did). Every
    process's frame table maps into those frames; a process's tables are a run of them (13); the
    keeper's segments and its records are runs and ranges of the same memory, so the cache is
    guest memory and the renderer holds no memory of Cellar's beside it. Tests first: Cellar's page

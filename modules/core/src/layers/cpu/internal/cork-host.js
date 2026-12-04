@@ -27,13 +27,12 @@
  * and page arithmetic) is handed in by `module.js`, which loaded it by URL.
  */
 
-import { RUN_HOLDER, openAccount, openCharge } from '@bottlify/cellar';
+import { RUN_HOLDER, openAccount, openCharge, openPages } from '@bottlify/cellar';
 import { exceptionName, hostFault } from './faults.js';
 import { releasedCode, runsJavaScriptCore } from './gc-nudge.js';
 import { captureBlockContext, restoreBlockContext } from './context.js';
 import { createPorts } from './ports.js';
 import { createQuiet } from './quiet.js';
-import { createFrames } from './frames.js';
 import { ownedMemory } from '../../../system/buffers.js';
 
 /**
@@ -279,8 +278,6 @@ const TscWord = Object.freeze({ LOCK: 0, SEQUENCE: 1, GUEST_HIGH: 2, GUEST_LOW: 
 const TSC_WORDS = 6;
 const WORD = 2 ** 32;
 
-/** A bit for each of the most frames a RAM has, 65 536 of 64 KiB (`frames.js`). */
-const FRAME_BITS_BYTES = 0x2000;
 /**
  * The run's header past the RAM, in a space (`CorkHostConfig.ramHeader`): the RAM's
  * frames given now and given once, a page for both.
@@ -1009,14 +1006,12 @@ export function createCorkHost(config){
     /**
      * A space larger than the RAM (`space`): the account of the RAM's frames, in the
      * run's header past the RAM (`ramHeader`), which every executor and every process
-     * whose RAM the memory is shares - the frames given now and once (`frames.js`).
-     * A frame of the space is backed where its entry has no CHECK.
+     * whose RAM the memory is shares - Cellar's account of the memory's pages
+     * (`openPages`), a frame a page. A frame of the space is backed where its entry has
+     * no CHECK.
      */
-    const headerWords = (/** @type {number} */ at, /** @type {number} */ bytes)=>new Int32Array(
-        memory.buffer, ramHeader + at, bytes / 4);
-    const physical = mapped ? createFrames(memorySize >>> 16,
-        { used: headerWords(0, FRAME_BITS_BYTES), dirty: headerWords(FRAME_BITS_BYTES,
-            FRAME_BITS_BYTES) }) : null;
+    const physical = mapped ? openPages({ memory, at: ramHeader, count: memorySize >>> 16 })
+        : null;
     const keptClosed = mapped ? new Int32Array(memory.buffer, keptAt, KEPT_CLOSED_BYTES / 4) : null;
     /** Whether the program closed a page of a frame not backed. @param {number} page */
     const keptShut = page=>(Atomics.load(/** @type {Int32Array} */ (keptClosed), page >>> 5)
@@ -1101,11 +1096,11 @@ export function createCorkHost(config){
             {
                 if (chosen !== null)
                 {
-                    frames.give(chosen.frame);
+                    frames.give(chosen.page);
                 }
                 return false;
             }
-            const at = chosen.frame * 0x10000;
+            const at = chosen.page * 0x10000;
             if (chosen.given)
             {
                 ram.fill(0, at, at + 0x10000);
