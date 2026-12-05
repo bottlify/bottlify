@@ -57,16 +57,15 @@ export function createProcessorLevels(options){
         },
 
         /**
-         * The look for idle levels: each level of `all`, the textures alive,
+         * The look for idle levels: each level of `alive`, the textures alive,
          * that no draw sampled since the look before lets its RGBA go and
          * hands its bytes to the store; what waits there of a texture no
          * longer alive is let go of.
          *
-         * @param {Iterable<import('./objects.js').TextureObject>} all
+         * @param {Set<import('./objects.js').TextureObject>} alive
          */
-        look(all){
+        look(alive){
             counts.looks++;
-            const alive = new Set(all);
             spill.forget(alive);
             const nextSeen = new WeakSet();
             for (const texture of alive)

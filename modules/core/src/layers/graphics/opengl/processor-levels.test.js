@@ -148,7 +148,7 @@ async function run(seed, arm){
     }
     /** @type {string[]} */
     const seen = [];
-    const all = ()=>[...gl.shareGroup.textures.objects.values()];
+    const all = ()=>new Set(gl.shareGroup.textures.objects.values());
     for (let frame = 0; frame < 12; frame++)
     {
         gl.glClear(GL.COLOR_BUFFER_BIT);

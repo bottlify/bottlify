@@ -175,7 +175,7 @@ async function run(seed, where, { mutate = false } = {}){
     {
         // The levels no draw needs at the frame's start wait in the store,
         // and go up from where they wait.
-        renderer.spill([...gl.shareGroup.textures.objects.values()]);
+        renderer.spill(new Set(gl.shareGroup.textures.objects.values()));
         const draws = 4 + next() % 6;
         for (let draw = 0; draw < draws; draw++)
         {
@@ -208,7 +208,7 @@ async function run(seed, where, { mutate = false } = {}){
     const spilled = /** @type {any} */ (renderer.diagnostics()).spills;
     // Deleted, the textures let go at the next look of what of them still waits.
     gl.glDeleteTextures(names);
-    renderer.spill([...gl.shareGroup.textures.objects.values()]);
+    renderer.spill(new Set(gl.shareGroup.textures.objects.values()));
     const kept =()=>/** @type {any} */ (renderer.diagnostics()).keptTexels;
     for (let turns = 0; turns < 200 && (kept().asking > 0
         || runCache.under(texels.prefix).bodies > 0); turns++)

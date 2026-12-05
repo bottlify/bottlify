@@ -78,8 +78,23 @@ export function createOpenglRoot(services){
     let processorLevels = null;
     /** @type {Set<any>} */
     const processorGroups = new Set();
-    /** @param {Set<any>} of */
-    const texturesOf = of=>[...of].flatMap(group=>[...group.textures.objects.values()]);
+    /**
+     * Every texture alive in the share groups `of`, one set a look and no
+     * array between.
+     *
+     * @param {Set<any>} of
+     */
+    const texturesOf = of=>{
+        const alive = new Set();
+        for (const group of of)
+        {
+            for (const texture of group.textures.objects.values())
+            {
+                alive.add(texture);
+            }
+        }
+        return alive;
+    };
     let swaps = 0;
     const renderer = ()=>{
         if (gpu === undefined)
@@ -201,8 +216,7 @@ export function createOpenglRoot(services){
                 return figures;
             }
             // What the contexts' textures still hold beside the device's copy.
-            const all = [...groups].flatMap(group=>[...group.textures.objects.values()]);
-            return { ...figures, heldTexels: gpu.heldTexels(all) };
+            return { ...figures, heldTexels: gpu.heldTexels(texturesOf(groups)) };
         },
     };
 }

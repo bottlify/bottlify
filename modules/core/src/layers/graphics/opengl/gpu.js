@@ -6283,17 +6283,16 @@ export function createGpuRenderer(services){
          * level in place, a decode or a read-back meets the same bytes; the
          * first draw's upload of a level it then lets go of reads them in
          * place. Small levels stay: a key costs more.
-         * `all` is every texture alive: the levels waiting there of one not
+         * `alive` is every texture alive: the levels waiting there of one not
          * among them, which the program deleted, are let go of.
          *
-         * @param {Iterable<any>} all
+         * @param {Set<any>} alive
          */
-        spill(all){
+        spill(alive){
             if (!texelStore.cached)
             {
                 return;
             }
-            const alive = new Set(all);
             levelSpill.forget(alive);
             for (const texture of alive)
             {
