@@ -1759,6 +1759,43 @@ test('recorded: a texture rewritten after a draw sampled it reaches only the dra
         assert.deepEqual(order().slice(10), ['writeTexture', 'draw', 'submit']);
     });
 
+test('a lock of a rectangle takes up that rectangle alone', async()=>{
+    // Wine's d3d8 add_dirty_rect_test: LockRect with a rectangle adds it to
+    // the dirty region; with none, the whole level.
+    const h = harness();
+    const { device, gpu } = h;
+    /** @type {{ texture?: any }} */
+    const made = {};
+    assert.equal(device.CreateTexture(8, 8, 1, 0, D3DFMT.X8R8G8B8, D3DPOOL.MANAGED, made),
+        D3D_OK);
+    const texture = made.texture;
+    assert.equal(device.SetTexture(0, texture), D3D_OK);
+    selectTexture(device);
+    assert.equal(device.SetVertexShader(FVF_TEXTURED_QUAD), D3D_OK);
+    const drawn = async()=>{
+        const before = gpu.of('writeTexture').length;
+        assert.equal(device.BeginScene(), D3D_OK);
+        assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, new Uint8Array(84), 28),
+            D3D_OK);
+        assert.equal(device.EndScene(), D3D_OK);
+        await h.present();
+        return gpu.of('writeTexture').slice(before).map((/** @type {any} */ call)=>[
+            call.destination.origin?.x ?? 0, call.destination.origin?.y ?? 0,
+            call.size.width ?? call.size[0], call.size.height ?? call.size[1]]);
+    };
+    assert.deepEqual(await drawn(), [[0, 0, 8, 8]]);
+    /** @type {{ pBits?: number }} */
+    const locked = {};
+    assert.equal(texture.LockRect(0, locked, { left: 1, top: 2, right: 5, bottom: 4 }, 0), D3D_OK);
+    assert.equal(texture.UnlockRect(0), D3D_OK);
+    assert.deepEqual(await drawn(), [[1, 2, 4, 2]], 'the rectangle alone');
+    assert.equal(texture.LockRect(0, locked, null, 0), D3D_OK);
+    assert.equal(texture.UnlockRect(0), D3D_OK);
+    assert.deepEqual(await drawn(), [[0, 0, 8, 8]], 'no rectangle: the whole level');
+    assert.equal(device.SetTexture(0, null), D3D_OK);
+    texture.release();
+});
+
 test('recorded: a managed texture keeps its GPU copy through a lock that promised no change',
     async()=>{
         // Wine's d3d8 add_dirty_rect_test: a managed texture's read-only and

@@ -206,6 +206,13 @@ class LockedAccess64 {
         this.wrote = false;
     }
 
+    /** Another attempt, over `memory`. @param {WindowMemory} memory */
+    reset(memory){
+        this.memory = memory;
+        this.address = -1n;
+        this.wrote = false;
+    }
+
     /** @param {bigint} address @param {number} size @returns {bigint} */
     read(address, size){
         const at = this.address < 0n && size <= 8 ? this.memory.place(address, size, true) : -1;
@@ -259,11 +266,14 @@ class LockedAccess64 {
  */
 function evaluateLocked(instruction, state){
     const memory = state.memory;
-    const registers = state.r.slice();
+    // Kept on the state: a locked instruction runs millions of times, and a
+    // snapshot and an access made per run are garbage for the collector.
+    const { lockedRegisters: registers, lockedAccess: access } = state;
+    registers.set(state.r);
     const { rip, rflags, retired } = state;
     for (;;)
     {
-        const access = new LockedAccess64(memory);
+        access.reset(memory);
         state.memory = /** @type {any} */ (access);
         try
         {
@@ -326,6 +336,8 @@ class BlockState64 {
         this.ports = ports;
         /** @type {number | undefined} the processor `cpuid` names */
         this.processor = undefined;
+        this.lockedRegisters = new BigUint64Array(16);
+        this.lockedAccess = new LockedAccess64(this.memory);
     }
 
     get mxcsr(){
