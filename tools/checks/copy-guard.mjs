@@ -90,10 +90,13 @@ function main(){
         mkdirSync(dirname(status), { recursive: true });
         const chosen = (files.length > 0 ? files : DEFAULT)
             .flatMap(pattern=>globSync(pattern, { cwd: ROOT })).sort();
-        runTests({ files: chosen, cwd: ROOT, statusFile: status, stage: 'copy guard',
-            nodeArgs: ['--import', GUARD], timeoutMs: 120_000,
+        const counted = runTests({ files: chosen, cwd: ROOT, statusFile: status,
+            stage: 'copy guard', nodeArgs: ['--import', GUARD], timeoutMs: 120_000,
             env: { BOTTLIFY_COPY_GUARD_OUT: out } });
-        const counted = JSON.parse(readFileSync(`${status}.json`, 'utf8'));
+        for (const failure of counted.failures)
+        {
+            console.log(failure);
+        }
         console.log(`copy guard: ${counted.done.length} test files, ${counted.pass} tests passed,`
             + ` ${counted.fail} failed`);
         const sites = gather(out);
