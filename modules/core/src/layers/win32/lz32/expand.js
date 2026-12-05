@@ -20,7 +20,8 @@ import { decodeAnsi } from '../kernel32/locale.js';
 
 /** The eight signature bytes: `SZDD` and four that spell nothing. */
 const SIGNATURE = [0x53, 0x5a, 0x44, 0x44, 0x88, 0xf0, 0x27, 0x33];
-const HEADER_SIZE = 14;
+/** The header's bytes: the signature, the mode, the last character, the length. */
+export const HEADER_SIZE = 14;
 /** The one compression mode the tool ever wrote. */
 const MODE_A = 0x41;
 
@@ -53,19 +54,20 @@ export function readHeader(bytes){
 }
 
 /**
- * The bytes a compressed file stands for; a file with no header is its own
- * expansion, which is what lets a program open either kind the same way.
+ * The bytes a compressed file stands for, in `into` where given (the
+ * header's length of them); a file with no header is its own expansion,
+ * which is what lets a program open either kind the same way.
  *
- * @param {Uint8Array} bytes
+ * @param {Uint8Array} bytes @param {Uint8Array} [into]
  * @returns {Uint8Array}
  */
-export function expand(bytes){
+export function expand(bytes, into){
     const header = readHeader(bytes);
     if (!header)
     {
         return bytes;
     }
-    const out = new Uint8Array(header.length);
+    const out = into ?? new Uint8Array(header.length);
     const ring = new Uint8Array(RING_SIZE).fill(0x20);
     let ringAt = RING_START;
     let outAt = 0;

@@ -245,6 +245,50 @@ export function withBytes(files, memory, node, offset, length, use){
 }
 
 /**
+ * The volume as a file read for parsing sees it: by name, opened, read.
+ *
+ * @typedef {ReadsInto & {
+ *     stat: (path: string) => { isDirectory: boolean, size: number } | null,
+ *     open: (path: string, mode: { read: boolean }) => any,
+ *     close: (node: any) => void }} NamedFiles
+ */
+
+/**
+ * `withBytes` over the whole of a file named by `path`, or its first
+ * `length` bytes: `use`'s answer, NO_ROOM, a promise of either, or null
+ * where there is no file there to read (none, a directory, one that would
+ * not open).
+ *
+ * @template T
+ * @param {NamedFiles} files @param {ProgramMemory} memory @param {string} path
+ * @param {(bytes: Uint8Array) => T} use @param {number} [length]
+ * @returns {T | typeof NO_ROOM | null | Promise<T | typeof NO_ROOM>}
+ */
+export function withFile(files, memory, path, use, length = Infinity){
+    const entry = files.stat(path);
+    const node = entry && !entry.isDirectory ? files.open(path, { read: true }) : null;
+    if (!entry || !node)
+    {
+        return null;
+    }
+    let used;
+    try
+    {
+        used = withBytes(files, memory, node, 0, Math.min(length, entry.size), use);
+    }
+    catch (e){
+        files.close(node);
+        throw e;
+    }
+    if (!(used instanceof Promise))
+    {
+        files.close(node);
+        return used;
+    }
+    return used.finally(()=>files.close(node));
+}
+
+/**
  * @param {any} fs  The filesystem layer's API.
  * @param {((blocks: any[]) => Promise<void>) | null} fetchBlocks
  *        Brings absent bundle blocks in. Absent itself when nothing is mounted

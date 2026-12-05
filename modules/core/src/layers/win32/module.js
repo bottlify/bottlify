@@ -4955,7 +4955,7 @@ export function createWin32Module(){
                     directx: directx?.version,
                 }),
 
-                'LZ32.dll': ()=>createLzFunctions({ guest, files: volume }),
+                'LZ32.dll': ()=>createLzFunctions({ guest, files: volume, heap }),
 
                 // The Patch API's applying half: the delta patches a Windows
                 // Installer patch's PatchFiles action and setups apply.
