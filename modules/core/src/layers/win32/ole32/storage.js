@@ -158,6 +158,8 @@ const MAX_PATH = 260;
  * @property {(path: string, mode: { read?: boolean, write?: boolean, create?: boolean,
  *            truncate?: boolean }) => any} open
  * @property {(node: any, offset: number, length: number) => Uint8Array | Promise<Uint8Array>} read
+ * @property {(node: any, offset: number, length: number,
+ *     put: (bytes: Uint8Array, at: number) => void) => number | Promise<number>} readInto
  * @property {(node: any, offset: number, bytes: Uint8Array) => number} write
  * @property {(node: any) => void} close
  * @property {(path: string) => boolean} remove

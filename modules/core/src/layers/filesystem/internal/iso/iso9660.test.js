@@ -217,7 +217,7 @@ test('chunked reads turn small reads into lookups and pass long ones through', a
     // The chunks are bodies of the run's cache, not a heap of the disc's own.
     const cache = await testCache();
     const read = chunkedReads(reader.read, { size: image.length, chunkBytes: 4096,
-        directBytes: 16384, kept: cache.space('disc', { disk: 'never' }) });
+        directBytes: 16384, kept: cache.space('disc') });
     for (let at = 0; at < 4096; at += 16)
     {
         assert.deepEqual(read(at, 16), image.subarray(at, at + 16));
