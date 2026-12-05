@@ -162,6 +162,7 @@
     "src/storage-budget.js",
     "src/storage.js",
     "src/system/address.js",
+    "src/system/base64.js",
     "src/system/buffers.js",
     "src/system/guid.js",
     "src/system/hash.js",
