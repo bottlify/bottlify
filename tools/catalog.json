@@ -741,11 +741,11 @@
    ]
   },
   {
-   "path": "tools/lib/test-batches.mjs",
+   "path": "tools/lib/test-run.mjs",
    "category": "lib",
    "kind": "library",
    "browser": false,
-   "question": "A set of test files run in batches of 40, one node --test each, with the progress counted across them: node's runner died out of memory some 160 files into core's integration set",
+   "question": "A set of test files run by one node --test under the progress reporter, which says which file runs and for how long",
    "command": "",
    "tests": []
   },

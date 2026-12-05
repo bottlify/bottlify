@@ -26,7 +26,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isMain } from '../lib/common.mjs';
-import { runBatches } from '../lib/test-batches.mjs';
+import { runTests } from '../lib/test-run.mjs';
 import { compare } from './check-guest-access.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
@@ -90,7 +90,7 @@ function main(){
         mkdirSync(dirname(status), { recursive: true });
         const chosen = (files.length > 0 ? files : DEFAULT)
             .flatMap(pattern=>globSync(pattern, { cwd: ROOT })).sort();
-        runBatches({ files: chosen, cwd: ROOT, statusFile: status, stage: 'copy guard',
+        runTests({ files: chosen, cwd: ROOT, statusFile: status, stage: 'copy guard',
             nodeArgs: ['--import', GUARD], timeoutMs: 120_000,
             env: { BOTTLIFY_COPY_GUARD_OUT: out } });
         const counted = JSON.parse(readFileSync(`${status}.json`, 'utf8'));

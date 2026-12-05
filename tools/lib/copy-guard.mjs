@@ -30,6 +30,8 @@ if (OUT && !(/** @type {any} */ (globalThis))[GUEST])
 {
     /** @type {WeakRef<WebAssembly.Memory>[]} */
     const memories = [];
+    /** The memories in `memories`, so one marked again is not added twice. */
+    const marked = new WeakSet();
     /** Every buffer seen behind a marked memory, its grown ones included. */
     const buffers = new WeakSet();
     /** @type {Map<string, { count: number, bytes: number }>} */
@@ -90,8 +92,21 @@ if (OUT && !(/** @type {any} */ (globalThis))[GUEST])
         return null;
     };
 
+    /** Notes taken so far: past the first ones, a stack is read for one in SAMPLE. */
+    let noted = 0;
+    const FIRST = 4096;
+    const SAMPLE = 256;
     /** @param {string} kind @param {number} bytes */
     const note = (kind, bytes)=>{
+        // A stack per copy made a hot site's test ten times slower: every site seen
+        // fewer than FIRST times is counted whole, a hot one by samples, scaled.
+        noted++;
+        if (noted > FIRST && noted % SAMPLE !== 0)
+        {
+            return;
+        }
+        const weight = noted > FIRST ? SAMPLE : 1;
+        bytes *= weight;
         const site = siteOf();
         if (site === null)
         {
@@ -101,12 +116,12 @@ if (OUT && !(/** @type {any} */ (globalThis))[GUEST])
         const one = sites.get(key);
         if (one)
         {
-            one.count++;
+            one.count += weight;
             one.bytes += bytes;
         }
         else
         {
-            sites.set(key, { count: 1, bytes });
+            sites.set(key, { count: weight, bytes });
         }
     };
 
@@ -115,7 +130,13 @@ if (OUT && !(/** @type {any} */ (globalThis))[GUEST])
         mark(made){
             if (made instanceof WebAssembly.Memory)
             {
-                memories.push(new WeakRef(made));
+                // Every executor of a process marks the one memory again: kept once, or
+                // each typed-array write would walk a list that grows with them.
+                if (!marked.has(made))
+                {
+                    marked.add(made);
+                    memories.push(new WeakRef(made));
+                }
                 buffers.add(made.buffer);
             }
             else

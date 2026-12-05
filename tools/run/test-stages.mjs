@@ -22,7 +22,7 @@ import { globSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { runBatches } from '../lib/test-batches.mjs';
+import { runTests } from '../lib/test-run.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const STATUS = join(ROOT, 'tools/run/reports/test-progress.txt');
@@ -52,7 +52,7 @@ const status = text=>{
  * @param {'unit' | 'integration'} stage @param {number} stuckMs
  * @returns {boolean} whether every test passed
  */
-function runTests(stage, stuckMs){
+function runStage(stage, stuckMs){
     let ok = true;
     for (const [pattern, timeout] of STAGES[stage])
     {
@@ -62,9 +62,8 @@ function runTests(stage, stuckMs){
         {
             continue;
         }
-        const run = runBatches({ files, cwd: ROOT, statusFile: STATUS,
-            stage: `${stage} ${pattern}`, timeoutMs: timeout, stuckMs });
-        ok &&= run.ok;
+        ok = runTests({ files, cwd: ROOT, statusFile: STATUS, stage: `${stage} ${pattern}`,
+            timeoutMs: timeout, stuckMs }) && ok;
     }
     return ok;
 }
@@ -92,7 +91,7 @@ function main(){
         }
         else if (stage === 'unit' || stage === 'integration')
         {
-            if (!runTests(stage, stuckMs))
+            if (!runStage(stage, stuckMs))
             {
                 console.error(`[${stage}] FAILED - stopping`);
                 process.exitCode = 1;

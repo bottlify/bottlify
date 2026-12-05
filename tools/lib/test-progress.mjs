@@ -17,9 +17,8 @@
  *
  * `TEST_PROGRESS_TOTAL` is the number of files (the runner knows it);
  * `TEST_PROGRESS_STAGE` names the stage; `TEST_PROGRESS_STUCK_MS` is when a
- * file counts as stuck (default 120 000). A set run in batches
- * (tools/lib/test-batches.mjs) carries its counts from batch to batch in
- * `$TEST_PROGRESS_FILE.json`: each batch starts from it and leaves it updated.
+ * file counts as stuck (default 120 000). Its counts at the end are left in
+ * `$TEST_PROGRESS_FILE.json` for the runner (tools/lib/test-run.mjs).
  */
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
