@@ -132,8 +132,18 @@ export function moduleKey({ version, features, variant = '', layoutId, bundleId 
  * @property {RegionShape} [shape]     a region's, not a module's
  */
 
-/** @param {CachedRegion} region @returns {Uint8Array} */
-export function packRegion(region, version = CACHE_VERSION){
+/** The room a module leaves before its bytes for its record's header (`toBytes(RECORD_ROOM)`). */
+export const RECORD_ROOM = 128;
+
+/**
+ * A region's record: a header, then its module. `inPlace`: the module was made with
+ * room before it in its buffer (`toBytes(RECORD_ROOM)`), which the header takes - the
+ * record is then a view over that buffer, its module not copied.
+ *
+ * @param {CachedRegion} region @param {number} [version] @param {boolean} [inPlace]
+ * @returns {Uint8Array}
+ */
+export function packRegion(region, version = CACHE_VERSION, inPlace = false){
     const header = new TextEncoder().encode(JSON.stringify({
         labels: region.labels, cut: region.cut, entryTop: region.entryTop,
         instructions: region.instructions,
@@ -143,13 +153,21 @@ export function packRegion(region, version = CACHE_VERSION){
         ...(region.closed?.length ? { closed: region.closed } : {}),
         ...(region.shape === undefined ? {} : { shape: region.shape }),
     }));
-    const out = new Uint8Array(12 + header.length + region.module.length);
-    const view = new DataView(out.buffer);
+    const head = 12 + header.length;
+    const { module } = region;
+    const laid = inPlace && module.byteOffset >= head;
+    const out = laid
+        ? new Uint8Array(module.buffer, module.byteOffset - head, head + module.length)
+        : new Uint8Array(head + module.length);
+    const view = new DataView(out.buffer, out.byteOffset, head);
     view.setUint32(0, MAGIC, true);
     view.setUint32(4, version, true);
     view.setUint32(8, header.length, true);
     out.set(header, 12);
-    out.set(region.module, 12 + header.length);
+    if (!laid)
+    {
+        out.set(module, head);
+    }
     return out;
 }
 

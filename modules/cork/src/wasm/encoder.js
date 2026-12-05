@@ -1291,11 +1291,13 @@ export class ModuleBuilder {
 
     /**
      * The module's bytes; once asked, the module is done with and its bodies' buffer goes
-     * to the next body (`code`).
+     * to the next body (`code`). `before`: bytes left free ahead of them in their buffer,
+     * which a record of the module lays its header in (`packRegion`) rather than copy them.
      *
+     * @param {number} [before]
      * @returns {Uint8Array<ArrayBuffer>}
      */
-    toBytes(){
+    toBytes(before = 0){
         if (this.encoded)
         {
             throw new Error('encoder: a module encoded twice');
@@ -1445,7 +1447,7 @@ export class ModuleBuilder {
             put(map);
         }
 
-        const out = new Uint8Array(total);
+        const out = new Uint8Array(before + total).subarray(before);
         let at = 0;
         for (const piece of parts)
         {

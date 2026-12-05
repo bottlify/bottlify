@@ -7,9 +7,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    CACHE_VERSION, cacheKey, memoryTranslationStore, moduleKey, packRegion, seedRecords,
-    unpackRegion,
+    CACHE_VERSION, RECORD_ROOM, cacheKey, memoryTranslationStore, moduleKey, packRegion,
+    seedRecords, unpackRegion,
 } from './cache.js';
+import { ModuleBuilder } from '../wasm/encoder.js';
 
 test('a record round-trips, and bytes of another version or shape are a miss', ()=>{
     const region = {
@@ -104,3 +105,20 @@ test('a record is kept and read under the version it is asked for', ()=>{
     assert.equal(unpackRegion(bytes), null, 'the translator\'s own version is another');
     assert.deepEqual([...(unpackRegion(bytes, CACHE_VERSION + 5)?.module ?? [])], [1, 2, 3]);
 });
+
+test('a module made with room before it is packed with its record\'s header there, not copied',
+    ()=>{
+        const builder = new ModuleBuilder();
+        const module = builder.toBytes(RECORD_ROOM);
+        assert.equal(module.byteOffset, RECORD_ROOM, 'room before the bytes, in their buffer');
+        const region = { module, labels: /** @type {[number, number][]} */ ([]), cut: [],
+            entryTop: 0, instructions: 0 };
+        const record = packRegion(region, CACHE_VERSION, true);
+        assert.equal(record.buffer, module.buffer, 'a view over the module\'s buffer');
+        assert.deepEqual([...record], [...packRegion(region)], 'the same bytes as a copy');
+        const back = unpackRegion(record);
+        assert.deepEqual([...(back?.module ?? [])], [...module]);
+        const tight = new Uint8Array(module);
+        assert.notEqual(packRegion({ ...region, module: tight }, CACHE_VERSION, true).buffer,
+            tight.buffer, 'no room, copied');
+    });
