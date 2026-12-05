@@ -192,6 +192,8 @@ const EMITTED = {
     192: 'fcad0097bd257155',
     // A loop that only reads is cleared by its window test no further than a frame.
     193: 'bca6c16def9e51e2',
+    // A loop that only reads tests its window again where the turns it cleared are spent.
+    194: 'cf2f97b64490d11f',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

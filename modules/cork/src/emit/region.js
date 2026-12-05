@@ -5204,14 +5204,13 @@ export class RegionEmitter {
      * A self-loop that only reads, its streams moved by fixed strides
      * (`readsOnlyLoop`): the streams' reach for many turns tested once against
      * RAM itself (a read there is the one wrapped into RAM), then a copy whose
-     * reads go unwrapped for as many turns as that cleared, then -- when the
-     * test fails, or the turns are spent with the loop still going -- the
-     * checked copy to the loop's end. No outer loop goes back to the test, as
-     * the hoisted loop's does (`emitHoistedLoop`): entering one is its stream
-     * test and two wasm loop heads, each the host's stack check and the
-     * padding it aligns the head with, which a short scan (a partition's
-     * `while (v[i] < p) i++`) did not pay back; the reach a range test
-     * clears runs to 64 Ki turns, where a page's flags cleared a page.
+     * reads go unwrapped for as many turns as that cleared, then the test again
+     * where those turns are spent with the loop still going, and where it fails
+     * the checked copy to the loop's end. A test clears up to 64 Ki turns, no
+     * further than a frame where a frame table is (`FRAME_REACH`). The loop back
+     * to the test cost the short scans nothing measured (cork-bench str, crc,
+     * sort, load, 32 and 64 bit, within their noise); a scan of 1 MiB ran a third
+     * faster than one that went checked past its first reach.
      *
      * @param {import('../region.js').Block} block @param {number} index
      * @param {boolean[]} live
@@ -5238,6 +5237,9 @@ export class RegionEmitter {
         this.loops++;
         this.open(`selfDone${index}`, EMPTY);
         this.open(`toChecked${index}`, EMPTY);
+        // Tested again where the turns it cleared are spent: a scan longer than a
+        // frame goes on unchecked a frame at a time.
+        this.openLoop(`retest${index}`);
         emitStreamWindow(this, streams.streams, many, streams.forward, streams.ranges);
         b.op(I32.eqz);
         b.brIf(this.depthOf(`toChecked${index}`));
@@ -5297,7 +5299,7 @@ export class RegionEmitter {
         this.exitAt(block.start, Exit.BUDGET);
         this.close();
         this.payResultFor(block.start);
-        b.br(this.depthOf(`toChecked${index}`));
+        b.br(this.depthOf(`retest${index}`));
         this.close();
         this.payResultFor(block.start);
         b.br(this.depthOf(`unchecked${index}`));
@@ -5315,6 +5317,7 @@ export class RegionEmitter {
         }
         this.resultOwed = null;
         this.close(); // unchecked
+        this.close(); // retest
         this.close(); // toChecked
         // The checked copy, to the loop's end.
         this.openLoop(`checked${index}`);

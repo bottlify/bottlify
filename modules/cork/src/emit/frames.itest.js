@@ -32,7 +32,7 @@ import { Tables, markSeams, mmuAt, ownLayout, pagesFor, pageFlagsAt, tablesSize,
     writeStackBounds } from '../runtime/layout.js';
 import { PageFlag } from '../runtime/pages.js';
 import { createMachine } from '../machine.js';
-import { scrambleFrames } from '../testing/frames.js';
+import { placeFrames, scrambleFrames, writePlaced } from '../testing/frames.js';
 
 const CODE = 0x401000;
 const STACK = 0xf00000;
@@ -773,3 +773,66 @@ test('a loop that only reads, over many frames, reads where the table put them',
         }
     }
 });
+
+/**
+ * One region of a loop summing `count` dwords from `start` by `stride` (rsi in long
+ * mode), run in translated code alone to its `hlt`: eax and esi after, over frames the
+ * table puts in `order`'s seeded order, or where they are.
+ *
+ * @param {32 | 64} bits @param {number | null} order @param {number} start
+ * @param {number} count @param {number} stride
+ */
+function sumRegion(bits, order, start, count, stride){
+    const layout = ownLayout({ ramSize: 1 << 20, bits });
+    const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
+    if (order !== null)
+    {
+        scrambleFrames(memory, layout, order);
+    }
+    const bytes = new Uint8Array(memory.buffer);
+    const view = new DataView(memory.buffer);
+    const place = placeFrames(memory, layout);
+    const pc = 0x10000;
+    // mov esi, start; mov ecx, count; xor eax, eax;
+    // loop: add eax, [esi]; add esi, stride; dec ecx; jnz loop; hlt
+    writePlaced(bytes, layout.ramBase, place, pc, [0xbe, ...le(start), 0xb9, ...le(count),
+        0x31, 0xc0, 0x03, 0x06, 0x83, 0xc6, stride & 0xff, 0xff, 0xc9, 0x75, 0xf7, 0xf4]);
+    const low = Math.min(start, start + stride * count) - 16;
+    writePlaced(bytes, layout.ramBase, place, low,
+        Array.from({ length: Math.abs(stride * count) + 32 }, (_, i)=>(low + i) * 13 & 0xff));
+    view.setUint32(layout.eip, pc, true);
+    const region = formRegion(a=>bytes[layout.ramBase + place(a)], pc,
+        bits === 64 ? { mode: MODE_64 } : {});
+    const builder = new ModuleBuilder();
+    const ctx = prepareModule(builder, layout, features(), {}, {});
+    const unit = emitRegion(ctx, region, {});
+    finishModule(ctx, [unit.functionIndex]);
+    builder.exportFunction('region', unit.functionIndex);
+    const helpers = new WebAssembly.Instance(new WebAssembly.Module(
+        /** @type {Uint8Array<ArrayBuffer>} */ (buildHelpersModule(layout))),
+    { env: { memory } }).exports;
+    const compiled = new WebAssembly.Instance(new WebAssembly.Module(builder.toBytes()),
+        { env: { memory, ...helpers, ...mathImports(), rdtsc: ()=>0, trap: ()=>0 } });
+    const exit = enterRegion(/** @type {Function} */ (compiled.exports.region),
+        /** @type {number} */ (unit.labels.get(pc)), 50_000_000, view, layout);
+    return { exit: exit & 0xff, eax: view.getUint32(layout.regs, true),
+        esi: view.getUint32(layout.regs + 6 * (bits / 8), true) };
+}
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`one region's loop that only reads, over many frames, reads where the table put them`
+        + ` (${bits})`, ()=>{
+        for (const [start, count, stride] of [[0x2fff0, 0x10000, 4], [0x58000, 0x8000, 4],
+            [0x90000, 0x8000, -4], [0x20000, 0x20000, 4], [0x3fff8, 0x2000, 4]])
+        {
+            const where = sumRegion(bits, null, start, count, stride);
+            assert.equal(where.exit, Exit.HALT, 'ran to its hlt');
+            for (const order of [77, 1234, 99991])
+            {
+                assert.deepEqual(sumRegion(bits, order, start, count, stride), where,
+                    `0x${start.toString(16)}, ${count} turns of ${stride}, order ${order}`);
+            }
+        }
+    });
+}
