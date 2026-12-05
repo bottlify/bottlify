@@ -105,9 +105,6 @@
    "block into block (.set)": 6,
    "block into a JS array ([...])": 1
   },
-  "src/layers/cpu/module.js": {
-   "block into block (.set)": 1
-  },
   "src/layers/filesystem/internal/memory-store.js": {
    "block into block (.set)": 1
   },
@@ -191,8 +188,7 @@
    "guest -> host (readMemory)": 10
   },
   "src/layers/graphics/d3d8/stateblock.js": {
-   "block copied (TypedArray.from)": 4,
-   "block copied (.slice)": 1,
+   "block copied (TypedArray.from)": 2,
    "block into block (.set)": 1
   },
   "src/layers/graphics/d3d7/process.js": {
@@ -212,9 +208,8 @@
    "block into a JS array (Array.from)": 1
   },
   "src/layers/graphics/d3d9/stateblock.js": {
-   "block copied (.slice)": 2,
    "block into block (.set)": 2,
-   "block copied (TypedArray.from)": 4
+   "block copied (TypedArray.from)": 2
   },
   "src/layers/graphics/d3d9/device.js": {
    "block copied (TypedArray.from)": 10,
@@ -623,7 +618,7 @@
   },
   "src/layers/win32/kernel32/threading.js": {
    "block into block (.set)": 2,
-   "host -> guest (writeMemory)": 13,
+   "host -> guest (writeMemory)": 10,
    "guest -> host, string": 2,
    "block copied (.slice)": 1
   },
