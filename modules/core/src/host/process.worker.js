@@ -25,7 +25,7 @@
  */
 
 import { createApp, createMacrotask } from '../app.js';
-import { openLink } from '@bottlify/cellar';
+import { openLink, openPages } from '@bottlify/cellar';
 import { remoteSystem } from '../system-link.js';
 import { remoteStore } from '../layers/cpu/internal/store-link.js';
 import { ringPacing } from './ring-pacing.js';
@@ -148,6 +148,7 @@ export const plainOf = (read, failed = ()=>null)=>{
  *     graphics?: MessagePort | null,
  *     display?: MessagePort | null, options: any, run?: any,
  *     windowCells?: Int32Array | null, memories?: any[],
+ *     runMemory?: { memory: WebAssembly.Memory, count: number } | null,
  *     cache: import('../layers/cache/module.js').Joined }} start
  *     `memories`: the run's memories of gone processes (`SpareMemory`) the
  *     process takes from, and puts its own back into as it goes
@@ -158,7 +159,7 @@ export const plainOf = (read, failed = ()=>null)=>{
  */
 export async function serveProcess(start){
     const { end, volume, graphics, display, options, run, windowCells = null,
-        memories = [], cache } = start;
+        memories = [], cache, runMemory = null } = start;
     /** @type {Record<string, Record<string, (...args: any[]) => any>>} */
     const handlers = {};
     const link = openLink(end, handlers);
@@ -307,6 +308,9 @@ export async function serveProcess(start){
         app = await createApp({
             ...options,
             spareMemories: memories,
+            // The run's memory and its account of pages, opened again here over it.
+            ...runMemory ? { guestMemory: { memory: runMemory.memory, pages: openPages({
+                memory: runMemory.memory, at: 0, first: 1, count: runMemory.count }) } } : {},
             // The open files it inherited, at the position the parent's opens
             // hold, which a read or write here reads and moves across the link.
             inheritedFiles: handedFiles(options.inheritedFiles,

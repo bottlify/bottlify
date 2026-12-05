@@ -194,8 +194,8 @@ tables pages of it, growing with what is given. Frames presented in the 400 s: 1
 1 422 at 2 GiB, 1 192 against 1 755 at 512 MB, with loose stacks then off in a space; two loose
 stack paths that read elsewhere under moved frames are fixed since, and a third (a register the
 plan took for the stack, the block entered with data in it); loose stacks are on in a space.
-Not yet: children in the same memory (each makes its own), the page file inside
-Cellar (stage 2).
+A process in a worker of its own runs in the run's memory too (its account of pages opened
+again there). Not yet: the page file inside Cellar (stage 2).
 
 1. **The guest machine in Cellar.** Cellar owns the run's one memory, the bottle's size; the
    guest's RAM is its frames, given and taken through Cellar's page arena (atomic, shared by every

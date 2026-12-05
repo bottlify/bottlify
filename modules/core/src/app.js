@@ -4089,7 +4089,9 @@ export async function createApp(options){
     // Both keep what they let go of from memory in the run's own folder.
     // Its keeper holds everything in the guest's memory (`guestMemoryOf`), its pages
     // taken from the account the guest's frames are: the cache is guest memory.
-    const guestMemory = options.system ? null : options.guestMemory ?? guestMemoryOf(options);
+    // A process of the run (`system`) takes the run's memory where it was handed one.
+    const guestMemory = options.system ? options.guestMemory ?? null
+        : options.guestMemory ?? guestMemoryOf(options);
     if (guestMemory !== null)
     {
         options = { ...options, guestMemory };

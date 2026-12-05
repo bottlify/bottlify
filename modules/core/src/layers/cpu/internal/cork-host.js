@@ -3007,6 +3007,8 @@ export function createCorkHost(config){
             ...runtime.diagnostics(),
             // Whether this process runs in a gone one's memory rather than a new one.
             memoryReused: taken !== undefined,
+            // Whether it runs in the run's one memory, its frames from the run's account.
+            inRunMemory: spaced && given !== undefined,
             ...wasmTier === null ? {} : { interpretedRelaxedReads: wasmTier.relaxedReads() },
             // What the JavaScript interpreter retired, a hundred times slower than the tier.
             interpretedByScript: interpreter?.retired ?? 0,
