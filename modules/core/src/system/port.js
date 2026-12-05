@@ -276,7 +276,15 @@ export function createPort(memory, pointerSize = 4){
             {
                 return memory.readBytes(address, length);
             }
-            into.set(memory.window(address, length));
+            // A 4 KiB page at a time: a memory whose bytes lie in pieces - the
+            // graphics worker's mirror, lent and sent by the page - copies a window
+            // over two of them before handing it out.
+            for (let done = 0; done < length;)
+            {
+                const size = Math.min(0x1000 - (address + done) % 0x1000, length - done);
+                into.set(memory.window(address + done, size), done);
+                done += size;
+            }
             return into;
         },
         view: memory.window,

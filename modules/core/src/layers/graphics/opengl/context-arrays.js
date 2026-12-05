@@ -23,7 +23,7 @@ import {
 } from './arrays.js';
 import { createBufferObject } from './objects.js';
 import { SIZED_FORMATS, TEX } from './formats.js';
-import { clientBytes, copyGuest, transferError, unpackToStorage } from './texture-transfer.js';
+import { clientBytes, transferError, unpackToStorage } from './texture-transfer.js';
 import { TEXTURE_COORDS } from './state.js';
 import { CLIENT_BITS, queriesSavedBy } from './attributes.js';
 import { drawsGeometryInput, expandMode } from './gpu-layout.js';
@@ -1103,8 +1103,8 @@ export function installArrayCalls(context, kernel){
         {
             return;
         }
-        copyGuest(memory.guest, buffer.mapped + offset - buffer.mapOffset, length, buffer.data,
-            offset);
+        memory.guest.snapshot(buffer.mapped + offset - buffer.mapOffset, length,
+            buffer.data.subarray(offset, offset + length));
         noteWritten(buffer, offset, length);
     };
 
@@ -2294,7 +2294,7 @@ export function installArrayCalls(context, kernel){
                 const memory = kernel.memory();
                 if (memory)
                 {
-                    copyGuest(memory.guest, data, size, buffer.data);
+                    memory.guest.snapshot(data, size, buffer.data);
                 }
             }
         },
@@ -2349,7 +2349,7 @@ export function installArrayCalls(context, kernel){
             }
             else if (data && memory)
             {
-                copyGuest(memory.guest, data, size, buffer.data);
+                memory.guest.snapshot(data, size, buffer.data);
             }
         },
 
@@ -2381,8 +2381,8 @@ export function installArrayCalls(context, kernel){
                 return;
             }
             refreshMapped();
-            const memory = kernel.memory();
-            if (size > 0 && (data instanceof Uint8Array || memory))
+            const guest = kernel.memory()?.guest;
+            if (size > 0 && (data instanceof Uint8Array || guest))
             {
                 if (data instanceof Uint8Array)
                 {
@@ -2390,8 +2390,7 @@ export function installArrayCalls(context, kernel){
                 }
                 else
                 {
-                    copyGuest(/** @type {NonNullable<typeof memory>} */ (memory).guest, data, size,
-                        buffer.data, offset);
+                    guest?.snapshot(data, size, buffer.data.subarray(offset, offset + size));
                 }
                 noteWritten(buffer, offset, size);
                 mirrorToMap(buffer, offset, size);
