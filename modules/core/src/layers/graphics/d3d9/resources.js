@@ -604,6 +604,8 @@ const D3DTEXF_LINEAR = 2;
  * @property {() => number} UnlockRect
  * @property {(out: { desc?: SurfaceDesc }) => number} GetDesc
  * @property {number} lockFlags   The flags of the lock in force, if one is.
+ * @property {LockRectangle | null} lockRect  The rectangle the lock in force
+ *           names; null for the whole surface.
  * @property {boolean} locked      Whether the program holds a lock on it.
  * @property {any} [container]    The texture a level belongs to; absent for a surface of its own.
  * @property {(rect: LockRectangle | null) => void} noteWritten
@@ -879,6 +881,11 @@ export function createSurface(options){
         /** Only meaningful while the surface is locked. */
         get lockFlags(){
             return lockFlags;
+        },
+
+        /** Only meaningful while the surface is locked. */
+        get lockRect(){
+            return lockRect;
         },
 
         /**

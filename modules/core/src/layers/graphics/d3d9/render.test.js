@@ -1882,6 +1882,54 @@ test('a managed texture takes up only the rectangle AddDirtyRect names, and all 
     made.texture.release();
 });
 
+test('a lock of a rectangle takes up it alone, through the texture or its level', async()=>{
+    // Wine's d3d9 add_dirty_rect_test: LockRect with a rectangle adds it to the
+    // dirty region as AddDirtyRect would; with none, the whole level.
+    const h = harness({ width: 8, height: 8 });
+    const { device } = h;
+    /** @type {{ texture?: any }} */
+    const made = {};
+    assert.equal(device.CreateTexture(8, 8, 1, 0, D3DFMT.A8R8G8B8, D3DPOOL.MANAGED, made),
+        D3D_OK);
+    const triangle = Uint8Array.from([
+        ...vertex(0, 0, argb(255, 0, 0)), ...vertex(8, 0, argb(255, 0, 0)),
+        ...vertex(0, 8, argb(255, 0, 0)),
+    ]);
+    assert.equal(device.SetFVF(FVF_TRIANGLE), D3D_OK);
+    assert.equal(device.SetTexture(0, made.texture), D3D_OK);
+    const drawn = async()=>{
+        const before = h.gpu.of('writeTexture').length;
+        assert.equal(device.BeginScene(), D3D_OK);
+        assert.equal(device.DrawPrimitiveUP(D3DPT.TRIANGLELIST, 1, triangle, TRIANGLE_STRIDE),
+            D3D_OK);
+        assert.equal(device.EndScene(), D3D_OK);
+        await h.present();
+        return h.gpu.of('writeTexture').slice(before).map((/** @type {any} */ call)=>[
+            call.destination.origin?.x ?? 0, call.destination.origin?.y ?? 0,
+            call.size.width ?? call.size[0], call.size.height ?? call.size[1]]);
+    };
+    assert.deepEqual(await drawn(), [[0, 0, 8, 8]], 'the first use takes it all up');
+    /** @type {{ pBits?: number }} */
+    const locked = {};
+    assert.equal(made.texture.LockRect(0, locked, { left: 1, top: 2, right: 5, bottom: 4 }, 0),
+        D3D_OK);
+    assert.equal(made.texture.UnlockRect(0), D3D_OK);
+    assert.deepEqual(await drawn(), [[1, 2, 4, 2]], 'the texture lock: its rectangle alone');
+    /** @type {{ surface?: any }} */
+    const level = {};
+    assert.equal(made.texture.GetSurfaceLevel(0, level), D3D_OK);
+    assert.equal(level.surface.LockRect(locked, { left: 6, top: 6, right: 8, bottom: 8 }, 0),
+        D3D_OK);
+    assert.equal(level.surface.UnlockRect(), D3D_OK);
+    assert.deepEqual(await drawn(), [[6, 6, 2, 2]], 'the level lock: its rectangle alone');
+    assert.equal(made.texture.LockRect(0, locked, null, 0), D3D_OK);
+    assert.equal(made.texture.UnlockRect(0), D3D_OK);
+    assert.deepEqual(await drawn(), [[0, 0, 8, 8]], 'no rectangle: the whole level');
+    level.surface.release();
+    assert.equal(device.SetTexture(0, null), D3D_OK);
+    made.texture.release();
+});
+
 test('a clear under SRGBWRITEENABLE writes its colour encoded, as a draw does', async()=>{
     // Wine's d3d9 clear_test: 0x7f7f7f7f clears as 0xbbbbbb.
     const h = harness();

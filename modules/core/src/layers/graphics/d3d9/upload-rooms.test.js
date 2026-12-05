@@ -170,8 +170,9 @@ async function run(seed, rooms){
         const side = Math.max(1, one.size >> level);
         const bytesPer = FORMAT_INFO[one.format].bytesPerPixel;
         const part = !BLOCKS(one.format) && side >= 8 && next() % 2 === 0;
-        const rect = part ? { left: next() % (side / 2), top: next() % (side / 2),
-            right: side - next() % (side / 4), bottom: side - next() % (side / 4) } : null;
+        // Whole texels, as a RECT's LONGs are.
+        const rect = part ? { left: next() % (side >> 1), top: next() % (side >> 1),
+            right: side - next() % (side >> 2), bottom: side - next() % (side >> 2) } : null;
         ok(one.texture.LockRect(level, locked, rect, 0));
         const at = /** @type {number} */ (locked.pBits) - RAM_BASE;
         const pitch = /** @type {number} */ (locked.Pitch);

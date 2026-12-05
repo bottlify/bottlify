@@ -10482,17 +10482,30 @@ export function createRenderer(options){
                 trackVolumeLevels(texture, entry, soiled, keepsCopy);
                 return;
             }
+            /**
+             * The rectangle a level's lock in force names, which is all its
+             * unlock adds to the dirty region (Wine's d3d9 add_dirty_rect_test);
+             * undefined for the whole level.
+             *
+             * @param {any} surface
+             */
+            const lockedPart = surface=>{
+                const rect = surface?.locked ? surface.lockRect : null;
+                return rect ? { left: rect.left, top: rect.top, right: rect.right,
+                    bottom: rect.bottom } : undefined;
+            };
             const unlockLevel = texture.UnlockRect;
             texture.UnlockRect = (/** @type {number} */ level)=>{
                 /** @type {{ surface?: any }} */
                 const held = {};
-                const keeps = texture.pool === D3DPOOL.MANAGED
-                    && surfaceLevel(level, held) === D3D_OK && keepsCopy(held.surface);
+                const got = surfaceLevel(level, held) === D3D_OK;
+                const keeps = texture.pool === D3DPOOL.MANAGED && got && keepsCopy(held.surface);
+                const rect = lockedPart(held.surface);
                 held.surface?.release();
                 const hr = unlockLevel(level);
                 if (hr === D3D_OK && !keeps)
                 {
-                    soiled(level);
+                    soiled(level, rect);
                 }
                 return hr;
             };
@@ -10526,13 +10539,15 @@ export function createRenderer(options){
                 texture.UnlockCubeRect = (/** @type {number} */ face, /** @type {number} */ level)=>{
                     /** @type {{ surface?: any }} */
                     const held = {};
-                    const keeps = texture.pool === D3DPOOL.MANAGED
-                        && cubeSurface(face, level, held) === D3D_OK && keepsCopy(held.surface);
+                    const got = cubeSurface(face, level, held) === D3D_OK;
+                    const keeps = texture.pool === D3DPOOL.MANAGED && got
+                        && keepsCopy(held.surface);
+                    const rect = lockedPart(held.surface);
                     held.surface?.release();
                     const hr = unlockCube(face, level);
                     if (hr === D3D_OK && !keeps)
                     {
-                        soiled(face * levels + level);
+                        soiled(face * levels + level, rect);
                     }
                     return hr;
                 };
@@ -10556,10 +10571,11 @@ export function createRenderer(options){
                 const unlockSurface = surface.UnlockRect;
                 surface.UnlockRect = ()=>{
                     const keeps = keepsCopy(surface);
+                    const rect = lockedPart(surface);
                     const unlocked = unlockSurface();
                     if (unlocked === D3D_OK && !keeps)
                     {
-                        soiled(face * levels + level);
+                        soiled(face * levels + level, rect);
                     }
                     return unlocked;
                 };
