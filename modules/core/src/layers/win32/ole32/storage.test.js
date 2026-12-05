@@ -17,6 +17,7 @@ import {
     createStorageFunctions,
 } from './storage.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { readIntoBy } from '../kernel32/vfs.js';
 
 const S_OK = 0;
 const S_FALSE = 1;
@@ -119,6 +120,9 @@ function fakeFiles(){
             const bytes = /** @type {Uint8Array} */ (files.get(node.key));
             return bytes.slice(offset, offset + length);
         },
+        /** @param {{ key: string }} node @param {number} offset @param {number} length */
+        readInto: readIntoBy((node, offset, length)=>
+            /** @type {Uint8Array} */ (files.get(node.key)).slice(offset, offset + length)),
         /** @param {{ key: string }} node @param {number} offset @param {Uint8Array} bytes */
         write(node, offset, bytes){
             const existing = /** @type {Uint8Array} */ (files.get(node.key));

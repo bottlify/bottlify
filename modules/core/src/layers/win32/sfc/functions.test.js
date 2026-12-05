@@ -11,7 +11,6 @@ import { testPageFile } from '../../../process/page-file.fixture.js';
 import { filesystemModule } from '../../filesystem/module.js';
 import { createVolume } from '../kernel32/vfs.js';
 import { CATALOG_STORE, SFC_ORDINALS, createSfcFunctions } from './functions.js';
-import { freshSpace } from '../../cache/testing.fixture.js';
 import { logHost } from '../../log/testing.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 
@@ -22,7 +21,7 @@ async function machine(){
     const bytes = new Uint8Array(0x400);
     const view = new DataView(bytes.buffer);
     const fs = await filesystemModule.create({ pageFile: await testPageFile() }, await logHost());
-    const volume = /** @type {any} */ (createVolume(fs, null, { kept: freshSpace('reads') }));
+    const volume = /** @type {any} */ (createVolume(fs, null));
     const fns = createSfcFunctions({
         guest: guestOver(bytes),
         files: volume,

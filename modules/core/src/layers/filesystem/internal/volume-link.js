@@ -94,9 +94,6 @@ const READS = new Set(['stat', 'list', 'size']);
  */
 export const CHUNK = 64 << 10;
 
-/** What a process keeps of a drive's files, in chunks, before it drops the oldest. */
-const KEPT = 8 << 20;
-
 /** A read at least this long goes across as it is, and is not kept. */
 const LONG_READ = 1 << 20;
 
@@ -108,50 +105,52 @@ const LONG_READ = 1 << 20;
  * the word was read is no older than the word, so one kept under it is
  * current for as long as the word has not moved.
  *
+ * A file's chunks are bodies of the run's cache, named by the drive and its
+ * word: read in place, by every process standing on the drive at that word,
+ * and let go of for room under the run's one budget.
+ *
  * @param {(operation: string, args: any[]) => any} ask
  * @param {Int32Array} words @param {number} index
+ * @param {import('../../cache/module.js').CacheSpace | null} space  where the chunks are
+ *     kept; none keeps no chunk
  */
-function keptDrive(ask, words, index){
+function keptDrive(ask, words, index, space){
     let revision = Atomics.load(words, index) - 1;
     /** Answers to `stat`, `list` and `size`, by what was asked. @type {Map<string, any>} */
     const answers = new Map();
-    /** A file's chunks, by path and chunk, oldest first. @type {Map<string, Uint8Array>} */
-    const chunks = new Map();
-    let keptBytes = 0;
+    /** The chunks this process put under the word, let go of when it moves. @type {Set<string>} */
+    const placed = new Set();
     const counts = { hits: 0, misses: 0, dropped: 0 };
     /** The word now; what was kept under another is dropped. */
     const current = ()=>{
         const now = Atomics.load(words, index);
         if (now !== revision)
         {
-            if (answers.size > 0 || chunks.size > 0)
+            if (answers.size > 0 || placed.size > 0)
             {
                 counts.dropped++;
             }
             answers.clear();
-            chunks.clear();
-            keptBytes = 0;
+            for (const key of placed)
+            {
+                space?.drop(key);
+            }
+            placed.clear();
             revision = now;
         }
         return now;
     };
-    /** @param {string} key @param {Uint8Array} bytes @param {number} asked */
-    const keep = (key, bytes, asked)=>{
-        if (Atomics.load(words, index) !== asked)
-        {
-            return;
-        }
-        chunks.set(key, bytes);
-        keptBytes += bytes.length;
-        for (const [oldest, kept] of chunks)
-        {
-            if (keptBytes <= KEPT)
-            {
-                break;
-            }
-            chunks.delete(oldest);
-            keptBytes -= kept.length;
-        }
+    /**
+     * A range read across as it is, handed to `put`; how many bytes.
+     *
+     * @param {string[]} components @param {number} offset @param {number} length
+     * @param {import('./memory-store.js').Put} put
+     */
+    const across = (components, offset, length, put)=>{
+        counts.misses++;
+        const bytes = /** @type {Uint8Array} */ (ask('read', [components, offset, length]));
+        put(bytes, 0);
+        return bytes.length;
     };
     const kept = {
         /** @param {string} operation @param {any[]} args */
@@ -172,8 +171,9 @@ function keptDrive(ask, words, index){
             return answer;
         },
         /**
-         * A read handed to `put` from the chunks kept here, each part where it
-         * lies, or as the system's side answers a long one; how many bytes.
+         * A read handed to `put` from the chunks the run's cache keeps, each
+         * part where it lies, or as the system's side answers a long one; how
+         * many bytes.
          *
          * @param {string[]} components @param {number} offset @param {number} length
          * @param {import('./memory-store.js').Put} put
@@ -181,81 +181,66 @@ function keptDrive(ask, words, index){
          */
         readInto(components, offset, length, put){
             const asked = current();
-            if (length >= LONG_READ || length <= 0 || offset < 0)
+            if (!space || length >= LONG_READ || length <= 0 || offset < 0)
             {
-                counts.misses++;
-                const bytes = /** @type {Uint8Array} */ (ask('read', [components, offset, length]));
-                put(bytes, 0);
-                return bytes.length;
+                return across(components, offset, length, put);
             }
             const path = components.join('\\');
-            const first = Math.floor(offset / CHUNK);
-            const last = Math.floor((offset + length - 1) / CHUNK);
-            /** @type {Uint8Array[]} */
-            const pieces = [];
-            for (let chunk = first; chunk <= last; chunk++)
+            const end = offset + length;
+            let count = 0;
+            for (let chunk = Math.floor(offset / CHUNK); chunk * CHUNK < end; chunk++)
             {
-                const key = `${path}\0${chunk}`;
-                let bytes = chunks.get(key);
-                if (bytes)
+                const key = `${index}.${asked}\0${path}\0${chunk}`;
+                /** @param {Uint8Array} bytes  the chunk; short of whole at the file's end */
+                const hand = bytes=>{
+                    const from = Math.max(0, offset - chunk * CHUNK);
+                    const to = Math.min(bytes.length, end - chunk * CHUNK);
+                    if (to > from)
+                    {
+                        put(bytes.subarray(from, to), chunk * CHUNK + from - offset);
+                        count += to - from;
+                    }
+                    return bytes.length;
+                };
+                let got = space.with(key, hand);
+                if (got === undefined)
                 {
-                    counts.hits++;
-                    // Read again, it is the newest: the oldest goes first.
-                    chunks.delete(key);
-                    chunks.set(key, bytes);
+                    counts.misses++;
+                    const bytes = /** @type {Uint8Array} */ (
+                        ask('read', [components, chunk * CHUNK, CHUNK]));
+                    if (Atomics.load(words, index) === asked && space.put(key, bytes))
+                    {
+                        placed.add(key);
+                    }
+                    got = hand(bytes);
                 }
                 else
                 {
-                    counts.misses++;
-                    bytes = /** @type {Uint8Array} */ (ask('read', [components, chunk * CHUNK, CHUNK]));
-                    keep(key, bytes, asked);
+                    counts.hits++;
                 }
-                pieces.push(bytes);
-                // A chunk short of whole is the end of the file.
-                if (bytes.length < CHUNK)
+                if (got < CHUNK)
                 {
                     break;
                 }
             }
-            const start = offset - first * CHUNK;
-            const count = Math.max(0, Math.min(length,
-                pieces.reduce((sum, piece)=>sum + piece.length, 0) - start));
-            let at = -start;
-            for (const piece of pieces)
-            {
-                const from = Math.max(0, -at);
-                const to = Math.min(piece.length, count - at);
-                if (to > from)
-                {
-                    put(piece.subarray(from, to), at + from);
-                }
-                at += piece.length;
-            }
             return count;
         },
         /**
-         * readInto, copied out: a kept chunk stays here for the next read, a
-         * long read's answer is this read's own.
+         * readInto, copied out: the bytes are this read's own.
          *
          * @param {string[]} components @param {number} offset @param {number} length
          */
         read(components, offset, length){
-            if (length >= LONG_READ || length <= 0 || offset < 0)
+            if (!space || length >= LONG_READ || length <= 0 || offset < 0)
             {
                 counts.misses++;
                 return ask('read', [components, offset, length]);
             }
-            /** @type {[Uint8Array, number][]} */
-            const parts = [];
-            const out = new Uint8Array(kept.readInto(components, offset, length,
-                (bytes, at)=>parts.push([bytes, at])));
-            for (const [bytes, at] of parts)
-            {
-                out.set(bytes, at);
-            }
-            return out;
+            const out = new Uint8Array(length);
+            return out.subarray(0, kept.readInto(components, offset, length,
+                (bytes, at)=>out.set(bytes, at)));
         },
-        diagnostics: ()=>({ ...counts, keptBytes }),
+        diagnostics: ()=>({ ...counts, keptChunks: placed.size }),
     };
     return kept;
 }
@@ -263,9 +248,11 @@ function keptDrive(ask, words, index){
 /**
  * What of the run's volume is in memory every thread holds: a word per drive
  * letter, raised after every change to the drive (`tree.js`), and the
- * sharing every open is settled against (`shared-sharing.js`).
+ * sharing every open is settled against (`shared-sharing.js`); and, the
+ * thread's own, the space of the run's cache the chunks it reads are kept in.
  *
- * @typedef {{ revisions?: Int32Array | null, sharing?: SharedArrayBuffer | null }} VolumeMemory
+ * @typedef {{ revisions?: Int32Array | null, sharing?: SharedArrayBuffer | null,
+ *     chunks?: import('../../cache/module.js').CacheSpace | null }} VolumeMemory
  */
 
 /**
@@ -292,7 +279,9 @@ export function remoteVolume(ask, memory = null, tell = null){
     {
         /** @param {string} operation @param {any[]} args */
         const call = (operation, args)=>ask('call', [letter, operation, args]);
-        const kept = revisions ? keptDrive(call, revisions, letter.charCodeAt(0) - 0x41) : null;
+        const kept = revisions
+            ? keptDrive(call, revisions, letter.charCodeAt(0) - 0x41, memory?.chunks ?? null)
+            : null;
         /** @type {Record<string, any>} */
         const drive = { readOnly,
             // The run's report counts what is on its volume; a process

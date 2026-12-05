@@ -18,7 +18,6 @@ import { filesystemModule } from '../../filesystem/module.js';
 import { createVolume } from './vfs.js';
 import { createFileFunctions } from './files.js';
 import { createHandleTable } from '../../kernel/internal/handles.js';
-import { freshSpace } from '../../cache/testing.fixture.js';
 import { logHost } from '../../log/testing.fixture.js';
 
 const INVALID_HANDLE_VALUE = 0xffffffff;
@@ -47,7 +46,7 @@ async function setup(){
     const errors = [];
     const fns = /** @type {Record<string, any>} */ (/** @type {unknown} */ (createFileFunctions({
         guest: guestOver(bytes),
-        files: /** @type {any} */ (createVolume(fs, null, { kept: freshSpace('reads') })),
+        files: /** @type {any} */ (createVolume(fs, null)),
         setLastError: code=>{
             errors.push(code);
         },

@@ -16,16 +16,15 @@ import { testPageFile } from '../../../process/page-file.fixture.js';
 import { filesystemModule } from '../../filesystem/module.js';
 import { createSessionSource } from '../../filesystem/internal/session-source.js';
 import { PIECE_SIZE } from '../../filesystem/internal/memory-store.js';
-import { testCache, freshSpace } from '../../cache/testing.fixture.js';
-import { createVolume, FETCHED_PIECE_BYTES, KEPT_PART_BYTES, KEPT_READ_MIN,
-    MISS_FETCHES } from './vfs.js';
+import { freshSpace } from '../../cache/testing.fixture.js';
+import { createVolume, FETCHED_PIECE_BYTES, MISS_FETCHES } from './vfs.js';
 import { logHost } from '../../log/testing.fixture.js';
 
 async function volume(){
     const fs = await filesystemModule.create({ pageFile: await testPageFile() }, await logHost());
     // No bundle is mounted in these tests, so a read always answers with bytes;
     // the cast says so once rather than at every call site.
-    return { fs, volume: /** @type {any} */ (createVolume(fs, null, { kept: freshSpace('reads') })) };
+    return { fs, volume: /** @type {any} */ (createVolume(fs, null)) };
 }
 
 test('a missing file is an answer, not an exception', async()=>{
@@ -93,7 +92,7 @@ test('a write into a file whose blocks are not resident waits for them, as a rea
     const vol = /** @type {any} */ (createVolume(bundled, async blocks=>{
         fetched.push(...blocks);
         resident = true;
-    }, { kept: freshSpace('reads') }));
+    }));
     const node = vol.open('C:\\game.exe', { read: true, write: true, create: true });
     const bytes = new Uint8Array([1, 2, 3]);
 
@@ -129,7 +128,7 @@ test('a file whose blocks are not resident has its end set once they are, as a w
     const vol = /** @type {any} */ (createVolume(bundled, async blocks=>{
         fetched.push(...blocks);
         resident = true;
-    }, { kept: freshSpace('reads') }));
+    }));
     const node = vol.open('C:\\lot.package', { read: true, write: true, create: true });
     vol.write(node, 0, new Uint8Array([1, 2, 3, 4]));
 
@@ -153,7 +152,7 @@ test('a read larger than the blocks kept at once arrives whole, a piece at a tim
     const BLOCK = 1 << 20;
     const KEPT = 12;
     const size = 3 * FETCHED_PIECE_BYTES + 12345;
-    const writer = createVolume(fs, null, { kept: freshSpace('reads') });
+    const writer = createVolume(fs, null);
     const made = writer.open('C:\\archive.ung', { read: true, write: true, create: true });
     const contents = new Uint8Array(size).map((unused, index)=>(index * 7 + (index >>> 20)) & 0xff);
     writer.write(made, 0, contents);
@@ -196,7 +195,7 @@ test('a read larger than the blocks kept at once arrives whole, a piece at a tim
                 resident.shift();
             }
         }
-    }, { kept: freshSpace('reads') }));
+    }));
     const node = vol.open('C:\\archive.ung', { read: true });
     const read = await vol.read(node, 0, size);
     assert.equal(read.length, size);
@@ -214,7 +213,7 @@ test('a read whose fetched blocks are gone again before it comes back fetches th
     // a fetch and the read it was for, push the fetched blocks out, and a read
     // that waited on another read's request finds nothing when that failed.
     const fs = await filesystemModule.create({ pageFile: await testPageFile() }, await logHost());
-    const writer = createVolume(fs, null, { kept: freshSpace('reads') });
+    const writer = createVolume(fs, null);
     const made = writer.open('C:\\data.dat', { read: true, write: true, create: true });
     const contents = new Uint8Array(4096).map((unused, index)=>index * 13 & 0xff);
     writer.write(made, 0, contents);
@@ -237,7 +236,7 @@ test('a read whose fetched blocks are gone again before it comes back fetches th
         const vol = /** @type {any} */ (createVolume(bundled, async()=>{
             fetches++;
             resident = fetches > lost;
-        }, { kept: freshSpace('reads') }));
+        }));
         const node = vol.open('C:\\data.dat', { read: true });
         try
         {
@@ -352,7 +351,7 @@ test('a move that copies blocks not resident waits for them, its partial copy go
     const vol = /** @type {any} */ (createVolume(bundled, async blocks=>{
         fetched.push(...blocks);
         misses--;
-    }, { kept: freshSpace('reads') }));
+    }));
     const pending = vol.renameOrFetch('C:\\pkg.zip', 'C:\\moved.zip');
     assert.equal(typeof pending?.then, 'function', 'the move waits');
     assert.equal(await pending, true);
@@ -382,7 +381,7 @@ async function onSession(contents){
     const vol = /** @type {any} */ (createVolume(fs, async blocks=>{
         counted.fetches++;
         await session.fetch(blocks);
-    }, { kept: freshSpace('reads') }));
+    }));
     return { vol, counted };
 }
 
@@ -401,7 +400,7 @@ test('a write into a file of many absent pieces copies it up, fetching each as i
         assert.equal(counted.fetches, 7, 'a fetch a piece');
         const expected = big.slice();
         expected.set([9, 9], PIECE_SIZE + 2);
-        assert.deepEqual(await vol.readFresh(node, 0, big.length), expected);
+        assert.deepEqual(await vol.read(node, 0, big.length), expected);
         vol.close(node);
     });
 
@@ -420,7 +419,7 @@ test('a directory moved while its files\' pieces are absent is moved whole, its 
         for (const [path, bytes] of moved)
         {
             const node = vol.open(path, { read: true });
-            assert.deepEqual(await vol.readFresh(node, 0, bytes.length), bytes, path);
+            assert.deepEqual(await vol.read(node, 0, bytes.length), bytes, path);
             vol.close(node);
         }
     });
@@ -643,173 +642,40 @@ test('a name renamed to itself in other letters is respelled, its contents kept'
     assert.equal(vol.stat('C:\\dir\\f')?.exists, true, 'what was in it, still in it');
 });
 
-/** The run's cache as a test makes it, and the `reads` space a volume keeps in. */
-async function runCache(){
-    const cache = await testCache();
-    return { ...cache, space: ()=>cache.space('reads') };
-}
-
-/**
- * A volume whose filesystem reads are counted, on a clock the test moves, and
- * a file of `size` bytes in it, written long enough ago to be trusted; its
- * ranges read again kept in `kept`.
- *
- * @param {number} size @param {any} [kept] @param {(at: number) => number} [byte]
- */
-async function countedVolume(size, kept = freshSpace('reads'), byte = ()=>1){
-    const fs = await filesystemModule.create({ pageFile: await testPageFile() }, await logHost());
-    const counted = { reads: 0, time: 1e9 };
-    const reading = Object.create(fs);
-    reading.read = (/** @type {any} */ node, /** @type {number} */ length)=>{
-        counted.reads++;
-        return fs.read(node, length);
-    };
-    const vol = /** @type {any} */ (createVolume(reading, null,
-        { now: ()=>counted.time, kept }));
-    const path = 'C:\\game.exe';
-    const node = vol.open(path, { read: true, write: true, create: true });
-    vol.write(node, 0, Uint8Array.from({ length: size }, (_, at)=>byte(at)));
-    const settled = ()=>vol.setModified(path, counted.time - 60000);
-    settled();
-    return { vol, node, counted, settled, fs };
-}
-
-test('a large range read again is kept; a write makes the next one fresh', async()=>{
-    // An engine maps its executable whole hundreds of times while it loads;
-    // each map decoded the file's blocks again. What tells a kept copy is
-    // still the file is its identity, size and last write.
-    const size = KEPT_READ_MIN * 2;
-    const cache = await runCache();
-    const { vol, node, counted, settled } = await countedVolume(size, cache.space());
-
-    vol.read(node, 0, size);
-    assert.equal(cache.keeper.figures().hot, 0, 'read once: nothing kept');
-    const second = vol.read(node, 0, size);
-    assert.equal(cache.keeper.figures().hotBytes, size, 'read again: kept');
-    second[0] = 7;
-    assert.equal(vol.read(node, 0, size)[0], 1,
-        'a caller writing into its copy changes nothing kept');
-    assert.equal(counted.reads, 2, 'the third read was the kept one');
-    vol.read(node, 0, 100);
-    vol.read(node, 0, 100);
-    assert.equal(counted.reads, 4, 'a small read is not kept');
-
-    vol.write(node, 0, new Uint8Array([5]));
-    assert.equal(vol.read(node, 0, size)[0], 5, 'written moments ago: read fresh');
-    assert.equal(vol.read(node, 0, size)[0], 5);
-    assert.equal(counted.reads, 6, 'and not kept while its stamp is that young');
-    counted.time += 1000;
-    settled();
-    vol.read(node, 0, size);
-    vol.read(node, 0, size);
-    vol.read(node, 0, size);
-    assert.equal(counted.reads, 8, 'settled again: kept again from its second read');
-    vol.close(node);
-});
-
-test('a volume is made over a space of the run\'s cache, and none is an error', async()=>{
-    const fs = await filesystemModule.create({ pageFile: await testPageFile() }, await logHost());
-    assert.throws(()=>createVolume(fs, null, /** @type {any} */ ({})),
-        /no space of the run's cache/);
-});
-
-test('a file read through once in large pieces keeps none of them', async()=>{
-    // A setup extracting a cabinet reads it a mebibyte at a time, each piece
-    // once: keeping them held a quarter of a gibibyte a process.
-    const size = KEPT_READ_MIN * 40;
-    const cache = await runCache();
-    const { vol, node, counted } = await countedVolume(size, cache.space());
-    for (let at = 0; at < size; at += KEPT_READ_MIN)
-    {
-        vol.read(node, at, KEPT_READ_MIN);
-    }
-    assert.equal(counted.reads, 40);
-    assert.equal(cache.keeper.figures().hot, 0);
-    vol.close(node);
-});
-
-test('a range larger than a part is kept in parts and read back whole', async()=>{
-    const size = KEPT_PART_BYTES * 2 + 4097;
-    const cache = await runCache();
-    const byte = (/** @type {number} */ at)=>(at * 31 + (at >>> 13)) & 255;
-    const { vol, node, counted } = await countedVolume(size, cache.space(), byte);
-    vol.read(node, 0, size);
-    vol.read(node, 0, size);
-    assert.equal(cache.keeper.figures().hot, 3, 'three parts');
-    const kept = vol.read(node, 0, size);
-    assert.equal(counted.reads, 2, 'the third read was the kept one');
-    assert.ok(kept.every((/** @type {number} */ value, /** @type {number} */ at)=>value === byte(at)),
-        'whole, every byte where it was');
-    vol.close(node);
-});
-
-test('readInto hands a kept range where the cache holds it, no copy between', async()=>{
-    // ReadFile copies a read into guest memory: a kept range read into bytes
-    // of its own first was a second copy of every body, made and let go.
-    const size = KEPT_PART_BYTES + 4097;
-    const cache = await runCache();
-    const byte = (/** @type {number} */ at)=>(at * 7 + 3) & 255;
-    const { vol, node, counted } = await countedVolume(size, cache.space(), byte);
-    const into = ()=>{
-        const out = new Uint8Array(size);
-        /** @type {boolean[]} */
-        const shared = [];
-        /** @param {Uint8Array} bytes @param {number} at */
-        const put = (bytes, at)=>{
-            shared.push(bytes.buffer instanceof SharedArrayBuffer);
-            out.set(bytes, at);
+test('a large range read again is handed where the volume holds it, no copy kept beside it',
+    async()=>{
+        // An engine maps its executable whole hundreds of times while it loads.
+        // Its bytes are already the run cache's (a bundle's blocks decoded, the
+        // page file's pieces): a copy of the range kept beside them held up to
+        // 128 MiB a range twice.
+        const { volume: vol } = await volume();
+        const path = 'C:\\game.exe';
+        const size = 2 * PIECE_SIZE + 4097;
+        const byte = (/** @type {number} */ at)=>(at * 7 + 3) & 255;
+        const node = vol.open(path, { read: true, write: true, create: true });
+        vol.write(node, 0, Uint8Array.from({ length: size }, (_, at)=>byte(at)));
+        vol.setModified(path, Date.now() - 60000);
+        const into = ()=>{
+            /** @type {ArrayBufferLike[]} */
+            const buffers = [];
+            const out = new Uint8Array(size);
+            /** @param {Uint8Array} bytes @param {number} at */
+            const put = (bytes, at)=>{
+                buffers.push(bytes.buffer);
+                out.set(bytes, at);
+            };
+            return { count: vol.readInto(node, 0, size, put), out, buffers };
         };
-        const count = vol.readInto(node, 0, size, put);
-        return { count, out, shared };
-    };
-    const fresh = into();
-    assert.deepEqual(fresh.shared, [false], 'read fresh: the volume\'s bytes, whole');
-    into();
-    const kept = into();
-    assert.equal(counted.reads, 2, 'the third read was the kept one');
-    assert.equal(kept.count, size);
-    assert.deepEqual(kept.shared, [true, true], 'each part where the cache holds it');
-    assert.ok(kept.out.every((value, at)=>value === byte(at)), 'every byte where it was');
-    vol.close(node);
-});
-
-test('a process of the run reads at once the range another process kept', async()=>{
-    // Each process has a volume of its own; the cache is the run's. An engine's
-    // child mapping the executable its parent mapped twice reads no block.
-    const size = KEPT_READ_MIN * 2;
-    const cache = await runCache();
-    const first = await countedVolume(size, cache.space());
-    first.vol.read(first.node, 0, size);
-    first.vol.read(first.node, 0, size);
-    // Closed, as a process that ended or let go of it: another opens it.
-    first.vol.close(first.node);
-    const other = /** @type {any} */ (createVolume(Object.assign(Object.create(first.fs), {
-        read: ()=>{
-            throw new Error('read past the cache');
-        },
-    }), null, { now: ()=>first.counted.time, kept: cache.space() }));
-    const node = other.open('C:\\game.exe', { read: true });
-    assert.equal(other.read(node, 0, size).length, size, 'from the run\'s cache');
-    other.close(node);
-});
-
-test('a kept range not read again for a while is let go', async()=>{
-    const size = KEPT_READ_MIN * 2;
-    const cache = await runCache();
-    const { vol, node, counted } = await countedVolume(size, cache.space());
-    vol.read(node, 0, size);
-    vol.read(node, 0, size);
-    cache.clock.time += 500;
-    cache.keeper.sweep();
-    vol.read(node, 0, size);
-    assert.equal(counted.reads, 2, 'read within the idle time: kept');
-    cache.clock.time += 1001;
-    cache.keeper.sweep();
-    assert.equal(cache.keeper.figures().hot, 0, 'let go after it');
-    vol.read(node, 0, size);
-    assert.equal(counted.reads, 3);
-    vol.close(node);
-});
+        const first = into();
+        into();
+        const third = into();
+        assert.equal(third.count, size);
+        assert.ok(third.out.every((value, at)=>value === byte(at)), 'every byte where it was');
+        assert.deepEqual(third.buffers, first.buffers,
+            'read again from the volume\'s own pieces, not from a copy of the range');
+        assert.equal(vol.read(node, 0, size).length, size);
+        vol.close(node);
+    });
 
 test('readInto of a file the program wrote hands the volume\'s bytes where they lie', async()=>{
     // ReadFile copies a read into guest memory: the volume's answer in bytes

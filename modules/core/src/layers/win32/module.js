@@ -1317,9 +1317,7 @@ export function createWin32Module(){
             // Every file call's volume, with the engine's libraries standing in
             // their folders as files of their images (A41).
             // The volume as its files have it, no library of the engine's in it.
-            // Ranges read again kept in the run's cache, for every process of it.
-            const filesOnly = createVolume(filesystem, config?.fetchBlocks ?? null,
-                { kept: host.requireApi('cache').space('reads') });
+            const filesOnly = createVolume(filesystem, config?.fetchBlocks ?? null);
             // The constant tables (code pages, string types), one of each for the
             // run, leaving only when their room is wanted: each costs a make.
             const tables = runTables(host.requireApi('cache').space('tables', { idle: 'stay' }));

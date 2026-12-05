@@ -21,7 +21,6 @@ import { createIsoSource } from '../../filesystem/internal/iso/source.js';
 import { createVolume } from './vfs.js';
 import { createFileFunctions } from './files.js';
 import { createHandleTable } from '../../kernel/internal/handles.js';
-import { freshSpace } from '../../cache/testing.fixture.js';
 import { logHost } from '../../log/testing.fixture.js';
 
 const INVALID_HANDLE_VALUE = 0xffffffff;
@@ -68,7 +67,7 @@ async function setup(){
     const errors = [];
     const files = createFileFunctions({
         guest: guestOver(bytes),
-        files: /** @type {any} */ (createVolume(fs, null, { kept: freshSpace('reads') })),
+        files: /** @type {any} */ (createVolume(fs, null)),
         setLastError: code=>{
             errors.push(code);
         },

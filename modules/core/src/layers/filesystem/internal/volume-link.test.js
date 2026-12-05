@@ -12,6 +12,7 @@ import { createFilesystemModule } from '../module.js';
 import { createLinkMemory, openLink } from '@bottlify/cellar';
 import { remoteVolume, volumeHandlers } from './volume-link.js';
 import { logHost } from '../../log/testing.fixture.js';
+import { freshSpace } from '../../cache/testing.fixture.js';
 
 const here = (/** @type {string} */ path)=>new URL(path, import.meta.url).href;
 
@@ -118,7 +119,7 @@ test('what a process reads of a drive from afar it keeps until the drive changes
         volume: remoteVolume((method, args)=>{
             asked.push(method === 'call' ? args[1] : method);
             return /** @type {any} */ (handlers)[method](...args);
-        }, { revisions: run.revisions }) }, await logHost());
+        }, { revisions: run.revisions, chunks: freshSpace('volume') }) }, await logHost());
     const read = ()=>{
         const opened = there.open('C:\\data.bin', { read: true, shareWrite: true });
         const got = [];
@@ -143,6 +144,50 @@ test('what a process reads of a drive from afar it keeps until the drive changes
     assert.deepEqual(read().slice(0, 12), [2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1],
         'a write here is read there');
     assert.equal(asked.filter(name=>name === 'read').length, first);
+});
+
+test('the chunks a process reads from afar are the run cache\'s: another process reads them in'
+    + ' place, and a change lets them go', async()=>{
+    // Each process kept 8 MiB of chunks in a heap of its own, beside the run's cache.
+    const run = { pageFile: await testPageFile(), drives: new Map(), volumes: new Map(),
+        writables: new Map(),
+        watchers: new Set(), revisions: new Int32Array(new SharedArrayBuffer(26 * 4)) };
+    const here_ = await createFilesystemModule().create({ pageFile: await testPageFile(),
+        volume: run }, await logHost());
+    const file = here_.open('C:\\data.bin', { write: true,
+        disposition: here_.Disposition.CREATE_NEW });
+    here_.write(file, Uint8Array.from({ length: 3 * 65536 + 5 }, (_, at)=>at % 251));
+    here_.close(file);
+    const handlers = volumeHandlers(run).volume;
+    const chunks = freshSpace('volume');
+    let reads = 0;
+    const process_ = async()=>createFilesystemModule().create({
+        volume: remoteVolume((method, args)=>{
+            reads += method === 'call' && args[1] === 'read' ? 1 : 0;
+            return /** @type {any} */ (handlers)[method](...args);
+        }, { revisions: run.revisions, chunks }) }, await logHost());
+    /** @param {any} there */
+    const read = there=>{
+        const opened = there.open('C:\\data.bin', { read: true, shareWrite: true });
+        there.seek(opened, 65530);
+        const got = there.read(opened, 200);
+        there.close(opened);
+        return [...got];
+    };
+    const expected = Array.from({ length: 200 }, (_, at)=>(65530 + at) % 251);
+    const one = await process_();
+    assert.deepEqual(read(one), expected);
+    assert.equal(reads, 2, 'two chunks read across');
+    const key = `2.${Atomics.load(run.revisions, 2)}\0data.bin\0`;
+    assert.equal(chunks.look(`${key}0`), 'hot', 'kept in the run\'s cache');
+    assert.deepEqual(read(await process_()), expected);
+    assert.equal(reads, 2, 'the other process read nothing across');
+    const writing = here_.open('C:\\data.bin', { write: true, shareRead: true });
+    here_.write(writing, new Uint8Array([7]));
+    here_.close(writing);
+    assert.deepEqual(read(one), expected);
+    assert.equal(reads, 4, 'a change: read across again');
+    assert.equal(chunks.look(`${key}0`), null, 'what was kept before the change is let go');
 });
 
 test('a process on the run\'s volume from afar links a file as one standing on it does: one file'

@@ -183,8 +183,9 @@ kept for it (the port each served it, its graphics roots, their rings closed, an
 its memory), whether it said goodbye or failed.
 
 A process thread seldom asks the volume: every change to a drive moves that drive's word in shared
-memory (one word per drive letter), and the process thread keeps what it read of a drive (64 KB
-pieces of files, sizes, entries, listings) until that word moves. The sharing every open is
+memory (one word per drive letter), and the process thread keeps what it read of a drive (sizes,
+entries, listings) until that word moves; the 64 KB pieces of files it read are bodies of the run's
+cache, named by the drive's word, which every process standing on the drive reads in place. The sharing every open is
 settled against is a table in shared memory under a lock, and a process thread settles its own
 opens against it ([`core/src/layers/filesystem/internal/volume-link.js`](../../modules/core/src/layers/filesystem/internal/volume-link.js), `shared-sharing.js`).
 

@@ -22,7 +22,6 @@ import {
     createChangeNotifications, FILE_NOTIFY_CHANGE_ATTRIBUTES, FILE_NOTIFY_CHANGE_DIR_NAME,
     FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE,
 } from './changes.js';
-import { freshSpace } from '../../cache/testing.fixture.js';
 import { logHost } from '../../log/testing.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 
@@ -66,7 +65,7 @@ function fakeKernel(){
 
 async function setup(){
     const fs = await filesystemModule.create({ pageFile: await testPageFile() }, await logHost());
-    const volume = /** @type {any} */ (createVolume(fs, null, { kept: freshSpace('reads') }));
+    const volume = /** @type {any} */ (createVolume(fs, null));
     volume.mkdir('C:\\Saves');
     volume.mkdir('C:\\Saves\\Old');
     const kernel = fakeKernel();

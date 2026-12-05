@@ -19,6 +19,10 @@
 
 import { openIso } from './layers/filesystem/internal/iso/iso9660.js';
 import { chunkedReads, createIsoSource } from './layers/filesystem/internal/iso/source.js';
+import { cacheSpace } from './layers/cache/module.js';
+
+/** How many discs this thread mounted: each keeps its chunks under a name of its own. */
+let discsMounted = 0;
 
 /**
  * A disc image as a caller holding the engine directly may give it: a range
@@ -155,9 +159,11 @@ function urlReader(url, scope){
  * @param {any} options.filesystem  The filesystem layer's api.
  * @param {{ emit: (name: string, payload: any) => void }} [options.events]
  * @param {any} [options.scope]
+ * @param {import('@bottlify/cellar').Reader | null} [options.reader]  the run's cache,
+ *     where a disc's chunks are kept (`disc/<n>/`), never on its disk: the image is here
  * @returns {Promise<{ letter: string, label: string }[]>}
  */
-export async function mountDiscs({ discs, filesystem, events, scope }){
+export async function mountDiscs({ discs, filesystem, events, scope, reader = null }){
     /** @type {{ letter: string, label: string }[]} */
     const mounted = [];
     for (const disc of discs ?? [])
@@ -171,8 +177,9 @@ export async function mountDiscs({ discs, filesystem, events, scope }){
             throw new Error(`cannot mount a disc as ${asked}: the letter is taken`);
         }
         const letter = asked ?? freeLetter(taken);
-        const reader = await discReader(disc.image, scope);
-        const image = await openIso(chunkedReads(reader.read, { size: reader.size }));
+        const file = await discReader(disc.image, scope);
+        const image = await openIso(chunkedReads(file.read, { size: file.size,
+            kept: cacheSpace(reader, `disc/${++discsMounted}`, { disk: 'never' }) }));
         filesystem.mount(letter, {
             source: createIsoSource(image),
             readOnly: true,
@@ -188,9 +195,9 @@ export async function mountDiscs({ discs, filesystem, events, scope }){
             letter,
             label: image.volume.label,
             files: image.entries.filter(entry=>!entry.directory).length,
-            bytes: reader.size,
+            bytes: file.size,
             joliet: image.volume.joliet,
-            whole: reader.whole,
+            whole: file.whole,
         });
         mounted.push({ letter, label: image.volume.label });
     }

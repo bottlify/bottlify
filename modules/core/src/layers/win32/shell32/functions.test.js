@@ -11,7 +11,6 @@ import { SHELL32_ORDINALS, createShellFunctions } from './functions.js';
 import { filesystemModule } from '../../filesystem/module.js';
 import { createVolume } from '../kernel32/vfs.js';
 import { decodeAnsi } from '../kernel32/locale.js';
-import { freshSpace } from '../../cache/testing.fixture.js';
 import { logHost } from '../../log/testing.fixture.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
@@ -581,7 +580,7 @@ test('a notification icon is kept by its window and id until it is deleted', ()=
  */
 async function machineWithVolume(extra = {}, allocationEnd = 0){
     const fs = await filesystemModule.create({ pageFile: await testPageFile() }, await logHost());
-    const volume = /** @type {any} */ (createVolume(fs, null, { kept: freshSpace('reads') }));
+    const volume = /** @type {any} */ (createVolume(fs, null));
     volume.mkdir('C:\\work');
     volume.setCurrentDirectory('C:\\work');
     for (const name of ['a.txt', 'b.txt'])

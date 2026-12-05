@@ -40,6 +40,7 @@ import { createIniMapping } from './ini-mapping.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16 } from '../common/utf16.js';
 import { decoderFor, utf8 } from '../../../system/text.js';
+import { withBytes } from './vfs.js';
 
 /** Where a profile file with no directory of its own is. */
 const WINDOWS_DIRECTORY = 'C:\\WINDOWS';
@@ -287,9 +288,10 @@ export function createProfileFunctions(host){
             host.setLastError?.(openError(path));
             return null;
         }
+        // Read where the volume holds it, decoded and let go of: nothing of the
+        // bytes is kept.
         /** @param {Uint8Array} bytes */
         const parse = bytes=>{
-            files.close(node);
             const encoding = encodingOf(bytes);
             encodings.set(path.toLowerCase(), encoding);
             const body = encoding === 'ansi' ? bytes : bytes.subarray(BOMS[encoding].length);
@@ -311,8 +313,13 @@ export function createProfileFunctions(host){
             }
             return lines.map(parseLine);
         };
-        const read = files.read(node, 0, entry.size);
-        return read instanceof Promise ? read.then(parse) : parse(read);
+        const parsed = withBytes(files, node, 0, entry.size, parse);
+        if (parsed instanceof Promise)
+        {
+            return parsed.finally(()=>files.close(node));
+        }
+        files.close(node);
+        return parsed;
     };
 
     /** @param {string} path @param {ProfileLine[]} lines */
