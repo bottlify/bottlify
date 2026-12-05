@@ -925,6 +925,20 @@
    ]
   },
   {
+   "path": "tools/checks/check-comment-length.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Does core or cork hold more comment blocks over 10 lines than the baseline, file by file?",
+   "command": "node tools/checks/check-comment-length.mjs [--write]",
+   "tests": [
+    "tools/checks/check-comment-length.test.js"
+   ],
+   "parts": [
+    "tools/checks/comment-length-baseline.json"
+   ]
+  },
+  {
    "path": "tools/checks/check-text-codecs.mjs",
    "category": "checks",
    "kind": "check",
