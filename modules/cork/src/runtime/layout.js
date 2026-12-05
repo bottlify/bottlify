@@ -1015,7 +1015,7 @@ const RANGE_FIELDS = Object.freeze(['tables', 'wrap', 'lockWord', 'far', 'pageFl
  * The layout a process's translations are made for: `layout` with its process's range
  * (`place`) moved `by` towards 0 - the whole way unless told - and marked `placed`. A
  * translation made for it writes each address in the range as one to be moved
- * (`emit/bases.js`), and is moved where the range lies as it is loaded (`placeModule`):
+ * (`emit/bases.js`), and is moved where the range lies as it is loaded (`withRangeAt`):
  * its bytes, its key and its kept functions are the same wherever the process's range
  * lies, in any run. A layout with no range is given back as it is.
  *

@@ -24,7 +24,7 @@
 import { createReader } from '@bottlify/cellar';
 import { moduleDigest, packRegion } from './cache.js';
 import { emitBatch, relinkBatch } from './emit-built.js';
-import { placeModule } from '../wasm/encoder.js';
+import { withRangeAt } from '../wasm/encoder.js';
 import { keptEmitCache, readingSpace } from './kept.js';
 
 /**
@@ -48,14 +48,13 @@ const sinceEpoch = (/** @type {number} */ epoch)=>
  * worker short of memory may meet where that thread does not.
  *
  * @param {Uint8Array} bytes
- * @param {number} [place]  where its placed addresses are moved (`placeModule`)
+ * @param {number} [place]  where its placed addresses are moved (`withRangeAt`)
  * @returns {{ compiled: WebAssembly.Module | null, compileError?: string }}
  */
 export function compileHere(bytes, place = 0){
     try
     {
-        return { compiled: new WebAssembly.Module(
-            /** @type {Uint8Array<ArrayBuffer>} */ (placeModule(bytes, place))) };
+        return { compiled: withRangeAt(bytes, place, moved=>new WebAssembly.Module(moved)) };
     }
     catch (e){
         return { compiled: null, compileError: String(e).slice(0, 160) };

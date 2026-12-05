@@ -744,8 +744,7 @@ export function createPublish(state){
             const { source, bytes } = /** @type {Publishing['compile'][number]} */ (
                 batch.compile.shift());
             counts.compiledApart++;
-            batch.started.push(WebAssembly.compile(
-                /** @type {Uint8Array<ArrayBuffer>} */ (atRange(bytes)))
+            batch.started.push(atRange(bytes, moved=>WebAssembly.compile(moved))
                 .then(module=>{
                     compiledBytes.set(module, bytes.length);
                     batch.compiled.set(source, module);

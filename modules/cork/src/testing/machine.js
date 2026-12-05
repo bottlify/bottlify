@@ -12,7 +12,7 @@
  */
 
 import { formRegion } from '../region.js';
-import { ModuleBuilder, placeModule } from '../wasm/encoder.js';
+import { ModuleBuilder, withRangeAt } from '../wasm/encoder.js';
 import { features } from '../wasm/features.js';
 import {
     TIER_SLOT, emitRegion, enterRegion, finishModule, prepareModule, mathImports,
@@ -207,13 +207,10 @@ export function createTestMachine(given = {}){
                 { entryTop, checked: !speculate, copies, frameFallback: fallback });
             finishModule(context, [translation.functionIndex]);
             m.exportFunction('region', translation.functionIndex);
-            const built = /** @type {Uint8Array<ArrayBuffer>} */ (
-                placeModule(m.toBytes(), rangeAt ?? 0));
-            if (!WebAssembly.validate(built))
-            {
-                new WebAssembly.Module(built); // throws with the engine's message
-            }
-            const instance = new WebAssembly.Instance(new WebAssembly.Module(built), {
+            const built = m.toBytes();
+            const compiled = withRangeAt(built, rangeAt ?? 0,
+                moved=>new WebAssembly.Module(moved)); // throws with the engine's message
+            const instance = new WebAssembly.Instance(compiled, {
                 env: {
                     memory, ...mathImports(), ...helperImports(), ...(table ? { table } : {}),
                     trap: trap ?? (()=>0),

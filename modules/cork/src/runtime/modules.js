@@ -406,7 +406,7 @@ export function createModules(state){
         {
             const compiled = module instanceof WebAssembly.Module
                 ? module
-                : new WebAssembly.Module(/** @type {Uint8Array<ArrayBuffer>} */ (atRange(module)));
+                : atRange(module, moved=>new WebAssembly.Module(moved));
             if (shareAs !== undefined)
             {
                 share(shareAs, compiled, bytes);

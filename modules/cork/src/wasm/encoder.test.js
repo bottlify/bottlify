@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Body, EMPTY, ModuleBuilder, ValType, leb128s32, leb128s64, leb128u, placeModule,
+import { Body, EMPTY, ModuleBuilder, ValType, leb128s32, leb128s64, leb128u, withRangeAt,
     placesOf } from './encoder.js';
 import { allowMemory64, ifRoom } from '../testing/memory64.js';
 import { features, memory64 } from './features.js';
@@ -637,7 +637,7 @@ test('a guest access goes through the frame table by its address and its displac
 });
 
 // The process's range's addresses are written for a range at 0 and moved as the module is
-// loaded (`placeModule`): an offset and a constant, in a body another was inserted into.
+// loaded (`withRangeAt`): an offset and a constant, in a body another was inserted into.
 test('placed addresses are five-byte LEB128 whose places a module lists, moved when loaded',
     ()=>{
         const memory = new WebAssembly.Memory({ initial: 2 });
@@ -660,6 +660,7 @@ test('placed addresses are five-byte LEB128 whose places a module lists, moved w
             new WebAssembly.Module(/** @type {Uint8Array<ArrayBuffer>} */ (module)),
             { env: { memory } }).exports).f();
         assert.equal(run(bytes), 1 + 16, 'at 0, as written');
-        assert.equal(run(placeModule(bytes, 0x1000)), 100 + 16 + 0x1000, 'moved by its place');
-        assert.equal(placeModule(bytes, 0), bytes, 'none moved at 0');
+        const before = bytes.slice();
+        assert.equal(withRangeAt(bytes, 0x1000, run), 100 + 16 + 0x1000, 'moved by its place');
+        assert.deepEqual(bytes, before, 'moved back, where they lay');
     });

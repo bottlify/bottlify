@@ -17,7 +17,7 @@
 import { TIER_SLOT } from '../emit/region.js';
 import { MODE_64 } from '../decode/decoder.js';
 import { features as probeFeatures, wideLanes } from '../wasm/features.js';
-import { Body, ModuleBuilder, ValType, placeModule } from '../wasm/encoder.js';
+import { Body, ModuleBuilder, ValType, withRangeAt } from '../wasm/encoder.js';
 import { SHARED_MAX_PAGES } from '../wasm/shared-import.js';
 import { RUNTIME_HELPERS, routineHelper } from '../helpers.js';
 import { createEntries } from './entries.js';
@@ -128,8 +128,12 @@ export function baseState({ memory, ram, layout, sharedLayout = undefined, confi
     const emitLayout = placedLayout(sharedLayout ?? layout);
     /** Where the process's range lies: how far a translation's placed addresses move. */
     const rangeAt = (sharedLayout ?? layout).place ?? 0;
-    /** A module's bytes as this runtime compiles them. @param {Uint8Array} bytes */
-    const atRange = bytes=>placeModule(bytes, rangeAt);
+    /**
+     * `compile`'s answer for a module's bytes as this runtime compiles them.
+     *
+     * @template T @param {Uint8Array} bytes @param {(bytes: Uint8Array<ArrayBuffer>) => T} compile
+     */
+    const atRange = (bytes, compile)=>withRangeAt(bytes, rangeAt, compile);
     /** The globals an instance of a shared-layout module is given: where this executor's are. */
     const baseGlobals = emitLayout.shared === true ? Object.fromEntries(
         Object.entries(basesOf(layout)).map(([name, at])=>[name,

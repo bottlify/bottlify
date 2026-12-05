@@ -261,7 +261,7 @@ function spare(buffer){
 /**
  * An address in the process's own range - its executors' state, its tables - written for
  * a range at 0 and moved to where the process's range lies as the module is loaded
- * (`placeModule`): a translation is made, stored and found for no place.
+ * (`withRangeAt`): a translation is made, stored and found for no place.
  *
  * @typedef {{ place: number }} Placed
  */
@@ -289,25 +289,33 @@ const readPlaced = (bytes, at)=>(bytes[at] & 0x7f | (bytes[at + 1] & 0x7f) << 7
     >>> 0;
 
 /**
- * A module's bytes with every placed address (the `cork.places` section) moved by `at`,
- * the place of the process's range: a copy, the bytes given as they were; those given
- * where `at` is 0 or the module has no such section.
+ * `use`'s answer for a module's bytes with every placed address (the `cork.places`
+ * section) moved by `at`, the place of the process's range: moved where they lie and
+ * moved back once `use` is done, so no copy is made - a compile takes its own as it is
+ * called. The bytes are the caller's alone while it runs.
  *
+ * @template T
  * @param {Uint8Array} bytes @param {number} at
- * @returns {Uint8Array}
+ * @param {(bytes: Uint8Array<ArrayBuffer>) => T} use
+ * @returns {T}
  */
-export function placeModule(bytes, at){
-    const places = placesOf(bytes);
-    if (at === 0 || places.length === 0)
-    {
-        return bytes;
-    }
-    const out = bytes.slice();
+export function withRangeAt(bytes, at, use){
+    const places = at === 0 ? [] : placesOf(bytes);
     for (const place of places)
     {
-        writePlaced(out, place, readPlaced(out, place) + at);
+        writePlaced(bytes, place, readPlaced(bytes, place) + at);
     }
-    return out;
+    try
+    {
+        return use(/** @type {Uint8Array<ArrayBuffer>} */ (bytes));
+    }
+    finally
+    {
+        for (const place of places)
+        {
+            writePlaced(bytes, place, readPlaced(bytes, place) - at);
+        }
+    }
 }
 
 /**
@@ -385,7 +393,7 @@ export class Body {
         this.hints = [];
         /**
          * Where an address of the process's own range stands (`Placed`), in bytes: a
-         * five-byte LEB128 written for a range at 0, which `placeModule` moves to the
+         * five-byte LEB128 written for a range at 0, which `withRangeAt` moves to the
          * range's place as the module is loaded.
          * @type {number[]}
          */
@@ -1628,7 +1636,7 @@ export class ModuleBuilder {
         }
         if (placed.length > 0)
         {
-            // Where the process's range's addresses stand (`placeModule`), after all else:
+            // Where the process's range's addresses stand (`withRangeAt`), after all else:
             // each from the one before, a byte or two where the whole was three.
             const list = leb128u(placed.length);
             let last = 0;
