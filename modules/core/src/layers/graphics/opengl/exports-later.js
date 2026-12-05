@@ -23,6 +23,7 @@ import { GL } from './constants.js';
 import { TIMEOUT_IGNORED } from './context-sync.js';
 import { TESS } from './context-tessellation.js';
 import { wholeAddress } from '../../../system/address.js';
+import { bitsFloat } from '../../../system/floats.js';
 
 /**
  * What `exports.js` lends: the current context, and its readers and writers
@@ -51,11 +52,6 @@ const pointersAt = (guest, address, count, read)=>Array.from({ length: count },
     (_, k)=>read(wholeAddress(address) + k * guest.pointerSize));
 
 const bits = new DataView(new ArrayBuffer(8));
-/** @param {number} word */
-const asFloat = word=>{
-    bits.setUint32(0, word >>> 0, true);
-    return bits.getFloat32(0, true);
-};
 /** @param {number} low @param {number} high */
 const asDouble = (low, high)=>{
     bits.setUint32(0, low >>> 0, true);
@@ -471,7 +467,7 @@ export function laterEntryPoints(h){
         glGetProgramResourceLocationIndex: ([program, programInterface, name])=>(current()
             ?.glGetProgramResourceLocationIndex(program >>> 0, programInterface >>> 0,
                 h.readName(name)) ?? -1),
-        glMinSampleShading: ([value])=>answer(current()?.glMinSampleShading(asFloat(value))),
+        glMinSampleShading: ([value])=>answer(current()?.glMinSampleShading(bitsFloat(value))),
         // Tessellation's (4.0): the inner levels are two values, the outer four.
         glPatchParameteri: ([pname, value])=>answer(current()?.glPatchParameteri(pname >>> 0,
             value | 0)),
@@ -548,9 +544,9 @@ export function laterEntryPoints(h){
 
         // --- OpenGL ES 2.0's calls (4.1) ---
 
-        glDepthRangef: ([near, far])=>answer(current()?.glDepthRange(asFloat(near),
-            asFloat(far))),
-        glClearDepthf: ([depth])=>answer(current()?.glClearDepth(asFloat(depth))),
+        glDepthRangef: ([near, far])=>answer(current()?.glDepthRange(bitsFloat(near),
+            bitsFloat(far))),
+        glClearDepthf: ([depth])=>answer(current()?.glClearDepth(bitsFloat(depth))),
         glReleaseShaderCompiler: ()=>answer(current()?.glReleaseShaderCompiler()),
         // The binary is read only in a format that has one: SPIR-V's.
         glShaderBinary: ([count, shaders, format, binary, length])=>call(context=>
@@ -587,7 +583,7 @@ export function laterEntryPoints(h){
             index >>> 0)),
         ...Object.fromEntries(['glPolygonOffsetClamp', 'glPolygonOffsetClampEXT'].map(name=>[name,
             (/** @type {number[]} */ [factor, units, clamp])=>answer(current()
-                ?.glPolygonOffsetClamp(asFloat(factor), asFloat(units), asFloat(clamp)))])),
+                ?.glPolygonOffsetClamp(bitsFloat(factor), bitsFloat(units), bitsFloat(clamp)))])),
 
         // --- sampler objects (3.3) ---
 
@@ -598,7 +594,7 @@ export function laterEntryPoints(h){
         glSamplerParameteri: ([name, pname, value])=>answer(current()?.samplerParameter(
             name >>> 0, pname >>> 0, [value | 0])),
         glSamplerParameterf: ([name, pname, value])=>answer(current()?.samplerParameter(
-            name >>> 0, pname >>> 0, [asFloat(value)])),
+            name >>> 0, pname >>> 0, [bitsFloat(value)])),
         glSamplerParameteriv: ([name, pname, values])=>answer(current()?.samplerParameter(
             name >>> 0, pname >>> 0, readTyped('i', values, samplerCount(pname))
                 .map(v=>((pname >>> 0) === GL.TEXTURE_BORDER_COLOR ? v / 0x7fffffff : v)))),
@@ -671,7 +667,7 @@ export function laterEntryPoints(h){
         glViewportArrayv: ([first, count, values])=>call(context=>context.glViewportArrayv(
             first >>> 0, count | 0, readTyped('f', values, 4 * Math.max(0, count | 0)))),
         glViewportIndexedf: ([index, x, y, width, height])=>answer(current()?.glViewportArrayv(
-            index >>> 0, 1, [x, y, width, height].map(asFloat))),
+            index >>> 0, 1, [x, y, width, height].map(bitsFloat))),
         glViewportIndexedfv: ([index, values])=>call(context=>context.glViewportArrayv(
             index >>> 0, 1, readTyped('f', values, 4))),
         glScissorArrayv: ([first, count, values])=>call(context=>context.glScissorArrayv(
@@ -698,7 +694,7 @@ export function laterEntryPoints(h){
         glClearBufferfv: ([buffer, drawBuffer, value])=>call(context=>context.clearBuffer(
             buffer >>> 0, drawBuffer | 0, readTyped('f', value, clearCount(buffer)), 'float')),
         glClearBufferfi: ([buffer, drawBuffer, depth, stencil])=>answer(current()
-            ?.glClearBufferfi(buffer >>> 0, drawBuffer | 0, asFloat(depth), stencil | 0)),
+            ?.glClearBufferfi(buffer >>> 0, drawBuffer | 0, bitsFloat(depth), stencil | 0)),
 
         // --- vertex array objects ---
 
@@ -793,8 +789,8 @@ export function laterEntryPoints(h){
 
         // --- blending, stencil faces, draw buffers ---
 
-        glBlendColor: ([r, g, b, a])=>answer(current()?.glBlendColor(asFloat(r), asFloat(g),
-            asFloat(b), asFloat(a))),
+        glBlendColor: ([r, g, b, a])=>answer(current()?.glBlendColor(bitsFloat(r), bitsFloat(g),
+            bitsFloat(b), bitsFloat(a))),
         glBlendEquation: ([mode])=>answer(current()?.glBlendEquation(mode >>> 0)),
         glBlendEquationSeparate: ([rgb, alpha])=>answer(
             current()?.glBlendEquationSeparate(rgb >>> 0, alpha >>> 0)),
@@ -813,7 +809,7 @@ export function laterEntryPoints(h){
         // --- points, samples, matrices, the window raster position ---
 
         glPointParameterf: ([pname, value])=>answer(
-            current()?.glPointParameterfv(pname >>> 0, [asFloat(value)])),
+            current()?.glPointParameterfv(pname >>> 0, [bitsFloat(value)])),
         glPointParameteri: ([pname, value])=>answer(
             current()?.glPointParameterfv(pname >>> 0, [value | 0])),
         glPointParameterfv: ([pname, address])=>answer(current()?.glPointParameterfv(
@@ -823,7 +819,7 @@ export function laterEntryPoints(h){
             pname >>> 0, readTyped('i', address,
                 (pname >>> 0) === GL.POINT_DISTANCE_ATTENUATION ? 3 : 1))),
         glSampleCoverage: ([value, invert])=>answer(
-            current()?.glSampleCoverage(asFloat(value), invert & 0xff)),
+            current()?.glSampleCoverage(bitsFloat(value), invert & 0xff)),
         glLoadTransposeMatrixf: ([address])=>answer(
             current()?.glLoadTransposeMatrixf(readTyped('f', address, 16))),
         glLoadTransposeMatrixd: ([address])=>answer(
@@ -1150,7 +1146,7 @@ export function laterEntryPoints(h){
     {
         for (const kind of /** @type {const} */ (['f', 'i', 'u']))
         {
-            const decode = kind === 'f' ? asFloat : kind === 'u'
+            const decode = kind === 'f' ? bitsFloat : kind === 'u'
                 ? (/** @type {number} */ w)=>w >>> 0 : (/** @type {number} */ w)=>w | 0;
             const suffix = kind === 'u' ? 'ui' : kind;
             handlers[`glUniform${n}${suffix}`] = args=>{
@@ -1395,7 +1391,7 @@ function storageAndNamedEntryPoints(h){
         glCopyTextureSubImage3D: a=>answer(current()?.copyTextureSubImage(3, a[0] >>> 0,
             a[1] | 0, a[2] | 0, a[3] | 0, a[4] | 0, a[5] | 0, a[6] | 0, a[7] | 0, a[8] | 0)),
         glTextureParameterf: ([texture, pname, value])=>answer(current()?.textureParameter(
-            texture >>> 0, pname >>> 0, [asFloat(value)])),
+            texture >>> 0, pname >>> 0, [bitsFloat(value)])),
         glTextureParameteri: ([texture, pname, value])=>answer(current()?.textureParameter(
             texture >>> 0, pname >>> 0, [value | 0])),
         glTextureParameterfv: ([texture, pname, values])=>answer(current()?.textureParameter(
@@ -1585,7 +1581,7 @@ function storageAndNamedEntryPoints(h){
                 drawBuffer | 0, readTyped('f', value, clearCount(buffer)), 'float'])),
         glClearNamedFramebufferfi: ([name, buffer, drawBuffer, depth, stencil])=>answer(
             current()?.namedFramebuffer('glClearBufferfi', name >>> 0, false, false,
-                [buffer >>> 0, drawBuffer | 0, asFloat(depth), stencil | 0])),
+                [buffer >>> 0, drawBuffer | 0, bitsFloat(depth), stencil | 0])),
         glBlitNamedFramebuffer: a=>answer(current()?.glBlitNamedFramebuffer(a[0] >>> 0,
             a[1] >>> 0, [a[2] | 0, a[3] | 0, a[4] | 0, a[5] | 0, a[6] | 0, a[7] | 0, a[8] | 0,
                 a[9] | 0, a[10] >>> 0, a[11] >>> 0])),
