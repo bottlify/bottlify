@@ -17,7 +17,9 @@ import { filesystemModule } from '../../filesystem/module.js';
 import { createSessionSource } from '../../filesystem/internal/session-source.js';
 import { PIECE_SIZE } from '../../filesystem/internal/memory-store.js';
 import { freshSpace } from '../../cache/testing.fixture.js';
-import { createVolume, FETCHED_PIECE_BYTES, MISS_FETCHES } from './vfs.js';
+import { createVolume, FETCHED_PIECE_BYTES, MISS_FETCHES, NO_ROOM, readIntoHeap, withBytes }
+    from './vfs.js';
+import { guestOver, heapOver, readIntoPieces } from '../common/guest.fixture.js';
 import { logHost } from '../../log/testing.fixture.js';
 
 async function volume(){
@@ -704,3 +706,85 @@ test('readInto of a file the program wrote hands the volume\'s bytes where they 
         'both reads handed the file\'s own bytes, not a copy each');
     vol.close(node);
 });
+
+test('readInto whose blocks are not resident hands them once fetched, with no array of the range',
+    async()=>{
+        // A file read into guest memory (a profile, a texture) from a bundle:
+        // the range joined into an array of its own first was a second copy.
+        const fs = await filesystemModule.create({ pageFile: await testPageFile() },
+            await logHost());
+        const writer = createVolume(fs, null);
+        const made = writer.open('C:\\data.dat', { read: true, write: true, create: true });
+        const contents = new Uint8Array(3 * PIECE_SIZE + 77).map((unused, at)=>at * 13 & 0xff);
+        writer.write(made, 0, contents);
+        writer.close(made);
+        let resident = false;
+        const bundled = Object.create(fs);
+        bundled.readInto = (/** @type {any[]} */ ...args)=>{
+            if (!resident)
+            {
+                throw Object.assign(new Error('not resident'),
+                    { code: 'BLOCK_MISS', blocks: [{ index: 0 }] });
+            }
+            return fs.readInto(...args);
+        };
+        bundled.read = ()=>{
+            throw new Error('an array of the range');
+        };
+        const vol = /** @type {any} */ (createVolume(bundled, async()=>{
+            resident = true;
+        }));
+        const node = vol.open('C:\\data.dat', { read: true });
+        const out = new Uint8Array(contents.length);
+        let largest = 0;
+        /** @param {Uint8Array} bytes @param {number} at */
+        const put = (bytes, at)=>{
+            largest = Math.max(largest, bytes.length);
+            out.set(bytes, at);
+        };
+        const count = await vol.readInto(node, 0, contents.length, put);
+        vol.close(node);
+        assert.equal(count, contents.length);
+        assert.deepEqual(out, contents);
+        assert.ok(largest <= PIECE_SIZE, 'handed in the volume\'s own pieces');
+    });
+
+test('a file read for parsing goes into the program heap where the volume holds it in pieces',
+    async()=>{
+        // Windows reads a file it parses into the process: our counterpart is
+        // a heap block in guest memory, parsed in place and freed after.
+        const memory = new Uint8Array(8 << 20);
+        const guest = guestOver(memory);
+        const heap = heapOver(1 << 20, 8 << 20);
+        const file = new Uint8Array((1 << 20) + 4097).map((unused, at)=>at * 7 & 0xff);
+        const files = { readInto: readIntoPieces(()=>file) };
+        /** @type {Uint8Array | null} */
+        let seen = null;
+        const answer = withBytes(files, { heap, guest }, null, 0, file.length, bytes=>{
+            seen = bytes;
+            return bytes.length;
+        });
+        assert.equal(answer, file.length);
+        assert.equal(/** @type {Uint8Array} */ (/** @type {unknown} */ (seen)).buffer,
+            memory.buffer, 'parsed in guest memory, not in an array of its own');
+        assert.deepEqual(seen, file);
+        assert.equal(heap.live.size, 0, 'the block freed');
+
+        const late = await withBytes({ readInto: (node, offset, length, put)=>Promise.resolve()
+            .then(()=>readIntoPieces(()=>file)(node, offset, length, put)) },
+        { heap, guest }, null, 0, file.length, async bytes=>bytes[1]);
+        assert.equal(late, 7, 'a parse that waits keeps its block until it is done');
+        assert.equal(heap.live.size, 0);
+
+        const kept = readIntoHeap(files, { heap, guest }, null, 0, file.length);
+        assert.ok(kept !== NO_ROOM && !(kept instanceof Promise));
+        assert.equal(kept.bytes.buffer, memory.buffer);
+        assert.deepEqual(kept.bytes, file);
+        assert.ok(heap.live.has(kept.address), 'kept until its caller frees it');
+
+        const full = { heap: { allocate: ()=>0, free(){} }, guest };
+        assert.equal(withBytes(files, full, null, 0, file.length, ()=>1), NO_ROOM);
+        assert.equal(readIntoHeap(files, full, null, 0, file.length), NO_ROOM);
+        assert.equal(withBytes({ readInto: readIntoPieces(()=>file.subarray(0, 100)) }, full, null,
+            0, 100, bytes=>bytes.length), 100, 'one piece is parsed in place, no room needed');
+    });

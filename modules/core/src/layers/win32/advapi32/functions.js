@@ -40,7 +40,7 @@ import { wholeAddress } from '../common/pointers.js';
 import { utf16 } from '../common/utf16.js';
 import { foldName, utf8 } from '../../../system/text.js';
 import { signed } from '../../../system/signature.js';
-import { withBytes } from '../kernel32/vfs.js';
+import { NO_ROOM, withBytes } from '../kernel32/vfs.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -191,6 +191,8 @@ export { USER_NAME };
  * @property {import('../ole32/storage.js').StorageFiles} [files]
  *           The volume a hive is saved to and loaded from. Without it a
  *           save is refused and a load finds no file.
+ * @property {import('../kernel32/vfs.js').ProgramMemory['heap']} [heap]  Given with
+ *           `files`: where a hive in pieces is read to be parsed.
  * @property {(api: string, detail: string) => void} [divergence]
  * @property {import('./named-security.js').FileSecurity} security  The run's file-security
  *     store (named-security.js).
@@ -1711,9 +1713,9 @@ export function createRegistryFunctions(host){
      * @returns {Promise<HiveTree | number> | HiveTree | number}
      */
     const readHive = path=>{
-        const files = host.files;
+        const { files, heap } = host;
         const found = files?.stat(path);
-        if (!files || !found?.exists || found.isDirectory)
+        if (!files || !heap || !found?.exists || found.isDirectory)
         {
             return ERROR_FILE_NOT_FOUND;
         }
@@ -1722,7 +1724,7 @@ export function createRegistryFunctions(host){
         {
             return ERROR_ACCESS_DENIED;
         }
-        // Decoded where the volume holds the file.
+        // Decoded where the volume holds the file, or in the heap.
         /** @param {Uint8Array} bytes */
         const parse = bytes=>{
             const text = utf8.decode(bytes);
@@ -1738,13 +1740,15 @@ export function createRegistryFunctions(host){
                 return ERROR_BADDB;
             }
         };
-        const tree = withBytes(files, node, 0, found.size, parse);
+        /** @param {HiveTree | number | typeof NO_ROOM} tree */
+        const read = tree=>(tree === NO_ROOM ? ERROR_NOT_ENOUGH_MEMORY : tree);
+        const tree = withBytes(files, { heap, guest: host.guest }, node, 0, found.size, parse);
         if (tree instanceof Promise)
         {
-            return tree.finally(()=>files.close(node));
+            return tree.finally(()=>files.close(node)).then(read);
         }
         files.close(node);
-        return tree;
+        return read(tree);
     };
 
     /**

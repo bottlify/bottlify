@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guestOver } from '../common/guest.fixture.js';
+import { NO_HEAP, guestOver } from '../common/guest.fixture.js';
 import { createProfileFunctions } from './profile.js';
 import { readIntoBy } from './vfs.js';
 import { INI_FILE_MAPPING } from './ini-mapping.js';
@@ -73,6 +73,7 @@ function setup(){
         createProfileFunctions({
             guest: guestOver(bytes),
             files: /** @type {any} */ (files),
+            heap: NO_HEAP,
             setLastError(){},
             registry,
         }));

@@ -92,35 +92,156 @@ export const readIntoBy = read=>(node, offset, length, put)=>
     });
 
 /**
- * A range of a volume's file handed whole to `use`, for a reader that parses
- * it and keeps nothing of it: where the volume holds it in one piece (a file
- * of a mebibyte or less), in place and valid only inside `use`; else joined
- * into an array of its own. `use`'s answer, or a promise of it where blocks
- * had to be fetched first.
+ * The program's heap and memory, where a file Windows reads into the process
+ * to parse or keep is put.
+ *
+ * @typedef {{ heap: { allocate: (bytes: number) => number, free: (address: number) => void },
+ *     guest: { view: (address: number, length: number) => Uint8Array,
+ *         setBytes: (address: number, bytes: Uint8Array) => void } }} ProgramMemory
+ */
+
+/**
+ * @typedef {{ readInto: (node: any, offset: number, length: number,
+ *     put: (bytes: Uint8Array, at: number) => void) => number | Promise<number> }} ReadsInto
+ */
+
+/** The answer of a read into the heap that found no room: the API fails as Windows' does. */
+export const NO_ROOM = Symbol('no room in the program heap');
+
+/**
+ * `use`'s answer, `free` called once it has settled, either way.
  *
  * @template T
- * @param {{ readInto: (node: any, offset: number, length: number,
- *     put: (bytes: Uint8Array, at: number) => void) => number | Promise<number> }} files
+ * @param {() => T} use @param {() => void} free
+ * @returns {T}
+ */
+const freedAfter = (use, free)=>{
+    let value;
+    try
+    {
+        value = use();
+    }
+    catch (e){
+        free();
+        throw e;
+    }
+    if (typeof (/** @type {any} */ (value))?.then !== 'function')
+    {
+        free();
+        return value;
+    }
+    return /** @type {any} */ (value).finally(free);
+};
+
+/**
+ * A range of a volume's file read into a block of the program's heap, as
+ * Windows reads a file it parses or keeps into the process: the block's
+ * address and its bytes there, in place. The block is the caller's to free.
+ * NO_ROOM where the heap has none; a promise where blocks had to be fetched.
+ *
+ * @param {ReadsInto} files @param {ProgramMemory} memory
+ * @param {any} node @param {number} offset @param {number} length
+ * @returns {{ address: number, bytes: Uint8Array } | typeof NO_ROOM
+ *     | Promise<{ address: number, bytes: Uint8Array }>}
+ */
+export function readIntoHeap(files, { heap, guest }, node, offset, length){
+    const address = heap.allocate(length);
+    if (address === 0)
+    {
+        return NO_ROOM;
+    }
+    /** @param {number} count */
+    const held = count=>({ address, bytes: guest.view(address, count) });
+    let read;
+    try
+    {
+        read = files.readInto(node, offset, length,
+            (bytes, at)=>guest.setBytes(address + at, bytes));
+    }
+    catch (e){
+        heap.free(address);
+        throw e;
+    }
+    if (typeof read === 'number')
+    {
+        return held(read);
+    }
+    return read.then(held, e=>{
+        heap.free(address);
+        throw e;
+    });
+}
+
+/**
+ * A range of a volume's file handed whole to `use`, for a reader that parses
+ * it and keeps nothing of it: where the volume holds it in one piece (a file
+ * of a mebibyte or less), in place; else read into a block of the program's
+ * heap (`readIntoHeap`), freed once `use` is done. The bytes are valid only
+ * inside `use`. `use`'s answer, a promise of it where blocks had to be
+ * fetched, or NO_ROOM.
+ *
+ * @template T
+ * @param {ReadsInto} files @param {ProgramMemory} memory
  * @param {any} node @param {number} offset @param {number} length
  * @param {(bytes: Uint8Array) => T} use
- * @returns {T | Promise<T>}
+ * @returns {T | typeof NO_ROOM | Promise<T | typeof NO_ROOM>}
  */
-export function withBytes(files, node, offset, length, use){
+export function withBytes(files, memory, node, offset, length, use){
+    const { heap, guest } = memory;
     /** @type {{ value: T } | null} */
     let used = null;
-    /** @type {Uint8Array | null} */
-    let joined = null;
+    /** The heap block the pieces go into: 0 before the first, -1 for no room. */
+    let block = 0;
     /** @param {Uint8Array} bytes @param {number} at */
     const put = (bytes, at)=>{
-        if (at === 0 && bytes.length === length)
+        if (at === 0 && bytes.length === length && block === 0)
         {
             used = { value: use(bytes) };
             return;
         }
-        (joined ??= new Uint8Array(length)).set(bytes, at);
+        if (block === 0)
+        {
+            block = heap.allocate(length) || -1;
+        }
+        if (block > 0)
+        {
+            guest.setBytes(block + at, bytes);
+        }
     };
-    return settled(files.readInto(node, offset, length, put), count=>(used
-        ? used.value : use((joined ?? new Uint8Array(0)).subarray(0, count))));
+    /** @param {number} count @returns {T | typeof NO_ROOM} */
+    const parsed = count=>{
+        if (used)
+        {
+            return used.value;
+        }
+        if (block === -1)
+        {
+            return NO_ROOM;
+        }
+        if (block === 0)
+        {
+            return use(new Uint8Array(0));
+        }
+        const address = block;
+        return freedAfter(()=>use(guest.view(address, count)), ()=>heap.free(address));
+    };
+    /** @param {unknown} e @returns {never} */
+    const failed = e=>{
+        if (block > 0)
+        {
+            heap.free(block);
+        }
+        throw e;
+    };
+    let read;
+    try
+    {
+        read = files.readInto(node, offset, length, put);
+    }
+    catch (e){
+        failed(e);
+    }
+    return typeof read === 'number' ? parsed(read) : read.then(parsed, failed);
 }
 
 /**
@@ -246,6 +367,49 @@ export function createVolume(fs, fetchBlocks){
         fs.seek(node, offset, SeekFrom.BEGIN);
         return fs.read(node, length);
     }, miss, `${length} bytes at ${offset} not read`);
+
+    /**
+     * readInto that missed, a piece at a time as `readInPieces` reads, each
+     * piece's blocks fetched and the piece handed to `put` where the volume
+     * holds it: no array of the range is made.
+     *
+     * @param {any} node @param {number} offset @param {number} length
+     * @param {(bytes: Uint8Array, at: number) => void} put
+     * @returns {Promise<number>}
+     */
+    const readIntoInPieces = async(node, offset, length, put)=>{
+        let total = 0;
+        while (total < length)
+        {
+            const from = total;
+            const wanted = Math.min(FETCHED_PIECE_BYTES, length - from);
+            const piece = ()=>{
+                fs.seek(node, offset + from, SeekFrom.BEGIN);
+                return fs.readInto(node, wanted, (/** @type {Uint8Array} */ bytes,
+                    /** @type {number} */ at)=>put(bytes, from + at));
+            };
+            let count;
+            try
+            {
+                count = piece();
+            }
+            catch (e){
+                const miss = /** @type {any} */ (e);
+                if (miss?.code !== 'BLOCK_MISS')
+                {
+                    throw miss;
+                }
+                count = await fetchedAgain(piece, miss,
+                    `${wanted} bytes at ${offset + from} not read`);
+            }
+            total += count;
+            if (count < wanted)
+            {
+                break;
+            }
+        }
+        return total;
+    };
 
     /**
      * A read too large to fetch whole, fetched and copied a piece at a time.
@@ -754,13 +918,10 @@ export function createVolume(fs, fetchBlocks){
                 {
                     throw e;
                 }
-                // What was handed before the miss is handed again whole once
-                // the blocks are here.
+                // What was handed before the miss is handed again once the
+                // blocks are here.
             }
-            return settled(this.read(node, offset, length), arrived=>{
-                put(arrived, 0);
-                return arrived.length;
-            });
+            return readIntoInPieces(node, offset, length, put);
         },
 
 

@@ -4253,6 +4253,7 @@ export function createWin32Module(){
                     ...createProfileFunctions({
                         guest,
                         files: volume,
+                        heap,
                         setLastError: setError,
                         registry: hive,
                     }),
@@ -6376,6 +6377,7 @@ export function createWin32Module(){
                             ?.[EXPAND_ENVIRONMENT]?.(text) ?? text,
                         // Where RegSaveKey writes a hive and RegLoadKey reads one.
                         files: volume,
+                        heap,
                         // The run's file-security store, and how a path is made
                         // absolute to key it by.
                         security: fileSecurity,
@@ -6409,6 +6411,7 @@ export function createWin32Module(){
                         // and a backup is a file of the volume.
                         hive,
                         files: volume,
+                        heap,
                         now: ()=>Math.floor(kernel.clock.wallClock() / 1000),
                         computerName: COMPUTER_NAME,
                         setRegisters,

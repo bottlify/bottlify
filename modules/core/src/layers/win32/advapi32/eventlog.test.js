@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, heapOver, readIntoPieces } from '../common/guest.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createEventLogFunctions } from './eventlog.js';
@@ -14,11 +14,13 @@ const ERROR_INVALID_HANDLE = 6;
 const ERROR_INVALID_PARAMETER = 87;
 
 /**
- * @param {Partial<import('./eventlog.js').EventLogHost> & { pointerSize?: 4 | 8 }} [more]
- *     What a test adds to the host, and the process's width, which its guest is.
+ * @param {Partial<import('./eventlog.js').EventLogHost> & { pointerSize?: 4 | 8,
+ *     size?: number }} [more]
+ *     What a test adds to the host, the process's width, which its guest is,
+ *     and the size of its memory.
  */
-function setup({ pointerSize = 4, ...more } = {}){
-    const bytes = new Uint8Array(0x1000);
+function setup({ pointerSize = 4, size = 0x1000, ...more } = {}){
+    const bytes = new Uint8Array(size);
     /** @type {number[]} */
     const errors = [];
     /** @type {Map<number, { type: string, object: any }>} */
@@ -240,3 +242,73 @@ test('an event of a registered provider goes nowhere and succeeds; activity ids 
     assert.deepEqual(bytes.slice(0x600, 0x610), made);
     assert.equal(fns.EventActivityIdControl.handler([9, 0x600]), 87);
 });
+
+test('a backup the volume holds in pieces is parsed in the program heap, or refused for no room',
+    ()=>{
+        // Windows reads a backup into the process to open it; an array of the
+        // file's size beside the guest's memory was a second copy of it.
+        /** @type {Map<string, Uint8Array>} */
+        const stored = new Map();
+        const heap = heapOver(2 << 20, 4 << 20);
+        const files = {
+            /** @param {string} path */
+            stat: path=>(stored.has(path)
+                ? { exists: true, isDirectory: false,
+                    size: /** @type {Uint8Array} */ (stored.get(path)).length }
+                : null),
+            /** @param {string} path */
+            open: path=>{
+                stored.set(path, stored.get(path) ?? new Uint8Array(0));
+                return { path };
+            },
+            read: ()=>{
+                throw new Error('a whole-file copy');
+            },
+            readInto: readIntoPieces(node=>/** @type {Uint8Array} */ (stored.get(node.path))),
+            /** @param {{ path: string }} node @param {number} offset @param {Uint8Array} bytes */
+            write: (node, offset, bytes)=>{
+                stored.set(node.path, bytes.slice());
+                return bytes.length;
+            },
+            close(){},
+        };
+        const { bytes, errors, fns } = setup({ size: 4 << 20, files: /** @type {any} */ (files),
+            heap });
+        const SOURCE = 0x100;
+        const FILE = 0x200;
+        const DATA = 0x10000;
+        const DATA_BYTES = 100 << 10;
+        const PATH = 'C:\\app.evt';
+        bytes.set([...'Application\0'].map(character=>character.charCodeAt(0)), SOURCE);
+        bytes.set([...`${PATH}\0`].map(character=>character.charCodeAt(0)), FILE);
+        bytes.fill(0x5a, DATA, DATA + DATA_BYTES);
+        const log = fns.RegisterEventSourceA.handler([0, SOURCE]);
+        for (let i = 0; i < 12; i++)
+        {
+            assert.equal(fns.ReportEventA.handler([log, 4, 0, 1000 + i, 0, 0, DATA_BYTES, 0, DATA]),
+                1);
+        }
+        fns.DeregisterEventSource.handler([log]);
+        const opened = fns.OpenEventLogA.handler([0, SOURCE]);
+        assert.equal(fns.BackupEventLogA.handler([opened, FILE]), 1);
+        fns.CloseEventLog.handler([opened]);
+        const saved = /** @type {Uint8Array} */ (stored.get(PATH));
+        assert.ok(saved.length > 1 << 20, 'a file past a mebibyte');
+        let allocated = 0;
+        const { allocate } = heap;
+        heap.allocate = length=>(allocated = allocate(length));
+
+        const backup = fns.OpenBackupEventLogA.handler([0, FILE]);
+        assert.notEqual(backup, 0);
+        assert.deepEqual(bytes.subarray(allocated, allocated + saved.length), saved,
+            'the file was read into a block of the heap');
+        assert.equal(heap.live.size, 0, 'and the block freed once parsed');
+        const COUNT = 0x700;
+        assert.equal(fns.GetNumberOfEventLogRecords.handler([backup, COUNT]), 1);
+        assert.equal(new DataView(bytes.buffer).getUint32(COUNT, true), 12);
+        fns.CloseEventLog.handler([backup]);
+
+        heap.allocate = ()=>0;
+        assert.equal(fns.OpenBackupEventLogA.handler([0, FILE]), 0);
+        assert.equal(errors.at(-1), 8, 'ERROR_NOT_ENOUGH_MEMORY');
+    });
