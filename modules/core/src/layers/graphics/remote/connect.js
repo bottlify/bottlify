@@ -639,7 +639,7 @@ export function connectGraphicsWorker(options){
                 gapMs: BATCH_GAP_MS,
                 lending: lending && memory
                     && { ...lending, memory: ()=>sharedMemory?.() ?? memory },
-                memory: fence && memory ? ()=>sharedMemory?.() ?? memory : null,
+                memory: (lending || fence) && memory ? ()=>sharedMemory?.() ?? memory : null,
             });
             if (lending || fence)
             {
