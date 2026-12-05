@@ -28,6 +28,7 @@
 export { clearTranslations } from './layers/cpu/internal/translation-store.js';
 import { replaceWhole } from './system/opfs-file.js';
 import { utf8 } from './system/text.js';
+import { fromBase64, toBase64 } from './system/base64.js';
 // Everything this browser keeps of a bottle -- caches and saves -- listed and
 // removed by kind, for a launcher's storage screen.
 export { bottleStorage, clearBottleStorage, storageName } from './storage-budget.js';
@@ -271,19 +272,6 @@ export async function unpackSession(packed){
     }
     return withLinks({ files, registry }, links);
 }
-
-/** @param {Uint8Array} bytes */
-const toBase64 = bytes=>{
-    let text = '';
-    for (const byte of bytes)
-    {
-        text += String.fromCharCode(byte);
-    }
-    return btoa(text);
-};
-
-/** @param {string} text */
-const fromBase64 = text=>Uint8Array.from(atob(text), character=>character.charCodeAt(0));
 
 /**
  * A session kept in the page's own local storage.

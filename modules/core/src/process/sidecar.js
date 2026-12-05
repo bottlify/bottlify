@@ -9,6 +9,8 @@
  * targets hooked once it is placed.
  */
 
+import { floatBits } from '../system/floats.js';
+
 /**
  * @typedef {Object} GuestMemory
  * @property {(address: number) => number} readU8
@@ -185,7 +187,6 @@ export async function bindSidecar(deps){
  */
 export function createGuestView(memory){
     const floatScratch = new Float32Array(1);
-    const floatBits = new DataView(floatScratch.buffer);
 
     /**
      * @param {number} at @param {number} count @param {number} bytesPerElement
@@ -212,8 +213,7 @@ export function createGuestView(memory){
             return floatScratch[0];
         },
         writeF32: (/** @type {number} */ at, /** @type {number} */ value)=>{
-            floatScratch[0] = value;
-            memory.writeU32(at, floatBits.getUint32(0, true));
+            memory.writeU32(at, floatBits(value));
         },
         /** A `Uint8Array` window over `count` bytes at `at`, bounds-checked once. */
         u8s: (/** @type {number} */ at, /** @type {number} */ count)=>memory.window(at, count),
