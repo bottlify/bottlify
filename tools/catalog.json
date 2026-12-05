@@ -718,6 +718,29 @@
    ]
   },
   {
+   "path": "tools/checks/copy-guard.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "While core's tests run, which core functions copy the program's bytes out of guest memory or pour bytes made on the host into it - seen in the data, through any chain of helpers, not read from the code?",
+   "command": "node tools/checks/copy-guard.mjs [--write] [--list] [test files or globs ...]",
+   "tests": [
+    "tools/checks/copy-guard.test.js"
+   ],
+   "parts": [
+    "tools/checks/copy-guard-baseline.json"
+   ]
+  },
+  {
+   "path": "tools/lib/copy-guard.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "In a node test run (node --import), which core functions copy the bytes of memories marked as the program's, or write host bytes into them - for copy-guard.mjs",
+   "command": "",
+   "tests": []
+  },
+  {
    "path": "tools/checks/copy-inventory.mjs",
    "category": "checks",
    "kind": "check",

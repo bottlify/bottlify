@@ -34,7 +34,7 @@ import { captureBlockContext, restoreBlockContext } from './context.js';
 import { createPorts } from './ports.js';
 import { createQuiet } from './quiet.js';
 import { createFrames } from './frames.js';
-import { ownedMemory } from '../../../system/buffers.js';
+import { markGuest, ownedMemory } from '../../../system/buffers.js';
 
 /**
  * How a guest's memory is counted in the run's account: by its length where
@@ -358,7 +358,7 @@ export function cacheShare(bytes, executors, executor){
 function wideMemory(engine, window, shared){
     try
     {
-        return engine.memory64(window, shared);
+        return markGuest(engine.memory64(window, shared));
     }
     catch (e){
         throw new Error(`cpu: this program is linked past 4 GiB and needs a 64-bit WebAssembly`
@@ -683,7 +683,8 @@ export function createCorkHost(config){
                 + ` ${machineBudget.figures().limit} held)`), { code: 'MACHINE_MEMORY' });
         }
     }
-    const memory = given ?? taken ?? makeMemory();
+    // A memory handed from another thread is the same program's: the copy guard is told here too.
+    const memory = given !== undefined ? markGuest(given) : taken ?? makeMemory();
     /**
      * A wide window's RAM, a memory64 memory made whole: as long as the program
      * is given (`wideRam`), not the window, whose rest stays closed. None otherwise.

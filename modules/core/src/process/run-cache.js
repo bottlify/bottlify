@@ -47,7 +47,7 @@ import { ownedSpace } from '../layers/cache/module.js';
 import { createScratches } from '../layers/cache/scratch.js';
 import { STORE_FOLDER, forgotten, isOtherStore } from '../layers/cache/store.js';
 import { opfsDisk } from '../layers/filesystem/internal/opfs-disk.js';
-import { heldBuffers } from '../system/buffers.js';
+import { heldBuffers, markGuest } from '../system/buffers.js';
 import { answerWhileWaiting } from '../system/answering-waits.js';
 
 const MIB = 1024 * 1024;
@@ -224,6 +224,7 @@ export async function openRunCache(opened = {}){
     };
     // Its one memory, which every segment is a range of, listed with the caches
     // whose bodies it holds, as named when the list is read.
+    markGuest(keeper.shared.memory);
     const unlist = heldBuffers({ layer: 'cellar', kind: 'cache',
         get purpose(){
             return `run cache (${[...spaces].sort().join(', ') || 'nothing reserved yet'})`;

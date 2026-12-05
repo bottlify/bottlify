@@ -82,6 +82,28 @@ const holders = new Set();
  * thread is watched: `globalThis[BUFFERS_KEY]?.note(owner, buffer)`.
  */
 export const BUFFERS_KEY = Symbol.for('bottlify.buffers');
+/**
+ * Where a test's copy guard (tools/lib/copy-guard.mjs) is told which memories
+ * hold the program's bytes: `globalThis[GUEST_KEY]?.mark(made)`. Nothing is
+ * there in a run, so marking costs one lookup.
+ */
+export const GUEST_KEY = Symbol.for('bottlify.guest');
+
+/** The kinds of memory whose bytes are the program's: a copy of them is one the guard counts. */
+const GUEST_KINDS = new Set(['guest', 'cache']);
+
+/**
+ * A memory or buffer that holds the program's bytes, told to the copy guard
+ * when one is watching.
+ *
+ * @template {ArrayBufferLike | WebAssembly.Memory} T
+ * @param {T} made
+ * @returns {T}
+ */
+export function markGuest(made){
+    /** @type {any} */ (globalThis)[GUEST_KEY]?.mark(made);
+    return made;
+}
 /** @type {{ realm: string, restore: (() => void) | null }} */
 const state = { realm: '', restore: null };
 /** How deep a named creation is: the constructors it calls are not listed again. */
@@ -184,6 +206,10 @@ export function ownedMemory(owner, descriptor){
             throw e;
         }
         record(made, owner, true);
+        if (GUEST_KINDS.has(owner.kind ?? ''))
+        {
+            markGuest(made);
+        }
         return made;
     }
     finally

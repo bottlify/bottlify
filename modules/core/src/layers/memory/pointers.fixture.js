@@ -21,6 +21,7 @@
  */
 
 import { createPort } from '../../system/port.js';
+import { markGuest } from '../../system/buffers.js';
 import { wholeAddress } from '../../system/address.js';
 
 /**
@@ -115,6 +116,7 @@ export function withPointers(memory, pointerSize = 4){
  * @param {number} [base]
  */
 export function portOver(bytes, overrides = {}, pointerSize = 4, base = 0){
+    markGuest(bytes.buffer);
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     return withPointers({
         readU32: (/** @type {number} */ address)=>view.getUint32(address - base, true),
