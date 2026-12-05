@@ -44,10 +44,13 @@ const named = file=>(file ? relative(process.cwd(), file).replaceAll('\\', '/') 
  */
 export default async function* progress(source){
     const state = FILE ? `${FILE}.json` : null;
-    /** @type {{ began: number, done: [string, number, boolean][], pass: number, fail: number }} */
+    /**
+     * @type {{ began: number, done: [string, number, boolean][], pass: number, fail: number,
+     *     failures: string[] }}
+     */
     const before = state && existsSync(state) ? JSON.parse(readFileSync(state, 'utf8'))
-        : { began: Date.now(), done: [], pass: 0, fail: 0 };
-    const { began } = before;
+        : { began: Date.now(), done: [], pass: 0, fail: 0, failures: [] };
+    const { began, failures } = before;
     /** @type {Map<string, number>} */
     const running = new Map();
     const done = before.done;
@@ -62,16 +65,23 @@ export default async function* progress(source){
         return `[${STAGE}] ${files}, tests ${pass} pass ${fail} fail, ${clock(now - began)}`
             + (busy.length > 0 ? ` | running: ${busy.join(', ')}` : '');
     };
+    // The state for the runner as well as the line: what was done and what ran
+    // when it was written, so a runner that dies still says where.
     const write = ()=>{
-        if (FILE)
+        if (!FILE)
         {
-            try
-            {
-                writeFileSync(FILE, `${line()}\n`);
-            }
-            catch {
-                // A status file that cannot be written loses the view, not the run.
-            }
+            return;
+        }
+        try
+        {
+            const listed = failures.length === 0 ? ''
+                : `\nfailed (${failures.length}):\n${failures.slice(-20).join('\n')}`;
+            writeFileSync(FILE, `${line()}${listed}\n`);
+            writeFileSync(`${FILE}.json`, JSON.stringify({ began, done, pass, fail, failures,
+                running: [...running.keys()] }));
+        }
+        catch {
+            // A status file that cannot be written loses the view, not the run.
         }
     };
     const timer = setInterval(write, 5000);
@@ -88,8 +98,23 @@ export default async function* progress(source){
             else if ((type === 'test:pass' || type === 'test:fail') && data.details?.type === 'test'
                 && !(data.nesting === 0 && data.file && data.name === data.file))
             {
-                if (type === 'test:pass') pass++;
-                else fail++;
+                if (type === 'test:pass')
+                {
+                    pass++;
+                }
+                else
+                {
+                    fail++;
+                    // Where it failed and why, in one line, as it happens.
+                    const error = data.details?.error;
+                    const why = String(error?.cause?.message ?? error?.message ?? error ?? '?')
+                        .split('\n')[0].slice(0, 300);
+                    const failure = `FAIL ${named(data.file)}:${data.line ?? '?'} ${data.name}`
+                        + ` - ${why}`;
+                    failures.push(failure);
+                    write();
+                    yield `${failure}\n`;
+                }
             }
             else if (type === 'test:summary' && data.file)
             {
@@ -105,10 +130,6 @@ export default async function* progress(source){
     {
         clearInterval(timer);
         write();
-        if (state)
-        {
-            writeFileSync(state, JSON.stringify({ began, done, pass, fail }));
-        }
     }
     const slowest = done.sort((a, b)=>b[1] - a[1]).slice(0, 15)
         .map(([file, ms, success])=>`  ${clock(ms).padStart(7)}  ${success ? '' : 'FAILED '}`

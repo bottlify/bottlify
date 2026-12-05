@@ -745,9 +745,11 @@
    "category": "lib",
    "kind": "library",
    "browser": false,
-   "question": "A set of test files run by one node --test under the progress reporter, which says which file runs and for how long",
+   "question": "A set of test files run to its end under the progress reporter: a failing test is said with its place and the run goes on; a file whose process or runner dies is said as failed with that cause and the files left are run",
    "command": "",
-   "tests": []
+   "tests": [
+    "tools/lib/test-run.test.js"
+   ]
   },
   {
    "path": "tools/lib/test-progress.mjs",

@@ -50,22 +50,22 @@ const status = text=>{
  * One stage's sets, run one after another under the progress reporter.
  *
  * @param {'unit' | 'integration'} stage @param {number} stuckMs
- * @returns {boolean} whether every test passed
+ * @returns {string[]} every failure, where it happened
  */
 function runStage(stage, stuckMs){
-    let ok = true;
+    /** @type {string[]} */
+    const failures = [];
     for (const [pattern, timeout] of STAGES[stage])
     {
         const files = globSync(pattern, { cwd: ROOT })
             .filter(file=>!file.includes('node_modules'));
-        if (files.length === 0)
+        if (files.length > 0)
         {
-            continue;
+            failures.push(...runTests({ files, cwd: ROOT, statusFile: STATUS,
+                stage: `${stage} ${pattern}`, timeoutMs: timeout, stuckMs }).failures);
         }
-        ok = runTests({ files, cwd: ROOT, statusFile: STATUS, stage: `${stage} ${pattern}`,
-            timeoutMs: timeout, stuckMs }) && ok;
     }
-    return ok;
+    return failures;
 }
 
 function main(){
@@ -74,6 +74,9 @@ function main(){
     const stuckMs = (at < 0 ? 120 : Number(args[at + 1])) * 1000;
     const named = args.filter((arg, i)=>!arg.startsWith('--') && args[i - 1] !== '--stuck');
     const stages = named.length > 0 ? named : ['lint', 'unit', 'integration'];
+    /** @type {string[]} */
+    const report = [];
+    // Every stage runs whatever an earlier one found: the run ends with all of it.
     for (const stage of stages)
     {
         if (stage === 'lint')
@@ -82,27 +85,23 @@ function main(){
             console.error('[lint] running eslint --max-warnings 0');
             const lint = spawnSync('npm', ['run', 'lint'], { cwd: ROOT, stdio: 'inherit',
                 shell: true });
-            status(`[lint] ${lint.status === 0 ? 'clean' : 'FAILED'}`);
-            if (lint.status !== 0)
-            {
-                process.exitCode = 1;
-                return;
-            }
+            report.push(`[lint] ${lint.status === 0 ? 'clean' : 'FAILED (above)'}`);
         }
         else if (stage === 'unit' || stage === 'integration')
         {
-            if (!runStage(stage, stuckMs))
-            {
-                console.error(`[${stage}] FAILED - stopping`);
-                process.exitCode = 1;
-                return;
-            }
+            const failures = runStage(stage, stuckMs);
+            const verdict = failures.length === 0 ? 'passed' : `${failures.length} failed:`;
+            report.push(`[${stage}] ${verdict}`, ...failures.map(line=>`  ${line}`));
         }
         else
         {
             throw new Error(`test-stages: no stage '${stage}' (lint, unit, integration)`);
         }
     }
+    const summary = report.join('\n');
+    status(summary);
+    console.error(summary);
+    process.exitCode = report.some(line=>/FAILED|failed:/.test(line)) ? 1 : 0;
 }
 
 main();
