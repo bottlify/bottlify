@@ -31,7 +31,7 @@
  * program that cannot find a function at all.
  */
 
-import { readMapped } from './pe.js';
+import { readMapped, spaceOf } from './pe.js';
 import { utf8 } from '../../../system/text.js';
 
 const DIR_DELAY_IMPORT = 13;
@@ -142,24 +142,25 @@ export function readDelayImports(bytes, image){
  * by then -- through LoadLibrary and GetProcAddress, or fails as the program
  * expects. It is reported as unresolved all the same.
  *
- * @param {{ bytes: Uint8Array, file: Uint8Array, image: import('./pe.js').PeImage }} mapped
+ * @param {import('./image.js').Mapped} mapped
  * @param {(dll: string, name: string | null, ordinal: number | null) => number | null}
  *        resolveImport
  * @param {(dll: string, name: string | null, ordinal: number | null) => number | null}
  *        [missing]  Where a call to an import nothing claims should land.
  * @returns {string[]} what nothing claimed, as "dll!name"
  */
-export function bindDelayImports({ bytes, file, image }, resolveImport, missing){
+export function bindDelayImports(mapped, resolveImport, missing){
+    const { file, image } = mapped;
+    const { guest, at: origin } = spaceOf(mapped);
     /** @type {string[]} */
     const unresolved = [];
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     // A PE32+ slot is a pointer eight bytes wide, as an ordinary import's is, the address
     // whole: an entry past 4 GiB (a wide window's image) keeps its upper half, and
     // a dword some bitwise operator made negative is the address it names.
     /** @param {number} at @param {number} address */
     const setSlot = (at, address)=>(image.bits === 64
-        ? view.setBigUint64(at, BigInt(address < 0 ? address >>> 0 : address), true)
-        : view.setUint32(at, address >>> 0, true));
+        ? guest.set64(origin + at, BigInt(address < 0 ? address >>> 0 : address))
+        : guest.set32(origin + at, address >>> 0));
 
     for (const { dll, entries } of readDelayImports(file, image))
     {

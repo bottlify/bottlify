@@ -3292,8 +3292,7 @@ async function buildApp(options){
         // As the file left each slot, taken by the loader before it bound them.
         for (const { rva, value } of image.unbound)
         {
-            held.push([image.base + rva, memory.readU32(image.base + rva),
-                (value[0] | value[1] << 8 | value[2] << 16 | value[3] << 24) >>> 0]);
+            held.push([image.base + rva, memory.readU32(image.base + rva), value]);
         }
         for (const [at, , before] of held)
         {

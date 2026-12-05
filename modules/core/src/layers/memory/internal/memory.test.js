@@ -923,3 +923,26 @@ test('a copy inside guest memory moves as memmove, both ways, across frames, by 
             assert.ok(raw.took.length > 0, 'written through the write path');
         }
     });
+
+test('a fill of code goes a chunk at a time, never a buffer the size of the range', ()=>{
+    // An image zeroed before it is laid out is executable and tens of megabytes:
+    // a buffer of the range made for it was that much made and thrown away.
+    const raw = machineMemory(0x300000);
+    /** @type {number[]} */
+    const lengths = [];
+    const write = raw.writePhysical;
+    raw.writePhysical = (address, data)=>{
+        lengths.push(data.length);
+        write(address, data);
+    };
+    const regions = createRegionMap();
+    regions.register({
+        name: 'image', base: 0x100000, size: 0x100000,
+        kind: RegionKind.IMAGE, access: Access.READ_WRITE_EXECUTE,
+    });
+    raw.bytes.fill(7, 0x100000, 0x200000);
+    createAccessors({ raw, regions }).fillBytes(0x100000, 0, 0x100000);
+    assert.ok(raw.bytes.subarray(0x100000, 0x200000).every(byte=>byte === 0), 'zeroed');
+    assert.ok(lengths.length > 0 && lengths.every(length=>length <= 0x10000),
+        `through the path that tells the translator, in chunks: ${lengths.join(', ')}`);
+});

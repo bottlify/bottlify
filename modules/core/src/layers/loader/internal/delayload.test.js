@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parsePe } from './pe.js';
+import { parsePe, spaceOf } from './pe.js';
 import { mapImage } from './image.js';
 import { bindDelayImports, readDelayImports } from './delayload.js';
 import { planDependencies } from './dependencies.js';
@@ -184,12 +184,13 @@ function slotRva(/** @type {number} */ dll, /** @type {number} */ slot){
 }
 
 /**
- * @param {{ bytes: Uint8Array }} mapped
+ * @param {import('./image.js').Mapped} mapped
  * @param {number} rva
  * @returns {number}
  */
-function slotAt({ bytes }, rva){
-    return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(rva, true);
+function slotAt(mapped, rva){
+    const { guest, at } = spaceOf(mapped);
+    return guest.u32(at + rva);
 }
 
 test('a descriptor reads the same whether it stored RVAs or virtual addresses', ()=>{
@@ -270,7 +271,7 @@ test('binding writes the same addresses whether the descriptor stored RVAs or VA
     assert.deepEqual(bindDelayImports(asRvas, stamp), []);
     assert.deepEqual(bindDelayImports(asVas, stamp), []);
 
-    const slots = (/** @type {{ bytes: Uint8Array }} */ mapped)=>
+    const slots = (/** @type {import('./image.js').Mapped} */ mapped)=>
         [slotRva(0, 0), slotRva(0, 1)].map(rva=>slotAt(mapped, rva));
 
     assert.deepEqual(slots(asRvas), [stamped('Alpha'), stamped('Beta')]);

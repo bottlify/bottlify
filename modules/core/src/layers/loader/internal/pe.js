@@ -5,6 +5,7 @@
  */
 
 import { utf8 } from '../../../system/text.js';
+import { bufferPort } from '../../../system/port.js';
 
 /**
  * PE32 and PE32+ parsing: headers, sections, imports, base relocations.
@@ -544,13 +545,35 @@ export function readExports(bytes, image){
 }
 
 /**
+ * Where a mapped image lies: a port and the address of its first byte. An
+ * image laid out in guest memory is its port at its base; bytes of the host's
+ * own (a test, a file read as an image) are a port over them at 0.
+ *
+ * @typedef {{ guest: import('../../../system/port.js').Port, at: number }} ImageSpace
+ */
+
+/**
+ * @param {Uint8Array | { bytes?: Uint8Array, guest?: import('../../../system/port.js').Port,
+ *     at?: number }} mapped
+ * @returns {ImageSpace}
+ */
+export function spaceOf(mapped){
+    if (mapped instanceof Uint8Array)
+    {
+        return { guest: bufferPort(mapped), at: 0 };
+    }
+    return mapped.guest ? { guest: mapped.guest, at: mapped.at ?? 0 }
+        : { guest: bufferPort(/** @type {Uint8Array} */ (mapped.bytes)), at: 0 };
+}
+
+/**
  * Applies base relocations to an already-mapped image.
  *
  * Must run after the sections are in memory and before imports are bound: the
  * IAT addresses written by import resolution are final and must not be shifted
  * by a later relocation pass.
  *
- * @param {Uint8Array} mapped   The mapped image, indexed by RVA.
+ * @param {Uint8Array | ImageSpace} mapped  The mapped image, indexed by RVA.
  * @param {PeImage} image
  * @param {number} delta        actualBase - image.imageBase
  * @returns {number} how many fixups were applied
@@ -576,15 +599,15 @@ export function applyRelocations(mapped, image, delta){
             'image has no relocation directory and cannot be loaded away from its ImageBase');
     }
 
-    const view = new DataView(mapped.buffer, mapped.byteOffset, mapped.byteLength);
+    const { guest, at: origin } = spaceOf(mapped);
     let applied = 0;
     let block = directory.address;
     const end = directory.address + directory.size;
 
     while (block < end)
     {
-        const pageRva = view.getUint32(block, true);
-        const blockSize = view.getUint32(block + 4, true);
+        const pageRva = guest.u32(origin + block);
+        const blockSize = guest.u32(origin + block + 4);
         if (blockSize === 0)
         {
             break;
@@ -592,24 +615,23 @@ export function applyRelocations(mapped, image, delta){
 
         for (let at = block + 8; at < block + blockSize; at += 2)
         {
-            const entry = view.getUint16(at, true);
+            const entry = guest.u16(origin + at);
             const type = entry >> 12;
             const offset = entry & 0x0fff;
             if (type === 0)
             {
                 continue; // IMAGE_REL_BASED_ABSOLUTE: padding, skip
             }
-            const target = pageRva + offset;
+            const target = origin + pageRva + offset;
             if (type === 3)
             {
                 // IMAGE_REL_BASED_HIGHLOW: a 32-bit address.
-                view.setUint32(target, view.getUint32(target, true) + delta >>> 0, true);
+                guest.set32(target, guest.u32(target) + delta >>> 0);
             }
             else if (type === 10)
             {
                 // IMAGE_REL_BASED_DIR64: a 64-bit one.
-                view.setBigUint64(target, BigInt.asUintN(64,
-                    view.getBigUint64(target, true) + BigInt(delta)), true);
+                guest.set64(target, BigInt.asUintN(64, guest.u64(target) + BigInt(delta)));
             }
             else
             {
@@ -628,26 +650,28 @@ export function applyRelocations(mapped, image, delta){
  * reads its own header's ImageBase (the CLR, to tell how far an image was
  * moved) finds where it is.
  *
- * @param {Uint8Array} mapped   The mapped image, indexed by RVA.
+ * @param {Uint8Array | ImageSpace} mapped  The mapped image, indexed by RVA.
  * @param {PeImage} image
  * @param {number} base
+ * @param {number} [length]  The mapping's length: the array's where it is one.
  * @returns {number} how many fixups were applied
  */
-export function relocateImage(mapped, image, base){
+export function relocateImage(mapped, image, base, length){
+    length ??= mapped instanceof Uint8Array ? mapped.length : image.sizeOfImage;
     const applied = applyRelocations(mapped, image, base - image.imageBase);
-    if (base !== image.imageBase && mapped.length >= 0x40)
+    if (base !== image.imageBase && length >= 0x40)
     {
-        const view = new DataView(mapped.buffer, mapped.byteOffset, mapped.byteLength);
+        const { guest, at } = spaceOf(mapped);
         // ImageBase: a dword at 28 into PE32's optional header, a quadword at 24
         // into PE32+'s.
-        const optional = view.getUint32(0x3c, true) + 24;
-        if (image.bits === 64 && optional + 32 <= mapped.length)
+        const optional = guest.u32(at + 0x3c) + 24;
+        if (image.bits === 64 && optional + 32 <= length)
         {
-            view.setBigUint64(optional + 24, BigInt(base), true);
+            guest.set64(at + optional + 24, BigInt(base));
         }
-        else if (image.bits !== 64 && optional + 32 <= mapped.length)
+        else if (image.bits !== 64 && optional + 32 <= length)
         {
-            view.setUint32(optional + 28, base >>> 0, true);
+            guest.set32(at + optional + 28, base >>> 0);
         }
     }
     return applied;
