@@ -23,6 +23,7 @@ import {
 } from './registry.js';
 import { IN_PLACE, externalGrowth, guestOver } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { readIntoBy } from '../kernel32/vfs.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -1296,6 +1297,9 @@ function fakeFiles(){
         /** @param {{ path: string }} node @param {number} offset @param {number} length */
         read: (node, offset, length)=>(stored.get(node.path) ?? new Uint8Array(0))
             .slice(offset, offset + length),
+        /** @param {{ path: string }} node @param {number} offset @param {number} length */
+        readInto: readIntoBy((node, offset, length)=>(stored.get(node.path) ?? new Uint8Array(0))
+            .slice(offset, offset + length)),
         /** @param {{ path: string }} node @param {number} offset @param {Uint8Array} bytes */
         write(node, offset, bytes){
             const held = stored.get(node.path) ?? new Uint8Array(0);

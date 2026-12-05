@@ -171,6 +171,32 @@ test('a value is found by section and key, folded, stripped of blanks and one pa
     assert.equal(memory.guest.cstr(OUT, 64), '', 'a NULL default is the empty string');
 });
 
+test('a profile is parsed where the volume holds it, no copy of the file made', ()=>{
+    // A program reads its settings a key at a time, each call reading the file
+    // again: a whole-file array each time was garbage the size of the file.
+    const { memory, files, fns } = setup();
+    files.put('C:\\WINDOWS\\TEMP\\setup.ini', INI);
+    files.read = ()=>{
+        throw new Error('a whole-file copy');
+    };
+    /**
+     * @param {{ path: string }} node @param {number} offset @param {number} length
+     * @param {(bytes: Uint8Array, at: number) => void} put
+     */
+    files.readInto = (node, offset, length, put)=>{
+        const held = /** @type {Uint8Array} */ (files.nodes.get(node.path)).subarray(offset,
+            offset + length);
+        put(held, 0);
+        return held.length;
+    };
+    memory.put(FILE, 'C:\\WINDOWS\\TEMP\\setup.ini');
+    memory.put(DEFAULT, '');
+    memory.put(SECTION, 'Other');
+    memory.put(KEY, 'Key');
+    assert.equal(fns.GetPrivateProfileStringA.handler([SECTION, KEY, DEFAULT, OUT, 64, FILE]), 5);
+    assert.equal(memory.guest.cstr(OUT, 64), 'Value');
+});
+
 test('a buffer too small is cut one short for a value and two short for a list', ()=>{
     const { memory, files, fns } = setup();
     files.put('C:\\WINDOWS\\TEMP\\setup.ini', INI);

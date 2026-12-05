@@ -92,6 +92,38 @@ export const readIntoBy = read=>(node, offset, length, put)=>
     });
 
 /**
+ * A range of a volume's file handed whole to `use`, for a reader that parses
+ * it and keeps nothing of it: where the volume holds it in one piece (a file
+ * of a mebibyte or less), in place and valid only inside `use`; else joined
+ * into an array of its own. `use`'s answer, or a promise of it where blocks
+ * had to be fetched first.
+ *
+ * @template T
+ * @param {{ readInto: (node: any, offset: number, length: number,
+ *     put: (bytes: Uint8Array, at: number) => void) => number | Promise<number> }} files
+ * @param {any} node @param {number} offset @param {number} length
+ * @param {(bytes: Uint8Array) => T} use
+ * @returns {T | Promise<T>}
+ */
+export function withBytes(files, node, offset, length, use){
+    /** @type {{ value: T } | null} */
+    let used = null;
+    /** @type {Uint8Array | null} */
+    let joined = null;
+    /** @param {Uint8Array} bytes @param {number} at */
+    const put = (bytes, at)=>{
+        if (at === 0 && bytes.length === length)
+        {
+            used = { value: use(bytes) };
+            return;
+        }
+        (joined ??= new Uint8Array(length)).set(bytes, at);
+    };
+    return settled(files.readInto(node, offset, length, put), count=>(used
+        ? used.value : use((joined ?? new Uint8Array(0)).subarray(0, count))));
+}
+
+/**
  * @param {any} fs  The filesystem layer's API.
  * @param {((blocks: any[]) => Promise<void>) | null} fetchBlocks
  *        Brings absent bundle blocks in. Absent itself when nothing is mounted
@@ -730,6 +762,7 @@ export function createVolume(fs, fetchBlocks){
                 return arrived.length;
             });
         },
+
 
         /** @param {any} node @param {number} offset @param {Uint8Array} bytes */
         write(node, offset, bytes){

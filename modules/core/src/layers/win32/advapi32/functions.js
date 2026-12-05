@@ -40,6 +40,7 @@ import { wholeAddress } from '../common/pointers.js';
 import { utf16 } from '../common/utf16.js';
 import { foldName, utf8 } from '../../../system/text.js';
 import { signed } from '../../../system/signature.js';
+import { withBytes } from '../kernel32/vfs.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -1721,9 +1722,9 @@ export function createRegistryFunctions(host){
         {
             return ERROR_ACCESS_DENIED;
         }
+        // Decoded where the volume holds the file.
         /** @param {Uint8Array} bytes */
         const parse = bytes=>{
-            files.close(node);
             const text = utf8.decode(bytes);
             if (!text.startsWith(HIVE_MAGIC))
             {
@@ -1737,8 +1738,13 @@ export function createRegistryFunctions(host){
                 return ERROR_BADDB;
             }
         };
-        const bytes = files.read(node, 0, found.size);
-        return bytes instanceof Promise ? bytes.then(parse) : parse(bytes);
+        const tree = withBytes(files, node, 0, found.size, parse);
+        if (tree instanceof Promise)
+        {
+            return tree.finally(()=>files.close(node));
+        }
+        files.close(node);
+        return tree;
     };
 
     /**

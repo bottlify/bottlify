@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { createProfileFunctions } from './profile.js';
+import { readIntoBy } from './vfs.js';
 import { INI_FILE_MAPPING } from './ini-mapping.js';
 import { decodeAnsi, encodeAnsi } from './locale.js';
 import { createHive, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_DWORD, REG_SZ }
@@ -56,6 +57,9 @@ function setup(){
         /** @param {{ path: string }} node @param {number} offset @param {number} length */
         read: (node, offset, length)=>
             /** @type {Uint8Array} */ (nodes.get(node.path)).slice(offset, offset + length),
+        /** @param {{ path: string }} node @param {number} offset @param {number} length */
+        readInto: readIntoBy((node, offset, length)=>
+            /** @type {Uint8Array} */ (nodes.get(node.path)).slice(offset, offset + length)),
         /** @param {{ path: string }} node @param {number} offset @param {Uint8Array} data */
         write(node, offset, data){
             nodes.set(node.path, data.slice());

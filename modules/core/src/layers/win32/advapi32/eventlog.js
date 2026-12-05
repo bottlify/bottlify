@@ -31,6 +31,7 @@ import { HKEY_LOCAL_MACHINE } from './registry.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 import { signed } from '../../../system/signature.js';
+import { withBytes } from '../kernel32/vfs.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -609,15 +610,15 @@ export function createEventLogFunctions(host){
             {
                 return fail(ERROR_ACCESS_DENIED);
             }
-            /** @param {Uint8Array} bytes */
-            const opened = bytes=>{
+            /** @param {EventRecord[] | number} records */
+            const opened = records=>{
                 files.close(node);
-                const records = parseFile(bytes);
                 return typeof records === 'number' ? fail(records)
                     : host.handles.open('eventlog', { kind: 'backup', records, cursor: null });
             };
-            const bytes = files.read(node, 0, found.size);
-            return bytes instanceof Promise ? bytes.then(opened) : opened(bytes);
+            // Parsed where the volume holds the file: a record copies what it keeps.
+            const records = withBytes(files, node, 0, found.size, parseFile);
+            return records instanceof Promise ? records.then(opened) : opened(records);
         },
     });
 
