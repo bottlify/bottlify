@@ -4570,6 +4570,7 @@ export function createWin32Module(){
                     // one that knows about files answers for all of them.
                     ...createFileFunctions({
                         guest,
+                        heap,
                         pointerSize,
                         divergence: config?.divergence,
                         // Asked when called: the table is assembled by then.

@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guestOver } from '../common/guest.fixture.js';
+import { NO_HEAP, guestOver } from '../common/guest.fixture.js';
 import { volumeName } from './drives.js';
 import { createFileFunctions, withSystemLibraries, WIN32_FIND_DATAA } from './files.js';
 import { createHandleTable } from '../../kernel/internal/handles.js';
@@ -342,6 +342,7 @@ function setup(extra = {}, memorySize = 0x1000){
 
     const fns = createFileFunctions({
         guest: memory.guest,
+        heap: NO_HEAP,
         files,
         setLastError: code=>{
             error.code = code;

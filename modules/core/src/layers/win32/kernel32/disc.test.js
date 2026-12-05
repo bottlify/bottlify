@@ -12,7 +12,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guestOver } from '../common/guest.fixture.js';
+import { NO_HEAP, guestOver } from '../common/guest.fixture.js';
 import { testPageFile } from '../../../process/page-file.fixture.js';
 import { filesystemModule } from '../../filesystem/module.js';
 import { buildIso } from '../../filesystem/internal/iso/build.js';
@@ -67,6 +67,7 @@ async function setup(){
     const errors = [];
     const files = createFileFunctions({
         guest: guestOver(bytes),
+        heap: NO_HEAP,
         files: /** @type {any} */ (createVolume(fs, null)),
         setLastError: code=>{
             errors.push(code);

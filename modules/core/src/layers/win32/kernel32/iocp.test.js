@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guestOver } from '../common/guest.fixture.js';
+import { NO_HEAP, guestOver } from '../common/guest.fixture.js';
 import { createHandleTable } from '../../kernel/internal/handles.js';
 import { createIoCompletionPorts } from './iocp.js';
 import { readIntoBy } from './vfs.js';
@@ -521,6 +521,7 @@ function fileSetup(behaviour = {}){
 
     const fns = createFileFunctions({
         guest: memory.guest,
+        heap: NO_HEAP,
         files: /** @type {any} */ (files),
         /** @param {number} code */
         setLastError: code=>{

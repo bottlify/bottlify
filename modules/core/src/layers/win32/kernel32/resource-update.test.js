@@ -13,9 +13,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, heapOver, readIntoPieces } from '../common/guest.fixture.js';
 import { createResourceUpdates, peChecksum } from './resource-update.js';
-import { parsePe } from '../../loader/internal/pe.js';
+import { parsePe, rvaToFileOffset } from '../../loader/internal/pe.js';
 import { findResource, listResources } from '../../loader/internal/resources.js';
 import { argBytesOf } from '../../../system/signature.js';
 
@@ -93,7 +93,8 @@ const section = (name, at, pages, rawSize = pages * PAGE)=>({
 function setup(){
     /** @type {Map<string, Uint8Array>} */
     const disk = new Map();
-    const memory = new Uint8Array(0x14000);
+    const memory = new Uint8Array(8 << 20);
+    const heap = heapOver(0x20000, memory.length);
     /** @type {Map<number, { type: string, object: any }>} */
     const table = new Map();
     let next = 0x40;
@@ -116,8 +117,7 @@ function setup(){
                 }
                 return { path };
             },
-            read: (/** @type {any} */ node, /** @type {number} */ at, /** @type {number} */ n)=>
-                /** @type {Uint8Array} */ (disk.get(node.path)).slice(at, at + n),
+            readInto: readIntoPieces(node=>/** @type {Uint8Array} */ (disk.get(node.path))),
             /** @param {any} node @param {number} at @param {Uint8Array} data */
             write: (node, at, data)=>{
                 const old = /** @type {Uint8Array} */ (disk.get(node.path));
@@ -131,6 +131,7 @@ function setup(){
         }),
         fullPath: name=>(name.includes('\\') ? name : `C:\\WORK\\${name}`),
         guest: guestOver(memory),
+        heap,
         setLastError: code=>errors.push(code),
         handles: {
             open: (type, object)=>{
@@ -167,7 +168,7 @@ function setup(){
         const bytes = /** @type {Uint8Array} */ (disk.get(PATH));
         return { bytes, pe: parsePe(bytes), view: new DataView(bytes.buffer) };
     };
-    return { fns, disk, errors, ansi, put, NAME, PATH, onDisk, memory };
+    return { fns, disk, errors, ansi, put, NAME, PATH, onDisk, memory, heap };
 }
 
 /** @param {any} pe @param {Uint8Array} bytes */
@@ -363,6 +364,53 @@ function muiResource(){
     wide('en-US', 188);
     return bytes;
 }
+
+test('an image past a mebibyte is read, kept and rewritten in the program heap', ()=>{
+    // Windows reads the image into the process and keeps its resources there
+    // until End: arrays of the file's size beside the guest's memory were
+    // copies of it, two at End.
+    const { fns, disk, errors, put, NAME, PATH, onDisk, memory, heap } = setup();
+    const big = image([section('.text', PAGE, 300), section('.rsrc', 301 * PAGE, 1)],
+        { resources: 301 * PAGE });
+    big.fill(0x90, PAGE, 301 * PAGE);
+    disk.set(PATH, big);
+    assert.ok(big.length > 1 << 20, 'a file past a mebibyte');
+    /** @type {number[]} */
+    const blocks = [];
+    const { allocate } = heap;
+    heap.allocate = bytes=>{
+        blocks.push(allocate(bytes));
+        return /** @type {number} */ (blocks.at(-1));
+    };
+    const handle = fns.BeginUpdateResourceA.handler([NAME, 0]);
+    assert.notEqual(handle, 0);
+    assert.deepEqual(memory.subarray(blocks[0], blocks[0] + big.length), big,
+        'Begin read the file into the heap');
+    assert.deepEqual([...heap.live], [], 'and let it go: the image had no resources to keep');
+    const BYTES = put(0x1000, [1, 2, 3, 4, 5]);
+    assert.equal(fns.UpdateResourceA.handler([handle, 10, 1, 0, BYTES, 5]), 1);
+    assert.equal(heap.live.size, 1, 'the resource kept in a block of its own');
+    memory.fill(0, BYTES, BYTES + 5);
+    assert.equal(fns.EndUpdateResourceA.handler([handle, 0]), 1);
+    assert.equal(heap.live.size, 0, 'End let the file, the new image and the resource go');
+    const { bytes, pe } = onDisk();
+    assert.ok(bytes.length > 1 << 20);
+    assert.ok(bytes.subarray(PAGE, 301 * PAGE).every(byte=>byte === 0x90), 'the code kept');
+    const found = listResources(bytes, pe);
+    assert.equal(found.length, 1);
+    const at = rvaToFileOffset(pe, found[0].rva);
+    assert.deepEqual([...bytes.subarray(at, at + 5)], [1, 2, 3, 4, 5],
+        'the data as it was at the update, though the guest\'s buffer changed after');
+
+    const again = fns.BeginUpdateResourceA.handler([NAME, 0]);
+    heap.allocate = ()=>0;
+    assert.equal(fns.UpdateResourceA.handler([again, 10, 2, 0, BYTES, 5]), 0);
+    assert.equal(errors.at(-1), 8, 'ERROR_NOT_ENOUGH_MEMORY');
+    assert.equal(fns.EndUpdateResourceA.handler([again, 0]), 0, 'no room for the new image');
+    assert.equal(errors.at(-1), 8);
+    assert.equal(fns.BeginUpdateResourceA.handler([NAME, 0]), 0, 'no room for its resources');
+    assert.equal(errors.at(-1), 8);
+});
 
 test('a resource section with no bytes in the file gets some after the headers', ()=>{
     // PointerToRawData 0 is a section with nothing in the file: its new body
