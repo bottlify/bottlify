@@ -3925,6 +3925,8 @@ export function createCorkHost(config){
          * @param {number} index
          */
         readXmm: index=>xmm.slice(index * 4, index * 4 + 4),
+        /** The XMM registers where they lie in the state block, valid until the thread runs. */
+        xmmBytes: ()=>new Uint8Array(xmm.buffer, xmm.byteOffset, xmm.byteLength),
         /**
          * Lanes written as they come: a Uint32Array takes a lane's bits modulo 2^32 itself.
          * @param {number} index @param {Uint32Array} words

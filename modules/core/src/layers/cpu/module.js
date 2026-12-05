@@ -1393,20 +1393,17 @@ export function createCpuModule(){
                  * A long-mode thread's state whole, as it stands on the
                  * processor: the sixteen general registers, the flags, the
                  * XMM registers and MXCSR -- what an x64 CONTEXT is made of.
+                 * `xmm` is the state block's own bytes, valid until the thread
+                 * runs: a caller that keeps them copies them.
                  *
                  * @returns {{ gpr: bigint[], eflags: number, xmm: Uint8Array, mxcsr: number }}
                  */
                 longState(){
                     const host = started();
-                    const xmm = new Uint8Array(256);
-                    for (let index = 0; index < 16; index++)
-                    {
-                        xmm.set(new Uint8Array(host.readXmm(index).buffer), index * 16);
-                    }
                     return {
                         gpr: LONG_REGISTERS.map(name=>/** @type {bigint} */ (host.readReg64(name))),
                         eflags: host.readReg32('eflags') >>> 0,
-                        xmm,
+                        xmm: host.xmmBytes(),
                         mxcsr: host.readMxcsr() >>> 0,
                     };
                 },
