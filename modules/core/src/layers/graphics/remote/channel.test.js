@@ -10,6 +10,7 @@ import { SAID_STRINGS, createReceiver, createSender } from './channel.js';
 import { createPlayer } from './replay.js';
 import { KIND, createRingMemory, openRingIn, openRingOut } from './ring.js';
 import { OP, WAIT, createReader } from './wire.js';
+import { createLendingBuffers } from './lending.js';
 
 /** What a value said back is read with: nothing in it is a device's object. */
 const NONE = ()=>undefined;
@@ -453,3 +454,22 @@ test('an answer\'s bytes are the program\'s own: what the played side says after
     const reply = await answered;
     assert.deepEqual([...new Set(reply.outs[0])], [0x11]);
 });
+
+// A memory that grows under a call is marked once the call's record is whole: until then
+// the played side has the view it had, and nothing past it is lent.
+test('a lend past the memory the played side was sent goes as bytes until the growth is marked',
+    ()=>{
+        const rings = { calls: createRingMemory(1 << 16), replies: createRingMemory(1 << 16) };
+        let memory = new Uint8Array(new SharedArrayBuffer(1 << 17));
+        const lending = createSender({ rings, serve: false,
+            lending: { ...createLendingBuffers(), memory: ()=>memory } });
+        const lender = /** @type {any} */ (lending).lender;
+        lending.writing();
+        memory = new Uint8Array(new SharedArrayBuffer(1 << 18));
+        lending.grew(1);
+        assert.equal(lender.lend(0x30000, 0x4000), -1, 'past the view sent: not lent');
+        assert.ok(lender.lend(0x10000, 0x4000) >= 0, 'within it: lent');
+        lending.called(WAIT.NONE, 'Unlock');
+        assert.ok(lender.lend(0x30000, 0x4000) >= 0, 'marked: lent');
+        lending.close();
+    });

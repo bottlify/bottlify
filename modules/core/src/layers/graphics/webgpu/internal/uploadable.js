@@ -39,7 +39,9 @@ export function uploadable(view){
     }
     if (staging.byteLength < view.byteLength)
     {
-        staging = ownedBuffer(STAGING, Math.max(view.byteLength, staging.byteLength * 2));
+        // Not shared: what a queue is handed must not be.
+        staging = /** @type {ArrayBuffer} */ (ownedBuffer(STAGING,
+            Math.max(view.byteLength, staging.byteLength * 2)));
     }
     new Uint8Array(staging, 0, view.byteLength)
         .set(new Uint8Array(buffer, view.byteOffset, view.byteLength));

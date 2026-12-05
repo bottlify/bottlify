@@ -919,17 +919,17 @@ export function serveGraphics(scope, deps){
     };
 
     /**
-     * A root sent through a way in -- this worker's own, or a client's port --
-     * whose roots it numbers.
-     *
-     * @param {any} data @param {Set<() => void>} ends @param {Map<number, RootControl>} roots
-     */
-    /**
      * The grown memory said of a root not made yet, by its id (`toRoot`).
      *
      * @type {Map<number, { memory: Uint8Array | null, number: number }>}
      */
     const grownEarly = new Map();
+    /**
+     * A root sent through a way in -- this worker's own, or a client's port --
+     * whose roots it numbers.
+     *
+     * @param {any} data @param {Set<() => void>} ends @param {Map<number, RootControl>} roots
+     */
     const takeRoot = (data, ends, roots)=>{
         const id = Number(data.id);
         root(data.api, data.cache ? { ...data.options, cacheLink: data.cache } : data.options ?? {},

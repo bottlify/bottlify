@@ -639,6 +639,7 @@ export function connectGraphicsWorker(options){
                 gapMs: BATCH_GAP_MS,
                 lending: lending && memory
                     && { ...lending, memory: ()=>sharedMemory?.() ?? memory },
+                memory: fence && memory ? ()=>sharedMemory?.() ?? memory : null,
             });
             if (lending || fence)
             {
@@ -660,9 +661,15 @@ export function connectGraphicsWorker(options){
                 case 'opengl':
                     return recordedOpengl(factory, services, sender, fence && holdPages
                         ? { fence, pages: { hold: holdPages },
+                            // Whole, within what the played side was sent of the memory.
                             placed: (/** @type {number} */ address, /** @type {number} */ length)=>
-                                placeOf(sharedMemory?.() ?? memory, framesAt?.() ?? -1, 0,
-                                    address, length) } : null);
+                            {
+                                const view = sender.sentMemory() ?? memory;
+                                const at = view === null ? -1
+                                    : placeOf(view, framesAt?.() ?? -1, 0, address, length);
+                                return view !== null && at >= 0 && at + length <= view.length
+                                    ? at : -1;
+                            } } : null);
                 case 'd3d7':
                     return recordedDirect3D7(services.ddraw, services, sender);
                 case 'd3d10':

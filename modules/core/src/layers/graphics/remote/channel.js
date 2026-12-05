@@ -209,14 +209,28 @@ function ownViews(value){
  *     base?: number, least?: number } | null} [options.lending]
  *     where the played side reads guest memory in place, the parts of a
  *     lending (`lending.js`) it was sent, and the smallest allocation it lends
+ * @param {Uint8Array | (() => Uint8Array) | null} [options.memory]  the guest's memory as it
+ *     is now, where the played side reads it in place (the lending's unless named): the
+ *     view sent with each growth's mark is what a lend may reach (`sentMemory`)
  */
 export function createSender({ rings, serve = true, framesAhead = 2, later = queueMicrotask,
     on = {}, now = ()=>performance.now(), gapMs = 0, timer = (send, ms)=>setTimeout(send, ms),
-    lending = null })
+    lending = null, memory = lending?.memory ?? null })
 {
     const out = openRingOut(rings.calls);
     const { writer } = out;
-    const lender = lending && createLender({ ...lending, now });
+    // The memory as the played side has been told of it: a lend reaches no further, so
+    // a growth under a call, marked only once its record is whole, lends nothing the
+    // played side cannot see yet (`grew`).
+    const viewNow = typeof memory === 'function' ? memory : ()=>memory;
+    let viewSent = viewNow();
+    /** The growth `number` marked after what was sent: the view sent with it. @param {number} number */
+    const mark = number=>{
+        out.mark(number);
+        viewSent = viewNow();
+    };
+    const lender = lending && createLender({ ...lending, now,
+        memory: ()=>/** @type {Uint8Array} */ (viewSent) });
     /**
      * The calls the program's thread waited on the played side for, by name:
      * how many, and the milliseconds from the call to its answer -- what turns
@@ -257,7 +271,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             const number = markAfter;
             markAfter = 0;
             flush();
-            out.mark(number);
+            mark(number);
         }
     };
     let serial = 0;
@@ -492,6 +506,9 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         writer,
         lender,
 
+        /** The guest's memory as the played side has been told of it (`grew`). */
+        sentMemory: ()=>viewSent,
+
         /**
          * @param {number} wait @param {string} name
          * @returns {any}
@@ -616,7 +633,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 return;
             }
             flush();
-            out.mark(number);
+            mark(number);
         },
 
         /** A call's record is begun: a growth said before it ends is marked after it. */
