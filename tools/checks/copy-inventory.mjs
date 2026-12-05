@@ -14,21 +14,26 @@
  * an out-structure is the API's job. The kinds are the copy inventory's
  * (board, M1-M65), so its items can be matched to what the tree holds now.
  *
- *     node tools/checks/copy-inventory.mjs [--json FILE] [--under DIR]
+ *     node tools/checks/copy-inventory.mjs [--write] [--summary] [--json FILE] [--under DIR]
  *
- * prints the count by kind and by area; `--json` writes every site
- * `{ file, line, fn, kind, code }`. Tests, fixtures and generated guest code
- * (`*.x86.js`) are not read.
+ * fails on a file holding more sites of a kind than the baseline
+ * (`copy-inventory-baseline.json`), and on one holding fewer until `--write`
+ * writes the smaller count: the baseline only shrinks, toward none.
+ * `--summary` prints the count by kind and by area; `--json` writes every
+ * site `{ file, line, fn, kind, code }`. Tests, fixtures and generated guest
+ * code (`*.x86.js`) are not read.
  */
 
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { isMain } from '../lib/common.mjs';
+import { compare } from './check-guest-access.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const CORE = join(ROOT, 'modules/core');
+const BASELINE = new URL('./copy-inventory-baseline.json', import.meta.url);
 
 /** A typed array or a buffer of bytes, by the type's name. */
 const BLOCK = /\b(?:Uint8|Uint8Clamped|Int8|Uint16|Int16|Uint32|Int32|Float32|Float64|BigInt64|BigUint64)Array\b|\b(?:Shared)?ArrayBuffer\b/;
@@ -203,6 +208,42 @@ if (isMain(import.meta.url))
     if (json)
     {
         writeFileSync(json, JSON.stringify(sites, null, 1));
+    }
+    /** @type {Record<string, Record<string, number>>} */
+    const files = {};
+    for (const site of sites)
+    {
+        const kinds = files[site.file] ??= {};
+        kinds[site.kind] = (kinds[site.kind] ?? 0) + 1;
+    }
+    if (args.includes('--write'))
+    {
+        writeFileSync(BASELINE, `${JSON.stringify({ about: 'Sites where core makes bytes'
+            + ' again instead of reading them (copy-inventory.mjs), by file and kind. Only'
+            + ' shrinks: read in place, write in place, then --write.', files }, null, 1)}
+`);
+        console.log(`copy inventory: baseline written, ${sites.length} sites`);
+        process.exit(0);
+    }
+    if (under === '')
+    {
+        const { added, stale } = compare(files,
+            JSON.parse(readFileSync(BASELINE, 'utf8')).files);
+        for (const line of added)
+        {
+            console.log(`new site: ${line}`);
+        }
+        for (const line of stale)
+        {
+            console.log(`fewer than the baseline (run --write): ${line}`);
+        }
+        process.exitCode = added.length > 0 || stale.length > 0 ? 1 : 0;
+    }
+    if (!args.includes('--summary'))
+    {
+        const same = process.exitCode ? '' : ', as the baseline';
+        console.log(`copy inventory: ${sites.length} sites${same}`);
+        process.exit();
     }
     /** @param {(site: Site) => string} key */
     const counted = key=>[...sites.reduce((map, site)=>map.set(key(site),

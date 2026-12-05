@@ -723,9 +723,12 @@
    "kind": "check",
    "browser": false,
    "question": "Where in core's source are bytes made again instead of read where they lie - a guest read into a new array, host bytes written into the guest, a typed array sliced, copied, spread, cloned or posted - by the compiler's types, so the board's copy inventory can be matched to the tree as it is now?",
-   "command": "node tools/checks/copy-inventory.mjs [--json FILE] [--under layers/win32]",
+   "command": "node tools/checks/copy-inventory.mjs [--write] [--summary] [--json FILE] [--under layers/win32]",
    "tests": [
     "tools/checks/copy-inventory.test.js"
+   ],
+   "parts": [
+    "tools/checks/copy-inventory-baseline.json"
    ]
   },
   {
