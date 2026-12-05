@@ -11,6 +11,7 @@ import { discReader, freeLetter, mountDiscs } from './discs.js';
 import { filesystemModule } from './layers/filesystem/module.js';
 import { buildIso } from './layers/filesystem/internal/iso/build.js';
 import { logHost } from './layers/log/testing.fixture.js';
+import { roomy } from './layers/cache/testing.fixture.js';
 
 const IMAGE = buildIso({ label: 'DEMO', files: {
     'SETUP.EXE': 'MZ', 'Data/a.cab': 'cab', 'Data/big.cab': new Uint8Array(1 << 20),
@@ -84,7 +85,7 @@ test('mounted discs are CD-ROM drives, and a letter asked for must be free', asy
     const scope = workerScope();
     const mounted = await mountDiscs({
         discs: [{ image: /** @type {any} */ (blobOf(IMAGE)) }, { image: IMAGE, letter: 'r' }],
-        filesystem: fs, events, scope,
+        filesystem: fs, events, scope, reader: roomy.reader,
     });
     assert.deepEqual(mounted, [{ letter: 'D', label: 'DEMO' }, { letter: 'R', label: 'DEMO' }]);
     assert.equal(fs.volume('D').kind, 'cdrom');

@@ -10,6 +10,7 @@ import { buildIso } from './build.js';
 import { discSerial, isIsoImage, openIso, rangesOf, recordingTime, SECTOR_SIZE }
     from './iso9660.js';
 import { chunkedReads, createIsoSource } from './source.js';
+import { freshSpace, testCache } from '../../../cache/testing.fixture.js';
 
 /** @param {number} length @param {number} [seed] */
 const pattern = (length, seed = 1)=>Uint8Array.from({ length }, (_, at)=>(at * 31 + seed) & 0xff);
@@ -194,7 +195,8 @@ test('a directory that contains itself is a damaged image, not a loop', async()=
 
 test('the source serves the disc to the overlay, synchronously', async()=>{
     const image = buildIso({ files: DISC });
-    const read = chunkedReads(counted(image).read, { size: image.length });
+    const read = chunkedReads(counted(image).read, { size: image.length,
+        kept: freshSpace('disc') });
     const source = createIsoSource(await openIso(read));
     const listed = source.list();
     assert.ok(listed.some(entry=>entry.path === 'Data' && entry.directory));
@@ -209,11 +211,13 @@ test('a source over an asynchronous reader refuses rather than hand back a promi
     assert.throws(()=>source.read('Setup.exe', 0, 10), /synchronous reader/);
 });
 
-test('chunked reads turn small reads into lookups and pass long ones through', ()=>{
+test('chunked reads turn small reads into lookups and pass long ones through', async()=>{
     const image = pattern(1 << 20);
     const reader = counted(image);
-    const read = chunkedReads(reader.read, { size: image.length, chunkBytes: 4096, chunks: 4,
-        directBytes: 16384 });
+    // The chunks are bodies of the run's cache, not a heap of the disc's own.
+    const cache = await testCache();
+    const read = chunkedReads(reader.read, { size: image.length, chunkBytes: 4096,
+        directBytes: 16384, kept: cache.space('disc', { disk: 'never' }) });
     for (let at = 0; at < 4096; at += 16)
     {
         assert.deepEqual(read(at, 16), image.subarray(at, at + 16));
@@ -222,17 +226,16 @@ test('chunked reads turn small reads into lookups and pass long ones through', (
     // A read across a chunk boundary joins the two.
     assert.deepEqual(read(4090, 12), image.subarray(4090, 4102));
     assert.equal(reader.asked.length, 2);
+    assert.equal(cache.keeper.figures().hot, 2, 'each chunk read is a body of the run cache');
     assert.deepEqual(read(100000, 20000), image.subarray(100000, 120000));
     assert.deepEqual(reader.asked.at(-1), { offset: 100000, length: 20000 });
+    assert.equal(cache.keeper.figures().hot, 2, 'a long read is not kept');
     // Past the end is short, as the image is.
     assert.equal(read(image.length - 4, 100).length, 4);
-    // Only four chunks are kept: the first is read again once five others were.
-    for (let chunk = 10; chunk < 15; chunk++)
-    {
-        read(chunk * 4096, 1);
-    }
+    // A chunk the cache let go of is read from the image again.
+    cache.idle(2000);
     const before = reader.asked.length;
-    read(0, 1);
+    assert.deepEqual(read(0, 1), image.subarray(0, 1));
     assert.equal(reader.asked.length, before + 1);
     assert.equal(read.reads(), reader.asked.length);
 });

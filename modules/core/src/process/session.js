@@ -284,7 +284,7 @@ export async function furnishVolume(deps){
     }
     // A disc is a drive of its own, and takes D: or the first letter nothing
     // holds once the machine's own disk is mounted.
-    await mountDiscs({ discs: options.discs, filesystem, events });
+    await mountDiscs({ discs: options.discs, filesystem, events, reader });
 
     // The rest of the session's files, laid on whole: restored, not written,
     // so nothing is announced and nothing saves them again. One read lazily

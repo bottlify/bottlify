@@ -17,54 +17,37 @@
  * What makes it cheap is `chunkedReads`, which the image is opened through.
  * An installer reads its cabinets a few bytes of header at a time and then in
  * long runs, and every read of the chosen file costs a call into the browser;
- * aligned chunks kept for the next read turn the small reads into lookups and
- * leave the long ones alone.
+ * aligned chunks kept in the run's cache for the next read turn the small
+ * reads into lookups and leave the long ones alone.
  */
 
 import { ErrorCode, fsError } from '../errors.js';
 import { foldName } from '../paths.js';
 
-/** The unit reads are rounded to, and how many of them are kept. */
+/** The unit reads are rounded to. */
 const CHUNK_BYTES = 64 * 1024;
-const CHUNKS_KEPT = 64;
 /** A read this long goes straight to the image rather than through the chunks. */
 const DIRECT_BYTES = 4 * CHUNK_BYTES;
 
 /**
- * A synchronous range reader that keeps the last chunks it read.
+ * A synchronous range reader that keeps the chunks it read in a space of the
+ * run's cache, read there in place and let go of for room under its budget.
  *
  * @param {(offset: number, length: number) => Uint8Array} read
- * @param {{ size: number, chunkBytes?: number, chunks?: number, directBytes?: number }} options
- *        `size` is the image's length: a read is never asked past it.
+ * @param {{ size: number, kept: import('../session-source.js').PieceSpace,
+ *     chunkBytes?: number, directBytes?: number }} options
+ *        `size` is the image's length: a read is never asked past it; `kept`,
+ *        the space, its keys this image's alone.
  * @returns {((offset: number, length: number) => Uint8Array) & { reads: () => number }}
  */
-export function chunkedReads(read, {
-    size, chunkBytes = CHUNK_BYTES, chunks = CHUNKS_KEPT, directBytes = DIRECT_BYTES,
-})
+export function chunkedReads(read, { size, kept, chunkBytes = CHUNK_BYTES,
+    directBytes = DIRECT_BYTES })
 {
-    /** Kept in use order, the least recent first. @type {Map<number, Uint8Array>} */
-    const kept = new Map();
+    if (!kept)
+    {
+        throw new Error('a disc with no space of the run\'s cache to keep its chunks in');
+    }
     let reads = 0;
-
-    /** @param {number} index */
-    const chunk = index=>{
-        const held = kept.get(index);
-        if (held)
-        {
-            kept.delete(index);
-            kept.set(index, held);
-            return held;
-        }
-        const at = index * chunkBytes;
-        reads++;
-        const bytes = read(at, Math.min(chunkBytes, size - at));
-        kept.set(index, bytes);
-        if (kept.size > chunks)
-        {
-            kept.delete(/** @type {number} */ (kept.keys().next().value));
-        }
-        return bytes;
-    };
 
     /** @param {number} offset @param {number} length */
     const reader = (offset, length)=>{
@@ -79,16 +62,28 @@ export function chunkedReads(read, {
         for (let at = start; at < end;)
         {
             const index = Math.floor(at / chunkBytes);
-            const bytes = chunk(index);
             const from = at - index * chunkBytes;
-            const take = Math.min(end - at, bytes.length - from);
-            if (take <= 0)
+            /** @param {Uint8Array} bytes  the chunk */
+            const take = bytes=>{
+                const count = Math.max(0, Math.min(end - at, bytes.length - from));
+                out.set(bytes.subarray(from, from + count), at - start);
+                return count;
+            };
+            let taken = kept.with(String(index), take);
+            if (taken === undefined)
+            {
+                reads++;
+                const first = index * chunkBytes;
+                const bytes = read(first, Math.min(chunkBytes, size - first));
+                kept.put(String(index), bytes);
+                taken = take(bytes);
+            }
+            if (taken <= 0)
             {
                 // The image ended sooner than its size said.
                 return out.subarray(0, at - start);
             }
-            out.set(bytes.subarray(from, from + take), at - start);
-            at += take;
+            at += taken;
         }
         return out;
     };
