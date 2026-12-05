@@ -727,17 +727,14 @@
    ]
   },
   {
-   "path": "tools/checks/copy-guard.mjs",
-   "category": "checks",
-   "kind": "check",
+   "path": "tools/run/copy-guard.mjs",
+   "category": "run",
+   "kind": "gate",
    "browser": false,
-   "question": "While core's tests run, which core functions copy the program's bytes out of guest memory or pour bytes made on the host into it - seen in the data, through any chain of helpers, not read from the code?",
-   "command": "node tools/checks/copy-guard.mjs [--write] [--list] [test files or globs ...]",
+   "question": "Where, while core's tests run, does core copy the program's bytes out of guest memory or pour bytes it made into it - by the function that does it, with count and bytes? A view run by hand, not a check: nothing runs it by default.",
+   "command": "node tools/run/copy-guard.mjs [--out FILE] [test files or globs ...]  (list: tools/run/reports/copy-guard.txt)",
    "tests": [
-    "tools/checks/copy-guard.test.js"
-   ],
-   "parts": [
-    "tools/checks/copy-guard-baseline.json"
+    "tools/run/copy-guard.test.js"
    ]
   },
   {

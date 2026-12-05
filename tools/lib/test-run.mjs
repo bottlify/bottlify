@@ -24,13 +24,13 @@ import { relative } from 'node:path';
 
 /**
  * @param {{ files: string[], cwd: string, statusFile: string, stage: string,
- *     nodeArgs?: string[], timeoutMs: number, stuckMs?: number,
+ *     nodeArgs?: string[], timeoutMs: number, stuckMs?: number, concurrency?: number,
  *     env?: Record<string, string> }} set
  * @returns {RunState} what the run did, failures by place
  */
 export function runTests(set){
     const { files, cwd, statusFile, stage, nodeArgs = [], timeoutMs, stuckMs = 120_000,
-        env = {} } = set;
+        concurrency, env = {} } = set;
     const stateFile = `${statusFile}.json`;
     rmSync(stateFile, { force: true });
     /** @param {string} file */
@@ -44,6 +44,7 @@ export function runTests(set){
     {
         const run = spawnSync(process.execPath, [...nodeArgs, '--test',
             `--test-timeout=${timeoutMs}`,
+            ...concurrency === undefined ? [] : [`--test-concurrency=${concurrency}`],
             '--test-reporter=dot', '--test-reporter-destination=stdout',
             '--test-reporter=./tools/lib/test-progress.mjs', '--test-reporter-destination=stderr',
             ...left],

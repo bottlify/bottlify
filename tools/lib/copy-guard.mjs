@@ -15,7 +15,7 @@
  * caller.
  *
  * At exit each thread writes its sites to `$BOTTLIFY_COPY_GUARD_OUT/<pid>-<thread>.json`
- * as `[{ site, kind, count, bytes }]`; tools/checks/copy-guard.mjs runs the tests
+ * as `[{ site, kind, count, bytes }]`; tools/run/copy-guard.mjs runs the tests
  * and adds them up.
  */
 
