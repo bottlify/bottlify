@@ -111,6 +111,7 @@ export function createSecureFunctions(host, { inGuest: guestCode = true } = {}){
             writeUnits(destination, unit, terminated ? [...units, 0] : units);
             return terminated;
         }
+        // A copy: the forward copy of an overlap is played out on it, then written once.
         const window = guest.snapshot(wholeAddress(source), gap + most * unit);
         for (let index = 0; index < most; index++)
         {
@@ -507,8 +508,7 @@ export function createSecureFunctions(host, { inGuest: guestCode = true } = {}){
                         guest.fill(wholeAddress(destination), 0, room);
                         return fail(wholeAddress(source) === 0 ? EINVAL : ERANGE);
                     }
-                    guest.setMade(wholeAddress(destination), length, (chunk, offset)=>
-                        void guest.snapshot(wholeAddress(source) + offset, chunk.length, chunk));
+                    guest.copy(wholeAddress(destination), wholeAddress(source), length);
                     return 0;
                 },
             })),

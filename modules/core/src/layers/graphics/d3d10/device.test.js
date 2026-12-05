@@ -1102,6 +1102,41 @@ test('an input layout needs elements and a signature to match them against', ()=
     assertFullyReleased(device);
 });
 
+test('a shader keeps its bytes in the run cache, the program buffer free to change', ()=>{
+    // The seam hands the program's bytes in place; what the shader parses to
+    // points into its bytes for its life (a pipeline built later reads them).
+    /** @type {{ name: string, bytes: Uint8Array, released: boolean }[]} */
+    const held = [];
+    const rooms = deviceRooms();
+    const device = createDevice({
+        holds: (/** @type {string} */ name, /** @type {number} */ length)=>{
+            const one = rooms.holds(name, length);
+            const record = { name, bytes: one.bytes, released: false };
+            held.push(record);
+            return { bytes: one.bytes, release: ()=>{
+                record.released = true;
+                one.release();
+            } };
+        },
+    });
+    const program = passThroughVertexShader();
+    const original = program.slice();
+    /** @type {{ shader?: any }} */
+    const out = {};
+    assert.equal(device.CreateVertexShader(program, out), S_OK);
+    program.fill(0xcc);
+    const kept = held.filter(one=>one.name === 'd3d10/shader');
+    assert.equal(kept.length, 1, 'one hold for the shader bytes');
+    assert.deepEqual([...kept[0].bytes], [...original], 'the program bytes as they were');
+    const chunk = /** @type {Uint8Array} */ (out.shader.container.chunks.get('SHDR')
+        ?? out.shader.container.chunks.get('SHEX'));
+    assert.equal(chunk.buffer, kept[0].bytes.buffer, 'parsed from the held bytes');
+    assert.notEqual(chunk.buffer, program.buffer);
+    assert.equal(out.shader.release(), 0);
+    assert.equal(kept[0].released, true, 'released with the shader');
+    assertFullyReleased(device);
+});
+
 test('each shader stage keeps its own bindings', ()=>{
     const device = createDevice();
     /** @type {{ shader?: any }} */

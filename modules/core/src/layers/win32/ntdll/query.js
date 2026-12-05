@@ -834,10 +834,6 @@ export function createQueryFunctions(host){
                 const csdLength = Math.min(guest.u32(block + PEB.CSD_VERSION) & 0xffff,
                     (CSD_VERSION_CHARACTERS - 1) * 2);
                 const csdText = guest.u32(block + PEB.CSD_VERSION + pointerBytes);
-                if (csdLength > 0 && csdText !== 0)
-                {
-                    guest.snapshot(csdText, csdLength, struct.subarray(OSVERSIONINFO.CSD_VERSION));
-                }
                 if (declared === OSVERSIONINFOEXW_SIZE)
                 {
                     view.setUint16(OSVERSIONINFO.SERVICE_PACK_MAJOR, version.servicePackMajor,
@@ -848,6 +844,10 @@ export function createQueryFunctions(host){
                     view.setUint8(OSVERSIONINFO.PRODUCT_TYPE, version.productType);
                 }
                 guest.setBytes(at + 4, struct.subarray(4));
+                if (csdLength > 0 && csdText !== 0)
+                {
+                    guest.copy(at + OSVERSIONINFO.CSD_VERSION, csdText, csdLength);
+                }
                 return STATUS.SUCCESS;
             },
         },
@@ -869,17 +869,16 @@ export function createQueryFunctions(host){
                     return STATUS.UNSUCCESSFUL;
                 }
                 const at = wholeAddress(pointer);
-                const extended = guest.snapshot(at + OSVERSIONINFO.SERVICE_PACK_MAJOR, 8);
-                const fields = new DataView(extended.buffer);
+                const extended = at + OSVERSIONINFO.SERVICE_PACK_MAJOR;
                 const answer = verifyVersion(versionIn(block), {
                     major: guest.u32(at + OSVERSIONINFO.MAJOR),
                     minor: guest.u32(at + OSVERSIONINFO.MINOR),
                     build: guest.u32(at + OSVERSIONINFO.BUILD),
                     platformId: guest.u32(at + OSVERSIONINFO.PLATFORM),
-                    servicePackMajor: fields.getUint16(0, true),
-                    servicePackMinor: fields.getUint16(2, true),
-                    suiteMask: fields.getUint16(4, true),
-                    productType: fields.getUint8(6),
+                    servicePackMajor: guest.u16(extended),
+                    servicePackMinor: guest.u16(extended + 2),
+                    suiteMask: guest.u16(extended + 4),
+                    productType: guest.u8(extended + 6),
                 }, typeMask, BigInt(maskLow >>> 0) | BigInt(maskHigh >>> 0) << 32n);
                 if (answer === 'met')
                 {

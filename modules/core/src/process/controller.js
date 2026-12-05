@@ -860,7 +860,11 @@ export function processController(deps){
          * already an event or a diagnostics counter.
          */
         debug: {
-            /** @param {number} address @param {number} length */
+            /**
+             * A copy: the tool keeps what it read after the program runs on.
+             *
+             * @param {number} address @param {number} length
+             */
             read: (address, length)=>memory.readBytes(address >>> 0, length),
             /**
              * A program of the volume started beside this one, as its
@@ -1009,14 +1013,13 @@ export function processController(deps){
                 {
                     throw new Error(`hook: nothing is mapped at 0x${at.toString(16)}`);
                 }
-                const moved = memory.readBytes(at, displaced).slice();
-                if (!relocatablePrefix(moved, lengths))
+                if (!relocatablePrefix(memory.window(at, displaced), lengths))
                 {
                     throw new Error(`hook: the first ${displaced} bytes at 0x${at.toString(16)}`
                         + ' cannot be moved (too few, or a relative branch among them)');
                 }
                 const trampoline = allocateFromHeap(displaced + 5);
-                memory.writeBytes(trampoline, moved);
+                memory.copyBytes(trampoline, at, displaced);
                 memory.writeBytes(trampoline + displaced,
                     jumpBytes(trampoline + displaced, at + displaced));
                 const stub = installWatch(label, argBytes, trampoline, strings);
@@ -1459,7 +1462,7 @@ export function processController(deps){
             {
                 try
                 {
-                    const bytes = memory.readBytes(page, 0x1000);
+                    const bytes = memory.window(page, 0x1000);
                     let text = '';
                     for (let at = 0; at < bytes.length; at++)
                     {

@@ -2344,6 +2344,17 @@ export function createRecording(options){
             // since no call writes what it read.
             if (depth > 0)
             {
+                // One range for an image read a row or a page at a time: the
+                // next piece starting within a page of the last one's end
+                // extends it, so the whole is lent as one rather than each piece
+                // being too small to lend and sent instead.
+                const last = (reads?.length ?? 0) - 2;
+                if (reads && last >= 0 && address >= reads[last]
+                    && address <= reads[last] + reads[last + 1] + 0x1000)
+                {
+                    reads[last + 1] = Math.max(reads[last + 1], address + length - reads[last]);
+                    return;
+                }
                 (reads ??= []).push(address, length);
                 return;
             }

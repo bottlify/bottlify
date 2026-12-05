@@ -305,10 +305,12 @@ function createPointer(size, type){
     return { size, type, stride: 0, pointer: 0, buffer: 0, normalised: 0, divisor: 0 };
 }
 
+
 /**
  * @param {any} context
  * @param {import('./kernel.js').ContextKernel} kernel
  */
+
 export function installArrayCalls(context, kernel){
     const { enter, setError, record, setState, lose } = kernel;
 
@@ -1101,8 +1103,8 @@ export function installArrayCalls(context, kernel){
         {
             return;
         }
-        buffer.data.set(memory.guest.view(buffer.mapped + offset - buffer.mapOffset, length),
-            offset);
+        memory.guest.snapshot(buffer.mapped + offset - buffer.mapOffset, length,
+            buffer.data.subarray(offset, offset + length));
         noteWritten(buffer, offset, length);
     };
 
@@ -2292,7 +2294,7 @@ export function installArrayCalls(context, kernel){
                 const memory = kernel.memory();
                 if (memory)
                 {
-                    buffer.data.set(memory.guest.view(data, size));
+                    memory.guest.snapshot(data, size, buffer.data);
                 }
             }
         },
@@ -2341,11 +2343,13 @@ export function installArrayCalls(context, kernel){
             buffer.written = { start: 0, end: size };
             buffer.version++;
             const memory = kernel.memory();
-            const given = data instanceof Uint8Array ? data.subarray(0, size)
-                : data && memory ? memory.guest.view(data, size) : null;
-            if (given)
+            if (data instanceof Uint8Array)
             {
-                buffer.data.set(given);
+                buffer.data.set(data.subarray(0, size));
+            }
+            else if (data && memory)
+            {
+                memory.guest.snapshot(data, size, buffer.data);
             }
         },
 
@@ -2377,12 +2381,17 @@ export function installArrayCalls(context, kernel){
                 return;
             }
             refreshMapped();
-            const memory = kernel.memory();
-            const bytes = data instanceof Uint8Array ? data.subarray(0, size)
-                : memory ? memory.guest.view(data, size) : null;
-            if (bytes && size > 0)
+            const guest = kernel.memory()?.guest;
+            if (size > 0 && (data instanceof Uint8Array || guest))
             {
-                buffer.data.set(bytes, offset);
+                if (data instanceof Uint8Array)
+                {
+                    buffer.data.set(data.subarray(0, size), offset);
+                }
+                else
+                {
+                    guest?.snapshot(data, size, buffer.data.subarray(offset, offset + size));
+                }
                 noteWritten(buffer, offset, size);
                 mirrorToMap(buffer, offset, size);
             }

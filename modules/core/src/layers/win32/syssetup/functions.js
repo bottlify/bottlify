@@ -40,6 +40,7 @@ export function createSyssetupFunctions(host){
     const components = new Map();
 
     const { guest } = host;
+    // A copy: a registered component keeps its structures past the call.
     /** A structure as its first dword sizes it, or null for one too small. @param {number} at */
     const structure = (at, least = 4)=>{
         const size = guest.u32(at);

@@ -140,6 +140,7 @@ export function createAttributes(kit, host){
                 return u32(at + 8) === 0 ? null : { vt, value: wideString(u32(at + 8)) };
             case TYPE.BLOB: {
                 const count = u32(at + 8);
+                // A copy: the store keeps the blob past the call.
                 const bytes = count === 0 ? new Uint8Array(0)
                     : host.guest.snapshot(u32(at + 12), count);
                 return { vt, value: bytes };
@@ -609,6 +610,7 @@ export function createAttributes(kit, host){
             name: 'SetString', invoke: (object, args)=>((args[1] >>> 0) === 0
                 ? E_POINTER : setter(TYPE.STRING, ([, value])=>wideString(value))(object, args)) },
         { sig: 'HRESULT SetBlob(REFGUID key, const UINT8 *buffer, UINT32 size)',
+            // A copy: the store keeps the blob past the call.
             name: 'SetBlob', invoke: setter(TYPE.BLOB, ([, buffer, size])=>
                 ((size >>> 0) === 0 ? new Uint8Array(0)
                     : host.guest.snapshot(wholeAddress(buffer), size >>> 0))) },

@@ -308,7 +308,7 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
 
     /** @param {number} address @param {number} count */
     const pointsAt = (address, count)=>{
-        const bytes = guest.snapshot(wholeAddress(address), Math.max(0, count) * 8);
+        const bytes = guest.view(wholeAddress(address), Math.max(0, count) * 8);
         return pointsIn(viewOf(bytes), 0, Math.floor(bytes.length / 8), false);
     };
 
@@ -371,6 +371,7 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
         {
             return null;
         }
+        // A copy: the data outlives the borrowed block it was written into.
         return borrowed(size, address=>(call('GetRegionData', [region, size, address]) === size
             ? guest.snapshot(address, size) : null));
     };
@@ -729,7 +730,7 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
         InvertRgn: (dc, [, region])=>putRegion(dc, EMR.INVERTRGN, region, []),
         GdiComment: (dc, [, size, data])=>{
             const bytes = (size >>> 0) === 0 ? new Uint8Array(0)
-                : guest.snapshot(wholeAddress(data), size >>> 0);
+                : guest.view(wholeAddress(data), size >>> 0);
             const record = emfRecord(EMR.GDICOMMENT, 12 + bytes.length);
             record.view.setUint32(8, bytes.length, true);
             record.bytes.set(bytes, 12);
@@ -1880,7 +1881,8 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
                 {
                     return refuse(ERROR_INVALID_DATA);
                 }
-                const bytes = guest.snapshot(wholeAddress(data), Math.min(size >>> 0, 0x10000000));
+                // Checked in place; the metafile keeps its own copy of what it is.
+                const bytes = guest.view(wholeAddress(data), Math.min(size >>> 0, 0x10000000));
                 const refusal = emfRefusal(bytes);
                 if (refusal)
                 {
@@ -1981,6 +1983,7 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
                 {
                     return refuse(ERROR_INVALID_DATA);
                 }
+                // A copy: an embedded EMF is kept as a view of it, and playing it calls on.
                 const wmf = guest.snapshot(wholeAddress(data), Math.min(size >>> 0, 0x10000000));
                 if (!isWmf(wmf))
                 {
@@ -2033,6 +2036,7 @@ export function createMetafileFunctions({ host, objects, dcOf, call, transform, 
                 {
                     return refuse(ERROR_INVALID_DATA);
                 }
+                // A copy: the metafile keeps these bits, its header changed.
                 const bits = guest.snapshot(wholeAddress(data), Math.min(size >>> 0,
                     0x10000000));
                 const header = viewOf(bits);

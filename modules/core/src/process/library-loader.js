@@ -1194,9 +1194,8 @@ export function createLibraryLoader(deps){
                     return 0;
                 }
             }
-            const bytes = layout === 1 ? file
-                : mapImage(file, image.imageBase, { wide: true }).bytes;
-            const size = Math.ceil(bytes.length / PAGE_SIZE) * PAGE_SIZE;
+            const size = Math.ceil((layout === 1 ? file.length : image.sizeOfImage) / PAGE_SIZE)
+                * PAGE_SIZE;
             const place = placeLibrary({ relocatable: true, imageBase: 0, sizeOfImage: size },
                 { next: nextLibraryBase, ...librarySpace });
             if ('refused' in place)
@@ -1213,7 +1212,17 @@ export function createLibraryLoader(deps){
                 name: region, base: place.base, size,
                 kind: memory.RegionKind.IMAGE, access: memory.Access.READ_WRITE,
             });
-            memory.writeBytes(place.base, bytes);
+            if (layout === 1)
+            {
+                memory.writeBytes(place.base, file);
+            }
+            else
+            {
+                // Laid out where it is mapped, not in a copy written there after.
+                const guest = memory.port();
+                mapImage(file, image.imageBase,
+                    { wide: true, place: ()=>({ guest, at: place.base }) });
+            }
             // Read-only once filled, as a view of a data file is mapped.
             memory.protect(region, memory.Access.READ);
             // Its resources are read where it lies (`resourceLookup`): a flat

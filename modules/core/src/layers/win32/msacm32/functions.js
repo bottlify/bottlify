@@ -331,6 +331,7 @@ export function createAcmFunctions(host = /** @type {any} */ ({})){
             samplesPerBlock: 0,
             coefficients: [],
             averageBytes: guest.u32(address + WAVEFORMATEX.nAvgBytesPerSec),
+            // A copy: the format is kept by the stream it opens.
             extra: extra > 0 ? guest.snapshot(address + WAVEFORMATEX.SIZE, Math.min(extra, 64))
                 : new Uint8Array(0),
         };

@@ -26,6 +26,7 @@ import { createDataLoaders, publishBare } from './loaders.js';
 import { createThreadPumps } from './pump.js';
 import { struct } from '../../../system/layout.js';
 import { wholeAddress } from '../common/pointers.js';
+import { keepBlock } from '../common/kept.js';
 import { signedAll } from '../../../system/signature.js';
 
 const S_OK = 0;
@@ -319,7 +320,8 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
      * left as it is), a file the loader then fails to read is answered as
      * the load's result (`hr`, pHResult written too).
      *
-     * @typedef {{ bytes: Uint8Array } | { early: number } | { hr: number }} Found
+     * @typedef {{ bytes: Uint8Array, release?: () => void } | { early: number }
+     *     | { hr: number }} Found
      */
 
     /**
@@ -335,16 +337,26 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
         {
             return { early: E_FAIL };
         }
-        // Copies: what a load reads is read after its first wait, and a processor's
-        // image is kept until CreateDeviceObject.
+        // What a load reads is read after its first wait: kept in the heap, as
+        // D3DX's own memory, until the load is done (`release`).
+        /** @param {number} length @returns {Found} */
+        const kept = length=>{
+            const at = host.heap ? keepBlock(guest, host.heap.allocate, data, length) : 0;
+            if (at === 0)
+            {
+                return { early: E_OUTOFMEMORY };
+            }
+            const heap = /** @type {NonNullable<D3dx10Host['heap']>} */ (host.heap);
+            return { bytes: guest.view(at, length), release: ()=>heap.free(at) };
+        };
         if (size < 4 || guest.u32(data) !== DDS_MAGIC)
         {
-            return { bytes: guest.snapshot(data, size) };
+            return kept(size);
         }
-        const headers = guest.snapshot(data, Math.min(size, DDS_HEADERS));
+        const headers = guest.view(data, Math.min(size, DDS_HEADERS));
         if (headerOnly)
         {
-            return { bytes: headers };
+            return kept(headers.length);
         }
         // A DDS file is read to where its texels end, as D3DX reads it: a program
         // may say it is longer than it is.
@@ -360,7 +372,7 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
                 throw e;
             }
         }
-        return { bytes: guest.snapshot(data, extent) };
+        return kept(extent);
     };
 
     /** @param {number} at @param {boolean} wide @returns {Promise<Found>} */
@@ -455,16 +467,32 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
      * @param {number} out
      */
     const publishProcessor = (process, makeObject, out)=>{
+        // The image is kept until CreateDeviceObject: in the heap, D3DX's own
+        // memory, given back with the processor.
+        let kept = 0;
+        const letGo = ()=>{
+            if (kept !== 0)
+            {
+                host.heap?.free(kept);
+                kept = 0;
+            }
+        };
         const pointer = publishBare(host, PROCESSOR_ID, [
             { sig: 'HRESULT Process(void *pData, SIZE_T cBytes)',
-                name: 'Process', invoke: (_self, [data, size])=>
-                    (data === 0 || size === 0 ? E_FAIL
-                        // A copy: the image is kept until CreateDeviceObject.
-                        : process(guest.snapshot(wholeAddress(data), size >>> 0))) },
+                name: 'Process', invoke: (_self, [data, size])=>{
+                    if (data === 0 || size === 0)
+                    {
+                        return E_FAIL;
+                    }
+                    letGo();
+                    kept = host.heap
+                        ? keepBlock(guest, host.heap.allocate, wholeAddress(data), size >>> 0) : 0;
+                    return kept === 0 ? E_OUTOFMEMORY : process(guest.view(kept, size >>> 0));
+                } },
             { sig: 'HRESULT CreateDeviceObject(void **ppDataObject)',
                 name: 'CreateDeviceObject', invoke: (_self, [object])=>
                     makeObject(wholeAddress(object), host.currentThread?.()) },
-        ], ()=>{});
+        ], letGo);
         if (pointer === 0)
         {
             return E_OUTOFMEMORY;
@@ -587,16 +615,23 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
         {
             return answer(hr, file.hr);
         }
-        const image = imageOf(api, file.bytes, false);
-        if (typeof image === 'number')
+        try
         {
-            return answer(hr, image);
+            const image = imageOf(api, file.bytes, false);
+            if (typeof image === 'number')
+            {
+                return answer(hr, image);
+            }
+            if (load.srcInfo !== 0)
+            {
+                writeInfo(load.srcInfo, image);
+            }
+            return answer(hr, await deviceObject(api, device, view, image, load, out, thread));
         }
-        if (load.srcInfo !== 0)
+        finally
         {
-            writeInfo(load.srcInfo, image);
+            file.release?.();
         }
-        return answer(hr, await deviceObject(api, device, view, image, load, out, thread));
     };
 
     /**
@@ -622,6 +657,7 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
             return answer(hr, file.hr);
         }
         const image = imageOf(api, file.bytes, true);
+        file.release?.();
         if (typeof image === 'number')
         {
             return answer(hr, image);

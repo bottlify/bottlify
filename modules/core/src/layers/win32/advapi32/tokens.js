@@ -1606,8 +1606,8 @@ export function createTokenFunctions(host){
                 revision = guest.u8(old);
                 for (const ace of aces)
                 {
-                    const bytes = guest.snapshot(old + ace.at,
-                        ace.next - ace.at);
+                    // Laid into the new list before the call returns.
+                    const bytes = guest.view(old + ace.at, ace.next - ace.at);
                     if ((ace.flags & INHERITED_ACE) !== 0)
                     {
                         inherited.push(bytes);
@@ -2619,6 +2619,7 @@ export function createTokenFunctions(host){
                 {
                     return ERROR_INVALID_HANDLE;
                 }
+                // Copies: the lists are the object's descriptor, kept past the call.
                 /** @param {number} acl */
                 const aclOf = acl=>(acl === 0 ? null
                     : guest.snapshot(acl, aclLength(acl)));
@@ -3056,6 +3057,7 @@ export function createTokenFunctions(host){
                 if ((tokenClass >>> 0) === TokenDefaultDacl)
                 {
                     const acl = guest.u32(given);
+                    // A copy: the token keeps its default list past the call.
                     defaultDacls.set(held.process ?? held, acl === 0 ? null
                         : guest.snapshot(acl, guest.u16(acl + ACL.SIZE)));
                     return 1;

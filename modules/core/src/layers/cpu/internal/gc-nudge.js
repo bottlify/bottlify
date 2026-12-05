@@ -160,7 +160,10 @@ export function nudgeWhenAsked(scope, clock){
  * the engine let go of a run's worth of code a process at a time, and the tab
  * held the old code beside the new until it was killed. 32 MiB of wasm is
  * roughly 200 MiB of optimised code; a collection of the engine's heap costs
- * milliseconds against that.
+ * milliseconds against that. The buffer is never touched, so never resident:
+ * it is the external memory V8 weighs (its soft limit is 64 MiB), and smaller
+ * ones did not start the collection every time (16 MiB missed once in two,
+ * 1 500 dropped modules, node 26, 2026-12-04).
  */
 const CODE_NUDGE = Object.freeze({ afterBytes: 32 * 1024 * 1024, bytes: 64 * 1024 * 1024 });
 

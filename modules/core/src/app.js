@@ -2843,7 +2843,7 @@ async function buildApp(options){
     // length is the one thing the mapping does not hold, kept as a number.
     const fileSize = options.executable.length;
     const ownBytes = (/** @type {number} */ rva, /** @type {number} */ length)=>
-        memory.readBytes(image.base + rva,
+        memory.window(image.base + rva,
             Math.max(0, Math.min(length, ownImage.sizeOfImage - rva)));
     imageInformation = ()=>sectionImageInformation({ image: ownImage, size: fileSize,
         headers: ownBytes(0, ownImage.sizeOfHeaders), read: ownBytes });
@@ -2856,11 +2856,11 @@ async function buildApp(options){
         {
             return null;
         }
-        const head = [...memory.readBytes(image.base + ownDirectory.address, 40)].join(',');
+        const head = memory.window(image.base + ownDirectory.address, 40).join(',');
         if (ownTable?.head !== head)
         {
             const parsed = parseExportDirectory((rva, length)=>(rva >= ownImage.sizeOfImage ? null
-                : memory.readBytes(image.base + rva, Math.min(length, ownImage.sizeOfImage - rva))),
+                : memory.window(image.base + rva, Math.min(length, ownImage.sizeOfImage - rva))),
             ownDirectory);
             if (parsed.refused !== null && parsed.refused !== ownRefusal)
             {
@@ -2995,7 +2995,7 @@ async function buildApp(options){
     let nextLocal = 0;
     const withTls = [mainModule, ...shipped].map(held=>{
         const directory = held.fromFile && held.image
-            ? readMappedTls((rva, length)=>memory.readBytes(held.base + rva, length),
+            ? readMappedTls((rva, length)=>memory.window(held.base + rva, length),
                 held.image, held.base) : null;
         if (!directory)
         {
@@ -3295,8 +3295,7 @@ async function buildApp(options){
         // As the file left each slot, taken by the loader before it bound them.
         for (const { rva, value } of image.unbound)
         {
-            held.push([image.base + rva, memory.readU32(image.base + rva),
-                (value[0] | value[1] << 8 | value[2] << 16 | value[3] << 24) >>> 0]);
+            held.push([image.base + rva, memory.readU32(image.base + rva), value]);
         }
         for (const [at, , before] of held)
         {

@@ -286,8 +286,6 @@ export function createAudioModule(){
             // ships that LoadLibrary found.
             const mp3 = createMp3Provider({
                 /** @param {number} address @param {number} length */
-                readMemory: (address, length)=>memory.readBytes(address, length),
-                /** @param {number} address @param {number} length */
                 window: (address, length)=>memory.window(address, length),
                 /** @param {number} address @param {Uint8Array} bytes */
                 writeMemory: (address, bytes)=>memory.writeBytes(address, bytes),

@@ -432,3 +432,35 @@ test('D3DX10CheckVersion holds the program to its own SDK versions', ()=>{
     assert.equal(fns.D3DX10CheckVersion.handler([29, 34]), 1);
     assert.equal(fns.D3DX10CheckVersion.handler([29, 33]), 0);
 });
+
+test('a texture made from memory is read from a block of the heap the file is copied to, '
+    + 'given back when the texture is made', async()=>{
+    // D3DX reads the file after its first wait: it keeps it in its own memory,
+    // not in a host buffer.
+    const { host, device, memory } = machine();
+    const file = dds(4, 2);
+    memory.set(file, 0x8000);
+    /** @type {Map<number, number>} */
+    const live = new Map();
+    const allocate = host.heap.allocate;
+    host.heap = /** @type {any} */ ({ allocate: (/** @type {number} */ bytes)=>{
+        const at = allocate(bytes);
+        live.set(at, bytes);
+        return at;
+    }, free: (/** @type {number} */ at)=>void live.delete(at) });
+    /** @type {number[]} */
+    const seen = [];
+    host.heap.allocate = (inner=>(/** @type {number} */ bytes)=>{
+        const at = inner(bytes);
+        if (bytes === file.length)
+        {
+            seen.push(at);
+        }
+        return at;
+    })(host.heap.allocate);
+    const fns = createD3dx10Functions(host, 34);
+    assert.equal(await fns.D3DX10CreateTextureFromMemory.handler([device, 0x8000, file.length, 0,
+        0, 0x200, 0x204]), 0);
+    assert.equal(seen.length, 1, 'the file copied into one block of the heap');
+    assert.equal(live.has(seen[0]), false, 'given back once the texture is made');
+});

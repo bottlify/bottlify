@@ -77,8 +77,8 @@ const registerType = token=>((token >>> 28) & 7) | ((token >>> 8) & 0x18);
 
 /**
  * @param {Object} deps
- * @param {{ readMemory: (address: number, length: number) => Uint8Array,
- *           writeMemory: (address: number, bytes: Uint8Array) => void }} deps.memory
+ * @param {{ writeMemory: (address: number, bytes: Uint8Array) => void,
+ *           guest: { view: (address: number, length: number) => Uint8Array } }} deps.memory
  * @param {(call: { entry: number, args: number[], thread?: any })
  *     => Promise<number>} [deps.callGuest]
  * @param {() => any} [deps.currentThread]
@@ -104,12 +104,16 @@ export function createShaderValidator({ memory, callGuest, currentThread, alloca
     };
     /** @param {number} address @param {number} count */
     const words = (address, count)=>{
-        // readMemory answers bytes of their own: words over them where they are
-        // aligned for it, a copy only where they are not.
-        const bytes = memory.readMemory(wholeAddress(address), count * 4);
-        return (bytes.byteOffset & 3) === 0
-            ? new Uint32Array(bytes.buffer, bytes.byteOffset, count)
-            : new Uint32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + count * 4));
+        // Words over the program's bytes where they lie aligned for it, read
+        // before anything runs; a copy only where they are not aligned.
+        const bytes = memory.guest.view(wholeAddress(address), count * 4);
+        if ((bytes.byteOffset & 3) === 0)
+        {
+            return new Uint32Array(bytes.buffer, bytes.byteOffset, count);
+        }
+        const copied = new Uint8Array(count * 4);
+        copied.set(bytes);
+        return new Uint32Array(copied.buffer);
     };
 
     let open = false;

@@ -179,10 +179,9 @@ export function createMsvcp80Functions(crt, host){
         {
             const kept = Math.min(wanted, length);
             const heap = field(self + BUFFER);
-            const text = guest.snapshot(heap, kept);
+            guest.copy(self + BUFFER, heap, kept);
             crt['??3@YAXPAX@Z'].handler([heap]);
             setField(self + RESERVED, STRING_INLINE);
-            guest.setBytes(self + BUFFER, text);
             endAt(self, kept);
             return false;
         }
@@ -195,6 +194,7 @@ export function createMsvcp80Functions(crt, host){
      * @param {number} self @param {number} from @param {number} length
      */
     const assign = (self, from, length)=>{
+        // A copy: `from` may lie in the string's own buffer, which regrowing frees.
         const text = guest.snapshot(from, length);
         setField(self + RESERVED, STRING_INLINE);
         endAt(self, 0);
@@ -246,7 +246,10 @@ export function createMsvcp80Functions(crt, host){
         return self;
     };
 
-    /** A string's text, copied out. @param {number} self */
+    /**
+     * A string's text, copied out: it may be appended to or assigned to its
+     * own string, whose buffer regrowing frees. @param {number} self
+     */
     const bytesOf = self=>guest.snapshot(textOf(self), field(self + SIZE));
     /** A C string's bytes, copied out. @param {number} at */
     const bytesAt = at=>guest.snapshot(at, lengthOf(at));

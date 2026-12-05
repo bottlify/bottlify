@@ -104,10 +104,11 @@ export function createAcmWrapper(base, host, acm, passThru){
         guest.set16(into, WAVE_FORMAT_PCM);
         const answer = await acm.call('acmFormatSuggest',
             [0, source, into, SUGGESTED_BYTES, ACM_FORMATSUGGESTF_WFORMATTAG]) >>> 0;
-        const format = answer === MMSYSERR_NOERROR ? guest.snapshot(into, 18) : null;
+        // The media type takes its own copy of the format block.
+        const suggested = answer === MMSYSERR_NOERROR ? audioType(guest.view(into, 18)) : null;
         host.free(source);
         host.free(into);
-        return format ? audioType(format) : null;
+        return suggested;
     };
 
     /**
@@ -189,16 +190,17 @@ export function createAcmWrapper(base, host, acm, passThru){
         const made = converted === MMSYSERR_NOERROR
             ? Math.min(room, guest.u32(header + HEADER.cbDstLengthUsed)) : 0;
         await acm.call('acmStreamUnprepareHeader', [state.stream, header, 0]);
-        const pcm = guest.snapshot(into, made);
         host.free(header);
-        host.free(into);
         if (made === 0)
         {
             // Nothing came of it - too little for one block: the next sample brings the rest.
+            host.free(into);
             return S_OK;
         }
         const times = timed === S_OK || timed === VFW_S_NO_STOP_TIME ? { start, stop } : {};
-        return base.deliver(out, { data: pcm, ...times, sync: true, discontinuity }, true);
+        // The PCM goes downstream from the block it was converted into, held until then.
+        return base.deliver(out, { held: { at: into, length: made }, ...times, sync: true,
+            discontinuity }, true).finally(()=>host.free(into));
     };
 
     /**

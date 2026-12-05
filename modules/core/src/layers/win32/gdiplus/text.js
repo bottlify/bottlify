@@ -346,9 +346,8 @@ export function createTextFunctions(kit, deps){
                     run.text.length]);
                 host.free(at);
             }
-            const pixels = guest.snapshot(bits, width * height * 4);
-            gdi32('SelectObject', [dc, old]);
-            gdi32('DeleteObject', [section]);
+            // Read where GDI drew them, before the section is deleted.
+            const pixels = guest.view(bits, width * height * 4);
             const out = new Float32Array(width * height);
             for (let i = 0; i < out.length; i++)
             {
@@ -359,6 +358,8 @@ export function createTextFunctions(kit, deps){
                 out[i] = inside ? Math.max(pixels[i * 4], pixels[i * 4 + 1],
                     pixels[i * 4 + 2]) / 255 : 0;
             }
+            gdi32('SelectObject', [dc, old]);
+            gdi32('DeleteObject', [section]);
             return out;
         }, null);
         if (!cover)

@@ -261,14 +261,15 @@ export function createStringFunctions(host){
                 {
                     return 0;
                 }
-                const bytes = guest.snapshot(source, length);
-                for (let at = 0; at < length; at += 2)
-                {
-                    const first = bytes[at];
-                    bytes[at] = bytes[at + 1];
-                    bytes[at + 1] = first;
-                }
-                guest.setBytes(destination, bytes);
+                // Each chunk read in place before it is written: swapping in place works too.
+                guest.setMade(destination, length, (chunk, offset)=>{
+                    const from = guest.view(source + offset, chunk.length);
+                    for (let at = 0; at < chunk.length; at += 2)
+                    {
+                        chunk[at] = from[at + 1];
+                        chunk[at + 1] = from[at];
+                    }
+                });
                 return 0;
             },
         },
@@ -354,8 +355,8 @@ export function createStringFunctions(host){
                         host.errno?.(EINVAL);
                         return NLS_COMPARE_ERROR;
                     }
-                    const a = guest.snapshot(left, length);
-                    const b = guest.snapshot(right, length);
+                    const a = guest.view(left, length);
+                    const b = guest.view(right, length);
                     for (let at = 0; at < length; at++)
                     {
                         const difference = inGuest.LOWER[a[at]] - inGuest.LOWER[b[at]];

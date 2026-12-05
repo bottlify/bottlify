@@ -735,7 +735,8 @@ test('ImageList_GetIcon makes an icon of the image and its mask through CreateIc
     assert.equal(made.and[0] & 0xc0, 0x80, 'transparent, then opaque');
     assert.deepEqual(made.xor.slice(0, 3), [0, 0, 0], 'black where it is transparent');
     assert.deepEqual(made.xor.slice(4, 7), [0x66, 0x55, 0x44]);
-    assert.equal(released.length, 2, 'the guest memory given back');
+    assert.equal(released.length, 1,
+        'one block, the planes drawn in it made the icon where they lie, given back');
     assert.equal(icon.handler([list, 1, 0]), 0, 'no such image');
     assert.equal(icon.handler([0xdeadbeef, 0, 0]), 0);
     assert.equal(argBytesOf(icon), 12);

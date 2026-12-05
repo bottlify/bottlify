@@ -803,6 +803,7 @@ export function createUserMarshalFunctions(host){
         {
             fault(RPC_X_BAD_STUB_DATA);
         }
+        // A copy that has to be: the marshaler reads the OBJREF past its awaits.
         const objref = guest.snapshot(at + 8, length);
         const decoded = decodeObjref(objref);
         const marshaler = host.marshaler?.();
@@ -1104,7 +1105,10 @@ export function createUserMarshalFunctions(host){
                 guest.setPtr(slot, 0);
                 return at + 12;
             }
-            const characters = guest.snapshot(at + 12, units * 2);
+            // The strings' ends found where they lie; the characters are moved into
+            // the block once it is had, guest to guest, the wire buffer the caller's
+            // until the unmarshal is done.
+            const characters = guest.view(at + 12, units * 2);
             /** @type {number[]} */
             const starts = [];
             for (let index = 0, from = 0; index < units && starts.length < count; index++)
@@ -1123,7 +1127,7 @@ export function createUserMarshalFunctions(host){
                 }
                 guest.setBytes(block, pointerWidth(guest.pointerSize).array(
                     starts.map(from=>block + table + from * 2)));
-                guest.setBytes(block + table, characters);
+                guest.copy(block + table, at + 12, units * 2);
                 guest.setPtr(slot, block);
                 return at + 12 + units * 2;
             });

@@ -207,6 +207,7 @@ export function createMeshObjects(host, buffers){
         }
         else
         {
+            // A copy: the buffer is unlocked, guest code running, before it is used.
             read = guest.snapshot(guest.u32(at), length);
         }
         await method(thread, buffer, VERTEX_BUFFER.Unlock, []);

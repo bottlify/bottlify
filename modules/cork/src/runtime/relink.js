@@ -159,6 +159,34 @@ export function createRelink(state){
     };
 
     /**
+     * The pages a batch or a relink is formed over: where they lie when the
+     * translator reads the guest's memory too (it is shared, or the forming is
+     * here), a copy of each, given over, only to a worker it cannot be shared
+     * with. A region the guest wrote under while it was formed fails its hash.
+     *
+     * @param {Iterable<Set<number>>} pageSets @param {boolean} [here]  formed on this thread
+     * @returns {{ given: any, transfer: ArrayBuffer[] }}
+     */
+    const pagesFor = (pageSets, here = false)=>{
+        if (here || isShared(ramOf.buffer))
+        {
+            const pages = new Set();
+            for (const set of pageSets)
+            {
+                for (const page of set)
+                {
+                    pages.add(page);
+                }
+            }
+            return { given: { ram: { buffer: ramOf.buffer, at: layout.ramBase + codeBase,
+                pages: [...pages] } }, transfer: [] };
+        }
+        const copies = copyPages(pageSets);
+        return { given: { pages: [...copies] },
+            transfer: [...copies.values()].map(bytes=>/** @type {ArrayBuffer} */ (bytes.buffer)) };
+    };
+
+    /**
      * One step of a relink, when the translator is otherwise idle: once enough
      * batch modules have gathered and none has come for `relinkQuiet` instructions
      * of translated code, the running regions go in chunks of
@@ -785,14 +813,9 @@ export function createRelink(state){
             return false;
         }
         const translator = freeTranslator();
-        const pageSets = chunk.map(record=>record.reads ?? record.pages);
-        // The pages where they lie when the translator can read the guest's
-        // memory there too (it is shared) or forms here; a copy of each, given
-        // over, only to a worker the memory cannot be shared with. A region
-        // the guest wrote under while it was formed again fails its hash, or
-        // is gone from the run before the relink is applied (`relinkOne`).
-        const inPlace = translator === null || isShared(ramOf.buffer);
-        const copies = inPlace ? null : copyPages(pageSets);
+        // A region gone from the run before the relink is applied is dropped (`relinkOne`).
+        const { given, transfer } = pagesFor(chunk.map(record=>record.reads ?? record.pages),
+            translator === null);
         const relink = {
             jobs: chunk.map(record=>({ entry: record.entry, entryTop: record.entryTop,
                 hash: record.hash, checked: record.checked === true, copies: record.copies === true,
@@ -800,10 +823,7 @@ export function createRelink(state){
                 ...(record.targets === undefined ? {} : { targets: record.targets }),
                 ...(record.stops === undefined ? {} : { stops: record.stops }),
                 formable: [...record.formable ?? record.pages] })),
-            ...(copies === null
-                ? { ram: { buffer: ramOf.buffer, at: layout.ramBase + codeBase,
-                    pages: [...new Set(pageSets.flatMap(set=>[...set]))] } }
-                : { pages: [...copies] }),
+            ...given,
             form: formOptions,
         };
         if (translator !== null)
@@ -812,8 +832,7 @@ export function createRelink(state){
                 alone: true };
             translator.pending = pending;
             translator.adapter.post({ id: pending.id, relink, layout: emitLayout, features: found,
-                options: emitOptions(), ...storeVersionFor(store) },
-            copies === null ? [] : [...copies.values()].map(bytes=>bytes.buffer));
+                options: emitOptions(), ...storeVersionFor(store) }, transfer);
             return true;
         }
         const relinkedAt = performance.now();
@@ -825,7 +844,7 @@ export function createRelink(state){
         return true;
     };
     return {
-        copyPages,
+        pagesFor,
         relinkStep,
         readModules,
         profileAt,

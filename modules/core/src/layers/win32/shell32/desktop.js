@@ -297,8 +297,7 @@ export function createDesktopFunctions(host){
                 {
                     return 0;
                 }
-                const held = guest.snapshot(state, 4);
-                let bits = (held[0] | held[1] << 8 | held[2] << 16 | held[3] << 24) >>> 0;
+                let bits = guest.u32(state);
                 for (const [flag, bit, on] of SETTINGS)
                 {
                     if (((mask >>> 0) & flag) !== 0)

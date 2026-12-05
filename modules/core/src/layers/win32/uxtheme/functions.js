@@ -712,6 +712,7 @@ function win7Functions(host, gdi32, isWindow){
             // Only a top-down buffer keeps its top row first.
             const row = buffer.format === BPBF_TOPDOWNDIB ? y : bottom - top - 1 - y;
             const at = buffer.bits + (row * (right - left) + from) * 4;
+            // A working row, changed and written back through the write path.
             const bytes = guest.snapshot(at, count * 4);
             const pixels = new Uint32Array(bytes.buffer);
             pixels.forEach((argb, index)=>{

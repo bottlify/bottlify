@@ -1289,10 +1289,7 @@ export function createThreadingFunctions(host){
             /** @param {number[]} args */
             handler: ([file, overlapped, transferred, wait])=>{
                 /** @param {number} offset */
-                const field = offset=>{
-                    const bytes = guest.snapshot((overlapped + offset) >>> 0, 4);
-                    return new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0, true);
-                };
+                const field = offset=>guest.u32((overlapped + offset) >>> 0);
                 const count = ()=>{
                     const bytes = new Uint8Array(4);
                     new DataView(bytes.buffer).setUint32(0, field(overlappedFields.internalHigh),

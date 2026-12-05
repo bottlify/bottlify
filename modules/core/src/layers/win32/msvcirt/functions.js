@@ -423,6 +423,7 @@ export function createIostreamFunctions(host){
         },
         /** @param {number} sb @param {number} data @param {number} length */
         *xsputn(sb, data, length){
+            // A copy: the put waits on the file, guest code running, while it is read.
             return yield* xsputnBytes(sb,
                 length > 0 ? guest.snapshot(data, length) : new Uint8Array(0));
         },
@@ -815,7 +816,7 @@ export function createIostreamFunctions(host){
                 }
                 else
                 {
-                    back += guest.snapshot(u32(fb + SB.GPTR), unread)
+                    back += guest.view(u32(fb + SB.GPTR), unread)
                         .reduce((count, c)=>count + (c === 0x0a ? 1 : 0), 0);
                 }
                 if (((yield* wait(host.crt.seek(fd, -back, SEEK.CUR))) | 0) < 0)

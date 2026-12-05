@@ -143,9 +143,6 @@ const IID_IDirect3D7 = '{F5049E77-4861-11D2-A407-00A0C90629A8}';
 /** The older Direct3D interfaces, which share the count of one earlier generation. */
 const LEGACY_D3D_IIDS = Object.freeze(new Set([IID_IDirect3D, IID_IDirect3D2, IID_IDirect3D3]));
 
-/** DDGAMMARAMP: red, green and blue, 256 words each. */
-const DDGAMMARAMP_BYTES = 3 * 256 * 2;
-
 /** A pointer argument the call could not use: the generic COM refusal. */
 const E_INVALIDARG = 0x80070057;
 
@@ -394,6 +391,8 @@ const S3TC_OF_FOURCC = Object.freeze({
  * @param {<T>(thread: unknown, fn: () => T) => T} [deps.answering]
  *        Runs `fn` as the call of `thread`, for what the windows hear of a
  *        mode once the window placed in it has been told.
+ * @param {{ allocate: (bytes: number) => number, free: (address: number) => void }}
+ *     [deps.privateHeap]  The process heap, where SetPrivateData keeps the bytes it is given.
  * @param {{ allocate: (bytes: number) => number }} [deps.scratch]
  *        Guest memory for the descriptor a callback is shown. One block is
  *        taken and reused: a descriptor is the callback's to read while it
@@ -446,7 +445,7 @@ const S3TC_OF_FOURCC = Object.freeze({
  */
 export function createDirectDrawSeam(
     { publisher, memory, screen, gdi, present, flipQueued, callGuest, currentThread, scratch,
-        scratches,
+        scratches, privateHeap,
         extraInterfaces = [], extraSurfaceInterfaces = [], now = ()=>performance.now(),
         refresh = ()=>REFRESH_HZ, schedule = (ms, run)=>{
             setTimeout(run, ms);
@@ -508,6 +507,7 @@ export function createDirectDrawSeam(
     };
 
     const privateData = createPrivateData({ memory, publisher, rules: DDRAW_PRIVATE_DATA,
+        heap: privateHeap,
         callGuest, currentThread });
 
     /**
@@ -1796,8 +1796,9 @@ export function createDirectDrawSeam(
             {
                 return DDERR_INVALIDPARAMS;
             }
-            const bytes = memory.readMemory(wholeAddress(ramp), DDGAMMARAMP_BYTES);
-            return surface.setGammaRamp(new Uint16Array(bytes.slice().buffer));
+            const at = wholeAddress(ramp);
+            return surface.setGammaRamp(
+                (/** @type {number} */ index)=>memory.guest.u16(at + index * 2));
         },
     });
 

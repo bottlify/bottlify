@@ -16,11 +16,11 @@ import { expandTexels } from '../d3d8/render.js';
  *
  * @param {(cursor: { width: number, height: number, hotSpot: { x: number, y: number },
  *     bgra: Uint8Array, shown: boolean }) => void} cursor
- * @param {(address: number, length: number) => Uint8Array} readMemory
+ * @param {(address: number, length: number) => Uint8Array} view  the bytes in place
  * @returns {(device: { GetCursor: () => { surface: any, hotSpot: { x: number, y: number },
  *     shown: boolean } }) => void}
  */
-export function createCursorTeller(cursor, readMemory){
+export function createCursorTeller(cursor, view){
     /** @type {{ base: number, x: number, y: number, shown: boolean, bytes: Uint8Array } | null} */
     let told = null;
     return device=>{
@@ -33,7 +33,7 @@ export function createCursorTeller(cursor, readMemory){
         const out = {};
         held.surface.GetDesc(out);
         const { Width: width, Height: height, Format: format } = out.desc;
-        const bytes = readMemory(held.surface.base, width * height * 4);
+        const bytes = view(held.surface.base, width * height * 4);
         if (told && told.base === held.surface.base && told.x === held.hotSpot.x
             && told.y === held.hotSpot.y && told.shown === held.shown
             && sameBytes(told.bytes, bytes))

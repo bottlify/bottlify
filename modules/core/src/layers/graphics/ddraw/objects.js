@@ -396,7 +396,8 @@ export function depthFormatForDepth(bitDepth){
  * @property {(request: SurfaceRequest, flags: number) => number} setSurfaceDesc
  * @property {Uint16Array | null} gammaRamp  What SetGammaRamp set; null is the identity.
  * @property {() => Uint16Array} getGammaRamp
- * @property {(ramp: ArrayLike<number>) => number} setGammaRamp
+ * @property {(word: (index: number) => number) => number} setGammaRamp
+ *           The ramp's words, read where the program keeps them.
  * @property {() => { hr: number, priority: number }} getPriority
  * @property {(value: number) => number} setPriority
  * @property {() => Promise<void> | null} pixelsCurrent
@@ -2261,9 +2262,12 @@ export function createDirectDraw(options = {}){
             getGammaRamp(){
                 return gammaRamp ? gammaRamp.slice() : identityRamp();
             },
-            /** @param {ArrayLike<number>} ramp  Red, green and blue, 256 words each. */
-            setGammaRamp(ramp){
-                gammaRamp = Uint16Array.from({ length: GAMMA_WORDS }, (_, index)=>ramp[index] ?? 0);
+            /**
+             * @param {(index: number) => number} word  The ramp's words: red,
+             *     green and blue, 256 each.
+             */
+            setGammaRamp(word){
+                gammaRamp = Uint16Array.from({ length: GAMMA_WORDS }, (_, index)=>word(index));
                 if ((caps & DDSCAPS_PRIMARYSURFACE) !== 0)
                 {
                     const channel = GAMMA_WORDS / 3;

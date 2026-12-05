@@ -3207,11 +3207,10 @@ export function createFileFunctions(host){
         {
             return null;
         }
-        const descriptor = guest.snapshot(string, 8);
-        const length = descriptor[0] | (descriptor[1] << 8);
+        const length = guest.u16(string);
         const buffer = guest.u32(string + word);
         const raw = buffer === 0 || length === 0 ? new Uint8Array(0)
-            : guest.snapshot(buffer, length & ~1);
+            : guest.view(buffer, length & ~1);
         let name = '';
         for (let at = 0; at + 1 < raw.length; at += 2)
         {
@@ -4816,7 +4815,7 @@ export function createFileFunctions(host){
                     {
                         return settled(wholeAddress(block), STATUS_INFO_LENGTH_MISMATCH, 0);
                     }
-                    const record = guest.snapshot(wholeAddress(from), length >>> 0);
+                    const record = guest.view(wholeAddress(from), length >>> 0);
                     return settled(wholeAddress(block), linkError(open, record,
                         (kind >>> 0) === FILE_LINK_INFORMATION_EX), 0);
                 }
@@ -4840,8 +4839,9 @@ export function createFileFunctions(host){
                 {
                     return STATUS_ACCESS_VIOLATION;
                 }
-                const bytes = guest.snapshot(wholeAddress(from), length >>> 0);
-                const view = new DataView(bytes.buffer);
+                // Read before the call answers: whatever it moves is done by then.
+                const bytes = guest.view(wholeAddress(from), length >>> 0);
+                const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
                 const { file, kind: what } = open;
                 switch (kind >>> 0)
                 {
@@ -5076,7 +5076,7 @@ export function createFileFunctions(host){
             {
                 const units = guest.u32(mask) & 0xffff;
                 const buffer = guest.u32(mask + layout.word);
-                const raw = buffer === 0 ? new Uint8Array(0) : guest.snapshot(buffer, units & ~1);
+                const raw = buffer === 0 ? new Uint8Array(0) : guest.view(buffer, units & ~1);
                 pattern = '';
                 for (let at = 0; at + 1 < raw.length; at += 2)
                 {
@@ -5362,7 +5362,7 @@ export function createFileFunctions(host){
      * @returns {number}  the status
      */
     const linkError = (open, record, extended)=>{
-        const view = new DataView(record.buffer);
+        const view = new DataView(record.buffer, record.byteOffset, record.byteLength);
         const flags = extended ? view.getUint32(0, true)
             : record[0] !== 0 ? FILE_LINK_REPLACE_IF_EXISTS : 0;
         const first = renameLayout.name;
@@ -5457,7 +5457,8 @@ export function createFileFunctions(host){
         {
             return fail(ERROR_BAD_LENGTH);
         }
-        const bytes = guest.snapshot(from, Math.max(length, size));
+        // Read before a rename's promise: informationError reads all of it first.
+        const bytes = guest.view(from, Math.max(length, size));
         const error = informationError(open.file, open.kind, type, bytes,
             asked=>renameTarget(open.file.path, asked), handle >>> 0);
         /** @param {InformationError} code */
@@ -5614,10 +5615,8 @@ export function createFileFunctions(host){
                 let flags = 0;
                 if (wholeAddress(parameters) !== 0)
                 {
-                    const bytes = guest.snapshot(wholeAddress(parameters), 16);
-                    const view = new DataView(bytes.buffer, bytes.byteOffset, 16);
-                    flags = (view.getUint32(4, true) | view.getUint32(8, true)
-                        | view.getUint32(12, true)) >>> 0;
+                    const at = wholeAddress(parameters);
+                    flags = (guest.u32(at + 4) | guest.u32(at + 8) | guest.u32(at + 12)) >>> 0;
                 }
                 return createFile.wide.handler([name, access, share, 0, disposition, flags, 0]);
             },
@@ -5729,8 +5728,8 @@ export function createFileFunctions(host){
                 writeDwordIf(wholeAddress(written), 0);
                 if (isStandardHandle(handle >>> 0))
                 {
-                    const bytes = guest.snapshot(wholeAddress(buffer), count);
-                    host.writeConsole(handle >>> 0, decodeAnsi(bytes));
+                    host.writeConsole(handle >>> 0,
+                        decodeAnsi(guest.view(wholeAddress(buffer), count)));
                     writeDwordIf(wholeAddress(written), count);
                     return 1;
                 }

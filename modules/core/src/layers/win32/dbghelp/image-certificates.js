@@ -225,7 +225,8 @@ export function createImageCertificateFunctions(host){
                     {
                         return fail(ERROR_INVALID_PARAMETER);
                     }
-                    const added = guest.snapshot(certificate, length);
+                    // Laid into the rewritten file before the call returns.
+                    const added = guest.view(certificate, length);
                     rewrite(file, bytes, table,
                         [...table.certificates.map(one=>one.bytes), added]);
                     if (indexAt !== 0)

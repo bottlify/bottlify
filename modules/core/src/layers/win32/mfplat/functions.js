@@ -282,6 +282,7 @@ export function createMfplatFunctions(host){
                 {
                     return E_POINTER;
                 }
+                // A copy: the attributes keep subarrays of it as their blobs.
                 const bytes = host.guest.snapshot(wholeAddress(buffer), size >>> 0);
                 const items = deserialize(bytes, at=>formatGuid(at));
                 if (!items)

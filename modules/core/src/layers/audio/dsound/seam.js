@@ -986,13 +986,12 @@ export function createDirectSound({
         /** @type {{ clsid: string, object: number, inPlace: number }[]} */
         const made = [];
         let failure = DS_OK;
+        const mediaObject = /** @type {Uint8Array} */ (parseGuid(IID_IMediaObject));
         for (let index = 0; index < count; index++)
         {
-            const clsid = guest.snapshot(descriptions + index * descriptionSize + 8, 16);
-            guest.setBytes(at + SCRATCH_CLSID, clsid);
-            guest.setBytes(at + SCRATCH_IID,
-                /** @type {Uint8Array} */ (parseGuid(IID_IMediaObject)));
-            guest.setBytes(at + SCRATCH_OUT, new Uint8Array(8));
+            guest.copy(at + SCRATCH_CLSID, descriptions + index * descriptionSize + 8, 16);
+            guest.setBytes(at + SCRATCH_IID, mediaObject);
+            guest.fill(at + SCRATCH_OUT, 0, 8);
             const created = await /** @type {NonNullable<typeof createInstance>} */ (
                 createInstance)(at + SCRATCH_CLSID, 0, CLSCTX_INPROC_SERVER, at + SCRATCH_IID,
                 at + SCRATCH_OUT) | 0;
@@ -2443,16 +2442,16 @@ export function createDirectSound({
                 .filter(buffer=>!buffer.destroyed && !buffer.primary && buffer.bytes > 0
                     && (buffer.status() & 1) !== 0)
                 .map(buffer=>{
-                    const held = guest.snapshot(buffer.address >>> 0, buffer.bytes);
+                    // Read where it lies: a buffer's address need not be even.
+                    const held = guest.view(buffer.address >>> 0, buffer.bytes);
                     const sixteen = buffer.format?.bitsPerSample === 16;
                     let peak = 0;
                     let nonzero = 0;
                     if (sixteen)
                     {
-                        const samples = new Int16Array(held.buffer, held.byteOffset,
-                            held.byteLength >> 1);
-                        for (const sample of samples)
+                        for (let at = 0; at + 1 < held.length; at += 2)
                         {
+                            const sample = (held[at] | held[at + 1] << 8) << 16 >> 16;
                             peak = Math.max(peak, Math.abs(sample));
                             nonzero += sample !== 0 ? 1 : 0;
                         }

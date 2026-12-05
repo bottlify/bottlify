@@ -247,6 +247,7 @@ export function createGraphicsFunctions(kit, deps){
             }
             const old = gdi32('SelectObject', [memory, made.section]);
             gdi32('BitBlt', [memory, 0, 0, width, height, hdc, box.left, box.top, SRCCOPY]);
+            // A working copy, edited and written back through the write path.
             const pixels = guest.snapshot(made.bits, width * height * 4);
             for (let i = 3; i < pixels.length; i += 4)
             {

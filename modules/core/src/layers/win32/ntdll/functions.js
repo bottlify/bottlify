@@ -437,6 +437,7 @@ export function createNtdllFunctions(host){
             try
             {
                 fill(at);
+                // A copy: the block is freed before the answer is read.
                 return guest.snapshot(at, size);
             }
             finally
@@ -1069,7 +1070,7 @@ export function createNtdllFunctions(host){
             /** @param {number[]} args */
             handler: ([left, right, length])=>{
                 const total = length >>> 0;
-                const a = guest.snapshot(wholeAddress(left), total);
+                const a = guest.view(wholeAddress(left), total);
                 const b = guest.view(wholeAddress(right), total);
                 let matched = 0;
                 while (matched < total && a[matched] === b[matched])

@@ -213,7 +213,7 @@ export function createUrlmonFunctions(host){
                 }
                 guest.setPtr(out, 0);
                 const data = buffer !== 0 && (size >>> 0) !== 0
-                    ? guest.snapshot(buffer, Math.min(size >>> 0, SNIFFED)) : null;
+                    ? guest.view(buffer, Math.min(size >>> 0, SNIFFED)) : null;
                 const offered = proposed !== 0 ? guest.wstr(proposed, URL_BYTES) : '';
                 const extension = url !== 0 ? urlExtension(guest.wstr(url, URL_BYTES)) : '';
                 const registered = extension ? contentType?.(extension) ?? null : null;

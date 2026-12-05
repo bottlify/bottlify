@@ -273,7 +273,7 @@ export function createTextureSaver(host, buffers){
             }
             const [{ width, height, bytes }] = levels;
             const colours = (palette >>> 0) === 0 ? undefined
-                : guest.snapshot(palette, 1024);
+                : guest.view(palette, 1024);
             if (format === FMT.P8 && !colours)
             {
                 return D3DERR_INVALIDCALL;

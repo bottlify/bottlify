@@ -1813,8 +1813,13 @@ export function createActivationContexts(host){
         }
         const length = guest.u32(address) & 0xffff;
         const buffer = guest.u32(address + 4);
-        const bytes = guest.snapshot(buffer, length);
-        return String.fromCharCode(...new Uint16Array(bytes.slice().buffer, 0, length >>> 1));
+        const bytes = guest.view(buffer, length & ~1);
+        let text = '';
+        for (let at = 0; at + 1 < bytes.length; at += 2)
+        {
+            text += String.fromCharCode(bytes[at] | bytes[at + 1] << 8);
+        }
+        return text;
     };
 
     /**

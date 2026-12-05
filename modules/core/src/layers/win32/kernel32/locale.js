@@ -216,9 +216,6 @@ const DATE_FLAGS = 0x01 | 0x02 | 0x04 | 0x08 | 0x10 | 0x20 | 0x40 | 0x80
 /** TIME_NOMINUTESORSECONDS to TIME_FORCE24HOURFORMAT, and the two locale flags. */
 const TIME_FLAGS = 0x0f | 0x80000000 | 0x40000000;
 
-/** sizeof(SYSTEMTIME), which the date and time formats are given one of. */
-const SYSTEMTIME_SIZE = 16;
-
 /**
  * How the integer digits are grouped, from the point leftwards: each size
  * in turn, a size of 0 an empty group, and the last one again and again when
@@ -864,7 +861,7 @@ export function createLocaleFunctions(host){
      * @param {number} address @param {number} count @param {number} page
      */
     const readAnsiIn = (address, count, page)=>{
-        const bytes = guest.snapshot(address, count < 0 ? host.stringLength(address, 1) : count);
+        const bytes = guest.view(address, count < 0 ? host.stringLength(address, 1) : count);
         return codePage(page)?.decode(bytes, false) ?? decodeSingleByte(bytes, page);
     };
 
@@ -1433,18 +1430,16 @@ export function createLocaleFunctions(host){
     const timeOf = address=>{
         if (address !== 0)
         {
-            const bytes = guest.snapshot(address, SYSTEMTIME_SIZE);
-            const view = new DataView(bytes.buffer, bytes.byteOffset, SYSTEMTIME_SIZE);
-            const [year, month, day] = [0, 2, 6].map(at=>view.getUint16(at, true));
+            const [year, month, day] = [0, 2, 6].map(at=>guest.u16(address + at));
             return {
                 year,
                 month,
                 // The date's own weekday: a caller's wDayOfWeek is not read.
                 weekday: new Date(Date.UTC(year, month - 1, day)).getUTCDay(),
                 day,
-                hour: view.getUint16(8, true),
-                minute: view.getUint16(10, true),
-                second: view.getUint16(12, true),
+                hour: guest.u16(address + 8),
+                minute: guest.u16(address + 10),
+                second: guest.u16(address + 12),
             };
         }
         if (!host.systemTimeMs)
@@ -1941,7 +1936,7 @@ export function createLocaleFunctions(host){
      * @param {number} address @param {number} page
      */
     const readTextIn = (address, page)=>{
-        const bytes = guest.snapshot(address, host.stringLength(address, 1));
+        const bytes = guest.view(address, host.stringLength(address, 1));
         return codePage(page)?.decode(bytes, false) ?? decodeSingleByte(bytes, page);
     };
 
@@ -2655,7 +2650,8 @@ export function createLocaleFunctions(host){
                     host.setLastError(ERROR_INVALID_FLAGS);
                     return 0;
                 }
-                const raw = guest.snapshot(wholeAddress(source), span.length);
+                // Decoded whole before the text is written, an overlap included.
+                const raw = guest.view(wholeAddress(source), span.length);
                 let text;
                 let invalid = false;
                 if (resolved === CP_UTF8)
@@ -2782,8 +2778,8 @@ export function createLocaleFunctions(host){
                     return 0;
                 }
                 const span = sourceSpan(wholeAddress(source), count, 1);
-                const raw = guest.snapshot(wholeAddress(source), span.length);
-                const text = decodeSingleByte(raw, ANSI_CODE_PAGE);
+                const text = decodeSingleByte(guest.view(wholeAddress(source), span.length),
+                    ANSI_CODE_PAGE);
                 guest.setBytes(wholeAddress(types),
                     bytesOfUnits(/** @type {Uint16Array} */ (stringType(infoType >>> 0, text))));
                 return 1;

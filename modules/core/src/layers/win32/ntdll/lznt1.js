@@ -299,7 +299,7 @@ export function createCompressionFunctions(host){
     const { guest } = host;
     /** @param {number} address @param {number} length */
     const read = (address, length)=>((length >>> 0) === 0 ? new Uint8Array(0)
-        : guest.snapshot(wholeAddress(address), length >>> 0));
+        : guest.view(wholeAddress(address), length >>> 0));
 
     /**
      * Decompresses into the caller's buffer: RtlDecompressBuffer's body, and

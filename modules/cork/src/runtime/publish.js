@@ -930,9 +930,9 @@ export function createPublish(state){
         {
             // Off the frame thread: post the batch and answer with it later.
             // The records are kept until then; nothing here waits.
-            // The worker forms the regions again from a copy of their pages, as
-            // a relink does, and keeps each one only when its bytes hash as they
-            // did here.
+            // The worker forms the regions again from their pages, as a relink
+            // does (`pagesFor`), and keeps each one only when its bytes hash as
+            // they did here.
             /** @type {Pending} */
             const pending = { id: ++workerRequest, metas: unbuilt, store, at: performance.now(),
                 alone: rt.postingAlone, covers: cover(unbuilt.flatMap(coverKeys)) };
@@ -945,7 +945,8 @@ export function createPublish(state){
                     noteWay(block.start, 'sent');
                 }
             }
-            const copies = rt.copyPages(unbuilt.map(one=>one.region.reads ?? one.region.pages));
+            const { given, transfer } = rt.pagesFor(unbuilt.map(one=>one.region.reads
+                ?? one.region.pages));
             translator.adapter.post({
                 id: pending.id,
                 relink: {
@@ -955,12 +956,12 @@ export function createPublish(state){
                         ...(one.targets === undefined ? {} : { targets: one.targets }),
                         ...(one.region.stops === undefined ? {} : { stops: one.region.stops }),
                         formable: [...one.region.formable ?? one.region.pages] })),
-                    pages: [...copies],
+                    ...given,
                     form: formOptions,
                 },
                 layout: emitLayout, features: found, options: emitOptions(),
                 ...storeVersionFor(store),
-            }, [...copies.values()].map(bytes=>bytes.buffer));
+            }, transfer);
             return published;
         }
         if (unbuilt.length > 0)

@@ -580,11 +580,11 @@ export function createSpawnFunctions(host){
         let entry = '';
         for (let at = address; at < address + ENVIRONMENT_LIMIT; at += unit)
         {
-            const bytes = guest.snapshot(at, unit);
+            const bytes = guest.view(at, unit);
             const code = wide ? bytes[0] | bytes[1] << 8 : bytes[0];
             if (code !== 0)
             {
-                entry += wide ? String.fromCharCode(code) : decodeAnsi(bytes.subarray(0, 1));
+                entry += wide ? String.fromCharCode(code) : decodeAnsi(bytes);
                 continue;
             }
             if (entry === '')

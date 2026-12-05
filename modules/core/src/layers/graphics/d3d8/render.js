@@ -4751,8 +4751,9 @@ export function createRenderer(options){
         }
         const skipped = streamZeroStart(model) + model.baseVertexIndex * stream.stride;
         const wanted = Math.min((most + 1) * stream.stride, stream.buffer.length - skipped);
+        // In place: the dump reads them now and the check keeps a copy of its own.
         const vertices = wanted > 0
-            ? guest.snapshot(stream.buffer.base + skipped, wanted)
+            ? guest.view(stream.buffer.base + skipped, wanted)
             : new Uint8Array(0);
         dumpDraw(model, prepared, vertices, stream.stride, order);
         noteDumpVertices(prepared, vertices, skipped, stream.stride);
@@ -8957,12 +8958,13 @@ export function createRenderer(options){
             return `texture ${id}: no top level to read`;
         }
         held.surface.release();
-        const bytes = guest.snapshot(held.surface.base,
+        const bytes = guest.view(held.surface.base,
             surfaceBytes(entry.format, entry.width, entry.height));
         const wide = FORMAT_INFO[entry.format]?.wide;
         /** @type {ArrayLike<number>} */
         const values = wide && wide.stored === 'half'
-            ? Array.from(new Uint16Array(bytes.slice().buffer), fromHalf)
+            ? Array.from({ length: bytes.length >> 1 },
+                (_, at)=>fromHalf(bytes[at * 2] | bytes[at * 2 + 1] << 8))
             : bytes;
         let least = Infinity;
         let most = -Infinity;
@@ -11224,7 +11226,7 @@ export function createRenderer(options){
             }
             else if (dumping())
             {
-                const vertices = guest.snapshot(stream.buffer.base + start
+                const vertices = guest.view(stream.buffer.base + start
                     + startVertex * stream.stride, count * stream.stride);
                 dumpDraw(model, prepared, vertices, stream.stride, null);
                 noteDumpVertices(prepared, vertices, startVertex * stream.stride, stream.stride);
@@ -11378,7 +11380,7 @@ export function createRenderer(options){
                 }
                 else if (dumping())
                 {
-                    const bytes = guest.snapshot(model.indices.base + byteOffset,
+                    const bytes = guest.view(model.indices.base + byteOffset,
                         count * format.bytes);
                     dumpIndexed(model, prepared, indicesFrom(bytes, format.bytes));
                     noteDumpIndices(bytes);

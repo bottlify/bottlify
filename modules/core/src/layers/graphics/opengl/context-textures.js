@@ -30,7 +30,7 @@ import { createMatrixStacks } from './matrix.js';
 import { CONVENTIONAL_UNITS, TEXTURE_UNITS } from './state.js';
 import {
     baseFormatOf, compressedBytes, conformTexels, createTextureEnvironment, decodeS3tc,
-    imageBytes, unpackImage,
+    imageBytes, imageRows, unpackImage,
 } from './texture.js';
 import { SIZED_FORMATS, TEX, modelTexelBytes, sizedFormatOf } from './formats.js';
 import {
@@ -253,6 +253,9 @@ const RGBA_HELD = new FinalizationRegistry((/** @type {() => void} */ release)=>
  * reading it after the level let it go (`level-spill.js`).
  */
 const BLOCKS_HELD = new FinalizationRegistry((/** @type {() => void} */ release)=>release());
+
+/** What lets go of a level's RGBA unpacked into the run's cache once nothing reads it. */
+const TEXELS_HELD = new FinalizationRegistry((/** @type {() => void} */ release)=>release());
 
 /**
  * `level`'s RGBA kept: in `held`, the level's from now on.
@@ -1149,9 +1152,10 @@ export function installTextureCalls(context, kernel){
      * @param {number} height
      * @param {number} format
      * @param {number} type
-     * @returns {Uint8Array | null | 'refused'}
+     * @param {boolean} [kept]  the level keeps them: made in the run's cache
+     * @returns {Uint8Array | null | 'refused' | 'no room'}
      */
-    function readPixels(pixels, width, height, format, type){
+    function readPixels(pixels, width, height, format, type, kept = false){
         if (pixels === null || pixels === 0 || width === 0 || height === 0)
         {
             return null;
@@ -1168,18 +1172,86 @@ export function installTextureCalls(context, kernel){
         {
             return 'refused';
         }
-        const bytes = guestBytes(pixels, needed);
-        if (!bytes)
+        const source = guestSource(pixels, needed);
+        if (!source)
         {
             return null;
         }
-        const texels = unpackImage(bytes, width, height, format, type, unpack);
+        if (!kernel.keepTexels)
+        {
+            // A model keeps no texels: reading the rows is what tells the
+            // recording which bytes the played side is handed, and nothing is made.
+            const rows = imageRows(source, width, height, format, type, unpack);
+            if (!rows)
+            {
+                return 'refused';
+            }
+            for (let y = 0; y < height; y++)
+            {
+                rows.rowOf(y);
+            }
+            return null;
+        }
+        // Kept by the level: made where it is kept, in the run's cache.
+        const into = kept && kernel.keepTexels ? keptTexels('glTexImage', width * height * 4)
+            : undefined;
+        if (into === null)
+        {
+            return 'no room';
+        }
+        const texels = unpackImage(source, width, height, format, type, unpack, into);
         if (texels)
         {
             // Scale, bias and the colour maps (`context-legacy.js`).
             kernel.side.pixelTransfer?.()?.(texels);
         }
         return texels ?? 'refused';
+    }
+
+    /**
+     * The program's pixels by offset for a reader that takes them a row at a
+     * time: a row of the guest's is a view where it lies, which a window over
+     * the whole image is not where the played side was lent part of it.
+     *
+     * @param {number | Uint8Array | null} data @param {number} length
+     * @returns {Uint8Array | ((offset: number, length: number) => Uint8Array) | null}
+     */
+    function guestSource(data, length){
+        const memory = kernel.memory();
+        if (typeof data !== 'number' || record(GL.PIXEL_UNPACK_BUFFER_BINDING).values[0] !== 0
+            || !memory)
+        {
+            return guestBytes(data, length);
+        }
+        return (offset, bytes)=>memory.guest.view(data + offset, bytes);
+    }
+
+    /**
+     * Memory for a level's RGBA held in the run's cache and let go of once
+     * nothing reads it (`TEXELS_HELD`): null where the cache has no room
+     * (GL_OUT_OF_MEMORY, said as a loss), the level left as it was.
+     *
+     * @param {string} name @param {number} length @returns {Uint8Array | null}
+     */
+    function keptTexels(name, length){
+        /** @type {import('../../cache/scratch.js').Held} */
+        let held;
+        try
+        {
+            held = kernel.holdTexels(length);
+        }
+        catch (e){
+            if (/** @type {any} */ (e)?.name !== 'NoRoom')
+            {
+                throw e;
+            }
+            lose(`${name} found no room in the run's cache for ${length} bytes of texels: the`
+                + ' level keeps what it had');
+            setError(GL.OUT_OF_MEMORY);
+            return null;
+        }
+        TEXELS_HELD.register(held.bytes, held.release);
+        return held.bytes;
     }
 
     /**
@@ -1445,8 +1517,12 @@ export function installTextureCalls(context, kernel){
         // glTexImage2D holds the pixels as they were, not the pointer.
         const texels = pixels !== null && typeof pixels === 'object' && 'stored' in pixels
             ? pixels.stored
-            : legacyLayout ? readPixels(pixels, width, height, format, type)
+            : legacyLayout ? readPixels(pixels, width, height, format, type, true)
                 : readNewLayout(pixels, width, height, format, type);
+        if (texels === 'no room')
+        {
+            return;
+        }
         if (texels instanceof Uint8Array && imageDigests.length < 20000)
         {
             if (keptImages.at.has(imageDigests.length))
@@ -2617,7 +2693,11 @@ export function installTextureCalls(context, kernel){
                 : null);
             return;
         }
-        const bytes = guestBytes(data, size);
+        const { bytes, held } = blocksFrom(name, data, size);
+        if (held && !bytes)
+        {
+            return;
+        }
         if (bytes)
         {
             digestBlocks(bytes);
@@ -2632,19 +2712,44 @@ export function installTextureCalls(context, kernel){
         {
             return;
         }
-        const kept = kernel.keepTexels && bytes ? keptBlocks(name, bytes.length) : null;
-        if (bytes && kept)
+        const kept = held ? bytes
+            : kernel.keepTexels && bytes ? keptBlocks(name, bytes.length) : null;
+        if (!held && kernel.keepTexels && bytes)
         {
+            if (!kept)
+            {
+                return;
+            }
             kept.set(bytes);
-        }
-        else if (kernel.keepTexels && bytes)
-        {
-            return;
         }
         image.texture.levels.set(levelKey(level, image.face),
             s3tcLevel(internal, width, height, border, kept));
         markDirty(image.texture, levelKey(level, image.face), null);
         kernel.shareGroup().used = true;
+    }
+
+    /**
+     * A compressed level's blocks from the program: copied once, a page at a
+     * time, straight into memory held for them where the level keeps them - a
+     * window over the whole straddles what the played side was lent and sent,
+     * and is copied first. `held` with no bytes is a cache with no room.
+     *
+     * @param {string} name @param {number | Uint8Array | null} data @param {number} size
+     * @returns {{ bytes: Uint8Array | null, held: boolean }}
+     */
+    function blocksFrom(name, data, size){
+        const memory = kernel.memory();
+        if (typeof data !== 'number' || data === 0 || !kernel.keepTexels || !memory
+            || record(GL.PIXEL_UNPACK_BUFFER_BINDING).values[0] !== 0)
+        {
+            return { bytes: guestBytes(data, size), held: false };
+        }
+        const kept = keptBlocks(name, size);
+        if (kept)
+        {
+            memory.guest.snapshot(data, size, kept);
+        }
+        return { bytes: kept, held: true };
     }
 
     /**

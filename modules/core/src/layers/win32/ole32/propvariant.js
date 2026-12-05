@@ -226,6 +226,7 @@ export function createPropVariantFunctions(host){
         {
             return DISP_E_BADVARTYPE;
         }
+        // The copy's record, built here and then written: made bytes, not a reread.
         const record = guest.snapshot(source, PROPVARIANT_SIZE);
         const type = vt & VT_TYPEMASK;
         const pointer = fieldOf(record, VALUE);
@@ -394,6 +395,7 @@ export function createPropVariantFunctions(host){
                 {
                     return S_OK;
                 }
+                // The copy's header, built here and then written: made bytes, not a reread.
                 const header = guest.snapshot(clip, CLIPDATA_SIZE);
                 const data = fieldOf(header, 8);
                 const length = Math.max(0, fieldOf(header, 0) - FORMAT_BYTES);

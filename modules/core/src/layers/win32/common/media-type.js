@@ -54,6 +54,7 @@ export function mediaTypes(guest, heap){
                 temporal: guest.u32(at + T.bTemporalCompression) !== 0,
                 sampleSize: guest.u32(at + T.lSampleSize),
                 formatType: guest.guid(at + T.formattype),
+                // A copy: the media type keeps its format block past the call.
                 format: bytes > 0 && format !== 0 ? guest.snapshot(format, bytes)
                     : new Uint8Array(0),
             };

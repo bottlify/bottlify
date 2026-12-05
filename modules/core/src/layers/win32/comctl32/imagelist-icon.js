@@ -15,7 +15,6 @@
  * @param {ReturnType<typeof import('./imagelist.js').createImageLists>} lists
  */
 export function createImageListIcons(host, lists){
-    const { guest } = host;
     return {
         /**
          * The image and its mask, as the list holds them; the drawing flags
@@ -41,21 +40,15 @@ export function createImageListIcons(host, lists){
                 {
                     return 0;
                 }
-                const block = allocate(planes.and.length + planes.xor.length);
-                if (block === 0)
-                {
-                    return 0;
-                }
+                // The icon made from the planes where they were drawn.
                 try
                 {
-                    guest.setBytes(block, planes.and);
-                    guest.setBytes(block + planes.and.length, planes.xor);
                     return /** @type {number} */ (create.handler([0, planes.cx, planes.cy, 1, 32,
-                        block, block + planes.and.length])) >>> 0;
+                        planes.and, planes.xor])) >>> 0;
                 }
                 finally
                 {
-                    release(block);
+                    planes.release();
                 }
             },
         },

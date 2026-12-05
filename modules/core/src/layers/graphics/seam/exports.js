@@ -434,8 +434,11 @@ export function createGraphicsLibraries(
     const shownIn = (window, fullscreen)=>{
         shownLast = { window: window >>> 0, fullscreen };
     };
+    // Where SetPrivateData keeps the bytes it is given: the process heap.
+    const privateHeap = allocate && free ? { allocate, free } : undefined;
     const d3d8 = built('D3D8.dll', ()=>createDirect3D8Seam({
         publisher, memory, screen, allocate: guestAllocate, allocateCode: guestAllocateCode,
+        privateHeap,
         traps: new Set(guestTraps), divergence, cursor, placeCursor, cursorAt, resolution,
         ringBytes,
         windowClientSize, windowShown, shownIn, now, waitUntil, presented, refresh, phases,
@@ -444,6 +447,7 @@ export function createGraphicsLibraries(
     }));
     const d3d9 = built('D3D9.dll', ()=>createDirect3D9Seam({
         publisher, memory, screen, divergence, cursor, placeCursor, cursorAt, resolution,
+        privateHeap,
         windowClientSize, windowShown, shownIn, gdi, now,
         devicePublished: pointer=>vtableDecoy(pointer),
         focus, callGuest, currentThread,
@@ -486,7 +490,7 @@ export function createGraphicsLibraries(
     }));
     const ddraw = built('DDRAW.dll', ()=>createDirectDrawSeam({
         publisher, memory, screen, gdi, present, flipQueued, callGuest, currentThread, scratch,
-        scratches,
+        scratches, privateHeap,
         aroundCall: call=>d3d7().aroundDevices(call),
         now, schedule, refresh,
         extraInterfaces: [d3d7().interface, ...d3dLegacy().interfaces],

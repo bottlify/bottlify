@@ -255,7 +255,7 @@ test('the scan keeps what follows a call and drops pointers to data and to funct
     code.set([0xff, 0xd0], 0x1400 - 2);
     code.set([0x8b, 0x45, 0x08, 0x90, 0x90, 0x90, 0x90], 0x1500 - 7);
     const memory = /** @type {any} */ (fixture.memory);
-    memory.readBytes = (/** @type {number} */ address, /** @type {number} */ length)=>
+    memory.window = (/** @type {number} */ address, /** @type {number} */ length)=>
         code.subarray(address - IMAGE, address - IMAGE + length);
 
     const rendered = captureTrace(fixture).stack.join('\n');

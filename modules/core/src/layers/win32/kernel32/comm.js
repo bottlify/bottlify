@@ -125,6 +125,7 @@ export function createCommFunctions(host){
                 host.setLastError(ERROR_INVALID_PARAMETER);
                 return 0;
             }
+            // Copies: the settings change both, and they go back through the write path.
             const block = guest.snapshot(wholeAddress(dcb), DCB_SIZE);
             const times = withTimeouts && (timeouts >>> 0) !== 0
                 ? guest.snapshot(wholeAddress(timeouts), TIMEOUTS_SIZE) : null;

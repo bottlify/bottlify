@@ -2110,6 +2110,7 @@ export function createWin32Module(){
                     writeU32: (address, value)=>memory.writeU32(address, value),
                     readBytes: (address, length)=>memory.readBytes(address, length),
                     writeBytes: (address, bytes)=>memory.writeBytes(address, bytes),
+                    copyBytes: (to, from, length)=>memory.copyBytes(to, from, length),
                     fillBytes: (address, value, length)=>memory.fillBytes(address, value, length),
                     compareExchangeU32: (address, expected, value)=>
                         memory.compareExchangeU32(address, expected, value),
@@ -2562,6 +2563,8 @@ export function createWin32Module(){
             const winmm = createWinmmFunctions({
                 timers: mmTimers,
                 guest,
+                allocate: bytes=>heap.allocate(bytes),
+                free: address=>heap.free(address),
                 // A film MCI opens is played as a filter graph plays one: the
                 // same decoder, clock, window and presenter.
                 film: ()=>quartz.film(),
@@ -3609,6 +3612,8 @@ export function createWin32Module(){
                 imagePath: ()=>modules.imagePath(),
                 moduleResource: (base, type, id)=>{
                     const entry = modules.findResource?.(base, type, id) ?? null;
+                    // A copy: callers keep a resource across the guest's running,
+                    // and a view of guest pages is good only until it runs.
                     return entry ? guest.snapshot((modules.moduleBase?.(base) ?? base) + entry.rva,
                         entry.size) : null;
                 },
@@ -3669,6 +3674,7 @@ export function createWin32Module(){
                     const at = heap.allocate(count + 4);
                     try
                     {
+                        // A copy: the block is given back before the bytes are used.
                         return await callAs(thread, 'ReadFile', [input, at + 4, count, at, 0])
                             ? guest.snapshot(at + 4, memory.readU32(at)) : null;
                     }
@@ -5749,6 +5755,7 @@ export function createWin32Module(){
                         resource: (module, name, type)=>{
                             const entry = modules.findResource?.(module, type, name) ?? null;
                             const base = modules.moduleBase?.(module) ?? 0;
+                            // A copy: as moduleResource's, kept across the guest's running.
                             return entry ? guest.snapshot(base + entry.rva, entry.size) : null;
                         },
                     };

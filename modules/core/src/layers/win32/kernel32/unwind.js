@@ -327,7 +327,7 @@ export function createUnwinder(host){
      * @returns {UnwindContext | null}
      */
     const epilogue = (fn, pc, context, frameRegister)=>{
-        const code = guest.snapshot(wholeAddress(pc), 48);
+        const code = guest.view(wholeAddress(pc), 48);
         const after = copyContext(context);
         let at = 0;
         /** @param {number} offset */
@@ -441,7 +441,7 @@ export function createUnwinder(host){
         let machineFrame = false;
         for (let chained = 0; ; chained++)
         {
-            const codes = guest.snapshot(wholeAddress(info) + 4, head.count * 2 + 8);
+            const codes = guest.view(wholeAddress(info) + 4, head.count * 2 + 8);
             const slot = (/** @type {number} */ index)=>codes[index * 2] | codes[index * 2 + 1] << 8;
             const far = (/** @type {number} */ index)=>(slot(index) | slot(index + 1) << 16) >>> 0;
             const setsFrame = head.frameRegister !== 0 && Array.from({ length: head.count },

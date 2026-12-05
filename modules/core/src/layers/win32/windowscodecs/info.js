@@ -259,18 +259,17 @@ export function createInfos(kit, host, makers){
                         const caller = host.currentThread();
                         await kit.method(caller, stream, 5, [0, 0, 0, 0]);
                         const at = wholeAddress(host.heap.allocate(16));
-                        let head;
                         try
                         {
                             await kit.method(caller, stream, 3, [at, 8, at + 8]);
-                            head = guest.snapshot(at, Math.min(8, guest.u32(at + 8)));
+                            const head = guest.view(at, Math.min(8, guest.u32(at + 8)));
+                            guest.set32(out, container.patterns.some(p=>p.every((b, i)=>
+                                head[i] === b)) ? 1 : 0);
                         }
                         finally
                         {
                             host.heap.free(at);
                         }
-                        guest.set32(out, container.patterns.some(p=>p.every((b, i)=>head[i] === b))
-                            ? 1 : 0);
                         return S_OK;
                     },
                 };

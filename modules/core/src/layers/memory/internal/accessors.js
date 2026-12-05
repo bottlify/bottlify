@@ -18,6 +18,7 @@
 import { guestFault, unterminated } from './faults.js';
 import { windows1252 } from '../../../system/text.js';
 import { wholeAddress } from '../../../system/address.js';
+import { writeMade } from '../../../system/port.js';
 
 /**
  * @typedef {Object} RawMemory
@@ -331,13 +332,12 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
         // size -- is gigabytes the host would allocate only to throw away.
         regions.assert(address, length, 'write');
         holds?.writing(address, length);
-        // An executable target has the translator to tell, and the
-        // write path is what tells it. That is a guest code page rather than a
-        // heap block, so it is rare, and a buffer there costs nothing worth
-        // saving.
+        // An executable target has the translator to tell, and the write path
+        // is what tells it: a chunk at a time, never a buffer of the range (an
+        // image zeroed before it is laid out is tens of megabytes).
         if (!raw.fillData || regions.executable(address, length))
         {
-            write(address, new Uint8Array(length).fill(value & 0xff));
+            writeMade(write, address, length, chunk=>void chunk.fill(value & 0xff));
             return;
         }
         if (charge)

@@ -994,13 +994,17 @@ export function formatToString(format, varargs, readString, options = {}){
         {
             return null;
         }
-        const bytes = guest.snapshot(buffer, length);
+        const bytes = guest.view(buffer, length);
         if (!asWide)
         {
             return decode(bytes);
         }
-        const units = new Uint16Array(bytes.buffer, bytes.byteOffset, length >> 1);
-        return narrowed(String.fromCharCode(...units));
+        let text = '';
+        for (let unit = 0; unit + 1 < length; unit += 2)
+        {
+            text += String.fromCharCode(bytes[unit] | bytes[unit + 1] << 8);
+        }
+        return narrowed(text);
     };
     /** @param {number} code @param {boolean} asWide */
     const character = (code, asWide)=>{

@@ -1274,7 +1274,10 @@ export function createStreams(context){
             setU32(x + STRBUF.SEEKHIGH, 0);
             setU32(x + STRBUF.STATE, u32(x + STRBUF.STATE) & ~ALLOCATED);
         };
-        /** The text a stringbuf holds: what was written, else what can be read. */
+        /**
+         * The text a stringbuf holds: what was written, else what can be read;
+         * a copy, as the string made of it allocates before it is written.
+         */
         const textOf = (/** @type {number} */ x)=>{
             const state = u32(x + STRBUF.STATE);
             if (!(state & CONSTANT) && b.pptr(x) !== 0)
@@ -1465,6 +1468,7 @@ export function createStreams(context){
             [`?str@${STRBC}QBE?AV${STRING}2@XZ`]: thiscall(8, ([x, answer])=>strOf(x, answer)),
             [`?str@${STRBC}QAEXABV${STRING}2@@Z`]: thiscall(8, ([x, text])=>setStr(x, text)),
             [`?_Init@${STRBC}IAEXPB${E}IH@Z`]: thiscall(16, ([x, at, count, state])=>{
+                // A copy: the buffer it is put in is allocated after it is read.
                 initString(x, (count >>> 0) === 0 ? new Uint8Array(0)
                     : guest.snapshot(at, (count >>> 0) * unit), state);
                 return 0;
