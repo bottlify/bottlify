@@ -147,6 +147,7 @@ export function createRegionMap(){
          * may still reach.
          *
          * @param {string} name
+         * @returns {Region} the region given back
          */
         unregister(name){
             const at = regions.findIndex(candidate=>candidate.name === name);
@@ -154,11 +155,19 @@ export function createRegionMap(){
             {
                 throw new Error(`No region named "${name}"`);
             }
-            regions.splice(at, 1);
+            const [gone] = regions.splice(at, 1);
             mostRecent = undefined;
             secondMostRecent = undefined;
             table.version++;
+            return gone;
         },
+
+        /**
+         * Whether a region lies anywhere in [base, base + size).
+         *
+         * @param {number} base @param {number} size
+         */
+        occupied: (base, size)=>size > 0 && overlapping(base, size) !== undefined,
 
         /**
          * Changes what a region permits, the way VirtualProtect does.

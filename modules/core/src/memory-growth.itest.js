@@ -82,8 +82,9 @@ test('a process\'s memory holds what the program commits, not its whole RAM',
             0x6a, 0, 0xff, 0x15, ...u32(iat('ExitProcess')),
             ...failing(iat),
         ]) });
+        // The growing memory's own (`cpu.space` false): a space's memory is its RAM.
         const app = await createApp({ executable, imagePath: 'C:\\App\\commit.exe',
-            memorySize: ram });
+            memorySize: ram, cpu: { space: false } });
         t.after(()=>app.dispose());
         assert.equal(await app.run({ timeoutMs: 60_000 }), 0, 'every commit given and written');
         assert.equal(made.length, 1);
@@ -313,7 +314,7 @@ for (const eager of [false, true])
             ...failing(iat),
         ]) });
         const app = await createApp({ executable, imagePath: 'C:\\App\\eight.exe',
-            memorySize: ram, cpu: { cores: 8, eager } });
+            memorySize: ram, cpu: { cores: 8, eager, space: false } });
         t.after(()=>app.dispose());
         assert.equal(await app.run({ timeoutMs: 60_000 }), 0, 'committed and written');
         assert.equal(made.length, 1);

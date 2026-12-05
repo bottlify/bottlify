@@ -288,12 +288,15 @@ export const WRAP_SLACK = 2 * PAGE;
  *
  * @param {{ ramSize: number, hashSlots?: number, processors?: number,
  *     ramBase?: number, bits?: 32 | 64, tablesAt?: number, ramFloor?: number,
- *     window?: number, codeBase?: number, far?: number }} options
+ *     window?: number, codeBase?: number, far?: number, stateAt?: number }} options
  *     `hashSlots`: the entry hash's, a power of two (`Tables.HASH_SLOTS` unless given);
  *     `processors`: the process's executors, which `cpuid` says the machine has --
  *     a field only past one, so one processor's layout, and its translations, are
  *     what they were;
  *     `ramBase`: `PAGE` (the default) or 0;
+ *     `stateAt`: with `ramBase` 0, where the state page lies, a multiple of `PAGE`, the
+ *     tables a page past it unless `tablesAt` says: a process's own range of frames of a
+ *     RAM its guest's addresses reach through the frame table, its space all the guest's;
  *     `bits`: 64 for long mode's state block (`longLayout`);
  *     `tablesAt`: where the tables lie, a multiple of `PAGE`, when not past RAM -- inside
  *     the guest's space, in a range the host keeps from it, so the memory need not reach
@@ -310,8 +313,14 @@ export const WRAP_SLACK = 2 * PAGE;
  * @returns {import('../../../core/src/layers/cpu/engine.js').StateLayout}
  */
 export function ownLayout({ ramSize, hashSlots = Tables.HASH_SLOTS, processors = 1,
-    ramBase = PAGE, bits = 32, tablesAt, ramFloor, window = WINDOW, codeBase = 0, far })
+    ramBase = PAGE, bits = 32, tablesAt, ramFloor, window = WINDOW, codeBase = 0, far, stateAt })
 {
+    if (stateAt !== undefined && (bits !== 32 || ramBase !== 0 || ramFloor !== undefined
+        || stateAt % PAGE !== 0 || stateAt < 0))
+    {
+        throw new Error(`cork: a state page at ${stateAt}, not a page of a 32-bit layout whose`
+            + ' RAM is at 0 and does not grow');
+    }
     if (far !== undefined && (bits !== 64 || far % 4096 !== 0 || far <= 0))
     {
         throw new Error(`cork: a far table at ${far}, not on a page of a long mode layout`);
@@ -345,7 +354,7 @@ export function ownLayout({ ramSize, hashSlots = Tables.HASH_SLOTS, processors =
     {
         throw new Error(`cork: guest RAM at ${ramBase}, not at 0 or one page in`);
     }
-    const state = ramBase === 0 ? LOW_STATE : 0;
+    const state = stateAt ?? (ramBase === 0 ? LOW_STATE : 0);
     if (bits === 64)
     {
         if (processors > 1 && window !== WINDOW)
@@ -393,7 +402,7 @@ export function ownLayout({ ramSize, hashSlots = Tables.HASH_SLOTS, processors =
         stackRoom: state + 504,
         // Past the state block, so a thread switch does not carry it.
         nanFirst: state + 1024,
-        tables: tablesAt ?? ramBase + ramSize,
+        tables: tablesAt ?? (stateAt === undefined ? ramBase + ramSize : stateAt + PAGE),
         ...ramFloor === undefined ? {} : { ramFloor, wrap: state + WRAP_WORD },
         // The entry hash's slot is the top bits of eip times the golden ratio,
         // as many as the hash has slots for.
@@ -416,6 +425,7 @@ export function ownLayout({ ramSize, hashSlots = Tables.HASH_SLOTS, processors =
         ...processors > 1
             ? { processors, processor: 0, interrupt: state + 2048, apic: state + 2052,
                 lockWord: state + 2056, epoch: state + 2060 } : {},
+        ...stateAt === undefined ? {} : { place: stateAt },
     };
     return { ...fields, id: layoutId(fields) };
 }
@@ -994,6 +1004,54 @@ export function sharedLayout(layout){
     fields.mmu = mmuAt(layout);
     fields.tables = 0;
     fields.shared = true;
+    return /** @type {any} */ ({ ...fields, id: layoutId(fields) });
+}
+
+/** The fields an executor's layout names in its process's range, past the state fields. */
+const RANGE_FIELDS = Object.freeze(['tables', 'wrap', 'lockWord', 'far', 'pageFlags',
+    'codeRanges', 'used', 'mmu']);
+
+/**
+ * The layout a process's translations are made for: `layout` with its process's range
+ * (`place`) moved `by` towards 0 - the whole way unless told - and marked `placed`. A
+ * translation made for it writes each address in the range as one to be moved
+ * (`emit/bases.js`), and is moved where the range lies as it is loaded (`withRangeAt`):
+ * its bytes, its key and its kept functions are the same wherever the process's range
+ * lies, in any run. A layout with no range is given back as it is.
+ *
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @param {number} [by]  a test's, to make one marked but where it is (0)
+ * @returns {import('../../../core/src/layers/cpu/engine.js').StateLayout}
+ */
+export function placedLayout(layout, by = layout.place){
+    const place = layout.place;
+    if (place === undefined || by === undefined)
+    {
+        return layout;
+    }
+    if (layout.placed === true)
+    {
+        throw new Error('layout: a placed layout placed again');
+    }
+    /** @type {Record<string, any>} */
+    const fields = { ...layout };
+    delete fields.id;
+    // A shared layout's state fields and tables are offsets from the instance's bases.
+    for (const name of layout.shared === true ? RANGE_FIELDS.slice(1)
+        : [...STATE_FIELDS, ...RANGE_FIELDS])
+    {
+        const at = fields[name];
+        if (typeof at === 'number' && (name !== 'gsBase' || at >= 0))
+        {
+            if (at < place)
+            {
+                throw new Error(`layout: ${name} at ${at}, before its process's range at ${place}`);
+            }
+            fields[name] = at - by;
+        }
+    }
+    fields.place = place - by;
+    fields.placed = true;
     return /** @type {any} */ ({ ...fields, id: layoutId(fields) });
 }
 

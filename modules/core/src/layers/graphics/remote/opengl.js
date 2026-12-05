@@ -54,9 +54,11 @@ export const glReadsAs = name=>(
  * @param {import('../opengl/root.js').OpenglRootServices} services
  * @param {import('./replay.js').Transport} transport
  * @param {{ fence: SharedArrayBuffer, pages: import('./fence.js').PageHold,
- *     waitUntil?: (fence: Int32Array, number: number, deadline: number) => boolean } | null}
+ *     waitUntil?: (fence: Int32Array, number: number, deadline: number) => boolean,
+ *     placed?: (address: number, length: number) => number } | null}
  *     [lending]  where the played side reads the program's memory in place: the fence it
- *     publishes, and the memory layer's hold of pages from the program's writes. The
+ *     publishes, the memory layer's hold of pages from the program's writes, and where a
+ *     span lies whole in the memory the played side reads (`placeOf`). The
  *     texels a call reads are then lent rather than copied into the batch
  * @returns {any}
  */
@@ -99,7 +101,7 @@ export function recordedOpengl(factory, services, transport, lending = null){
         answers: ANSWERED,
         readsAs: glReadsAs,
         locker: lending && createLocker({ fence: lending.fence, pages: lending.pages,
-            flush: flushOf(transport), waitUntil: lending.waitUntil }),
+            flush: flushOf(transport), waitUntil: lending.waitUntil, placed: lending.placed }),
         // Texels and buffer data: what a program hands over once and rarely
         // writes again before the next frame. Not the client arrays a draw
         // reaches, which it writes every frame and would wait on each time.

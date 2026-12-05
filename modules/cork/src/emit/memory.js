@@ -23,14 +23,14 @@ import { registerLocal } from './width.js';
 import { Body, EMPTY, ValType } from '../wasm/encoder.js';
 import { DF } from '../decode/table.js';
 import { isX87Opcode } from '../decode/decoder.js';
-import { FAR as FAR_SPACE, Tables, codeRangesAt, farBase, mmuAt, pageFlagsAt, windowBits,
-    wrappedAddress } from '../runtime/layout.js';
+import { FAR as FAR_SPACE, Tables, farBase, windowBits, wrappedAddress }
+    from '../runtime/layout.js';
 
 export { wrappedAddress };
 import { PageFlag, STORE_FLAGS } from '../runtime/pages.js';
 import { I32, I64 } from './flags.js';
 import { Exit, Local } from './region.js';
-import { atTables } from './bases.js';
+import { atTables, codeRangesAt, mmuAt, offsetPast, pageFlagsAt } from './bases.js';
 
 /** @typedef {import('./region.js').RegionEmitter} E */
 
@@ -189,11 +189,14 @@ export function wrapsRead(e, store){
  * load's offset otherwise, which an x86-64 load takes into its address for
  * nothing (V8 14.6: a store's test 6 instructions with the `or`, 5 without).
  *
- * @param {E} e @param {number} table @param {'i32_8u' | 'i32_16u'} type
+ * @param {E} e @param {number | import('../wasm/encoder.js').Placed} table
+ * @param {'i32_8u' | 'i32_16u'} type
  */
 function loadFlags(e, table, type){
     const { b } = e;
-    if ((table & 0xfffff) === 0 && e.context.features?.armHost === true)
+    // A placed table's real address is not known as the code is made.
+    if (typeof table === 'number' && (table & 0xfffff) === 0
+        && e.context.features?.armHost === true)
     {
         return b.i32const(table | 0).op(I32.or).load(type, { offset: 0 });
     }
@@ -588,7 +591,8 @@ export function addCodeHitHelper(m, layout, shared = false){
         .i32const(0xfff >>> Tables.CODE_GRANULE_SHIFT).op(I32.and).localSet(2);
     b.localGet(2).localGet(1).i32const(1).op(I32.shl).load('i32_8u', { offset: ranges })
         .op(I32.geU);
-    b.localGet(2).localGet(1).i32const(1).op(I32.shl).load('i32_8u', { offset: ranges + 1 })
+    b.localGet(2).localGet(1).i32const(1).op(I32.shl)
+        .load('i32_8u', { offset: offsetPast(ranges, 1) })
         .op(I32.ltU);
     b.op(I32.and);
     return m.function(type, [ValType.i32, ValType.i32, ValType.i32], b);
@@ -2156,7 +2160,7 @@ export function emitGroupChecks(e, checks, at = -1){
         // code lies while the module is loose: neither a fault nor a code
         // store to find. The esp of a guest that moved it elsewhere goes
         // unwatched, which the runtime's `noteStack` accepts.
-        checks = checks.filter(group=>group.base !== 4 || group.index >= 0);
+        checks = checks.filter(group=>!looseStackGroup(e, group));
         if (checks.length === 0)
         {
             return;
@@ -2718,6 +2722,20 @@ export function emitStreamWindow(e, streams, turns, forward = false, ranges = []
 }
 
 /**
+ * Whether a group is a window off esp alone in a loose module: one checked nowhere, whose
+ * accesses add the stack's delta. A window a block's entry tests again is judged by the
+ * group it stands for (`origin`), whose accesses add that group's delta: by the register
+ * holding its value at the entry, a window off a register moved into esp (an `alloca`)
+ * would go unchecked there, its delta loaded on no way in.
+ *
+ * @param {E} e @param {Group} window
+ */
+const looseStackGroup = (e, window)=>{
+    const group = window.origin ?? window;
+    return e.context.looseStacks === true && group.base === 4 && group.index < 0;
+};
+
+/**
  * An access the block's plan took into a group: nothing to emit, the group's
  * check having covered it. Answers false for an access outside the plan.
  *
@@ -2739,7 +2757,11 @@ function planned(e, size, store){
     plan.used = true;
     // The group's frame, found at its check: this access adds its delta. Its local
     // was made at the check, before the instruction: none is made in the middle of one.
-    if (e.frames !== null && plan.group !== null)
+    // A window off esp in a loose module is checked nowhere (`emitGroupChecks`), so its
+    // delta is loaded on no way into its block: an access through esp itself adds the
+    // stack's (`armStack`, its caller's), any other finds its own frame - a register the
+    // plan takes for esp moved may hold anything on another way into the block.
+    if (e.frames !== null && plan.group !== null && !looseStackGroup(e, plan.group))
     {
         e.frames.armed = e.frameDeltas.get(plan.group) ?? -1;
     }
@@ -2790,8 +2812,19 @@ function seamExit(e, size, counted){
  * @param {E} e @param {Stream} stream @param {number} width
  */
 function streamFrame(e, stream, width){
+    if (width > FRAME_REACH)
+    {
+        throw new Error(`emit: a stream window of ${width} bytes, past what one frame's entry`
+            + ' vouches for');
+    }
     checkedWindow(e, width, e.frameDelta(stream));
 }
+
+/**
+ * The widest window one frame table entry vouches for (`checkedWindow`): its frame and,
+ * where the entry has no SEAM, the next one, which a window no wider than a frame reaches.
+ */
+export const FRAME_REACH = 0x10000;
 
 /** @param {E} e @param {number} width */
 function framesApart(e, width){

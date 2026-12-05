@@ -18,6 +18,7 @@
  * it (Cellar's bell), so the played side notifies only when one sleeps.
  */
 
+import { placeOf } from './lending.js';
 import { deadlineOf, wake, waitFor } from '@bottlify/cellar';
 import { waitAnswering } from '../../../system/answering-waits.js';
 
@@ -68,6 +69,9 @@ export const createFenceBuffer = ()=>new SharedArrayBuffer(8);
  *     waits until the fence reaches `number` or the deadline passes: whether it did.
  *     A test whose played side runs on its own thread plays it here
  * @param {number} [options.least]  `LEND_PAGES_LEAST`
+ * @param {(address: number, length: number) => number} [options.placed]  where a span lies
+ *     whole in the RAM the played side reads, or -1 (`lending.js` `placeOf`): a span in
+ *     frames apart is not lent
  * @returns {Locker}
  *
  * @typedef {Object} Locker
@@ -80,7 +84,8 @@ export const createFenceBuffer = ()=>new SharedArrayBuffer(8);
  *     timedOut: number }} diagnostics
  */
 export function createLocker(options){
-    const { fence, pages, flush, waitUntil = waitFence, least = LEND_PAGES_LEAST } = options;
+    const { fence, pages, flush, waitUntil = waitFence, least = LEND_PAGES_LEAST,
+        placed = address=>address } = options;
     const words = new Int32Array(fence);
     let issued = Atomics.load(words, 0);
     const counts = { lent: 0, lentBytes: 0, waited: 0, waitedMs: 0, timedOut: 0 };
@@ -88,7 +93,7 @@ export function createLocker(options){
         lend(address, length){
             const first = Math.ceil(address / 4096) * 4096;
             const end = Math.floor((address + length) / 4096) * 4096;
-            if (end - first < least)
+            if (end - first < least || placed(first, end - first) < 0)
             {
                 return null;
             }
@@ -150,21 +155,24 @@ const waitFence = (words, number, deadline)=>waitAnswering(until=>{
  * @param {SharedArrayBuffer} options.fence
  * @param {Uint8Array | (() => Uint8Array)} options.memory  the guest's RAM, or what
  *     answers it as it is now (a memory that grows)
+ * @param {number} [options.frames]  the frame table's place in its buffer (`placeOf`)
  * @returns {{ view: (address: number, length: number) => Uint8Array,
  *     played: (number: number) => void }}
  */
-export function createFenceReader({ fence, memory }){
+export function createFenceReader({ fence, memory, frames = -1 }){
     const words = new Int32Array(fence);
     const ram = typeof memory === 'function' ? memory : ()=>memory;
     return {
         view(address, length){
             const bytes = ram();
-            if (address < 0 || address + length > bytes.length)
+            // Where the lender found it whole (`placeOf`): the frame table holds while lent.
+            const at = placeOf(bytes, frames, 0, address, length);
+            if (at < 0 || at + length > bytes.length)
             {
                 throw new Error(`remote: a lend of ${length} bytes at 0x${address.toString(16)}`
                     + ` past the guest's memory (${bytes.length} bytes)`);
             }
-            return bytes.subarray(address, address + length);
+            return bytes.subarray(at, at + length);
         },
         played(number){
             if (number - Atomics.load(words, 0) > 0)

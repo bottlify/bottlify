@@ -33,6 +33,7 @@
 import { LONG_WIDE, registerLocal } from './width.js';
 import { CF, ZF } from '../decode/table.js';
 import { EMPTY } from '../wasm/encoder.js';
+import { lockWordAt } from './bases.js';
 import { I32, Kind } from './flags.js';
 import { Local } from './region.js';
 import { checkAccess, noteStore, ramAt, windowAddress } from './memory.js';
@@ -130,7 +131,7 @@ function swapLoop(e, size, old, next){
  */
 export function lockHeld(e, body){
     const { b } = e;
-    const at = /** @type {{ lockWord?: number }} */ (e.layout).lockWord;
+    const at = lockWordAt(e.layout);
     if (at === undefined)
     {
         body();

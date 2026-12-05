@@ -19,29 +19,36 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createTestMachine } from './machine.js';
+import { mmuAt, usedAt, usedSlot } from '../runtime/layout.js';
 import { CORPUS_LAYOUT, judgeAll, loadX86Corpus, outcomeOf, placeCase } from './x86-corpus.js';
 
 const ONLY = new RegExp(process.env.CORPUS_ONLY ?? '', 'i');
+
+/** Where a placed machine's process's range lies: past its RAM, and what lies between. */
+const RANGE_AT = 4 << 20;
 
 /**
  * One part of the corpus: the cases whose index is `part` modulo `of`.
  *
  * @param {number} part @param {number} of
- * @param {{ executor?: number, shared?: boolean, growing?: boolean, atomic?: boolean }} [where]
+ * @param {{ executor?: number, shared?: boolean, growing?: boolean, atomic?: boolean,
+ *     placed?: boolean }} [where]
  *     the executor of a shared memory the machine is: its state and tables past the
  *     first's, as for every executor of a process but the first; shared: the code
  *     translated for the process's shared layout, run with this executor's bases; growing:
  *     a memory that grows (`ownLayout`'s `ramFloor`), its tables inside the RAM past the
  *     cases' pages, holding the RAM up to them; atomic: the regions in the atomic variant,
- *     as every executor of a process with more than one runs them
+ *     as every executor of a process with more than one runs them; placed: the process's
+ *     state and tables in a range of their own past the RAM, the code made for it at 0 and
+ *     moved there as it is loaded (`placedLayout`)
  */
 export function testTranslatedCorpus(part, of,
-    { executor = 0, shared = false, growing = false, atomic = false } = {})
+    { executor = 0, shared = false, growing = false, atomic = false, placed = false } = {})
 {
     test(`translated code leaves what the processor left, on every case it translates in full`
         + ` (part ${part + 1} of ${of}${executor > 0 ? `, executor ${executor}` : ''}`
         + `${shared ? ', the shared layout' : ''}${growing ? ', a growing memory' : ''}`
-        + `${atomic ? ', atomic' : ''})`,
+        + `${atomic ? ', atomic' : ''}${placed ? ', the range of its process moved' : ''})`,
     ()=>{
         const cases = loadX86Corpus()
             .filter((one, index)=>index % of === part && ONLY.test(one.name));
@@ -50,11 +57,26 @@ export function testTranslatedCorpus(part, of,
             // Judged against the hardware, so exact where the fast default is not.
             const m = createTestMachine({ ramSize: growing ? 64 << 20 : 2 << 20, precise: true,
                 executor, shared, atomic, processors: shared ? Math.max(2, executor + 1) : 1,
+                ...placed ? { rangeAt: RANGE_AT } : {},
                 ...growing ? { hashSlots: 1 << 12, growing: { tablesAt: 2 << 20, floor: 8 << 20 } }
                     : {} });
             const view = new DataView(m.memory.buffer);
+            if (placed)
+            {
+                // Where code made for the range at 0 reaches it unmoved - the state, the
+                // page flags below the case's code, the first frames' entries - all ones:
+                // a field wrong, a page closed, a frame elsewhere.
+                const bytes = new Uint8Array(m.memory.buffer);
+                bytes.fill(0xff, 0, CORPUS_LAYOUT.CODE_AT);
+                const frames = mmuAt(m.layout) - RANGE_AT;
+                bytes.fill(0xff, frames, frames + 4096);
+            }
             placeCase(view, m.layout, one);
             const exit = m.runProgram(CORPUS_LAYOUT.CODE_AT, { budget: 100_000 });
+            // The region entered marks itself where the process's range is.
+            assert.ok(!placed || exit.kind === -2 || exit.kind === -1
+                || view.getUint8(usedAt(m.layout) + usedSlot(CORPUS_LAYOUT.CODE_AT)) === 1,
+            `${one.name}: entered, marked where the range lies`);
             if (exit.kind === -2 || exit.kind === -1)
             {
                 if (exit.unsupported.size > 0)

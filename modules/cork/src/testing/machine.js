@@ -12,14 +12,14 @@
  */
 
 import { formRegion } from '../region.js';
-import { ModuleBuilder } from '../wasm/encoder.js';
+import { ModuleBuilder, withRangeAt } from '../wasm/encoder.js';
 import { features } from '../wasm/features.js';
 import {
     TIER_SLOT, emitRegion, enterRegion, finishModule, prepareModule, mathImports,
 } from '../emit/region.js';
 import { buildHelpersModule } from '../emit/helpers.js';
 import { PAGE, Tables, apicWord, basesOf, closeFramesPastRam, executorBytes, executorLayout,
-    ownLayout, pagesFor, sharedLayout, tablesSize } from '../runtime/layout.js';
+    ownLayout, pagesFor, placedLayout, sharedLayout, tablesSize } from '../runtime/layout.js';
 import { PageFlag, createPageTable } from '../runtime/pages.js';
 import { ANY_TOP, createEntries } from '../runtime/entries.js';
 import { SHAPE, isX87 } from '../emit/x87.js';
@@ -35,7 +35,8 @@ const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
  *     leaveOut?: string[], precise?: boolean,
  *     resume?: boolean, looseStacks?: boolean, executor?: number, hashSlots?: number,
  *     processors?: number, shared?: boolean, growing?: { floor: number, tablesAt: number },
- *     atomic?: boolean, features?: Partial<import('../wasm/features.js').Features> }} [given]
+ *     atomic?: boolean, features?: Partial<import('../wasm/features.js').Features>,
+ *     rangeAt?: number }} [given]
  *     trapPort: `out dx, eax` to it calls
  *     `trap` from inside the region (answering 1 when it moved EIP), as under a host with
  *     a call channel; without `trap`, one that answers 0; precise: nothing relaxed -- on
@@ -52,24 +53,27 @@ const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
  *     a memory that grows (`ownLayout`'s `ramFloor`), its RAM at 0 with the tables inside it
  *     at `tablesAt`, holding `floor` bytes of it and every page past them closed; atomic:
  *     the regions in the atomic variant (`prepareModule`), as a process whose threads run on
- *     more than one executor translates them
+ *     more than one executor translates them; rangeAt: the process's own range there, past
+ *     its RAM at 0 (`ownLayout`'s `stateAt`), its regions made for it at 0 and moved there
+ *     as they are loaded (`placedLayout`)
  */
 export function createTestMachine(given = {}){
     const { ramSize = 1 << 20, trapPort, trap, rdtsc, leaveOut = [],
         precise = true, resume = false, looseStacks = false, executor = 0, shared = false,
-        atomic = false } = given;
+        atomic = false, rangeAt } = given;
     // A small entry hash: a test's program has few block starts, and a machine
     // per test zeroing the engine's default would be most of the suite's time.
     const growing = given.growing;
     const first = ownLayout({ ramSize, hashSlots: given.hashSlots ?? 1 << 16,
         processors: given.processors ?? 1, ...growing === undefined ? {}
-            : { ramBase: 0, tablesAt: growing.tablesAt, ramFloor: growing.floor } });
+            : { ramBase: 0, tablesAt: growing.tablesAt, ramFloor: growing.floor },
+        ...rangeAt === undefined ? {} : { ramBase: 0, stateAt: rangeAt } });
     const firstPages = pagesFor(first, tablesSize(first));
     const layout = executor === 0 ? first
         : executorLayout(first, firstPages * PAGE + (executor - 1) * executorBytes(first),
             executor);
     // What regions are translated for, and the two globals that place them here.
-    const emitLayout = shared ? sharedLayout(first) : layout;
+    const emitLayout = placedLayout(shared ? sharedLayout(first) : layout);
     const bases = shared ? Object.fromEntries(Object.entries(basesOf(layout)).map(([name, value])=>
         [name, new WebAssembly.Global({ value: 'i32', mutable: false }, value)])) : {};
     const memory = new WebAssembly.Memory({
@@ -204,11 +208,9 @@ export function createTestMachine(given = {}){
             finishModule(context, [translation.functionIndex]);
             m.exportFunction('region', translation.functionIndex);
             const built = m.toBytes();
-            if (!WebAssembly.validate(built))
-            {
-                new WebAssembly.Module(built); // throws with the engine's message
-            }
-            const instance = new WebAssembly.Instance(new WebAssembly.Module(built), {
+            const compiled = withRangeAt(built, rangeAt ?? 0,
+                moved=>new WebAssembly.Module(moved)); // throws with the engine's message
+            const instance = new WebAssembly.Instance(compiled, {
                 env: {
                     memory, ...mathImports(), ...helperImports(), ...(table ? { table } : {}),
                     trap: trap ?? (()=>0),

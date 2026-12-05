@@ -963,7 +963,7 @@ export function createGraphicsModule(){
                     waitUntil: config?.waitUntil,
                     guest: services.guest,
                     // A context's command ring read where it lies.
-                    sharedMemory: services.sharedMemory,
+                    sharedMemory: services.sharedMemory, placedRun: services.placedRun,
                     screen: ()=>services.screen,
                     // With a device, contexts draw on it through the one backend
                     // and claim their pictures with the presenter; without one

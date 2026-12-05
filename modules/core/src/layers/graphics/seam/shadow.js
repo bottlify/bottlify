@@ -206,8 +206,10 @@ export function createCommandReader(deps){
      */
     const ram = deps.shared?.() ?? null;
     // Where the block and the ring lie in that RAM: each whole, or read through the memory.
-    const blockAt = deps.placedRun?.(block, SHADOW.SIZE) ?? block;
-    const ringAt = deps.placedRun?.(ring, bytes) ?? ring;
+    // Told nothing of where they lie, they are read through it: a guest address is no
+    // place in the RAM where the frame table puts frames elsewhere.
+    const blockAt = deps.placedRun?.(block, SHADOW.SIZE) ?? -1;
+    const ringAt = deps.placedRun?.(ring, bytes) ?? -1;
     const inPlace = ram !== null && (ram.byteOffset & 3) === 0 && blockAt >= 0 && ringAt >= 0
         && ram.byteLength >= Math.max(blockAt + SHADOW.SIZE, ringAt + bytes);
     const ramWords = inPlace ? new Int32Array(ram.buffer, ram.byteOffset, ram.byteLength >>> 2)

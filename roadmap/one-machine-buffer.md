@@ -112,30 +112,107 @@ Calls between the guest and our Windows stay as they are: a guest-to-host call r
 bytes in place through the guest port (K4); no copy is needed for that, only for what a device must
 hold (the GPU's own textures).
 
-## One RAM for the run (plan, no code; 2026-12-04)
+## The machine in Cellar (plan, stage 1 done for one process; 2026-12-04)
 
-Weighed (Doom 3's demo in play, the stand, 180 s, `--watch-buffers`, worker heaps): the guest
-memory 512 MiB (the guest given 234 of it); the run cache 260 MiB, a memory of its own beside it,
-full (1 188 bodies refused at its 224 MiB); worker heaps 392 MB allocated (the engine's worker 179,
-executors 94 and 8, translators 47 and 51, graphics 13); the GPU process 265 MB private; the tab
-account's `engine` 570 MB is a sum of constants (`RUN_ENGINE_BYTES` and per-process shares), not a
-measurement. The renderer's private bytes were not caught (not recorded).
+The owner's direction (2026-12-04): Cellar is the module that keeps data hot and cold; what we
+have moves into it. First the guest machine with its RAM; then the page file inside Cellar, which
+handles hot and cold from within; in the end core's memory layer is Cellar. Answered the same day
+(owner questions 13, 14): a process's tables take frames of the bottle's one memory like anything
+else, no fixed number of slots, and a process with no room waits `machineWaitMs` and fails to
+start as one with no commit does; a process holds the frames it was given, the machine's limit
+the RAM's frames. Cellar's part goes to its `dev` branch (1.3), core takes it by its range.
 
-The MMU gives the shape: one memory for the run holds the RAM (the bottle) and, past it, each
-process's tables (frame table, page flags, entry hash, executors' states); a process's layout
-points at its own tables, as an executor's already does. One allocator hands out the RAM's frames
-to every process's frame table and to the run's own bodies, so a cache body, a ring and a page of
-the program are the same kind of thing and fit one limit.
+Cellar 1.2 has the mechanisms already, and stages 1-2 are built on them, not on new ones
+(coordinator, 2026-12-04): `openKeeper({ memory })` takes an arena or the host's own `{ memory,
+take, give }` and puts the keeper's index, every body and its account in that memory;
+`keeper.shared` hands each thread the memory and the index's root; `evict` writes pages to the
+disk from where they lie and frees their memory, `restore` reads them back in place, `drop`
+forgets a freed page and its copy; `segmentAlign` starts every segment on a frame the host names,
+so a body maps into a program's pages through the frame table. Where Cellar does not fit what core
+needs, Cellar itself changes (dev, 1.3, with its tests), never a wrapper or a private mechanism in
+core around it (owner, 2026-12-04: «Менять cellar можно - хакать вокруг не надо»). The first such
+change: one memory's page account, shared by every thread (`openPages`, and `pageArena` for a
+keeper on those pages) - core's `frames.js` was a private one beside Cellar's arena, and goes.
 
-1. One frame allocator over a given RAM (cpu layer): today each process backs its own frames
-   (`backsByFrame`); the run's allocator in shared memory, frames given back after the quiet
-   (`afterQuiet`). Test: two hosts in one memory, a frame never given twice.
-2. Processes in one memory: each process's tables at an offset the run gives (`tablesAt`), the run's
-   memory handed to every process (`given`); spare memories go.
-3. The run cache on the RAM: the keeper opened on an arena of the RAM's frames; its own memory and
-   224 MiB ceiling go, the machine's account limit is the RAM.
-4. Rings, links, journals, tables (step 5 above) take frames from the same allocator.
-Not in it: a wide window's memory64 RAM (64-bit) stays its own memory for now.
+The measure is the process walk of the renderer (committed and resident private bytes by
+allocation). On mmu (Doom 3's demo in play, the stand at ~300 s, measured by the coordinator):
+renderer 1 979 MB committed / ~1 450 resident; the guest memory 512 / 260; Cellar's own memory
+278 / 230. One memory the bottle's size in place of the two is the target; how much of the
+renderer's figure that is, past the second memory's 278 / 230, is not measured.
+
+Done before this direction, kept (they are the MMU's either way): frames given back after the
+quiet (mmu.md B2); the space the 32-bit default (B7's first half); executor 0's state page and
+tables out of the guest's space (`ownLayout`'s `stateAt`); one account of the RAM's frames
+shared by every process and executor over one memory (`ramHeader`, `slotAt`, `takeRun`,
+`giveBackAll`; core's `frames.js`, moved into Cellar in stage 1).
+
+Stage 1 as it stands (measured 2026-12-04, Doom 3's demo in play, the stand `run.ps1` at ~306 s,
+one run each, this VM, hardware adapter; renderer private commit / working set, MB):
+
+| | stand (2 GiB bottle) | 512 MB bottle |
+| --- | --- | --- |
+| mmu cf14cb881 | 2 080 / 1 616 | 2 136 / 1 936 |
+| one-ram db6704f23 | 1 910 / 1 447 | 1 333 / 1 285 |
+| the guest memory (one-ram) | 564 committed, 2 048 reserved | 512 committed, 512 reserved |
+
+Invalidated (2026-12-04): those one-ram runs did not play. On the stand every frame was black,
+the GPU refusing them (a GL vertex buffer made 4 bytes long, `gl-buffer:1023`); in the 512 MB
+bottle the guest's heap was refused, the run's cache holding 186 MiB of the same RAM and giving
+none back. Neither was in one-ram's runs before the cache moved into the guest's memory.
+Measured again with mmu 03d33128f merged, two runs each (MB): stand 1 945 / 1 864 and
+1 729 / 1 669, still black; 512 MB 1 355 / 1 276 and 1 304 / 1 221, still refused. mmu
+03d33128f: stand 1 904 / 1 640 and 1 771 / 1 536; 512 MB 1 821 / 1 583 and 1 981 / 1 706.
+
+Fixed since (each with a test that fails before): the graphics worker wrote read-backs and
+occlusion counts, read OpenGL lends, and OpenGL's command reader read its ring, at guest
+addresses rather than where the frame table puts them; a lender kept a stale view; a view of the
+grown memory sent before a worker's root was ready was lost; a growth under a call split the
+call's record; a heap block past the virtual-memory threshold shared frames with its neighbours;
+the cache's 224 MiB budget is gone where it is guest memory (Cellar counts a paged segment
+whole), and a space's tables are the machine's. Doom 3 again, one-ram 7ef9aada9 (MB, frames in
+400 s, the end frame): stand 1 655 / 891, 260, still loading at 400 s; 2 046 / 1 944, 468, in
+the level at 1 fps (a third stand run did not start: the page did not answer); 512 MB 1 724 /
+1 554, 437, and 1 999 / 1 684, 701, both in the level at 2 fps, `losses` empty in all. The
+guest runs at a third to two thirds of mmu's instructions in the same time (26 to 57 billion
+against about 80); resident is above 1 500 MB in three of four. Not measured yet: where the time
+goes.
+
+With loose stacks on in a space (the third path fixed) and lends held to the memory the
+worker was sent, one-ram 4ba271d5d against mmu c89da1f7b (MB committed / resident, frames in
+400 s, guest instructions in 300 s; every end frame the level, `losses` empty; the machine's
+load said beside each, other agents running): 512 MB one-ram 1 561 / 1 510, 1 489, 76.2
+billion and 1 624 / 1 571, 1 575, 76.5 billion (load 8-18 %); mmu 1 905 / 1 652, 1 673, 79.0
+billion and 1 908 / 1 625, 1 593, 77.9 billion (load 5-46 %, an earlier hour). Stand one-ram
+1 859 / 1 771, 1 484, 76.4 billion (load 8 %); mmu 2 336 / 2 062, 1 207, 70.8 billion and 2 221
+/ 1 937, 1 435, 73.9 billion (load near 100 %). The guest runs as fast as mmu's; committed is
+lower in every run; resident is at or past the 1 500 MB gate (1 510 and 1 571 at 512 MB, 1 771
+on the stand).
+
+One memory in the renderer (no Cellar memory beside it): the run's guest memory, Cellar's
+`openPages` in its first page, the keeper on `pageArena` of it, the main process's frames and
+tables pages of it, growing with what is given. Frames presented in the 400 s: 1 075 against
+1 422 at 2 GiB, 1 192 against 1 755 at 512 MB, with loose stacks then off in a space; two loose
+stack paths that read elsewhere under moved frames are fixed since, and a third (a register the
+plan took for the stack, the block entered with data in it); loose stacks are on in a space.
+A process in a worker of its own runs in the run's memory too (its account of pages opened
+again there). Not yet: the page file inside Cellar (stage 2).
+
+1. **The guest machine in Cellar.** Cellar owns the run's one memory, the bottle's size; the
+   guest's RAM is its frames, given and taken through Cellar's page arena (atomic, shared by every
+   thread, in the memory's own header: `openPages`, what core's `frames.js` did). Every
+   process's frame table maps into those frames; a process's tables are a run of them (13); the
+   keeper's segments and its records are runs and ranges of the same memory, so the cache is
+   guest memory and the renderer holds no memory of Cellar's beside it. Tests first: Cellar's page
+   arena (never a page twice across threads, runs from the top, pages given once zeroed), then a
+   process and the keeper in one memory (core), then the walk: one memory, its committed bytes the
+   bottle's. Spare memories and the per-process memory go.
+2. **The page file inside Cellar.** A cold frame goes to Cellar's disk and comes back on a fault
+   (mmu.md step 8), Cellar deciding hot and cold for guest frames and cache bodies alike, under one
+   limit, the RAM.
+3. **The memory layer is Cellar.** What core's memory layer keeps (regions, accessors, holds) reads
+   and writes through Cellar's memory; the layer is a thin face over it.
+Not in it: a wide window's memory64 RAM (64-bit) stays its own memory; a 64-bit process in the
+4 GiB layout until mmu.md B5.
 
 ## Open for the owner
 

@@ -111,7 +111,8 @@ export function joinedScratches(joined){
  *         | (() => Promise<import('../layers/filesystem/internal/run-folder.js').RunFolder | null>),
  *     onTail?: (tail: import('../layers/cache/module.js').OwnerTail) => void,
  *     onLoss?: (detail: string) => void, onFull?: (reason: string) => void,
- *     sweepMs?: number, now?: () => number }} [opened]
+ *     sweepMs?: number, now?: () => number,
+ *     memory?: import('@bottlify/cellar').KeeperOptions['memory'] }} [opened]
  *     `account`: the machine's (`createRunAccount`), by default one with no limit
  *     and the cache's segments at most `budget`;
  *     `store`: the directory the origin's store is made in (`originRoot`, a
@@ -127,11 +128,14 @@ export function joinedScratches(joined){
  *     never on a timer - what a run holds then follows its calls alone, as two
  *     runs compared call by call need: a sweep between two calls changes which
  *     body leaves for room next, both answers a cache may give;
- *     `now`: the keeper's clock, for a test
+ *     `now`: the keeper's clock, for a test;
+ *     `memory`: where everything the keeper holds lies - the guest's memory, its pages
+ *     taken from the account the guest's frames are (Cellar's `pageArena`); a memory of
+ *     the keeper's own where none is given
  */
 export async function openRunCache(opened = {}){
     const { budget, store = null, runFolder = null, onTail = ()=>{}, onLoss = ()=>{},
-        onFull = ()=>{}, sweepMs = SWEEP_MS, now } = opened;
+        onFull = ()=>{}, sweepMs = SWEEP_MS, now, memory } = opened;
     /** Why the store last refused a body for room, once it has. @type {string | null} */
     let full = null;
     const onQuota = (/** @type {string} */ reason)=>{
@@ -160,6 +164,7 @@ export async function openRunCache(opened = {}){
     const open = disk=>openKeeper({
         account, controlKind: 'keeper', segmentBytes: SEGMENT_BYTES, coldAfterMs: IDLE_MS, disk,
         ...now ? { now } : {},
+        ...memory ? { memory } : {},
     });
     let letGo = ()=>{};
     /** Why a folder was given and the cache has no disk in it; null where it has one, or none was given. */
@@ -223,9 +228,10 @@ export async function openRunCache(opened = {}){
         return keeper.reserve(name, length, flags, place, writer);
     };
     // Its one memory, which every segment is a range of, listed with the caches
-    // whose bodies it holds, as named when the list is read.
+    // whose bodies it holds, as named when the list is read; a memory it was given
+    // (the guest's) is its maker's to list, under the one name it has.
     markGuest(keeper.shared.memory);
-    const unlist = heldBuffers({ layer: 'cellar', kind: 'cache',
+    const unlist = memory ? ()=>{} : heldBuffers({ layer: 'cellar', kind: 'cache',
         get purpose(){
             return `run cache (${[...spaces].sort().join(', ') || 'nothing reserved yet'})`;
         } }, ()=>[keeper.shared.memory.buffer]);

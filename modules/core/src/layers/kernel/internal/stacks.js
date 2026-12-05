@@ -94,7 +94,7 @@ export function createStackPool({ memory, base, size, limit, dirtyTo = base }){
             {
                 if (held[at].owner !== null && released(held[at].owner))
                 {
-                    memory.unregister(held[at].name);
+                    memory.release(held[at].name);
                     held.splice(at, 1);
                 }
             }

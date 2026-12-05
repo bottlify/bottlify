@@ -27,7 +27,8 @@ const layout = ownLayout({ ramSize: 16 << 20 });
 
 /** @param {number} n @returns {import('./kept.js').KeptFunction} */
 const kept = n=>({ typeIndex: n % 7, locals: [n, n + 1], body: new Uint8Array(64).fill(n & 0xff),
-    hints: [n], region: { labels: [[n, 0]], cut: [], entryTop: 0, instructions: n } });
+    hints: [n], places: [n + 2], region: { labels: [[n, 0]], cut: [], entryTop: 0,
+        instructions: n } });
 
 /**
  * A run's cache as the core holds it: a keeper, the reader on its thread, and
@@ -330,7 +331,7 @@ test('translators on threads of their own read what the writing thread keeps, ne
         }
         for (let n = 0; n < 3000; n++)
         {
-            cache.keep(`k${n}`, [n], { typeIndex: n, locals: [], hints: [],
+            cache.keep(`k${n}`, [n], { typeIndex: n, locals: [], hints: [], places: [],
                 body: new Uint8Array(200 + (n % 300)).fill(n & 0xff), region: { own: n } });
             Atomics.store(counter, 0, n + 1);
             // The writer yields between keeps, as a thread does.

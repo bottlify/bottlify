@@ -549,6 +549,8 @@ export function createCpuModule(){
                 // A space larger than the RAM (`CorkHostConfig.space`): 32-bit, each frame
                 // of it given a frame of the RAM as the guest is given it.
                 space: config?.space,
+                // With `space`, the run's guest memory, its frames pages of it (`guestMemoryOf`).
+                memory: config?.memory,
                 // A gone process's memory, taken in place of a new one where it
                 // fits (`CorkHostConfig.reused`).
                 reused: config?.reused,
@@ -871,6 +873,7 @@ export function createCpuModule(){
                         memorySize: settings.memorySize,
                         ...settings.ramLimit === undefined ? {} : { ramLimit: settings.ramLimit },
                         ...settings.space === undefined ? {} : { space: settings.space },
+                        ...settings.memory === undefined ? {} : { memory: settings.memory },
                         trapPort: settings.trapPort,
                         entryVector: settings.entryVector,
                         initialStack: settings.initialStack,
@@ -1298,6 +1301,13 @@ export function createCpuModule(){
                  * @returns {boolean}
                  */
                 back: (from, to)=>state.host?.back?.(from, to) ?? to <= settings.memorySize,
+                /**
+                 * Gives back the frames of the RAM under the whole frames of [from, to),
+                 * which nothing of the guest's holds any longer.
+                 *
+                 * @param {number} from @param {number} to
+                 */
+                unback: (from, to)=>state.host?.unback?.(from, to),
                 /**
                  * Bytes the guest was given -- a heap's reach, a commit, an image, a
                  * stack -- taken from the machine's memory (`machineMemory`); false
@@ -2210,6 +2220,8 @@ export function createCpuModule(){
                 await Promise.allSettled([...current.opening.values()]);
                 await Promise.all(current.remotes.map((/** @type {any} */ remote)=>remote.close()));
                 current.remotes = [];
+                // The RAM's frames it held go back to the run's account, its executors gone.
+                current.host?.giveBackAll?.();
                 current.bell = null;
                 current.host = null;
                 current.thunks = null;

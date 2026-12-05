@@ -11,6 +11,8 @@
  */
 export const memoryLayerAnswers = Object.freeze({
     back: ()=>true,
+    unback: ()=>{},
+    growing: ()=>false,
     charge: ()=>true,
     uncharge: ()=>{},
     pageAccess: ()=>false,

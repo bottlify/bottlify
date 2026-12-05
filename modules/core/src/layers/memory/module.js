@@ -43,6 +43,9 @@ export const MEMORY_COUNTERS = ['frameWriter', 'frameWriterBytes'];
 /** The empty answer `readBytes`/`window` give once this instance is disposed. */
 const EMPTY = new Uint8Array(0);
 
+/** A frame of the guest's space, what the RAM backs and is given back by (`roadmap/mmu.md`). */
+const FRAME = 0x10000;
+
 
 /**
  * Whether a pointer is a quadword: 8 bytes in a 64-bit process, 4 in a 32-bit
@@ -159,6 +162,20 @@ export function createMemoryModule(){
                 },
             });
             machine.onHeldPage?.((/** @type {number} */ address)=>holds.faulted(address));
+            /**
+             * Gives back the RAM under the whole frames of [from, to) (the cpu layer's
+             * `unback`), once every thread reading a page of them in place is done: a
+             * frame still lent goes to no one else.
+             *
+             * @param {number} from @param {number} to
+             */
+            const unback = (from, to)=>{
+                if (to > from)
+                {
+                    holds.writing(from, to - from, `a free of ${to - from} bytes`);
+                    machine.unback(from, to);
+                }
+            };
             state.accessors = createAccessors({
                 raw: cpu, regions: state.regions, charge: account.charge,
                 reader: state.reader, holds,
@@ -320,6 +337,27 @@ export function createMemoryModule(){
                     state.regions.unregister(name);
                     publish();
                 },
+                /**
+                 * Gives a region back for good - a gone thread's stack - and the RAM
+                 * under it with it: every frame it touched that no other region does
+                 * (the cpu layer's `unback`). `unregister` keeps the frames, for a
+                 * region registered again over the same bytes.
+                 *
+                 * @param {string} name
+                 */
+                release: name=>{
+                    if (!live())
+                    {
+                        return;
+                    }
+                    const { base, size } = state.regions.unregister(name);
+                    publish();
+                    const low = Math.floor(base / FRAME) * FRAME;
+                    const high = Math.ceil((base + size) / FRAME) * FRAME;
+                    unback(state.regions.occupied(low, base - low) ? low + FRAME : low,
+                        state.regions.occupied(base + size, high - base - size) ? high - FRAME
+                            : high);
+                },
                 /** @param {string} name @param {string} access */
                 protect: (name, access)=>{
                     if (!live())
@@ -397,6 +435,19 @@ export function createMemoryModule(){
                  * @returns {boolean}
                  */
                 back: (from, to)=>live() && /** @type {any} */ (cpu).back(from, to) === true,
+                /**
+                 * Gives back the RAM under the whole frames of [from, to), which the
+                 * guest holds no longer (the cpu layer's `unback`): a block freed, a
+                 * decommit. A page of them lent in place is read out first.
+                 *
+                 * @param {number} from @param {number} to
+                 */
+                unback: (from, to)=>{
+                    if (live())
+                    {
+                        unback(from, to);
+                    }
+                },
                 /**
                  * Bytes the guest is given -- a heap's reach past its highest, a
                  * commit, a stack -- taken from the machine's memory (the cpu

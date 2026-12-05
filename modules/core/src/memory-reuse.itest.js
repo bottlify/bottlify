@@ -221,18 +221,18 @@ function parentOf(commands){
  * @param {any} tables
  * @returns {boolean | undefined}
  */
-const memoryReused = tables=>{
+const memoryReused = (tables, key = 'memoryReused')=>{
     if (tables === null || typeof tables !== 'object')
     {
         return undefined;
     }
-    if (typeof tables.memoryReused === 'boolean')
+    if (typeof tables[key] === 'boolean')
     {
-        return tables.memoryReused;
+        return tables[key];
     }
     for (const value of Object.values(tables))
     {
-        const found = memoryReused(value);
+        const found = memoryReused(value, key);
         if (found !== undefined)
         {
             return found;
@@ -265,13 +265,16 @@ async function runChildren(commands, files, cores, concurrency = 1){
         const codes = [];
         /** @type {(boolean | undefined)[]} */
         const reused = [];
+        /** @type {(boolean | undefined)[]} */
+        const inRun = [];
         app.on('process-resumed', (/** @type {any} */ event)=>{
             codes.push(event.code >>> 0);
             reused.push(memoryReused(event.diagnostics));
+            inRun.push(memoryReused(event.diagnostics, 'inRunMemory'));
         });
         assert.equal(await app.run({ timeoutMs: 120_000 }), 0);
         assert.equal(codes.length, commands.length, 'every child ran');
-        return Object.assign(codes, { reused });
+        return Object.assign(codes, { reused, inRun });
     }
     finally
     {
@@ -302,10 +305,20 @@ for (const [seed, cores, concurrency] of /** @type {[number, number, 1 | 2][]} *
         const [, after, again] = chain;
         if (concurrency > 1)
         {
-            // A child in a worker of its own says what it ran in as it exits;
-            // one on the engine's thread is counted by spawn-children's test.
-            assert.deepEqual(chain.reused, [false, true, true],
-                'each child after the first in the memory the one before it left, across workers');
+            // A child in a worker of its own says what it ran in as it exits: the run's one
+            // memory (its frames given back zeroed, `roadmap/one-machine-buffer.md`), or -
+            // where the run has none - the memory the child before it left.
+            if (chain.inRun.includes(true))
+            {
+                assert.deepEqual(chain.inRun, [true, true, true],
+                    'each child in the one memory of the run, across workers');
+            }
+            else
+            {
+                assert.deepEqual(chain.reused, [false, true, true],
+                    'each child after the first in the memory the one before it left, across'
+                    + ' workers');
+            }
         }
         assert.equal(after, alone, 'the same reads after the writer as in a memory just made');
         assert.equal(again, alone, 'and after the reader');

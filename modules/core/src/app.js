@@ -35,7 +35,7 @@ import { jumpBytes, relocatablePrefix } from './layers/loader/internal/hooks.js'
 
 import { blockLayouts, createProcessBlocks } from './layers/win32/kernel32/teb.js';
 import { DEBUG_EVENT } from './layers/win32/kernel32/debug-events.js';
-import { listedFrom, noteBuffer, runBuffers, watchBuffers, watchingBuffers }
+import { listedFrom, noteBuffer, ownedMemory, runBuffers, watchBuffers, watchingBuffers }
     from './system/buffers.js';
 import { KUSER, KUSER_REGION, SHARED_USER_DATA, createSharedUserData, sharedPageAt }
     from './layers/win32/kernel32/shared-data.js';
@@ -59,7 +59,7 @@ import { createCallRepeats } from './call-repeats.js';
 import { withConcurrency } from './concurrency.js';
 import { SHARED_MODULE_BYTES, withHeldModules } from './layers/cpu/internal/store-link.js';
 import { runSharedCharge } from './layers/cpu/internal/cork-host.js';
-import { openAccount } from '@bottlify/cellar';
+import { openAccount, openPages, pageArena } from '@bottlify/cellar';
 import { PROGRAMS_LIBRARY, WINDOWS_DIRECTORY } from './layers/win32/programs/table.js';
 import { RUN_ONCE_ROUTINE } from './layers/win32/programs/functions.js';
 import { frameworkNeeded } from './layers/win32/mscoree/need.js';
@@ -1521,10 +1521,6 @@ async function buildApp(options){
     // committing the whole of `memorySize`. Not where the run asks for the
     // whole memory from the start (`cpu.grow` false).
     const mayGrow = options.cpu?.grow !== false;
-    // A space larger than the RAM (`AppOptions.cpu.space`): laid out as a growing
-    // memory's, its tables past the RAM rather than in it, each frame given as it is.
-    const spaced = options.cpu?.space === true && mainImage.bits !== 64
-        && programLoaded.wide === undefined;
     /** @param {number} size */
     const areaFor = size=>{
         const area = mayGrow && !spaced ? engineAreaFor({ wide: programLoaded.wide !== undefined,
@@ -1551,6 +1547,13 @@ async function buildApp(options){
     const ramLimit = Math.min(options.memorySize ?? DEFAULT_MEMORY_SIZE,
         programLoaded.wide?.ram ?? 2 ** 32);
     const largeSpace = mainImage.largeAddressAware && options.heapSize === undefined;
+    // A space larger than the RAM (`AppOptions.cpu.space`): laid out as a growing
+    // memory's, its tables past the RAM rather than in it, each frame given as it is.
+    // A 32-bit process's default where its space is 2 GiB and its RAM no more: a
+    // large-address-aware one's 4 GiB space is not laid out over frames yet
+    // (`roadmap/mmu.md` B4), nor is a RAM past 2 GiB with its tables beside it.
+    const spaced = (options.cpu?.space ?? (mayGrow && !largeSpace && ramLimit <= 2 ** 31))
+        && mainImage.bits !== 64 && programLoaded.wide === undefined;
     const askedMemory = programLoaded.wide !== undefined || spaced ? 2 ** 31
         : !mayGrow ? ramLimit
             : largeSpace ? 2 ** 32 : 2 ** 31;
@@ -3763,6 +3766,41 @@ const LONG_IMAGE_BASE = 0x00400000;
 const wideRam = window=>window - 65536;
 
 /**
+ * Whether the run's guest memory is made (`guestMemoryOf`): a space asked or not refused,
+ * a growing memory, a bottle of 2 GiB at most, shared memory there to make it of.
+ *
+ * @param {import('./app-options.js').AppOptions} options
+ */
+function guestMemoryAsked(options){
+    const bottle = options.memorySize ?? DEFAULT_MEMORY_SIZE;
+    return options.cpu?.space !== false && options.cpu?.grow !== false && bottle <= 2 ** 31
+        && typeof SharedArrayBuffer === 'function';
+}
+
+/**
+ * The run's guest memory (`roadmap/one-machine-buffer.md`): one memory the RAM's size at
+ * most, holding Cellar's account of its pages in its first page and growing as pages are
+ * given - to a process whose space is larger than its RAM (`cpu.space`), its frames and
+ * tables, and to the run's cache, its bodies. Its RAM as a 32-bit process's in a space
+ * has it (`spaced`): the bottle rounded up to a power of two, 2 GiB at most; none where
+ * the run asks no space.
+ *
+ * @param {import('./app-options.js').AppOptions} options
+ * @returns {{ memory: WebAssembly.Memory, pages: import('@bottlify/cellar').Pages } | null}
+ */
+function guestMemoryOf(options){
+    if (!guestMemoryAsked(options))
+    {
+        return null;
+    }
+    const bottle = options.memorySize ?? DEFAULT_MEMORY_SIZE;
+    const ram = 2 ** Math.ceil(Math.log2(bottle));
+    const memory = ownedMemory({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' },
+        { initial: 1, maximum: ram / 65536, shared: true });
+    return { memory, pages: openPages({ memory, at: 0, first: 1, count: ram / 65536 - 1 }) };
+}
+
+/**
  * The program's image headers, a 64-bit (PE32+) one included: one whose base
  * lies above 2 GiB is placed at `LONG_IMAGE_BASE`, which its relocations (or
  * its RIP-relative code, which needs none) allow, and every address its
@@ -3910,9 +3948,14 @@ export async function createApp(options){
     // Windows's by its RAM. The tab's is bounded only where named.
     if (options.memoryBudget === undefined)
     {
+        // A cache in the guest's memory (`guestMemoryOf`) has no budget of its own: the
+        // bottle bounds it with the guest, and the guest's need lets its cold bodies go.
+        const inGuest = !options.system && (options.guestMemory !== undefined
+            || guestMemoryAsked(options));
         const memoryBudget = createRunAccount({
             machineMemory: options.machineMemory ?? options.memorySize ?? DEFAULT_MEMORY_SIZE,
-            tabMemory: options.tabMemory, cacheBytes: options.cache?.budget });
+            tabMemory: options.tabMemory,
+            cacheBytes: options.cache?.budget ?? (inGuest ? Infinity : undefined) });
         // In a tab, the tab's own: the page, the engine's thread, the graphics
         // and translators' workers, the browser's code mapped in. Held whatever
         // the tab's limit, as it is: past it, counted and said.
@@ -4044,7 +4087,17 @@ export async function createApp(options){
     // through a reader there (`processesBeside`). A process joined to a run
     // across a link is handed the run's reader (`options.cache`).
     // Both keep what they let go of from memory in the run's own folder.
+    // Its keeper holds everything in the guest's memory (`guestMemoryOf`), its pages
+    // taken from the account the guest's frames are: the cache is guest memory.
+    // A process of the run (`system`) takes the run's memory where it was handed one.
+    const guestMemory = options.system ? options.guestMemory ?? null
+        : options.guestMemory ?? guestMemoryOf(options);
+    if (guestMemory !== null)
+    {
+        options = { ...options, guestMemory };
+    }
     const runCache = options.system ? null : await openRunCache({
+        ...guestMemory ? { memory: pageArena(guestMemory.memory, guestMemory.pages) } : {},
         store: await storeRootOf(options),
         // Opened only where the origin's store is not the cache's disk.
         runFolder: ()=>openRunFolderOf(options, events),

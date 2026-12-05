@@ -474,6 +474,10 @@ export function processesBeside(deps){
                     // read where the run keeps them.
                     windowCells: system.windows?.cells ?? null,
                     cache: { shared: joined.shared, segments: joined.segments },
+                    // The run's one memory, where it has one: the process takes its frames
+                    // and tables from its account there, not a memory of its own.
+                    runMemory: options.guestMemory ? { memory: options.guestMemory.memory,
+                        count: options.guestMemory.pages.count } : null,
                     graphics: graphics?.port1 ?? null,
                     display: display?.port2 ?? null,
                     options: {

@@ -128,7 +128,9 @@ export function placeOf(memory, frames, base, address, length){
  * @param {Object} options
  * @param {SharedArrayBuffer} options.slots
  * @param {SharedArrayBuffer} options.stash
- * @param {Uint8Array} options.memory   the guest's memory, as the played side sees it
+ * @param {Uint8Array | (() => Uint8Array)} options.memory  the guest's memory as the played
+ *     side sees it, or what answers it as it is now: a memory that grows is a longer view
+ *     after it grew, which the played side is sent before what is lent there
  * @param {number} [options.base]       the guest address of `memory`'s first byte
  * @param {number} [options.frames]     the frame table's place in its buffer (`placeOf`)
  * @param {() => number} [options.now]
@@ -138,6 +140,7 @@ export function placeOf(memory, frames, base, address, length){
 export function createLender(options){
     const { slots, stash, memory, base = 0, now = ()=>performance.now(),
         least = LEND_LEAST, frames = -1 } = options;
+    const view = typeof memory === 'function' ? memory : ()=>memory;
     const states = new Int32Array(slots);
     const stashBytes = new Uint8Array(stash);
     /** @type {number[]} */
@@ -254,8 +257,9 @@ export function createLender(options){
     return {
         least,
         lend(address, length){
-            const at = length > 0 ? placeOf(memory, frames, base, address, length) : -1;
-            if (length <= 0 || at < 0 || at + length > memory.length)
+            const seen = view();
+            const at = length > 0 ? placeOf(seen, frames, base, address, length) : -1;
+            if (length <= 0 || at < 0 || at + length > seen.length)
             {
                 return -1;
             }
@@ -299,7 +303,7 @@ export function createLender(options){
                 }
                 if (Atomics.load(states, slot * 2) === LEND.LENT)
                 {
-                    stashBytes.set(memory.subarray(entry.at, entry.at + entry.end - entry.address),
+                    stashBytes.set(view().subarray(entry.at, entry.at + entry.end - entry.address),
                         entry.stash.start);
                     Atomics.store(states, slot * 2 + 1, entry.stash.start);
                     if (Atomics.compareExchange(states, slot * 2, LEND.LENT, LEND.STASHED)

@@ -386,7 +386,7 @@ and guard state is kept and restored.
 Where it lives (the owner, 2026-12-03): virtual memory over one shared buffer is not Bottlify's
 alone, so its generic part goes to Cellar, once it has settled here. Built first in this tree as one
 module importing nothing from core: the frame table's format (`delta | SEAM | CHECK`, `mapFrame`,
-`markSeams`, the null frame), the RAM's frame account (`cpu/internal/frames.js`), quiescence
+`markSeams`, the null frame), the RAM's frame account (Cellar's `openPages`, once `cpu/internal/frames.js`), quiescence
 (`cpu/internal/quiet.js`), the page file (64 KiB slots in OPFS laid out at the bottle's start,
 `evict`/`restore` with a generation, a frame pinned during its I/O), one eviction across everything
 Cellar holds under the machine's budget, and commit charged apart from residency. Once it passes
@@ -451,6 +451,14 @@ accesses - a stand workload is almost nothing else.
 2. Frames given back: a release or a decommit (`VirtualFree`), a stack whose thread ended, an
    image unloaded gives its frames to the account after the other executors' slices (`afterQuiet`,
    step 5). A fixed RAM makes a leak of frames a failure, not a size.
+   Done (2026-12-04): the host's `unback` unmaps a frame at once and gives its RAM frame after
+   the quiet; the arena's allocator gives back the frames a freed block leaves whole (a heap
+   block, a release, a far chunk), a decommit the frames of a reservation with no page
+   committed, `memory.release` a gone thread's stack and an unloaded library; a frame with a
+   page lent in place waits for its reader first (`cork-host.test.js`: a frame given back is
+   not given again while another executor is in its slice; `heap.test.js`,
+   `memory/module.test.js`, `space.itest.js`). Not yet: a process gone (its whole memory
+   goes today).
 3. A process's size at its start: the machine charges its whole RAM when it starts; a child the
    machine has no room for waits `machineWaitMs` and then fails to start as Windows fails a
    process with no commit left. `machine-memory.itest.js` rewritten for it: a library with no room
@@ -463,6 +471,10 @@ accesses - a stand workload is almost nothing else.
    `cpu.grow`, `readThrough` (the system page an allocated frame, read-only to the guest), the
    growing memory's tests rewritten for the space or removed; docs (`configuration.md`,
    `cork.md`, the limits) in the same change.
+   First half done (2026-12-04): `cpu.space` is the default for a 32-bit program whose space
+   is 2 GiB and whose RAM is 2 GiB or less, `cpu.space: false` the growing memory; a
+   large-address-aware one keeps growing until B4. The growing memory's own tests and the
+   machine account's (`machine-memory.itest.js`, by length) name `space: false` until B3.
 
 **C. What is left of the earlier steps**
 

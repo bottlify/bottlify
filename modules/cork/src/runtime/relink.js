@@ -109,8 +109,8 @@ const isShared = buffer=>typeof SharedArrayBuffer !== 'undefined'
  */
 export function createRelink(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { codeBase, emitLayout, entries, formHere, formOptions, found, layout, ramOf, read,
-        settings, table, view } = /** @type {import('./state.js').Base} */ (state);
+    const { codeBase, emitLayout, entries, formHere, formOptions, found, layout, rangeAt, ramOf,
+        read, settings, table, view } = /** @type {import('./state.js').Base} */ (state);
     const { CALL_SITES_CAP, applyRelink, byPage, copiesWanted, counts, emitCache, emitOptions,
         finishBatch, forgetClosed, formableFrom, freeTranslator, logOf, placedLive,
         precisionFlags, precisionJob, recordAt, regions, stamp, storeVersionFor, translatorReady
@@ -831,8 +831,8 @@ export function createRelink(state){
             const pending = { id: ++rt.workerRequest, relink: chunk, store, at: performance.now(),
                 alone: true };
             translator.pending = pending;
-            translator.adapter.post({ id: pending.id, relink, layout: emitLayout, features: found,
-                options: emitOptions(), ...storeVersionFor(store) }, transfer);
+            translator.adapter.post({ id: pending.id, relink, layout: emitLayout, rangeAt,
+                features: found, options: emitOptions(), ...storeVersionFor(store) }, transfer);
             return true;
         }
         const relinkedAt = performance.now();

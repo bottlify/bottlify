@@ -184,6 +184,16 @@ const EMITTED = {
     187: 'c9454adaff9607ca',
     // The shared layout keeps the interrupt word: the process's own executor runs it too.
     188: 'b4311435203ac2fe',
+    189: 'b4311435203ac2fe',
+    190: 'fcad0097bd257155',
+    191: 'fcad0097bd257155',
+    // The same code: 192 is for a process's range made at 0 and moved as it is loaded
+    // (`placedLayout`), and a kept function's places.
+    192: 'fcad0097bd257155',
+    // A loop that only reads is cleared by its window test no further than a frame.
+    193: 'bca6c16def9e51e2',
+    // A loop that only reads tests its window again where the turns it cleared are spent.
+    194: 'cf2f97b64490d11f',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

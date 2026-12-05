@@ -26,7 +26,7 @@ import { I32, I64 } from './flags.js';
 import { Local, STATE_PARAMS } from './region.js';
 import { registerLocal } from './width.js';
 import { ramAt } from './memory.js';
-import { pageFlagsAt } from '../runtime/layout.js';
+import { pageFlagsAt } from './bases.js';
 import { PageFlag, STORE_FLAGS } from '../runtime/pages.js';
 
 /** @typedef {import('./region.js').RegionEmitter} E */
@@ -379,7 +379,8 @@ function flagsOf(e){
     const { b } = e;
     const table = pageFlagsAt(e.layout);
     b.i32const(12).op(I32.shrU);
-    if ((table & 0xfffff) === 0)
+    // A placed table's real address is not known as the code is made.
+    if (typeof table === 'number' && (table & 0xfffff) === 0)
     {
         b.i32const(table | 0).op(I32.or).load('i32_8u', { offset: 0 });
     }

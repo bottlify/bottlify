@@ -272,7 +272,7 @@ export function emitBatch(jobs, layout, features, options = {}, cache = undefine
             if (kept !== undefined)
             {
                 functionIndex = m.function(kept.typeIndex, kept.locals, kept.body,
-                    { hints: kept.hints });
+                    { hints: kept.hints, places: kept.places });
                 built = kept.region;
             }
             else
@@ -309,10 +309,10 @@ export function emitBatch(jobs, layout, features, options = {}, cache = undefine
                     && types.length === before[1] && globals.length === before[2]
                     && imports.length === before[3])
                 {
-                    const { typeIndex, locals, hints } =
+                    const { typeIndex, locals, hints, places } =
                         m.functions[functionIndex - m.importedFunctions];
                     cache.keep(key, shape, { typeIndex, locals,
-                        body: m.bodyOf(functionIndex).slice(), hints, region: built });
+                        body: m.bodyOf(functionIndex).slice(), hints, places, region: built });
                 }
             }
             const exportName = `r${index}`;

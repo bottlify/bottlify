@@ -27,13 +27,12 @@
  * and page arithmetic) is handed in by `module.js`, which loaded it by URL.
  */
 
-import { RUN_HOLDER, openAccount, openCharge } from '@bottlify/cellar';
+import { RUN_HOLDER, openAccount, openCharge, openPages } from '@bottlify/cellar';
 import { exceptionName, hostFault } from './faults.js';
 import { releasedCode, runsJavaScriptCore } from './gc-nudge.js';
 import { captureBlockContext, restoreBlockContext } from './context.js';
 import { createPorts } from './ports.js';
 import { createQuiet } from './quiet.js';
-import { createFrames } from './frames.js';
 import { markGuest, ownedMemory } from '../../../system/buffers.js';
 
 /**
@@ -192,8 +191,13 @@ const hex = (value, width = 8)=>(value >>> 0).toString(16).padStart(width, '0');
  *     they answer.
  * @property {number} [space]  A 32-bit process's address space where it is larger than its
  *           RAM (`memorySize`, the bottle): no frame is its own address, and a range the
- *           guest is given takes frames of the RAM (`back`), its own where they are free
- *           (`roadmap/mmu.md`, step 7.5). Default the RAM.
+ *           guest is given takes frames of the RAM (`back`), the lowest free, and the
+ *           memory, the RAM at most, is as long as the frames given (`roadmap/mmu.md`,
+ *           step 7.5). Default the RAM.
+ * @property {number} [slotAt]  With `space`, for an executor past the first: where its
+ *           process's own range begins (the first executor's `slotAt()`): its first
+ *           executor's state page, its tables, its other executors' pages - a run of the
+ *           RAM's frames the first executor took.
  * @property {number} [closedBelow]  Addresses below this are no-access: a fetch, a
  *           store or an interpreted read there faults. Zero, the default, closes none.
  * @property {[number, number][]} [readThrough]  Ranges past RAM, [from, to), a read
@@ -272,6 +276,9 @@ const TscWord = Object.freeze({ LOCK: 0, SEQUENCE: 1, GUEST_HIGH: 2, GUEST_LOW: 
     LAST_HIGH: 4, LAST_LOW: 5 });
 const TSC_WORDS = 6;
 const WORD = 2 ** 32;
+
+/** A bit for each 4 KiB page of the 4 GiB space (`keptShut`). */
+const KEPT_CLOSED_BYTES = 0x20000;
 
 /** @returns {SharedArrayBuffer} a shared time-stamp counter, the guest's clock not yet published */
 export function createTsc(){
@@ -400,11 +407,22 @@ export function createCorkHost(config){
         executor = 0, memory: given, reused, tsc, features, translationZone, bits = 32,
         window: wideWindow, codeBase = 0, hostAlias, wideRam, memoryBudget, memoryCredit,
         memoryHolder, memoryRoom = null, onMemoryRefused, guestCharge, ramLimit = Infinity,
-        far: farAsked = false, space = memorySize } = config;
+        far: farAsked = false, space = memorySize, slotAt } = config;
+    const long = bits === 64;
+    /**
+     * A space larger than the RAM (`space`): the memory is the RAM, grown as its frames
+     * are given (Cellar's `openPages`, its account in the first page), and the process's
+     * own range - its state page, tables, other executors' pages - a run of those frames.
+     */
+    // A space as large as the RAM (a 2 GiB bottle) is one too: its frames lie anywhere.
+    const spaced = !long && config.space !== undefined && space >= memorySize
+        && config.engineArea === undefined
+        && wideWindow === undefined && typeof engine?.mapFrame === 'function';
     // Whether the guest's memory counts by its length, not by what it was given.
     // A wide window is 8 GiB long whatever its program takes of it, more than
-    // any machine's memory here: counted by what was given wherever it runs.
-    const byLength = guestByLength(guestCharge) && wideWindow === undefined;
+    // any machine's memory here: counted by what was given wherever it runs; a
+    // space, whose memory is as long as the frames it was given, by those.
+    const byLength = guestByLength(guestCharge) && wideWindow === undefined && !spaced;
     const told = onMemoryRefused ?? (()=>{});
     /** The machine's memory this process's grows are taken from. */
     const machine = openAccount(memoryBudget.machine, { holder: memoryHolder, room: memoryRoom,
@@ -439,9 +457,8 @@ export function createCorkHost(config){
     /** @param {number} address */
     const hostAt = address=>(address >= aliasFrom && address < aliasTo ? address + codeBase
         : address);
-    // Long mode: the 64-bit block, the shared runtime's regions at its width and
-    // the long-mode interpreter.
-    const long = bits === 64;
+    // Long mode (`long`): the 64-bit block, the shared runtime's regions at its width
+    // and the long-mode interpreter.
     if (long && typeof engine?.interpret64 !== 'function')
     {
         throw new Error('cpu: a 64-bit process runs on an engine with a long-mode interpreter');
@@ -479,7 +496,11 @@ export function createCorkHost(config){
     // such choice keeps its own.
     // A wide window (`wideWindow`, 8 or 16 GiB, cork's `wideLayout`): the guest's RAM a
     // memory64 memory of its own, the code in the 4 GiB block from `codeBase`.
+    // A space (`spaced`): the state page and the tables in the process's own range of
+    // frames, nothing of the engine's in the guest's space - laid out at 0 here to size
+    // the range, then where the range is taken.
     const layoutOptions = { ramSize: memorySize, processors: executors, ramBase: 0,
+        ...(spaced ? { stateAt: 0 } : {}),
         ...(long ? { bits } : {}),
         ...(long && wideWindow !== undefined ? { window: wideWindow, codeBase } : {}),
         ...(corkConfig?.hashSlots ? { hashSlots: corkConfig.hashSlots } : {}) };
@@ -493,8 +514,9 @@ export function createCorkHost(config){
     // The guest's addresses the state page and the wasm interpreter's statics
     // past it hold: closed to the program for good. Its first page stays open,
     // where a read through a null pointer finds zeroes as on a page nobody
-    // maps, and so does the rest of the range, as the program's.
-    const enginePages = own.ramBase === 0
+    // maps, and so does the rest of the range, as the program's. None where the
+    // state page lies past the RAM.
+    const enginePages = own.ramBase === 0 && !spaced
         ? { from: own.regs, to: own.regs + WASM_INTERPRETER_STATICS_AT + WASM_INTERPRETER_STATICS }
         : { from: 0, to: 0 };
     /** Whether the engine holds a guest address. @param {number} address */
@@ -511,6 +533,64 @@ export function createCorkHost(config){
     // Every other executor's: its state page, its tables and what lies past them.
     const executorPages = Math.ceil((executorBytes(own) - tables + past) / 65536);
     const sharedPages = executors > 1 ? Math.ceil(engine.SHARED_CODE_BYTES / 65536) : 0;
+    /**
+     * The guest's memory, where this host makes it: shared, so another worker -- an
+     * executor, the graphics worker, the sound worklet -- reads and writes it in place.
+     *
+     * @param {number} initial @param {number} maximum  in wasm pages
+     */
+    const newGuestMemory = (initial, maximum)=>ownedMemory({ layer: 'cpu',
+        purpose: 'guest memory', kind: 'guest' }, { initial, maximum, shared: true });
+    /**
+     * A space's memory and its account of frames (`spaced`): the memory made here,
+     * holding the account's page alone, or given - another executor's, or the run's -
+     * and grown as frames are given; null elsewhere.
+     */
+    const spaceMemory = !spaced ? null : given ?? newGuestMemory(1, memorySize / 65536);
+    const spacePages = spaceMemory === null ? null
+        : openPages({ memory: spaceMemory, at: 0, first: 1, count: memorySize / 65536 - 1 });
+    /** The bytes of the process's own range: its first executor's pages, the others', their record. */
+    const slotBytes = !spaced ? 0 : (pagesFor(own, past + KEPT_CLOSED_BYTES)
+        + (executors - 1) * executorPages + sharedPages) * 65536;
+    /**
+     * Where the process's own range begins: a run of frames its first executor takes.
+     *
+     * @type {number | undefined}
+     */
+    let stateAt;
+    if (spacePages !== null)
+    {
+        if (executor === 0)
+        {
+            // Pages of the guest's memory, the bottle's: the machine's to count, as the
+            // frames and the cache's segments beside them are, so its account has room
+            // only where the pages have it.
+            const run = machineBudget.take(slotBytes) ? spacePages.takeRun(slotBytes / 65536)
+                : null;
+            if (run === null)
+            {
+                throw Object.assign(new Error(`cpu: the machine's memory has no room for a`
+                    + ` process's tables (${slotBytes} bytes)`), { code: 'MACHINE_MEMORY' });
+            }
+            stateAt = run.page * 65536;
+            // Frames another held once: the tables are zero as a runtime starts on them.
+            if (run.given.length > 0)
+            {
+                new Uint8Array(/** @type {WebAssembly.Memory} */ (spaceMemory).buffer)
+                    .fill(0, stateAt, stateAt + slotBytes);
+            }
+        }
+        else if (slotAt === undefined)
+        {
+            throw new Error('cpu: another executor of a space is told where its process\'s'
+                + ' range is (`slotAt`)');
+        }
+        else
+        {
+            stateAt = slotAt;
+        }
+        own = ownLayout({ ...layoutOptions, stateAt });
+    }
     // A growing memory (`engineArea`): the first executor's tables, the other
     // executors' pages and their shared record in a range of the guest's own
     // space the process keeps from the program, RAM at 0 up to a ceiling of
@@ -573,7 +653,14 @@ export function createCorkHost(config){
     // it: the same on every executor, whose blocks a thread's context moves
     // between (`blockLayout`).
     const inBlock = blockFields(own);
-    const firstPages = growing ? Math.ceil((own.tables + past) / 65536) : pagesFor(own, past);
+    /**
+     * Where a space keeps a bit for each page of the space the program closed while its
+     * frame was not backed (`keptShut`): in the process's own range, past its first
+     * executor's tables; -1 elsewhere.
+     */
+    const keptAt = stateAt === undefined ? -1 : own.tables + past;
+    const firstPages = growing ? Math.ceil((own.tables + past) / 65536)
+        : pagesFor(own, past + (keptAt < 0 ? 0 : KEPT_CLOSED_BYTES));
     // A wide window whose code block lies past 4 GiB: the block below it, where the system's
     // libraries, the heap and a JIT's pages lie, is translated by a runtime of its own
     // (`twoBlockRuntime`), its tables past everything of the first's (cork's `wideLayout`).
@@ -644,10 +731,7 @@ export function createCorkHost(config){
         {
             try
             {
-                // Shared, so another worker -- an executor, the graphics worker, the
-                // sound worklet -- reads and writes guest memory in place.
-                return ownedMemory({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' },
-                    { initial: pages, maximum: maximumUnder(ramCeiling), shared: true });
+                return newGuestMemory(pages, maximumUnder(ramCeiling));
             }
             catch (e){
                 if (!(e instanceof RangeError) || !growing || ramCeiling / 2 < ramFloor)
@@ -660,14 +744,15 @@ export function createCorkHost(config){
             }
         }
     };
-    if (given !== undefined && given.buffer.byteLength < pages * 65536)
+    if (!spaced && given !== undefined && given.buffer.byteLength < pages * 65536)
     {
         throw new Error(`cpu: a memory of ${given.buffer.byteLength} bytes has no room for`
             + ` ${executors} executors`);
     }
     // A growing memory takes a gone one that holds at least its floor: the same
     // ceiling, and what the other grew to is kept, closed past the floor.
-    const taken = given === undefined && reused !== undefined && own.ramMemory === undefined
+    const taken = !spaced && given === undefined && reused !== undefined
+        && own.ramMemory === undefined
         && (growing ? reused.memory.buffer.byteLength >= pages * 65536
             : reused.memory.buffer.byteLength === pages * 65536)
         ? reused.memory : undefined;
@@ -684,7 +769,7 @@ export function createCorkHost(config){
         }
     }
     // A memory handed from another thread is the same program's: the copy guard is told here too.
-    const memory = given !== undefined ? markGuest(given) : taken ?? makeMemory();
+    const memory = markGuest(spaceMemory ?? given ?? taken ?? makeMemory());
     /**
      * A wide window's RAM, a memory64 memory made whole: as long as the program
      * is given (`wideRam`), not the window, whose rest stays closed. None otherwise.
@@ -701,12 +786,13 @@ export function createCorkHost(config){
     // The memory past the guest's RAM, or a growing memory's engine range: the
     // engine's tables and pages for every executor, which the translator's zone
     // holds before any module of it.
-    const engineBytes = growing ? areaBytes + othersArea.to - othersArea.from
-        : ramMemory !== undefined ? memory.buffer.byteLength
-            : memory.buffer.byteLength - own.ramBase - memorySize;
+    const engineBytes = spaced ? slotBytes
+        : growing ? areaBytes + othersArea.to - othersArea.from
+            : ramMemory !== undefined ? memory.buffer.byteLength
+                : memory.buffer.byteLength - own.ramBase - memorySize;
     // Where the guest counts by what it was given, the first executor's tables
     // are the engine's, written as it translates (the others' as each opens).
-    if (!byLength && executor === 0
+    if (!byLength && !spaced && executor === 0
         && !tab.take(growing ? areaBytes : engineBytes, 'engine'))
     {
         throw Object.assign(new Error('cpu: the tab\'s memory has no room for a'
@@ -736,13 +822,13 @@ export function createCorkHost(config){
                 : cacheShare(translationZone - engineBytes, executors, executor));
     /**
      * The engine's bytes executor `index` keeps, [from, to): the first's tables
-     * and what lies past them (its state page is in the guest's first 64 KiB),
-     * another's state page, tables and past.
+     * and what lies past them, its state page with them where that is past the RAM
+     * (else in the guest's first 64 KiB), another's state page, tables and past.
      *
      * @param {number} index
      */
     const executorRange = index=>(index === 0
-        ? { from: own.tables, to: firstPages * 65536 }
+        ? { from: stateAt ?? own.tables, to: firstPages * 65536 }
         : { from: executorBase(index), to: executorBase(index) + executorPages * 65536 });
     /** The record the executors keep together, empty for a process on one. */
     const sharedRange = sharedAt < 0 ? { from: 0, to: 0 }
@@ -833,8 +919,9 @@ export function createCorkHost(config){
     let wholeWords = new Int32Array(memory.buffer);
     /** The RAM the memory holds now: a growing memory's, as its wrap word says. */
     const heldNow = ()=>(wrapWord >= 0 ? (Atomics.load(wholeWords, wrapWord) >>> 0) + 1
-        : ramMemory === undefined ? memorySize
-            : Math.min(memorySize, ramMemory.buffer.byteLength - own.ramBase));
+        : spaced ? memory.buffer.byteLength
+            : ramMemory === undefined ? memorySize
+                : Math.min(memorySize, ramMemory.buffer.byteLength - own.ramBase));
     if (growing && executor === 0 && given === undefined)
     {
         Atomics.store(wholeWords, wrapWord, (ramFloor - 1) | 0);
@@ -875,6 +962,15 @@ export function createCorkHost(config){
         ramWords = new Int32Array(ramBuffer());
         ramData = new DataView(ramBuffer());
         ram = new Uint8Array(ramBuffer(), layout.ramBase, held);
+        // A space's memory grew with the frames given: whoever holds views of it is told,
+        // as a growing memory's grow tells them.
+        if (spaced)
+        {
+            for (const listener of growListeners)
+            {
+                listener(held);
+            }
+        }
         return true;
     };
     // The process's own executor's interrupt word (`layout.interrupt`), where
@@ -966,25 +1062,23 @@ export function createCorkHost(config){
      * commits is an arena frame its table entry sends it to; 0 for none. A growing
      * memory's frames move with it, so it has none.
      */
-    const mapped = !long && mmuWord >= 0 && layout.wrap === undefined && space > memorySize
-        && typeof engine.mapFrame === 'function';
+    const mapped = spaced && mmuWord >= 0;
     const lowFarTop = !mapped && !long && mmuWord >= 0 && layout.wrap === undefined
         && typeof engine.mapFrame === 'function'
         ? Math.min(2 ** 32, ...readThrough.map(([from])=>from).filter(from=>from >= memorySize))
         : 0;
+    if (mapped && keptAt < 0)
+    {
+        throw new Error('cpu: a space larger than the RAM lays its state out past the RAM');
+    }
     /**
-     * A space larger than the RAM (`space`): the process's account of the RAM's
-     * frames, in the RAM's last three, which no frame of the space is mapped to and
-     * every executor shares - the frames given now and once (`frames.js`), and a bit
-     * a page of the space the program closed, kept for a frame not backed yet. A
-     * frame of the space is backed where its entry has no CHECK.
+     * A space (`spaced`): the account of the RAM's frames, Cellar's of the memory's
+     * pages (`openPages`, in its first page), which every executor and every process
+     * whose RAM the memory is shares, a frame a page. A frame of the space is backed
+     * where its entry has no CHECK.
      */
-    const spaceState = mapped ? memorySize - 3 * 0x10000 : -1;
-    const stateWords = (/** @type {number} */ at, /** @type {number} */ bytes)=>new Int32Array(
-        ramBuffer(), layout.ramBase + spaceState + at, bytes / 4);
-    const physical = mapped ? createFrames(memorySize >>> 16,
-        { used: stateWords(0, 0x2000), dirty: stateWords(0x2000, 0x2000) }) : null;
-    const keptClosed = mapped ? stateWords(0x4000, 0x20000) : null;
+    const physical = mapped ? spacePages : null;
+    const keptClosed = mapped ? new Int32Array(memory.buffer, keptAt, KEPT_CLOSED_BYTES / 4) : null;
     /** Whether the program closed a page of a frame not backed. @param {number} page */
     const keptShut = page=>(Atomics.load(/** @type {Int32Array} */ (keptClosed), page >>> 5)
         & (1 << (page & 31))) !== 0;
@@ -1049,50 +1143,159 @@ export function createCorkHost(config){
         }
     };
     /**
-     * Gives the space's frames of [from, to) frames of the RAM where they have none:
-     * zeroed where given before, their pages open but those the program closed or
-     * the engine holds. False where the RAM has no frame left.
+     * Maps the space's frame `frame` to the RAM's frame `page`, given now: zeroed where
+     * it was given before, its pages open but those the program closed, the engine
+     * holds or that lie below `closedBelow` (the null pointer's), the entry last - CHECK
+     * where a page stays closed.
+     *
+     * @param {number} frame @param {number} page @param {boolean} dirty
+     */
+    const placeFrame = (frame, page, dirty)=>{
+        const at = page * 0x10000;
+        if (dirty)
+        {
+            ram.fill(0, at, at + 0x10000);
+        }
+        let closed = false;
+        for (let small = frame * 16; small < frame * 16 + 16; small++)
+        {
+            if (!keptShut(small) && !engineHolds(small * 4096) && small * 4096 >= closedBelow)
+            {
+                runtime.pages?.clearRange(small * 4096, 4096, PAGE_INACCESSIBLE);
+            }
+            else
+            {
+                closed = true;
+            }
+        }
+        engine.mapFrame(frameTable(), layout, frame, at, closed);
+    };
+    /**
+     * Gives the space's frames of [from, to) frames of the RAM where they have none,
+     * the lowest free. A range none of whose frames is backed takes a run of frames
+     * that follow one another, so a region read across its frames' edges (a thread's
+     * stack, decisions.md B13) lies in the RAM as it lies in the space. False where
+     * the RAM has no frame left.
      *
      * @param {number} from @param {number} to
      */
     const backRange = (from, to)=>holdingLock(()=>{
         const frames = /** @type {NonNullable<typeof physical>} */ (physical);
-        for (let frame = from >>> 16; frame < Math.ceil(to / 0x10000); frame++)
+        const first = from >>> 16;
+        const end = Math.ceil(to / 0x10000);
+        /** @type {number[]} */
+        const wanted = [];
+        for (let frame = first; frame < end; frame++)
         {
-            if (isBacked(frame))
+            if (!isBacked(frame))
+            {
+                wanted.push(frame);
+            }
+        }
+        if (wanted.length === 0)
+        {
+            return true;
+        }
+        if (!chargeRam(wanted.length * 0x10000))
+        {
+            return false;
+        }
+        // Each run of frames wanted one run of the RAM where it can be: after the RAM's
+        // frame of the one below it, then any run, frame by frame last - a span over a
+        // range that grew is then one run, read in place.
+        for (let at = 0; at < wanted.length;)
+        {
+            let length = 1;
+            while (at + length < wanted.length && wanted[at + length] === wanted[at] + length)
+            {
+                length++;
+            }
+            const low = wanted[at];
+            const below = low > 0 && isBacked(low - 1) ? placed((low - 1) * 0x10000) >>> 16 : -1;
+            const run = (below >= 0 ? frames.takeAt(below + 1, length) : null)
+                ?? (length > 1 ? frames.takeRun(length) : null);
+            // The memory may have grown to the frames given: this thread's views with it.
+            fitRam();
+            if (run !== null)
+            {
+                for (let k = 0; k < length; k++)
+                {
+                    placeFrame(low + k, run.page + k, run.given.includes(run.page + k));
+                }
+                at += length;
+                continue;
+            }
+            for (let k = 0; k < length; k++, at++)
+            {
+                const chosen = frames.take();
+                fitRam();
+                if (chosen === null)
+                {
+                    // What was placed stays the guest's; what was not is no charge.
+                    giveGuestRam((wanted.length - at) * 0x10000);
+                    return false;
+                }
+                placeFrame(wanted[at], chosen.page, chosen.given);
+            }
+        }
+        return true;
+    });
+    /**
+     * Takes the RAM's frames from the space's whole frames in [from, to): each
+     * unmapped at once, its pages closed, and its frame of the RAM given back
+     * only once no other executor holds the delta it loaded (`afterQuiet`), so a
+     * region running on writes a frame nobody has been given yet.
+     *
+     * @param {number} from @param {number} to
+     */
+    const unbackRange = (from, to)=>holdingLock(()=>{
+        const frames = /** @type {NonNullable<typeof physical>} */ (physical);
+        const closed = /** @type {Int32Array} */ (keptClosed);
+        for (let frame = Math.ceil(from / 0x10000); frame < Math.floor(to / 0x10000); frame++)
+        {
+            if (!isBacked(frame))
             {
                 continue;
             }
-            const chosen = frames.take(frame);
-            if (chosen === null || !chargeRam(0x10000))
-            {
-                if (chosen !== null)
-                {
-                    frames.give(chosen.frame);
-                }
-                return false;
-            }
-            const at = chosen.frame * 0x10000;
-            if (chosen.given)
-            {
-                ram.fill(0, at, at + 0x10000);
-            }
-            // Its pages' flags first, the entry last: CHECK where a page stays closed.
-            let closed = false;
-            for (let page = frame * 16; page < frame * 16 + 16; page++)
-            {
-                if (!keptShut(page) && !engineHolds(page * 4096))
-                {
-                    runtime.pages?.clearRange(page * 4096, 4096, PAGE_INACCESSIBLE);
-                }
-                else
-                {
-                    closed = true;
-                }
-            }
-            engine.mapFrame(frameTable(), layout, frame, at, closed);
+            const entry = Atomics.load(ramWords, mmuWord + frame);
+            const physicalFrame = ((frame * 0x10000 + (entry & ~3)) >>> 0) >>> 16;
+            engine.mapFrame(frameTable(), layout, frame, -1);
+            runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_INACCESSIBLE);
+            // The next owner sets its pages' access itself: none is kept closed.
+            Atomics.and(closed, (frame * 16) >>> 5, ~(0xffff << ((frame * 16) & 31)));
+            quiet.after(()=>{
+                frames.give(physicalFrame);
+                giveGuestRam(0x10000);
+            });
         }
-        return true;
+    });
+    /**
+     * Gives every frame of the RAM the process holds back to the run's account, its
+     * executors gone so no one holds a delta: what a process gone leaves. A frame two
+     * of its frames are mapped to (a far chunk's, `mapFar`) is given once. Answers how
+     * many were given.
+     */
+    const giveBackAll = ()=>holdingLock(()=>{
+        const frames = /** @type {NonNullable<typeof physical>} */ (physical);
+        /** @type {Set<number>} */
+        const owned = new Set();
+        for (let frame = 0; frame < 0x10000; frame++)
+        {
+            if (!isBacked(frame))
+            {
+                continue;
+            }
+            const entry = Atomics.load(ramWords, mmuWord + frame);
+            owned.add(((frame * 0x10000 + (entry & ~3)) >>> 0) >>> 16);
+            engine.mapFrame(frameTable(), layout, frame, -1);
+        }
+        for (const frame of owned)
+        {
+            frames.give(frame);
+        }
+        // The system page's frame was taken, not charged.
+        giveGuestRam(Math.min(ramGiven, owned.size * 0x10000));
+        return owned.size;
     });
     /**
      * Refuses a host write into a frame of the space not backed: every region is
@@ -1641,7 +1844,7 @@ export function createCorkHost(config){
     }
     // The pages read through past a RAM short of them, mapped where they are kept
     // (`mapFramesThrough`); a growing memory's wrap still finds them, as its RAM moves.
-    if (layout.wrap === undefined)
+    if (layout.wrap === undefined && !mapped)
     {
         for (const [from, to] of readThrough)
         {
@@ -1650,32 +1853,13 @@ export function createCorkHost(config){
     }
     if (mapped && executor === 0)
     {
-        // A space larger than the RAM: no frame of it is backed but those the engine
-        // holds, at their own place, and the RAM's frames the system page is read
-        // through and the account of them lies in, taken; the rest are given as the
-        // guest is (`back`). The process's own executor sets it out, before any other.
-        ram.fill(0, spaceState, spaceState + 3 * 0x10000);
-        const frames = /** @type {NonNullable<typeof physical>} */ (physical);
-        for (let frame = spaceState >>> 16; frame < memorySize >>> 16; frame++)
-        {
-            frames.take(frame);
-        }
+        // A space: no frame of it backed, each given as the guest is (`back`), the
+        // system page too, at its own address (`wrappedAddress`), read through nothing. The
+        // process's own executor sets it out, before any other. The account of the
+        // frames is the memory's, zero in a memory just made: no process clears it.
         const table = frameTable();
-        for (const [from, to] of readThrough)
-        {
-            for (let frame = from >>> 16; frame < Math.ceil(to / 0x10000); frame++)
-            {
-                frames.take((placed(frame * 0x10000) >>> 16));
-            }
-        }
         for (let frame = 0; frame < memorySize >>> 16; frame++)
         {
-            if (engineRanges.some(range=>range.from < (frame + 1) * 0x10000
-                && range.to > frame * 0x10000))
-            {
-                frames.take(frame);
-                continue;
-            }
             engine.mapFrame(table, layout, frame, -1);
             runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_INACCESSIBLE);
         }
@@ -1683,7 +1867,7 @@ export function createCorkHost(config){
     // A growing memory's pages past the RAM it holds: closed until it grows,
     // so every access translated code tests faults there rather than reaching
     // past the memory.
-    if (held < memorySize)
+    if (!mapped && held < memorySize)
     {
         runtime.pages?.markRange(held, memorySize - held, PAGE_INACCESSIBLE);
         checkFrames(held, memorySize);
@@ -1722,6 +1906,14 @@ export function createCorkHost(config){
         }
         ramGiven += bytes;
         return true;
+    }
+    /** Bytes `chargeRam` took, given back. @param {number} bytes */
+    function giveGuestRam(bytes){
+        ramGiven -= bytes;
+        if (!byLength)
+        {
+            machineBudget.give(bytes);
+        }
     }
     /**
      * Grows a growing memory to hold `end` bytes of RAM, in a power of two up to
@@ -2529,8 +2721,11 @@ export function createCorkHost(config){
         halted = false;
         if (!entered)
         {
-            setEip(long ? Number(ramData.getBigUint64(ramOffset(entryVector), true))
-                : ramData.getUint32(ramOffset(entryVector), true));
+            // Through the frame table, as every host read: the vector's frame need not
+            // lie at its own place in the RAM.
+            const vector = ramOffset(placed(entryVector));
+            setEip(long ? Number(ramData.getBigUint64(vector, true))
+                : ramData.getUint32(vector, true));
         }
         if (hotDecay > 0)
         {
@@ -2813,6 +3008,8 @@ export function createCorkHost(config){
             ...runtime.diagnostics(),
             // Whether this process runs in a gone one's memory rather than a new one.
             memoryReused: taken !== undefined,
+            // Whether it runs in the run's one memory, its frames from the run's account.
+            inRunMemory: spaced && given !== undefined,
             ...wasmTier === null ? {} : { interpretedRelaxedReads: wasmTier.relaxedReads() },
             // What the JavaScript interpreter retired, a hundred times slower than the tier.
             interpretedByScript: interpreter?.retired ?? 0,
@@ -3656,6 +3853,19 @@ export function createCorkHost(config){
          * @param {number} from @param {number} to
          */
         back: (from, to)=>(mapped ? backRange(from, to) : growTo(to) >= to),
+        /**
+         * Gives back the RAM's frames under the whole frames of [from, to), which
+         * nothing of the guest's holds any longer (`unbackRange`); nothing where
+         * the memory is not a space backed by frames.
+         *
+         * @param {number} from @param {number} to
+         */
+        unback: (from, to)=>{
+            if (mapped)
+            {
+                unbackRange(from, to);
+            }
+        },
         /** The RAM the memory holds now. */
         ramHeld: ()=>{
             fitRam();
@@ -3665,6 +3875,15 @@ export function createCorkHost(config){
         growing: ()=>growing,
         /** Whether the memory is a space whose frames are backed as the guest is given them. */
         backsByFrame: ()=>mapped,
+        /**
+         * Gives every frame of the RAM back to the run's account once the process is
+         * gone (`giveBackAll`): how many; 0 where the memory is no space.
+         */
+        giveBackAll: ()=>(mapped ? giveBackAll() : 0),
+        /** Where a space's process's own range begins, for its other executors; -1 elsewhere. */
+        slotAt: ()=>stateAt ?? -1,
+        /** The run's free frames of the RAM, where the memory is a space; null elsewhere. */
+        framesFree: ()=>physical?.free() ?? null,
         /**
          * Called with the RAM held each time the memory grows.
          *

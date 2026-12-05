@@ -283,7 +283,10 @@ export async function createRemoteExecutor({ host, index, engineUrl, config,
         worker.post({ type: 'start', engineUrl, memory, link: linked.b, state: state.buffer,
             bell: bell.buffer, unbroken, store: store !== null,
             cache: joined === null ? null : { shared: joined.shared },
-            config: { ...config, executor: index } });
+            // In a space, where its process's own range lies (`slotAt`): a run of frames
+            // the process's first executor took.
+            config: { ...config, executor: index,
+                ...host.slotAt?.() >= 0 ? { slotAt: host.slotAt() } : {} } });
     });
     try
     {

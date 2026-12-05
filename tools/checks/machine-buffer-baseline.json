@@ -5,6 +5,10 @@
    "new SharedArrayBuffer": {
     "count": 2,
     "reason": "the page engine's nap word (4 bytes) and the volume's 26 revision words: signals, task 6"
+   },
+   "ownedMemory()": {
+    "count": 1,
+    "reason": "the run's one memory (guestMemoryOf): the guest's RAM and the run's cache in its pages, made once by the run and handed to the main process's cork host and the keeper (roadmap/one-machine-buffer.md, stage 1); the machine buffer itself, made where the run is, not in a process"
    }
   },
   "modules/core/src/host/frame-clock.js": {
@@ -149,6 +153,12 @@
     "reason": "the fake device's texture and buffer bytes: the test device, not a run's memory; the owner decides (task 8)"
    }
   },
+  "modules/core/src/layers/graphics/webgpu/internal/uploadable.js": {
+   "ownedBuffer()": {
+    "count": 1,
+    "reason": "the one staging buffer a GPU queue is handed bytes of shared memory through (it takes no view of shared or resizable memory): the former new ArrayBuffer, named"
+   }
+  },
   "modules/core/src/layers/kernel/internal/threads.js": {
    "createTableMemory()": {
     "count": 2,
@@ -193,18 +203,6 @@
    "createLinkMemory()": {
     "count": 1,
     "reason": "the process's link to the run cache (CACHE_CALLS): task 6"
-   }
-  },
-  "modules/core/src/process/run-cache.js": {
-   "openKeeper()": {
-    "count": 1,
-    "reason": "the run cache's keeper: 16 MiB segments, records, names (cache account 224 MiB): task 5"
-   }
-  },
-  "modules/core/src/layers/graphics/webgpu/internal/uploadable.js": {
-   "new ArrayBuffer(n)": {
-    "count": 1,
-    "reason": "the one staging buffer the guest's bytes cross to a GPU queue, which refuses a view of shared memory; reused by every upload (it was an array per upload, not counted)"
    }
   }
  }

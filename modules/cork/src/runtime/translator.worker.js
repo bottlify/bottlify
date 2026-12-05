@@ -24,6 +24,7 @@
 import { createReader } from '@bottlify/cellar';
 import { moduleDigest, packRegion } from './cache.js';
 import { emitBatch, relinkBatch } from './emit-built.js';
+import { withRangeAt } from '../wasm/encoder.js';
 import { keptEmitCache, readingSpace } from './kept.js';
 
 /**
@@ -47,12 +48,13 @@ const sinceEpoch = (/** @type {number} */ epoch)=>
  * worker short of memory may meet where that thread does not.
  *
  * @param {Uint8Array} bytes
+ * @param {number} [place]  where its placed addresses are moved (`withRangeAt`)
  * @returns {{ compiled: WebAssembly.Module | null, compileError?: string }}
  */
-export function compileHere(bytes){
+export function compileHere(bytes, place = 0){
     try
     {
-        return { compiled: new WebAssembly.Module(/** @type {Uint8Array<ArrayBuffer>} */ (bytes)) };
+        return { compiled: withRangeAt(bytes, place, moved=>new WebAssembly.Module(moved)) };
     }
     catch (e){
         return { compiled: null, compileError: String(e).slice(0, 160) };
@@ -106,8 +108,8 @@ function connection(send){
      * module is to be stored, and is answered digested and packed for it.
      *
      * @param {{ id: number, jobs?: { region: any, entryTop: number }[], relink?: any,
-     *     layout: any, features: any, options: any, ready?: boolean, doorbell?: any,
-     *     storeVersion?: number,
+     *     layout: any, rangeAt?: number, features: any, options: any, ready?: boolean,
+     *     doorbell?: any, storeVersion?: number,
      *     kept?: { shared: import('@bottlify/cellar').SharedIndex, prefix: string } | null }} data
      */
     return data=>{
@@ -135,7 +137,7 @@ function connection(send){
             ring();
             return;
         }
-        const { id, jobs, relink, layout, features, options, storeVersion } = data;
+        const { id, jobs, relink, layout, rangeAt, features, options, storeVersion } = data;
         // The whole of what the batch held this worker for, forming a relink and
         // compiling included: how busy the worker is, which its parts do not say.
         const started = performance.now();
@@ -158,7 +160,7 @@ function connection(send){
             // only instantiates -- the compile was most of its cost on a loading
             // phase.
             const compileAt = performance.now();
-            const { compiled, compileError } = compileHere(batch.module);
+            const { compiled, compileError } = compileHere(batch.module, rangeAt);
             const packAt = performance.now();
             // What the engine stores the module under, and as: hashing and
             // copying its megabytes there held the thread a few milliseconds

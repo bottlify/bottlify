@@ -258,6 +258,119 @@ function spare(buffer){
  * building each one's bytes as an array of its own would be most of the cost
  * of emitting it.
  */
+/**
+ * An address in the process's own range - its executors' state, its tables - written for
+ * a range at 0 and moved to where the process's range lies as the module is loaded
+ * (`withRangeAt`): a translation is made, stored and found for no place.
+ *
+ * @typedef {{ place: number }} Placed
+ */
+
+/** The name of the custom section a module's placed addresses are listed in. */
+export const PLACES_SECTION = 'cork.places';
+
+/**
+ * A placed address as a five-byte LEB128 at `at`: the same bytes as an unsigned or a
+ * signed one below 2 GiB, so an offset and an `i32.const` are written and moved alike.
+ *
+ * @param {Uint8Array} bytes @param {number} at @param {number} value
+ */
+function writePlaced(bytes, at, value){
+    bytes[at] = value & 0x7f | 0x80;
+    bytes[at + 1] = value >>> 7 & 0x7f | 0x80;
+    bytes[at + 2] = value >>> 14 & 0x7f | 0x80;
+    bytes[at + 3] = value >>> 21 & 0x7f | 0x80;
+    bytes[at + 4] = value >>> 28 & 0x07;
+}
+
+/** The value of a placed address written at `at`. @param {Uint8Array} bytes @param {number} at */
+const readPlaced = (bytes, at)=>(bytes[at] & 0x7f | (bytes[at + 1] & 0x7f) << 7
+    | (bytes[at + 2] & 0x7f) << 14 | (bytes[at + 3] & 0x7f) << 21 | (bytes[at + 4] & 0x07) << 28)
+    >>> 0;
+
+/**
+ * `use`'s answer for a module's bytes with every placed address (the `cork.places`
+ * section) moved by `at`, the place of the process's range: moved where they lie and
+ * moved back once `use` is done, so no copy is made - a compile takes its own as it is
+ * called. The bytes are the caller's alone while it runs.
+ *
+ * @template T
+ * @param {Uint8Array} bytes @param {number} at
+ * @param {(bytes: Uint8Array<ArrayBuffer>) => T} use
+ * @returns {T}
+ */
+export function withRangeAt(bytes, at, use){
+    const places = at === 0 ? [] : placesOf(bytes);
+    for (const place of places)
+    {
+        writePlaced(bytes, place, readPlaced(bytes, place) + at);
+    }
+    try
+    {
+        return use(/** @type {Uint8Array<ArrayBuffer>} */ (bytes));
+    }
+    finally
+    {
+        for (const place of places)
+        {
+            writePlaced(bytes, place, readPlaced(bytes, place) - at);
+        }
+    }
+}
+
+/**
+ * Where a module's placed addresses stand, read off its `cork.places` section: none
+ * where it has none.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {number[]}
+ */
+export function placesOf(bytes){
+    /** An unsigned LEB128 at `at`: its value and where it ends. @param {number} at */
+    const leb = at=>{
+        let value = 0;
+        let shift = 0;
+        for (;;)
+        {
+            const byte = bytes[at++];
+            value += (byte & 0x7f) * 2 ** shift;
+            shift += 7;
+            if ((byte & 0x80) === 0)
+            {
+                return [value, at];
+            }
+        }
+    };
+    const title = new TextEncoder().encode(PLACES_SECTION);
+    for (let at = 8; at < bytes.length;)
+    {
+        const id = bytes[at];
+        const [size, start] = leb(at + 1);
+        const end = start + size;
+        if (id === 0)
+        {
+            const [length, nameAt] = leb(start);
+            if (length === title.length && title.every((byte, k)=>bytes[nameAt + k] === byte))
+            {
+                let [count, from] = leb(nameAt + length);
+                /** @type {number[]} */
+                const places = [];
+                let last = 0;
+                for (; count > 0; count--)
+                {
+                    const [gap, next] = leb(from);
+                    last += gap;
+                    places.push(last);
+                    from = next;
+                }
+                return places;
+            }
+        }
+        at = end;
+    }
+    return [];
+}
+
 export class Body {
     /**
      * @param {number} [capacity]  bytes to start with: sixty-four by default,
@@ -278,6 +391,13 @@ export class Body {
         this.touched = UNTOUCHED;
         /** Where the branches marked unlikely start, in bytes. @type {number[]} */
         this.hints = [];
+        /**
+         * Where an address of the process's own range stands (`Placed`), in bytes: a
+         * five-byte LEB128 written for a range at 0, which `withRangeAt` moves to the
+         * range's place as the module is loaded.
+         * @type {number[]}
+         */
+        this.places = [];
         /**
          * Where the locals written from now on are added too, when given: the
          * region emitter's account of what each block writes.
@@ -316,7 +436,7 @@ export class Body {
          * is the access's own displacement is the rest.
          * `armed`, where not -1, the local of the delta the next access adds in
          * place of looking it up: its group's, found at the group's check.
-         * @type {{ at: number, base: number, address: () => number,
+         * @type {{ at: number | Placed, base: number, address: () => number,
          *     scratch: (type: number, second?: number) => number, armed: number } | null}
          */
         this.frames = null;
@@ -393,6 +513,7 @@ export class Body {
         this.buffer = new Uint8Array(0);
         this.length = 0;
         this.hints = [];
+        this.places = [];
         return this;
     }
 
@@ -437,6 +558,25 @@ export class Body {
     }
 
     /**
+     * An address of the process's own range (`Placed`), as a five-byte LEB128 whose place
+     * is kept: the same bytes signed or not, the address being under 2 GiB.
+     *
+     * @param {Placed} value
+     */
+    placed(value){
+        const address = value.place;
+        if (!(Number.isInteger(address) && address >= 0 && address < 2 ** 31))
+        {
+            throw new RangeError(`encoder: a placed address of ${address}`);
+        }
+        this.reserve(5);
+        this.places.push(this.length);
+        writePlaced(this.buffer, this.length, address);
+        this.length += 5;
+        return this;
+    }
+
+    /**
      * Another body's bytes put in at `at`, a place this one kept for them
      * (the locals they name are not added to this one's).
      *
@@ -447,6 +587,9 @@ export class Body {
         this.buffer.copyWithin(at + other.length, at, this.length);
         this.buffer.set(other.buffer.subarray(0, other.length), at);
         this.length += other.length;
+        this.places = [...this.places.filter(place=>place < at),
+            ...other.places.map(place=>place + at),
+            ...this.places.filter(place=>place >= at).map(place=>place + other.length)];
         if (other.hints.length > 0)
         {
             // In order still: the ones before, the other's, the ones moved on.
@@ -485,8 +628,12 @@ export class Body {
         const { buffer } = source;
         const own = this.buffer;
         const pieceHints = source.hints;
+        const piecePlaces = source.places;
         /** @type {number[]} */
         const hints = [];
+        /** @type {number[]} */
+        const moved = [];
+        let place = 0;
         let from = 0;
         let written = 0;
         let hint = 0;
@@ -506,6 +653,10 @@ export class Body {
             for (; hint < this.hints.length && this.hints[hint] < at; hint++)
             {
                 hints.push(this.hints[hint] + written - from);
+            }
+            for (; place < this.places.length && this.places[place] < at; place++)
+            {
+                moved.push(this.places[place] + written - from);
             }
             written += at - from;
             from = at;
@@ -529,6 +680,13 @@ export class Body {
                     hints.push(pieceHints[k] - start + written);
                 }
             }
+            for (let k = 0; k < piecePlaces.length; k++)
+            {
+                if (piecePlaces[k] >= start && piecePlaces[k] < end)
+                {
+                    moved.push(piecePlaces[k] - start + written);
+                }
+            }
             written += end - start;
         }
         out.set(own.subarray(from, this.length), written);
@@ -536,10 +694,15 @@ export class Body {
         {
             hints.push(this.hints[hint] + written - from);
         }
+        for (; place < this.places.length; place++)
+        {
+            moved.push(this.places[place] + written - from);
+        }
         spare(own);
         this.buffer = out;
         this.length += added;
         this.hints = hints;
+        this.places = moved;
         return this;
     }
 
@@ -633,10 +796,15 @@ export class Body {
      * @param {number | undefined} above  the type of the value over the address
      * @param {number | undefined} memory
      * @param {boolean} [twice]  two values of that type over it (a compare-exchange)
-     * @param {number} [offset]  the access's memarg offset
+     * @param {number | Placed} [offset]  the access's memarg offset: a guest address's
+     *     displacement, never one of the process's range
      * @returns {number | undefined}
      */
     guestAddress(above, memory, twice = false, offset = 0){
+        if (typeof offset !== 'number')
+        {
+            throw new Error('encoder: a guest access at a placed offset');
+        }
         const wide = this.guest;
         if (wide === null)
         {
@@ -866,16 +1034,17 @@ export class Body {
      * A memarg: the alignment's log2 and the offset, and a memory other than
      * the first (multi-memory) as the alignment's bit 6 and the memory's index.
      *
-     * @param {number} align @param {number} offset @param {number} [memory]
+     * @param {number} align @param {number | Placed} offset @param {number} [memory]
      */
     memarg(align, offset, memory){
-        return memory ? this.u32(align | 0x40).u32(memory).u32(offset)
-            : this.u32(align).u32(offset);
+        const written = memory ? this.u32(align | 0x40).u32(memory) : this.u32(align);
+        return typeof offset === 'number' ? written.u32(offset) : written.placed(offset);
     }
 
     /**
      * @param {keyof typeof LOADS} kind
-     * @param {{ offset?: number, align?: number, memory?: number, guest?: boolean }} [options]
+     * @param {{ offset?: number | Placed, align?: number, memory?: number,
+     *     guest?: boolean }} [options]
      *     `align` as log2, natural by default; `memory` the module's memory, the first by
      *     default; `guest` for an access to the guest's RAM at an i32 address, which a wide
      *     window makes its own (`guestAddress`)
@@ -888,7 +1057,8 @@ export class Body {
 
     /**
      * @param {keyof typeof STORES} kind
-     * @param {{ offset?: number, align?: number, memory?: number, guest?: boolean }} [options]
+     * @param {{ offset?: number | Placed, align?: number, memory?: number,
+     *     guest?: boolean }} [options]
      */
     store(kind, { offset = 0, align, memory, guest = false } = {}){
         const [opcode, natural] = STORES[kind];
@@ -901,7 +1071,7 @@ export class Body {
      * the address is not a multiple of its width -- the caller tests that first.
      *
      * @param {string} kind
-     * @param {{ offset?: number, memory?: number, guest?: boolean }} [options]
+     * @param {{ offset?: number | Placed, memory?: number, guest?: boolean }} [options]
      */
     atomic(kind, { offset = 0, memory, guest = false } = {}){
         const entry = ATOMICS[/** @type {keyof typeof ATOMICS} */ (kind)];
@@ -926,21 +1096,24 @@ export class Body {
         return this.byte(0xfe).u32(0x03).byte(0);
     }
 
-    /** @param {{ offset?: number, align?: number, memory?: number, guest?: boolean }} [options] */
+    /** @param {{ offset?: number | Placed, align?: number, memory?: number,
+     *     guest?: boolean }} [options] */
     loadV128({ offset = 0, align = 4, memory, guest = false } = {}){
         memory = guest ? this.guestAddress(undefined, memory, false, offset) : memory;
         return this.byte(0xfd).u32(SIMD_LOAD).memarg(align, offset, memory);
     }
 
-    /** @param {{ offset?: number, align?: number, memory?: number, guest?: boolean }} [options] */
+    /** @param {{ offset?: number | Placed, align?: number, memory?: number,
+     *     guest?: boolean }} [options] */
     storeV128({ offset = 0, align = 4, memory, guest = false } = {}){
         memory = guest ? this.guestAddress(ValType.v128, memory, false, offset) : memory;
         return this.byte(0xfd).u32(SIMD_STORE).memarg(align, offset, memory);
     }
 
-    /** @param {number} value */
+    /** @param {number | Placed} value */
     i32const(value){
-        return this.byte(0x41).s32(value);
+        return typeof value === 'number' ? this.byte(0x41).s32(value)
+            : this.byte(0x41).placed(value);
     }
 
     /** @param {bigint} value */
@@ -1027,7 +1200,7 @@ export class ModuleBuilder {
         this.importedGlobals = 0;
         /** By function, its body's place in `code`, `end` included.
          * @type {{ typeIndex: number, locals: number[], at: number, length: number,
-         *     hints: number[] }[]} */
+         *     hints: number[], places: number[] }[]} */
         this.functions = [];
         /**
          * Every function's body, one after another as they are added, in a buffer the
@@ -1170,7 +1343,8 @@ export class ModuleBuilder {
      */
     reserveFunction(typeIndex){
         const index = this.importedFunctions + this.functions.length;
-        this.functions.push({ typeIndex, locals: [], ...this.stored(TRAPS), hints: [] });
+        this.functions.push({ typeIndex, locals: [], ...this.stored(TRAPS), hints: [],
+            places: [] });
         return index;
     }
 
@@ -1180,13 +1354,15 @@ export class ModuleBuilder {
      * @param {Body | Uint8Array} body  a finished body, which the module takes: its bytes
      *     and `end` are copied into the module's and it is released (`Body.release`); or a
      *     body's bytes as `Body.toBytes()` gives them, copied
-     * @param {{ exportAs?: string, hints?: number[], at?: number }} [options]  hints: the
-     *     body's `hints`; at: an index `reserveFunction` handed out, written here
+     * @param {{ exportAs?: string, hints?: number[], places?: number[], at?: number }}
+     *     [options]  hints: the body's `hints`; places: those bytes' `places`, a Body
+     *     carrying its own; at: an index `reserveFunction` handed out, written here
      * @returns {number} the function index
      */
-    function(typeIndex, locals, body, { exportAs, hints = [], at = undefined } = {}){
+    function(typeIndex, locals, body, { exportAs, hints = [], places = [], at = undefined } = {}){
         const index = at ?? this.importedFunctions + this.functions.length;
-        const entry = { typeIndex, locals, ...this.stored(body), hints };
+        const own = body instanceof Body ? body.places.slice() : places;
+        const entry = { typeIndex, locals, ...this.stored(body), hints, places: own };
         if (at === undefined)
         {
             this.functions.push(entry);
@@ -1346,6 +1522,9 @@ export class ModuleBuilder {
         let hinted = 0;
         /** Each function's size, local declarations and body, in order. @type {(number[] | Uint8Array)[]} */
         const codes = [];
+        /** Where the placed addresses stand, from the code section's content after its count. */
+        /** @type {number[]} */
+        const placedInCode = [];
         let codeLength = 0;
         for (let at = 0; at < this.functions.length; at++)
         {
@@ -1384,6 +1563,11 @@ export class ModuleBuilder {
             }
             const size = leb128u(declared.length + body.length);
             codes.push(size, declared, body);
+            // Each placed address from the code section's start; made whole below.
+            for (const place of this.functions[at].places)
+            {
+                placedInCode.push(codeLength + size.length + declared.length + place);
+            }
             codeLength += size.length + declared.length + body.length;
         }
         const functionTypes = leb128u(this.functions.length);
@@ -1418,11 +1602,17 @@ export class ModuleBuilder {
             put(count);
             put(content);
         }
+        /** @type {number[]} */
+        const placed = [];
         if (this.functions.length > 0)
         {
             const count = leb128u(this.functions.length);
             put(append([10], leb128u(count.length + codeLength)));
             put(count);
+            for (const place of placedInCode)
+            {
+                placed.push(total + place);
+            }
             for (const piece of codes)
             {
                 put(piece);
@@ -1443,6 +1633,26 @@ export class ModuleBuilder {
             put(append([0x00], leb128u(head.length + map.length)));
             put(head);
             put(map);
+        }
+        if (placed.length > 0)
+        {
+            // Where the process's range's addresses stand (`withRangeAt`), after all else:
+            // each from the one before, a byte or two where the whole was three.
+            const list = leb128u(placed.length);
+            let last = 0;
+            for (const place of placed)
+            {
+                if (place < last + 5)
+                {
+                    throw new Error(`encoder: a placed address at ${place}, after ${last}`);
+                }
+                append(list, leb128u(place - last));
+                last = place;
+            }
+            const title = name(PLACES_SECTION);
+            put(append([0x00], leb128u(title.length + list.length)));
+            put(title);
+            put(list);
         }
 
         const out = new Uint8Array(total);

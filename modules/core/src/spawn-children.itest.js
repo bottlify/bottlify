@@ -315,6 +315,9 @@ test('a child takes the memory of the child before it, zeroed where that one wro
             executable: parent,
             imagePath: 'C:\\App\\parent.exe',
             memorySize,
+            // Memories of gone processes handed on are the growing memory's: in a space
+            // the run's one memory is every process's (one-machine-buffer.md).
+            cpu: { space: false },
             storage: { load: async()=>({ files: [
                 { path: 'C:\\App\\writer.exe', bytes: writer },
                 { path: 'C:\\App\\reader.exe', bytes: reader },
@@ -384,6 +387,9 @@ test('children that ran at once hand their memories to the ones started after th
             executable: parent,
             imagePath: 'C:\\App\\parent.exe',
             memorySize,
+            // Memories of gone processes handed on are the growing memory's: in a space
+            // the run's one memory is every process's (one-machine-buffer.md).
+            cpu: { space: false },
             storage: { load: async()=>({ files: [
                 { path: 'C:\\App\\child.exe', bytes: sleeper },
             ] }) },

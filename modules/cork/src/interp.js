@@ -349,6 +349,9 @@ export class BlockMemory {
         this.wrapAt = layout.wrap ?? -1;
         // The views, empty until `fit` takes them over the memory.
         this.view = new DataView(new ArrayBuffer(0));
+        /** Whether the memory grows with the frames given: its tables inside its RAM. */
+        this.growsWithFrames = layout.ramMemory === undefined && layout.ramFloor === undefined
+            && layout.tables < layout.ramBase + layout.ramSize;
         this.ramBytes = new Uint8Array(0);
         this.pageFlags = new Uint8Array(0);
         this.frames = new Uint32Array(0);
@@ -416,8 +419,12 @@ export class BlockMemory {
         // Asked of the views and the wrap word rather than of `memory.buffer`,
         // whose getter is a crossing into the engine: a memory that grew says
         // so in its word, and an unshared one detaches the old buffer.
+        // A memory whose tables lie inside its RAM (`stateAt`) grows with the frames
+        // given and has no wrap word: its length says.
         if (this.bytes8.byteLength !== 0
-            && (this.wrapAt < 0 || this.view.getUint32(this.wrapAt, true) === this.fittedMask))
+            && (this.wrapAt >= 0 ? this.view.getUint32(this.wrapAt, true) === this.fittedMask
+                : !this.growsWithFrames
+                    || this.memory.buffer.byteLength === this.bytes8.byteLength))
         {
             return;
         }

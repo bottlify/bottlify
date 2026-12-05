@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { ownedBuffer } from '../../../../system/buffers.js';
+
 /**
  * The one buffer the guest's bytes pass through on their way to a GPU queue,
  * grown to the largest upload and kept. A browser refuses a queue a view of a
@@ -14,6 +16,9 @@
  * present).
  */
 let staging = new ArrayBuffer(0);
+
+/** What the staging buffer is listed as (`system/buffers.js`). */
+const STAGING = { layer: 'graphics', purpose: 'upload staging' };
 
 /**
  * Bytes a GPU queue takes (writeBuffer, writeTexture): a plain view as it is, one
@@ -34,7 +39,9 @@ export function uploadable(view){
     }
     if (staging.byteLength < view.byteLength)
     {
-        staging = new ArrayBuffer(Math.max(view.byteLength, staging.byteLength * 2));
+        // Not shared: what a queue is handed must not be.
+        staging = /** @type {ArrayBuffer} */ (ownedBuffer(STAGING,
+            Math.max(view.byteLength, staging.byteLength * 2)));
     }
     new Uint8Array(staging, 0, view.byteLength)
         .set(new Uint8Array(buffer, view.byteOffset, view.byteLength));

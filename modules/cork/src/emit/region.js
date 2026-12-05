@@ -57,13 +57,14 @@ import { copyLoopOf, emitCopyAtOnce, emitIndexedCopyAtOnce, indexedCopyOf } from
 import {
     addUndoHelper, armFixed, copyPlan, emitGroupChecks, emitStaleExit, emitStreamWindow, planBlock,
     planLoop, planRegion, ramAlways, readsWrapped, registersChanged, stackWindow,
-    HOST_OPS, MADE, RARE, FAR, FIXED_FRAME_MISS, STACK_FRAME_MISS,
+    HOST_OPS, MADE, RARE, FAR, FIXED_FRAME_MISS, FRAME_REACH, STACK_FRAME_MISS,
 } from './memory.js';
 import { importHelpers } from './helpers.js';
 import { LONG_SCRATCH, WIDTH_32, registerLocal, widthOf } from './width.js';
-import { atState, atTables, importBases, intoState, intoTables } from './bases.js';
+import { atState, atTables, importBases, intoState, intoTables, mmuAt, offsetPast, pageFlagsAt,
+    usedAt } from './bases.js';
 import { Mechanism, STACK_SLACK, Tables, blockProfileAt, blockSlot, hashSlotsOf, mechanismAt,
-    mmuAt, pageFlagsAt, transferTargetAt, usedAt, usedSlot }
+    mmuAt as mmuFrom, tablesSize, transferTargetAt, usedSlot }
     from '../runtime/layout.js';
 import { PageFlag } from '../runtime/pages.js';
 import { ANY_TOP } from '../runtime/entries.js';
@@ -485,8 +486,15 @@ export function prepareModule(m, layout, features, memory = {},
     // page it loaded the word as well (a switch's table entry, x64).
     const ramPages = layout.ramMemory !== undefined ? 1
         : Math.ceil(((layout.ramBase ?? 0) + (layout.ramFloor ?? layout.ramSize)) / 65536);
+    // No more than the tables' end where they lie inside the RAM (`stateAt`): such a
+    // memory grows with the frames given, and holds only its tables when a module is
+    // made. Elsewhere the RAM is the bound (a growing memory's floor).
+    const tablesEnd = layout.shared === true ? mmuFrom(layout) + Tables.MMU_SIZE
+        : layout.tables + tablesSize(layout);
+    const heldPages = layout.ramFloor !== undefined ? ramPages
+        : Math.min(ramPages, Math.ceil(tablesEnd / 65536));
     m.importMemory('env', 'memory', {
-        min: Math.max(1, Math.min(ramPages, memory.maxPages ?? ramPages)),
+        min: Math.max(1, Math.min(heldPages, memory.maxPages ?? heldPages)),
         ...(memory.maxPages === undefined ? {} : { max: memory.maxPages }),
         shared: memory.shared ?? false,
     });
@@ -1827,7 +1835,10 @@ export class RegionEmitter {
         {
             b.op(I64.wrap);
         }
-        b.i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
+        // The frame of the byte below esp: esp at its stack's top lies on the frame past
+        // the stack's run, another region's or the null frame.
+        b.i32const(1).op(I32.sub)
+            .i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
             .load('i32', { offset: /** @type {any} */ (this.frames).at })
             .i32const(~Tables.MMU_BITS).op(I32.and).localSet(this.stackDelta());
     }
@@ -2107,7 +2118,7 @@ export class RegionEmitter {
     prologue(){
         // The region entered: the store keeps only the regions a run entered
         // (`Tables.USED`). Read first, so a hot entry writes nothing.
-        const used = usedAt(this.layout) + usedSlot(this.region.entry);
+        const used = offsetPast(usedAt(this.layout), usedSlot(this.region.entry));
         this.b.i32const(used).load('i32_8u').op(0x45 /* i32.eqz */).if(EMPTY)
             .i32const(used).i32const(1).store('i32_8').end();
         this.b.i32const(1).globalSet(this.context.entered);
@@ -5193,14 +5204,13 @@ export class RegionEmitter {
      * A self-loop that only reads, its streams moved by fixed strides
      * (`readsOnlyLoop`): the streams' reach for many turns tested once against
      * RAM itself (a read there is the one wrapped into RAM), then a copy whose
-     * reads go unwrapped for as many turns as that cleared, then -- when the
-     * test fails, or the turns are spent with the loop still going -- the
-     * checked copy to the loop's end. No outer loop goes back to the test, as
-     * the hoisted loop's does (`emitHoistedLoop`): entering one is its stream
-     * test and two wasm loop heads, each the host's stack check and the
-     * padding it aligns the head with, which a short scan (a partition's
-     * `while (v[i] < p) i++`) did not pay back; the reach a range test
-     * clears runs to 64 Ki turns, where a page's flags cleared a page.
+     * reads go unwrapped for as many turns as that cleared, then the test again
+     * where those turns are spent with the loop still going, and where it fails
+     * the checked copy to the loop's end. A test clears up to 64 Ki turns, no
+     * further than a frame where a frame table is (`FRAME_REACH`). The loop back
+     * to the test cost the short scans nothing measured (cork-bench str, crc,
+     * sort, load, 32 and 64 bit, within their noise); a scan of 1 MiB ran a third
+     * faster than one that went checked past its first reach.
      *
      * @param {import('../region.js').Block} block @param {number} index
      * @param {boolean[]} live
@@ -5219,12 +5229,17 @@ export class RegionEmitter {
         // page's reach allows.
         const ranged = streams.streams.every(stream=>stream.tested !== true);
         // Within the RAM always held: a window past a growing memory's floor is one
-        // its test cannot answer for.
+        // its test cannot answer for. Through a frame table, within a frame: its first
+        // frame's entry says only whether the next one follows (`streamFrame`).
+        const room = this.frames !== null ? FRAME_REACH : ramAlways(this.layout) / 4;
         const many = ranged ? Math.max(streams.turns, Math.min(1 << 16, Math.floor(
-            (ramAlways(this.layout) / 4 - reach) / Math.max(1, widest)))) : streams.turns;
+            (room - reach) / Math.max(1, widest)))) : streams.turns;
         this.loops++;
         this.open(`selfDone${index}`, EMPTY);
         this.open(`toChecked${index}`, EMPTY);
+        // Tested again where the turns it cleared are spent: a scan longer than a
+        // frame goes on unchecked a frame at a time.
+        this.openLoop(`retest${index}`);
         emitStreamWindow(this, streams.streams, many, streams.forward, streams.ranges);
         b.op(I32.eqz);
         b.brIf(this.depthOf(`toChecked${index}`));
@@ -5284,7 +5299,7 @@ export class RegionEmitter {
         this.exitAt(block.start, Exit.BUDGET);
         this.close();
         this.payResultFor(block.start);
-        b.br(this.depthOf(`toChecked${index}`));
+        b.br(this.depthOf(`retest${index}`));
         this.close();
         this.payResultFor(block.start);
         b.br(this.depthOf(`unchecked${index}`));
@@ -5302,6 +5317,7 @@ export class RegionEmitter {
         }
         this.resultOwed = null;
         this.close(); // unchecked
+        this.close(); // retest
         this.close(); // toChecked
         // The checked copy, to the loop's end.
         this.openLoop(`checked${index}`);

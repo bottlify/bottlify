@@ -32,7 +32,7 @@ import { Tables, markSeams, mmuAt, ownLayout, pagesFor, pageFlagsAt, tablesSize,
     writeStackBounds } from '../runtime/layout.js';
 import { PageFlag } from '../runtime/pages.js';
 import { createMachine } from '../machine.js';
-import { scrambleFrames } from '../testing/frames.js';
+import { placeFrames, scrambleFrames, writePlaced } from '../testing/frames.js';
 
 const CODE = 0x401000;
 const STACK = 0xf00000;
@@ -185,15 +185,17 @@ test('a program cannot tell where the table put its frames, translated or interp
 /** Compile a single test region and return its entry invocation.
  * @param {WebAssembly.Memory} memory @param {ReturnType<typeof ownLayout>} layout
  * @param {32 | 64} bits @param {number} pc @param {number} [frameFallback]
- * @param {() => number} [trap]
+ * @param {() => number} [trap] @param {number} [at]  the block entered
+ * @param {{ looseStacks?: boolean }} [options]  the module's own (`prepareModule`)
  */
-function translatedRead(memory, layout, bits, pc, frameFallback = 0, trap, at = pc){
+function translatedRead(memory, layout, bits, pc, frameFallback = 0, trap, at = pc, options = {}){
     const bytes = new Uint8Array(memory.buffer);
     const view = new DataView(memory.buffer);
     const region = formRegion(a=>bytes[layout.ramBase + a], pc,
         bits === 64 ? { mode: MODE_64 } : {});
     const builder = new ModuleBuilder();
-    const ctx = prepareModule(builder, layout, features(), {}, trap ? { trapPort: 0xb077 } : {});
+    const ctx = prepareModule(builder, layout, features(), {},
+        { ...options, ...trap ? { trapPort: 0xb077 } : {} });
     const unit = emitRegion(ctx, region, { frameFallback });
     finishModule(ctx, [unit.functionIndex]);
     builder.exportFunction('region', unit.functionIndex);
@@ -506,6 +508,114 @@ for (const word of /** @type {const} */ ([4, 8]))
     });
 }
 
+/**
+ * Loose stacks' gate: every kind of access a loose module
+ * leaves untested through the stack - a run of pushes and pops, esp plus a displacement,
+ * a frame off ebp moved from esp in branches entered both ways, a call and its return, a
+ * push from esp at its stack's top, the other instructions that reach the stack, a block
+ * entered from outside its region whose window it inherits, as an exception's handler
+ * is, that window off ebp or off a register moved into esp, a leaf called with the stack
+ * in a register entered with the program's data in it - run with the thread's stack
+ * where it is and again with its run of frames elsewhere in the RAM. The program cannot
+ * tell: the registers and the stack's bytes, read through the table, are the same.
+ */
+const LOOSE_KINDS = /** @type {const} */ ([
+    // push eax; push ecx; push edx; push ebx; pop esi; pop edi; pop ebx; pop edx; hlt
+    ['a run of pushes and pops', [0x50, 0x51, 0x52, 0x53, 0x5e, 0x5f, 0x5b, 0x5a, 0xf4], 0x7ff00],
+    // sub esp, 32; mov [esp + 4], ecx; mov [esp + 28], edx; mov eax, [esp + 4];
+    // add eax, [esp + 28]; add esp, 32; hlt
+    ['esp and a displacement', [0x83, 0xec, 0x20, 0x89, 0x4c, 0x24, 0x04, 0x89, 0x54, 0x24,
+        0x1c, 0x8b, 0x44, 0x24, 0x04, 0x03, 0x44, 0x24, 0x1c, 0x83, 0xc4, 0x20, 0xf4], 0x7ff00],
+    // push ebp; mov ebp, esp; sub esp, 16; mov [ebp - 8], ecx; test ecx, ecx; jz L2;
+    // mov [ebp - 4], edx; jmp L3; L2: mov dword [ebp - 4], 7; L3: mov eax, [ebp - 4];
+    // add eax, [ebp - 8]; mov esp, ebp; pop ebp; hlt - L2 entered past the block that
+    // checked the frame's window, the way an exception's path is
+    ['a frame off ebp, a branch past its check', [0x55, 0x89, 0xe5, 0x83, 0xec, 0x10, 0x89,
+        0x4d, 0xf8, 0x85, 0xc9, 0x74, 0x05, 0x89, 0x55, 0xfc, 0xeb, 0x07, 0xc7, 0x45, 0xfc, 7, 0,
+        0, 0, 0x8b, 0x45, 0xfc, 0x03, 0x45, 0xf8, 0x89, 0xec, 0x5d, 0xf4], 0x7ff00],
+    // call L; hlt; L: mov eax, [esp]; push ecx; pop ebx; ret
+    ['a call and its return', [0xe8, 0x01, 0, 0, 0, 0xf4, 0x8b, 0x04, 0x24, 0x51, 0x5b, 0xc3],
+        0x7ff00],
+    // push ecx; push edx; mov eax, [esp + 4]; pop ebx; pop esi; hlt - from the stack's top
+    ["a push from esp at its stack's top", [0x51, 0x52, 0x8b, 0x44, 0x24, 0x04, 0x5b, 0x5e,
+        0xf4], 0x80000],
+    // sub esp, 16; mov dword [esp + 4], 7; inc dword [esp + 4]; xchg [esp + 4], ecx;
+    // add [esp + 8], ecx; mov eax, [esp + 8]; add esp, 16; hlt - an immediate, a
+    // read-modify-write and an exchange through esp
+    ['other instructions through esp', [0x83, 0xec, 0x10, 0xc7, 0x44, 0x24, 0x04, 7, 0, 0, 0,
+        0xff, 0x44, 0x24, 0x04, 0x87, 0x4c, 0x24, 0x04, 0x01, 0x4c, 0x24, 0x08, 0x8b, 0x44,
+        0x24, 0x08, 0x83, 0xc4, 0x10, 0xf4], 0x7ff00],
+    // push ebp; mov ebp, esp; sub esp, 16; jmp L; hlt; L: mov [ebp - 4], ecx;
+    // mov eax, [ebp - 4]; add eax, [ebp - 8]; mov esp, ebp; pop ebp; hlt - entered at L,
+    // ebp and esp as the first four instructions leave them
+    ['a block entered from outside its region', [0x55, 0x89, 0xe5, 0x83, 0xec, 0x10, 0xeb,
+        0x01, 0xf4, 0x89, 0x4d, 0xfc, 0x8b, 0x45, 0xfc, 0x03, 0x45, 0xf8, 0x89, 0xec, 0x5d,
+        0xf4], 0x7feec, 9, 0x7fefc],
+    // mov ecx, esp; sub ecx, 32; mov [ecx + 4], edx; mov esp, ecx; jmp L; hlt;
+    // L: mov eax, [esp + 4]; add esp, 32; hlt - entered at L: its window off esp stands
+    // for one off ecx, as after an `alloca`
+    ['a window moved into esp, entered from outside', [0x89, 0xe1, 0x83, 0xe9, 0x20, 0x89,
+        0x51, 0x04, 0x89, 0xcc, 0xeb, 0x01, 0xf4, 0x8b, 0x44, 0x24, 0x04, 0x83, 0xc4, 0x20,
+        0xf4], 0x7fee0, 13],
+    // lea ecx, [esp + 8]; call F; hlt; F: push ecx; mov esi, ecx; lea ecx, [esi + 4];
+    // mov [ecx], ebx; mov eax, [ecx]; pop edx; ret - F, a leaf formed into the region its
+    // caller is in, entered there from outside with ecx at the program's data and the
+    // return to the hlt on the stack
+    ['a leaf called with the stack in a register, entered with data in it', [0x8d, 0x4c,
+        0x24, 0x08, 0xe8, 0x01, 0, 0, 0, 0xf4, 0x51, 0x8b, 0xf1, 0x8d, 0x4e, 0x04, 0x89, 0x19,
+        0x8b, 0x01, 0x5a, 0xc3], 0x7ff00, 10, 0x66666666, 9],
+]);
+
+for (const [kind, code, sp, entry = 0, ebp = 0x66666666, returnTo = -1] of LOOSE_KINDS)
+{
+    for (const ecx of [0, 0x1234])
+    {
+        test(`a loose stack's ${kind} reads and writes where the stack lies, its frames`
+            + ` anywhere (ecx ${ecx})`, ()=>{
+            const [low, high] = [0x40000, 0x80000];
+            /** @param {number} moved where the stack's run lies from where it is */
+            const runAt = moved=>{
+                const layout = ownLayout({ ramSize: 1 << 20 });
+                const memory = new WebAssembly.Memory({ initial: pagesFor(layout,
+                    tablesSize(layout)) });
+                const view = new DataView(memory.buffer);
+                const pc = 0x10000;
+                new Uint8Array(memory.buffer).set(code, layout.ramBase + pc);
+                const table = new Uint32Array(memory.buffer, mmuAt(layout), Tables.MMU_SIZE / 4);
+                for (let frame = low >>> 16; frame < high >>> 16; frame++)
+                {
+                    table[frame] = moved;
+                }
+                // What the stack holds around esp, where its frames lie.
+                const stack = new Uint8Array(memory.buffer, layout.ramBase + moved + sp - 0x40,
+                    0x80);
+                stack.forEach((_, at)=>{
+                    stack[at] = at * 7 + 1;
+                });
+                if (returnTo >= 0)
+                {
+                    new DataView(stack.buffer, stack.byteOffset + 0x40).setUint32(0,
+                        pc + returnTo, true);
+                }
+                markSeams(table, (low >>> 16) - 1, high >>> 16);
+                const registers = [0x11111111, ecx, 0x33333333, 0x44444444, sp, ebp,
+                    0x77777777, 0x88888888];
+                registers.forEach((value, at)=>view.setUint32(layout.regs + 4 * at, value, true));
+                view.setUint32(layout.eip, pc + entry, true);
+                writeStackBounds(view, layout, low, high);
+                const exit = translatedRead(memory, layout, 32, pc, 0, undefined, pc + entry,
+                    { looseStacks: true })();
+                assert.deepEqual([exit & 0xff, exit >>> 8], [Exit.HALT, 0]);
+                return { registers: Array.from({ length: 8 }, (_, at)=>
+                    view.getUint32(layout.regs + 4 * at, true)), stack: [...stack],
+                // The program's data below the stack, at its own place in both runs.
+                data: [...new Uint8Array(memory.buffer, layout.ramBase + 0x1200, 0x40)] };
+            };
+            assert.deepEqual(runAt(0x40000), runAt(0), 'the same with the stack moved');
+        });
+    }
+}
+
 test('a hot fixed-address load runs translated after its frame requires CHECK', async()=>{
     const machine = createMachine({ ramSize: 16 << 20, config: { hotThreshold: 2 } });
     try
@@ -602,3 +712,127 @@ test('the prologue rejects a push before the first byte of a stack run', ()=>{
         { kind: Exit.UNTRANSLATED, vector: STACK_FRAME_MISS });
     assert.equal(machine.reg('esp'), 0x40000);
 });
+
+/**
+ * A loop that only reads, summing `count` dwords from `start` by `stride`, twenty times:
+ * its registers after, on a machine whose frames the table puts in `order`'s seeded order,
+ * or where they are.
+ *
+ * @param {number | null} order @param {number} start @param {number} count
+ * @param {number} stride
+ */
+async function sumLoop(order, start, count, stride){
+    const machine = createMachine({ ramSize: 16 << 20, config: { hotThreshold: 2 } });
+    try
+    {
+        if (order !== null)
+        {
+            scrambleFrames(machine.memory, machine.layout, order, [[STACK - STACK_RUN,
+                STACK + STACK_RUN]]);
+        }
+        // mov edx, 20; outer: mov esi, start; mov ecx, count; xor eax, eax;
+        // inner: add eax, [esi]; add esi, stride; dec ecx; jnz inner;
+        // add ebx, eax; dec edx; jnz outer; hlt
+        const code = [0xba, ...le(20)];
+        const outer = code.length;
+        code.push(0xbe, ...le(start), 0xb9, ...le(count), 0x31, 0xc0);
+        const inner = code.length;
+        code.push(0x03, 0x06, 0x83, 0xc6, stride & 0xff, 0x49);
+        code.push(0x0f, 0x85, ...le(inner - (code.length + 6)));
+        code.push(0x01, 0xc3, 0x4a);
+        code.push(0x0f, 0x85, ...le(outer - (code.length + 6)), 0xf4);
+        machine.load(CODE, code);
+        const low = Math.min(start, start + stride * count) - 16;
+        machine.load(low, Array.from({ length: Math.abs(stride * count) + 32 },
+            (_, i)=>(low + i) * 13 & 0xff));
+        machine.setReg('esp', STACK);
+        machine.setReg('eip', CODE);
+        const stop = await machine.run({ maxInstructions: 50_000_000 });
+        return { stop: stop.reason, translated: stop.translated > 0,
+            registers: ['eax', 'ebx', 'esi'].map(name=>machine.reg(name) >>> 0) };
+    }
+    finally
+    {
+        machine.dispose();
+    }
+}
+
+// A loop's reads, cleared for many turns by one window test (`emitReadLoop`), reach no
+// further than the frame table's entry for the window's first frame can vouch for: past
+// it each frame may lie anywhere, and the reads went to the first frame's neighbours.
+test('a loop that only reads, over many frames, reads where the table put them', async()=>{
+    for (const [start, count, stride] of [[0x2fff0, 0x10000, 4], [0x58000, 0x10000, 4],
+        [0x90000, 0x8000, -4], [0x20000, 0x30000, 4], [0x3fff8, 0x2000, 4]])
+    {
+        const where = await sumLoop(null, start, count, stride);
+        assert.ok(where.translated, 'translated code ran');
+        for (const order of [77, 1234, 99991])
+        {
+            assert.deepEqual(await sumLoop(order, start, count, stride), where,
+                `0x${start.toString(16)}, ${count} turns of ${stride}, order ${order}`);
+        }
+    }
+});
+
+/**
+ * One region of a loop summing `count` dwords from `start` by `stride` (rsi in long
+ * mode), run in translated code alone to its `hlt`: eax and esi after, over frames the
+ * table puts in `order`'s seeded order, or where they are.
+ *
+ * @param {32 | 64} bits @param {number | null} order @param {number} start
+ * @param {number} count @param {number} stride
+ */
+function sumRegion(bits, order, start, count, stride){
+    const layout = ownLayout({ ramSize: 1 << 20, bits });
+    const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
+    if (order !== null)
+    {
+        scrambleFrames(memory, layout, order);
+    }
+    const bytes = new Uint8Array(memory.buffer);
+    const view = new DataView(memory.buffer);
+    const place = placeFrames(memory, layout);
+    const pc = 0x10000;
+    // mov esi, start; mov ecx, count; xor eax, eax;
+    // loop: add eax, [esi]; add esi, stride; dec ecx; jnz loop; hlt
+    writePlaced(bytes, layout.ramBase, place, pc, [0xbe, ...le(start), 0xb9, ...le(count),
+        0x31, 0xc0, 0x03, 0x06, 0x83, 0xc6, stride & 0xff, 0xff, 0xc9, 0x75, 0xf7, 0xf4]);
+    const low = Math.min(start, start + stride * count) - 16;
+    writePlaced(bytes, layout.ramBase, place, low,
+        Array.from({ length: Math.abs(stride * count) + 32 }, (_, i)=>(low + i) * 13 & 0xff));
+    view.setUint32(layout.eip, pc, true);
+    const region = formRegion(a=>bytes[layout.ramBase + place(a)], pc,
+        bits === 64 ? { mode: MODE_64 } : {});
+    const builder = new ModuleBuilder();
+    const ctx = prepareModule(builder, layout, features(), {}, {});
+    const unit = emitRegion(ctx, region, {});
+    finishModule(ctx, [unit.functionIndex]);
+    builder.exportFunction('region', unit.functionIndex);
+    const helpers = new WebAssembly.Instance(new WebAssembly.Module(
+        /** @type {Uint8Array<ArrayBuffer>} */ (buildHelpersModule(layout))),
+    { env: { memory } }).exports;
+    const compiled = new WebAssembly.Instance(new WebAssembly.Module(builder.toBytes()),
+        { env: { memory, ...helpers, ...mathImports(), rdtsc: ()=>0, trap: ()=>0 } });
+    const exit = enterRegion(/** @type {Function} */ (compiled.exports.region),
+        /** @type {number} */ (unit.labels.get(pc)), 50_000_000, view, layout);
+    return { exit: exit & 0xff, eax: view.getUint32(layout.regs, true),
+        esi: view.getUint32(layout.regs + 6 * (bits / 8), true) };
+}
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`one region's loop that only reads, over many frames, reads where the table put them`
+        + ` (${bits})`, ()=>{
+        for (const [start, count, stride] of [[0x2fff0, 0x10000, 4], [0x58000, 0x8000, 4],
+            [0x90000, 0x8000, -4], [0x20000, 0x20000, 4], [0x3fff8, 0x2000, 4]])
+        {
+            const where = sumRegion(bits, null, start, count, stride);
+            assert.equal(where.exit, Exit.HALT, 'ran to its hlt');
+            for (const order of [77, 1234, 99991])
+            {
+                assert.deepEqual(sumRegion(bits, order, start, count, stride), where,
+                    `0x${start.toString(16)}, ${count} turns of ${stride}, order ${order}`);
+            }
+        }
+    });
+}

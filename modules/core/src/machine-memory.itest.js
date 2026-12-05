@@ -23,6 +23,7 @@ import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 import { openAccount } from '@bottlify/cellar';
 import { createRunAccount } from './layers/cache/account.js';
 import { fakeOpfs } from './layers/filesystem/internal/opfs.fixture.js';
+import { bigLibrary } from '../../../tools/fixtures/big-library.mjs';
 
 /** @param {number} value */
 const u32 = value=>[value & 255, value >>> 8 & 255, value >>> 16 & 255, value >>> 24 & 255];
@@ -127,7 +128,9 @@ async function runParent(how){
         memorySize: MEMORY_SIZE,
         // A child the machine has no room for fails to start after this, not ten minutes.
         machineWaitMs,
-        cpu: { cores, ...guestCharge ? { guestCharge } : {} },
+        // The growing memory's account: a process in a space counted by its frames, not
+        // its RAM's length, is `roadmap/mmu.md` B3, open with the owner.
+        cpu: { cores, space: false, ...guestCharge ? { guestCharge } : {} },
         concurrency,
         ...budget ? { memoryBudget: budget } : {},
         ...machineMemory ? { machineMemory } : {},
@@ -233,32 +236,6 @@ for (const guestCharge of CHARGES)
     });
 }
 
-/**
- * A library of `megabytes` mapped: a small image whose last section is that
- * large in memory, as a big DLL's data is, and nothing on disk; relocatable,
- * so it is placed wherever the library space has room.
- *
- * @param {number} megabytes
- */
-function bigLibrary(megabytes){
-    const bytes = buildExe({ dll: true, imageBase: 0x10000000, dynamicBase: true,
-        data: { self: u32(0x10000000) }, relocations: { self: [0] },
-        imports: { 'KERNEL32.dll': ['GetCurrentThreadId'] },
-        code: ()=>[0xb8, ...u32(1), 0xc2, 0x0c, 0x00] }).slice();
-    const view = new DataView(bytes.buffer);
-    const coff = view.getUint32(0x3c, true) + 4;
-    const sections = view.getUint16(coff + 2, true);
-    const optional = coff + 20;
-    const table = optional + view.getUint16(coff + 16, true);
-    const last = table + (sections - 1) * 40;
-    const alignment = view.getUint32(optional + 32, true);
-    const size = megabytes * MiB;
-    view.setUint32(last + 8, size, true);
-    const end = view.getUint32(last + 12, true) + size;
-    view.setUint32(optional + 56, Math.ceil(end / alignment) * alignment, true);
-    return bytes;
-}
-
 test('a library the machine\'s memory has no room for fails to load, and the program goes on',
     { timeout: 120_000 }, async()=>{
         // A setup's custom action loaded a temporary DLL with the machine full:
@@ -280,7 +257,8 @@ test('a library the machine\'s memory has no room for fails to load, and the pro
             // output's table and a segment, 36 MiB): room for the library's span,
             // not for its image as well.
             memorySize: 1024 * MiB, machineMemory: 240 * MiB, machineWaitMs: 3000,
-            cpu: { cores: 1 },
+            // The growing memory's account (`runParent`), B3 open with the owner.
+            cpu: { cores: 1, space: false },
             storage: { load: async()=>({ files: [{ path: 'C:\\App\\big.dll',
                 bytes: bigLibrary(120) }] }) } });
         try
@@ -333,7 +311,10 @@ test('a guest growing past the machine\'s memory has the run\'s cache let cold b
     // guest's alone, A243): 318 and 322 MiB both are.
     const machineMemory = 320 * MiB;
     const app = await createApp({ executable: program, imagePath: 'C:\\App\\program.exe',
-        memorySize: 1024 * MiB, machineMemory, cpu: { cores: 1, guestCharge: 'given' },
+        // The growing memory's account, a commit counted as the heap reaches: a space
+        // charges a block's frames whole, and its own case of this is still to write.
+        memorySize: 1024 * MiB, machineMemory,
+        cpu: { cores: 1, guestCharge: 'given', space: false },
         // The run's folder, where the cache's only copies go for room.
         pageFile: { root: fakeOpfs().root },
         storage: { load: async()=>({ files: [{ path: 'C:\\App\\data.bin',
@@ -396,7 +377,8 @@ for (const guestCharge of CHARGES)
         // a machine of 512 MiB and the cache for one that is 512 MiB long.
         const machineMemory = (guestCharge === 'length' ? 544 : 384) * MiB;
         const app = await createApp({ executable: heapFiller, imagePath: 'C:\\App\\program.exe',
-            memorySize: 1024 * MiB, machineMemory, cpu: { cores: 1, guestCharge } });
+            memorySize: 1024 * MiB, machineMemory,
+            cpu: { cores: 1, guestCharge, space: false } });
         try
         {
             const blocks = await app.run({ timeoutMs: 60_000 });

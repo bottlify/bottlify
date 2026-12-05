@@ -20,7 +20,13 @@ kernel, and where a system call would be, a trap into the bridge fires instead (
 
 **Memory.** All of the program's memory is one shared `WebAssembly.Memory`. Its window is the program's address space (2 GiB, 4 GiB for a large-address-aware program);
 `memorySize` (1 GiB by default) is a limit on what the program is given of it, refused past it at
-the commit limit. In a 32-bit process it holds only the RAM the program has been
+the commit limit. A 32-bit process of a 2 GiB space and a RAM no larger (`cpu.space`, the
+default) has a memory of its RAM, made whole, and past it the run's account of the RAM's frames
+(`ramHeader`) and the process's own range (`slotAt`: its state page, cork's tables, the other
+executors' pages): each 64 KiB frame of the space the program is given takes a frame of the RAM
+from that account through the frame table, a frame it holds no longer goes back once no other
+executor is inside the slice it was in, and a process gone gives back every frame it held. Otherwise (`cpu.space:
+false`, a large-address-aware program) the memory holds only the RAM the program has been
 given and grows as it is given more, by powers of two (256 MiB at the start); cork's tables and the other executors' pages then lie in a range of the program's own
 space the process keeps from it (at the top of the libraries' space under the thread stacks, or at
 the heap's start). With four executors or more the first executor's tables stay there and the
@@ -34,7 +40,10 @@ each is handed out, so what the program is given reads as in a new memory
 (`roadmap/decisions.md` A242). The layout
 (program address `a` at offset `a`, the state block with the registers, 512 bytes, in the
 program's first 64 KiB, which a Windows program never maps, on pages that fault the program's
-stores, and cork's tables with one flag byte per 4 KiB page) is in
+stores - in a space larger than the RAM, past the RAM before the tables, the process's own
+range (`stateAt`), translated for the range at 0 and moved where it lies as a module is
+loaded, so a translation is stored and found wherever a run puts the range - and cork's tables
+with one flag byte per 4 KiB page) is in
 [cork's README](../cork/how-it-works.md). With several executors, each further one
 has a state page and tables of its own (`executorLayout`), while the program's memory is
 everyone's. The page flags are `INACCESSIBLE`, `HAS_CODE`, `VOLATILE`, `CLOSED`, `NO_EXECUTE`, and
