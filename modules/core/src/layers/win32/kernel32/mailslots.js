@@ -375,24 +375,28 @@ export function createMailslots(host){
             }
             return finishAsync(reader, STATUS_SUCCESS, message.length);
         }
-        if (message === null)
+        // Woken first: a reader that no longer waits (its thread ended) is
+        // given nothing, and the message goes to the next or stays.
+        const result = message === null ? (reader.native ? STATUS_BUFFER_TOO_SMALL : 0)
+            : (reader.native ? STATUS_SUCCESS : 1);
+        if (!kernel.wake(reader.thread, result))
         {
-            if (!reader.native)
-            {
-                host.setLastErrorFor(reader.thread, ERROR_INSUFFICIENT_BUFFER);
-            }
-            return kernel.wake(reader.thread, reader.native ? STATUS_BUFFER_TOO_SMALL : 0);
+            return false;
         }
-        if (message.length > 0)
+        if (message !== null && message.length > 0)
         {
             guest.setBytes(reader.buffer, message);
         }
-        report(reader, message.length);
+        if (message !== null)
+        {
+            report(reader, message.length);
+        }
         if (!reader.native)
         {
-            host.setLastErrorFor(reader.thread, ERROR_SUCCESS);
+            host.setLastErrorFor(reader.thread,
+                message === null ? ERROR_INSUFFICIENT_BUFFER : ERROR_SUCCESS);
         }
-        return kernel.wake(reader.thread, reader.native ? STATUS_SUCCESS : 1);
+        return true;
     };
 
     /**

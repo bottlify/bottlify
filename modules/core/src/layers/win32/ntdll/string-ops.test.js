@@ -160,3 +160,25 @@ test('RtlFormatMessage: what an overflow and a fault leave, and the va_list used
     assert.equal(read(10), 'xxxxxxxxxx', 'no room for any of it');
     assert.equal(view.getUint32(LIST, true), ARGS + 4, 'the first argument was read');
 });
+
+test('wide units are read where they lie: compared by character count, converted to UTF-8', ()=>{
+    const { view, call } = machine();
+    /** @param {number} at @param {string} text */
+    const put = (at, text)=>{
+        for (let index = 0; index < text.length; index++)
+        {
+            view.setUint16(at + index * 2, text.charCodeAt(index), true);
+        }
+    };
+    put(SOURCE, 'abcd');
+    put(DEST, 'ABCe');
+    assert.equal(call('RtlCompareUnicodeStrings', SOURCE, 3, DEST, 3, 1), 0, 'case aside');
+    assert.equal(call('RtlCompareUnicodeStrings', SOURCE, 3, DEST, 3, 0) | 0, 0x61 - 0x41);
+    assert.equal(call('RtlCompareUnicodeStrings', SOURCE, 4, DEST, 4, 1) | 0, 0x44 - 0x45);
+    assert.equal(call('RtlCompareUnicodeStrings', SOURCE, 2, DEST, 3, 1) | 0, -1, 'by length');
+    put(TEXT, 'aé€');
+    assert.equal(call('RtlUnicodeToUTF8N', OUT + 8, 16, OUT, TEXT, 6), STATUS.SUCCESS);
+    assert.equal(view.getUint32(OUT, true), 6);
+    assert.deepEqual([...new Uint8Array(view.buffer, OUT + 8, 6)],
+        [0x61, 0xc3, 0xa9, 0xe2, 0x82, 0xac]);
+});

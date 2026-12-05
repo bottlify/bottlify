@@ -14,6 +14,7 @@ import { portTranslator } from '../host/pool/pool.js';
 import { readProgramImage } from './system-host.js';
 import { withZones } from '../memory-zones.js';
 import { buffersTable } from '../system/buffers.js';
+import { toBase64 } from '../system/base64.js';
 import { captureTrace, formatTrace } from '../trace.js';
 import {
     HOST_ANSWER_TICKS, IDLE_LOOK_MS, SOUND_PUMP_MS, answeringWhile, idleWait,
@@ -1462,13 +1463,7 @@ export function processController(deps){
             {
                 try
                 {
-                    const bytes = memory.window(page, 0x1000);
-                    let text = '';
-                    for (let at = 0; at < bytes.length; at++)
-                    {
-                        text += String.fromCharCode(bytes[at]);
-                    }
-                    hotCode.push({ address: page, base64: btoa(text) });
+                    hotCode.push({ address: page, base64: toBase64(memory.window(page, 0x1000)) });
                 }
                 catch {
                     // A page nothing is mapped at: the sample was in code the

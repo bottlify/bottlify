@@ -1698,6 +1698,15 @@ test('f32s/i32s/u8s are live, bounds-checked-once views: a view sees a scalar wr
         assert.equal(octets[1], 7);
     });
 
+test('writeF32 stores a single\'s bits, a NaN as the one quiet NaN, and f32 reads them back', ()=>{
+    const { accessors, guest } = guestMemoryHarness();
+    guest.writeF32(0x1000, 0.1);
+    assert.equal(accessors.readU32(0x1000), 0x3dcccccd);
+    assert.equal(guest.f32(0x1000), Math.fround(0.1));
+    guest.writeF32(0x1004, -NaN);
+    assert.equal(accessors.readU32(0x1004), 0x7fc00000);
+});
+
 test('an out-of-region f32s/i32s/u8s view is refused, the way any guest memory access is', ()=>{
     const { guest } = guestMemoryHarness();
     assert.throws(()=>guest.f32s(0x5000, 4), /Unmapped/);

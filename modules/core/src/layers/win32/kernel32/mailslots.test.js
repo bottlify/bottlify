@@ -36,6 +36,8 @@ function setup(pointerSize = 4){
     const blocked = [];
     /** @type {{ thread: any, result: number }[]} */
     const woken = [];
+    /** Threads that ended while they waited: a wake finds them not waiting. */
+    const gone = new Set();
     /** @type {((thread: any) => void)[]} */
     const timeouts = [];
     let current = 'main';
@@ -53,6 +55,10 @@ function setup(pointerSize = 4){
             block: (/** @type {any} */ thread, /** @type {string} */ reason,
                 /** @type {any} */ timed)=>blocked.push({ thread, reason, timed }),
             wake: (/** @type {any} */ thread, /** @type {number} */ result)=>{
+                if (gone.has(thread))
+                {
+                    return false;
+                }
                 woken.push({ thread, result });
                 return true;
             },
@@ -113,8 +119,8 @@ function setup(pointerSize = 4){
         assert.equal(functions.GetMailslotInfo.handler([handle, 0x300, 0x304, 0x308, 0x30c]), 1);
         return [0x300, 0x304, 0x308, 0x30c].map(dword);
     };
-    return { slots, functions, bytes, errors, threadErrors, blocked, woken, timeouts, ansi, dword,
-        info, table, timers, events, apcs, packets, setNow: (/** @type {number} */ ms)=>{
+    return { slots, functions, bytes, errors, threadErrors, blocked, woken, gone, timeouts, ansi,
+        dword, info, table, timers, events, apcs, packets, setNow: (/** @type {number} */ ms)=>{
             now = ms;
         }, setThread: (/** @type {string} */ thread)=>{
             current = thread;
@@ -221,6 +227,35 @@ test('a read of an empty slot waits its timeout, and a write answers it', ()=>{
     assert.equal(t.slots.read(slot, 0x400, 16, 0x500), 1, 'a message there: no wait');
     assert.equal(t.slots.read(slot, 0x400, 16, 0x500), 'parked');
     assert.equal(t.blocked.at(-1)?.timed, undefined);
+});
+
+test('a reader whose thread ended while it waited is given nothing; the next reader is', ()=>{
+    const t = setup();
+    const slot = t.functions.CreateMailslotA.handler([t.ansi(0x100, NAME), 0, 0xffffffff, 0]);
+    const writer = /** @type {{ handle: number }} */ (t.slots.open(NAME, GENERIC_WRITE)).handle;
+    t.setThread('ended');
+    assert.equal(t.slots.read(slot, 0x400, 16, 0x500), 'parked');
+    t.setThread('alive');
+    assert.equal(t.slots.read(slot, 0x480, 16, 0x504), 'parked');
+    t.gone.add('ended');
+    t.bytes.fill(0xee, 0x400, 0x404);
+    t.bytes.fill(0xee, 0x500, 0x504);
+
+    t.setThread('writer');
+    t.bytes.set([1, 2, 3], 0x200);
+    assert.equal(t.slots.write(writer, 0x200, 3, 0x600), 1);
+    assert.deepEqual([...t.bytes.slice(0x400, 0x404), t.dword(0x500)],
+        [0xee, 0xee, 0xee, 0xee, 0xeeeeeeee], 'nothing written for the ended reader');
+    assert.equal(t.threadErrors.has('ended'), false);
+    assert.deepEqual(t.woken, [{ thread: 'alive', result: 1 }]);
+    assert.deepEqual([t.dword(0x504), ...t.bytes.slice(0x480, 0x483)], [3, 1, 2, 3]);
+
+    // With no reader waiting, the message stays in the slot.
+    t.setThread('ended2');
+    assert.equal(t.slots.read(slot, 0x400, 16, 0x500), 'parked');
+    t.gone.add('ended2');
+    assert.equal(t.slots.write(writer, 0x200, 3, 0x600), 1);
+    assert.deepEqual(t.info(slot).slice(1, 3), [3, 1]);
 });
 
 test('the native calls answer with statuses, touching the block only on a transfer', ()=>{

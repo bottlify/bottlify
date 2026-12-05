@@ -590,6 +590,17 @@ test('a parked thread resumes on the stack it was told, however far the stub got
         'the thread comes back at its return address with the stack at rest');
 });
 
+test('a wake of a thread that is not waiting answers false and leaves its answer alone', async()=>{
+    const { kernel } = await makeKernel();
+    const thread = kernel.createThread({ entry: 0x00402000, name: 'worker' });
+    kernel.block(thread, 'something');
+    assert.equal(kernel.wake(thread, 7), true);
+    assert.equal(thread.waitResult, 7);
+    assert.equal(kernel.wake(thread, 9), false, 'woken already');
+    assert.equal(thread.waitResult, 7, 'what the wait answered stays');
+    await kernelModule.dispose();
+});
+
 test('alert ends an alertable wait with the answer given, and leaves any other alone', async()=>{
     const { kernel } = await makeKernel();
     const thread = kernel.createThread({ entry: 0x00402000, name: 'worker' });

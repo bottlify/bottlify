@@ -1051,7 +1051,8 @@ export function createKernelModule(){
                     {
                         return false;
                     }
-                    if (result !== undefined)
+                    // A thread not waiting keeps its answer: it is not this wake's.
+                    if (result !== undefined && thread.state === ThreadState.BLOCKED)
                     {
                         thread.waitResult = result >>> 0;
                     }

@@ -381,13 +381,7 @@ export function createSetupapiFunctions(host){
     /** Terminated, in the ANSI page. @param {string} text */
     const ansi = text=>encodeAnsi(`${text}\0`);
     /** Terminated, in the call's width. @param {string} value @param {boolean} wide */
-    const encodeIn = (value, wide)=>{
-        if (!wide)
-        {
-            return ansi(value);
-        }
-        return utf16z(value);
-    };
+    const encodeIn = (value, wide)=>(wide ? utf16z(value) : ansi(value));
     /** @param {number} code @param {number} [result] */
     const fail = (code, result = 0)=>{
         host.setLastError(code);

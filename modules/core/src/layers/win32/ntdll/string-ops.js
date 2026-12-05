@@ -114,6 +114,10 @@ export function createStringOperations(host){
     /** The units of a wide counted string. @param {number} at */
     const wideUnits = at=>textUnits(countedText(readDescriptor(wholeAddress(at)), true));
 
+    /** `count` UTF-16 units at `at`, read as they lie. @param {number} at @param {number} count */
+    const unitsAt = (at, count)=>Array.from({ length: count },
+        (_, index)=>guest.u16(at + index * 2));
+
     /** @param {number} flag  A BOOLEAN in its slot. */
     const asked = flag=>(flag & 0xff) !== 0;
 
@@ -449,9 +453,8 @@ export function createStringOperations(host){
                 + 'SIZE_T Length2, BOOLEAN CaseInSensitive)',
             /** @param {number[]} args */
             handler: ([first, firstLength, second, secondLength, insensitive])=>compare(
-                textUnits(unitsText(guest.view(wholeAddress(first), (firstLength >>> 0) * 2))),
-                textUnits(unitsText(guest.view(wholeAddress(second),
-                    (secondLength >>> 0) * 2))),
+                unitsAt(wholeAddress(first), firstLength >>> 0),
+                unitsAt(wholeAddress(second), secondLength >>> 0),
                 asked(insensitive) ? upcaseUnit : same),
         },
 
@@ -770,8 +773,7 @@ export function createStringOperations(host){
                     return INVALID_PARAMETER_5;
                 }
                 const count = Math.floor((length >>> 0) / 2);
-                const units = count === 0 ? []
-                    : textUnits(unitsText(guest.view(wholeAddress(source), count * 2)));
+                const units = count === 0 ? [] : unitsAt(wholeAddress(source), count);
                 const { bytes, unmapped } = utf8FromUnits(units);
                 return emit(destination, maximum, written, bytes, 1, unmapped);
             },
