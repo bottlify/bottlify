@@ -1427,6 +1427,15 @@
    "tests": []
   },
   {
+   "path": "tools/fixtures/big-library.mjs",
+   "category": "fixtures",
+   "kind": "fixture",
+   "browser": false,
+   "question": "A library of so many megabytes mapped and nothing on disk, as a big DLL's data is",
+   "command": "",
+   "tests": []
+  },
+  {
    "path": "tools/fixtures/gl-program.mjs",
    "category": "fixtures",
    "kind": "fixture",

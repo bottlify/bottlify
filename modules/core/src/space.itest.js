@@ -18,7 +18,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createApp } from './app.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
-import { bigLibrary } from './big-library.fixture.js';
+import { bigLibrary } from '../../../tools/fixtures/big-library.mjs';
 
 const MiB = 2 ** 20;
 /** @param {number} value */

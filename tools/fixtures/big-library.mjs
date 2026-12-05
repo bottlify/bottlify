@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
+import { buildExe } from './make-pe.mjs';
 
 const MiB = 1 << 20;
 /** @param {number} value */

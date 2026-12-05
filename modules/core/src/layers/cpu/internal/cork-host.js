@@ -534,13 +534,19 @@ export function createCorkHost(config){
     const executorPages = Math.ceil((executorBytes(own) - tables + past) / 65536);
     const sharedPages = executors > 1 ? Math.ceil(engine.SHARED_CODE_BYTES / 65536) : 0;
     /**
+     * The guest's memory, where this host makes it: shared, so another worker -- an
+     * executor, the graphics worker, the sound worklet -- reads and writes it in place.
+     *
+     * @param {number} initial @param {number} maximum  in wasm pages
+     */
+    const newGuestMemory = (initial, maximum)=>ownedMemory({ layer: 'cpu',
+        purpose: 'guest memory', kind: 'guest' }, { initial, maximum, shared: true });
+    /**
      * A space's memory and its account of frames (`spaced`): the memory made here,
      * holding the account's page alone, or given - another executor's, or the run's -
      * and grown as frames are given; null elsewhere.
      */
-    const spaceMemory = !spaced ? null : given ?? ownedMemory({ layer: 'cpu',
-        purpose: 'guest memory', kind: 'guest' }, { initial: 1, maximum: memorySize / 65536,
-        shared: true });
+    const spaceMemory = !spaced ? null : given ?? newGuestMemory(1, memorySize / 65536);
     const spacePages = spaceMemory === null ? null
         : openPages({ memory: spaceMemory, at: 0, first: 1, count: memorySize / 65536 - 1 });
     /** The bytes of the process's own range: its first executor's pages, the others', their record. */
@@ -725,10 +731,7 @@ export function createCorkHost(config){
         {
             try
             {
-                // Shared, so another worker -- an executor, the graphics worker, the
-                // sound worklet -- reads and writes guest memory in place.
-                return ownedMemory({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' },
-                    { initial: pages, maximum: maximumUnder(ramCeiling), shared: true });
+                return newGuestMemory(pages, maximumUnder(ramCeiling));
             }
             catch (e){
                 if (!(e instanceof RangeError) || !growing || ramCeiling / 2 < ramFloor)

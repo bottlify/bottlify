@@ -23,7 +23,7 @@ import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 import { openAccount } from '@bottlify/cellar';
 import { createRunAccount } from './layers/cache/account.js';
 import { fakeOpfs } from './layers/filesystem/internal/opfs.fixture.js';
-import { bigLibrary } from './big-library.fixture.js';
+import { bigLibrary } from '../../../tools/fixtures/big-library.mjs';
 
 /** @param {number} value */
 const u32 = value=>[value & 255, value >>> 8 & 255, value >>> 16 & 255, value >>> 24 & 255];
