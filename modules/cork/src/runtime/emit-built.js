@@ -22,6 +22,7 @@ import { emitRegion, finishModule, prepareModule } from '../emit/region.js';
 import { formRegion, formShared, formedWith } from '../region.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
 import { readableFrameOffset } from './pages.js';
+import { RECORD_ROOM } from './cache.js';
 
 /**
  * @typedef {Object} BuiltRegion
@@ -89,7 +90,8 @@ import { readableFrameOffset } from './pages.js';
  * @typedef {Object} EmitCache
  * @property {(signature: string) => string} context  what keys name a module's context by
  * @property {(key: string, shape: number[]) => KeptFunction | undefined} take
- * @property {(key: string, shape: number[], kept: KeptFunction) => void} keep
+ * @property {(key: string, shape: number[], kept: KeptFunction) => void} keep  `kept.body`
+ *     is the module builder's, read during the call only
  * @property {number} hits  the functions this cache handed back
  */
 
@@ -312,7 +314,7 @@ export function emitBatch(jobs, layout, features, options = {}, cache = undefine
                     const { typeIndex, locals, hints, places } =
                         m.functions[functionIndex - m.importedFunctions];
                     cache.keep(key, shape, { typeIndex, locals,
-                        body: m.bodyOf(functionIndex).slice(), hints, places, region: built });
+                        body: m.bodyOf(functionIndex), hints, places, region: built });
                 }
             }
             const exportName = `r${index}`;
@@ -336,7 +338,8 @@ export function emitBatch(jobs, layout, features, options = {}, cache = undefine
     });
     finishModule(context, functions);
     const encodedAt = clock();
-    const module = m.toBytes();
+    // Room before the bytes for the record the store keeps them as (`packRegion`).
+    const module = m.toBytes(RECORD_ROOM);
     return { module, results, emitMs: encodedAt - emitAt, encodeMs: clock() - encodedAt };
 }
 

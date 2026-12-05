@@ -59,7 +59,7 @@ test('a framed record reads back whole; a small one is kept as it is, a bad one 
     async()=>{
         const big = sample(3, 200000);
         const framed = await frame(big);
-        assert.equal(framed[0], 1, 'compressed');
+        assert.equal(framed[0], 2, 'compressed, behind its length');
         assert.ok(framed.length < big.length / 2, `${framed.length} of ${big.length}`);
         assert.deepEqual(unframe(framed), big);
         assert.deepEqual(await unframeLater(framed), big, 'the platform\'s inflate the same');
@@ -102,8 +102,50 @@ test('a compressed record is copied once, its pieces straight behind the kind by
         Response.prototype.arrayBuffer = joined;
         Uint8Array.prototype.set = set;
     }
-    assert.equal(framed[0], 1, 'compressed');
+    assert.equal(framed[0], 2, 'compressed');
     assert.equal(joins, 0, 'no join of the stream before the frame is laid');
     assert.ok(copied >= framed.length - 1 && targets.includes(framed.buffer), 'laid by set');
     assert.deepEqual(unframe(framed), big);
 });
+
+test('a record compressed before it carried its length still reads back', async()=>{
+    const big = sample(6, 50000);
+    const old = new Uint8Array([1, ...deflateRawSync(big)]);
+    assert.deepEqual(unframe(old), big);
+    assert.deepEqual(await unframeLater(old), big);
+});
+
+test('a compressed record is read into one array of its length, its codes in tables made once',
+    async()=>{
+        const big = sample(8, 400000);
+        const framed = await frame(big);
+        unframe(framed);
+        // Every typed array made while a second record is read, by its bytes.
+        let made = 0;
+        const kinds = /** @type {const} */ (['Uint8Array', 'Uint16Array', 'Int32Array']);
+        const saved = kinds.map(name=>globalThis[name]);
+        kinds.forEach((name, i)=>{
+            globalThis[name] = /** @type {any} */ (new Proxy(saved[i], { construct(target, args){
+                const array = Reflect.construct(target, args);
+                made += array.byteLength;
+                return array;
+            } }));
+        });
+        /** @type {Uint8Array | null} */
+        let read;
+        try
+        {
+            read = unframe(framed);
+        }
+        finally
+        {
+            kinds.forEach((name, i)=>{
+                globalThis[name] = /** @type {any} */ (saved[i]);
+            });
+        }
+        assert.deepEqual(read, big);
+        assert.equal(made, big.length, 'the record\'s own array and nothing more');
+        const longer = framed.slice();
+        longer[1]--;
+        assert.equal(unframe(longer), null, 'more bytes than the record says is no record');
+    });

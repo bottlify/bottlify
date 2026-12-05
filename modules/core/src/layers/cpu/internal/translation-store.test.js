@@ -142,7 +142,8 @@ test('a record whose frame does not read is a miss, counted and let go of', asyn
 test('a store whose put fails answers nothing from then on, and says why', async()=>{
     const run = await runOn(null);
     const reader = Object.create(run.reader);
-    reader.put = ()=>{
+    // A record is written into a body the cache reserves for it.
+    reader.reserve = ()=>{
         throw new RangeError('a body past the budget');
     };
     const store = createCacheTranslationStore({ ...run, reader }, 'game');
@@ -221,3 +222,33 @@ test('the run\'s store is its cache\'s, one of the caller\'s, or none', async()=
     assert.equal(await resolveTranslationStore(null, 'game', run), null);
     run.close();
 });
+
+test('a record put is framed into the body the cache reserves for it, no array of its own',
+    async()=>{
+        const run = await runOn(null);
+        const store = createCacheTranslationStore(run, 'game');
+        const record = new Uint8Array(200000).map((_, i)=>(i * 7) % 251 & (i >> 9));
+        /** @type {number[]} */
+        const made = [];
+        const saved = globalThis.Uint8Array;
+        globalThis.Uint8Array = /** @type {any} */ (new Proxy(saved, { construct(target, args){
+            const array = Reflect.construct(target, args);
+            // Memory of its own made, not a view of the cache's.
+            if (typeof args[0] === 'number' && array.byteLength >= 1024)
+            {
+                made.push(array.byteLength);
+            }
+            return array;
+        } }));
+        try
+        {
+            await store.put('big', record);
+        }
+        finally
+        {
+            globalThis.Uint8Array = saved;
+        }
+        assert.deepEqual(made, [], 'no array of the framed record\'s size');
+        assert.deepEqual(store.getNow('big'), record);
+        run.close();
+    });

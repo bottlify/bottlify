@@ -322,3 +322,21 @@ test('the translation of a process and its kept functions are the same wherever 
                 'their places kept with them');
         });
     });
+
+test('a function kept is read from the module being built, not copied for the cache', ()=>{
+    const relink = relinkOf('load-x87', 4);
+    /** @type {Uint8Array[]} */
+    const bodies = [];
+    const cache = roomyCache();
+    const keep = cache.keep;
+    cache.keep = (key, shape, kept)=>{
+        bodies.push(kept.body);
+        keep(key, shape, kept);
+    };
+    relinkBatch(relink, layout, FEATURES, OPTIONS, cache);
+    assert.ok(bodies.length > 0, 'functions kept');
+    for (const body of bodies)
+    {
+        assert.ok(body.buffer.byteLength > body.length, 'a view of the builder\'s buffer');
+    }
+});

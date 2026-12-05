@@ -62,6 +62,20 @@ export function compileHere(bytes, place = 0){
 }
 
 /**
+ * The buffers an answer hands over, each once: a batch's record lies in its
+ * module's buffer (`packRegion` in place), and a buffer named twice makes
+ * `postMessage` throw - the answer never went.
+ *
+ * @param {{ module: Uint8Array, packed?: Uint8Array }} batch
+ * @param {{ bytes: Uint8Array }[]} handed
+ * @returns {ArrayBuffer[]}
+ */
+export function transferOf(batch, handed){
+    return [...new Set([batch.module.buffer, batch.packed?.buffer,
+        ...handed.map(one=>one.bytes.buffer)])].filter(buffer=>buffer instanceof ArrayBuffer);
+}
+
+/**
  * One runtime this worker serves: the worker's own scope, when a runtime
  * opened it, or a port a pool handed it, when the pool lends it to a process.
  * Each keeps what its runtime gave: the functions emitted before (the run's
@@ -169,7 +183,7 @@ function connection(send){
             {
                 batch.digest = moduleDigest(batch.module);
                 batch.packed = packRegion({ module: batch.module, labels: [], cut: [],
-                    entryTop: 0, instructions: 0 }, storeVersion);
+                    entryTop: 0, instructions: 0 }, storeVersion, true);
             }
             const busyMs = performance.now() - started;
             // The parts of `busyMs` the batch does not time itself (its emitting
@@ -187,9 +201,7 @@ function connection(send){
             send({ id, batch, compiled, ...compileError === undefined ? {} : { compileError },
                 busyMs, compileMs, packMs,
                 keptHits: (cache?.hits ?? 0) - hitsBefore,
-                ...handed.length > 0 ? { kept: handed } : {} }, [batch.module.buffer,
-                ...batch.packed === undefined ? [] : [batch.packed.buffer],
-                ...handed.map(one=>one.bytes.buffer)]);
+                ...handed.length > 0 ? { kept: handed } : {} }, transferOf(batch, handed));
         }
         catch (e){
             if (busyCell !== null)
