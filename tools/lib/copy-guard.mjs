@@ -182,7 +182,7 @@ if (OUT && !(/** @type {any} */ (globalThis))[GUEST])
         'BigInt64Array', 'BigUint64Array'])
     {
         const target = /** @type {any} */ (globalThis)[name];
-        /** @type {any} */ (globalThis)[name] = new Proxy(target, {
+        const wrapped = new Proxy(target, {
             construct(made, args, newTarget){
                 const source = args[0];
                 if (ArrayBuffer.isView(source) && isGuest(source.buffer))
@@ -192,6 +192,11 @@ if (OUT && !(/** @type {any} */ (globalThis))[GUEST])
                 return Reflect.construct(made, args, newTarget);
             },
         });
+        /** @type {any} */ (globalThis)[name] = wrapped;
+        // An array's own constructor is the wrapper too: code that tells arrays by
+        // `array.constructor` against the global (the graphics wire) sees one value.
+        Object.defineProperty(target.prototype, 'constructor', { value: wrapped,
+            writable: true, configurable: true, enumerable: false });
     }
 
     process.on('exit', ()=>{

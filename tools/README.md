@@ -565,6 +565,10 @@ From `node tools/checks/duplicate-code.mjs --top 4 on this repository, 2026-11-2
 
 ## Everything else
 
+### `run/`
+
+- [`run/test-stages.mjs`](run/test-stages.mjs) - How far is the run of the checks before main - lint, unit, integration - and which test file is running now, for how long, or stuck? (`node tools/run/test-stages.mjs [lint] [unit] [integration] [--stuck 120]  (state: tools/run/reports/test-progress.txt)`)
+
 ### `bench/`
 
 - [`bench/serve.mjs`](bench/serve.mjs) - Does the stand's page run in Chromium and do the work recorded there, as in Node? (`npm run cdp:bench  (node tools/bench/serve.mjs [--dir DIR] --check [--timed] [--runs N] [--bits 32|64] [--only NAME,NAME] [--agent STRING])`)
@@ -641,6 +645,7 @@ From `node tools/checks/duplicate-code.mjs --top 4 on this repository, 2026-11-2
 
 ### `lib/`
 
+- [`lib/test-progress.mjs`](lib/test-progress.mjs) - A node test reporter: files done of all, tests passed and failed, the files running now and for how long, a file past its time named STUCK - written to a status file every few seconds
 - [`lib/copy-guard.mjs`](lib/copy-guard.mjs) - In a node test run (node --import), which core functions copy the bytes of memories marked as the program's, or write host bytes into them - for copy-guard.mjs
 - [`lib/common.mjs`](lib/common.mjs) - isMain, options, a median, where bundles lie (BOTTLIFY_BUNDLES)
 - [`lib/closed-clock.mjs`](lib/closed-clock.mjs) - the machine's time taken out of a counted run: the clock and the timers moved by what the program does

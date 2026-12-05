@@ -37,6 +37,9 @@ test('a copy out of the program\'s bytes and bytes poured in count by their func
             'function pourIn(){ guest.set(Uint8Array.of(1, 2, 3), 8); }',
             'function hostOnly(){ return host.slice(0, 16); }',
             'function inPlace(){ guest.copyWithin(0, 8, 16); return guest.subarray(0, 4); }',
+            // Code that tells an array's kind by its constructor sees the same value as the global.
+            'if (new Uint8Array(2).constructor !== Uint8Array) throw new Error(\'constructor\');',
+            'if (guest.subarray(1).constructor !== Uint8Array) throw new Error(\'subarray\');',
             'copyOut(); pourIn(); hostOnly(); inPlace();',
         ].join('\n'));
         const out = join(root, 'out');

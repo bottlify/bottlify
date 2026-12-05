@@ -17,6 +17,15 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/run/test-stages.mjs",
+   "category": "run",
+   "kind": "gate",
+   "browser": false,
+   "question": "How far is the run of the checks before main - lint, unit, integration - and which test file is running now, for how long, or stuck?",
+   "command": "node tools/run/test-stages.mjs [lint] [unit] [integration] [--stuck 120]  (state: tools/run/reports/test-progress.txt)",
+   "tests": []
+  },
+  {
    "path": "tools/run/frames.mjs",
    "category": "run",
    "browser": true,
@@ -730,6 +739,15 @@
    "parts": [
     "tools/checks/copy-guard-baseline.json"
    ]
+  },
+  {
+   "path": "tools/lib/test-progress.mjs",
+   "category": "lib",
+   "kind": "library",
+   "browser": false,
+   "question": "A node test reporter: files done of all, tests passed and failed, the files running now and for how long, a file past its time named STUCK - written to a status file every few seconds",
+   "command": "",
+   "tests": []
   },
   {
    "path": "tools/lib/copy-guard.mjs",

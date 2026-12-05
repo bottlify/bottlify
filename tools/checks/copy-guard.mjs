@@ -84,10 +84,16 @@ function main(){
     const out = mkdtempSync(join(tmpdir(), 'copy-guard-'));
     try
     {
+        // A test past two minutes is stuck, not slow: the run goes on without it.
         const run = spawnSync(process.execPath, ['--import', GUARD, '--test',
-            ...files.length > 0 ? files : DEFAULT], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'],
-            env: { ...process.env, BOTTLIFY_COPY_GUARD_OUT: out }, encoding: 'utf8',
-            maxBuffer: 1 << 28 });
+            '--test-timeout=120000',
+            '--test-reporter=spec', '--test-reporter-destination=stdout',
+            '--test-reporter=./tools/lib/test-progress.mjs', '--test-reporter-destination=stderr',
+            ...files.length > 0 ? files : DEFAULT],
+        { cwd: ROOT, stdio: ['ignore', 'pipe', 'inherit'],
+            env: { ...process.env, BOTTLIFY_COPY_GUARD_OUT: out, TEST_PROGRESS_STAGE: 'copy guard',
+                TEST_PROGRESS_FILE: join(ROOT, 'tools/run/reports/test-progress.txt') },
+            encoding: 'utf8', maxBuffer: 1 << 28 });
         const summary = String(run.stdout).split('\n').filter(line=>/^ℹ (?:tests|pass|fail)/.test(line));
         console.log(`copy guard: the tests ${summary.join(', ') || '(no summary)'}`);
         const sites = gather(out);
