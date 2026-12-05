@@ -38,7 +38,7 @@ import { flatSpans } from './spans.js';
 export function createPublish(state){
     const rt = /** @type {import('./state.js').State} */ (state);
     const { cacheVersion, clock, codePages, codeShared, emitLayout, entries, formOptions, found,
-        read, settings, table } = /** @type {import('./state.js').Base} */ (state);
+        rangeAt, atRange, read, settings, table } = /** @type {import('./state.js').Base} */ (state);
     const { EVICT_HOLD, GRANULES, WATCH_REGIONS, barrenAdd, batchInstances, byPage, checkedAt,
         closedIn, closedPages, compiledBytes, countExtents, counts, cover, coverKeys, crtFormed,
         dropped, emitCache, emitOptions, evictedKeys, freeTable, freeTranslator, heldStarts,
@@ -744,7 +744,8 @@ export function createPublish(state){
             const { source, bytes } = /** @type {Publishing['compile'][number]} */ (
                 batch.compile.shift());
             counts.compiledApart++;
-            batch.started.push(WebAssembly.compile(/** @type {Uint8Array<ArrayBuffer>} */ (bytes))
+            batch.started.push(WebAssembly.compile(
+                /** @type {Uint8Array<ArrayBuffer>} */ (atRange(bytes)))
                 .then(module=>{
                     compiledBytes.set(module, bytes.length);
                     batch.compiled.set(source, module);
@@ -959,7 +960,7 @@ export function createPublish(state){
                     ...given,
                     form: formOptions,
                 },
-                layout: emitLayout, features: found, options: emitOptions(),
+                layout: emitLayout, rangeAt, features: found, options: emitOptions(),
                 ...storeVersionFor(store),
             }, transfer);
             return published;

@@ -187,6 +187,9 @@ const EMITTED = {
     189: 'b4311435203ac2fe',
     190: 'fcad0097bd257155',
     191: 'fcad0097bd257155',
+    // The same code: 192 is for a process's range made at 0 and moved as it is loaded
+    // (`placedLayout`), and a kept function's places.
+    192: 'fcad0097bd257155',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

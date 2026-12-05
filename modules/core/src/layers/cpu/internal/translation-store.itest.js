@@ -26,6 +26,7 @@ import * as engine from '../../../../../cork/src/index.js';
 import { seedRecords } from '../../../../../cork/src/runtime/cache.js';
 import { features } from '../../../../../cork/src/wasm/features.js';
 import { testAccount } from '../testing.fixture.js';
+import { openPages } from '@bottlify/cellar';
 
 const IMAGES = new URL('../../../../../cork/bench/micro/images/', import.meta.url);
 const IMAGE_BASE = 0x401000;
@@ -35,7 +36,8 @@ const ENTRY_VECTOR = 0x7000;
  * How a host is made beyond its image and store: the translator's settings,
  * the engine module, the guest's memory (which the layout's identity names).
  *
- * @typedef {{ cork?: Record<string, unknown>, module?: any, memorySize?: number }} HostOptions
+ * @typedef {{ cork?: Record<string, unknown>, module?: any, memorySize?: number,
+ *     taken?: number }} HostOptions
  */
 
 /**
@@ -43,14 +45,31 @@ const ENTRY_VECTOR = 0x7000;
  *
  * @param {Uint8Array} image @param {any} store @param {HostOptions} [options]
  */
-function hostFor(image, store, { cork = {}, module = engine, memorySize = 16 << 20 } = {}){
+function hostFor(image, store, { cork = {}, module = engine, memorySize = 16 << 20,
+    taken = -1 } = {})
+{
+    // In a space (`taken` the pages of its memory taken before the host is made), the
+    // process's state and tables lie where its run gave it pages: after those taken.
+    const memory = taken < 0 ? undefined : new WebAssembly.Memory({ initial: 1,
+        maximum: memorySize / 65536, shared: true });
+    if (memory !== undefined && taken > 0)
+    {
+        openPages({ memory, at: 0, first: 1, count: memorySize / 65536 - 1 }).takeRun(taken);
+    }
     const host = createCorkHost({ memoryBudget: testAccount(),
+        ...memory === undefined ? {} : { space: 2 ** 31, memory },
         engine: module, memorySize, trapPort: 0xb077, entryVector: ENTRY_VECTOR,
         // The store is what these count, over every start the images run twice: a count,
         // not the host's rate (`hotThreshold` 64, halved every `hotDecay`).
         initialStack: 0x800000, cork: { store, bundleId: 'bench', timings: true, hotThreshold: 2,
             hotDecay: 0, ...cork },
     });
+    if (memory !== undefined)
+    {
+        host.back(0, 0x10000);
+        host.back(IMAGE_BASE & ~0xffff, (IMAGE_BASE + image.length + 0x2ffff) & ~0xffff);
+        host.back(0x7f0000, 0x800000);
+    }
     host.writePhysical(IMAGE_BASE, image);
     const vector = new Uint8Array(4);
     new DataView(vector.buffer).setUint32(0, IMAGE_BASE, true);
@@ -160,6 +179,21 @@ test('a seeded store gives a run\'s first iteration every region it formed, and 
         assert.ok(seeded.cork.cacheHits > 1000, `hits: ${seeded.cork.cacheHits}`);
         assert.equal(seeded.cork.cacheMisses, 0, 'every region formed was in the seed');
         assert.equal(seeded.cork.emitMs, 0, 'nothing emitted');
+    });
+
+// A process in a space has its state and tables where its run's memory gave it pages,
+// another place each run: its translations are stored as made for no place and set to
+// the process's own as they are loaded (`roadmap/decisions.md`).
+test('a seed made where the state of a process lay is taken where it lies in another run',
+    { timeout: 120_000 }, async()=>{
+        const image = imageOf('load-x87');
+        const space = { memorySize: 64 << 20, cork: { sliceMs: Infinity, hashSlots: 1 << 16 } };
+        const cold = await firstIteration(image, null, { ...space, taken: 0 });
+        const seed = await capture(image, { ...space, taken: 0 });
+        const moved = await firstIteration(image, seed, { ...space, taken: 37 });
+        assert.equal(moved.eax, cold.eax, 'the checksum of the program');
+        assert.ok(moved.cork.cacheHits > 1000, `hits: ${moved.cork.cacheHits}`);
+        assert.equal(moved.cork.cacheMisses, 0, 'every region formed was in the seed');
     });
 
 test('a seed made with other features, another layout or another emitting setting answers'

@@ -33,8 +33,7 @@ import { I32, I64 } from './flags.js';
 import { Exit, LIBM, Local } from './region.js';
 import { MADE } from './memory.js';
 import { registerLocal } from './width.js';
-import { pageFlagsAt } from '../runtime/layout.js';
-import { atState } from './bases.js';
+import { atState, pageFlagsAt } from './bases.js';
 import { PageFlag, STORE_FLAGS } from '../runtime/pages.js';
 
 /** @typedef {import('./region.js').RegionEmitter} E */

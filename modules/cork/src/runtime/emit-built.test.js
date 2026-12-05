@@ -10,7 +10,8 @@ import { readFileSync } from 'node:fs';
 import { formRegion } from '../region.js';
 import { emitBatch, relinkBatch } from './emit-built.js';
 import { keptEmitCache } from './kept.js';
-import { ownLayout } from './layout.js';
+import { ownLayout, placedLayout, sharedLayout } from './layout.js';
+import { placesOf } from '../wasm/encoder.js';
 
 const FEATURES = { simd: true, tailCalls: true, defaultNaNNegative: false };
 const OPTIONS = { hash: true, place: true, trapPort: 0xb077, profileCalls: true };
@@ -290,3 +291,34 @@ test('a relink formed where the pages lie in the guest\'s memory makes the modul
         assert.deepEqual(inPlace.module, copied.module, `${name}: the same bytes`);
     }
 });
+
+// A process's translations are made for its range at 0 and moved where it lies as they
+// are loaded (`placedLayout`): the layout, the bytes and the kept functions, places
+// included, are the same wherever the run put the range. That every address of the range
+// is moved is the corpus's to judge (`emit/corpus-placed.itest.js`).
+test('the translation of a process and its kept functions are the same wherever its range lies',
+    ()=>{
+        /** A process's layouts with its range at `stateAt`: one executor's, several's shared.
+         * @param {number} stateAt */
+        const layoutsAt = stateAt=>{
+            const options = { ramSize: 64 << 20, ramBase: 0, stateAt, hashSlots: 1 << 16 };
+            return [ownLayout(options), sharedLayout(ownLayout({ ...options, processors: 2 }))];
+        };
+        const elsewhere = layoutsAt(0x2350000);
+        const relink = relinkOf('load-x87', 24);
+        const again = { ...relink, jobs: [...relink.jobs].reverse().slice(0, 20) };
+        layoutsAt(0x1230000).forEach((process, k)=>{
+            const placed = placedLayout(process);
+            const there = placedLayout(elsewhere[k]);
+            assert.equal(placed.id, there.id, 'one layout');
+            const made = relinkBatch(relink, placed, FEATURES, OPTIONS).module;
+            assert.ok(placesOf(made).length > 0, 'addresses to move');
+            assert.deepEqual(relinkBatch(relink, there, FEATURES, OPTIONS).module, made);
+            const cache = roomyCache();
+            relinkBatch(relink, placed, FEATURES, OPTIONS, cache);
+            const kept = relinkBatch(again, there, FEATURES, OPTIONS, cache);
+            assert.equal(cache.hits, 20, 'kept where the range lay elsewhere');
+            assert.deepEqual(kept.module, relinkBatch(again, there, FEATURES, OPTIONS).module,
+                'their places kept with them');
+        });
+    });

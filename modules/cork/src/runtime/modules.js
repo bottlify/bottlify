@@ -33,9 +33,12 @@ import { sharedModulesOf } from './shared-modules.js';
  */
 export function createModules(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { baseGlobals, clock, imports, layout, leaveOut, memory, ram, resumable,
+    const { baseGlobals, clock, imports, layout, leaveOut, memory, rangeAt, atRange, ram, resumable,
         settings, sharedMemory, sharesStore, table
     } = /** @type {import('./state.js').Base} */ (state);
+    /** A batch's store key with where its placed addresses were moved: the same bytes
+     * compile to other code for a process whose range lies elsewhere. @param {string} key */
+    const placedKey = key=>(rangeAt === 0 ? key : `${key}@${rangeAt}`);
     const { MISSES_CAP, counts, refused } = rt;
     // The five helper functions every region imports, defined once here and
     // instantiated over this memory when the first region is published.
@@ -403,7 +406,7 @@ export function createModules(state){
         {
             const compiled = module instanceof WebAssembly.Module
                 ? module
-                : new WebAssembly.Module(/** @type {Uint8Array<ArrayBuffer>} */ (module));
+                : new WebAssembly.Module(/** @type {Uint8Array<ArrayBuffer>} */ (atRange(module)));
             if (shareAs !== undefined)
             {
                 share(shareAs, compiled, bytes);
@@ -465,14 +468,15 @@ export function createModules(state){
         if (keepsModulesFor !== null && module !== null)
         {
             compiledBytes.set(module, bytes);
-            if (sharedModules?.set(key, module, bytes, rt.nowMs()) && sharedModules.paid)
+            if (sharedModules?.set(placedKey(key), module, bytes, rt.nowMs())
+                && sharedModules.paid)
             {
                 keptModules.add(module);
             }
             // Kept alive where the store is kept too, for runtimes in other
             // threads: one compiling the same bytes is handed this code,
             // tiered up as it is, by the wasm engine's own cache.
-            keepsModulesFor.hold?.(key, module, bytes);
+            keepsModulesFor.hold?.(placedKey(key), module, bytes);
         }
     };
     /**
@@ -480,7 +484,7 @@ export function createModules(state){
      * @param {string} key
      */
     const sharedModule = key=>{
-        const one = sharedModules?.get(key, rt.nowMs());
+        const one = sharedModules?.get(placedKey(key), rt.nowMs());
         if (one === undefined)
         {
             return undefined;

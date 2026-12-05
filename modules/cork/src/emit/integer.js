@@ -38,11 +38,11 @@ import {
     stackLow, windowAddress, placedAddress, placedPointer,
     wrapsRead, ram, ramAt, registersChanged, RARE,
 } from './memory.js';
-import { CALL_HASH, CALL_STRIDE, Mechanism, Tables, pageFlagsAt } from '../runtime/layout.js';
+import { CALL_HASH, CALL_STRIDE, Mechanism, Tables } from '../runtime/layout.js';
 import { PageFlag, STORE_FLAGS } from '../runtime/pages.js';
 import { emitSimd } from './simd.js';
 import { SIMD } from '../wasm/simd.js';
-import { atState, atTables, intoState, intoTables } from './bases.js';
+import { atState, atTables, intoState, intoTables, pageFlagsAt } from './bases.js';
 import { ANY_TOP, slotOf } from '../runtime/entries.js';
 import { emitLocked, emitLockedLong, isLocked, lockHeld } from './locked.js';
 import { emitX87, isX87, topAfterCall, x87AfterCall, x87Normalise, x87Reloaded } from './x87.js';

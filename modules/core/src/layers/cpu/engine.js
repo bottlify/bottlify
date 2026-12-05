@@ -124,6 +124,11 @@ export function engineContractProblem(engineModule, url){
  *     of far chunks lies (cork's `FAR`), a dword for each 64 KiB chunk past 4 GiB.
  * @property {boolean} [shared]  Cork's own: the process's shared layout (`sharedLayout`), whose
  *     state fields and tables are offsets from bases each instance is given.
+ * @property {number} [place]  Cork's own: where the process's own range begins (`ownLayout`'s
+ *     `stateAt`), its state and tables in it; absent where the layout names no such range.
+ * @property {boolean} [placed]  Cork's own: a layout translations are made for whose process's
+ *     range lies at `place` from where it really is (`placedLayout`): its addresses are moved
+ *     there as a translation is loaded.
  * @property {string} id           A hash of every field above.
  */
 

@@ -23,14 +23,14 @@ import { registerLocal } from './width.js';
 import { Body, EMPTY, ValType } from '../wasm/encoder.js';
 import { DF } from '../decode/table.js';
 import { isX87Opcode } from '../decode/decoder.js';
-import { FAR as FAR_SPACE, Tables, codeRangesAt, farBase, mmuAt, pageFlagsAt, windowBits,
-    wrappedAddress } from '../runtime/layout.js';
+import { FAR as FAR_SPACE, Tables, farBase, windowBits, wrappedAddress }
+    from '../runtime/layout.js';
 
 export { wrappedAddress };
 import { PageFlag, STORE_FLAGS } from '../runtime/pages.js';
 import { I32, I64 } from './flags.js';
 import { Exit, Local } from './region.js';
-import { atTables } from './bases.js';
+import { atTables, codeRangesAt, mmuAt, offsetPast, pageFlagsAt } from './bases.js';
 
 /** @typedef {import('./region.js').RegionEmitter} E */
 
@@ -189,11 +189,14 @@ export function wrapsRead(e, store){
  * load's offset otherwise, which an x86-64 load takes into its address for
  * nothing (V8 14.6: a store's test 6 instructions with the `or`, 5 without).
  *
- * @param {E} e @param {number} table @param {'i32_8u' | 'i32_16u'} type
+ * @param {E} e @param {number | import('../wasm/encoder.js').Placed} table
+ * @param {'i32_8u' | 'i32_16u'} type
  */
 function loadFlags(e, table, type){
     const { b } = e;
-    if ((table & 0xfffff) === 0 && e.context.features?.armHost === true)
+    // A placed table's real address is not known as the code is made.
+    if (typeof table === 'number' && (table & 0xfffff) === 0
+        && e.context.features?.armHost === true)
     {
         return b.i32const(table | 0).op(I32.or).load(type, { offset: 0 });
     }
@@ -588,7 +591,8 @@ export function addCodeHitHelper(m, layout, shared = false){
         .i32const(0xfff >>> Tables.CODE_GRANULE_SHIFT).op(I32.and).localSet(2);
     b.localGet(2).localGet(1).i32const(1).op(I32.shl).load('i32_8u', { offset: ranges })
         .op(I32.geU);
-    b.localGet(2).localGet(1).i32const(1).op(I32.shl).load('i32_8u', { offset: ranges + 1 })
+    b.localGet(2).localGet(1).i32const(1).op(I32.shl)
+        .load('i32_8u', { offset: offsetPast(ranges, 1) })
         .op(I32.ltU);
     b.op(I32.and);
     return m.function(type, [ValType.i32, ValType.i32, ValType.i32], b);

@@ -6,7 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Body, EMPTY, ModuleBuilder, ValType, leb128s32, leb128s64, leb128u } from './encoder.js';
+import { Body, EMPTY, ModuleBuilder, ValType, leb128s32, leb128s64, leb128u, placeModule,
+    placesOf } from './encoder.js';
 import { allowMemory64, ifRoom } from '../testing/memory64.js';
 import { features, memory64 } from './features.js';
 
@@ -634,3 +635,31 @@ test('a guest access goes through the frame table by its address and its displac
     assert.equal(view.getUint32(base + 0x3000c, true), 7, 'written where the frame lies');
     assert.equal(view.getUint32(base + 0x1000c, true), 0, 'not at its own address');
 });
+
+// The process's range's addresses are written for a range at 0 and moved as the module is
+// loaded (`placeModule`): an offset and a constant, in a body another was inserted into.
+test('placed addresses are five-byte LEB128 whose places a module lists, moved when loaded',
+    ()=>{
+        const memory = new WebAssembly.Memory({ initial: 2 });
+        const m = new ModuleBuilder();
+        m.importMemory('env', 'memory', { min: 2 });
+        const type = m.type({ params: [], results: [ValType.i32] });
+        const b = new Body();
+        // (load [0 + placed 8]) + placed 16, a nop inserted before both.
+        b.i32const(0).load('i32', { offset: { place: 8 } }).i32const({ place: 16 })
+            .op(0x6a);
+        b.insert(0, new Body().nop());
+        m.exportFunction('f', m.function(type, [], b));
+        const bytes = m.toBytes();
+        assert.equal(placesOf(bytes).length, 2, 'both listed');
+        const words = new Int32Array(memory.buffer);
+        words[8 / 4] = 1;
+        words[(8 + 0x1000) / 4] = 100;
+        /** @param {Uint8Array} module */
+        const run = module=>/** @type {any} */ (new WebAssembly.Instance(
+            new WebAssembly.Module(/** @type {Uint8Array<ArrayBuffer>} */ (module)),
+            { env: { memory } }).exports).f();
+        assert.equal(run(bytes), 1 + 16, 'at 0, as written');
+        assert.equal(run(placeModule(bytes, 0x1000)), 100 + 16 + 0x1000, 'moved by its place');
+        assert.equal(placeModule(bytes, 0), bytes, 'none moved at 0');
+    });

@@ -40,6 +40,7 @@ const ENTRY_WORDS = 5;
  * @property {number[]} locals
  * @property {Uint8Array} body
  * @property {number[]} hints
+ * @property {number[]} places  where the body's placed addresses stand (`Body.places`)
  * @property {any} region  what the emitter answered for the region
  */
 
@@ -94,9 +95,9 @@ export function keptName(key){
  * @param {string} key @param {number[]} shape @param {KeptFunction} kept
  * @returns {{ length: number, write: (target: Uint8Array, at: number) => void }}
  */
-export function entryOf(key, shape, { typeIndex, locals, body, hints, region }){
+export function entryOf(key, shape, { typeIndex, locals, body, hints, places, region }){
     const keyBytes = encoder.encode(key);
-    const rest = encoder.encode(JSON.stringify([typeIndex, locals, hints, region]));
+    const rest = encoder.encode(JSON.stringify([typeIndex, locals, hints, places, region]));
     const shapeAt = (ENTRY_WORDS * 4 + keyBytes.length + 7) & ~7;
     const bodyAt = shapeAt + shape.length * 8;
     const restAt = bodyAt + body.length;
@@ -202,9 +203,9 @@ export function takeEntry(bytes, key, shape){
     }
     const bodyAt = shapeAt + shapeCount * 8;
     const restAt = bodyAt + bodyLength;
-    const [typeIndex, locals, hints, region] = JSON.parse(
+    const [typeIndex, locals, hints, places, region] = JSON.parse(
         decodeText(bytes.subarray(restAt, restAt + restLength)));
-    return { typeIndex, locals, body: bytes.slice(bodyAt, restAt), hints, region };
+    return { typeIndex, locals, body: bytes.slice(bodyAt, restAt), hints, places, region };
 }
 
 /**

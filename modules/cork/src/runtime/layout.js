@@ -425,6 +425,7 @@ export function ownLayout({ ramSize, hashSlots = Tables.HASH_SLOTS, processors =
         ...processors > 1
             ? { processors, processor: 0, interrupt: state + 2048, apic: state + 2052,
                 lockWord: state + 2056, epoch: state + 2060 } : {},
+        ...stateAt === undefined ? {} : { place: stateAt },
     };
     return { ...fields, id: layoutId(fields) };
 }
@@ -1003,6 +1004,54 @@ export function sharedLayout(layout){
     fields.mmu = mmuAt(layout);
     fields.tables = 0;
     fields.shared = true;
+    return /** @type {any} */ ({ ...fields, id: layoutId(fields) });
+}
+
+/** The fields an executor's layout names in its process's range, past the state fields. */
+const RANGE_FIELDS = Object.freeze(['tables', 'wrap', 'lockWord', 'far', 'pageFlags',
+    'codeRanges', 'used', 'mmu']);
+
+/**
+ * The layout a process's translations are made for: `layout` with its process's range
+ * (`place`) moved `by` towards 0 - the whole way unless told - and marked `placed`. A
+ * translation made for it writes each address in the range as one to be moved
+ * (`emit/bases.js`), and is moved where the range lies as it is loaded (`placeModule`):
+ * its bytes, its key and its kept functions are the same wherever the process's range
+ * lies, in any run. A layout with no range is given back as it is.
+ *
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @param {number} [by]  a test's, to make one marked but where it is (0)
+ * @returns {import('../../../core/src/layers/cpu/engine.js').StateLayout}
+ */
+export function placedLayout(layout, by = layout.place){
+    const place = layout.place;
+    if (place === undefined || by === undefined)
+    {
+        return layout;
+    }
+    if (layout.placed === true)
+    {
+        throw new Error('layout: a placed layout placed again');
+    }
+    /** @type {Record<string, any>} */
+    const fields = { ...layout };
+    delete fields.id;
+    // A shared layout's state fields and tables are offsets from the instance's bases.
+    for (const name of layout.shared === true ? RANGE_FIELDS.slice(1)
+        : [...STATE_FIELDS, ...RANGE_FIELDS])
+    {
+        const at = fields[name];
+        if (typeof at === 'number' && (name !== 'gsBase' || at >= 0))
+        {
+            if (at < place)
+            {
+                throw new Error(`layout: ${name} at ${at}, before its process's range at ${place}`);
+            }
+            fields[name] = at - by;
+        }
+    }
+    fields.place = place - by;
+    fields.placed = true;
     return /** @type {any} */ ({ ...fields, id: layoutId(fields) });
 }
 

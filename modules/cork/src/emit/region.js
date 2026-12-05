@@ -61,9 +61,10 @@ import {
 } from './memory.js';
 import { importHelpers } from './helpers.js';
 import { LONG_SCRATCH, WIDTH_32, registerLocal, widthOf } from './width.js';
-import { atState, atTables, importBases, intoState, intoTables } from './bases.js';
+import { atState, atTables, importBases, intoState, intoTables, mmuAt, offsetPast, pageFlagsAt,
+    usedAt } from './bases.js';
 import { Mechanism, STACK_SLACK, Tables, blockProfileAt, blockSlot, hashSlotsOf, mechanismAt,
-    mmuAt, pageFlagsAt, tablesSize, transferTargetAt, usedAt, usedSlot }
+    mmuAt as mmuFrom, tablesSize, transferTargetAt, usedSlot }
     from '../runtime/layout.js';
 import { PageFlag } from '../runtime/pages.js';
 import { ANY_TOP } from '../runtime/entries.js';
@@ -488,7 +489,7 @@ export function prepareModule(m, layout, features, memory = {},
     // No more than the tables' end where they lie inside the RAM (`stateAt`): such a
     // memory grows with the frames given, and holds only its tables when a module is
     // made. Elsewhere the RAM is the bound (a growing memory's floor).
-    const tablesEnd = layout.shared === true ? mmuAt(layout) + Tables.MMU_SIZE
+    const tablesEnd = layout.shared === true ? mmuFrom(layout) + Tables.MMU_SIZE
         : layout.tables + tablesSize(layout);
     const heldPages = layout.ramFloor !== undefined ? ramPages
         : Math.min(ramPages, Math.ceil(tablesEnd / 65536));
@@ -2117,7 +2118,7 @@ export class RegionEmitter {
     prologue(){
         // The region entered: the store keeps only the regions a run entered
         // (`Tables.USED`). Read first, so a hot entry writes nothing.
-        const used = usedAt(this.layout) + usedSlot(this.region.entry);
+        const used = offsetPast(usedAt(this.layout), usedSlot(this.region.entry));
         this.b.i32const(used).load('i32_8u').op(0x45 /* i32.eqz */).if(EMPTY)
             .i32const(used).i32const(1).store('i32_8').end();
         this.b.i32const(1).globalSet(this.context.entered);
