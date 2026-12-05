@@ -332,10 +332,12 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
         // size -- is gigabytes the host would allocate only to throw away.
         regions.assert(address, length, 'write');
         holds?.writing(address, length);
-        // An executable target has the translator to tell, and the write path
-        // is what tells it: a chunk at a time, never a buffer of the range (an
-        // image zeroed before it is laid out is tens of megabytes).
-        if (!raw.fillData || regions.executable(address, length))
+        // An executable target has the translator to tell: filled in place and
+        // told (`wrote`) where the memory can, else through the write path a
+        // chunk at a time, never a buffer of the range (an image zeroed before
+        // it is laid out is tens of megabytes).
+        const code = regions.executable(address, length);
+        if (!raw.fillData || (code && !raw.wrote))
         {
             writeMade(write, address, length, chunk=>void chunk.fill(value & 0xff));
             return;
@@ -346,6 +348,10 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
             charge(length);
         }
         raw.fillData(address, value & 0xff, length);
+        if (code)
+        {
+            raw.wrote?.(address, length);
+        }
     };
 
     /** Scratch for the integer writers, so a dword does not cost an allocation. */

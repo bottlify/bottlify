@@ -964,9 +964,9 @@ export function createThreadingFunctions(host){
             handleWords = null;
             return null;
         }
-        guest.setBytes(words, new Uint8Array(EVENT_SLOTS * 4));
-        guest.setBytes(mutexes, new Uint8Array(MUTEX_SLOTS * 4));
-        guest.setBytes(events, new Uint8Array(EVENT_WORD_SLOTS * 4));
+        guest.fill(words, 0, EVENT_SLOTS * 4);
+        guest.fill(mutexes, 0, MUTEX_SLOTS * 4);
+        guest.fill(events, 0, EVENT_WORD_SLOTS * 4);
         // The semaphores' two words each at the table's end (`wait-one.js`).
         const eventWords = EVENT_WORD_SLOTS - SEMAPHORE_SLOTS * 2;
         kernel.mirrorEvents(words, EVENT_SLOTS, mutexes, MUTEX_SLOTS, events, eventWords,

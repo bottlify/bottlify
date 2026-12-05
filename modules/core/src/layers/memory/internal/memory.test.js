@@ -550,6 +550,20 @@ test('a fill over executable memory goes the way a write there does', ()=>{
         'data has nothing to tell the compiler, so it is filled in place');
 });
 
+test('a fill over executable memory is made in place and told, where the memory can', ()=>{
+    const base = machineMemory();
+    const raw = { ...base,
+        /** @param {number} address @param {number} length */
+        wrote: (address, length)=>void base.took.push(`wrote ${address.toString(16)}+${length}`) };
+    const accessors = createAccessors({ raw, regions: mapWithPages() });
+
+    // No buffer of the range is made and written: the translator is told of
+    // the bytes already there, as a worker's write in place is (`adopt`).
+    accessors.fillBytes(0x8010, 0xcc, 16);
+    assert.deepEqual(raw.took, ['fillData', 'wrote 8010+16']);
+    assert.ok(raw.bytes.subarray(0x8010, 0x8020).every(byte=>byte === 0xcc));
+});
+
 test('bytes a worker wrote in place reach a write watch: through the write path over code, '
     + 'as a mark elsewhere', ()=>{
     const raw = { ...machineMemory(), marked: /** @type {number[][]} */ ([]),
