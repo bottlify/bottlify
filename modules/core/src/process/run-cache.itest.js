@@ -33,19 +33,25 @@ test('a run answers its cache\'s figures, with the budget it was given and what 
         assert.equal(await app.run(), 0);
         const figures = app.runCache();
         assert.equal(typeof figures, 'object', `figures: ${figures}`);
-        assert.equal(figures.budget, RUN_CACHE_BYTES);
+        // In the guest's memory (a space, the default) it has no budget of its own: the
+        // bottle bounds the cache and the guest together.
+        assert.equal(figures.budget, null, 'none of its own in the guest memory');
         for (const name of ['records', 'hot', 'cold', 'segments', 'segmentBytes', 'placedBytes',
             'written', 'gone', 'segmentBytesPeak', 'placedBytesPeak'])
         {
             assert.equal(typeof figures[name], 'number', name);
         }
         // The sound output's table, a segment of its own, beside the shared
-        // one, which the budget counts only as far as its blocks reach.
+        // ones - one for bodies, one for holds - which a paged memory counts whole.
         assert.ok(figures.segmentBytesPeak > TABLE_BYTES
-            && figures.segmentBytesPeak <= (16 << 20) + TABLE_BYTES, `${figures.segmentBytesPeak}`);
+            && figures.segmentBytesPeak <= 2 * (16 << 20) + TABLE_BYTES,
+        `${figures.segmentBytesPeak}`);
 
         // Room for the sound table beside the shared segment, and little more.
         const smaller = await createApp({ executable: exitAtOnce(), cache: { budget: 48 << 20 } });
+        const apart = await createApp({ executable: exitAtOnce(), cpu: { space: false } });
+        t.after(()=>apart.dispose());
+        assert.equal(apart.runCache().budget, RUN_CACHE_BYTES, 'the default budget apart');
         t.after(()=>smaller.dispose());
         assert.equal(smaller.runCache().budget, 48 << 20, 'the budget the run named');
     });
