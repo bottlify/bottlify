@@ -197,18 +197,19 @@ class LockedAccess64 {
     /** @param {WindowMemory} memory */
     constructor(memory){
         this.memory = memory;
-        this.reset(memory);
-    }
-
-    /** @param {WindowMemory} memory */
-    reset(memory){
-        this.memory = memory;
         this.address = -1n;
         // Where the operand lies in the memory (`place`): a far one's frame.
         this.at = 0;
         this.size = 0;
         this.old = 0n;
         this.value = 0n;
+        this.wrote = false;
+    }
+
+    /** Another attempt, over `memory`. @param {WindowMemory} memory */
+    reset(memory){
+        this.memory = memory;
+        this.address = -1n;
         this.wrote = false;
     }
 

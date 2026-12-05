@@ -126,7 +126,6 @@ const constantFiles = (block, view)=>[
     [block.pixelConstants, view.pixelConstants],
 ];
 
-/** @returns {StateBlock} a block holding nothing yet */
 /**
  * A captured value written over the block's own array: a block's arrays are
  * only ever copied out (`applyBlock`), so a capture need not make new ones.
@@ -145,6 +144,7 @@ export function captureInto(map, key, values, Type){
     map.set(key, new Type(values));
 }
 
+/** @returns {StateBlock} a block holding nothing yet */
 export function emptyBlock(){
     return {
         renderStates: new Map(),
