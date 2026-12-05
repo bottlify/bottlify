@@ -57,7 +57,7 @@ import { copyLoopOf, emitCopyAtOnce, emitIndexedCopyAtOnce, indexedCopyOf } from
 import {
     addUndoHelper, armFixed, copyPlan, emitGroupChecks, emitStaleExit, emitStreamWindow, planBlock,
     planLoop, planRegion, ramAlways, readsWrapped, registersChanged, stackWindow,
-    HOST_OPS, MADE, RARE, FAR, FIXED_FRAME_MISS, STACK_FRAME_MISS,
+    HOST_OPS, MADE, RARE, FAR, FIXED_FRAME_MISS, FRAME_REACH, STACK_FRAME_MISS,
 } from './memory.js';
 import { importHelpers } from './helpers.js';
 import { LONG_SCRATCH, WIDTH_32, registerLocal, widthOf } from './width.js';
@@ -5230,9 +5230,11 @@ export class RegionEmitter {
         // page's reach allows.
         const ranged = streams.streams.every(stream=>stream.tested !== true);
         // Within the RAM always held: a window past a growing memory's floor is one
-        // its test cannot answer for.
+        // its test cannot answer for. Through a frame table, within a frame: its first
+        // frame's entry says only whether the next one follows (`streamFrame`).
+        const room = this.frames !== null ? FRAME_REACH : ramAlways(this.layout) / 4;
         const many = ranged ? Math.max(streams.turns, Math.min(1 << 16, Math.floor(
-            (ramAlways(this.layout) / 4 - reach) / Math.max(1, widest)))) : streams.turns;
+            (room - reach) / Math.max(1, widest)))) : streams.turns;
         this.loops++;
         this.open(`selfDone${index}`, EMPTY);
         this.open(`toChecked${index}`, EMPTY);

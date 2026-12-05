@@ -712,3 +712,64 @@ test('the prologue rejects a push before the first byte of a stack run', ()=>{
         { kind: Exit.UNTRANSLATED, vector: STACK_FRAME_MISS });
     assert.equal(machine.reg('esp'), 0x40000);
 });
+
+/**
+ * A loop that only reads, summing `count` dwords from `start` by `stride`, twenty times:
+ * its registers after, on a machine whose frames the table puts in `order`'s seeded order,
+ * or where they are.
+ *
+ * @param {number | null} order @param {number} start @param {number} count
+ * @param {number} stride
+ */
+async function sumLoop(order, start, count, stride){
+    const machine = createMachine({ ramSize: 16 << 20, config: { hotThreshold: 2 } });
+    try
+    {
+        if (order !== null)
+        {
+            scrambleFrames(machine.memory, machine.layout, order, [[STACK - STACK_RUN,
+                STACK + STACK_RUN]]);
+        }
+        // mov edx, 20; outer: mov esi, start; mov ecx, count; xor eax, eax;
+        // inner: add eax, [esi]; add esi, stride; dec ecx; jnz inner;
+        // add ebx, eax; dec edx; jnz outer; hlt
+        const code = [0xba, ...le(20)];
+        const outer = code.length;
+        code.push(0xbe, ...le(start), 0xb9, ...le(count), 0x31, 0xc0);
+        const inner = code.length;
+        code.push(0x03, 0x06, 0x83, 0xc6, stride & 0xff, 0x49);
+        code.push(0x0f, 0x85, ...le(inner - (code.length + 6)));
+        code.push(0x01, 0xc3, 0x4a);
+        code.push(0x0f, 0x85, ...le(outer - (code.length + 6)), 0xf4);
+        machine.load(CODE, code);
+        const low = Math.min(start, start + stride * count) - 16;
+        machine.load(low, Array.from({ length: Math.abs(stride * count) + 32 },
+            (_, i)=>(low + i) * 13 & 0xff));
+        machine.setReg('esp', STACK);
+        machine.setReg('eip', CODE);
+        const stop = await machine.run({ maxInstructions: 50_000_000 });
+        return { stop: stop.reason, translated: stop.translated > 0,
+            registers: ['eax', 'ebx', 'esi'].map(name=>machine.reg(name) >>> 0) };
+    }
+    finally
+    {
+        machine.dispose();
+    }
+}
+
+// A loop's reads, cleared for many turns by one window test (`emitReadLoop`), reach no
+// further than the frame table's entry for the window's first frame can vouch for: past
+// it each frame may lie anywhere, and the reads went to the first frame's neighbours.
+test('a loop that only reads, over many frames, reads where the table put them', async()=>{
+    for (const [start, count, stride] of [[0x2fff0, 0x10000, 4], [0x58000, 0x10000, 4],
+        [0x90000, 0x8000, -4], [0x20000, 0x30000, 4], [0x3fff8, 0x2000, 4]])
+    {
+        const where = await sumLoop(null, start, count, stride);
+        assert.ok(where.translated, 'translated code ran');
+        for (const order of [77, 1234, 99991])
+        {
+            assert.deepEqual(await sumLoop(order, start, count, stride), where,
+                `0x${start.toString(16)}, ${count} turns of ${stride}, order ${order}`);
+        }
+    }
+});

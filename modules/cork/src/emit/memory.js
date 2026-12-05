@@ -2812,8 +2812,19 @@ function seamExit(e, size, counted){
  * @param {E} e @param {Stream} stream @param {number} width
  */
 function streamFrame(e, stream, width){
+    if (width > FRAME_REACH)
+    {
+        throw new Error(`emit: a stream window of ${width} bytes, past what one frame's entry`
+            + ' vouches for');
+    }
     checkedWindow(e, width, e.frameDelta(stream));
 }
+
+/**
+ * The widest window one frame table entry vouches for (`checkedWindow`): its frame and,
+ * where the entry has no SEAM, the next one, which a window no wider than a frame reaches.
+ */
+export const FRAME_REACH = 0x10000;
 
 /** @param {E} e @param {number} width */
 function framesApart(e, width){
