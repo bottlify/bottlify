@@ -19,8 +19,10 @@
 
 import { createDigestFor, OID } from '../crypto/signature.js';
 import { readSubject } from './subject.js';
+import { NO_ROOM } from '../kernel32/vfs.js';
 
 const ERROR_INVALID_HANDLE = 6;
+const ERROR_NOT_ENOUGH_MEMORY = 8;
 const ERROR_INVALID_PARAMETER = 87;
 const ERROR_INSUFFICIENT_BUFFER = 122;
 const ERROR_NOT_FOUND = 1168;
@@ -34,8 +36,11 @@ const ADMIN_BASE = 0x5ca00000;
  * @property {import('../common/guest.js').Guest} guest
  * @property {(thread: any, code: number) => void} setLastErrorFor
  * @property {() => any} callerThread
- * @property {(handle: number) => Uint8Array | null | Promise<Uint8Array | null>} fileBytes
- *   The whole of the file a kernel32 handle is open on; null for no such handle.
+ * @property {<T>(handle: number, use: (bytes: Uint8Array | null) => T) =>
+ *     T | typeof NO_ROOM | Promise<T | typeof NO_ROOM>} withFileBytes
+ *   `use` on the whole of the file a kernel32 handle is open on, in guest
+ *   memory for the call (null for no such handle), or NO_ROOM where the heap
+ *   has none for it.
  */
 
 /**
@@ -121,8 +126,10 @@ export function createCatalogFunctions(host){
             guest.set32(sizeAt, hash.length);
             return 1;
         };
-        const bytes = host.fileBytes(file);
-        return bytes instanceof Promise ? bytes.then(finish) : finish(bytes);
+        /** @param {number | typeof NO_ROOM} answer */
+        const done = answer=>(answer === NO_ROOM ? fail(ERROR_NOT_ENOUGH_MEMORY) : answer);
+        const answer = host.withFileBytes(file, finish);
+        return answer instanceof Promise ? answer.then(done) : done(answer);
     };
 
     /** @param {number} code */

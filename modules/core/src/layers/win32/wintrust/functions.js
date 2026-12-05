@@ -21,6 +21,7 @@ import { TRUST, verifyAuthenticode } from './authenticode.js';
 import { defaultTrustedRoots } from './roots.js';
 import { msiSubject, readSubject } from './subject.js';
 import { fromBase64 } from '../../../system/base64.js';
+import { NO_ROOM, withFile } from '../kernel32/vfs.js';
 
 /**
  * How far a name a program hands these is read: whole, as Windows reads it, up to
@@ -39,6 +40,7 @@ const TRUST_E_PROVIDER_UNKNOWN = 0x800b0001;
 const CRYPT_E_FILE_ERROR = 0x80092003;
 const ERROR_INVALID_PARAMETER = 87;
 const ERROR_FILE_NOT_FOUND = 2;
+const ERROR_NOT_ENOUGH_MEMORY = 8;
 
 /** WINTRUST_DATA's fields that matter here, by offset. */
 const WTD = Object.freeze({
@@ -75,6 +77,8 @@ const PROVIDER_CERT_SIZE = 60;
  * @property {(thread: any, code: number) => void} setLastErrorFor
  * @property {() => any} callerThread
  * @property {FileSystem} files
+ * @property {import('../kernel32/vfs.js').ProgramMemory['heap']} heap  Where a file
+ *     judged or hashed is read, as Windows reads it into the process.
  * @property {(path: string) => string} fullPath
  * @property {{ open: (type: string, object: any) => number,
  *              resolve: (handle: number, type?: string) => any,
@@ -274,29 +278,15 @@ export function createWintrustFunctions(host){
     };
 
     /**
-     * The whole file, or null when it cannot be read.
+     * `use` on the whole file, read where the volume holds it or into the
+     * heap and let go once `use` is done (null when it cannot be read), or
+     * NO_ROOM.
      *
-     * @param {string} path
-     * @returns {Uint8Array | null | Promise<Uint8Array | null>}
+     * @template T
+     * @param {string} path @param {(bytes: Uint8Array | null) => T} use
+     * @returns {T | typeof NO_ROOM | Promise<T | typeof NO_ROOM>}
      */
-    const readWhole = path=>{
-        const stat = host.files.stat(path);
-        const node = stat && !stat.isDirectory ? host.files.open(path, { read: true }) : null;
-        if (!stat || !node)
-        {
-            return null;
-        }
-        const read = host.files.read(node, 0, stat.size);
-        if (read instanceof Uint8Array)
-        {
-            host.files.close(node);
-            return read;
-        }
-        return read.then(bytes=>{
-            host.files.close(node);
-            return bytes;
-        });
-    };
+    const withWhole = (path, use)=>withFile(host.files, host, path, use) ?? use(null);
 
     /**
      * The last error is the answer on every verification, as Wine's
@@ -392,8 +382,13 @@ export function createWintrustFunctions(host){
                 ? msiSubject(bytes).then(database=>verdict(bytes, database))
                 : verdict(bytes, subject);
         };
-        const bytes = readWhole(host.fullPath(guest.wstr(pathPointer, WHOLE_NAME * 2)));
-        return bytes instanceof Promise ? bytes.then(judge) : judge(bytes);
+        /** @param {number | typeof NO_ROOM} code */
+        const judged = code=>(code === NO_ROOM ? answer(ERROR_NOT_ENOUGH_MEMORY) : code);
+        // A judgement that waits (an installer database's streams) is settled
+        // before its block is let go: one answer, or a promise of one.
+        const code = /** @type {number | typeof NO_ROOM | Promise<number | typeof NO_ROOM>} */ (
+            withWhole(host.fullPath(guest.wstr(pathPointer, WHOLE_NAME * 2)), judge));
+        return code instanceof Promise ? code.then(judged) : judged(code);
     };
 
     /**
@@ -413,16 +408,16 @@ export function createWintrustFunctions(host){
     return {
         // The catalog administrator hashes the file a handle is open on.
         ...createCatalogFunctions({ ...host,
-            fileBytes: handle=>{
+            withFileBytes: (handle, use)=>{
                 let file;
                 try
                 {
                     file = host.handles.resolve(handle, 'file');
                 }
                 catch {
-                    return null;
+                    return use(null);
                 }
-                return file?.path ? readWhole(file.path) : null;
+                return file?.path ? withWhole(file.path, use) : use(null);
             } }),
         WinVerifyTrust: {
             sig: 'LONG WinVerifyTrust(HWND hwnd, GUID *pgActionID, LPVOID pWVTData)',

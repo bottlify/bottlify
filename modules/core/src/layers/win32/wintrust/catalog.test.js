@@ -33,7 +33,7 @@ function machine(files, pointerSize = 4){
                 lastError = code;
             },
             callerThread: ()=>({}),
-            fileBytes: handle=>files[handle] ?? null,
+            withFileBytes: (handle, use)=>use(files[handle] ?? null),
         })));
     return { memory, view, fns, error: ()=>lastError };
 }

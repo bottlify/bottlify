@@ -6,10 +6,11 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, heapOver, readIntoPieces } from '../common/guest.fixture.js';
 import { createWintrustFunctions } from './functions.js';
 import { certificates, NOW, SIGNED, signedCabinet } from './fixtures.test.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { createSha1 } from '../crypto/digest.js';
 
 const TRUST_E_NOSIGNATURE = 0x800b0100;
 const TRUST_E_SUBJECT_FORM_UNKNOWN = 0x800b0003;
@@ -37,10 +38,12 @@ const chain = certificates();
  *     pointerSize?: 4 | 8 }} [options]
  */
 function machine(options = {}){
-    const memory = new Uint8Array(0x10000);
+    const memory = new Uint8Array(4 << 20);
     const view = new DataView(memory.buffer);
     /** @type {Map<string, Uint8Array>} */
     const files = new Map();
+    /** Where a file judged or hashed is read. */
+    const fileHeap = heapOver(0x100000, memory.length);
     /** @type {Map<number, { type: string, object: any }>} */
     const handles = new Map();
     let nextHandle = 0x100;
@@ -59,9 +62,13 @@ function machine(options = {}){
             stat: (/** @type {string} */ path)=>(files.has(path.toLowerCase())
                 ? { size: files.get(path.toLowerCase())?.length, isDirectory: false } : null),
             open: (/** @type {string} */ path)=>({ path: path.toLowerCase() }),
-            read: (/** @type {{ path: string }} */ node)=>files.get(node.path),
+            read: ()=>{
+                throw new Error('a whole-file copy');
+            },
+            readInto: readIntoPieces(node=>/** @type {Uint8Array} */ (files.get(node.path))),
             close: ()=>{},
         }),
+        heap: fileHeap,
         fullPath: path=>path,
         handles: {
             open(type, object){
@@ -118,7 +125,7 @@ function machine(options = {}){
     };
 
     return {
-        fns, memory, view, file, verify, action, data, divergences, freed,
+        fns, memory, view, file, verify, action, data, divergences, freed, fileHeap, handles,
         lastError: ()=>lastError,
         setLastError: (/** @type {number} */ code)=>{
             lastError = code;
@@ -165,6 +172,41 @@ test('an empty file is a form no provider knows, an unsigned cabinet has no sign
     assert.equal(m.lastError(), TRUST_E_NOSIGNATURE);
     assert.equal(m.verify('C:\\missing.cab'), CRYPT_E_FILE_ERROR);
 });
+
+test('a file past a mebibyte is judged in the program heap and let go, or refused for no room',
+    ()=>{
+        // Windows maps the file it judges into the process; an array of the
+        // file's size beside the guest's memory was a copy of it.
+        const m = machine({ roots: [chain.root] });
+        const large = Uint8Array.from({ length: (1 << 20) + 300 }, (_, at)=>at * 31 & 0xff);
+        m.file('C:\\large.bin', large);
+        let allocated = 0;
+        const { allocate } = m.fileHeap;
+        m.fileHeap.allocate = bytes=>(allocated = allocate(bytes));
+        assert.equal(m.verify('C:\\large.bin'), TRUST_E_SUBJECT_FORM_UNKNOWN);
+        assert.deepEqual(m.memory.subarray(allocated, allocated + large.length), large,
+            'the file was read into a block of the heap');
+        assert.equal(m.fileHeap.live.size, 0, 'and let go once judged');
+        m.fileHeap.allocate = ()=>0;
+        assert.equal(m.verify('C:\\large.bin'), 8);
+        assert.equal(m.lastError(), 8, 'ERROR_NOT_ENOUGH_MEMORY');
+
+        // The catalog administrator hashes it the same way.
+        m.fileHeap.allocate = bytes=>(allocated = allocate(bytes));
+        allocated = 0;
+        const FILE = 0x40;
+        m.handles.set(FILE, { type: 'file', object: { path: 'c:\\large.bin' } });
+        m.view.setUint32(0x500, 20, true);
+        assert.equal(m.fns.CryptCATAdminCalcHashFromFileHandle.handler([FILE, 0x500, 0x600, 0]), 1);
+        const digest = createSha1();
+        digest.update(large);
+        assert.deepEqual([...m.memory.subarray(0x600, 0x614)], [...digest.digest()]);
+        assert.notEqual(allocated, 0, 'read into the heap');
+        assert.equal(m.fileHeap.live.size, 0);
+        m.fileHeap.allocate = ()=>0;
+        assert.equal(m.fns.CryptCATAdminCalcHashFromFileHandle.handler([FILE, 0x500, 0x600, 0]), 0);
+        assert.equal(m.lastError(), 8);
+    });
 
 test('WTD_STATEACTION_VERIFY hands back state that WTD_STATEACTION_CLOSE frees', ()=>{
     // test_wintrust: the close answers S_OK and leaves the last error alone.

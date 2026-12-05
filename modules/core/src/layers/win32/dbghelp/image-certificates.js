@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-
 /**
  * imagehlp's certificate calls: the WIN_CERTIFICATE entries of a PE file's
  * certificate table, which the security directory (data directory 4) locates
@@ -18,8 +17,11 @@
  * left as it was, as ImageAddCertificate leaves it.
  */
 
+import { NO_ROOM, withBytes } from '../kernel32/vfs.js';
+
 const ERROR_INVALID_HANDLE = 6;
 const ERROR_ACCESS_DENIED = 5;
+const ERROR_NOT_ENOUGH_MEMORY = 8;
 const ERROR_INVALID_PARAMETER = 87;
 const ERROR_BAD_EXE_FORMAT = 193;
 const ERROR_INSUFFICIENT_BUFFER = 122;
@@ -41,8 +43,10 @@ const SECURITY_DIRECTORY = 4;
  * @property {import('../common/guest.js').Guest} guest
  * @property {(code: number) => void} setLastError
  * @property {(handle: number) => ImageFile | null} fileOf  A kernel32 file handle's file.
+ * @property {import('../kernel32/vfs.js').ProgramMemory['heap']} heap  Where the image
+ *     is read to be parsed, as Windows reads it into the process.
  * @property {{ stat: (path: string) => { size: number } | null,
- *     read: (node: any, offset: number, length: number) => Uint8Array | Promise<Uint8Array>,
+ *     readInto: import('../kernel32/vfs.js').ReadsInto['readInto'],
  *     write: (node: any, offset: number, bytes: Uint8Array) => number,
  *     truncate: (node: any, size: number) => void }} files
  */
@@ -123,8 +127,11 @@ export function createImageCertificateFunctions(host){
             const table = certificateTable(bytes);
             return table ? then(file, bytes, table) : fail(ERROR_BAD_EXE_FORMAT);
         };
-        const read = host.files.read(file.node, 0, stat.size);
-        return read instanceof Promise ? read.then(go) : go(read);
+        /** @param {number | typeof NO_ROOM} answer */
+        const done = answer=>(answer === NO_ROOM ? fail(ERROR_NOT_ENOUGH_MEMORY) : answer);
+        // Read where the volume holds it or into the heap, and let go after.
+        const read = withBytes(host.files, host, file.node, 0, stat.size, go);
+        return read instanceof Promise ? read.then(done) : done(read);
     };
 
     /**

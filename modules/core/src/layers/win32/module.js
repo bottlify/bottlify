@@ -5672,6 +5672,7 @@ export function createWin32Module(){
                 // a program asks, or Microsoft's root when it is not configured.
                 'WINTRUST.dll': ()=>createWintrustFunctions({
                     guest,
+                    heap,
                     setLastErrorFor: setErrorOn,
                     callerThread: ()=>bridge.callerThread(),
                     files: volume,
@@ -7039,7 +7040,7 @@ export function createWin32Module(){
                 ...Object.fromEntries(Object.entries(libraries['DBGHELP.dll'])
                     .filter(([name])=>IMAGEHLP_EXPORTS.has(name))),
                 // A PE file's certificate table, through the file a handle names.
-                ...createImageCertificateFunctions({ guest, setLastError: setError,
+                ...createImageCertificateFunctions({ guest, heap, setLastError: setError,
                     fileOf: handle=>{
                         try
                         {
