@@ -34,7 +34,7 @@ import { portEnd } from '../layers/graphics/remote/connect.js';
 import { plainEvent } from '../system/events-across.js';
 import { handedFiles } from '../system/inherited-files.js';
 import { remoteCache } from '../process/run-cache.js';
-import { ownedSpace } from '../layers/cache/module.js';
+import { cacheSpace, ownedSpace } from '../layers/cache/module.js';
 import { listedFrom, watchBuffers } from '../system/buffers.js';
 import { errorText } from '../system/error-text.js';
 
@@ -207,8 +207,11 @@ export async function serveProcess(start){
     const framesOwned = display ? cacheOwners.own('frames') : null;
     const frames = framesOwned ? ownedSpace(/** @type {any} */ (cacheReader), framesOwned)
         : null;
+    // What it reads of the run's volume is kept in the run's cache, read in
+    // place by every process standing on the drive.
+    const volumeKept = volume ? { ...volume, chunks: cacheSpace(cacheReader, 'volume') } : null;
     const system = remoteSystem(ask, handlers, (target, method, args)=>
-        link.call(target, method, args), volume, windowCells);
+        link.call(target, method, args), volumeKept, windowCells);
     // A wait on another process's object ended there: its word comes in
     // with whatever else the link carries, at a turn's end or while idle.
     handlers.kernel = { wake: (/** @type {number} */ token, /** @type {number} */ result)=>

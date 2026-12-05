@@ -24,6 +24,7 @@ import { createMemoryStore } from './memory-store.fixture.js';
 import { createSharingMemory, openSharedSharing } from './shared-sharing.js';
 import { CHUNK, remoteVolume, volumeHandlers } from './volume-link.js';
 import { logHost } from '../../log/testing.fixture.js';
+import { freshSpace } from '../../cache/testing.fixture.js';
 
 /** @param {number} seed */
 const random = seed=>{
@@ -90,6 +91,8 @@ async function world(seed, kept){
         ask(method, args);
     };
     const processes = [here];
+    // One space of the run's cache for the chunks every process across reads.
+    const chunks = freshSpace('volume');
     /** @type {ReturnType<typeof createFilesystemModule>[]} */
     const layers = [];
     for (let count = 0; count < 3; count++)
@@ -97,7 +100,7 @@ async function world(seed, kept){
         const layer = createFilesystemModule();
         layers.push(layer);
         processes.push(await layer.create({
-            volume: remoteVolume(ask, kept ? memory : null, kept ? tell : null) },
+            volume: remoteVolume(ask, kept ? { ...memory, chunks } : null, kept ? tell : null) },
         await logHost()));
     }
     return { processes, tick: ()=>clock++,
