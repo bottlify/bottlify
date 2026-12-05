@@ -41,32 +41,6 @@ export const FETCHED_PIECE_BYTES = 8 << 20;
 
 /** How many times a read or write fetches blocks it fetched before and misses again before it fails (`fetchedAgain`). */
 export const MISS_FETCHES = 4;
-/**
- * Large reads kept whole in the run's cache (the `cache` layer's space
- * `reads`), by the file's identity, size and last write, once the same range
- * is read a second time: an engine maps its own executable, reads its tables
- * and unmaps it hundreds of times while it loads, and each map decoded every
- * bundle block of it again (a second a time for 111 MB). Only a second read
- * keeps: a setup extracting a cabinet reads it once, a mebibyte a batch, and
- * keeping each batch held a quarter of a gibibyte a process of bytes nothing
- * read again. The cache's budget bounds them and its idle time lets them go;
- * every process of the run reads what one of them kept.
- *
- * Up to this many bytes a range: the executable mapped whole again and again.
- */
-const KEPT_READ_LARGEST = 128 << 20;
-/** A read smaller than this costs less than keeping it. */
-export const KEPT_READ_MIN = 1 << 20;
-/** A range is kept in parts of this many bytes at most, each a body of the cache's. */
-export const KEPT_PART_BYTES = 8 << 20;
-/** How many large ranges read once are remembered, by key alone, to tell a second read. */
-const SEEN_READS = 256;
-/**
- * A last write younger than this is not trusted to tell versions apart: two
- * writes in one millisecond carry the same stamp.
- */
-const SETTLED_MS = 2000;
-
 const CHANGE_FILE_NAME = 0x001;
 const CHANGE_DIR_NAME = 0x002;
 const CHANGE_ATTRIBUTES = 0x004;
@@ -122,17 +96,8 @@ export const readIntoBy = read=>(node, offset, length, put)=>
  * @param {((blocks: any[]) => Promise<void>) | null} fetchBlocks
  *        Brings absent bundle blocks in. Absent itself when nothing is mounted
  *        from a bundle, in which case a miss is a fault rather than a wait.
- * @param {{ now?: () => number,
- *     kept: import('../../cache/module.js').CacheSpace }} options
- *        `now`: the clock a last write is aged against, in milliseconds
- *        (`Date.now`); `kept`: the space of the run's cache ranges read again
- *        are kept in
  */
-export function createVolume(fs, fetchBlocks, { now = Date.now, kept }){
-    if (!kept)
-    {
-        throw new Error('a volume with no space of the run\'s cache to keep its reads in');
-    }
+export function createVolume(fs, fetchBlocks){
     const { ErrorCode, Disposition, SeekFrom } = fs;
 
     /**
@@ -394,90 +359,6 @@ export function createVolume(fs, fetchBlocks, { now = Date.now, kept }){
      * @type {WeakMap<any, string>}
      */
     const openedAt = new WeakMap();
-
-    /** The path each node was opened by, for its version. @type {WeakMap<any, string>} */
-    const pathOf = new WeakMap();
-    /** Large ranges read once, by key: a second read of one keeps it. @type {Set<string>} */
-    const seen = new Set();
-    /**
-     * The key a read of a node is kept under, or null when it is not to be:
-     * a small read, an unknown file, or one written moments ago.
-     *
-     * @param {any} node @param {number} offset @param {number} length
-     */
-    const keptKey = (node, offset, length)=>{
-        const path = length >= KEPT_READ_MIN ? pathOf.get(node) : undefined;
-        const entry = path === undefined ? null : attempt(()=>fs.stat(path), null);
-        return entry && !entry.directory && now() - (entry.modified ?? 0) > SETTLED_MS
-            ? `${entry.identity ?? entry.path}|${entry.size}|${entry.modified}|${offset}|${length}`
-            : null;
-    };
-    /** @param {string} key @param {number} part */
-    const partOf = (key, part)=>`${key}#${part}`;
-    /**
-     * A range kept by any process of the run, handed to `put` part by part as
-     * the cache holds it, read in place: true where every part was there. A
-     * part missing after others were handed leaves those handed; the caller
-     * reads the range afresh and hands the same bytes again.
-     *
-     * @param {string} key @param {number} length
-     * @param {(bytes: Uint8Array, at: number) => void} put
-     */
-    const keptInto = (key, length, put)=>{
-        if (kept.look(partOf(key, 0)) === null)
-        {
-            return false;
-        }
-        for (let at = 0, part = 0; at < length; at += KEPT_PART_BYTES, part++)
-        {
-            const want = Math.min(KEPT_PART_BYTES, length - at);
-            const whole = kept.with(partOf(key, part), body=>{
-                if (body.length !== want)
-                {
-                    return false;
-                }
-                put(body, at);
-                return true;
-            });
-            if (whole !== true)
-            {
-                return false;
-            }
-        }
-        return true;
-    };
-    /**
-     * Keeps a read when its range was read before: a copy of it, in parts, in
-     * the cache. A part the cache had no room for leaves the range unkept.
-     *
-     * @param {string | null} key @param {Uint8Array} bytes
-     */
-    const keep = (key, bytes)=>{
-        if (key === null || bytes.length > KEPT_READ_LARGEST)
-        {
-            return;
-        }
-        if (!seen.delete(key))
-        {
-            seen.add(key);
-            if (seen.size > SEEN_READS)
-            {
-                seen.delete(/** @type {string} */ (seen.values().next().value));
-            }
-            return;
-        }
-        for (let at = 0, part = 0; at < bytes.length; at += KEPT_PART_BYTES, part++)
-        {
-            if (!kept.put(partOf(key, part), bytes.subarray(at, at + KEPT_PART_BYTES)))
-            {
-                for (let earlier = 0; earlier < part; earlier++)
-                {
-                    kept.drop(partOf(key, earlier));
-                }
-                return;
-            }
-        }
-    };
 
     /** @param {string} path  The volume's own spelling, no trailing separator. */
     const spelled = path=>attempt(()=>fs.resolve(path).path, path).replace(/\\+$/, '');
@@ -766,10 +647,6 @@ export function createVolume(fs, fetchBlocks, { now = Date.now, kept }){
                 disposition: dispositionOf(mode),
                 inherited: mode.inherited === true,
             })), null);
-            if (node)
-            {
-                pathOf.set(node, path);
-            }
             if (node && watches.size > 0)
             {
                 openedAt.set(node, path);
@@ -799,75 +676,12 @@ export function createVolume(fs, fetchBlocks, { now = Date.now, kept }){
          *
          * The bytes are the caller's own: whoever reads may write into them or
          * keep them. A caller that only copies them on, into guest memory
-         * above all, reads with `readInto` and is handed what the run's cache
-         * holds where it lies.
+         * above all, reads with `readInto` and is handed them where they lie.
          *
          * @param {any} node @param {number} offset @param {number} length
          * @returns {Uint8Array | Promise<Uint8Array>}
          */
         read(node, offset, length){
-            const key = keptKey(node, offset, length);
-            if (key !== null)
-            {
-                const out = new Uint8Array(length);
-                if (keptInto(key, length, (bytes, at)=>out.set(bytes, at)))
-                {
-                    return out;
-                }
-            }
-            return settled(this.readFresh(node, offset, length), arrived=>{
-                keep(key, arrived);
-                return arrived;
-            });
-        },
-
-        /**
-         * read, the bytes handed to `put` (with where in the range they go)
-         * rather than answered: what the run's cache keeps is read in place,
-         * valid only inside `put`, so its one copy is the caller's own (into
-         * guest memory). Answers how many bytes the range had.
-         *
-         * @param {any} node @param {number} offset @param {number} length
-         * @param {(bytes: Uint8Array, at: number) => void} put
-         * @returns {number | Promise<number>}
-         */
-        readInto(node, offset, length, put){
-            const key = keptKey(node, offset, length);
-            if (key !== null && keptInto(key, length, put))
-            {
-                return length;
-            }
-            if (key === null)
-            {
-                // Nothing to keep: the volume hands its bytes where they lie.
-                fs.seek(node, offset, SeekFrom.BEGIN);
-                try
-                {
-                    return fs.readInto(node, length, put);
-                }
-                catch (e){
-                    if (/** @type {any} */ (e)?.code !== 'BLOCK_MISS' || !fetchBlocks)
-                    {
-                        throw e;
-                    }
-                    // What was handed before the miss is handed again whole
-                    // once the blocks are here.
-                }
-            }
-            return settled(this.readFresh(node, offset, length), arrived=>{
-                keep(key, arrived);
-                put(arrived, 0);
-                return arrived.length;
-            });
-        },
-
-        /**
-         * read, past what is kept.
-         *
-         * @param {any} node @param {number} offset @param {number} length
-         * @returns {Uint8Array | Promise<Uint8Array>}
-         */
-        readFresh(node, offset, length){
             fs.seek(node, offset, SeekFrom.BEGIN);
             try
             {
@@ -885,6 +699,36 @@ export function createVolume(fs, fetchBlocks, { now = Date.now, kept }){
                 }
                 return readInPieces(node, offset, length);
             }
+        },
+
+        /**
+         * read, the bytes handed to `put` (with where in the range they go)
+         * rather than answered, where the volume holds them (the run's cache)
+         * and valid only inside `put`, so its one copy is the caller's own
+         * (into guest memory). Answers how many bytes the range had.
+         *
+         * @param {any} node @param {number} offset @param {number} length
+         * @param {(bytes: Uint8Array, at: number) => void} put
+         * @returns {number | Promise<number>}
+         */
+        readInto(node, offset, length, put){
+            fs.seek(node, offset, SeekFrom.BEGIN);
+            try
+            {
+                return fs.readInto(node, length, put);
+            }
+            catch (e){
+                if (/** @type {any} */ (e)?.code !== 'BLOCK_MISS' || !fetchBlocks)
+                {
+                    throw e;
+                }
+                // What was handed before the miss is handed again whole once
+                // the blocks are here.
+            }
+            return settled(this.read(node, offset, length), arrived=>{
+                put(arrived, 0);
+                return arrived.length;
+            });
         },
 
         /** @param {any} node @param {number} offset @param {Uint8Array} bytes */
@@ -1063,15 +907,7 @@ export function createVolume(fs, fetchBlocks, { now = Date.now, kept }){
          *
          * @param {any} node @param {'readonly' | 'readwrite' | 'image'} kind
          */
-        section: (node, kind)=>{
-            const held = attempt(()=>fs.reopenSection?.(node, kind) ?? null, null);
-            const path = pathOf.get(node);
-            if (held && path !== undefined)
-            {
-                pathOf.set(held, path);
-            }
-            return held;
-        },
+        section: (node, kind)=>attempt(()=>fs.reopenSection?.(node, kind) ?? null, null),
 
         /** @param {string} path @returns {boolean} */
         mkdir: path=>{

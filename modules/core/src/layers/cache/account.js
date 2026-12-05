@@ -17,9 +17,8 @@ const MIB = 1024 * 1024;
 /**
  * The bytes of shared memory the run's cache holds bodies in, at most, unless
  * the run names its own (`AppOptions.cache.budget`): the bundles' blocks a
- * start reads before its first frame, 64 MiB, and the reads it kept before,
- * 32 MiB for ranges read again and one range alone up to 128 MiB, fit - one
- * keeper, one budget, the blocks' bodies among the others'.
+ * start reads before its first frame, 64 MiB, with room for the run's other
+ * bodies beside them - one keeper, one budget.
  */
 export const RUN_CACHE_BYTES = 224 * MIB;
 

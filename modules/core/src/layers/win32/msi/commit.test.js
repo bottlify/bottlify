@@ -18,7 +18,6 @@ import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import { createHive } from '../advapi32/registry.js';
 import { filesystemModule } from '../../filesystem/module.js';
 import { createVolume } from '../kernel32/vfs.js';
-import { freshSpace } from '../../cache/testing.fixture.js';
 import { logHost } from '../../log/testing.fixture.js';
 import { guestOver } from '../common/guest.fixture.js';
 
@@ -31,7 +30,7 @@ const VT_LPSTR = 30;
 async function setup(){
     const memory = new Uint8Array(0x100000);
     let next = 0x80000;
-    const files = /** @type {any} */ (createVolume(await filesystemModule.create({ pageFile: await testPageFile() }, await logHost()), null, { kept: freshSpace('reads') }));
+    const files = /** @type {any} */ (createVolume(await filesystemModule.create({ pageFile: await testPageFile() }, await logHost()), null));
     files.mkdir('C:\\work');
     const fns = /** @type {any} */ (createMsiFunctions(/** @type {any} */ ({
         guest: guestOver(memory),

@@ -21,7 +21,6 @@ import { filesystemModule } from '../../filesystem/module.js';
 import { createVolume } from './vfs.js';
 import { createFileFunctions } from './files.js';
 import { createNamedObjects } from './named-objects.js';
-import { freshSpace } from '../../cache/testing.fixture.js';
 import { logHost } from '../../log/testing.fixture.js';
 
 const INVALID_HANDLE_VALUE = 0xffffffff;
@@ -37,7 +36,7 @@ const NAME2 = 0x2000;
 
 async function setup(){
     const fs = await filesystemModule.create({ pageFile: await testPageFile() }, await logHost());
-    const volume = /** @type {any} */ (createVolume(fs, null, { kept: freshSpace('reads') }));
+    const volume = /** @type {any} */ (createVolume(fs, null));
     const bytes = new Uint8Array(0x4000);
     /** @type {Map<number, any>} */
     const table = new Map();

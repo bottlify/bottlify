@@ -21,7 +21,6 @@ import { createHive, shellFolders } from '../advapi32/registry.js';
 import { FILEOP, SPFILENOTIFY, createSetupapiFunctions } from './functions.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { decodeShellLink } from '../common/shell-link.js';
-import { freshSpace } from '../../cache/testing.fixture.js';
 import { logHost } from '../../log/testing.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 
@@ -53,7 +52,7 @@ async function machine(extra = {}, pointerSize = 4){
     const bytes = new Uint8Array(0x100000);
     const view = new DataView(bytes.buffer);
     const fs = await filesystemModule.create({ pageFile: await testPageFile() }, await logHost());
-    const volume = /** @type {any} */ (createVolume(fs, null, { kept: freshSpace('reads') }));
+    const volume = /** @type {any} */ (createVolume(fs, null));
     for (const path of ['C:\\WINDOWS', 'C:\\WINDOWS\\inf', 'C:\\WINDOWS\\system32', 'C:\\src',
         'C:\\dst'])
     {
