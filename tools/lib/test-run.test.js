@@ -35,8 +35,7 @@ test('a failure is said with its place, a dead file is said, and the run reaches
             write('d.test.js', [`test('still runs', ()=>{});`]),
         ];
         const statusFile = join(dir, 'status.txt');
-        const state = runTests({ files, cwd: ROOT, statusFile, stage: 'sample',
-            timeoutMs: 30_000 });
+        const state = runTests({ files, cwd: ROOT, statusFile, stage: 'sample' });
         assert.equal(state.done.length, 4, 'every file reached');
         assert.equal(state.pass, 2);
         assert.ok(state.failures.some(line=>/b\.test\.js:2 fails here - the reason/.test(line)),
@@ -49,3 +48,34 @@ test('a failure is said with its place, a dead file is said, and the run reaches
         rmSync(dir, { recursive: true, force: true });
     }
 });
+
+test('a test past its limit has its process ended, is said with its name, and the run goes on',
+    ()=>{
+        const dir = mkdtempSync(join(tmpdir(), 'test-run-'));
+        try
+        {
+            const write = (/** @type {string} */ name, /** @type {string[]} */ lines)=>{
+                const file = join(dir, name);
+                writeFileSync(file, [`import { test } from 'node:test';`, ...lines].join('\n'));
+                return file;
+            };
+            // A wait nothing wakes holds the file's thread, so no timer inside it can end it.
+            const files = [
+                write('a.test.js', [`test('waits for ever', ()=>{`,
+                    `    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0); });`]),
+                write('b.test.js', [`test('still runs', ()=>{});`]),
+            ];
+            const began = Date.now();
+            const state = runTests({ files, cwd: ROOT, statusFile: join(dir, 'status.txt'),
+                stage: 'sample', limitMs: 3000 });
+            assert.ok(Date.now() - began < 60_000, 'the run did not wait on the hung file');
+            assert.equal(state.done.length, 2, 'every file reached');
+            assert.equal(state.pass, 1);
+            assert.ok(state.failures.some(line=>/a\.test\.js.*ran past 3 s/
+                .test(line)), state.failures.join('\n'));
+        }
+        finally
+        {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });

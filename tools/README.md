@@ -567,7 +567,7 @@ From `node tools/checks/duplicate-code.mjs --top 4 on this repository, 2026-11-2
 
 ### `run/`
 
-- [`run/test-stages.mjs`](run/test-stages.mjs) - How far is the run of the checks before main - lint, unit, integration - and which test file is running now, for how long, or stuck? (`node tools/run/test-stages.mjs [lint] [unit] [integration] [--stuck 120]  (state: tools/run/reports/test-progress.txt)`)
+- [`run/test-stages.mjs`](run/test-stages.mjs) - How far is the run of the checks before main - lint, unit, integration - and which test file is running now, and for how long? A test past 30 s is ended and said as failed. (`node tools/run/test-stages.mjs [lint] [unit] [integration] [--limit 30]  (state: tools/run/reports/test-progress.txt)`)
 - [`run/copy-guard.mjs`](run/copy-guard.mjs) - Where, while core's tests run, does core copy the program's bytes out of guest memory or pour bytes it made into it - by the function that does it, with count and bytes? A view run by hand, not a check: nothing runs it by default. (`node tools/run/copy-guard.mjs [--out FILE] [test files or globs ...]  (list: tools/run/reports/copy-guard.txt)`)
 
 ### `bench/`
@@ -647,7 +647,7 @@ From `node tools/checks/duplicate-code.mjs --top 4 on this repository, 2026-11-2
 ### `lib/`
 
 - [`lib/test-run.mjs`](lib/test-run.mjs) - A set of test files run to its end under the progress reporter: a failing test is said with its place and the run goes on; a file whose process or runner dies is said as failed with that cause and the files left are run
-- [`lib/test-progress.mjs`](lib/test-progress.mjs) - A node test reporter: files done of all, tests passed and failed, the files running now and for how long, a file past its time named STUCK - written to a status file every few seconds
+- [`lib/test-progress.mjs`](lib/test-progress.mjs) - A node test reporter: files done of all, tests passed and failed, the files running now and for how long; a test past its limit (30 s) has its file's process ended and is said as failed - written to a status file every few seconds
 - [`lib/copy-guard.mjs`](lib/copy-guard.mjs) - In a node test run (node --import), which core functions copy the bytes of memories marked as the program's, or write host bytes into them - for copy-guard.mjs
 - [`lib/common.mjs`](lib/common.mjs) - isMain, options, a median, where bundles lie (BOTTLIFY_BUNDLES)
 - [`lib/closed-clock.mjs`](lib/closed-clock.mjs) - the machine's time taken out of a counted run: the clock and the timers moved by what the program does

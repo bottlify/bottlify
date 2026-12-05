@@ -9,11 +9,12 @@
  * The checks before main, in their order - lint, unit tests, integration tests -
  * with one line that says how far the run is (tools/lib/test-progress.mjs):
  * files done of all, tests passed and failed, the files running now and for
- * how long, a file past `--stuck` seconds named STUCK. The line is rewritten in
+ * how long. A test runs 30 s at most (`--limit`): past that its file's process
+ * is ended and the test said as failed. The line is rewritten in
  * `tools/run/reports/test-progress.txt` every few seconds, so the run's state is
  * there to read while it runs; each stage ends with its slowest files.
  *
- *     node tools/run/test-stages.mjs [lint] [unit] [integration] [--stuck 120]
+ *     node tools/run/test-stages.mjs [lint] [unit] [integration] [--limit 30]
  *
  * With no stage named it runs all three, stopping at the first that fails.
  */
@@ -27,17 +28,12 @@ import { runTests } from '../lib/test-run.mjs';
 const ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const STATUS = join(ROOT, 'tools/run/reports/test-progress.txt');
 
-/** The test sets of each stage: [glob, per-test timeout ms], as the packages' scripts run them. */
+/** The test sets of each stage, as the packages' scripts run them. */
 const STAGES = {
-    unit: [
-        ['modules/core/src/**/*.test.js', 1_200_000], ['modules/core/scripts/**/*.test.js', 1_200_000],
-        ['modules/core/test/**/*.test.js', 1_200_000], ['modules/cork/src/**/*.test.js', 1_200_000],
-        ['modules/networking/**/*.test.js', 1_200_000], ['modules/installer/**/*.test.js', 1_200_000],
-        ['tools/**/*.test.js', 60_000],
-    ],
-    integration: [
-        ['modules/core/src/**/*.itest.js', 1_200_000], ['modules/cork/src/**/*.itest.js', 1_800_000],
-    ],
+    unit: ['modules/core/src/**/*.test.js', 'modules/core/scripts/**/*.test.js',
+        'modules/core/test/**/*.test.js', 'modules/cork/src/**/*.test.js',
+        'modules/networking/**/*.test.js', 'modules/installer/**/*.test.js', 'tools/**/*.test.js'],
+    integration: ['modules/core/src/**/*.itest.js', 'modules/cork/src/**/*.itest.js'],
 };
 
 /** @param {string} text */
@@ -49,20 +45,20 @@ const status = text=>{
 /**
  * One stage's sets, run one after another under the progress reporter.
  *
- * @param {'unit' | 'integration'} stage @param {number} stuckMs
+ * @param {'unit' | 'integration'} stage @param {number} limitMs
  * @returns {string[]} every failure, where it happened
  */
-function runStage(stage, stuckMs){
+function runStage(stage, limitMs){
     /** @type {string[]} */
     const failures = [];
-    for (const [pattern, timeout] of STAGES[stage])
+    for (const pattern of STAGES[stage])
     {
         const files = globSync(pattern, { cwd: ROOT })
             .filter(file=>!file.includes('node_modules'));
         if (files.length > 0)
         {
             failures.push(...runTests({ files, cwd: ROOT, statusFile: STATUS,
-                stage: `${stage} ${pattern}`, timeoutMs: timeout, stuckMs }).failures);
+                stage: `${stage} ${pattern}`, limitMs }).failures);
         }
     }
     return failures;
@@ -70,9 +66,9 @@ function runStage(stage, stuckMs){
 
 function main(){
     const args = process.argv.slice(2);
-    const at = args.indexOf('--stuck');
-    const stuckMs = (at < 0 ? 120 : Number(args[at + 1])) * 1000;
-    const named = args.filter((arg, i)=>!arg.startsWith('--') && args[i - 1] !== '--stuck');
+    const at = args.indexOf('--limit');
+    const limitMs = (at < 0 ? 30 : Number(args[at + 1])) * 1000;
+    const named = args.filter((arg, i)=>!arg.startsWith('--') && args[i - 1] !== '--limit');
     const stages = named.length > 0 ? named : ['lint', 'unit', 'integration'];
     /** @type {string[]} */
     const report = [];
@@ -89,7 +85,7 @@ function main(){
         }
         else if (stage === 'unit' || stage === 'integration')
         {
-            const failures = runStage(stage, stuckMs);
+            const failures = runStage(stage, limitMs);
             const verdict = failures.length === 0 ? 'passed' : `${failures.length} failed:`;
             report.push(`[${stage}] ${verdict}`, ...failures.map(line=>`  ${line}`));
         }

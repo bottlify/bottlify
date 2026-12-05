@@ -83,10 +83,8 @@ function main(){
             const part = chosen.slice(first, first + PART);
             const last = first + part.length;
             const stage = `copy guard, files ${first + 1}-${last} of ${chosen.length}`;
-            // A test past two minutes is stuck, not slow: the run goes on without it.
             const done = runTests({ files: part, cwd: ROOT, statusFile: status, stage,
-                nodeArgs: ['--import', GUARD], timeoutMs: 120_000,
-                env: { BOTTLIFY_COPY_GUARD_OUT: out } });
+                nodeArgs: ['--import', GUARD], env: { BOTTLIFY_COPY_GUARD_OUT: out } });
             failures.push(...done.failures);
             tests += done.pass + done.fail;
         }

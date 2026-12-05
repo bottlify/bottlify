@@ -21,8 +21,8 @@
    "category": "run",
    "kind": "gate",
    "browser": false,
-   "question": "How far is the run of the checks before main - lint, unit, integration - and which test file is running now, for how long, or stuck?",
-   "command": "node tools/run/test-stages.mjs [lint] [unit] [integration] [--stuck 120]  (state: tools/run/reports/test-progress.txt)",
+   "question": "How far is the run of the checks before main - lint, unit, integration - and which test file is running now, and for how long? A test past 30 s is ended and said as failed.",
+   "command": "node tools/run/test-stages.mjs [lint] [unit] [integration] [--limit 30]  (state: tools/run/reports/test-progress.txt)",
    "tests": []
   },
   {
@@ -753,7 +753,7 @@
    "category": "lib",
    "kind": "library",
    "browser": false,
-   "question": "A node test reporter: files done of all, tests passed and failed, the files running now and for how long, a file past its time named STUCK - written to a status file every few seconds",
+   "question": "A node test reporter: files done of all, tests passed and failed, the files running now and for how long; a test past its limit (30 s) has its file's process ended and is said as failed - written to a status file every few seconds",
    "command": "",
    "tests": []
   },

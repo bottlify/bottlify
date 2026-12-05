@@ -24,13 +24,13 @@ import { relative } from 'node:path';
 
 /**
  * @param {{ files: string[], cwd: string, statusFile: string, stage: string,
- *     nodeArgs?: string[], timeoutMs: number, stuckMs?: number, concurrency?: number,
+ *     nodeArgs?: string[], limitMs?: number, concurrency?: number,
  *     env?: Record<string, string> }} set
  * @returns {RunState} what the run did, failures by place
  */
 export function runTests(set){
-    const { files, cwd, statusFile, stage, nodeArgs = [], timeoutMs, stuckMs = 120_000,
-        concurrency, env = {} } = set;
+    const { files, cwd, statusFile, stage, nodeArgs = [], limitMs = 30_000, concurrency,
+        env = {} } = set;
     const stateFile = `${statusFile}.json`;
     rmSync(stateFile, { force: true });
     /** @param {string} file */
@@ -43,14 +43,14 @@ export function runTests(set){
     for (;;)
     {
         const run = spawnSync(process.execPath, [...nodeArgs, '--test',
-            `--test-timeout=${timeoutMs}`,
+            `--test-timeout=${limitMs}`,
             ...concurrency === undefined ? [] : [`--test-concurrency=${concurrency}`],
             '--test-reporter=dot', '--test-reporter-destination=stdout',
             '--test-reporter=./tools/lib/test-progress.mjs', '--test-reporter-destination=stderr',
             ...left],
         { cwd, stdio: ['ignore', 'ignore', 'inherit'], env: { ...outer, ...env,
             TEST_PROGRESS_FILE: statusFile, TEST_PROGRESS_TOTAL: String(files.length),
-            TEST_PROGRESS_STAGE: stage, TEST_PROGRESS_STUCK_MS: String(stuckMs) } });
+            TEST_PROGRESS_STAGE: stage, TEST_PROGRESS_LIMIT_MS: String(limitMs) } });
         /** @type {RunState} */
         const state = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, 'utf8'))
             : { began: Date.now(), done: [], pass: 0, fail: 0, failures: [] };
