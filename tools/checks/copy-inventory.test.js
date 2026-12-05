@@ -38,8 +38,9 @@ function kindsOf(code){
 
 test('each kind of copy is named, in the function it is in', ()=>{
     const code = [
-        '/** @param {any} guest @param {Uint8Array} bytes @param {Uint8Array} other */',
-        'export function sample(guest, bytes, other){',
+        '/** @param {any} guest @param {Uint8Array} bytes @param {Uint8Array} other',
+        ' * @param {WebAssembly.Memory} memory */',
+        'export function sample(guest, bytes, other, memory){',
         '    guest.readMemory(16, 4);',
         '    guest.readBytes(16, 4).slice();',
         '    guest.writeMemory(16, bytes);',
@@ -49,6 +50,8 @@ test('each kind of copy is named, in the function it is in', ()=>{
         '    Uint8Array.from(bytes);',
         '    Array.from(bytes);',
         '    new Uint32Array(bytes);',
+        '    new Uint32Array(memory.buffer, 0, 4);',
+        '    new Uint8Array(memory.buffer);',
         '    [...bytes];',
         '    structuredClone(bytes);',
         '}',

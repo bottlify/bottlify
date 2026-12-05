@@ -69,6 +69,10 @@ export function inventory(program, wanted){
         }
         return BLOCK.test(checker.typeToString(type));
     };
+    // A typed array made on a buffer is a view of it, not a copy.
+    /** @param {ts.Node} node */
+    const isWhole = node=>/^(?:Shared)?ArrayBuffer(?:Like)?$/
+        .test(checker.typeToString(checker.getTypeAtLocation(node)));
     for (const source of program.getSourceFiles())
     {
         if (!wanted(source.fileName))
@@ -132,7 +136,7 @@ export function inventory(program, wanted){
             }
             else if (ts.isNewExpression(node) && ts.isIdentifier(node.expression)
                 && TYPED.has(node.expression.text) && node.arguments?.length === 1
-                && isBlock(node.arguments[0]))
+                && isBlock(node.arguments[0]) && !isWhole(node.arguments[0]))
             {
                 note(node, 'block copied (new TypedArray)');
             }
