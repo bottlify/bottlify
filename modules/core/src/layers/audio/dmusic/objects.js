@@ -1865,8 +1865,6 @@ export function createDirectMusic(host){
 
     /** The loader a program asks for objects by name or descriptor. */
     const loaderDefinition = ()=>{
-        /** @type {Map<string, any>} */
-        const cache = new Map();
         /** @param {string} path */
         const dirOf = path=>{
             const at = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/'));
@@ -1968,10 +1966,8 @@ export function createDirectMusic(host){
             ['ScanDirectory', 16, ()=>S_FALSE],
             ['CacheObject', 8, ()=>S_OK],
             ['ReleaseObject', 8, ()=>S_OK],
-            ['ClearCache', 8, ()=>{
-                cache.clear();
-                return S_OK;
-            }],
+            // Nothing is cached: an object is loaded again each time it is asked for.
+            ['ClearCache', 8, ()=>S_OK],
             ['EnableCache', 12, ()=>S_FALSE],
             ['EnumObject', 20, ()=>S_FALSE],
         ]);
