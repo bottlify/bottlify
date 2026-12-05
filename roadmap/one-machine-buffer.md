@@ -177,6 +177,17 @@ guest runs at a third to two thirds of mmu's instructions in the same time (26 t
 against about 80); resident is above 1 500 MB in three of four. Not measured yet: where the time
 goes.
 
+With loose stacks on in a space (the third path fixed) and lends held to the memory the
+worker was sent, one-ram 4ba271d5d against mmu c89da1f7b (MB committed / resident, frames in
+400 s, guest instructions in 300 s; every end frame the level, `losses` empty; the machine's
+load said beside each, other agents running): 512 MB one-ram 1 561 / 1 510, 1 489, 76.2
+billion and 1 624 / 1 571, 1 575, 76.5 billion (load 8-18 %); mmu 1 905 / 1 652, 1 673, 79.0
+billion and 1 908 / 1 625, 1 593, 77.9 billion (load 5-46 %, an earlier hour). Stand one-ram
+1 859 / 1 771, 1 484, 76.4 billion (load 8 %); mmu 2 336 / 2 062, 1 207, 70.8 billion and 2 221
+/ 1 937, 1 435, 73.9 billion (load near 100 %). The guest runs as fast as mmu's; committed is
+lower in every run; resident is at or past the 1 500 MB gate (1 510 and 1 571 at 512 MB, 1 771
+on the stand).
+
 One memory in the renderer (no Cellar memory beside it): the run's guest memory, Cellar's
 `openPages` in its first page, the keeper on `pageArena` of it, the main process's frames and
 tables pages of it, growing with what is given. Frames presented in the 400 s: 1 075 against
