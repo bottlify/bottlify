@@ -63,7 +63,11 @@ if (OUT && !(/** @type {any} */ (globalThis))[GUEST])
     const ON_BEHALF = new RegExp('[/\\\\](?:system[/\\\\]port\\.js|system[/\\\\]buffers\\.js'
         + '|layers[/\\\\]memory[/\\\\]internal[/\\\\]accessors\\.js|layers[/\\\\]memory[/\\\\]module\\.js'
         + '|layers[/\\\\]memory[/\\\\]pointers\\.fixture\\.js)'
-        + '|^at (?:async )?(?:\\S+\\.)?(?:copyIn|copyAround|writePhysical|readPhysical) ');
+        + '|^at (?:async )?(?:\\S+\\.)?(?:copyIn|copyAround|writePhysical|readPhysical) '
+        // The engine's own data write and byte read, which every memory write
+        // and read reaches: the site is who asked for them.
+        + '|^at (?:\\S+\\.)?(?:writeData|fillData|readBytes) '
+        + '\\(.*cpu.(?:module|internal.cork-host)\\.js:');
     Error.stackTraceLimit = Math.max(Error.stackTraceLimit, 40);
     const OURS = /[/\\]modules[/\\](?:core|cork)[/\\]src[/\\]/;
     const TESTS = /\.(?:test|itest|fixture)\.m?js|[/\\]testing[/\\.]/;
