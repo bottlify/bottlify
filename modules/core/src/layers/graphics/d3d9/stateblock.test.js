@@ -11,6 +11,7 @@ import { D3DERR_INVALIDCALL, D3DFMT, D3DRS, D3DSWAPEFFECT, D3D_OK } from './cons
 import { D3DFMT_INDEX, D3DPOOL, D3DTS } from '../d3d8/constants.js';
 import { createDirect3D9 } from './device.js';
 import { D3DSBT, PIXEL_RENDER_STATES, VERTEX_RENDER_STATES } from './stateblock.js';
+import { captureInto } from '../d3d8/stateblock.js';
 import { D3DSAMP, D3DTSS9 } from './samplerstates.js';
 import { DEFAULT_RENDER_STATES } from './renderstates.js';
 
@@ -359,4 +360,17 @@ test('a block that captured no declaration applies none, and one it holds is app
     assert.equal(block.Capture(), D3D_OK);
     assert.equal(block.Apply(), D3D_OK);
     assert.equal(held(), null);
+});
+
+test('a capture writes over the block array, and makes one only where it has none', ()=>{
+    /** @type {Map<number, Float32Array>} */
+    const map = new Map();
+    const source = Float32Array.of(1, 2, 3, 4);
+    captureInto(map, 7, source, Float32Array);
+    const made = map.get(7);
+    assert.notEqual(made, source, 'the block never holds the device array');
+    source[0] = 9;
+    captureInto(map, 7, source, Float32Array);
+    assert.equal(map.get(7), made, 'captured again into the same array');
+    assert.deepEqual([...(made ?? [])], [9, 2, 3, 4]);
 });

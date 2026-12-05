@@ -127,6 +127,24 @@ const constantFiles = (block, view)=>[
 ];
 
 /** @returns {StateBlock} a block holding nothing yet */
+/**
+ * A captured value written over the block's own array: a block's arrays are
+ * only ever copied out (`applyBlock`), so a capture need not make new ones.
+ *
+ * @template {Float32Array | Int32Array} T
+ * @param {Map<number, T>} map @param {number} key @param {ArrayLike<number>} values
+ * @param {new (values: ArrayLike<number>) => T} Type
+ */
+export function captureInto(map, key, values, Type){
+    const held = map.get(key);
+    if (held !== undefined && held.length === values.length)
+    {
+        held.set(values);
+        return;
+    }
+    map.set(key, new Type(values));
+}
+
 export function emptyBlock(){
     return {
         renderStates: new Map(),
@@ -236,7 +254,7 @@ export function captureBlock(block, view){
     for (const type of block.transforms.keys())
     {
         const matrix = view.transforms.get(type);
-        block.transforms.set(type, Float32Array.from(matrix ?? IDENTITY));
+        captureInto(block.transforms, type, matrix ?? IDENTITY, Float32Array);
     }
     for (const stage of block.textures.keys())
     {
@@ -256,13 +274,15 @@ export function captureBlock(block, view){
     }
     for (const index of block.clipPlanes.keys())
     {
-        block.clipPlanes.set(index, Float32Array.from(view.clipPlanes.get(index) ?? [0, 0, 0, 0]));
+        captureInto(block.clipPlanes, index, view.clipPlanes.get(index) ?? [0, 0, 0, 0],
+            Float32Array);
     }
     for (const [constants, file] of constantFiles(block, view))
     {
         for (const register of constants.keys())
         {
-            constants.set(register, file.slice(register * 4, register * 4 + 4));
+            captureInto(constants, register, file.subarray(register * 4, register * 4 + 4),
+                Float32Array);
         }
     }
     if (block.material !== undefined)

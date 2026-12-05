@@ -28,6 +28,7 @@
 import { D3DRS } from './constants.js';
 import { MAX_STREAMS } from './declaration.js';
 import { IDENTITY } from '../d3d8/render.js';
+import { captureInto } from '../d3d8/stateblock.js';
 import { D3DSAMP, D3DTSS9, SAMPLER_STATE_KEY } from './samplerstates.js';
 
 /** D3DSTATEBLOCKTYPE. */
@@ -278,11 +279,13 @@ export function fillRecord(record, type, view){
 function captureConstants(floats, ints, bools, file){
     for (const register of floats.keys())
     {
-        floats.set(register, file.floats.slice(register * 4, register * 4 + 4));
+        captureInto(floats, register, file.floats.subarray(register * 4, register * 4 + 4),
+            Float32Array);
     }
     for (const register of ints.keys())
     {
-        ints.set(register, file.ints.slice(register * 4, register * 4 + 4));
+        captureInto(ints, register, file.ints.subarray(register * 4, register * 4 + 4),
+            Int32Array);
     }
     for (const register of bools.keys())
     {
@@ -342,7 +345,8 @@ export function captureRecord(record, view, options = {}){
     }
     for (const type of record.transforms.keys())
     {
-        record.transforms.set(type, Float32Array.from(view.transforms.get(type) ?? IDENTITY));
+        captureInto(record.transforms, type, view.transforms.get(type) ?? IDENTITY,
+            Float32Array);
     }
     for (const index of record.lights.keys())
     {
@@ -370,8 +374,8 @@ export function captureRecord(record, view, options = {}){
     }
     for (const index of record.clipPlanes.keys())
     {
-        record.clipPlanes.set(index,
-            Float32Array.from(view.clipPlanes.get(index) ?? [0, 0, 0, 0]));
+        captureInto(record.clipPlanes, index, view.clipPlanes.get(index) ?? [0, 0, 0, 0],
+            Float32Array);
     }
     if (record.material !== undefined)
     {
