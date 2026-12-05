@@ -22,10 +22,10 @@ import { globSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { runBatches } from '../lib/test-batches.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const STATUS = join(ROOT, 'tools/run/reports/test-progress.txt');
-const REPORTER = './tools/lib/test-progress.mjs';
 
 /** The test sets of each stage: [glob, per-test timeout ms], as the packages' scripts run them. */
 const STAGES = {
@@ -62,14 +62,9 @@ function runTests(stage, stuckMs){
         {
             continue;
         }
-        const run = spawnSync(process.execPath, ['--test', `--test-timeout=${timeout}`,
-            '--test-reporter=dot', '--test-reporter-destination=stdout',
-            `--test-reporter=${REPORTER}`, '--test-reporter-destination=stderr', ...files],
-        { cwd: ROOT, stdio: ['ignore', 'ignore', 'inherit'], env: { ...process.env,
-            TEST_PROGRESS_FILE: STATUS, TEST_PROGRESS_TOTAL: String(files.length),
-            TEST_PROGRESS_STAGE: `${stage} ${pattern}`,
-            TEST_PROGRESS_STUCK_MS: String(stuckMs) } });
-        ok &&= run.status === 0;
+        const run = runBatches({ files, cwd: ROOT, statusFile: STATUS,
+            stage: `${stage} ${pattern}`, timeoutMs: timeout, stuckMs });
+        ok &&= run.ok;
     }
     return ok;
 }

@@ -20,12 +20,13 @@
  * which drive the real engine over marked guest memory.
  */
 
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { globSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync }
+    from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isMain } from '../lib/common.mjs';
+import { runBatches } from '../lib/test-batches.mjs';
 import { compare } from './check-guest-access.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
@@ -85,17 +86,16 @@ function main(){
     try
     {
         // A test past two minutes is stuck, not slow: the run goes on without it.
-        const run = spawnSync(process.execPath, ['--import', GUARD, '--test',
-            '--test-timeout=120000',
-            '--test-reporter=spec', '--test-reporter-destination=stdout',
-            '--test-reporter=./tools/lib/test-progress.mjs', '--test-reporter-destination=stderr',
-            ...files.length > 0 ? files : DEFAULT],
-        { cwd: ROOT, stdio: ['ignore', 'pipe', 'inherit'],
-            env: { ...process.env, BOTTLIFY_COPY_GUARD_OUT: out, TEST_PROGRESS_STAGE: 'copy guard',
-                TEST_PROGRESS_FILE: join(ROOT, 'tools/run/reports/test-progress.txt') },
-            encoding: 'utf8', maxBuffer: 1 << 28 });
-        const summary = String(run.stdout).split('\n').filter(line=>/^ℹ (?:tests|pass|fail)/.test(line));
-        console.log(`copy guard: the tests ${summary.join(', ') || '(no summary)'}`);
+        const status = join(ROOT, 'tools/run/reports/test-progress.txt');
+        mkdirSync(dirname(status), { recursive: true });
+        const chosen = (files.length > 0 ? files : DEFAULT)
+            .flatMap(pattern=>globSync(pattern, { cwd: ROOT })).sort();
+        runBatches({ files: chosen, cwd: ROOT, statusFile: status, stage: 'copy guard',
+            nodeArgs: ['--import', GUARD], timeoutMs: 120_000,
+            env: { BOTTLIFY_COPY_GUARD_OUT: out } });
+        const counted = JSON.parse(readFileSync(`${status}.json`, 'utf8'));
+        console.log(`copy guard: ${counted.done.length} test files, ${counted.pass} tests passed,`
+            + ` ${counted.fail} failed`);
         const sites = gather(out);
         if (args.includes('--list') || files.length > 0)
         {

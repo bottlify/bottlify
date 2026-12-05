@@ -645,6 +645,7 @@ From `node tools/checks/duplicate-code.mjs --top 4 on this repository, 2026-11-2
 
 ### `lib/`
 
+- [`lib/test-batches.mjs`](lib/test-batches.mjs) - A set of test files run in batches of 40, one node --test each, with the progress counted across them: node's runner died out of memory some 160 files into core's integration set
 - [`lib/test-progress.mjs`](lib/test-progress.mjs) - A node test reporter: files done of all, tests passed and failed, the files running now and for how long, a file past its time named STUCK - written to a status file every few seconds
 - [`lib/copy-guard.mjs`](lib/copy-guard.mjs) - In a node test run (node --import), which core functions copy the bytes of memories marked as the program's, or write host bytes into them - for copy-guard.mjs
 - [`lib/common.mjs`](lib/common.mjs) - isMain, options, a median, where bundles lie (BOTTLIFY_BUNDLES)

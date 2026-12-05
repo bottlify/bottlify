@@ -17,10 +17,12 @@
  *
  * `TEST_PROGRESS_TOTAL` is the number of files (the runner knows it);
  * `TEST_PROGRESS_STAGE` names the stage; `TEST_PROGRESS_STUCK_MS` is when a
- * file counts as stuck (default 120 000).
+ * file counts as stuck (default 120 000). A set run in batches
+ * (tools/lib/test-batches.mjs) carries its counts from batch to batch in
+ * `$TEST_PROGRESS_FILE.json`: each batch starts from it and leaves it updated.
  */
 
-import { writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { relative } from 'node:path';
 
 const FILE = process.env.TEST_PROGRESS_FILE;
@@ -42,13 +44,16 @@ const named = file=>(file ? relative(process.cwd(), file).replaceAll('\\', '/') 
  * @returns {AsyncGenerator<string>}
  */
 export default async function* progress(source){
-    const began = Date.now();
+    const state = FILE ? `${FILE}.json` : null;
+    /** @type {{ began: number, done: [string, number, boolean][], pass: number, fail: number }} */
+    const before = state && existsSync(state) ? JSON.parse(readFileSync(state, 'utf8'))
+        : { began: Date.now(), done: [], pass: 0, fail: 0 };
+    const { began } = before;
     /** @type {Map<string, number>} */
     const running = new Map();
-    /** @type {[string, number, boolean][]} */
-    const done = [];
-    let pass = 0;
-    let fail = 0;
+    const done = before.done;
+    let pass = before.pass;
+    let fail = before.fail;
     const line = ()=>{
         const now = Date.now();
         const files = TOTAL > 0 ? `${done.length}/${TOTAL} files` : `${done.length} files`;
@@ -101,6 +106,10 @@ export default async function* progress(source){
     {
         clearInterval(timer);
         write();
+        if (state)
+        {
+            writeFileSync(state, JSON.stringify({ began, done, pass, fail }));
+        }
     }
     const slowest = done.sort((a, b)=>b[1] - a[1]).slice(0, 15)
         .map(([file, ms, success])=>`  ${clock(ms).padStart(7)}  ${success ? '' : 'FAILED '}`
