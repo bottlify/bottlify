@@ -5394,7 +5394,7 @@ export function createWin32Module(){
                 'DSETUP.dll': ()=>createDsetupFunctions({ guest, directx: directx?.version,
                     divergence: config?.divergence, setLastError: setError,
                     brought: ()=>modules.broughtLibrary?.('DSETUP.dll') ?? null,
-                    readFile: path=>modules.readFile?.(path) ?? Promise.resolve(null) }),
+                    withFile: withVolumeFile }),
 
                 // DirectX 8.1's DirectPlay NAT helper: a version check finds
                 // DirectX 8.1 by this library being there beside d3d8.dll.
