@@ -6,7 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, heapOver, readIntoPieces } from '../common/guest.fixture.js';
+import { withFile } from './vfs.js';
 import { formatGuid, parseGuid } from '../../../system/guid.js';
 import { createActivationContexts, hashKey } from './actctx.js';
 
@@ -52,7 +53,10 @@ function setup(volume = {}, extra = {}){
             return at;
         },
         teb: ()=>TEB,
-        readFile: path=>files.get(path.toLowerCase()) ?? null,
+        withFile: extra.withFile ?? ((path, use)=>{
+            const held = files.get(path.toLowerCase());
+            return held ? use(held) : null;
+        }),
         stat: path=>{
             const key = path.toLowerCase().replace(/\\$/, '');
             if (files.has(key))
@@ -400,6 +404,38 @@ test('a caller\'s own frame goes on the stack as it is; the stack can be freed w
         'the active one and a handle too');
     assert.equal(t.dword(0x310), 0);
     assert.equal(t.errors.at(-1), 87);
+});
+
+test('a manifest past a mebibyte is read into the program heap and parsed there', async()=>{
+    // Windows reads a manifest into the process to parse it; an array of the
+    // file's size beside the guest's memory was a copy of it.
+    const text = MANIFEST2.replace('</assembly>', `<!--${'x'.repeat(1 << 20)}--></assembly>`);
+    const held = new Map([['c:\\app\\large.manifest', new TextEncoder().encode(text)],
+        ['c:\\app\\testdep.manifest', new TextEncoder().encode(TESTDEP3)]]);
+    const memory = new Uint8Array(4 << 20);
+    const heap = heapOver(0x1000, memory.length);
+    const volume = {
+        stat: (/** @type {string} */ path)=>(held.has(path.toLowerCase())
+            ? { isDirectory: false, size: /** @type {Uint8Array} */ (held.get(path.toLowerCase()))
+                .length } : null),
+        open: (/** @type {string} */ path)=>({ path: path.toLowerCase() }),
+        close(){},
+        readInto: readIntoPieces(node=>/** @type {Uint8Array} */ (held.get(node.path))),
+    };
+    const t = setup({ 'C:\\app\\large.manifest': text, 'C:\\app\\testdep.manifest': TESTDEP3 },
+        { withFile: (/** @type {string} */ path, /** @type {(bytes: Uint8Array) => any} */ use)=>
+            withFile(volume, { heap, guest: guestOver(memory) }, path, use) });
+    let allocated = 0;
+    const { allocate } = heap;
+    heap.allocate = bytes=>(allocated = allocate(bytes));
+    const handle = await t.create('large.manifest');
+    assert.notEqual(handle, 0xffffffff, 'the context made from it');
+    assert.equal(new TextDecoder().decode(memory.subarray(allocated, allocated + text.length)),
+        text, 'the manifest was read into a block of the heap');
+    assert.equal(heap.live.size, 0, 'and let go once parsed');
+    heap.allocate = ()=>0;
+    assert.equal(await t.create('large.manifest'), 0xffffffff);
+    assert.equal(t.errors.at(-1), 8, 'ERROR_NOT_ENOUGH_MEMORY');
 });
 
 test('CreateActCtx refuses what Windows refuses, each with its error', async()=>{

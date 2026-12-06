@@ -3593,23 +3593,7 @@ export function createWin32Module(){
                 free: address=>heap.free(address),
                 teb: ()=>kernel.currentThread()?.tebAddress ?? 0,
                 architecture: pointerSize === 8 ? 'amd64' : 'x86',
-                readFile: async path=>{
-                    const entry = volume.stat(path);
-                    const node = entry && !entry.isDirectory
-                        ? volume.open(path, { read: true }) : null;
-                    if (!entry || !node)
-                    {
-                        return null;
-                    }
-                    try
-                    {
-                        return await volume.read(node, 0, entry.size);
-                    }
-                    finally
-                    {
-                        volume.close(node);
-                    }
-                },
+                withFile: withVolumeFile,
                 stat: path=>volume.stat(path),
                 list: (path, pattern)=>volume.list(path, pattern),
                 // A source resolved as the file calls resolve it: against the
