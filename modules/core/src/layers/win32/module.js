@@ -5729,6 +5729,7 @@ export function createWin32Module(){
                                 volume.close(node);
                             }
                         },
+                        withFile: withVolumeFile,
                         writeFile: (path, bytes)=>{
                             const node = volume.open(path,
                                 { read: false, write: true, create: true, truncate: true });

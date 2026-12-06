@@ -12,7 +12,8 @@ import { parseShader } from '../../graphics/d3d9/shader.js';
 import { translateShader } from '../../graphics/d3d9/wgsl.js';
 import { testCache } from '../../cache/testing.fixture.js';
 import { compileName } from './compile-cache.js';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, heapOver, readIntoPieces } from '../common/guest.fixture.js';
+import { withFile as volumeFile } from '../kernel32/vfs.js';
 import { argBytesOf } from '../../../system/signature.js';
 
 const E_FAIL = 0x80004005;
@@ -28,8 +29,10 @@ const CLOSE = 0x2222;
  * @param {Record<string, string>} [files]
  * @param {Record<string, string>} [disk]  By path, and resources by `module:name`.
  * @param {import('../../cache/module.js').CacheSpace} [compiles]  Where compiles are kept: a space of its own if absent.
+ * @param {import('./functions.js').D3dxHost['withFile']} [withFile]  How a file is read,
+ *     when not `disk`'s.
  */
-function guest(files = {}, disk = {}, compiles = freshSpace('d3dx-compiles')){
+function guest(files = {}, disk = {}, compiles = freshSpace('d3dx-compiles'), withFile = undefined){
     const memory = new Uint8Array(0x100000);
     const view = new DataView(memory.buffer);
     let free = 0x20000;
@@ -44,10 +47,10 @@ function guest(files = {}, disk = {}, compiles = freshSpace('d3dx-compiles')){
     const fns = /** @type {any} */ (createD3dxFunctions({ images: freshSpace('d3dx-images'),
         guest: guestOver(memory),
         compiles,
-        readFile: async path=>{
+        withFile: withFile ?? (async(path, use)=>{
             opened.push(`disk:${path}`);
-            return path in disk ? Uint8Array.from(disk[path], c=>c.charCodeAt(0)) : null;
-        },
+            return path in disk ? use(Uint8Array.from(disk[path], c=>c.charCodeAt(0))) : null;
+        }),
         resource: (module, name, type)=>(type === 10 && `${module}:${name}` in disk
             ? Uint8Array.from(disk[`${module}:${name}`], c=>c.charCodeAt(0)) : null),
         heap: { allocate: bytes=>{
@@ -322,6 +325,37 @@ test('D3DXAssembleShaderFromFile reads the file, its includes from beside it whe
     assert.equal(g.fns.D3DXAssembleShaderFromFileA.handler([0, 0, 0, 0, out, out + 4]),
         D3DERR_INVALIDCALL);
 });
+
+test('a shader source past a mebibyte is read into the program heap, or refused for no room',
+    async()=>{
+        // D3DX reads a source file into the process; an array of the file's
+        // size beside the guest's memory was a copy of it.
+        const source = `${ASSEMBLY}\n${`//${'x'.repeat(60000)}\n`.repeat(20)}`;
+        const file = Uint8Array.from(source, c=>c.charCodeAt(0));
+        const memory = new Uint8Array(4 << 20);
+        const heap = heapOver(0x1000, memory.length);
+        const volume = {
+            stat: ()=>({ isDirectory: false, size: file.length }),
+            open: ()=>({}),
+            close(){},
+            readInto: readIntoPieces(()=>file),
+        };
+        const g = guest({}, {}, undefined, (path, use)=>volumeFile(volume,
+            { heap, guest: guestOver(memory) }, path, use));
+        let allocated = 0;
+        const { allocate } = heap;
+        heap.allocate = bytes=>(allocated = allocate(bytes));
+        const out = 0x800;
+        assert.equal(await g.fns.D3DXAssembleShaderFromFileA.handler([g.put('big.psh'), 0, 0, 0,
+            out, out + 4]), 0);
+        assert.equal(words(g.buffer(out), g.memory)[0], 0xffff0200);
+        assert.deepEqual(memory.subarray(allocated, allocated + file.length), file,
+            'the source was read into a block of the heap');
+        assert.equal(heap.live.size, 0, 'and let go once read');
+        heap.allocate = ()=>0;
+        assert.equal(await g.fns.D3DXAssembleShaderFromFileA.handler([g.put('big.psh'), 0, 0, 0,
+            out, out + 4]), 0x8007000e, 'E_OUTOFMEMORY');
+    });
 
 test('the shader functions read a file or an RT_RCDATA resource as the in-memory form reads its'
     + ' data', async()=>{
