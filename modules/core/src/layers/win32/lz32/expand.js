@@ -63,17 +63,22 @@ const PIECE = 0x10000;
  * runs), and no copy of the file or of its expansion is kept. A file with no
  * header is handed on as it is. `end` hands on the rest and answers the
  * count handed on: for a compressed file the header's length, an expansion
- * cut short padded with zeros.
+ * cut short padded with zeros. With `into` (the header's length of it) a
+ * compressed file is expanded straight into it, each piece handed on a view
+ * of it.
  *
- * @param {(bytes: Uint8Array) => void} put
+ * @param {(bytes: Uint8Array) => void} put @param {Uint8Array} [into]
  */
-export function createExpander(put){
+export function createExpander(put, into){
     const head = new Uint8Array(HEADER_SIZE);
     let headAt = 0;
     /** @type {ExpandedHeader | null | undefined} Undefined until the head is read. */
     let header;
-    // Room past a piece for the longest reference, written before the piece is handed on.
-    const out = new Uint8Array(PIECE + 0x0f + MIN_MATCH);
+    // Room past a piece for the longest reference, written before the piece is
+    // handed on; past the end of `into` a typed array drops what is written.
+    const out = into ?? new Uint8Array(PIECE + 0x0f + MIN_MATCH);
+    /** Where the piece being filled starts in `out`, and where it is filled to. */
+    let base = 0;
     let outAt = 0;
     let done = 0;
     const ring = new Uint8Array(RING_SIZE).fill(0x20);
@@ -83,23 +88,16 @@ export function createExpander(put){
     /** A reference's first byte, waiting for its second; -1 for none. */
     let low = -1;
     let length = 0;
-    /** Whether less than the header's length is expanded yet. */
-    const short = ()=>done + outAt < length;
     /** Hands on what is expanded, none of it past the header's length. */
     const flush = ()=>{
-        const count = Math.min(outAt, length - done);
+        const count = Math.min(outAt - base, length - done);
         if (count > 0)
         {
-            put(out.subarray(0, count));
+            put(out.subarray(base, base + count));
             done += count;
         }
-        outAt = 0;
-    };
-    /** @param {number} byte */
-    const emit = byte=>{
-        out[outAt++] = byte;
-        ring[ringAt] = byte;
-        ringAt = (ringAt + 1) & (RING_SIZE - 1);
+        base = into ? done : 0;
+        outAt = base;
     };
     /** @param {Uint8Array} bytes */
     const passed = bytes=>{
@@ -133,40 +131,85 @@ export function createExpander(put){
             passed(bytes.subarray(at));
             return;
         }
-        while (at < bytes.length && short())
+        // State in locals and each byte written straight into the piece: the
+        // loop runs once a byte of the file, where a call or a closure's
+        // variable costs it half its speed.
+        const piece = out;
+        const window = ring;
+        /** Where this piece is full: a piece, or the rest of the header's length. */
+        let room = base + Math.min(PIECE, length - done);
+        let outIn = outAt;
+        let ringIn = ringAt;
+        let word = control;
+        let next = bit;
+        let first = low;
+        const stop = bytes.length;
+        if (first >= 0 && at < stop && outIn < room)
         {
-            if (low >= 0)
+            // A reference whose second byte begins these bytes: the last
+            // pushed ended on its first.
+            const high = bytes[at++];
+            const from = first | (high & 0xf0) << 4;
+            const count = (high & 0x0f) + MIN_MATCH;
+            for (let step = 0; step < count; step++)
             {
+                const byte = window[(from + step) & (RING_SIZE - 1)];
+                piece[outIn++] = byte;
+                window[ringIn] = byte;
+                ringIn = (ringIn + 1) & (RING_SIZE - 1);
+            }
+            first = -1;
+        }
+        while (at < stop && outIn < room)
+        {
+            if (next === 8)
+            {
+                word = bytes[at++];
+                next = 0;
+            }
+            // The bit a loop of its own counts, where the optimiser keeps it in a register.
+            let b = next;
+            for (; b < 8 && at < stop && outIn < room; b++)
+            {
+                if ((word >> b) & 1)
+                {
+                    const byte = bytes[at++];
+                    piece[outIn++] = byte;
+                    window[ringIn] = byte;
+                    ringIn = (ringIn + 1) & (RING_SIZE - 1);
+                    continue;
+                }
+                if (at + 1 === stop)
+                {
+                    first = bytes[at++];
+                    continue;
+                }
+                const near = bytes[at++];
                 const high = bytes[at++];
-                const from = low | (high & 0xf0) << 4;
-                for (let step = 0; step < (high & 0x0f) + MIN_MATCH; step++)
+                const from = near | (high & 0xf0) << 4;
+                const count = (high & 0x0f) + MIN_MATCH;
+                for (let step = 0; step < count; step++)
                 {
-                    emit(ring[(from + step) & (RING_SIZE - 1)]);
-                }
-                low = -1;
-                if (outAt >= PIECE)
-                {
-                    flush();
-                }
-            }
-            else if (bit === 8)
-            {
-                control = bytes[at++];
-                bit = 0;
-            }
-            else if ((control >> bit++) & 1)
-            {
-                emit(bytes[at++]);
-                if (outAt >= PIECE)
-                {
-                    flush();
+                    const byte = window[(from + step) & (RING_SIZE - 1)];
+                    piece[outIn++] = byte;
+                    window[ringIn] = byte;
+                    ringIn = (ringIn + 1) & (RING_SIZE - 1);
                 }
             }
-            else
+            next = b;
+            if (outIn - base >= PIECE)
             {
-                low = bytes[at++];
+                outAt = outIn;
+                flush();
+                outIn = outAt;
+                room = base + Math.min(PIECE, length - done);
             }
         }
+        outAt = outIn;
+        ringAt = ringIn;
+        control = word;
+        bit = next;
+        low = first;
     };
     const end = ()=>{
         if (header === undefined)
@@ -178,8 +221,9 @@ export function createExpander(put){
         while (done < length)
         {
             const count = Math.min(PIECE, length - done);
-            put(out.fill(0, 0, count).subarray(0, count));
+            put(out.fill(0, base, base + count).subarray(base, base + count));
             done += count;
+            base = into ? done : 0;
         }
         return done;
     };
@@ -201,11 +245,7 @@ export function expand(bytes, into){
         return bytes;
     }
     const out = into ?? new Uint8Array(header.length);
-    let at = 0;
-    const expander = createExpander(piece=>{
-        out.set(piece.subarray(0, Math.max(0, out.length - at)), at);
-        at += piece.length;
-    });
+    const expander = createExpander(()=>{}, out);
     expander.push(bytes);
     expander.end();
     return out;
