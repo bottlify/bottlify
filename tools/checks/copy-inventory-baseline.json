@@ -625,6 +625,11 @@
   "src/layers/win32/kernel32/fls.js": {
    "host -> guest (writeMemory)": 1
   },
+  "src/layers/win32/kernel32/vfs.js": {
+   "host -> guest (writeMemory)": 2,
+   "block into block (.set)": 1,
+   "block copied (.slice)": 1
+  },
   "src/layers/win32/msxml/dom.js": {
    "guest -> host, string": 1,
    "guest -> host (readMemory)": 1
@@ -718,11 +723,9 @@
   },
   "src/layers/win32/kernel32/resource-update.js": {
    "block into block (.set)": 8,
-   "block copied (.slice)": 3,
    "guest -> host, string": 5,
-   "guest -> host (readMemory)": 1,
-   "block into a JS array ([...])": 2,
-   "host -> guest (writeMemory)": 1
+   "host -> guest (writeMemory)": 2,
+   "block into a JS array ([...])": 2
   },
   "src/layers/win32/kernel32/mountmgr.js": {
    "block copied (new TypedArray)": 1,
@@ -751,10 +754,6 @@
   },
   "src/layers/win32/kernel32/reparse.js": {
    "block into block (.set)": 2
-  },
-  "src/layers/win32/kernel32/vfs.js": {
-   "block into block (.set)": 2,
-   "block copied (.slice)": 1
   },
   "src/layers/win32/kernel32/files.js": {
    "block copied (.slice)": 1,
@@ -2156,6 +2155,15 @@
   "src/layers/filesystem/internal/iso/iso9660.js": {
    "block into block (.set)": 1
   },
+  "src/layers/filesystem/internal/bundle/format.js": {
+   "block copied (.slice)": 1
+  },
+  "src/layers/filesystem/internal/bundle/source.js": {
+   "block into block (.set)": 1
+  },
+  "src/layers/filesystem/internal/session-source.js": {
+   "block into block (.set)": 1
+  },
   "src/layers/filesystem/internal/iso/source.js": {
    "block into block (.set)": 1
   },
@@ -2173,15 +2181,6 @@
    "block into block (.set)": 4,
    "block into a JS array ([...])": 1,
    "guest -> host (readMemory)": 1
-  },
-  "src/layers/filesystem/internal/bundle/format.js": {
-   "block copied (.slice)": 1
-  },
-  "src/layers/filesystem/internal/bundle/source.js": {
-   "block into block (.set)": 1
-  },
-  "src/layers/filesystem/internal/session-source.js": {
-   "block into block (.set)": 1
   },
   "src/zstd.js": {
    "block into block (.set)": 5
