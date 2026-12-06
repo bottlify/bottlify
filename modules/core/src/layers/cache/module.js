@@ -37,6 +37,9 @@ import { createScratches } from './scratch.js';
  *     undefined on a miss
  * @property {(key: string, bytes: Uint8Array) => boolean} put  a copy kept: false where there
  *     was no room
+ * @property {(key: string, length: number, write: (into: Uint8Array) => void) => boolean} fill
+ *     a body of `length` bytes kept as `write` lays them into the room it is given, read by
+ *     no one until it returns: false where there was no room
  * @property {(key: string) => void} drop
  * @property {(key: string, length: number) => { bytes: Uint8Array, release: () => void } | null}
  *     hold  memory of `length` bytes this thread writes and reads in place for as long as it
@@ -129,6 +132,23 @@ export function cacheSpace(reader, name, { onlyCopy = false, disk = 'never', idl
         look: key=>reader.look(named(key)),
         with: (key, read, options)=>reader.with(named(key), read, options),
         put: (key, bytes)=>reader.put(named(key), bytes, flags),
+        fill: (key, length, write)=>{
+            const whole = named(key);
+            const into = reader.reserve(whole, length, flags);
+            if (into === null)
+            {
+                return false;
+            }
+            try
+            {
+                write(into);
+            }
+            catch (e){
+                reader.abandon(whole);
+                throw e;
+            }
+            return reader.commit(whole);
+        },
         drop: key=>reader.drop(named(key)),
         hold: (key, length)=>{
             const whole = `${name}/${key}`;
@@ -160,7 +180,7 @@ export function joinedSpace(joined, name){
     });
     const space = cacheSpace(reader, name);
     return {
-        space: { ...space, put: ()=>false, drop: ()=>{}, hold: ()=>null },
+        space: { ...space, put: ()=>false, fill: ()=>false, drop: ()=>{}, hold: ()=>null },
     };
 }
 
@@ -423,6 +443,14 @@ function ownerNames(reader, prefix, out){
             },
             put: (key, bytes)=>{
                 const kept = names.put(key, bytes);
+                if (kept)
+                {
+                    held.add(key);
+                }
+                return kept;
+            },
+            fill: (key, length, write)=>{
+                const kept = names.fill(key, length, write);
                 if (kept)
                 {
                     held.add(key);

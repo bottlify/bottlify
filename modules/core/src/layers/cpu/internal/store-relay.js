@@ -10,13 +10,12 @@
  * executor's worker (`answerStoreAsks` on the process's side, `storeClient` on
  * the executor's).
  *
- * A record looked up crossed as a copy to each executor that asked for it. A
+ * A record looked up crosses as a copy to the executor that asked for it. A
  * record whose bytes never change under its key - a batch's module, named by
- * what its bytes hash to, which the translator asks for as `fixed` - is put
- * once into the run's cache instead (`STORE_SPACE`), and every executor of the
- * process reads it there in place, the second and later ones without asking
- * the process at all. A batch module asked by each executor in turn was the
- * largest part of what executors were sent.
+ * what its bytes hash to, which the translator reads in place (`withRecord`) -
+ * is laid once into the run's cache instead (`STORE_SPACE`), and every
+ * executor of the process reads it there in place, the second and later ones
+ * without asking the process at all.
  */
 
 import { joinedSpace } from '../../cache/module.js';
@@ -47,7 +46,8 @@ const handedOver = bytes=>(bytes.buffer instanceof ArrayBuffer && bytes.byteOffs
     && bytes.byteLength === bytes.buffer.byteLength ? [bytes.buffer] : []);
 
 /**
- * What an executor's translator asks of the store.
+ * What an executor's translator asks of the store. `fixed`: a record it reads in
+ * place (`withRecord`), whose bytes never change under its key.
  *
  * @typedef {{ id?: number, method: string, key: string, bytes?: Uint8Array,
  *     options?: { needs?: string }, fixed?: boolean }} StoreAsk
@@ -57,8 +57,9 @@ const handedOver = bytes=>(bytes.buffer instanceof ArrayBuffer && bytes.byteOffs
  * The process's side: each ask of one executor answered through `post`. A
  * record looked up is answered with a copy (the store may keep the bytes it
  * read), or, `fixed` and where the executor reads the run's cache
- * (`cache.joined`), put in the cache and answered `cached`; one put or touched
- * is the store's from here on.
+ * (`cache.joined`), laid into the cache from where the store reads it
+ * (`withRecord`) and answered `cached`; one put or touched is the store's
+ * from here on.
  *
  * @param {{ store: import('../engine.js').TranslationStore | null,
  *     cache?: { space: import('../../cache/module.js').CacheSpace, joined: boolean } | null,
@@ -67,6 +68,14 @@ const handedOver = bytes=>(bytes.buffer instanceof ArrayBuffer && bytes.byteOffs
  *     executor translates the region again, and the run is told (a loss)
  */
 export function answerStoreAsks({ store, cache = null, post, failed }){
+    // A relay that lays records for its executors lays every one: a store that cannot
+    // is refused here, not copied for them.
+    if (cache?.joined === true && store !== null && (typeof store.layRecord !== 'function'
+        || typeof cache.space.fill !== 'function'))
+    {
+        throw new Error('cpu: the translation store lays no record into the cache of the run'
+            + ' (`layRecord`, `fill`), and its executors read their modules there');
+    }
     /** @param {string} what @returns {(e: unknown) => null} */
     const said = what=>e=>{
         failed(`the translation store ${what}: ${/** @type {any} */ (e)?.message ?? e}`);
@@ -76,20 +85,39 @@ export function answerStoreAsks({ store, cache = null, post, failed }){
     const counts = { cached: 0, cachedBytes: 0, copied: 0, copiedBytes: 0 };
     /** @param {StoreAsk} ask @param {Uint8Array | null} bytes */
     const send = (ask, bytes)=>{
-        if (bytes && ask.fixed === true && cache?.joined === true
-            && cache.space.put(ask.key, bytes))
-        {
-            counts.cached++;
-            counts.cachedBytes += bytes.length;
-            post({ type: 'store', id: ask.id, cached: true });
-            return;
-        }
         if (bytes)
         {
             counts.copied++;
             counts.copiedBytes += bytes.length;
         }
         post({ type: 'store', id: ask.id, bytes });
+    };
+    /**
+     * A record as the store hands it: a copy, the caller's own.
+     *
+     * @param {import('../engine.js').TranslationStore} from @param {string} key
+     */
+    const copyOf = async(from, key)=>{
+        const now = from.getNow?.(key);
+        return now !== undefined ? now : from.get(key);
+    };
+    /**
+     * A record laid into the run's cache where the store reads it, inflated straight
+     * into the body the cache reserves. Its length, or where the cache had no room its
+     * bytes to send, null for none.
+     *
+     * @param {import('../engine.js').TranslationStore} from
+     * @param {import('../../cache/module.js').CacheSpace} space @param {string} key
+     * @returns {Promise<number | Uint8Array | null>}
+     */
+    const lay = async(from, space, key)=>{
+        let length = 0;
+        const laid = await /** @type {NonNullable<typeof from.layRecord>} */ (from.layRecord)(key,
+            (size, write)=>{
+                length = size;
+                return space.fill(key, size, write);
+            });
+        return laid === true ? length : laid === false ? from.get(key) : null;
     };
     return {
         counts,
@@ -120,13 +148,22 @@ export function answerStoreAsks({ store, cache = null, post, failed }){
                 store.touch?.(ask.key);
                 return;
             }
-            const now = store.getNow?.(ask.key);
+            const space = ask.fixed === true && cache?.joined === true ? cache.space : null;
+            const read = space === null ? copyOf(store, ask.key) : lay(store, space, ask.key);
             // An answer to an executor closed meanwhile goes nowhere.
             // A read that failed is answered as none - the executor translates
             // the region itself - and said; one the answer failed to cross, said.
-            Promise.resolve(now !== undefined ? now : store.get(ask.key))
-                .catch(said(`could not read ${ask.key}`))
-                .then(bytes=>send(ask, bytes ?? null))
+            Promise.resolve(read).catch(said(`could not read ${ask.key}`))
+                .then(got=>{
+                    if (typeof got !== 'number')
+                    {
+                        send(ask, got);
+                        return;
+                    }
+                    counts.cached++;
+                    counts.cachedBytes += got;
+                    post({ type: 'store', id: ask.id, cached: true });
+                })
                 .catch(said(`read ${ask.key}, and its answer did not cross`));
         },
     };
@@ -141,8 +178,8 @@ export function answerStoreAsks({ store, cache = null, post, failed }){
  * @param {(message: any, transfer?: any[]) => void} send
  */
 export function storeClient(send){
-    /** The answers awaited, by the ask's id, with the key asked.
-     * @type {Map<number, { key: string, answer: (bytes: Uint8Array | null) => void }>} */
+    /** The answers awaited, by the ask's id.
+     * @type {Map<number, (bytes: Uint8Array | null, cached: boolean) => void>} */
     const answers = new Map();
     let asks = 0;
     /** @type {ReturnType<typeof joinedSpace> | null} */
@@ -154,11 +191,29 @@ export function storeClient(send){
      *     joined: import('../../cache/module.js').Joined } | null}
      */
     let functions = null;
-    /** How the records asked for came: from the cache unasked, from it once put there, or copied. */
+    /** How the records asked for came: from the cache unasked, from it once laid there, or copied. */
     const counts = { cacheHits: 0, cachePut: 0, copied: 0 };
-    /** A record read from the cache, a copy of this thread's own (the translator keeps it).
-     * @param {string} key */
-    const fromCache = key=>cache?.space.with(key, body=>body.slice()) ?? null;
+    /**
+     * Asks the process for a record; `answer` is told its bytes, or that it was laid in
+     * the run's cache (`cached`).
+     *
+     * @template T @param {string} key @param {boolean} fixed
+     * @param {(bytes: Uint8Array | null, cached: boolean) => T} answer
+     * @returns {Promise<T>}
+     */
+    const ask = (key, fixed, answer)=>new Promise((done, failed)=>{
+        const id = ++asks;
+        answers.set(id, (bytes, cached)=>{
+            try
+            {
+                done(answer(bytes, cached));
+            }
+            catch (e){
+                failed(e);
+            }
+        });
+        send({ type: 'store', id, method: 'get', key, ...fixed ? { fixed: true } : {} });
+    });
 
     /**
      * The run's translation store as this executor reaches it: through the
@@ -172,23 +227,20 @@ export function storeClient(send){
     const store = {
         // Made for this executor's runtime, the only one its thread has.
         alone: true,
-        get(key, options){
-            // A record whose bytes never change under its key, once another executor
-            // or this one asked for it, is in the run's cache: read there, the
-            // process not asked.
-            const fixed = options?.fixed === true && cache !== null;
-            const kept = fixed ? fromCache(key) : null;
-            if (kept !== null)
+        get: key=>ask(key, false, bytes=>bytes),
+        // A record read in place lies in the run's cache once this executor or
+        // another asked for it: read there, the process not asked; else asked
+        // and laid there, and read once it is.
+        withRecord(key, read){
+            const now = cache?.space.with(key, read);
+            if (now !== undefined)
             {
                 counts.cacheHits++;
-                return Promise.resolve(kept);
+                return now;
             }
-            return new Promise(answer=>{
-                const id = ++asks;
-                answers.set(id, { key, answer });
-                send({ type: 'store', id, method: 'get', key,
-                    ...fixed ? { fixed: true } : {} });
-            });
+            return ask(key, cache !== null, (bytes, cached)=>(cached
+                ? /** @type {NonNullable<typeof cache>} */ (cache).space.with(key, read) ?? null
+                : bytes === null ? null : read(bytes)));
         },
         // The bytes of a put or an addition are the store's from the call on
         // (`TranslationStore`): one that is the whole of its buffer goes without a copy.
@@ -253,20 +305,17 @@ export function storeClient(send){
             }
             const asked = answers.get(data.id);
             answers.delete(data.id);
-            const answer = asked?.answer;
-            if (data.cached === true && asked !== undefined)
+            if (data.cached === true)
             {
-                // Put in the run's cache for this ask: read there. Gone already
+                // Laid in the run's cache for this ask: read there. Gone already
                 // (let go under the cache's budget) is a miss, formed here.
                 counts.cachePut++;
-                answer?.(fromCache(asked.key));
-                return true;
             }
-            if (data.bytes)
+            else if (data.bytes)
             {
                 counts.copied++;
             }
-            answer?.(data.bytes ?? null);
+            asked?.(data.bytes ?? null, data.cached === true);
             return true;
         },
     };

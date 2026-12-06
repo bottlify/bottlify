@@ -196,6 +196,17 @@ export function remoteStore(link, agent = undefined){
         getManyNow,
         /** @param {string} key */
         getNow: key=>getManyNow([key])?.[0],
+        /**
+         * The record, as it crossed the link, laid where `fill` gives room for it.
+         *
+         * @param {string} key
+         * @param {(length: number, write: (into: Uint8Array) => void) => boolean} fill
+         */
+        layRecord: async(key, fill)=>{
+            const now = getManyNow([key])?.[0];
+            const bytes = now !== undefined ? now : await link.call('get', [key]).catch(()=>null);
+            return bytes === null ? null : fill(bytes.length, into=>into.set(bytes));
+        },
         /** @param {string} key */
         get: key=>link.call('get', [key]).catch(()=>null),
         /** @param {string} key @param {Uint8Array} bytes @param {{ needs?: string }} [options] */

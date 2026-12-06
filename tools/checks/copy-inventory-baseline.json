@@ -82,9 +82,6 @@
    "block into a JS array (Array.from)": 1,
    "block copied (.slice)": 1
   },
-  "src/layers/cpu/internal/store-relay.js": {
-   "block copied (.slice)": 1
-  },
   "src/layers/cpu/internal/executor.js": {
    "cloned to another thread (postMessage)": 2
   },
@@ -102,7 +99,7 @@
   },
   "src/layers/cpu/internal/translation-store.js": {
    "block copied (.slice)": 4,
-   "block into block (.set)": 6,
+   "block into block (.set)": 7,
    "block into a JS array ([...])": 1
   },
   "src/layers/filesystem/internal/memory-store.js": {

@@ -130,6 +130,26 @@ export function unframe(framed){
 }
 
 /**
+ * The length of the record a frame holds compressed behind it (kind 2): -1 for
+ * any other frame.
+ *
+ * @param {Uint8Array} framed
+ */
+export function compressedLength(framed){
+    return framed[0] === 2 && framed.length > HEAD ? lengthOf(framed) : -1;
+}
+
+/**
+ * Inflates a compressed frame's record (`compressedLength`) into `into`, of its
+ * length, not into an array of its own. Throws where it does not read.
+ *
+ * @param {Uint8Array} framed @param {Uint8Array} into
+ */
+export function inflateInto(framed, into){
+    inflateRaw(framed.subarray(HEAD), into);
+}
+
+/**
  * `unframe` where the reader may wait: the platform's own inflate, three times
  * this file's, where it has one.
  *

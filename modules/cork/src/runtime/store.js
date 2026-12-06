@@ -29,12 +29,6 @@ import { usesX87 } from './variants.js';
 import { StoredBlocks } from './stored-blocks.js';
 import { usedAt, usedSlot } from './layout.js';
 
-/**
- * How a batch module's record is asked for: its key names its bytes (`moduleKey`), so
- * a store that hands it on may keep it under that key for any reader (`TranslationStore`).
- */
-const FIXED = Object.freeze({ fixed: true });
-
 /** @typedef {import('./state.js').Lookup} Lookup */
 /** @typedef {import('./state.js').Forming} Forming */
 
@@ -102,8 +96,8 @@ export function regionsIn(module){
  */
 export function createStore(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { cacheVersion, emitLayout, entries, formHere, found, leaveOut, profiling,
-        guestBytes, layout, read, settings, sharedMemory, view
+    const { atRange, cacheVersion, emitLayout, entries, formHere, found, leaveOut, profiling,
+        guestBytes, layout, rangeAt, read, settings, sharedMemory, view
     } = /** @type {import('./state.js').Base} */ (state);
     /**
      * The regions this run took from the store, by store key: their entries, whose byte
@@ -112,7 +106,7 @@ export function createStore(state){
      */
     const takenHere = new Map();
     const { batchInstances, checkedAt, counts, formableFrom, inFlight, precisionAt, precisionFlags,
-        precisionOf, regions, sharedModule, stamp, stubPage, trace,
+        precisionOf, refused, regions, sharedModule, stamp, stubPage, trace,
         translatable } = rt;
     // The store is opened (a directory store reads its index) while the host
     // is still starting, so it can answer the first batch's lookups at once.
@@ -597,7 +591,8 @@ export function createStore(state){
 
     /**
      * Puts a batch's module in the store, as the translation worker digested
-     * and packed it where it did, and answers the key it is kept under.
+     * and packed it where it did, and answers the key it is kept under. One
+     * made here, a relink's too, is packed in the room before it, not copied.
      *
      * @param {any} store @param {import('./emit-built.js').BuiltBatch} batch
      * @returns {string}
@@ -607,7 +602,7 @@ export function createStore(state){
             layoutId: emitLayout.id, bundleId: settings.bundleId ?? 'unknown' }, batch.module,
         batch.digest);
         store.put(key, batch.packed ?? packRegion({ module: batch.module, labels: [], cut: [],
-            entryTop: 0, instructions: 0 }, cacheVersion)).catch(()=>{});
+            entryTop: 0, instructions: 0 }, cacheVersion, true)).catch(()=>{});
         return key;
     };
 
@@ -730,6 +725,96 @@ export function createStore(state){
      * @param {Uint8Array | null} bytes */
     const moduleIn = bytes=>(bytes === null
         ? null : unpackRegion(bytes, cacheVersion)?.module ?? null);
+    /**
+     * What a step takes of a batch module naming `wanted` of its regions: null for none,
+     * LEFT where it leaves it (`takesBatch`), else what `keep` makes of it.
+     *
+     * @template {Uint8Array | WebAssembly.Module} M
+     * @param {M | null} module @param {number} wanted
+     * @param {(module: M) => import('./state.js').StoredModule | null} [keep]
+     */
+    const takeModule = (module, wanted, keep = kept=>kept)=>{
+        if (module === null)
+        {
+            return null;
+        }
+        if (!takesBatch(module, wanted))
+        {
+            counts.foreignBatchesLeft++;
+            return LEFT;
+        }
+        return keep(module);
+    };
+    /**
+     * A batch module compiled from its record where the store keeps it, inside the
+     * read (`withRecord`): the bytes are not the runtime's past it. Others read them
+     * there too, so one moved to this process's range (`atRange`) is moved in a copy.
+     * Where the work here is bounded (`holding`) it is compiled off this thread a share
+     * at a call (`compileOn`), read again as its compile starts: the engine copies the
+     * bytes as it is asked. Null where the engine refuses it.
+     *
+     * @param {any} store @param {string} key @param {Uint8Array} module
+     * @returns {WebAssembly.Module | import('./state.js').Compiling | null}
+     */
+    const compileStored = (store, key, module)=>{
+        /** @param {Uint8Array} bytes */
+        const moved = bytes=>(rangeAt === 0 ? bytes : bytes.slice());
+        if (rt.holding())
+        {
+            return { length: module.length, start: async()=>{
+                const compiling = await store.withRecord(key, (/** @type {Uint8Array} */ record)=>{
+                    const bytes = moduleIn(record);
+                    return bytes === null ? null
+                        : atRange(moved(bytes), one=>WebAssembly.compile(one));
+                });
+                if (compiling === null)
+                {
+                    throw new Error('the store let the module go before it was compiled');
+                }
+                return compiling;
+            } };
+        }
+        try
+        {
+            const compiled = atRange(moved(module), one=>new WebAssembly.Module(one));
+            rt.compiledBytes.set(compiled, module.length);
+            rt.share(key, compiled, module.length);
+            return compiled;
+        }
+        catch (e){
+            refused.batch = (refused.batch ?? 0) + 1;
+            refused[`batch: ${String(e).slice(0, 120)}`] = 1;
+            return null;
+        }
+    };
+    /**
+     * A batch module the store holds, as a step takes it (`takeModule`): compiled in the
+     * read where the store reads its records in place (`withRecord`), its bytes where it
+     * hands a copy (`bytes`, `get` by default). Undefined, or a promise, where the store
+     * answers later.
+     *
+     * @param {any} store @param {string} key @param {number} wanted
+     * @param {(key: string) => Uint8Array | null | undefined | Promise<Uint8Array | null>}
+     *     [bytes]
+     * @returns {import('./state.js').StoredModule | null | undefined
+     *     | Promise<import('./state.js').StoredModule | null>}
+     */
+    const storedModule = (store, key, wanted, bytes = name=>store.get(name))=>{
+        const compiled = sharedModule(key);
+        if (compiled !== undefined)
+        {
+            return takeModule(compiled, wanted);
+        }
+        if (typeof store.withRecord === 'function')
+        {
+            return store.withRecord(key, (/** @type {Uint8Array} */ record)=>takeModule(
+                moduleIn(record), wanted, module=>compileStored(store, key, module)));
+        }
+        const answer = bytes(key);
+        return answer instanceof Promise
+            ? answer.then(got=>takeModule(moduleIn(got), wanted))
+            : answer === undefined ? undefined : takeModule(moduleIn(answer), wanted);
+    };
     /**
      * A record of the store's as `step` read it, once a key.
      *
@@ -974,27 +1059,13 @@ export function createStore(state){
                 }
                 any = true;
                 const key = lookup.wanted[lookup.modules.size];
-                const compiled = sharedModule(key);
-                if (compiled !== undefined)
-                {
-                    lookup.modules.set(key, compiled);
-                    continue;
-                }
-                const bytes = one(key);
-                if (bytes === undefined)
+                const module = storedModule(store, key,
+                    lookup.cached.filter(cached=>cached?.moduleKey === key).length, one);
+                if (module === undefined || module instanceof Promise)
                 {
                     return 'later';
                 }
-                lookup.modules.set(key, moduleIn(bytes));
-            }
-            for (const [key, module] of lookup.modules)
-            {
-                if (module !== LEFT && !takesBatch(module, lookup.cached.filter(cached=>
-                    cached?.moduleKey === key).length))
-                {
-                    lookup.modules.set(key, LEFT);
-                    counts.foreignBatchesLeft++;
-                }
+                lookup.modules.set(key, module);
             }
         }
         catch {
@@ -1060,17 +1131,16 @@ export function createStore(state){
      * @param {Map<string, Uint8Array | null>} [known]  the records the step asked for
      */
     const lookUpLater = (formed, store, answered, known)=>{
-        // A batch module's bytes are read once for every record naming it.
-        /** @type {Map<string, Promise<Uint8Array | WebAssembly.Module | null>>} */
+        // A batch module is read once for every record naming it.
+        /** @type {Map<string, Promise<import('./state.js').StoredModule | null>>} */
         const modules = new Map();
-        /** @param {string} key */
-        const moduleBytes = key=>{
+        /** @param {string} key @param {number} wanted */
+        const moduleOf = (key, wanted)=>{
             let pending = modules.get(key);
             if (pending === undefined)
             {
-                const compiled = sharedModule(key);
-                pending = compiled !== undefined ? Promise.resolve(compiled)
-                    : /** @type {Promise<Uint8Array | null>} */ (store.get(key, FIXED).then(moduleIn));
+                pending = Promise.resolve(storedModule(store, key, wanted))
+                    .then(module=>module ?? null);
                 modules.set(key, pending);
             }
             return pending;
@@ -1088,33 +1158,16 @@ export function createStore(state){
             return accepted(one, record, besideBytes === null ? null
                 : unpackRegion(besideBytes, cacheVersion));
         };
-        /** @type {Map<string, Promise<boolean>>} whether each batch is taken */
-        const taken = new Map();
         Promise.all(formed.map(one=>recordOf(one).catch(()=>null))).then(records=>
             Promise.all(formed.map(async(one, at)=>{
                 try
                 {
                     const cached = records[at];
                     const batchKey = moduleWanted(cached);
-                    if (batchKey === undefined)
-                    {
-                        settle(one, cached, undefined);
-                        return;
-                    }
                     // Its batch's module, unless this run instantiated it already.
-                    const module = await moduleBytes(batchKey);
-                    let takes = taken.get(batchKey);
-                    if (takes === undefined)
-                    {
-                        takes = Promise.resolve(takesBatch(module, records.filter(record=>
+                    settle(one, cached, batchKey === undefined ? undefined
+                        : await moduleOf(batchKey, records.filter(record=>
                             record?.moduleKey === batchKey).length));
-                        taken.set(batchKey, takes);
-                        if (!await takes)
-                        {
-                            counts.foreignBatchesLeft++;
-                        }
-                    }
-                    settle(one, cached, await takes ? module : LEFT);
                 }
                 catch {
                     settle(one, null);

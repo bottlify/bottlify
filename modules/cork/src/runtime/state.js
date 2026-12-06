@@ -334,13 +334,25 @@ export function baseState({ memory, ram, layout, sharedLayout = undefined, confi
  */
 
 /**
+ * A store hit's module to compile off the runtime's thread, read where the store keeps
+ * it when the compile starts (`compileOn`): its wasm bytes, and the start, which fails
+ * where the engine refuses it or the store let it go meanwhile.
+ * @typedef {{ length: number, start: () => Promise<WebAssembly.Module> }} Compiling
+ */
+/**
+ * A store hit's batch module as a lookup took it: compiled, being compiled, or bytes of
+ * the runtime's own to compile.
+ * @typedef {Uint8Array | WebAssembly.Module | Compiling} StoredModule
+ */
+
+/**
  * A region a batch publishes later (`publishOn`): it, its translation, and
  * the instance of its module -- or, for a store hit whose module this run
  * has not instantiated, null, with the bytes to compile and what they are
  * known by (`instanceFor`). With `relink`, `one` is a running region a
  * relink moves to the instance, and where the store keeps the module.
  * @typedef {{ one: any, built: any, instance: WebAssembly.Instance | null,
- *     source?: string | object, bytes?: Uint8Array | WebAssembly.Module,
+ *     source?: string | object, bytes?: StoredModule,
  *     relink?: { store: any, key: string | undefined } }} Waiting
  */
 
@@ -354,7 +366,7 @@ export function baseState({ memory, ram, layout, sharedLayout = undefined, confi
  * those done, and `instances` those instantiated as their first region is
  * published.
  * @typedef {{ waiting: Waiting[], next: number, ready: boolean,
- *     compile: { source: string | object, bytes: Uint8Array }[],
+ *     compile: { source: string | object, bytes: Uint8Array | Compiling }[],
  *     started: Promise<void>[],
  *     compiled: Map<string | object, WebAssembly.Module | null>,
  *     instances: Map<string | object, WebAssembly.Instance | null>,

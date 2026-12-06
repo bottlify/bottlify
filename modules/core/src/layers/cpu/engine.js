@@ -444,10 +444,22 @@ export function engineContractProblem(engineModule, url){
  * Where translations are kept between runs.
  *
  * @typedef {Object} TranslationStore
- * @property {(key: string, options?: { fixed?: boolean }) => Promise<Uint8Array | null>} get
- *     `fixed`: the record's bytes never change under its key (a batch's module, named by what
- *     its bytes hash to), so a store that hands records on to other threads (an executor's,
- *     through its process) may keep it once where they all read it.
+ * @property {(key: string) => Promise<Uint8Array | null>} get  The record, the caller's own.
+ * @property {<T>(key: string, read: (record: Uint8Array) => T) => T | null
+ *     | Promise<T | null>} [withRecord]  The record read where the store keeps it: `read` is
+ *     handed its bytes, which are the store's and valid only inside the call, and answers
+ *     what it makes of them (never undefined); null where there is none. At once where the
+ *     store answers `getNow` at once. Asked only for a record whose bytes never change under
+ *     its key (a batch's module, named by what its bytes hash to), so a store that hands
+ *     records on to other threads (an executor's, through its process) may lay it once
+ *     where they all read it. Optional: without it the record is read through `get`.
+ * @property {(key: string, fill: (length: number, write: (into: Uint8Array) => void)
+ *     => boolean) => boolean | null | Promise<boolean | null>} [layRecord]  The record laid
+ *     where `fill` gives room for its length - `write` lays it there, a compressed one
+ *     inflated straight into it - answering `fill`'s answer, null where there is none: a
+ *     record `withRecord` reads, laid where other threads read it. Required of the store of
+ *     a process whose executors read the run's cache (a relay over a store without it is
+ *     refused as it is made); optional elsewhere.
  * @property {(key: string, bytes: Uint8Array, options?: { needs?: string }) => Promise<void>} put
  *     The bytes are the store's from the call on: a directory store hands a record that is the
  *     whole of its buffer to the worker that writes it, and the caller's view of it is then

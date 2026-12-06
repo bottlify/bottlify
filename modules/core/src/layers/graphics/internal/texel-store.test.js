@@ -139,6 +139,7 @@ test('a body the cache cannot give back is a loss, said and counted, and reads a
         // A cache that loses what it held: every read a miss once it is in.
         const losing = {
             space: { look: ()=>null, with: ()=>undefined, put: ()=>false, drop: ()=>{},
+                fill: ()=>false,
                 hold: ()=>null },
             ask: async()=>true,
             /** @param {string} name @param {Uint8Array} bytes */
@@ -168,6 +169,7 @@ test('a body refused room, or with no cache under it, is a loss, said and counte
     + ' as zeros: no copy kept', async()=>{
     const refusing = {
         space: { look: ()=>null, with: ()=>undefined, put: ()=>false, drop: ()=>{},
+            fill: ()=>false,
             hold: ()=>null },
         ask: async()=>false,
         put: ()=>false,
@@ -195,6 +197,7 @@ test('an offer over the in-flight limit is not taken, and one the cache refuses 
     const said = [];
     const refusing = {
         space: { look: ()=>null, with: ()=>undefined, put: ()=>false, drop: ()=>{},
+            fill: ()=>false,
             hold: ()=>null },
         ask: async()=>false,
         put: ()=>false,
