@@ -4169,9 +4169,7 @@ export function createHeapFunctions(host){
                             : ERROR_INVALID_PARAMETER);
                         return 0;
                     }
-                    const word = new Uint8Array(4);
-                    new DataView(word.buffer).setUint32(0, old, true);
-                    guest.setBytes(wholeAddress(oldProtect), word);
+                    guest.set32(wholeAddress(oldProtect), old);
                     return 1;
                 }
                 const block = allocator.blockContaining(wholeAddress(address));

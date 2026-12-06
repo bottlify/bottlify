@@ -767,9 +767,7 @@ export function createUserenvFunctions(host){
                     return 0;
                 }
                 const block = host.block() >>> 0;
-                const bytes = new Uint8Array(4);
-                new DataView(bytes.buffer).setUint32(0, block, true);
-                guest.setBytes(wholeAddress(out), bytes);
+                guest.set32(wholeAddress(out), block);
                 return block === 0 ? 0 : 1;
             },
         },

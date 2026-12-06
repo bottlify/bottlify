@@ -1708,9 +1708,7 @@ export function createLocaleFunctions(host){
             {
                 return refuse(ERROR_INVALID_PARAMETER);
             }
-            const bytes = new Uint8Array(4);
-            new DataView(bytes.buffer).setUint32(0, Number(text), true);
-            guest.setBytes(wholeAddress(value), bytes);
+            guest.set32(wholeAddress(value), Number(text));
             return wide ? 2 : 4;
         },
     });

@@ -1290,10 +1290,7 @@ export function createThreadingFunctions(host){
                 /** @param {number} offset */
                 const field = offset=>guest.u32((overlapped + offset) >>> 0);
                 const count = ()=>{
-                    const bytes = new Uint8Array(4);
-                    new DataView(bytes.buffer).setUint32(0, field(overlappedFields.internalHigh),
-                        true);
-                    guest.setBytes(wholeAddress(transferred), bytes);
+                    guest.set32(wholeAddress(transferred), field(overlappedFields.internalHigh));
                 };
                 let status = field(overlappedFields.internal);
                 if (status === STATUS.PENDING)
@@ -1996,16 +1993,8 @@ export function createThreadingFunctions(host){
                         .map((/** @type {any} */ child)=>child.id >>> 0)];
                 const count = wholeAddress(ids) === 0
                     ? 0 : Math.min(all.length, Math.floor((size >>> 0) / 4));
-                const bytes = new Uint8Array(count * 4);
-                const view = new DataView(bytes.buffer);
-                all.slice(0, count).forEach((id, i)=>view.setUint32(i * 4, id, true));
-                if (count > 0)
-                {
-                    guest.setBytes(wholeAddress(ids), bytes);
-                }
-                const written = new Uint8Array(4);
-                new DataView(written.buffer).setUint32(0, count * 4, true);
-                guest.setBytes(wholeAddress(needed), written);
+                guest.set32s(wholeAddress(ids), all.slice(0, count));
+                guest.set32(wholeAddress(needed), count * 4);
                 return 1;
             },
         },

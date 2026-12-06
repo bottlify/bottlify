@@ -753,9 +753,7 @@ export function createSlimSync(host, enterCritical, enterSection){
             lockCount = (was - 1) | 0;
             if (host.compareExchangeU32 === undefined)
             {
-                const bytes = new Uint8Array(4);
-                new DataView(bytes.buffer).setInt32(0, lockCount, true);
-                guest.setBytes(at, bytes);
+                guest.set32(at, lockCount);
                 break;
             }
             if ((host.compareExchangeU32(at, was >>> 0, lockCount >>> 0) | 0) === was)

@@ -32,7 +32,7 @@ const PARKED = Object.freeze({ parked: true });
 /** 100ns units between 1601-01-01 and 1970-01-01. */
 const FILETIME_AT_UNIX_EPOCH = 116_444_736_000_000_000n;
 
-function fakeHost(size = 0x1000){
+function fakeHost(size = 0x1000, pointerSize = /** @type {4 | 8} */ (4)){
     const bytes = new Uint8Array(size);
     /** @type {number[]} */
     const errors = [];
@@ -51,7 +51,7 @@ function fakeHost(size = 0x1000){
         clock,
         view: new DataView(bytes.buffer),
         // Addresses at or above 0x100 are mapped; below it, nothing is.
-        guest: guestOver(bytes, 4, [], 0x100),
+        guest: guestOver(bytes, pointerSize, [], 0x100),
         /** @param {number} address @param {number} length */
         readMemory(address, length){
             if (address < 0x100 || address + length > bytes.length)
@@ -1383,13 +1383,13 @@ test('GetLogicalProcessorInformationEx answers records of their own sizes, one k
 test('GetSystemInfo bounds a 64-bit process\'s addresses by its memory, in quadwords', ()=>{
     // A 64-bit program on 4 GiB is large-address aware: Windows answers
     // 0xFFFEFFFF there, the last byte below the 64 KiB kept off the top.
-    const host = { ...fakeHost(), pointerSize: 8, ramTop: 2 ** 32 };
+    const host = { ...fakeHost(0x1000, 8), pointerSize: 8, ramTop: 2 ** 32 };
     const fns = createSystemFunctions(host);
     fns.GetSystemInfo.handler([0x200]);
     assert.equal(host.view.getBigUint64(0x208, true), 0x10000n, 'lpMinimumApplicationAddress');
     assert.equal(host.view.getBigUint64(0x210, true), 0xfffeffffn, 'lpMaximumApplicationAddress');
     // Past 4 GiB, in a wider window, the quadword holds it whole.
-    const wide = { ...fakeHost(), pointerSize: 8, ramTop: 2 ** 33 };
+    const wide = { ...fakeHost(0x1000, 8), pointerSize: 8, ramTop: 2 ** 33 };
     createSystemFunctions(wide).GetSystemInfo.handler([0x200]);
     assert.equal(wide.view.getBigUint64(0x210, true), 0x1fffeffffn);
     // A 32-bit process on 2 GiB keeps the 32-bit top.

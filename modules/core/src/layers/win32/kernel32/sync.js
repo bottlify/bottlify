@@ -687,9 +687,7 @@ export function createSyncFunctions(host){
         const write = (address, value)=>{
             if ((address >>> 0) !== 0)
             {
-                const bytes = new Uint8Array(8);
-                new DataView(bytes.buffer).setBigInt64(0, value, true);
-                guest.setBytes(wholeAddress(address), bytes);
+                guest.set64(wholeAddress(address), value);
             }
         };
         write(creation, now);
@@ -1208,10 +1206,7 @@ export function createSyncFunctions(host){
                 const write = (address, ms)=>{
                     if ((address >>> 0) !== 0)
                     {
-                        const bytes = new Uint8Array(8);
-                        new DataView(bytes.buffer).setBigUint64(0,
-                            BigInt(Math.round(ms * 10000)), true);
-                        guest.setBytes(wholeAddress(address), bytes);
+                        guest.set64(wholeAddress(address), BigInt(Math.round(ms * 10000)));
                     }
                 };
                 write(idle, total - busy);
@@ -1511,19 +1506,19 @@ export function createSyncFunctions(host){
                     return 0;
                 }
                 const [base, limit, type, dpl, pages] = descriptor;
-                const bytes = new Uint8Array(8);
-                const view = new DataView(bytes.buffer);
-                if (index !== 0)
+                const at = wholeAddress(out);
+                if (index === 0)
                 {
-                    view.setUint16(0, limit & 0xffff, true);
-                    view.setUint16(2, base & 0xffff, true);
-                    bytes[4] = base >>> 16 & 0xff;
-                    bytes[5] = type | dpl << 5 | 0x80;
-                    // The high limit, 32-bit operands, and page granularity when flat.
-                    bytes[6] = (limit >>> 16 & 0xf) | 0x40 | (pages ? 0x80 : 0);
-                    bytes[7] = base >>> 24;
+                    guest.set64(at, 0);
+                    return 1;
                 }
-                guest.setBytes(wholeAddress(out), bytes);
+                guest.set16(at, limit);
+                guest.set16(at + 2, base);
+                guest.set8(at + 4, base >>> 16);
+                guest.set8(at + 5, type | dpl << 5 | 0x80);
+                // The high limit, 32-bit operands, and page granularity when flat.
+                guest.set8(at + 6, (limit >>> 16 & 0xf) | 0x40 | (pages ? 0x80 : 0));
+                guest.set8(at + 7, base >>> 24);
                 return 1;
             },
         },

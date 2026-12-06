@@ -28,13 +28,13 @@ import { createWin9xFunctions } from './win9x.js';
 import { askChild, isChildThread, threadArg } from './cross-process.js';
 import { accessibleSpan } from './process-memory.js';
 import { blockLayouts } from './teb.js';
-import { systemTimeToMs } from './filetime.js';
+import { setSystemTime, systemTimeToMs } from './filetime.js';
 import { formatMessageText } from './format-message.js';
 import { systemMessage } from './system-messages.js';
 import { compareStrings, encodeAnsi } from './locale.js';
 import { THREAD_ERROR_MODES, fromRtlMode, toRtlMode } from './error-mode.js';
 import { STATUS } from '../ntdll/status.js';
-import { highestUserAddress, pointerWidth, wholeAddress } from '../common/pointers.js';
+import { highestUserAddress, wholeAddress } from '../common/pointers.js';
 
 const STATUS_SUCCESS = STATUS.SUCCESS;
 const STATUS_ACCESS_VIOLATION = STATUS.ACCESS_VIOLATION;
@@ -775,27 +775,8 @@ export function createSystemFunctions(host){
         const block = ownBlock();
         if (block !== 0)
         {
-            const bytes = new Uint8Array(4);
-            new DataView(bytes.buffer).setUint32(0, mode >>> 0, true);
-            guest.setBytes(block + TEB.HARD_ERROR_MODE, bytes);
+            guest.set32(block + TEB.HARD_ERROR_MODE, mode);
         }
-    };
-
-    /** @param {bigint} filetime @returns {Uint8Array} SYSTEMTIME */
-    const systemTimeFrom = filetime=>{
-        const milliseconds = Number((filetime - FILETIME_AT_UNIX_EPOCH) / 10_000n);
-        const when = new Date(milliseconds);
-        const bytes = new Uint8Array(SYSTEMTIME_SIZE);
-        const view = new DataView(bytes.buffer);
-        view.setUint16(0, when.getUTCFullYear(), true);
-        view.setUint16(2, when.getUTCMonth() + 1, true);
-        view.setUint16(4, when.getUTCDay(), true);
-        view.setUint16(6, when.getUTCDate(), true);
-        view.setUint16(8, when.getUTCHours(), true);
-        view.setUint16(10, when.getUTCMinutes(), true);
-        view.setUint16(12, when.getUTCSeconds(), true);
-        view.setUint16(14, when.getUTCMilliseconds(), true);
-        return bytes;
     };
 
     /** @param {number} address @returns {bigint} */
@@ -804,11 +785,7 @@ export function createSystemFunctions(host){
     };
 
     /** @param {number} address @param {bigint} value */
-    const writeFileTime = (address, value)=>{
-        const bytes = new Uint8Array(8);
-        new DataView(bytes.buffer).setBigUint64(0, value, true);
-        guest.setBytes(address, bytes);
-    };
+    const writeFileTime = (address, value)=>guest.set64(address, value);
 
     /**
      * The FILETIME of the SYSTEMTIME at an address, or null when it names no
@@ -838,28 +815,25 @@ export function createSystemFunctions(host){
             const wide = host.pointerSize === 8;
             const x64 = wide || (native && wow64);
             const layout = systemInfoLayout(wide ? 8 : 4);
-            const bytes = new Uint8Array(layout.SIZE);
-            const view = new DataView(bytes.buffer);
-            view.setUint16(0, x64 ? PROCESSOR_ARCHITECTURE_AMD64 : PROCESSOR_ARCHITECTURE_INTEL,
-                true);
-            view.setUint32(4, PAGE_SIZE, true);
+            const at = wholeAddress(info);
+            guest.fill(at, 0, layout.SIZE);
+            guest.set16(at, x64 ? PROCESSOR_ARCHITECTURE_AMD64 : PROCESSOR_ARCHITECTURE_INTEL);
+            guest.set32(at + 4, PAGE_SIZE);
             // Pointers of the process's width: past 2 GiB where the arena
             // reaches further - a large-address-aware program's 4 GiB on 64-bit
             // Windows - and past 4 GiB in a 64-bit process's wider window.
-            const pointer = pointerWidth(wide ? 8 : 4);
-            pointer.set(view, layout.MINIMUM_ADDRESS, MINIMUM_APPLICATION_ADDRESS);
-            pointer.set(view, layout.MAXIMUM_ADDRESS, highestUserAddress(host.ramTop ?? 0));
+            guest.setPtr(at + layout.MINIMUM_ADDRESS, MINIMUM_APPLICATION_ADDRESS);
+            guest.setPtr(at + layout.MAXIMUM_ADDRESS, highestUserAddress(host.ramTop ?? 0));
             // The processors the machine has, whatever the process is
             // narrowed to: dwActiveProcessorMask, then dwNumberOfProcessors.
-            view.setUint32(layout.ACTIVE_MASK, processors.systemMask(), true);
-            view.setUint32(layout.PROCESSORS, processors.count(), true);
-            view.setUint32(layout.PROCESSOR_TYPE, x64 ? PROCESSOR_AMD_X8664
-                : PROCESSOR_INTEL_PENTIUM, true);
-            view.setUint32(layout.GRANULARITY, ALLOCATION_GRANULARITY, true);
+            guest.set32(at + layout.ACTIVE_MASK, processors.systemMask());
+            guest.set32(at + layout.PROCESSORS, processors.count());
+            guest.set32(at + layout.PROCESSOR_TYPE, x64 ? PROCESSOR_AMD_X8664
+                : PROCESSOR_INTEL_PENTIUM);
+            guest.set32(at + layout.GRANULARITY, ALLOCATION_GRANULARITY);
             // The family and the model and stepping, as CPUID gives them.
-            view.setUint16(layout.LEVEL, PROCESSOR_LEVEL, true);
-            view.setUint16(layout.REVISION, PROCESSOR_REVISION, true);
-            guest.setBytes(wholeAddress(info), bytes);
+            guest.set16(at + layout.LEVEL, PROCESSOR_LEVEL);
+            guest.set16(at + layout.REVISION, PROCESSOR_REVISION);
             return 0;
         },
     });
@@ -1013,13 +987,7 @@ export function createSystemFunctions(host){
             {
                 return WOW64_DIRECTORY.length + 1;
             }
-            const text = `${WOW64_DIRECTORY}\0`;
-            const bytes = new Uint8Array(text.length * (wide ? 2 : 1));
-            for (let at = 0; at < text.length; at++)
-            {
-                bytes[wide ? at * 2 : at] = text.charCodeAt(at);
-            }
-            guest.setBytes(wholeAddress(buffer), bytes);
+            guest.setText(wholeAddress(buffer), WOW64_DIRECTORY, wide);
             return WOW64_DIRECTORY.length;
         },
     });
@@ -1073,9 +1041,8 @@ export function createSystemFunctions(host){
         },
     });
 
-    /** Both time queries answer the same thing; see GetLocalTime. */
-    const nowAsSystemTime = ()=>systemTimeFrom(
-        BigInt(Math.trunc(host.systemTimeMs())) * 10_000n + FILETIME_AT_UNIX_EPOCH);
+    /** Both time queries answer the same thing; see GetLocalTime. @param {number} address */
+    const setNow = address=>setSystemTime(guest, address, Math.trunc(host.systemTimeMs()));
 
     const table = {
         /**
@@ -1154,9 +1121,7 @@ export function createSystemFunctions(host){
                 }
                 const bytes = logicalProcessors();
                 const room = guest.u32(wholeAddress(returned));
-                const length = new Uint8Array(4);
-                new DataView(length.buffer).setUint32(0, bytes.length, true);
-                guest.setBytes(wholeAddress(returned), length);
+                guest.set32(wholeAddress(returned), bytes.length);
                 if (room < bytes.length || wholeAddress(buffer) === 0)
                 {
                     host.setLastError(ERROR_INSUFFICIENT_BUFFER);
@@ -1183,9 +1148,7 @@ export function createSystemFunctions(host){
                     return 0;
                 }
                 const room = guest.u32(wholeAddress(returned));
-                const length = new Uint8Array(4);
-                new DataView(length.buffer).setUint32(0, bytes.length, true);
-                guest.setBytes(wholeAddress(returned), length);
+                guest.set32(wholeAddress(returned), bytes.length);
                 if (room < bytes.length || wholeAddress(buffer) === 0)
                 {
                     host.setLastError(ERROR_INSUFFICIENT_BUFFER);
@@ -1280,8 +1243,7 @@ export function createSystemFunctions(host){
                     return 0;
                 }
                 /** @param {number} at @param {number} value */
-                const half = (at, value)=>guest.setBytes(wholeAddress(at),
-                    Uint8Array.of(value & 0xff, value >>> 8));
+                const half = (at, value)=>guest.set16(wholeAddress(at), value);
                 /** @param {boolean} under */
                 const say = under=>{
                     half(machine, under ? IMAGE_FILE_MACHINE_I386 : 0);
@@ -1381,7 +1343,7 @@ export function createSystemFunctions(host){
             sig: 'VOID GetSystemTime(LPSYSTEMTIME lpSystemTime)',
             /** @param {number[]} args */
             handler: ([time])=>{
-                guest.setBytes(wholeAddress(time), nowAsSystemTime());
+                setNow(wholeAddress(time));
                 return 0;
             },
         },
@@ -1396,7 +1358,7 @@ export function createSystemFunctions(host){
             sig: 'VOID GetLocalTime(LPSYSTEMTIME lpSystemTime)',
             /** @param {number[]} args */
             handler: ([time])=>{
-                guest.setBytes(wholeAddress(time), nowAsSystemTime());
+                setNow(wholeAddress(time));
                 return 0;
             },
         },
@@ -1428,7 +1390,8 @@ export function createSystemFunctions(host){
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                guest.setBytes(wholeAddress(systemTime), systemTimeFrom(value));
+                setSystemTime(guest, wholeAddress(systemTime),
+                    Number((value - FILETIME_AT_UNIX_EPOCH) / 10_000n));
                 return 1;
             },
         },
@@ -1588,10 +1551,8 @@ export function createSystemFunctions(host){
                 }
                 // A process with no code yet is running: the program's own, by
                 // a real handle (DuplicateHandle of (HANDLE)-1), or a child.
-                const bytes = new Uint8Array(4);
-                new DataView(bytes.buffer).setUint32(0, child && !child.current
-                    ? child.exitCode ?? STILL_ACTIVE : STILL_ACTIVE, true);
-                guest.setBytes(wholeAddress(code), bytes);
+                guest.set32(wholeAddress(code), child && !child.current
+                    ? child.exitCode ?? STILL_ACTIVE : STILL_ACTIVE);
                 return 1;
             },
         },
@@ -1627,11 +1588,8 @@ export function createSystemFunctions(host){
                     host.setLastError(ERROR_INVALID_HANDLE);
                     return 0;
                 }
-                const bytes = new Uint8Array(4);
-                new DataView(bytes.buffer).setUint32(
-                    0, remote && remote.exitCode === null ? remote.process.exitCode ?? 0
-                        : target.exitCode ?? STILL_ACTIVE, true);
-                guest.setBytes(wholeAddress(code), bytes);
+                guest.set32(wholeAddress(code), remote && remote.exitCode === null
+                    ? remote.process.exitCode ?? 0 : target.exitCode ?? STILL_ACTIVE);
                 return 1;
             },
         },
@@ -1749,9 +1707,7 @@ export function createSystemFunctions(host){
                 setThreadErrorMode(toRtlMode(mode >>> 0));
                 if (wholeAddress(old) !== 0)
                 {
-                    const bytes = new Uint8Array(4);
-                    new DataView(bytes.buffer).setUint32(0, previous, true);
-                    guest.setBytes(wholeAddress(old), bytes);
+                    guest.set32(wholeAddress(old), previous);
                 }
                 return 1;
             },
