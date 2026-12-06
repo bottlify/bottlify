@@ -75,6 +75,7 @@ test('a load the cache has no room for goes to the device as it is given: nothin
     + ' undrawn for the cache, nothing is lost, every texture is drawn', async()=>{
     const refusing = {
         space: { look: ()=>null, with: ()=>undefined, put: ()=>false, drop: ()=>{},
+            fill: ()=>false,
             hold: ()=>null },
         ask: async()=>false,
         put: ()=>false,

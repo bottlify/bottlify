@@ -68,6 +68,14 @@ const handedOver = bytes=>(bytes.buffer instanceof ArrayBuffer && bytes.byteOffs
  *     executor translates the region again, and the run is told (a loss)
  */
 export function answerStoreAsks({ store, cache = null, post, failed }){
+    // A relay that lays records for its executors lays every one: a store that cannot
+    // is refused here, not copied for them.
+    if (cache?.joined === true && store !== null && (typeof store.layRecord !== 'function'
+        || typeof cache.space.fill !== 'function'))
+    {
+        throw new Error('cpu: the translation store lays no record into the cache of the run'
+            + ' (`layRecord`, `fill`), and its executors read their modules there');
+    }
     /** @param {string} what @returns {(e: unknown) => null} */
     const said = what=>e=>{
         failed(`the translation store ${what}: ${/** @type {any} */ (e)?.message ?? e}`);
@@ -94,26 +102,22 @@ export function answerStoreAsks({ store, cache = null, post, failed }){
         return now !== undefined ? now : from.get(key);
     };
     /**
-     * A record laid into the run's cache: where the store reads it, inflated straight
-     * into the body the cache reserves; from a store that cannot, its copy put there.
-     * Its length, or where the cache had no room its bytes to send, null for none.
+     * A record laid into the run's cache where the store reads it, inflated straight
+     * into the body the cache reserves. Its length, or where the cache had no room its
+     * bytes to send, null for none.
      *
      * @param {import('../engine.js').TranslationStore} from
      * @param {import('../../cache/module.js').CacheSpace} space @param {string} key
      * @returns {Promise<number | Uint8Array | null>}
      */
     const lay = async(from, space, key)=>{
-        if (space.fill !== undefined && from.layRecord !== undefined)
-        {
-            let length = 0;
-            const laid = await from.layRecord(key, (size, write)=>{
+        let length = 0;
+        const laid = await /** @type {NonNullable<typeof from.layRecord>} */ (from.layRecord)(key,
+            (size, write)=>{
                 length = size;
-                return space.fill?.(key, size, write) === true;
+                return space.fill(key, size, write);
             });
-            return laid === true ? length : laid === false ? from.get(key) : null;
-        }
-        const bytes = await copyOf(from, key);
-        return bytes !== null && space.put(key, bytes) ? bytes.length : bytes;
+        return laid === true ? length : laid === false ? from.get(key) : null;
     };
     return {
         counts,

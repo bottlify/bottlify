@@ -21,6 +21,11 @@ function countedStore(records){
                 looked.push(key);
                 return records[key]?.slice() ?? null;
             },
+            layRecord: (key, fill)=>{
+                looked.push(key);
+                const record = records[key];
+                return record === undefined ? null : fill(record.length, into=>into.set(record));
+            },
             put: async()=>{},
         },
     };
@@ -135,6 +140,25 @@ test('a module the cache has no room for crosses, and a record the store has not
         assert.equal(first.client.counts.copied, 1);
         assert.equal(await first.client.store.withRecord?.('m/2', looked), null);
     });
+
+test('a relay that lays records for its executors over a store or a space that cannot lay '
+    + 'them is refused as it is made, not left to copy', async()=>{
+    const made = await testCache();
+    const space = made.space(STORE_SPACE);
+    const post = ()=>{};
+    const failed = ()=>{};
+    /** @type {import('../engine.js').TranslationStore} */
+    const copying = { get: async()=>null, put: async()=>{} };
+    assert.throws(()=>answerStoreAsks({ store: copying, cache: { space, joined: true }, post,
+        failed }), /layRecord/);
+    const { store } = countedStore({});
+    const { fill, ...unfilled } = space;
+    void fill;
+    assert.throws(()=>answerStoreAsks({ store, cache: { space: /** @type {any} */ (unfilled),
+        joined: true }, post, failed }), /fill/);
+    // Without the run's cache there is nothing to lay.
+    answerStoreAsks({ store: copying, cache: null, post, failed });
+});
 
 test('a put and an addition hand their buffer across, the whole of one; a part of one is copied',
     ()=>{

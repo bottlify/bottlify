@@ -457,8 +457,9 @@ export function engineContractProblem(engineModule, url){
  *     => boolean) => boolean | null | Promise<boolean | null>} [layRecord]  The record laid
  *     where `fill` gives room for its length - `write` lays it there, a compressed one
  *     inflated straight into it - answering `fill`'s answer, null where there is none: a
- *     record `withRecord` reads, laid where other threads read it. Optional: without it the
- *     record is read through `get` and copied.
+ *     record `withRecord` reads, laid where other threads read it. Required of the store of
+ *     a process whose executors read the run's cache (a relay over a store without it is
+ *     refused as it is made); optional elsewhere.
  * @property {(key: string, bytes: Uint8Array, options?: { needs?: string }) => Promise<void>} put
  *     The bytes are the store's from the call on: a directory store hands a record that is the
  *     whole of its buffer to the worker that writes it, and the caller's view of it is then
