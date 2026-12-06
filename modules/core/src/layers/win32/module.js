@@ -6350,7 +6350,6 @@ export function createWin32Module(){
                         // and a backup is a file of the volume.
                         hive,
                         files: volume,
-                        heap,
                         now: ()=>Math.floor(kernel.clock.wallClock() / 1000),
                         computerName: COMPUTER_NAME,
                         setRegisters,
