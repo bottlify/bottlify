@@ -664,3 +664,22 @@ test('placed addresses are five-byte LEB128 whose places a module lists, moved w
         assert.equal(withRangeAt(bytes, 0x1000, run), 100 + 16 + 0x1000, 'moved by its place');
         assert.deepEqual(bytes, before, 'moved back, where they lay');
     });
+
+// A placed address is under 2 GiB, what its five bytes hold signed or not: one moved past it
+// would be cut to its low bits and read or written elsewhere.
+test('a placed address moved past 2 GiB is refused, naming it, and the bytes are left as they'
+    + ' were', ()=>{
+    const m = new ModuleBuilder();
+    m.importMemory('env', 'memory', { min: 1 });
+    const type = m.type({ params: [], results: [ValType.i32] });
+    m.exportFunction('f', m.function(type, [], new Body().i32const({ place: 0x10 })));
+    const bytes = m.toBytes();
+    const before = bytes.slice();
+    let used = false;
+    assert.throws(()=>withRangeAt(bytes, 2 ** 31 - 0x10, ()=>{
+        used = true;
+    }), /0x10 at byte \d+, moved by 0x7ffffff0, lies past 2 GiB/);
+    assert.equal(used, false, 'nothing compiled from cut addresses');
+    assert.deepEqual(bytes, before);
+    assert.doesNotThrow(()=>withRangeAt(bytes, 2 ** 31 - 0x11, ()=>{}), 'the last byte under it');
+});
