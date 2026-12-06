@@ -22,7 +22,7 @@
  */
 
 import { encodeAnsi } from './locale.js';
-import { STARTF_USESTDHANDLES, STARTUPINFO, startupInfoBytes } from './startup-info.js';
+import { STARTF_USESTDHANDLES, STARTUPINFO, writeStartupInfo } from './startup-info.js';
 import {
     PROCESSOR, PROCESSOR_IDENTIFIER, PROCESSOR_LEVEL, PROCESSOR_REVISION,
 } from './processor.js';
@@ -286,18 +286,9 @@ export function createEnvironmentFunctions(host){
 
         const entries = variables.entries().map(([name, value])=>`${name}=${value}`);
         const text = `${entries.map(entry=>`${entry}\0`).join('')}\0`;
-        const bytes = wide ? new Uint8Array(text.length * 2) : encodeAnsi(text);
-        if (wide)
-        {
-            for (let at = 0; at < text.length; at++)
-            {
-                const code = text.charCodeAt(at);
-                bytes[at * 2] = code & 0xff;
-                bytes[at * 2 + 1] = code >> 8;
-            }
-        }
-        const address = host.allocate(bytes.length);
-        guest.setBytes(address, bytes);
+        // The ANSI page is a byte a character.
+        const address = host.allocate(text.length * (wide ? 2 : 1));
+        guest.setText(address, text.slice(0, -1), wide);
         blocks.set(key, address);
         return address;
     };
@@ -448,9 +439,8 @@ export function createEnvironmentFunctions(host){
                 {
                     // The 64-bit layout carries only its size: the parent's record
                     // is not laid out at that width yet.
-                    const bytes = new Uint8Array(STARTUPINFO_SIZE64);
-                    new DataView(bytes.buffer).setUint32(0, STARTUPINFO_SIZE64, true);
-                    guest.setBytes(wholeAddress(info), bytes);
+                    guest.fill(wholeAddress(info), 0, STARTUPINFO_SIZE64);
+                    guest.set32(wholeAddress(info), STARTUPINFO_SIZE64);
                     return 0;
                 }
                 const record = host.startup?.() ?? null;
@@ -458,27 +448,20 @@ export function createEnvironmentFunctions(host){
                     desktop: record?.desktop == null ? 0 : place(record.desktop, wide),
                     title: record?.title == null ? 0 : place(record.title, wide),
                 };
-                const bytes = startupInfoBytes(record, strings);
-                const view = new DataView(bytes.buffer);
-                if ((view.getUint32(STARTUPINFO.FLAGS, true) & STARTF_USESTDHANDLES) === 0)
+                const at = wholeAddress(info);
+                writeStartupInfo(guest, at, record, strings);
+                // No standard handles were handed: the ANSI form answers
+                // INVALID_HANDLE_VALUE for each, the wide form leaves the
+                // caller's fields as they were (Wine's process.c
+                // test_StdHandleInheritance, as Windows answers).
+                const handed = record !== null && (record.flags & STARTF_USESTDHANDLES) !== 0;
+                if (!handed && wide)
                 {
-                    // No standard handles were handed: the ANSI form answers
-                    // INVALID_HANDLE_VALUE for each, the wide form leaves the
-                    // caller's fields as they were (Wine's process.c
-                    // test_StdHandleInheritance, as Windows answers).
-                    if (wide)
-                    {
-                        guest.setBytes(wholeAddress(info), bytes.subarray(0,
-                            STARTUPINFO.STD_INPUT));
-                        return 0;
-                    }
-                    for (const at of [STARTUPINFO.STD_INPUT, STARTUPINFO.STD_OUTPUT,
-                        STARTUPINFO.STD_ERROR])
-                    {
-                        view.setUint32(at, 0xffffffff, true);
-                    }
+                    return 0;
                 }
-                guest.setBytes(wholeAddress(info), bytes);
+                guest.set32(at + STARTUPINFO.STD_INPUT, handed ? record.stdInput : 0xffffffff);
+                guest.set32(at + STARTUPINFO.STD_OUTPUT, handed ? record.stdOutput : 0xffffffff);
+                guest.set32(at + STARTUPINFO.STD_ERROR, handed ? record.stdError : 0xffffffff);
                 return 0;
             },
         };

@@ -608,10 +608,10 @@
    "host -> guest (writeMemory)": 2
   },
   "src/layers/win32/kernel32/teb.js": {
-   "host -> guest (writeMemory)": 6
+   "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/ntdll/query.js": {
-   "host -> guest (writeMemory)": 14
+   "host -> guest (writeMemory)": 12
   },
   "src/layers/win32/kernel32/threading.js": {
    "guest -> host, string": 2,
@@ -778,8 +778,8 @@
    "guest -> host (readMemory)": 1
   },
   "src/layers/win32/kernel32/environment.js": {
-   "host -> guest (writeMemory)": 5,
-   "guest -> host, string": 8
+   "guest -> host, string": 8,
+   "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/kernel32/pool.js": {
    "host -> guest (writeMemory)": 3
