@@ -45,6 +45,8 @@ const iters = Number(option(args, '--iters', '200'));
 const reps = Number(option(args, '--reps', '3'));
 const cork = JSON.parse(option(args, '--cork', '{}') ?? '{}');
 const bits = Number(option(args, '--bits', '32'));
+// A process's own range of frames (cork-host `space`), as every 32-bit process has under the MMU.
+const spaced = args.includes('--space');
 const blocksDir = option(args, '--blocks', '') ?? '';
 const only = args.filter((one, at)=>!one.startsWith('--') && !args[at - 1]?.startsWith('--'));
 if (blocksDir !== '')
@@ -62,9 +64,15 @@ const names = readdirSync(images).filter(file=>file.endsWith('.bin'))
 /** @param {Uint8Array} image */
 function makeHost(image){
     const host = createCorkHost({ memoryBudget: testAccount(),
-        engine, memorySize: 16 << 20, trapPort: 0xb077, entryVector: ENTRY_VECTOR,
-        initialStack: 0x800000, cork, ...(bits === 64 ? { bits } : {}),
+        engine, memorySize: spaced ? 64 << 20 : 16 << 20, trapPort: 0xb077,
+        entryVector: ENTRY_VECTOR, initialStack: 0x800000, cork,
+        ...(bits === 64 ? { bits } : {}), ...(spaced ? { space: 2 ** 31 } : {}),
     });
+    if (spaced)
+    {
+        // The 16 MiB the images run in, backed as an unspaced host's RAM is.
+        host.back(0, 16 << 20);
+    }
     host.writePhysical(IMAGE_BASE, image);
     const vector = new Uint8Array(4);
     new DataView(vector.buffer).setUint32(0, IMAGE_BASE, true);
