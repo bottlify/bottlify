@@ -996,6 +996,8 @@ export function createBackend(options){
             const buffer = createDynamicBuffer({
                 device,
                 queue,
+                room: descriptor.gpuOnly || descriptor.source ? undefined
+                    : options.scratches?.('webgpu/dynamic-buffer'),
                 ...descriptor,
                 onUpload: (/** @type {string} */ label, /** @type {number} */ bytes)=>
                     profiler.bufferUpload(label, bytes),

@@ -39,8 +39,6 @@
  * loses written bytes; and it is uploaded from its own offset, not from zero.
  */
 
-import { ownedBuffer } from '../../../../system/buffers.js';
-
 /** What the guest promised when it took the lock. */
 export const LockFlags = {
     NONE: 0,
@@ -139,6 +137,10 @@ let nextDynamicId = 1;
  * @param {boolean} [options.keep]  False for a buffer whose draws read only
  *     what was written since its last DISCARD -- a renderer's own scratch
  *     ring: a rename then carries nothing over and resends nothing.
+ * @param {import('../../../cache/scratch.js').Scratch} [options.room]  Where its
+ *     copy on the processor lies, in the run's cache: held at the first lock,
+ *     zero; `NoRoom` thrown there where the cache has none. Not needed by a
+ *     buffer with a `source` or `gpuOnly`.
  * @param {boolean} [options.gpuOnly]  For a buffer only the GPU writes (a
  *     renderer's buffer between compute passes): no copy is kept on the
  *     processor, and it is never locked.
@@ -164,9 +166,20 @@ export function createDynamicBuffer(options){
     // run past the allocation.
     const capacity = Math.ceil(options.size / alignment) * alignment;
     const source = options.source;
-    const shadow = new Uint8Array(ownedBuffer({ layer: 'graphics',
-        purpose: 'dynamic buffer shadow' }, options.gpuOnly || source ? 0 : capacity));
-    const content = source ?? (()=>shadow);
+    /** The copy on the processor, held from the first lock to the release. */
+    let shadow = new Uint8Array(0);
+    const shadowed = ()=>{
+        if (shadow.length === 0 && capacity > 0)
+        {
+            if (!options.room)
+            {
+                throw new TypeError(`"${label}" is handed no room in the run cache for its bytes`);
+            }
+            shadow = options.room.bytes(capacity).fill(0);
+        }
+        return shadow;
+    };
+    const content = source ?? shadowed;
     // A source's last partial word, padded: `writeBuffer` takes whole words.
     const tail = new Uint8Array(source ? alignment : 0);
 
@@ -482,7 +495,7 @@ export function createDynamicBuffer(options){
             {
                 throw new Error(`"${label}" reads its bytes from its source`);
             }
-            shadow.set(bytes, offset);
+            shadowed().set(bytes, offset);
             marked += bytes.length;
             dirtyStart = dirtyStart < 0 ? offset : Math.min(dirtyStart, offset);
             dirtyEnd = Math.max(dirtyEnd, offset + bytes.length);
@@ -549,6 +562,8 @@ export function createDynamicBuffer(options){
          */
         release(){
             flush();
+            options.room?.release();
+            shadow = new Uint8Array(0);
             const backings = [{ gpu, at: frames.presents }, ...retired,
                 ...available.map(one=>({ gpu: one, at: -1 }))];
             retired.length = 0;
