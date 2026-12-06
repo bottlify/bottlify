@@ -34,7 +34,7 @@
  */
 
 import { SYSTEM_DIRECTORY, systemProgramAt } from '../programs/table.js';
-import { decodeAnsi, encodeAnsi } from './locale.js';
+import { decodeAnsi } from './locale.js';
 import { STARTUPINFO, readStartupInfo } from './startup-info.js';
 import { childThread } from './cross-process.js';
 import { createProcessMemory } from './process-memory.js';
@@ -45,7 +45,6 @@ import { INTERACTIVE_SESSION } from './teb.js';
 import { dropUnclaimed } from './pipes.js';
 import { HANDLE_STDERR, HANDLE_STDIN, HANDLE_STDOUT } from './console.js';
 import { wholeAddress } from '../common/pointers.js';
-import { utf16 } from '../common/utf16.js';
 import { signed } from '../../../system/signature.js';
 
 /** Codes this surface reports. */
@@ -636,15 +635,7 @@ export function createSpawnFunctions(host){
                 host.setLastError(ERROR_INSUFFICIENT_BUFFER);
                 return 0;
             }
-            const text = `${path}\0`;
-            if (wide)
-            {
-                guest.setBytes(wholeAddress(buffer), utf16(text));
-            }
-            else
-            {
-                guest.setBytes(wholeAddress(buffer), encodeAnsi(text));
-            }
+            guest.setText(wholeAddress(buffer), path, wide);
             return path.length;
         },
     });
@@ -693,15 +684,7 @@ export function createSpawnFunctions(host){
                 host.setLastError(ERROR_INVALID_PARAMETER);
                 return 0;
             }
-            const text = `${path}\0`;
-            if (wide)
-            {
-                guest.setBytes(wholeAddress(buffer), utf16(text));
-            }
-            else
-            {
-                guest.setBytes(wholeAddress(buffer), encodeAnsi(text));
-            }
+            guest.setText(wholeAddress(buffer), path, wide);
             guest.set32(wholeAddress(size), path.length);
             return 1;
         },

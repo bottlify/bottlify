@@ -49,11 +49,13 @@ import { createPort } from '../../../system/port.js';
  * @property {(address: number, wide: boolean, limit?: number) => string | null} optionalText
  *     `text` for a string a call may be passed as NULL: null for a NULL
  *     pointer, which a caller tells from an empty string.
- * @property {(address: number, text: string, wide: boolean, room?: number) => number} setText
+ * @property {(address: number, text: string, wide: boolean, room?: number,
+ *     terminated?: boolean) => number} setText
  *     The text in the ANSI page or, `wide`, in UTF-16, and a terminator of
  *     its width, cut to `room` with the terminator (bytes, or units `wide`,
  *     as an A or W function's count is); answers the bytes or units written
- *     before the terminator. Nothing is written for no room.
+ *     before the terminator. Nothing is written for no room. Not `terminated`,
+ *     the text alone, cut to `room`: what a call copies that counts its output.
  * @property {(address: number, limit?: number) => string} cstr  `text` in ANSI
  * @property {(address: number, limit?: number) => string} wstr  `text` in UTF-16
  * @property {(address: number, text: string, room?: number) => number} writeAnsi
@@ -81,12 +83,13 @@ export const WHOLE = 0x7ffffffe;
 let units = new Uint8Array(512);
 
 /**
- * The first `count` units of `text` and a terminator, little-endian, in
- * the one scratch buffer: written in one write, as the string was made.
+ * The first `count` units of `text` and, `terminated`, a terminator,
+ * little-endian, in the one scratch buffer: written in one write, as the
+ * string was made.
  *
- * @param {string} text @param {number} count
+ * @param {string} text @param {number} count @param {boolean} terminated
  */
-function unitBytes(text, count){
+function unitBytes(text, count, terminated){
     if (units.length < (count + 1) * 2)
     {
         units = new Uint8Array((count + 1) * 4);
@@ -96,6 +99,10 @@ function unitBytes(text, count){
         const unit = text.charCodeAt(at);
         units[at * 2] = unit & 0xff;
         units[at * 2 + 1] = unit >>> 8;
+    }
+    if (!terminated)
+    {
+        return units.subarray(0, count * 2);
     }
     units[count * 2] = 0;
     units[count * 2 + 1] = 0;
@@ -176,21 +183,25 @@ export function createGuest(memory, pointerSize = 4){
         return span > 0 ? decode(memory.window(address, span), wide) : '';
     };
     /** @type {GuestText['setText']} */
-    const setText = (address, value, wide, room = Infinity)=>{
+    const setText = (address, value, wide, room = Infinity, terminated = true)=>{
         if (room <= 0)
         {
             return 0;
         }
+        const end = terminated ? 1 : 0;
         if (wide)
         {
-            const count = Math.min(value.length, room - 1);
-            writeBytes(address, unitBytes(value, count));
+            const count = Math.min(value.length, room - end);
+            writeBytes(address, unitBytes(value, count, terminated));
             return count;
         }
         const encoded = encodeAnsi(value);
-        const count = Math.min(encoded.length, room - 1);
+        const count = Math.min(encoded.length, room - end);
         writeBytes(address, encoded.subarray(0, count));
-        writeU8(address + count, 0);
+        if (terminated)
+        {
+            writeU8(address + count, 0);
+        }
         return count;
     };
     const port = createPort(memory, pointerSize);

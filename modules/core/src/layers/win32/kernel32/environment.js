@@ -27,7 +27,6 @@ import {
     PROCESSOR, PROCESSOR_IDENTIFIER, PROCESSOR_LEVEL, PROCESSOR_REVISION,
 } from './processor.js';
 import { wholeAddress } from '../common/pointers.js';
-import { utf16, utf16z } from '../common/utf16.js';
 import { foldName } from '../../../system/text.js';
 import { signed } from '../../../system/signature.js';
 
@@ -317,7 +316,7 @@ export function createEnvironmentFunctions(host){
         {
             return path.length + 1;
         }
-        guest.setBytes(wholeAddress(buffer), encodeAnsi(`${path}\0`));
+        guest.setText(wholeAddress(buffer), path, false);
         return path.length;
     };
 
@@ -425,7 +424,7 @@ export function createEnvironmentFunctions(host){
         {
             return path.length + 1;
         }
-        guest.setBytes(wholeAddress(buffer), utf16z(path));
+        guest.setText(wholeAddress(buffer), path, true);
         return path.length;
     };
 
@@ -616,9 +615,8 @@ export function createEnvironmentFunctions(host){
                     : expand(guest.cstr(wholeAddress(source), 0x8000)));
                 if ((size >>> 0) >= expanded.length + 2 && wholeAddress(destination) !== 0)
                 {
-                    const bytes = new Uint8Array(expanded.length + 1);
-                    bytes.set(expanded);
-                    guest.setBytes(wholeAddress(destination), bytes);
+                    guest.setBytes(wholeAddress(destination), expanded);
+                    guest.set8(wholeAddress(destination) + expanded.length, 0);
                     return expanded.length + 1;
                 }
                 if (wholeAddress(destination) !== 0)
@@ -647,7 +645,11 @@ export function createEnvironmentFunctions(host){
                 {
                     for (const { at, units } of placeExpansion(pieces, size >>> 0))
                     {
-                        guest.setBytes(wholeAddress(destination) + at * 2, utf16(units));
+                        for (let unit = 0; unit < units.length; unit++)
+                        {
+                            guest.set16(wholeAddress(destination) + (at + unit) * 2,
+                                units.charCodeAt(unit));
+                        }
                     }
                 }
                 return length + 1;

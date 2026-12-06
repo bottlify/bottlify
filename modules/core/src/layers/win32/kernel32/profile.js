@@ -38,7 +38,6 @@
 import { decodeAnsi, encodeAnsi } from './locale.js';
 import { createIniMapping } from './ini-mapping.js';
 import { wholeAddress } from '../common/pointers.js';
-import { utf16 } from '../common/utf16.js';
 import { decoderFor, utf8 } from '../../../system/text.js';
 import { NO_ROOM, withBytes } from './vfs.js';
 
@@ -405,7 +404,6 @@ export function createProfileFunctions(host){
      * @returns {number} what the call answers
      */
     const writeList = (buffer, size, names, wide = false, spare = 0)=>{
-        const encode = wide ? utf16 : encodeAnsi;
         const room = size >>> 0;
         if (room === 0)
         {
@@ -414,12 +412,12 @@ export function createProfileFunctions(host){
         const whole = names.map(name=>`${name}\0`).join('');
         if (whole.length + 1 + spare <= room)
         {
-            guest.setBytes(wholeAddress(buffer), encode(`${whole}\0`));
+            guest.setText(wholeAddress(buffer), whole, wide);
             return whole.length;
         }
         // Cut two short: one NUL to end the name it cut, one to end the list.
         const kept = room >= 2 ? whole.slice(0, room - 2) : '';
-        guest.setBytes(wholeAddress(buffer), encode(`${kept}\0\0`.slice(0, room)));
+        guest.setText(wholeAddress(buffer), room >= 2 ? `${kept}\0` : '', wide);
         return Math.max(room - 2, 0);
     };
 
@@ -435,7 +433,7 @@ export function createProfileFunctions(host){
             return 0;
         }
         const kept = value.slice(0, room - 1);
-        guest.setBytes(wholeAddress(buffer), (wide ? utf16 : encodeAnsi)(`${kept}\0`));
+        guest.setText(wholeAddress(buffer), kept, wide);
         return kept.length;
     };
 

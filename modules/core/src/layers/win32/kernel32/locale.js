@@ -20,7 +20,7 @@ import { LCMAP_LINGUISTIC_CASING, LCMAP_SORTKEY, LCMAP_TITLECASE, mapText, valid
     from './lcmap.js';
 import { DAYS, GENITIVE, HEX_TYPES, LCTYPE, MONTHS, isNumberType, localeValues }
     from './locale-data.js';
-import { bytesOfUnits, utf16 } from '../common/utf16.js';
+import { bytesOfUnits } from '../common/utf16.js';
 import { downcaseUnit, foldName, upcaseUnit } from '../../../system/text.js';
 import { signed } from '../../../system/signature.js';
 
@@ -720,8 +720,9 @@ export const mapCaseAnsi = (bytes, upper)=>{
 /**
  * @typedef {Object} LocaleHost
  * @property {import('../../../system/port.js').Port & { text: (address: number, wide: boolean,
- *     limit?: number, counted?: boolean) => string }} guest
- *     The guest (`common/guest.js`), named by what is read of it: its text is
+ *     limit?: number, counted?: boolean) => string, setText: (address: number, text: string,
+ *     wide: boolean, room?: number, terminated?: boolean) => number }} guest
+ *     The guest (`common/guest.js`), named by what is used of it: its text is
  *     made over this file's ANSI page, so its type is not imported from there.
  * @property {(address: number, unit: number) => number} stringLength
  *           The code units of a NUL-terminated string of 1- or 2-byte units
@@ -932,7 +933,7 @@ export function createLocaleFunctions(host){
         }
         if (bytes === null)
         {
-            guest.setBytes(destination, utf16(mapped));
+            guest.setText(destination, mapped, true, Infinity, false);
         }
         else
         {
@@ -1066,7 +1067,7 @@ export function createLocaleFunctions(host){
         {
             if (encoded === null)
             {
-                guest.setBytes(buffer, utf16(`${text}\0`.slice(0, room)));
+                guest.setText(buffer, text, true, room, room === needed);
             }
             else
             {
@@ -1110,16 +1111,7 @@ export function createLocaleFunctions(host){
             let answer = 1;
             for (const format of formats)
             {
-                const text = format + String.fromCharCode(0);
-                if (wide)
-                {
-                    guest.setBytes(block, utf16(text));
-                }
-                else
-                {
-                    const { bytes } = encodeSingleByte(text, ANSI_CODE_PAGE);
-                    guest.setBytes(block, bytes);
-                }
+                guest.setText(block, format, wide);
                 answer = (await call(wholeAddress(proc), [block, ...after], thread)) | 0;
                 if (answer === 0)
                 {
@@ -1549,7 +1541,7 @@ export function createLocaleFunctions(host){
         }
         if (buffer !== 0)
         {
-            guest.setBytes(buffer, utf16(text));
+            guest.setText(buffer, text.slice(0, -1), true);
         }
         guest.set32(countAddress, languages.length);
         return 0;
@@ -1772,18 +1764,10 @@ export function createLocaleFunctions(host){
             {
                 return needed;
             }
-            const written = needed > room ? text.slice(0, Math.max(room, 0)) : `${text}\0`;
-            if ((buffer >>> 0) !== 0 && written !== '')
+            // Cut, it is copied as far as it goes with no terminator.
+            if ((buffer >>> 0) !== 0)
             {
-                if (wide)
-                {
-                    guest.setBytes(wholeAddress(buffer), utf16(written));
-                }
-                else
-                {
-                    guest.setBytes(wholeAddress(buffer),
-                        encodeSingleByte(written, ANSI_CODE_PAGE).bytes);
-                }
+                guest.setText(wholeAddress(buffer), text, wide, room, needed <= room);
             }
             if (needed > room || (buffer >>> 0) === 0)
             {
@@ -1846,7 +1830,7 @@ export function createLocaleFunctions(host){
             }
             else
             {
-                guest.setBytes(wholeAddress(destination), utf16(folded));
+                guest.setText(wholeAddress(destination), folded, true, Infinity, false);
             }
             return length;
         },
@@ -2135,7 +2119,7 @@ export function createLocaleFunctions(host){
                     host.setLastError(ERROR_INSUFFICIENT_BUFFER);
                     return 0;
                 }
-                guest.setBytes(wholeAddress(buffer), utf16(`${name}\0`));
+                guest.setText(wholeAddress(buffer), name, true);
                 return name.length + 1;
             },
         },
@@ -2693,12 +2677,12 @@ export function createLocaleFunctions(host){
                 // and nothing written leaves it holding an empty string.
                 if (text.length > (destinationChars | 0))
                 {
-                    guest.setBytes(wholeAddress(destination),
-                        utf16(text.slice(0, destinationChars | 0)));
+                    guest.setText(wholeAddress(destination), text, true, destinationChars | 0,
+                        false);
                     host.setLastError(ERROR_INSUFFICIENT_BUFFER);
                     return 0;
                 }
-                guest.setBytes(wholeAddress(destination), utf16(text));
+                guest.setText(wholeAddress(destination), text, true, Infinity, false);
                 return invalid ? noTranslation() : text.length;
             },
         },
@@ -2868,12 +2852,11 @@ export function createLocaleFunctions(host){
         VerLanguageNameA: signed(
             'DWORD VerLanguageNameA(DWORD wLang, LPSTR szLang, '
                 + 'DWORD cchLang)',
-            verLanguageName((address, text)=>
-                guest.setBytes(address, encodeSingleByte(text, ANSI_CODE_PAGE).bytes))),
+            verLanguageName((address, text)=>guest.setText(address, text, false))),
         VerLanguageNameW: signed(
             'DWORD VerLanguageNameW(DWORD wLang, LPSTR szLang, '
                 + 'DWORD cchLang)',
-            verLanguageName((address, text)=>guest.setBytes(address, utf16(text)))),
+            verLanguageName((address, text)=>guest.setText(address, text, true))),
 
         /**
          * The one UI language, to the callback with lParam after it: as its
@@ -3007,7 +2990,7 @@ export function createLocaleFunctions(host){
         const run = async()=>{
             for (const locale of listed)
             {
-                guest.setBytes(block, utf16(`${locale.name}\0`));
+                guest.setText(block, locale.name, true);
                 const kind = LOCALE_WINDOWS
                     | (locale.neutral ? LOCALE_NEUTRALDATA : LOCALE_SPECIFICDATA);
                 if (((await call(wholeAddress(proc), [block, kind, parameter], thread)) | 0) === 0)
@@ -3123,12 +3106,11 @@ export function createLocaleFunctions(host){
                 {
                     if ((room | 0) > 0)
                     {
-                        guest.setBytes(wholeAddress(buffer),
-                            utf16(`${resolved.slice(0, (room | 0) - 1)}\0`));
+                        guest.setText(wholeAddress(buffer), resolved, true, room | 0);
                     }
                     return refuse(ERROR_INSUFFICIENT_BUFFER);
                 }
-                guest.setBytes(wholeAddress(buffer), utf16(`${resolved}\0`));
+                guest.setText(wholeAddress(buffer), resolved, true);
                 return resolved.length + 1;
             },
         },

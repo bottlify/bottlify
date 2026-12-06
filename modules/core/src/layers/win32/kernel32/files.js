@@ -1657,7 +1657,7 @@ export function createFileFunctions(host){
         {
             return text.length + 1;
         }
-        guest.setBytes(buffer, utf16(text + String.fromCharCode(0)));
+        guest.setText(buffer, text, true);
         return text.length;
     };
 

@@ -20,9 +20,7 @@
  * instruction is the address that works at the last.
  */
 
-import { encodeAnsi } from './locale.js';
 import { wholeAddress } from '../common/pointers.js';
-import { utf16, utf16z } from '../common/utf16.js';
 import { struct } from '../../../system/layout.js';
 import { signed } from '../../../system/signature.js';
 
@@ -416,15 +414,7 @@ export function createModuleFunctions(host){
             return 0;
         }
         const fits = path.length < room;
-        const kept = `${fits ? path : path.slice(0, room - 1)}\0`;
-        if (wide)
-        {
-            guest.setBytes(wholeAddress(buffer), utf16(kept));
-        }
-        else
-        {
-            guest.setBytes(wholeAddress(buffer), encodeAnsi(kept));
-        }
+        guest.setText(wholeAddress(buffer), fits ? path : path.slice(0, room - 1), wide);
         // A whole path clears the last error, as Windows' does.
         host.setLastError(fits ? 0 : ERROR_INSUFFICIENT_BUFFER);
         return fits ? path.length : room;
@@ -461,13 +451,7 @@ export function createModuleFunctions(host){
             host.setLastError(ERROR_INSUFFICIENT_BUFFER);
             return 0;
         }
-        if (!wide)
-        {
-            return guest.writeAnsi(wholeAddress(buffer), text, size >>> 0);
-        }
-        const kept = text.slice(0, (size >>> 0) - 1);
-        guest.setBytes(wholeAddress(buffer), utf16z(kept));
-        return kept.length;
+        return guest.setText(wholeAddress(buffer), text, wide, size >>> 0);
     };
 
     /**
@@ -521,14 +505,7 @@ export function createModuleFunctions(host){
             }
             return text.length + 1;
         }
-        if (wide)
-        {
-            guest.setBytes(buffer, utf16z(text));
-        }
-        else
-        {
-            guest.setBytes(buffer, encodeAnsi(`${text}\0`));
-        }
+        guest.setText(buffer, text, wide);
         return text.length;
     };
 

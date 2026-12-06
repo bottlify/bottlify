@@ -208,6 +208,15 @@ test('text is one reader and one writer with the width a modifier, a counted str
         // A counted string's length decides: its terminator is a character of it.
         assert.equal(guest.text(at, wide, 4 * (wide ? 2 : 1), true), 'abé\0');
         assert.equal(guest.text(at, wide, 0, true), '', 'none read for no length');
+        // Unterminated, the text alone: the byte past what fits is left as it was.
+        const unit = wide ? 2 : 1;
+        const open = at + 0x80;
+        ram.fill(0x5a, open, open + 16);
+        assert.equal(guest.setText(open, 'xyzw', wide, 3, false), 3);
+        assert.equal(guest.text(open, wide, 3 * unit, true), 'xyz');
+        assert.equal(ram[open + 3 * unit], 0x5a, 'no terminator');
+        assert.equal(guest.setText(open, 'pq', wide, Infinity, false), 2);
+        assert.equal(guest.text(open, wide, 3 * unit, true), 'pqz');
     }
     assert.equal(guest.text(0x200, true, 5, true), 'ab', 'a wide length in whole units');
 });
