@@ -260,8 +260,9 @@ function spare(buffer){
  */
 /**
  * An address in the process's own range - its executors' state, its tables - as its
- * offset from where the range lies, which an instance is given as the module's first
- * imported global (`RANGE_GLOBAL`): one module, compiled once, serves every process
+ * offset from where the range lies, which a region function is given as a parameter
+ * (`Body.range`) and the rest read from the module's first imported global
+ * (`RANGE_GLOBAL`): one module, compiled once, serves every process
  * wherever its range lies, and is never moved or copied to be loaded.
  *
  * @typedef {{ place: number }} Placed
@@ -296,8 +297,10 @@ export class Body {
         this.touched = UNTOUCHED;
         /** Where the branches marked unlikely start, in bytes. @type {number[]} */
         this.hints = [];
-        /** Whether the body reads where the process's range lies (`rangeAt`). */
+        /** Whether the body reads where the process's range lies from the global (`rangeAt`). */
         this.ranged = false;
+        /** The parameter that carries where the range lies, else -1 (`rangeAt`). */
+        this.range = -1;
         /**
          * Where the locals written from now on are added too, when given: the
          * region emitter's account of what each block writes.
@@ -414,6 +417,7 @@ export class Body {
         this.length = 0;
         this.hints = [];
         this.ranged = false;
+        this.range = -1;
         return this;
     }
 
@@ -457,8 +461,15 @@ export class Body {
         }
     }
 
-    /** Where the process's range lies (`RANGE_GLOBAL`), on the stack. */
+    /**
+     * Where the process's range lies, on the stack: the parameter that carries it in a
+     * function that has one (`range`), else the module's global (`RANGE_GLOBAL`).
+     */
     rangeAt(){
+        if (this.range >= 0)
+        {
+            return this.localGet(this.range);
+        }
         this.ranged = true;
         return this.globalGet(RANGE_GLOBAL);
     }

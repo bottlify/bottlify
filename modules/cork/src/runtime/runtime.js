@@ -76,7 +76,7 @@ const KINDS = /** @type {ExitKind[]} */ (
 export function createCorkRuntime(env){
     const rt = /** @type {import('./state.js').State} */ (baseState(env));
     const { layout, settings, codeShared, pages, codeBase, table, resumable, entries, view,
-        counterWord, profiling } = rt;
+        counterWord, profiling, rangeParam } = rt;
     // The instructions translated code retired, counted by the run loop below with nothing
     // between it and a region's return; the parts read it through the state.
     let corkRetired = 0;
@@ -194,7 +194,7 @@ export function createCorkRuntime(env){
                 // the interpreter, or by translated code, which left at once.
                 stackCodeSeen('stackFar');
             }
-            const code = enterRegion(fn, label, budget, view(), layout) >>> 0;
+            const code = enterRegion(fn, label, budget, view(), layout, rangeParam) >>> 0;
             const retired = (counterWord() - before) >>> 0;
             corkRetired += tierEntered === null ? retired
                 : retired - ((tierEntered() - tierBefore) >>> 0);

@@ -14,6 +14,7 @@
 import { formRegion } from '../region.js';
 import { ModuleBuilder, RANGE_IMPORT } from '../wasm/encoder.js';
 import { features } from '../wasm/features.js';
+import { widthOf } from '../emit/width.js';
 import {
     TIER_SLOT, emitRegion, enterRegion, finishModule, prepareModule, mathImports,
 } from '../emit/region.js';
@@ -108,6 +109,9 @@ export function createTestMachine(given = {}){
     const view = ()=>new DataView(memory.buffer);
     const bytes = ()=>new Uint8Array(memory.buffer);
     const found = { ...features(), ...given.features };
+    // Where the range lies, where the regions carry it as their last parameter.
+    const rangeParam = widthOf(emitLayout, found).range === undefined ? undefined
+        : translatedFor.place ?? 0;
     // The function table and the entry hash a runtime keeps, so a program
     // run through `runProgram` transfers between its regions as the
     // runtime's would.
@@ -269,7 +273,7 @@ export function createTestMachine(given = {}){
                     {
                         throw new Error(`no block starts at 0x${eip.toString(16)}`);
                     }
-                    const code = enterRegion(run, label, budget, view(), layout) >>> 0;
+                    const code = enterRegion(run, label, budget, view(), layout, rangeParam) >>> 0;
                     return { kind: code & 0xff, vector: code >>> 8 };
                 },
             };

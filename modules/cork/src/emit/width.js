@@ -35,6 +35,7 @@ import { ValType } from '../wasm/encoder.js';
  * @property {readonly number[]} upper    locals past the vector scratch every region has:
  *     long mode's registers that do not fit before the flag record, and its scratch
  * @property {number} recordType  the flag record's result and operands
+ * @property {number} [range]     the parameter where the process's range lies, if one does
  */
 
 /** The locals past the parameters every region function has, 32-bit layout's. */
@@ -59,6 +60,21 @@ export const WIDTH_32 = Object.freeze({
     locals: LOCALS_32,
     upper: Object.freeze([]),
     recordType: ValType.i32,
+});
+
+/**
+ * A process's own range (`placedLayout`) where the host has SIMD: eax, ecx and edx carried,
+ * the last parameter (local 5) where the range lies (`Body.range`), and ebx past the vector
+ * scratch, 40. Read from the module's global at every entry, the range cost the call-heavy
+ * micro images 10 %; a parameter is a register.
+ * @type {Width}
+ */
+const WIDTH_32_PLACED = Object.freeze({
+    ...WIDTH_32,
+    carried: Object.freeze([0, 1, 2]),
+    regLocal: Object.freeze([2, 3, 4, 40, 6, 7, 8, 9]),
+    upper: Object.freeze([ValType.i32]),
+    range: 5,
 });
 
 /**
@@ -94,10 +110,13 @@ export const LONG_SCRATCH = 48;
 export const LONG_WIDE = 49;
 
 /**
- * @param {{ bits?: 32 | 64 }} layout
+ * @param {{ bits?: 32 | 64, placed?: boolean }} layout
+ * @param {{ simd?: boolean }} [features]  the host's: a placed layout carries its range
+ *     only where the vector scratch is there for ebx to follow
  * @returns {Width}
  */
-export const widthOf = layout=>(layout.bits === 64 ? WIDTH_64 : WIDTH_32);
+export const widthOf = (layout, features = {})=>(layout.bits === 64 ? WIDTH_64
+    : layout.placed === true && features.simd === true ? WIDTH_32_PLACED : WIDTH_32);
 
 /**
  * The local a guest register lives in, in the region being emitted.

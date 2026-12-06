@@ -200,6 +200,8 @@ const EMITTED = {
     196: 'f3d1b640b6021d11',
     // The same code: 197 is for a process's range, whose place its instance is given.
     197: 'f3d1b640b6021d11',
+    // The same code: 198 is for a process's range carried as a region's last parameter.
+    198: 'f3d1b640b6021d11',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

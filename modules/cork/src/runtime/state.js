@@ -18,6 +18,7 @@ import { TIER_SLOT } from '../emit/region.js';
 import { MODE_64 } from '../decode/decoder.js';
 import { features as probeFeatures, wideLanes } from '../wasm/features.js';
 import { Body, ModuleBuilder, RANGE_IMPORT, ValType } from '../wasm/encoder.js';
+import { widthOf } from '../emit/width.js';
 import { SHARED_MAX_PAGES } from '../wasm/shared-import.js';
 import { RUNTIME_HELPERS, routineHelper } from '../helpers.js';
 import { createEntries } from './entries.js';
@@ -126,13 +127,16 @@ export function baseState({ memory, ram, layout, sharedLayout = undefined, confi
     // given to each instance (`RANGE_IMPORT`): the same translation, key, kept function
     // and compiled module wherever the run put the process.
     const emitLayout = placedLayout(sharedLayout ?? layout);
+    const rangeAt = (sharedLayout ?? layout).place ?? 0;
+    /** Where the range lies, handed to a region as its last parameter where its width
+     * carries it there (`Width.range`): a global read at every entry cost calls 10 %. */
+    const rangeParam = widthOf(emitLayout, found).range === undefined ? undefined : rangeAt;
     /** @param {number} at */
     const constant = at=>new WebAssembly.Global({ value: 'i32', mutable: false }, at);
     /** The globals an instance is given: where the process's range lies, and under the
      * shared layout where this executor's state and tables are. */
     const baseGlobals = {
-        ...emitLayout.placed === true
-            ? { [RANGE_IMPORT.field]: constant((sharedLayout ?? layout).place ?? 0) } : {},
+        ...emitLayout.placed === true ? { [RANGE_IMPORT.field]: constant(rangeAt) } : {},
         ...emitLayout.shared === true ? Object.fromEntries(
             Object.entries(basesOf(layout)).map(([name, at])=>[name, constant(at)])) : {},
     };
@@ -227,7 +231,7 @@ export function baseState({ memory, ram, layout, sharedLayout = undefined, confi
     const sharesStore = sharedStoreOf(settings.store ?? null);
     return { memory, ram, layout, sharedLayout, config, imports, features, nowMs, ramOf, codeBase,
         read, readBytes, settings, cacheVersion, clock, formOptions, formHere, leaveOut, found,
-        emitLayout, baseGlobals, sharedMemory, codeShared, pages, codePages,
+        emitLayout, rangeParam, baseGlobals, sharedMemory, codeShared, pages, codePages,
         table, resumable, entries, view, guestBytes, counterWord, profiling, transfersCounted,
         sharesStore };
 }

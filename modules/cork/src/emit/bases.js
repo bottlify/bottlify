@@ -79,6 +79,22 @@ export const intoRange = (b, address)=>{
     return address.place;
 };
 
+/**
+ * The memarg offset of an access at a fixed `address`, its base pushed: under a placed
+ * layout the range's place, the address the offset, so no add is made.
+ *
+ * @param {Body} b @param {number | Placed} address
+ */
+export const baseOf = (b, address)=>{
+    if (typeof address === 'number')
+    {
+        b.i32const(address);
+        return 0;
+    }
+    b.rangeAt();
+    return address.place;
+};
+
 /** The page flags (`pageFlagsAt`). @param {StateLayout} layout */
 export const pageFlagsAt = layout=>inRange(layout, at.pageFlagsAt(layout));
 
