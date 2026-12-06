@@ -283,6 +283,22 @@ test('the machine\'s processors are counted and masked, whatever the process is 
         assert.equal(alone.view.getUint32(BUFFER + 0x08, true), 1, 'one processor, by default');
     });
 
+test('PROCESS_BASIC_INFORMATION in a 64-bit process has its pointers whole, 48 bytes', ()=>{
+    // ExitStatus, then PebBaseAddress, AffinityMask, BasePriority, UniqueProcessId and
+    // InheritedFromUniqueProcessId at 8, 16, 24, 32 and 40.
+    const base = fakeHost({ blocks: false });
+    const host = { ...base, guest: guestOver(base.bytes, 8), pointerSize: 8, processId: 0x1234,
+        processBlock: ()=>0x2000 };
+    const fns = createQueryFunctions(host);
+    assert.equal(fns.NtQueryInformationProcess.handler([-1, 0, BUFFER, 0x18, RETURN_LENGTH]),
+        STATUS.INFO_LENGTH_MISMATCH, 'the 32-bit size is short');
+    assert.equal(host.view.getUint32(RETURN_LENGTH, true), 48);
+    host.bytes.fill(0xcc, BUFFER, BUFFER + 48);
+    assert.equal(fns.NtQueryInformationProcess.handler([-1, 0, BUFFER, 48, 0]), STATUS.SUCCESS);
+    assert.deepEqual([0, 8, 16, 24, 32, 40].map(at=>host.view.getBigUint64(BUFFER + at, true)),
+        [BigInt(STATUS.PENDING), 0x2000n, 1n, 8n, 0x1234n, 0n]);
+});
+
 test('the process reports the block a program would have found itself', ()=>{
     // The address of the process block is the only thing most callers of this
     // want, and they compare it against the one FS already gave them.

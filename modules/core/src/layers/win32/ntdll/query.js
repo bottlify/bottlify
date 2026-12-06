@@ -26,6 +26,7 @@ import { STATUS } from './status.js';
 import { verifyVersion, windowsVersion } from '../kernel32/versions.js';
 import { RTL_THREAD_ERROR_MODES } from '../kernel32/error-mode.js';
 import { wholeAddress } from '../common/pointers.js';
+import { struct as layoutOf } from '../../../system/layout.js';
 
 /** RTL_OSVERSIONINFOW, and the extended form that also carries the service pack. */
 const OSVERSIONINFOW_SIZE = 276;
@@ -62,16 +63,10 @@ const SYSTEM_BASIC = Object.freeze({
     SIZE: 0x2c,
 });
 
-/** PROCESS_BASIC_INFORMATION, likewise. */
-const PROCESS_BASIC = Object.freeze({
-    EXIT_STATUS: 0x00,
-    PEB_BASE_ADDRESS: 0x04,
-    AFFINITY_MASK: 0x08,
-    BASE_PRIORITY: 0x0c,
-    PROCESS_ID: 0x10,
-    PARENT_PROCESS_ID: 0x14,
-    SIZE: 0x18,
-});
+/** PROCESS_BASIC_INFORMATION: 24 bytes in a 32-bit process, 48 in a 64-bit one. */
+const processBasic = layoutOf([['EXIT_STATUS', 'i32'], ['PEB_BASE_ADDRESS', 'ptr'],
+    ['AFFINITY_MASK', 'ptr'], ['BASE_PRIORITY', 'i32'], ['PROCESS_ID', 'ptr'],
+    ['PARENT_PROCESS_ID', 'ptr']]);
 
 /** The information classes answered here. */
 const SYSTEM_BASIC_INFORMATION = 0;
@@ -524,6 +519,23 @@ export function createQueryFunctions(host){
     const processors = host.processors;
     const layout = blockLayouts(host.pointerSize);
     const { pointer: pointerBytes, teb: TEB, peb: PEB, entry: ENTRY } = layout;
+    const PROCESS_BASIC = processBasic.at(host.pointerSize);
+
+    /**
+     * A PROCESS_BASIC_INFORMATION at `at`, the affinity and priority this process's.
+     *
+     * @param {number} at
+     * @param {{ exit: number, peb: number, id: number, parent: number }} answer
+     */
+    const writeBasic = (at, { exit, peb, id, parent })=>{
+        guest.fill(at, 0, PROCESS_BASIC.SIZE);
+        guest.set32(at + PROCESS_BASIC.EXIT_STATUS, exit);
+        guest.setPtr(at + PROCESS_BASIC.PEB_BASE_ADDRESS, peb);
+        guest.setPtr(at + PROCESS_BASIC.AFFINITY_MASK, processors.processMask());
+        guest.set32(at + PROCESS_BASIC.BASE_PRIORITY, NORMAL_BASE_PRIORITY);
+        guest.setPtr(at + PROCESS_BASIC.PROCESS_ID, id);
+        guest.setPtr(at + PROCESS_BASIC.PARENT_PROCESS_ID, parent);
+    };
 
     /** The address each object is said to be at, given as it is first asked. */
     const objectAddresses = new WeakMap();
@@ -725,15 +737,9 @@ export function createQueryFunctions(host){
         {
             return STATUS.INFO_LENGTH_MISMATCH;
         }
-        const struct = new Uint8Array(PROCESS_BASIC.SIZE);
-        const view = new DataView(struct.buffer);
         // STILL_ACTIVE is STATUS_PENDING, for one that has not ended.
-        view.setUint32(PROCESS_BASIC.EXIT_STATUS, (child.exitCode ?? STATUS.PENDING) >>> 0, true);
-        view.setUint32(PROCESS_BASIC.AFFINITY_MASK, processors.processMask(), true);
-        view.setUint32(PROCESS_BASIC.BASE_PRIORITY, NORMAL_BASE_PRIORITY, true);
-        view.setUint32(PROCESS_BASIC.PROCESS_ID, (child.id ?? 0) >>> 0, true);
-        view.setUint32(PROCESS_BASIC.PARENT_PROCESS_ID, (child.parentId ?? 0) >>> 0, true);
-        guest.setBytes(buffer, struct);
+        writeBasic(buffer, { exit: child.exitCode ?? STATUS.PENDING, peb: 0,
+            id: (child.id ?? 0) >>> 0, parent: (child.parentId ?? 0) >>> 0 });
         return STATUS.SUCCESS;
     };
 
@@ -1083,24 +1089,16 @@ export function createQueryFunctions(host){
                         return STATUS.INFO_LENGTH_MISMATCH;
                     }
                     const teb = host.teb() >>> 0;
-                    const struct = new Uint8Array(PROCESS_BASIC.SIZE);
-                    const view = new DataView(struct.buffer);
                     // A process that has not exited has no exit status, and both
                     // interfaces spell that as the same number: Win32 calls it
-                    // STILL_ACTIVE, the native side STATUS_PENDING.
-                    view.setUint32(PROCESS_BASIC.EXIT_STATUS, STATUS.PENDING, true);
-                    view.setUint32(PROCESS_BASIC.PEB_BASE_ADDRESS, peb(), true);
-                    view.setUint32(PROCESS_BASIC.AFFINITY_MASK, processors.processMask(), true);
-                    view.setUint32(PROCESS_BASIC.BASE_PRIORITY, NORMAL_BASE_PRIORITY, true);
-                    // The process's own, whichever thread runs or none: a call
+                    // STILL_ACTIVE, the native side STATUS_PENDING. The id is
+                    // the process's own, whichever thread runs or none: a call
                     // its parent makes in it runs between its threads' turns.
-                    view.setUint32(PROCESS_BASIC.PROCESS_ID, host.processId
-                        ?? (teb === 0 ? 0 : guest.u32(teb + TEB.PROCESS_ID)), true);
                     // The process list names this process first, with the
                     // process that started it; 0 where none did.
-                    view.setUint32(PROCESS_BASIC.PARENT_PROCESS_ID,
-                        (host.processes?.()[0]?.parent ?? 0) >>> 0, true);
-                    guest.setBytes(wholeAddress(buffer), struct);
+                    writeBasic(wholeAddress(buffer), { exit: STATUS.PENDING, peb: peb(),
+                        id: host.processId ?? (teb === 0 ? 0 : guest.u32(teb + TEB.PROCESS_ID)),
+                        parent: (host.processes?.()[0]?.parent ?? 0) >>> 0 });
                     return STATUS.SUCCESS;
                 }
                 if (wanted === PROCESS_DEBUG_PORT || wanted === PROCESS_EXECUTE_FLAGS)
