@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { decodeFolder, folderOf, readCabinet } from '../cabinet/cabinet.js';
 
 /**
  * A file queue: the copies, deletions and renames an install section asks
@@ -22,7 +21,6 @@ import { decodeFolder, folderOf, readCabinet } from '../cabinet/cabinet.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
-const ERROR_INVALID_DATA = 13;
 
 const SPFILENOTIFY_STARTQUEUE = 0x01;
 const SPFILENOTIFY_ENDQUEUE = 0x02;
@@ -267,8 +265,12 @@ export function queueInstallSection(queue, inf, section, how){
  * @property {(path: string) => boolean} exists
  * @property {(path: string) => void} remove  Nothing to remove is no error.
  * @property {(from: string, to: string) => boolean} rename
- * @property {(path: string) => Uint8Array | Promise<Uint8Array> | null} readWhole
- * @property {(path: string, bytes: Uint8Array) => number} writeWhole
+ * @property {(path: string) => boolean} isFile
+ * @property {(cabinet: string, name: string) => Promise<number>} cabinetHolds
+ *           ERROR_SUCCESS where the cabinet holds the file, else the error.
+ * @property {(source: CopySource, target: string) => Promise<number>} copy
+ *           The source written to the target as it is read; the error, or
+ *           ERROR_SUCCESS.
  * @property {(directory: string) => void} makeDirectories
  * @property {(message: number, first: Notice, second: number)
  *     => Promise<{ answer: number, path: string }>} notify
@@ -290,44 +292,31 @@ const rootOf = (directory, subdirectory)=>{
 };
 
 /**
- * The bytes of one queued copy: the file in its directory, or else inside
- * the cabinet its disk's tag file names, where the media's cabinet is.
+ * Where one queued copy comes from: the file in its directory, or else the
+ * file inside the cabinet its disk's tag file names, where the media's
+ * cabinet is.
  *
+ * @typedef {{ path: string } | { cabinet: string, name: string }} CopySource
+ */
+
+/**
  * @param {CommitHost} host @param {CopyEntry} entry
  * @param {string} directory @param {string} cabinetDirectory
- * @returns {Promise<Uint8Array | number>} the bytes, or the error
+ * @returns {Promise<CopySource | number>} the source, or the error
  */
-async function sourceBytes(host, entry, directory, cabinetDirectory){
-    const plain = host.readWhole(join(directory, entry.sourceFile));
-    if (plain !== null)
+async function sourceOf(host, entry, directory, cabinetDirectory){
+    const path = join(directory, entry.sourceFile);
+    if (host.isFile(path))
     {
-        return await plain;
+        return { path };
     }
     if (!entry.tagfile || !/\.cab$/i.test(entry.tagfile))
     {
         return ERROR_FILE_NOT_FOUND;
     }
-    const packed = host.readWhole(join(cabinetDirectory, entry.tagfile));
-    if (packed === null)
-    {
-        return ERROR_FILE_NOT_FOUND;
-    }
-    try
-    {
-        const cabinet = readCabinet(await packed);
-        const wanted = entry.sourceFile.toLowerCase();
-        const file = cabinet.files.find(candidate=>
-            candidate.name.split(/[\\/]/).pop()?.toLowerCase() === wanted);
-        const folder = file ? folderOf(cabinet, file) : null;
-        if (!file || !folder)
-        {
-            return ERROR_FILE_NOT_FOUND;
-        }
-        return decodeFolder(cabinet, file.folder).slice(file.offset, file.offset + file.size);
-    }
-    catch {
-        return ERROR_INVALID_DATA;
-    }
+    const cabinet = join(cabinetDirectory, entry.tagfile);
+    const held = await host.cabinetHolds(cabinet, entry.sourceFile);
+    return held === ERROR_SUCCESS ? { cabinet, name: entry.sourceFile } : held;
 }
 
 /**
@@ -452,8 +441,8 @@ export async function commitQueue(queue, host){
         {
             const mediaKey = `${entry.description}|${entry.tagfile}|${entry.sourceRoot}`
                 .toLowerCase();
-            /** @type {Uint8Array | number | null} */
-            let bytes = null;
+            /** @type {CopySource | number | null} */
+            let origin = null;
             const placed = media.get(mediaKey);
             let directory = placed === undefined ? entry.sourcePath
                 : join(placed.root, entry.subdirectory);
@@ -479,8 +468,8 @@ export async function commitQueue(queue, host){
                     }
                     directory = asked.path;
                     cabinet = asked.path;
-                    bytes = await sourceBytes(host, entry, directory, cabinet);
-                    if (bytes !== ERROR_FILE_NOT_FOUND)
+                    origin = await sourceOf(host, entry, directory, cabinet);
+                    if (origin !== ERROR_FILE_NOT_FOUND)
                     {
                         root = rootOf(directory, entry.subdirectory);
                         break;
@@ -521,15 +510,15 @@ export async function commitQueue(queue, host){
             let skipped = false;
             for (;;)
             {
-                bytes ??= await sourceBytes(host, entry, directory, cabinet);
-                if (bytes instanceof Uint8Array)
+                origin ??= await sourceOf(host, entry, directory, cabinet);
+                if (typeof origin === 'number')
                 {
-                    host.makeDirectories(entry.targetDirectory);
-                    error = host.writeWhole(target, bytes);
+                    error = origin;
                 }
                 else
                 {
-                    error = bytes;
+                    host.makeDirectories(entry.targetDirectory);
+                    error = await host.copy(origin, target);
                 }
                 if (error === ERROR_SUCCESS)
                 {
@@ -549,7 +538,7 @@ export async function commitQueue(queue, host){
                     cabinet = decision.path;
                     media.set(mediaKey, { root: rootOf(decision.path, entry.subdirectory),
                         cabinet });
-                    bytes = null;
+                    origin = null;
                     continue;
                 }
                 if (decision.answer !== FILEOP_DOIT)
@@ -557,7 +546,7 @@ export async function commitQueue(queue, host){
                     skipped = true;
                     break;
                 }
-                bytes = null;
+                origin = null;
             }
             if (skipped)
             {

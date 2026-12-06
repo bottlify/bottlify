@@ -23,6 +23,7 @@ import { decodeAnsi } from '../kernel32/locale.js';
 import { decodeShellLink } from '../common/shell-link.js';
 import { logHost } from '../../log/testing.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { buildCabinet } from '../cabinet/cabinet.fixture.js';
 
 const INVALID_HANDLE_VALUE = 0xffffffff;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -223,6 +224,56 @@ test('SetupDecompressOrCopyFile expands an LZ file as it reads it; its info read
         assert.deepEqual(await m.volume.read(node, 0, data.length + 1), data);
         m.volume.close(node);
     });
+
+test('a cabinet is read by ranges and its files written as their folder is decoded', async()=>{
+    // Past a mebibyte of stored blocks: no read of the cabinet whole, nor
+    // of more than the extractor's batch of a mebibyte at once.
+    const m = await machine();
+    const data = Uint8Array.from({ length: (1 << 20) + 0x48000 }, (_, at)=>at * 7 & 0xff);
+    const blocks = [];
+    for (let at = 0; at < data.length; at += 0x8000)
+    {
+        const packed = data.subarray(at, at + 0x8000);
+        blocks.push({ packed, size: packed.length });
+    }
+    m.file('C:\\src\\big.cab', buildCabinet({ folders: [{ compression: 0, blocks }],
+        files: [{ name: 'big.dll', size: data.length - 10, offset: 0, folder: 0 },
+            { name: 'tail.bin', size: 10, offset: data.length - 10, folder: 0 }] }));
+    const read = m.volume.read;
+    m.volume.read = (/** @type {any[]} */ ...args)=>{
+        assert.ok(args[2] <= 1 << 20, `a read of ${args[2]} bytes: the cabinet read whole`);
+        return read.apply(m.volume, args);
+    };
+    const sizes = m.buffer(12);
+    assert.equal(await m.fns.SetupGetFileCompressionInfoExA.handler([m.str('C:\\src\\big.cab'),
+        m.buffer(64), 64, 0, sizes, sizes + 4, sizes + 8]), 1);
+    assert.deepEqual([m.u32(sizes + 4), m.u32(sizes + 8)], [data.length - 10, 2],
+        'the size of the first file, FILE_COMPRESSION_MSZIP');
+    assert.equal(await m.fns.SetupDecompressOrCopyFileA.handler([m.str('C:\\src\\big.cab'),
+        m.str('C:\\dst\\big.dll'), 0]), 0);
+    const told = m.callback(([, message, param1])=>{
+        if (message === SPFILENOTIFY.FILEINCABINET)
+        {
+            const target = `C:\\dst\\walked-${m.readCString(m.u32(param1), 260)}\0`;
+            target.split('').forEach((c, i)=>m.view.setUint8(param1 + 18 + i, c.charCodeAt(0)));
+            return FILEOP.DOIT;
+        }
+        return 0;
+    });
+    assert.equal(await m.fns.SetupIterateCabinetA.handler([m.str('C:\\src\\big.cab'), 0, told,
+        0]), 1);
+    m.volume.read = read;
+    for (const [path, expected] of /** @type {[string, Uint8Array][]} */ ([['C:\\dst\\big.dll', data.subarray(0, -10)],
+        ['C:\\dst\\walked-big.dll', data.subarray(0, -10)],
+        ['C:\\dst\\walked-tail.bin', data.subarray(-10)]]))
+    {
+        const node = m.volume.open(path, { read: true });
+        assert.ok(node, path);
+        assert.ok(Buffer.from(read.call(m.volume, node, 0, expected.length + 1)).equals(expected),
+            path);
+        m.volume.close(node);
+    }
+});
 
 const INF = [
     '[Version]',

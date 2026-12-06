@@ -255,15 +255,17 @@ const openNamed = (files, path)=>{
 };
 
 /**
- * `read` on a file `openNamed` opened, closed once what `read` answers
- * settles, at once where it answers at once.
+ * `read` on the file `path` names, opened for reading and closed once what
+ * `read` answers settles, at once where it answers at once: null where there
+ * is no file there to read. A reader that seeks through a file by ranges (a
+ * cabinet's extractor) reads it through this.
  *
  * @template T
  * @param {NamedFiles} files @param {string} path
  * @param {(node: any, size: number) => T | Promise<T>} read
  * @returns {T | Promise<T> | null}
  */
-const readNamed = (files, path, read)=>{
+export const readNamed = (files, path, read)=>{
     const opened = openNamed(files, path);
     if (!opened)
     {
