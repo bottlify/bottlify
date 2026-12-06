@@ -74,6 +74,26 @@ test('setting, clearing and testing runs across bytes', ()=>{
     assert.equal(call('RtlAreBitsClear', 7, 2), 1);
 });
 
+test('a run set or cleared changes its bits and no other, wherever its ends fall', ()=>{
+    const { call, buff } = machine();
+    const model = new Uint8Array(BITS);
+    let state = 7;
+    const next = (/** @type {number} */ below)=>{
+        state = (Math.imul(state, 1103515245) + 12345) >>> 0;
+        return (state >>> 8) % below;
+    };
+    for (let round = 0; round < 400; round++)
+    {
+        const start = next(BITS);
+        const count = 1 + next(Math.min(BITS - start, 70));
+        const on = next(2) === 1;
+        call(on ? 'RtlSetBits' : 'RtlClearBits', start, count);
+        model.fill(on ? 1 : 0, start, start + count);
+    }
+    assert.deepEqual(Array.from({ length: BITS }, (_, n)=>buff[n >> 3] >> (n & 7) & 1),
+        [...model]);
+});
+
 test('a search goes from the hint round to the start, and can flip what it found', ()=>{
     const { call, buff } = machine();
     buff.fill(0xff);

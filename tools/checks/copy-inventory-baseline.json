@@ -2031,10 +2031,6 @@
   "src/layers/win32/ntdll/debug-buffer.js": {
    "host -> guest (writeMemory)": 1
   },
-  "src/layers/win32/ntdll/bitmap.js": {
-   "guest -> host (readMemory)": 1,
-   "host -> guest (writeMemory)": 1
-  },
   "src/layers/win32/ntdll/atoms.js": {
    "guest -> host, string": 1
   },
