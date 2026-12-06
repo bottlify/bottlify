@@ -1112,8 +1112,11 @@ export function createCorkHost(config){
     /** Whether the program closed a page of a frame not backed. @param {number} page */
     const keptShut = page=>(Atomics.load(/** @type {Int32Array} */ (keptClosed), page >>> 5)
         & (1 << (page & 31))) !== 0;
-    /** The frame table as words, for `mapFrame`. */
-    const frameTable = ()=>ramWords.subarray(mmuWord, mmuWord + 0x10000);
+    /** The frame table as words (`mapFrame`, `isUnmapped`), made again only as the RAM's views are. */
+    /** @type {Int32Array | null} */
+    let frameWords = null;
+    const frameTable = ()=>(frameWords?.buffer === ramWords.buffer ? frameWords
+        : (frameWords = ramWords.subarray(mmuWord, mmuWord + 0x10000)));
     /** Whether a frame of the space is backed. @param {number} frame */
     const isBacked = frame=>{
         return !isUnmapped(frameTable(), frame, engine.nullFrameOf(layout));

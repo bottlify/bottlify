@@ -3802,7 +3802,7 @@ async function diskRoomNow(){
  * process's frames and tables. `hot` is the RAM: the bottle rounded up to a power of
  * two, and where the guests' RAM is a memory of each process's own, the cache's budget
  * beside it. `limit` is the commit limit Windows answers (`GlobalMemoryStatusEx`): the
- * RAM and a page file as large, as Windows manages one, where the disk has the room.
+ * RAM and a page file twice as large, within what the disk has room for.
  *
  * @param {import('./app-options.js').AppOptions} options
  */
@@ -3812,7 +3812,7 @@ async function runMemoryOf(options){
     const hot = guestMemoryAsked(options) ? ram
         : ram + (Number.isFinite(budget) ? /** @type {number} */ (budget) : RUN_CACHE_BYTES);
     const diskRoom = await diskRoomNow();
-    const limit = hot + Math.max(0, Math.min(hot, diskRoom));
+    const limit = hot + Math.max(0, Math.min(2 * hot, diskRoom));
     const run = await createMemory({ memory: { hot, limit }, threads: RUN_THREADS, diskRoom });
     markGuest(noteBuffer({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' }, run.memory));
     return run;

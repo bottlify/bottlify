@@ -1217,9 +1217,10 @@ test('GlobalMemoryStatusEx reports the arena in 64-bit fields and insists on its
     assert.equal(view.getBigUint64(at + 8, true), BigInt(ARENA.size), 'total physical');
     const free = view.getBigUint64(at + 16, true);
     assert.ok(free > 0n && free <= BigInt(ARENA.size), 'available physical is what the arena has');
-    assert.equal(view.getBigUint64(at + 24, true), 2n * BigInt(ARENA.size),
-        'the commit limit: memory and a page file as large');
-    assert.equal(view.getBigUint64(at + 32, true), free + BigInt(ARENA.size));
+    assert.equal(view.getBigUint64(at + 24, true), 3n * BigInt(ARENA.size),
+        'the commit limit: memory and a page file twice as large, where the run says none');
+    assert.equal(view.getBigUint64(at + 32, true), free + 2n * BigInt(ARENA.size),
+        'available: what of the memory is free, and the page file');
     assert.equal(view.getBigUint64(at + 40, true), BigInt(ARENA.size), 'total virtual');
     assert.equal(view.getBigUint64(at + 56, true), 0n, 'no extended virtual');
 });

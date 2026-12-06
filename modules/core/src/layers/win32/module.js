@@ -1163,9 +1163,9 @@ export function createWin32Module(){
             // it may be given, which its address space (the arena) may pass or fall
             // short of, as a machine's RAM does.
             const physicalMemory = config?.ramLimit ?? arena.size;
-            // The page file's room the commit limit holds past the RAM: as large as the RAM,
-            // as Windows manages one, where the run does not say.
-            const pageFile = config?.pageFile ?? physicalMemory;
+            // The page file's room the commit limit holds past the RAM: twice the RAM where
+            // the run does not say (`runMemoryOf`).
+            const pageFile = config?.pageFile ?? 2 * physicalMemory;
             const modules = config?.modules ?? {
                 find: ()=>null, byBase: ()=>null, imagePath: ()=>'',
             };

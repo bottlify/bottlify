@@ -11,7 +11,7 @@ run's one memory, Cellar's (`createMemory`, `runMemoryOf` in `app.js`), its page
 account a 32-bit process's frames are taken from, the memory growing with what is given. Its
 `hot` is the bottle's RAM rounded up to a power of two, and the cache's budget beside it where the
 run asks no space (`cpu.space: false`, or a bottle past 2 GiB); its `limit`, the commit limit,
-is that and a page file as large where the disk has the room. The run's accounts lie in it too,
+is that and a page file twice as large, within what the disk has room for. The run's accounts lie in it too,
 and every worker the run attaches opens it.
 
 | Store | Where | What it holds | How it works |

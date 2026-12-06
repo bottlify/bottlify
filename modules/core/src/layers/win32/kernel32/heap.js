@@ -1291,7 +1291,7 @@ const viewPageProtection = (view, page)=>{
  * @property {number} [physicalMemory]  The machine's RAM as the program is told it: the
  *     run's limit on what it may be given; the arena's size where not given.
  * @property {number} [pageFile]  The page file's room: the commit limit is the RAM and it
- *     (the run's memory's `limit` past its `hot`); as large as the RAM where not given.
+ *     (the run's memory's `limit` past its `hot`); twice the RAM where not given.
  * @property {(from: number, to: number) => boolean} [back]  Makes the guest's memory hold
  *           [from, to) (`createHeapAllocator`'s); false where it cannot.
  * @property {(from: number, to: number) => void} [unback]  Gives back what holds the whole
@@ -1439,7 +1439,7 @@ export function createHeapFunctions(host){
         const total = host.physicalMemory ?? host.arena.size;
         const used = Math.max(0, host.arena.size - free);
         return { free, total, availPhys: Math.max(0, Math.min(total - used, free)),
-            pageFile: host.pageFile ?? total };
+            pageFile: host.pageFile ?? 2 * total };
     };
     /** The most the arena has had handed out at any GetProcessMemoryInfo. */
     let peakUsed = 0;
