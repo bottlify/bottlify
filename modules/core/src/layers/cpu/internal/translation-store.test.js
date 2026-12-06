@@ -252,3 +252,22 @@ test('a record put is framed into the body the cache reserves for it, no array o
         assert.deepEqual(store.getNow('big'), record);
         run.close();
     });
+
+test('a record read in place is handed its body\'s bytes, never copied out; one compressed is '
+    + 'inflated', async()=>{
+    const run = await runOn(null);
+    const store = createCacheTranslationStore(run, 'game');
+    // Bytes deflate does not shrink: kept as they are.
+    let seed = 1;
+    const record = new Uint8Array(4096).map(()=>(seed = seed * 1103515245 + 12345 >>> 0) >>> 24);
+    await store.put('plain', record);
+    await store.put('compressed', LARGE.slice());
+    const read = (/** @type {string} */ key)=>store.withRecord(key, bytes=>({
+        same: bytes.every((byte, i)=>byte === (key === 'plain' ? record : LARGE)[i]),
+        length: bytes.length, inPlace: bytes.buffer instanceof SharedArrayBuffer }));
+    assert.deepEqual(read('plain'), { same: true, length: record.length, inPlace: true });
+    assert.deepEqual(read('compressed'), { same: true, length: LARGE.length, inPlace: false });
+    assert.equal(store.withRecord('none', ()=>assert.fail('no record')), null);
+    assert.equal(store.stats().hits, 2);
+    run.close();
+});

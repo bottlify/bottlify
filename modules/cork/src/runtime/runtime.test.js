@@ -1144,6 +1144,57 @@ test('with a store, a second runtime takes its regions from the store; a changed
         assert.equal(store.size(), 6);
     });
 
+test('a batch module read in place is compiled inside the read: its bytes overwritten after it, '
+    + 'the stored region still runs', async()=>{
+    const { memoryTranslationStore } = await import('./cache.js');
+    const settle = ()=>new Promise(resolve=>setTimeout(resolve, 0));
+    const kept = memoryTranslationStore();
+    /** Bytes lent for a read and taken back after it, as a body of the run's cache may be.
+     * @param {Uint8Array} record */
+    const lent = record=>{
+        const bytes = record.slice();
+        setTimeout(()=>bytes.fill(0), 0);
+        return bytes;
+    };
+    let reads = 0;
+    const store = { ...kept,
+        get: async(/** @type {string} */ key)=>{
+            const record = await kept.get(key);
+            return record === null ? null : lent(record);
+        },
+        withRecord: (/** @type {string} */ key, /** @type {(record: Uint8Array) => any} */ read)=>
+            kept.withRecord?.(key, record=>{
+                reads++;
+                const bytes = record.slice();
+                try
+                {
+                    return read(bytes);
+                }
+                finally
+                {
+                    bytes.fill(0);
+                }
+            }) ?? null };
+    const first = machine({ store: kept, bundleId: 'test' });
+    first.write(CODE, COUNTDOWN);
+    first.setReg(4, 0x80000);
+    first.runtime.noteHot(CODE);
+    await first.runtime.translatePending();
+    await settle();
+    const second = machine({ store, bundleId: 'test' });
+    second.write(CODE, COUNTDOWN);
+    second.setReg(4, 0x80000);
+    second.runtime.noteHot(CODE);
+    await second.runtime.translatePending();
+    await settle();
+    await settle();
+    assert.equal(reads, 1, 'the batch module read in place');
+    assert.equal(second.runtime.diagnostics().cacheHits, 1, 'from the store');
+    const exit = second.runtime.run(second.runtime.entryOf(CODE), 1_000_000);
+    assert.equal(exit.kind, 'halt', 'the stored module runs');
+    assert.equal(second.reg(1), 0);
+});
+
 test('a runtime sharing a store instantiates the batch modules another compiled, and runs them '
     + 'as its own', async()=>{
     const { memoryTranslationStore } = await import('./cache.js');

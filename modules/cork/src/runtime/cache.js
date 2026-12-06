@@ -259,6 +259,11 @@ export function memoryTranslationStore(){
     const records = new Map();
     return {
         get: async key=>records.get(key) ?? null,
+        /** @template T @param {string} key @param {(record: Uint8Array) => T} read */
+        withRecord: (key, read)=>{
+            const record = records.get(key);
+            return record === undefined ? null : read(record);
+        },
         put: async(key, bytes)=>{
             records.set(key, bytes);
         },
