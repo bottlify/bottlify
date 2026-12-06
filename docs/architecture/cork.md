@@ -123,8 +123,9 @@ reads, which do not test their page, are not made to test from then on.
   than `leaveBatchBytes` (64 KiB) of wasm; otherwise
   the regions wanted are made again here, alone (`takesBatch`): one region taken with a batch of
   hundreds held all of them. A batch module is read where the store keeps it (`withRecord`) and
-  compiled inside that read, its bytes never copied out; one moved to the process's range is
-  moved in a copy of its own, since others read the same bytes. The processes of a run handed one store also share the batch modules they
+  compiled inside that read, its bytes never copied out - where the work is bounded (an executor
+  in a worker), off the thread a share at a call, read again as its compile starts; one moved
+  to the process's range is moved in a copy of its own, since others read the same bytes. The processes of a run handed one store also share the batch modules they
   compiled, in the engine's thread
   ([`shared-modules.js`](../../modules/cork/src/runtime/shared-modules.js)): a store hit whose
   module an earlier process compiled is instantiated without compiling its bytes again, and with

@@ -731,7 +731,7 @@ export function createStore(state){
      *
      * @template {Uint8Array | WebAssembly.Module} M
      * @param {M | null} module @param {number} wanted
-     * @param {(module: M) => Uint8Array | WebAssembly.Module | null} [keep]
+     * @param {(module: M) => import('./state.js').StoredModule | null} [keep]
      */
     const takeModule = (module, wanted, keep = kept=>kept)=>{
         if (module === null)
@@ -749,15 +749,34 @@ export function createStore(state){
      * A batch module compiled from its record where the store keeps it, inside the
      * read (`withRecord`): the bytes are not the runtime's past it. Others read them
      * there too, so one moved to this process's range (`atRange`) is moved in a copy.
-     * Null where the engine refuses it.
+     * Where the work here is bounded (`holding`) it is compiled off this thread a share
+     * at a call (`compileOn`), read again as its compile starts: the engine copies the
+     * bytes as it is asked. Null where the engine refuses it.
      *
-     * @param {string} key @param {Uint8Array} module
+     * @param {any} store @param {string} key @param {Uint8Array} module
+     * @returns {WebAssembly.Module | import('./state.js').Compiling | null}
      */
-    const compileStored = (key, module)=>{
+    const compileStored = (store, key, module)=>{
+        /** @param {Uint8Array} bytes */
+        const moved = bytes=>(rangeAt === 0 ? bytes : bytes.slice());
+        if (rt.holding())
+        {
+            return { length: module.length, start: async()=>{
+                const compiling = await store.withRecord(key, (/** @type {Uint8Array} */ record)=>{
+                    const bytes = moduleIn(record);
+                    return bytes === null ? null
+                        : atRange(moved(bytes), one=>WebAssembly.compile(one));
+                });
+                if (compiling === null)
+                {
+                    throw new Error('the store let the module go before it was compiled');
+                }
+                return compiling;
+            } };
+        }
         try
         {
-            const compiled = atRange(rangeAt === 0 ? module : module.slice(),
-                moved=>new WebAssembly.Module(moved));
+            const compiled = atRange(moved(module), one=>new WebAssembly.Module(one));
             rt.compiledBytes.set(compiled, module.length);
             rt.share(key, compiled, module.length);
             return compiled;
@@ -777,8 +796,8 @@ export function createStore(state){
      * @param {any} store @param {string} key @param {number} wanted
      * @param {(key: string) => Uint8Array | null | undefined | Promise<Uint8Array | null>}
      *     [bytes]
-     * @returns {Uint8Array | WebAssembly.Module | null | undefined
-     *     | Promise<Uint8Array | WebAssembly.Module | null>}
+     * @returns {import('./state.js').StoredModule | null | undefined
+     *     | Promise<import('./state.js').StoredModule | null>}
      */
     const storedModule = (store, key, wanted, bytes = name=>store.get(name))=>{
         const compiled = sharedModule(key);
@@ -789,7 +808,7 @@ export function createStore(state){
         if (typeof store.withRecord === 'function')
         {
             return store.withRecord(key, (/** @type {Uint8Array} */ record)=>takeModule(
-                moduleIn(record), wanted, module=>compileStored(key, module)));
+                moduleIn(record), wanted, module=>compileStored(store, key, module)));
         }
         const answer = bytes(key);
         return answer instanceof Promise
@@ -1113,7 +1132,7 @@ export function createStore(state){
      */
     const lookUpLater = (formed, store, answered, known)=>{
         // A batch module is read once for every record naming it.
-        /** @type {Map<string, Promise<Uint8Array | WebAssembly.Module | null>>} */
+        /** @type {Map<string, Promise<import('./state.js').StoredModule | null>>} */
         const modules = new Map();
         /** @param {string} key @param {number} wanted */
         const moduleOf = (key, wanted)=>{
