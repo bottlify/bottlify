@@ -5,9 +5,10 @@
  */
 
 /**
- * The corpus on translated code made for its process's range at 0 and given where the range
- * lies as it is instantiated (`placedLayout`): an address of the range that misses the place
- * reaches the case's own bytes. The same cases as `corpus-N.itest.js`, which judge the fixed layout.
+ * The corpus on translated code made for its process's range at 0 and given where the
+ * range lies as it is instantiated (`placedLayout`): an address of the range that misses
+ * the place reaches the case's own bytes. The same cases as `corpus-N.itest.js`, which
+ * judge the fixed layout.
  */
 
 import { testTranslatedCorpus } from '../testing/translated-corpus.js';
