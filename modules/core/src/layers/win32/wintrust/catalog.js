@@ -18,11 +18,9 @@
  */
 
 import { createDigestFor, OID } from '../crypto/signature.js';
-import { readSubject } from './subject.js';
-import { NO_ROOM } from '../kernel32/vfs.js';
+import { subjectOf } from './subject.js';
 
 const ERROR_INVALID_HANDLE = 6;
-const ERROR_NOT_ENOUGH_MEMORY = 8;
 const ERROR_INVALID_PARAMETER = 87;
 const ERROR_INSUFFICIENT_BUFFER = 122;
 const ERROR_NOT_FOUND = 1168;
@@ -36,31 +34,37 @@ const ADMIN_BASE = 0x5ca00000;
  * @property {import('../common/guest.js').Guest} guest
  * @property {(thread: any, code: number) => void} setLastErrorFor
  * @property {() => any} callerThread
- * @property {<T>(handle: number, use: (bytes: Uint8Array | null) => T) =>
- *     T | typeof NO_ROOM | Promise<T | typeof NO_ROOM>} withFileBytes
- *   `use` on the whole of the file a kernel32 handle is open on, in guest
- *   memory for the call (null for no such handle), or NO_ROOM where the heap
- *   has none for it.
+ * @property {<T>(handle: number,
+ *     use: (file: import('./subject.js').SubjectFile | null) => T | Promise<T>) => T | Promise<T>}
+ *     withSubjectFile
+ *   `use` on the file a kernel32 handle is open on, read as a subject reads
+ *   it (null for no such handle), the file let go once `use` has settled.
  */
 
 /**
- * The digest a catalog lists `bytes` by.
+ * The digest a catalog lists a file by: a signed form's own, else the
+ * whole file's, streamed as CryptCATAdminCalcHashFromFileHandle reads it.
  *
- * @param {Uint8Array} bytes @param {string} oid
+ * @param {import('./subject.js').SubjectFile} file @param {string} oid
+ * @returns {Uint8Array | null | Promise<Uint8Array | null>}
  */
-export function catalogHash(bytes, oid){
-    const subject = readSubject(bytes);
-    if (subject)
-    {
-        return subject.digest(oid);
-    }
-    const digest = createDigestFor(oid);
-    if (!digest)
-    {
-        return null;
-    }
-    digest.update(bytes);
-    return digest.digest();
+export function catalogHash(file, oid){
+    /** @param {import('./subject.js').Subject | null} subject */
+    const hashed = subject=>{
+        if (subject)
+        {
+            return subject.digest(oid);
+        }
+        const digest = createDigestFor(oid);
+        if (!digest)
+        {
+            return null;
+        }
+        const fed = file.hash(digest, 0, file.size);
+        return fed instanceof Promise ? fed.then(()=>digest.digest()) : digest.digest();
+    };
+    const subject = subjectOf(file);
+    return subject instanceof Promise ? subject.then(hashed) : hashed(subject);
 }
 
 /** @param {CatalogHost} host */
@@ -111,13 +115,8 @@ export function createCatalogFunctions(host){
             guest.set32(sizeAt, length);
             return fail(ERROR_INSUFFICIENT_BUFFER);
         }
-        /** @param {Uint8Array | null} bytes */
-        const finish = bytes=>{
-            if (!bytes)
-            {
-                return fail(ERROR_INVALID_HANDLE);
-            }
-            const hash = catalogHash(bytes, oid);
+        /** @param {Uint8Array | null} hash */
+        const written = hash=>{
             if (!hash)
             {
                 return fail(NTE_BAD_ALGID);
@@ -126,10 +125,14 @@ export function createCatalogFunctions(host){
             guest.set32(sizeAt, hash.length);
             return 1;
         };
-        /** @param {number | typeof NO_ROOM} answer */
-        const done = answer=>(answer === NO_ROOM ? fail(ERROR_NOT_ENOUGH_MEMORY) : answer);
-        const answer = host.withFileBytes(file, finish);
-        return answer instanceof Promise ? answer.then(done) : done(answer);
+        return host.withSubjectFile(file, subject=>{
+            if (!subject)
+            {
+                return fail(ERROR_INVALID_HANDLE);
+            }
+            const hash = catalogHash(subject, oid);
+            return hash instanceof Promise ? hash.then(written) : written(hash);
+        });
     };
 
     /** @param {number} code */

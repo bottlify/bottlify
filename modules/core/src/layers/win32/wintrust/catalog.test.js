@@ -13,6 +13,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
 import { catalogHash, createCatalogFunctions } from './catalog.js';
+import { bytesFile } from './subject.js';
 import { createSha1 } from '../crypto/digest.js';
 import { OID } from '../crypto/signature.js';
 import { buildExe } from '../../../../../../tools/fixtures/make-pe.mjs';
@@ -33,7 +34,7 @@ function machine(files, pointerSize = 4){
                 lastError = code;
             },
             callerThread: ()=>({}),
-            withFileBytes: (handle, use)=>use(files[handle] ?? null),
+            withSubjectFile: (handle, use)=>use(files[handle] ? bytesFile(files[handle]) : null),
         })));
     return { memory, view, fns, error: ()=>lastError };
 }
@@ -53,7 +54,7 @@ test('a plain file is listed by the hash of all of it, a PE image by its Authent
 
     assert.equal(fns.CryptCATAdminCalcHashFromFileHandle.handler([8, 0x100, 0x200, 0]), 1);
     assert.deepEqual([...memory.subarray(0x200, 0x214)],
-        [...(catalogHash(image, OID.SHA1) ?? [])]);
+        [.../** @type {Uint8Array} */ (catalogHash(bytesFile(image), OID.SHA1))]);
     const flat = createSha1();
     flat.update(image);
     assert.notDeepEqual([...memory.subarray(0x200, 0x214)], [...flat.digest()],

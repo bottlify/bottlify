@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { TRUST, verifyAuthenticode } from './authenticode.js';
+import { readSubject } from './subject.js';
 import { parseCertificate } from '../crypto/x509.js';
 import { ext, makeCertificate, OIDS } from '../crypto/pki.test.js';
 import {
@@ -16,7 +17,7 @@ import {
 const chain = certificates();
 const roots = [parseCertificate(chain.root)];
 /** @param {Uint8Array} bytes @param {Partial<import('./authenticode.js').TrustOptions>} [more] */
-const verify = (bytes, more)=>verifyAuthenticode(bytes, { roots, now: NOW, ...more });
+const verify = (bytes, more)=>verifyAuthenticode(readSubject(bytes), { roots, now: NOW, ...more });
 
 test('a timestamped cabinet whose chains end at a trusted root is trusted', ()=>{
     assert.equal(verify(signedCabinet()), TRUST.OK);

@@ -18,7 +18,7 @@ import assert from 'node:assert/strict';
 import { createEntry, createRoot, nameKey, serializeCompoundFile } from '../ole32/cfb.js';
 import { parseGuid } from '../../../system/guid.js';
 import { createSha1 } from '../crypto/digest.js';
-import { msiSubject, readSubject } from './subject.js';
+import { bytesFile, msiSubject, readSubject } from './subject.js';
 
 const SHA1 = '1.3.14.3.2.26';
 const ROOT_CLASS = '{000C1084-0000-0000-C000-000000000046}';
@@ -52,7 +52,7 @@ function database(){
 test('an installer database digests its streams by their names\' bytes, classes after', async()=>{
     const bytes = database();
     assert.equal(readSubject(bytes), null, 'neither a cabinet nor an image');
-    const subject = await msiSubject(bytes);
+    const subject = await msiSubject(bytesFile(bytes));
     assert.ok(subject);
     assert.equal(subject.form, 'msi');
     assert.deepEqual([...subject.signature ?? []], [0x30, 0x00], 'the signature stream');
@@ -65,13 +65,14 @@ test('an installer database digests its streams by their names\' bytes, classes 
     {
         expected.update(piece);
     }
-    assert.deepEqual([...subject.digest(SHA1) ?? []], [...expected.digest()]);
-    assert.equal(subject.digest('1.2.3.4'), null, 'an algorithm not known');
+    assert.deepEqual([...await subject.digest(SHA1) ?? []], [...expected.digest()]);
+    assert.equal(await subject.digest('1.2.3.4'), null, 'an algorithm not known');
 });
 
 test('bytes that are no compound file are no installer database', async()=>{
-    assert.equal(await msiSubject(new Uint8Array(0)), null);
-    assert.equal(await msiSubject(Uint8Array.of(0xd0, 0xcf, 0x11, 0xe0, 0, 0, 0, 0, 1)), null);
+    assert.equal(await msiSubject(bytesFile(new Uint8Array(0))), null);
+    assert.equal(await msiSubject(bytesFile(Uint8Array.of(0xd0, 0xcf, 0x11, 0xe0, 0, 0, 0, 0,
+        1))), null);
 });
 
 test('a database signed with its metadata digests that first, and a changed entry fails', async()=>{
@@ -128,7 +129,7 @@ test('a database signed with its metadata digests that first, and a changed entr
         prehash.update(piece);
     }
     const extended = prehash.digest();
-    const subject = await msiSubject(build(extended));
+    const subject = await msiSubject(bytesFile(build(extended)));
     const expected = createSha1();
     for (const piece of [extended, bytesOf(2, 20), bytesOf(1, 10), bytesOf(4, 40),
         /** @type {Uint8Array} */ (parseGuid(INNER_CLASS)),
@@ -136,9 +137,9 @@ test('a database signed with its metadata digests that first, and a changed entr
     {
         expected.update(piece);
     }
-    assert.deepEqual([...subject?.digest(SHA1) ?? []], [...expected.digest()]);
+    assert.deepEqual([...await subject?.digest(SHA1) ?? []], [...expected.digest()]);
 
-    const touched = await msiSubject(build(extended, 0x01d2_0000_1234_5679n));
-    assert.deepEqual([...touched?.digest(SHA1) ?? [1]], [],
+    const touched = await msiSubject(bytesFile(build(extended, 0x01d2_0000_1234_5679n)));
+    assert.deepEqual([...await touched?.digest(SHA1) ?? [1]], [],
         'a storage whose times changed since it was signed digests to nothing');
 });

@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guestOver, heapOver, readIntoPieces } from '../common/guest.fixture.js';
+import { guestOver, readIntoPieces } from '../common/guest.fixture.js';
 import { createWintrustFunctions } from './functions.js';
 import { certificates, NOW, SIGNED, signedCabinet } from './fixtures.test.js';
 import { argBytesOf } from '../../../system/signature.js';
@@ -42,8 +42,8 @@ function machine(options = {}){
     const view = new DataView(memory.buffer);
     /** @type {Map<string, Uint8Array>} */
     const files = new Map();
-    /** Where a file judged or hashed is read. */
-    const fileHeap = heapOver(0x100000, memory.length);
+    /** The longest range read off the volume as one array, and how many were read. */
+    const reads = { largest: 0, count: 0 };
     /** @type {Map<number, { type: string, object: any }>} */
     const handles = new Map();
     let nextHandle = 0x100;
@@ -62,13 +62,16 @@ function machine(options = {}){
             stat: (/** @type {string} */ path)=>(files.has(path.toLowerCase())
                 ? { size: files.get(path.toLowerCase())?.length, isDirectory: false } : null),
             open: (/** @type {string} */ path)=>({ path: path.toLowerCase() }),
-            read: ()=>{
-                throw new Error('a whole-file copy');
+            /** @param {{ path: string }} node @param {number} offset @param {number} length */
+            read(node, offset, length){
+                reads.largest = Math.max(reads.largest, length);
+                reads.count++;
+                return /** @type {Uint8Array} */ (files.get(node.path)).slice(offset,
+                    offset + length);
             },
             readInto: readIntoPieces(node=>/** @type {Uint8Array} */ (files.get(node.path))),
             close: ()=>{},
         }),
-        heap: fileHeap,
         fullPath: path=>path,
         handles: {
             open(type, object){
@@ -125,7 +128,7 @@ function machine(options = {}){
     };
 
     return {
-        fns, memory, view, file, verify, action, data, divergences, freed, fileHeap, handles,
+        fns, memory, view, file, verify, action, data, divergences, freed, reads, handles,
         lastError: ()=>lastError,
         setLastError: (/** @type {number} */ code)=>{
             lastError = code;
@@ -173,39 +176,31 @@ test('an empty file is a form no provider knows, an unsigned cabinet has no sign
     assert.equal(m.verify('C:\\missing.cab'), CRYPT_E_FILE_ERROR);
 });
 
-test('a file past a mebibyte is judged in the program heap and let go, or refused for no room',
-    ()=>{
-        // Windows maps the file it judges into the process; an array of the
-        // file's size beside the guest's memory was a copy of it.
+test('a signed file past a mebibyte is judged as its headers, its signature and a streamed digest',
+    async()=>{
+        // Windows' SIPs read the headers and the signature and hash the rest
+        // as a stream: a signed installer of hundreds of megabytes is judged
+        // in a bottle smaller than it. Reading it whole was a copy its size.
         const m = machine({ roots: [chain.root] });
-        const large = Uint8Array.from({ length: (1 << 20) + 300 }, (_, at)=>at * 31 & 0xff);
-        m.file('C:\\large.bin', large);
-        let allocated = 0;
-        const { allocate } = m.fileHeap;
-        m.fileHeap.allocate = bytes=>(allocated = allocate(bytes));
-        assert.equal(m.verify('C:\\large.bin'), TRUST_E_SUBJECT_FORM_UNKNOWN);
-        assert.deepEqual(m.memory.subarray(allocated, allocated + large.length), large,
-            'the file was read into a block of the heap');
-        assert.equal(m.fileHeap.live.size, 0, 'and let go once judged');
-        m.fileHeap.allocate = ()=>0;
-        assert.equal(m.verify('C:\\large.bin'), 8);
-        assert.equal(m.lastError(), 8, 'ERROR_NOT_ENOUGH_MEMORY');
+        const large = signedCabinet({ bodyBytes: (1 << 20) + 300 });
+        m.file('C:\\large.cab', large);
+        assert.equal(await m.verify('C:\\large.cab'), 0, 'trusted');
+        assert.ok(m.reads.largest <= 64 << 10,
+            `no range longer than the headers' window read whole (${m.reads.largest})`);
 
-        // The catalog administrator hashes it the same way.
-        m.fileHeap.allocate = bytes=>(allocated = allocate(bytes));
-        allocated = 0;
+        // The catalog administrator hashes a file the same way.
+        const plain = Uint8Array.from({ length: (1 << 20) + 300 }, (_, at)=>at * 31 & 0xff);
+        m.file('C:\\large.bin', plain);
+        m.reads.largest = 0;
         const FILE = 0x40;
         m.handles.set(FILE, { type: 'file', object: { path: 'c:\\large.bin' } });
         m.view.setUint32(0x500, 20, true);
-        assert.equal(m.fns.CryptCATAdminCalcHashFromFileHandle.handler([FILE, 0x500, 0x600, 0]), 1);
+        assert.equal(await m.fns.CryptCATAdminCalcHashFromFileHandle.handler([FILE, 0x500, 0x600,
+            0]), 1);
         const digest = createSha1();
-        digest.update(large);
+        digest.update(plain);
         assert.deepEqual([...m.memory.subarray(0x600, 0x614)], [...digest.digest()]);
-        assert.notEqual(allocated, 0, 'read into the heap');
-        assert.equal(m.fileHeap.live.size, 0);
-        m.fileHeap.allocate = ()=>0;
-        assert.equal(m.fns.CryptCATAdminCalcHashFromFileHandle.handler([FILE, 0x500, 0x600, 0]), 0);
-        assert.equal(m.lastError(), 8);
+        assert.ok(m.reads.largest <= 64 << 10, `streamed (${m.reads.largest})`);
     });
 
 test('WTD_STATEACTION_VERIFY hands back state that WTD_STATEACTION_CLOSE frees', ()=>{

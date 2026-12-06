@@ -19,9 +19,9 @@ import { DerError } from '../crypto/der.js';
 import { parseCertificate } from '../crypto/x509.js';
 import { TRUST, verifyAuthenticode } from './authenticode.js';
 import { defaultTrustedRoots } from './roots.js';
-import { msiSubject, readSubject } from './subject.js';
+import { msiSubject, subjectOf } from './subject.js';
 import { fromBase64 } from '../../../system/base64.js';
-import { NO_ROOM, withFile } from '../kernel32/vfs.js';
+import { readInOrder } from '../kernel32/vfs.js';
 
 /**
  * How far a name a program hands these is read: whole, as Windows reads it, up to
@@ -40,7 +40,6 @@ const TRUST_E_PROVIDER_UNKNOWN = 0x800b0001;
 const CRYPT_E_FILE_ERROR = 0x80092003;
 const ERROR_INVALID_PARAMETER = 87;
 const ERROR_FILE_NOT_FOUND = 2;
-const ERROR_NOT_ENOUGH_MEMORY = 8;
 
 /** WINTRUST_DATA's fields that matter here, by offset. */
 const WTD = Object.freeze({
@@ -77,8 +76,6 @@ const PROVIDER_CERT_SIZE = 60;
  * @property {(thread: any, code: number) => void} setLastErrorFor
  * @property {() => any} callerThread
  * @property {FileSystem} files
- * @property {import('../kernel32/vfs.js').ProgramMemory['heap']} heap  Where a file
- *     judged or hashed is read, as Windows reads it into the process.
  * @property {(path: string) => string} fullPath
  * @property {{ open: (type: string, object: any) => number,
  *              resolve: (handle: number, type?: string) => any,
@@ -278,15 +275,47 @@ export function createWintrustFunctions(host){
     };
 
     /**
-     * `use` on the whole file, read where the volume holds it or into the
-     * heap and let go once `use` is done (null when it cannot be read), or
-     * NO_ROOM.
+     * `use` on a file of the volume as a subject reads it, as Windows' SIPs
+     * read one: its headers and signature as ranges, its digest streamed in
+     * order where the volume holds it - never the file whole. Null to `use`
+     * for a file that cannot be opened; the file let go once `use` settles.
      *
      * @template T
-     * @param {string} path @param {(bytes: Uint8Array | null) => T} use
-     * @returns {T | typeof NO_ROOM | Promise<T | typeof NO_ROOM>}
+     * @param {string} path
+     * @param {(file: import('./subject.js').SubjectFile | null) => T | Promise<T>} use
+     * @returns {T | Promise<T>}
      */
-    const withWhole = (path, use)=>withFile(host.files, host, path, use) ?? use(null);
+    const withSubjectFile = (path, use)=>{
+        const stat = host.files.stat(path);
+        const node = stat && !stat.isDirectory ? host.files.open(path, { read: true }) : null;
+        if (!stat || !node)
+        {
+            return use(null);
+        }
+        const files = host.files;
+        /** @type {import('./subject.js').SubjectFile} */
+        const file = {
+            size: stat.size,
+            read: (offset, length)=>files.read(node, offset, length),
+            hash: (digest, start, end)=>readInOrder(files, node, start, end - start,
+                bytes=>digest.update(bytes)),
+        };
+        let used;
+        try
+        {
+            used = use(file);
+        }
+        catch (e){
+            files.close(node);
+            throw e;
+        }
+        if (used instanceof Promise)
+        {
+            return used.finally(()=>files.close(node));
+        }
+        files.close(node);
+        return used;
+    };
 
     /**
      * The last error is the answer on every verification, as Wine's
@@ -347,21 +376,11 @@ export function createWintrustFunctions(host){
             return answer(ERROR_INVALID_PARAMETER);
         }
         const flags = guest.u32(data + WTD.PROVIDER_FLAGS);
-        /** @param {Uint8Array | null} bytes @param {import('./subject.js').Subject | null} subject */
-        const verdict = (bytes, subject)=>{
-            /** @type {Uint8Array[]} */
-            let chain = [];
-            let judgedAt = host.now();
-            const code = bytes ? verifyAuthenticode(bytes, {
-                roots: roots(),
-                now: host.now(),
-                hashOnly: (flags & WTD_HASH_ONLY_FLAG) !== 0,
-                lifetime: (flags & WTD_LIFETIME_SIGNING_FLAG) !== 0,
-                signerChain: (found, time)=>{
-                    chain = found;
-                    judgedAt = time;
-                },
-            }, subject) : CRYPT_E_FILE_ERROR;
+        /** @type {Uint8Array[]} */
+        let chain = [];
+        let judgedAt = host.now();
+        /** @param {number} code */
+        const verdict = code=>{
             if (state === WTD_STATEACTION_VERIFY)
             {
                 const provider = layProvider(chain, judgedAt, data, code);
@@ -370,25 +389,45 @@ export function createWintrustFunctions(host){
             }
             return answer(code);
         };
-        /**
-         * A cabinet or a PE image judged at once; an installer database once
-         * its streams are read.
-         *
-         * @param {Uint8Array | null} bytes
-         */
-        const judge = bytes=>{
-            const subject = bytes ? readSubject(bytes) : null;
-            return bytes && !subject && bytes[0] === 0xd0 && bytes[1] === 0xcf
-                ? msiSubject(bytes).then(database=>verdict(bytes, database))
-                : verdict(bytes, subject);
+        /** @param {import('./subject.js').Subject | null} subject */
+        const verified = subject=>{
+            const code = verifyAuthenticode(subject, {
+                roots: roots(),
+                now: host.now(),
+                hashOnly: (flags & WTD_HASH_ONLY_FLAG) !== 0,
+                lifetime: (flags & WTD_LIFETIME_SIGNING_FLAG) !== 0,
+                signerChain: (found, time)=>{
+                    chain = found;
+                    judgedAt = time;
+                },
+            });
+            return code instanceof Promise ? code.then(verdict) : verdict(code);
         };
-        /** @param {number | typeof NO_ROOM} code */
-        const judged = code=>(code === NO_ROOM ? answer(ERROR_NOT_ENOUGH_MEMORY) : code);
-        // A judgement that waits (an installer database's streams) is settled
-        // before its block is let go: one answer, or a promise of one.
-        const code = /** @type {number | typeof NO_ROOM | Promise<number | typeof NO_ROOM>} */ (
-            withWhole(host.fullPath(guest.wstr(pathPointer, WHOLE_NAME * 2)), judge));
-        return code instanceof Promise ? code.then(judged) : judged(code);
+        /**
+         * A cabinet or a PE image as its headers say; else an installer
+         * database, once its directory is read.
+         *
+         * @param {import('./subject.js').SubjectFile | null} opened
+         * @returns {number | Promise<number>}
+         */
+        const judge = opened=>{
+            if (!opened)
+            {
+                return verdict(CRYPT_E_FILE_ERROR);
+            }
+            /** @param {import('./subject.js').Subject | null} subject */
+            const formed = subject=>{
+                if (subject)
+                {
+                    return verified(subject);
+                }
+                const database = msiSubject(opened);
+                return database instanceof Promise ? database.then(verified) : verified(database);
+            };
+            const subject = subjectOf(opened);
+            return subject instanceof Promise ? subject.then(formed) : formed(subject);
+        };
+        return withSubjectFile(host.fullPath(guest.wstr(pathPointer, WHOLE_NAME * 2)), judge);
     };
 
     /**
@@ -408,7 +447,7 @@ export function createWintrustFunctions(host){
     return {
         // The catalog administrator hashes the file a handle is open on.
         ...createCatalogFunctions({ ...host,
-            withFileBytes: (handle, use)=>{
+            withSubjectFile: (handle, use)=>{
                 let file;
                 try
                 {
@@ -417,7 +456,7 @@ export function createWintrustFunctions(host){
                 catch {
                     return use(null);
                 }
-                return file?.path ? withWhole(file.path, use) : use(null);
+                return file?.path ? withSubjectFile(file.path, use) : use(null);
             } }),
         WinVerifyTrust: {
             sig: 'LONG WinVerifyTrust(HWND hwnd, GUID *pgActionID, LPVOID pWVTData)',

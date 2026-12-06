@@ -5664,7 +5664,6 @@ export function createWin32Module(){
                 // a program asks, or Microsoft's root when it is not configured.
                 'WINTRUST.dll': ()=>createWintrustFunctions({
                     guest,
-                    heap,
                     setLastErrorFor: setErrorOn,
                     callerThread: ()=>bridge.callerThread(),
                     files: volume,

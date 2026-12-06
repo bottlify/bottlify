@@ -142,12 +142,12 @@ const sha1 = parts=>{
 
 /**
  * A cabinet whose header reserves the twenty bytes that locate a signature,
- * signed over the ranges the signature covers.
+ * signed over the ranges the signature covers; `bodyBytes` of body after its header.
  *
- * @param {SignOptions & { unsigned?: boolean }} [options]
+ * @param {SignOptions & { unsigned?: boolean, bodyBytes?: number }} [options]
  */
 export function signedCabinet(options = {}){
-    const body = new Uint8Array(200).map((_, i)=>(i * 7 + 3) & 0xff);
+    const body = new Uint8Array(options.bodyBytes ?? 200).map((_, i)=>(i * 7 + 3) & 0xff);
     const size = 60 + body.length;
     const cab = new Uint8Array(size);
     const view = new DataView(cab.buffer);
