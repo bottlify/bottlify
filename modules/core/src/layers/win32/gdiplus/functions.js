@@ -47,8 +47,8 @@ const UnsupportedGdiplusVersion = 17;
  * @property {(bytes: number) => number} allocate  zero when none is left
  * @property {(address: number) => void} free
  * @property {(api: string, detail: string, kind?: string) => void} [divergence]
- * @property {(path: string) => Promise<Uint8Array | null> | Uint8Array | null} [readFile]
- *     a file of the volume, whole; null for none
+ * @property {import('./image.js').ImageHost['withFile']} [withFile]
+ *     `use` on a file of the volume read into the process (`vfs.js` withFile); null for none
  * @property {(path: string, bytes: Uint8Array) => boolean} [writeFile]  a file of the
  *     volume made or replaced whole; false where it could not be
  * @property {(name: string, args: number[]) => number} [gdi32]  a GDI32 export, called

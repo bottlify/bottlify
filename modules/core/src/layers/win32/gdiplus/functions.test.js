@@ -6,9 +6,12 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, heapOver, piecesVolume } from '../common/guest.fixture.js';
 import { createGdiplusFunctions } from './functions.js';
 import { encodePng } from '../user32/png.fixture.js';
+import { encodeBmp } from './codecs.js';
+import { fontWithNames } from '../gdi32/faces.test.js';
+import { NO_ROOM, withFile } from '../kernel32/vfs.js';
 
 const Ok = 0;
 const InvalidParameter = 2;
@@ -19,17 +22,28 @@ const PixelFormat32bppARGB = 0x26200a;
 const PixelFormat24bppRGB = 0x21808;
 const PixelFormat8bppIndexed = 0x30803;
 
-/** @param {4 | 8} [pointerSize] @param {Record<string, any>} [more] */
-function machine(pointerSize = 4, more = {}){
-    const memory = new Uint8Array(0x20000);
+/**
+ * GDI+ over 8 MiB of guest memory; `files` are the volume's, read into a
+ * heap of their own above the objects' (`fileHeap`), which has room while
+ * `room.left` says so.
+ *
+ * @param {4 | 8} [pointerSize] @param {Record<string, any>} [more]
+ * @param {Record<string, Uint8Array>} [files]
+ */
+function machine(pointerSize = 4, more = {}, files = {}){
+    const memory = new Uint8Array(8 << 20);
     const view = new DataView(memory.buffer);
     let heap = 0x10000;
     /** @type {string[]} */
     const said = [];
     /** @type {number[]} */
     const freed = [];
+    const guest = guestOver(memory, pointerSize);
+    const volume = piecesVolume(files);
+    const fileHeap = heapOver(4 << 20, 8 << 20);
+    const room = { left: true };
     const fns = createGdiplusFunctions({
-        guest: guestOver(memory, pointerSize),
+        guest,
         allocate: bytes=>{
             const at = heap;
             heap += Math.ceil(bytes / 16) * 16;
@@ -37,9 +51,11 @@ function machine(pointerSize = 4, more = {}){
         },
         free: address=>freed.push(address),
         divergence: api=>said.push(api),
+        withFile: (path, use)=>(room.left ? withFile(volume, { heap: fileHeap, guest }, path, use)
+            : NO_ROOM),
         ...more,
     });
-    return { memory, view, fns, said, freed };
+    return { memory, view, fns, said, freed, volume, fileHeap, room };
 }
 
 test('GdiplusStartup takes versions 1 and 2 and hands a token', async()=>{
@@ -194,9 +210,7 @@ test('GdipCreateBitmapFromFile decodes the file\'s image; a file not there or'
     const png = encodePng({ width: 2, height: 1, read: x=>(x === 0 ? 0xff0000 : 0x0000ff) });
     /** @type {Record<string, Uint8Array>} */
     const files = { 'C:\\logo.png': png, 'C:\\text.txt': new TextEncoder().encode('no image') };
-    const { memory, view, fns } = machine(4, {
-        readFile: (/** @type {string} */ path)=>files[path] ?? null,
-    });
+    const { memory, view, fns } = machine(4, {}, files);
     /** @param {string} text */
     const put = text=>{
         [...text].forEach((c, i)=>view.setUint16(0x100 + i * 2, c.charCodeAt(0), true));
@@ -226,6 +240,49 @@ test('GdipCreateBitmapFromFile decodes the file\'s image; a file not there or'
     assert.equal(await fns.GdipCreateBitmapFromFile.handler([put('C:\\text.txt'), 0x300]),
         13, 'UnknownImageFormat');
 });
+
+test('an image file the volume holds in pieces is decoded in the process\'s heap, then let go',
+    async()=>{
+        // GDI+ reads the file into the process; no copy of it is made on the side.
+        const width = 512;
+        const height = 700;
+        const bmp = encodeBmp({ width, height, bpp: 24, palette: [], alpha: false,
+            rows: Array.from({ length: height }, (_, y)=>new Uint8Array(width * 3).fill(y))
+        });
+        assert.ok(bmp.length > 1 << 20);
+        const { view, fns, volume, fileHeap, room } = machine(4, {}, { 'C:\\large.bmp': bmp });
+        [...'C:\\large.bmp\0'].forEach((c, i)=>view.setUint16(0x100 + i * 2, c.charCodeAt(0),
+            true));
+        room.left = false;
+        assert.equal(await fns.GdipLoadImageFromFile.handler([0x100, 0x300]), 3,
+            'OutOfMemory where the heap has no room for the file');
+        room.left = true;
+        assert.equal(await fns.GdipLoadImageFromFile.handler([0x100, 0x300]), Ok);
+        assert.equal(fns.GdipGetImageHeight.handler([view.getUint32(0x300, true), 0x308]), Ok);
+        assert.equal(view.getUint32(0x308, true), height);
+        assert.equal(fileHeap.live.size, 0, 'the file\'s block freed once decoded');
+        assert.equal(volume.opened.size, 0);
+    });
+
+test('a private font file the volume holds in pieces is read for its names, then let go',
+    async()=>{
+        const font = new Uint8Array((1 << 20) + 100);
+        font.set(fontWithNames([[3, 0x409, 'Trajan Pro']]));
+        const { view, fns, volume, fileHeap, room } = machine(4, {}, { 'C:\\title.ttf': font });
+        [...'C:\\title.ttf\0'].forEach((c, i)=>view.setUint16(0x100 + i * 2, c.charCodeAt(0),
+            true));
+        assert.equal(await fns.GdipNewPrivateFontCollection.handler([0x300]), Ok);
+        const collection = view.getUint32(0x300, true);
+        room.left = false;
+        assert.equal(await fns.GdipPrivateAddFontFile.handler([collection, 0x100]), 3,
+            'OutOfMemory where the heap has no room for the file');
+        room.left = true;
+        assert.equal(await fns.GdipPrivateAddFontFile.handler([collection, 0x100]), Ok);
+        assert.equal(fns.GdipGetFontCollectionFamilyCount.handler([collection, 0x304]), Ok);
+        assert.equal(view.getUint32(0x304, true), 1);
+        assert.equal(fileHeap.live.size, 0, 'nothing of the file kept');
+        assert.equal(volume.opened.size, 0);
+    });
 
 test('a window\'s graphics, and GDI\'s halftone palette, as WinForms paints a control', ()=>{
     /** @type {string[]} */

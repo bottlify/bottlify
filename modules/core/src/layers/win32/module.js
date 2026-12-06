@@ -5171,7 +5171,7 @@ export function createWin32Module(){
                 'gdiplus.dll': ()=>createGdiplusFunctions({ guest,
                     allocate: bytes=>allocator.allocate(bytes),
                     free: address=>allocator.free(wholeAddress(address)),
-                    readFile: readVolumeFile,
+                    withFile: withVolumeFile,
                     writeFile: (path, bytes)=>{
                         const node = volume.open(path,
                             { read: false, write: true, create: true, truncate: true });
