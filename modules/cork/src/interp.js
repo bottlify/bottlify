@@ -15,7 +15,7 @@
  * instruction named.
  */
 
-import { deltaOf } from '@bottlify/cellar';
+import { FRAME_OUT, FRAME_TRIMMED, deltaOf } from '@bottlify/cellar';
 import { decode } from './decode/decoder.js';
 import { Fault, Unsupported, createState, evaluate, operandAddress } from './ir.js';
 import { ZF } from './decode/table.js';
@@ -340,7 +340,8 @@ export class BlockMemory {
      * @param {WebAssembly.Memory} memory
      * @param {import('../../core/src/layers/cpu/engine.js').StateLayout} layout
      * @param {((address: number, size: number) => void) | null} onCodeWrite
-     * @param {{ faultEip: number }} owner  the state whose instruction a fault names
+     * @param {{ faultEip: number, frameAway?: ((frame: number) => boolean) | null }} owner
+     *     the state whose instruction a fault names, and who faults a frame in
      */
     constructor(memory, layout, onCodeWrite, owner){
         this.memory = memory;
@@ -466,7 +467,25 @@ export class BlockMemory {
      * @param {number} address
      */
     place(address){
-        return (address + deltaOf(this.frames[address >>> Tables.MMU_SHIFT])) >>> 0;
+        const entry = this.frames[address >>> Tables.MMU_SHIFT];
+        return (address + deltaOf((entry & (FRAME_OUT | FRAME_TRIMMED)) === 0 ? entry
+            : this.faultFrameIn(address))) >>> 0;
+    }
+
+    /**
+     * The entry of `address`'s frame, paged out or trimmed, once the host faulted
+     * it in (`frameAway`, the owner's); the access's fault where it did not.
+     *
+     * @param {number} address
+     */
+    faultFrameIn(address){
+        if (this.owner.frameAway?.(address >>> Tables.MMU_SHIFT) !== true)
+        {
+            throw Object.assign(new Fault(13, this.owner.faultEip), { address, write: false });
+        }
+        // Faulted in, the frame may lie past where this thread's views end.
+        this.fit();
+        return this.frames[address >>> Tables.MMU_SHIFT];
     }
 
     /**
@@ -995,6 +1014,13 @@ class BlockState {
         this.ports = ports;
         // The instruction's own address, kept by `interpret` for a fault's EIP.
         this.faultEip = 0;
+        /**
+         * The host's answer to a frame paged out or trimmed (Cellar's frames): true
+         * once it is in, false for the access's fault.
+         *
+         * @type {((frame: number) => boolean) | null}
+         */
+        this.frameAway = null;
         this.view = view;
         this.layout = layout;
         // The x87 registers are one f64 every sixteen bytes in the block, which

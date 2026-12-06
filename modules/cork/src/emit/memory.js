@@ -28,7 +28,8 @@ import { FAR as FAR_SPACE, Tables, farBase, windowBits, wrappedAddress }
 
 export { wrappedAddress };
 import { PageFlag, STORE_FLAGS } from '../runtime/pages.js';
-import { FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_SEAM } from '@bottlify/cellar';
+import { FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED }
+    from '@bottlify/cellar';
 import { I32, I64 } from './flags.js';
 import { Exit, Local } from './region.js';
 import { atTables, codeRangesAt, mmuAt, offsetPast, pageFlagsAt } from './bases.js';
@@ -364,7 +365,8 @@ export function checkAccess(e, size, { counted = true, store = false, window = f
 /**
  * The frame's entry for an access of `size` bytes at `addr`, loaded once and
  * armed for it (`roadmap/mmu.md`): where its bits are down, the delta itself.
- * CHECK sends a read (`testPages`) to its pages' flags - a closed one faults;
+ * A frame paged out or trimmed faults, for the host to fault it in; CHECK
+ * sends a read (`testPages`) to its pages' flags - a closed one faults;
  * SEAM sends an access across the frame's end to the interpreter where the next
  * frame lies elsewhere (`seamExit`); either way the delta is the entry less them.
  *
@@ -378,6 +380,8 @@ function takeFrameEntry(e, size, counted, testPages){
         .load('i32', { offset: frames.at }).localTee(entry)
         .i32const(FRAME_CHECK | FRAME_SEAM).op(I32.and);
     e.openGuard('frameBits', EMPTY);
+    // A frame paged out or trimmed is no place to read: the host faults it in. Both come
+    // with CHECK, so a read's page test takes them in its one fault.
     if (testPages)
     {
         b.localGet(entry).i32const(FRAME_CHECK).op(I32.and);
@@ -390,9 +394,17 @@ function takeFrameEntry(e, size, counted, testPages){
             loadFlags(e, pageFlagsAt(e.layout), 'i32_8u').op(I32.or);
         }
         b.i32const(PageFlag.INACCESSIBLE).op(I32.and);
+        b.localGet(entry).i32const(FRAME_OUT | FRAME_TRIMMED).op(I32.and).op(I32.or);
         e.openGuard('closedFramePage', EMPTY);
         faultHere(e, counted);
         e.close();
+        e.close();
+    }
+    else
+    {
+        b.localGet(entry).i32const(FRAME_OUT | FRAME_TRIMMED).op(I32.and);
+        e.openGuard('frameAway', EMPTY);
+        faultHere(e, counted);
         e.close();
     }
     if (size > 1)

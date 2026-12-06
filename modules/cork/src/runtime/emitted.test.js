@@ -196,6 +196,8 @@ const EMITTED = {
     194: 'cf2f97b64490d11f',
     // A frame entry's delta is the entry less Cellar's bits (`deltaOf`), not less 3.
     195: '367c90dbfe7757a0',
+    // A frame paged out or trimmed faults at its access, for the host to fault it in.
+    196: 'f3d1b640b6021d11',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

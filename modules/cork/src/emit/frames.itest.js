@@ -28,10 +28,11 @@ import { createTestMachine } from '../testing/machine.js';
 import { FIXED_FRAME_MISS, STACK_FRAME_MISS, stackWindow } from './memory.js';
 import { buildHelpersModule } from './helpers.js';
 import { BlockMemory } from '../interp.js';
-import { Tables, mmuAt, ownLayout, pagesFor, pageFlagsAt, tablesSize,
+import { Tables, mmuAt, nullFrameOf, ownLayout, pagesFor, pageFlagsAt, tablesSize,
     writeStackBounds } from '../runtime/layout.js';
 import { PageFlag } from '../runtime/pages.js';
-import { FRAME_CHECK, FRAME_CLOSED, markSeams } from '@bottlify/cellar';
+import { FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_TRIMMED, mapFrame, markSeams }
+    from '@bottlify/cellar';
 import { createMachine } from '../machine.js';
 import { placeFrames, scrambleFrames, writePlaced } from '../testing/frames.js';
 
@@ -269,6 +270,66 @@ for (const bits of /** @type {const} */ ([32, 64]))
             }
             assert.equal(view.getUint32(layout.regs, true), 0x78);
         });
+    }
+
+    // A frame paged out (Cellar's FRAME_OUT, at the null frame) or trimmed (FRAME_TRIMMED,
+    // where it lies) is read on no tier: every one leaves for the host, which faults it in.
+    for (const [reason, bit] of /** @type {const} */ ([['paged out', FRAME_OUT],
+        ['trimmed', FRAME_TRIMMED]]))
+    {
+        for (const executor of ['JS interpreter', 'wasm interpreter', 'translated code'])
+        {
+            test(`${executor} reads no frame ${reason}: the host faults it in (${bits})`, ()=>{
+                const layout = ownLayout({ ramSize: 1 << 20, bits });
+                const area = layout.tables + tablesSize(layout);
+                const memory = new WebAssembly.Memory({ initial: pagesFor(layout,
+                    tablesSize(layout) + WASM_INTERPRETER_AREA) });
+                const bytes = new Uint8Array(memory.buffer);
+                const view = new DataView(memory.buffer);
+                const table = new Uint32Array(memory.buffer, mmuAt(layout), Tables.MMU_SIZE / 4);
+                const pc = 0x10000;
+                const address = 0x30004;
+                // mov ebx, address; movzx eax, byte [ebx]; hlt
+                bytes.set([0xbb, ...le(address), 0x0f, 0xb6, 0x03, 0xf4], layout.ramBase + pc);
+                view.setUint32(layout.eip, pc, true);
+                view.setUint32(layout.regs, 0x1234, true);
+                bytes[layout.ramBase + 0x40004] = 0x78;
+                const nullFrame = nullFrameOf(layout);
+                mapFrame(table, nullFrame, 3, bit === FRAME_OUT ? -1 : 0x40000, bit);
+                if (executor === 'JS interpreter')
+                {
+                    /** @type {number[]} */
+                    const asked = [];
+                    const owner = { faultEip: CODE, frameAway: (/** @type {number} */ frame)=>{
+                        asked.push(frame);
+                        mapFrame(table, nullFrame, frame, 0x40000);
+                        return true;
+                    } };
+                    const guest = new BlockMemory(memory, layout, null, owner);
+                    assert.equal(guest.read(address, 1), 0x78, 'read where it was faulted in');
+                    assert.deepEqual(asked, [3]);
+                    mapFrame(table, nullFrame, 3, bit === FRAME_OUT ? -1 : 0x40000, bit);
+                    owner.frameAway = ()=>false;
+                    assert.throws(()=>guest.read(address, 1), { vector: 13, address },
+                        'one the host does not fault in faults the access');
+                    return;
+                }
+                if (executor === 'wasm interpreter')
+                {
+                    const tier = createWasmInterpreter({ memory, layout, area, hotThreshold: 2,
+                        statics: layout.regs + WASM_INTERPRETER_STATICS_AT, parkBase: 0 });
+                    assert.ok(tier);
+                    assert.notEqual(tier.run(10), WasmExit.HALT);
+                }
+                else
+                {
+                    const exit = translatedRead(memory, layout, bits, pc)();
+                    assert.equal(exit & 0xff, Exit.FAULT);
+                    assert.equal(view.getUint32(layout.eip, true), pc + 5, 'at the read');
+                }
+                assert.equal(view.getUint32(layout.regs, true), 0x1234, 'nothing read');
+            });
+        }
     }
 
     test(`a read spanning two equal CHECK entries takes the exact path (${bits})`, ()=>{
