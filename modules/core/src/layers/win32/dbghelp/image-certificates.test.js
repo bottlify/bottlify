@@ -12,7 +12,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guestOver, heapOver, readIntoPieces } from '../common/guest.fixture.js';
+import { guestOver } from '../common/guest.fixture.js';
 import { certificateTable, createImageCertificateFunctions } from './image-certificates.js';
 import { buildExe } from '../../../../../../tools/fixtures/make-pe.mjs';
 
@@ -35,18 +35,21 @@ function machine(image, writable = true){
     const memory = new Uint8Array(8 << 20);
     const view = new DataView(memory.buffer);
     const file = { bytes: image.slice() };
-    const heap = heapOver(0x10000, memory.length);
+    /** The longest range read off the volume as one array. */
+    const reads = { largest: 0 };
     let lastError = 0;
     const fns = createImageCertificateFunctions({
         guest: guestOver(memory),
-        heap,
         setLastError: code=>{
             lastError = code;
         },
         fileOf: handle=>(handle === 4 ? { path: 'C:\\a.exe', node: file, write: writable } : null),
         files: {
             stat: ()=>({ size: file.bytes.length }),
-            readInto: readIntoPieces(node=>node.bytes),
+            read: (node, offset, length)=>{
+                reads.largest = Math.max(reads.largest, length);
+                return node.bytes.slice(offset, offset + length);
+            },
             write: (node, offset, bytes)=>{
                 if (offset + bytes.length > node.bytes.length)
                 {
@@ -64,29 +67,25 @@ function machine(image, writable = true){
             },
         },
     });
-    return { memory, view, fns, file, heap, error: ()=>lastError };
+    return { memory, view, fns, file, reads, error: ()=>lastError };
 }
 
-test('an image past a mebibyte is read into the program heap, parsed there and let go', ()=>{
-    // imagehlp reads the image into the process; an array of the file's size
-    // beside the guest's memory was a copy of it on every call.
+test('an image past a mebibyte is read as imagehlp reads it: headers, then the table', ()=>{
+    // imagehlp reads the headers and the certificate table's range; reading
+    // the image whole made a copy its size on every call.
     const small = buildExe({ imports: {}, data: {}, codeSize: 0x10, code: ()=>[0xc3] });
     const image = new Uint8Array((1 << 20) + 4096);
     image.set(small);
-    const { memory, view, fns, file, heap, error } = machine(image);
+    const { memory, view, fns, reads } = machine(image);
     memory.set(winCertificate(13, 2), 0x100);
     assert.equal(fns.ImageAddCertificate.handler([4, 0x100, 0x80]), 1);
-    let allocated = 0;
-    const { allocate } = heap;
-    heap.allocate = bytes=>(allocated = allocate(bytes));
     assert.equal(fns.ImageEnumerateCertificates.handler([4, 0xff, 0x84, 0, 0]), 1);
     assert.equal(view.getUint32(0x84, true), 1);
-    assert.deepEqual(memory.subarray(allocated, allocated + file.bytes.length), file.bytes,
-        'the image was read into a block of the heap');
-    assert.equal(heap.live.size, 0, 'and let go once parsed');
-    heap.allocate = ()=>0;
-    assert.equal(fns.ImageEnumerateCertificates.handler([4, 0xff, 0x84, 0, 0]), 0);
-    assert.equal(error(), 8, 'ERROR_NOT_ENOUGH_MEMORY');
+    view.setUint32(0x88, 64, true);
+    assert.equal(fns.ImageGetCertificateData.handler([4, 0, 0x200, 0x88]), 1);
+    assert.deepEqual(memory.subarray(0x200, 0x20d), winCertificate(13, 2));
+    assert.ok(reads.largest <= 64 << 10,
+        `no range longer than the headers' read (${reads.largest})`);
 });
 
 test('certificates are added at the end, enumerated by type, read back and removed', ()=>{

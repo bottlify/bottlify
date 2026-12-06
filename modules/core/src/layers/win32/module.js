@@ -7032,7 +7032,7 @@ export function createWin32Module(){
                 ...Object.fromEntries(Object.entries(libraries['DBGHELP.dll'])
                     .filter(([name])=>IMAGEHLP_EXPORTS.has(name))),
                 // A PE file's certificate table, through the file a handle names.
-                ...createImageCertificateFunctions({ guest, heap, setLastError: setError,
+                ...createImageCertificateFunctions({ guest, setLastError: setError,
                     fileOf: handle=>{
                         try
                         {
