@@ -543,8 +543,7 @@ export function createTextureLoader(host){
      *
      * @param {string} api
      * @param {(args: number[]) => { device: number, given: boolean,
-     *     found: () => Uint8Array | null | Promise<Uint8Array | null>,
-     *     ask: TextureAsk & { depth: number } }} parse
+     *     found: Found, ask: TextureAsk & { depth: number } }} parse
      * @returns {(args: number[]) => number | Promise<number>}
      */
     const volumeLoader = (api, parse)=>args=>{

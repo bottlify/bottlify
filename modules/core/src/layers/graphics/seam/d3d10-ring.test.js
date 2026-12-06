@@ -94,10 +94,10 @@ test('a take walks its run once before the device: the unmaps it notes and the o
     const View = globalThis.Uint32Array;
     let walks = 0;
     globalThis.Uint32Array = /** @type {any} */ (class extends View {
-        /** @param {any[]} args */
-        constructor(...args){
-            super(...args);
-            walks += args[0] === ram.buffer ? 1 : 0;
+        /** @param {any} from @param {number} [offset] @param {number} [length] */
+        constructor(from, offset, length){
+            super(from, offset, length);
+            walks += from === ram.buffer ? 1 : 0;
         }
     });
     try

@@ -166,7 +166,7 @@ export function createDynamicBuffer(options){
     // run past the allocation.
     const capacity = Math.ceil(options.size / alignment) * alignment;
     const source = options.source;
-    /** The copy on the processor, held from the first lock to the release. */
+    /** @type {Uint8Array} the copy on the processor, held from the first lock to the release */
     let shadow = new Uint8Array(0);
     const shadowed = ()=>{
         if (shadow.length === 0 && capacity > 0)

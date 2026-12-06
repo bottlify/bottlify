@@ -159,7 +159,7 @@ const SPIRV_MAGIC = 0x07230203;
  * A literal string's text and how many words it takes (section 2.2.1:
  * UTF-8 bytes, nul-terminated, padded to a word).
  *
- * @param {Uint32Array} words @param {number} at
+ * @param {ArrayLike<number>} words @param {number} at
  * @returns {{ text: string, words: number }}
  */
 function literalString(words, at){
