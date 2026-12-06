@@ -2950,24 +2950,6 @@ export function createWin32Module(){
 
             // MSXML's DOMDocument, which a setup engine reads its configuration
             // with and a WiX bootstrapper its manifest.
-            /** A file's whole contents, or null for none. @param {string} path */
-            const readVolumeFile = async path=>{
-                const entry = volume.stat(path);
-                const node = entry && !entry.isDirectory
-                    ? volume.open(path, { read: true }) : null;
-                if (!entry || !node)
-                {
-                    return null;
-                }
-                try
-                {
-                    return await volume.read(node, 0, entry.size);
-                }
-                finally
-                {
-                    volume.close(node);
-                }
-            };
             /**
              * `use` on a file of the volume read into the process, as Windows
              * reads a file an API parses (`vfs.js` withFile).
@@ -2994,13 +2976,11 @@ export function createWin32Module(){
                     fileOf: handle=>{
                         try
                         {
-                            file = handles.resolve(handle, 'file') ?? null;
+                            return handles.resolve(handle, 'file') ?? null;
                         }
                         catch {
                             return null;
                         }
-                        const entry = file ? volume.stat(file.path) : null;
-                        return file && entry ? volume.read(file.node, 0, entry.size) : null;
                     },
                     // FILE_MAP_WRITE | FILE_MAP_READ: the bitmap's lock writes into it.
                     mapSection: (section, offset, bytes)=>libraries['KERNEL32.dll'].MapViewOfFile
@@ -5865,7 +5845,7 @@ export function createWin32Module(){
                     vtables: comVtables, objectAt: pointer=>bridge.interfaceObject(pointer),
                     callGuest: call=>bridge.callGuest(call),
                     currentThread: ()=>kernel.currentThread(),
-                    readFile: readVolumeFile,
+                    readIntoHeap: path=>readIntoHeap(volume, { heap, guest }, path),
                     fpu: floatResults || null, divergence: config?.divergence,
                     modified: path=>{
                         const entry = volume.stat(path);

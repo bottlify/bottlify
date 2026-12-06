@@ -21,8 +21,11 @@
  * @property {(call: { entry: number, args: number[], thread?: any }) => Promise<number>}
  *     callGuest
  * @property {() => any} currentThread
- * @property {(path: string) => Promise<Uint8Array | null> | Uint8Array | null} readFile
- * @property {(path: string) => bigint | null} [modified]  a file's last write, as a FILETIME
+ * @property {(path: string) => Promise<{ at: number, size: number }
+ *     | typeof import('../kernel32/vfs.js').NO_ROOM | null>} readIntoHeap
+ *     a font file read into a heap block (`vfs.js` readIntoHeap), kept with its file record
+ * @property {(path: string) => bigint | null} [modified]  a file's last write, as a FILETIME;
+ *     null where there is no file
  * @property {{ setResult: (value: number) => void } | null} [fpu]  a float answer's register
  * @property {(api: string, detail: string, kind?: 'loss') => void} [divergence]
  * @property {import('./system.js').Measurer} measure
