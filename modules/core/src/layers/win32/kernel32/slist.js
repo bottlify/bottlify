@@ -170,7 +170,7 @@ export function createSListFunctions(host){
             sig: 'VOID InitializeSListHead(PSLIST_HEADER ListHead)',
             /** @param {number[]} args */
             handler: ([header])=>{
-                guest.setBytes(wholeAddress(header), new Uint8Array(HEADER.SIZE));
+                guest.fill(wholeAddress(header), 0, HEADER.SIZE);
                 return 0;
             },
         },

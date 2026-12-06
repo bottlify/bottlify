@@ -1078,8 +1078,7 @@ export function createThreadingFunctions(host){
             ? sourceFlags ?? 0 : (attributes & OBJ_INHERIT) !== 0 ? HANDLE_FLAG_INHERIT : 0);
         /** @param {number} handle @param {number} made */
         const written = (handle, made)=>{
-            guest.setBytes(wholeAddress(handle), new Uint8Array([made & 0xff, made >>> 8 & 0xff,
-                made >>> 16 & 0xff, made >>> 24 & 0xff]));
+            guest.set32(wholeAddress(handle), made);
             return STATUS.SUCCESS;
         };
         /** The table a process handle names, or null for this process's own. */
@@ -1545,10 +1544,7 @@ export function createThreadingFunctions(host){
                     const before = kernel.releaseSemaphore(semaphore, count | 0);
                     if (previous !== 0)
                     {
-                        guest.setBytes(wholeAddress(previous), new Uint8Array([
-                            before & 0xff, before >>> 8 & 0xff,
-                            before >>> 16 & 0xff, before >>> 24 & 0xff,
-                        ]));
+                        guest.set32(wholeAddress(previous), before);
                     }
                     return 1;
                 }
@@ -1668,7 +1664,7 @@ export function createThreadingFunctions(host){
                     host.setLastError(ERROR_INVALID_HANDLE);
                     return 0;
                 }
-                guest.setBytes(wholeAddress(out), new Uint8Array([flags, 0, 0, 0]));
+                guest.set32(wholeAddress(out), flags);
                 return 1;
             },
         },

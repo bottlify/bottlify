@@ -21,7 +21,7 @@ import { SYNCHRONIZE, allows } from './access.js';
 import { floatGroupsOf, writeFloatGroups } from './fpu-context.js';
 import { CONTEXT_DEBUG_REGISTERS, debugGroupOf, setDebugRegisters, writeDebugGroup }
     from './debug-registers.js';
-import { pointerWidth, wholeAddress } from '../common/pointers.js';
+import { wholeAddress } from '../common/pointers.js';
 import { argBytesOf, signed } from '../../../system/signature.js';
 
 /**
@@ -796,8 +796,8 @@ export function createSyncFunctions(host){
         host.critical.forget(address);
         // Written whole rather than field by field: the guest allocated this and
         // its contents are whatever was there before.
-        guest.setBytes(address, new Uint8Array(cs.SIZE));
-        guest.setBytes(address, new Uint8Array(host.pointerSize ?? 4).fill(0xff));
+        guest.fill(address, 0, cs.SIZE);
+        guest.fill(address, 0xff, host.pointerSize ?? 4);
         guest.set32(address + cs.LOCK_COUNT, CS_UNLOCKED);
         guest.set32(address + cs.SPIN_COUNT, spinCount);
     };
@@ -910,12 +910,11 @@ export function createSyncFunctions(host){
                     const debug = host.allocate(debugSize);
                     if (debug !== 0)
                     {
-                        guest.setBytes(debug, new Uint8Array(debugSize));
+                        guest.fill(debug, 0, debugSize);
                         // CriticalSection, the pointer after Type and CreatorBackTraceIndex.
-                        const width = pointerWidth(handleSize);
-                        guest.setBytes(debug + handleSize, width.bytes(wholeAddress(pointer)));
+                        guest.setPtr(debug + handleSize, wholeAddress(pointer));
                         // DebugInfo, the section's first field, which initialise set to -1.
-                        guest.setBytes(wholeAddress(pointer), width.bytes(debug));
+                        guest.setPtr(wholeAddress(pointer), debug);
                     }
                 }
                 return 1;
@@ -961,7 +960,7 @@ export function createSyncFunctions(host){
             handler: ([pointer])=>{
                 const address = wholeAddress(pointer);
                 host.critical.forget(address);
-                guest.setBytes(address, new Uint8Array(cs.SIZE));
+                guest.fill(address, 0, cs.SIZE);
                 guest.set32(address + cs.LOCK_COUNT, CS_UNLOCKED);
                 return 0;
             },

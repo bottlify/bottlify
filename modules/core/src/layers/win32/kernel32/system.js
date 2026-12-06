@@ -468,7 +468,7 @@ export function createSystemFunctions(host){
             host.setLastError(ERROR_INSUFFICIENT_BUFFER);
             return 0;
         }
-        guest.setBytes(buffer, new Uint8Array(needed));
+        guest.fill(buffer, 0, needed);
         return 1;
     };
 
@@ -1215,7 +1215,7 @@ export function createSystemFunctions(host){
             /** @param {number[]} args */
             handler: ([out])=>{
                 const number = processors.processorOf(host.currentThread()) & 0xff;
-                guest.setBytes(wholeAddress(out), Uint8Array.of(0, 0, number, 0));
+                guest.set32(wholeAddress(out), number << 16);
                 return 0;
             },
         },
@@ -1247,7 +1247,7 @@ export function createSystemFunctions(host){
                 }
                 /** @param {boolean} under */
                 const say = under=>{
-                    guest.setBytes(wholeAddress(answer), Uint8Array.of(under ? 1 : 0, 0, 0, 0));
+                    guest.set32(wholeAddress(answer), under ? 1 : 0);
                     return 1;
                 };
                 if (current || host.machine64 !== true)

@@ -602,10 +602,10 @@
    "guest -> host (readMemory)": 1
   },
   "src/layers/win32/kernel32/sync-natives.js": {
-   "host -> guest (writeMemory)": 2
+   "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/kernel32/object-directories.js": {
-   "host -> guest (writeMemory)": 4
+   "host -> guest (writeMemory)": 2
   },
   "src/layers/win32/kernel32/teb.js": {
    "host -> guest (writeMemory)": 6
@@ -615,7 +615,7 @@
   },
   "src/layers/win32/kernel32/threading.js": {
    "block into block (.set)": 2,
-   "host -> guest (writeMemory)": 10,
+   "host -> guest (writeMemory)": 7,
    "guest -> host, string": 2,
    "block copied (.slice)": 1
   },
@@ -666,10 +666,10 @@
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/kernel32/slimsync.js": {
-   "host -> guest (writeMemory)": 6
+   "host -> guest (writeMemory)": 4
   },
   "src/layers/win32/kernel32/slist.js": {
-   "host -> guest (writeMemory)": 3
+   "host -> guest (writeMemory)": 2
   },
   "src/layers/win32/kernel32/changes.js": {
    "guest -> host, string": 1
@@ -679,20 +679,20 @@
    "block copied (.slice)": 2
   },
   "src/layers/win32/kernel32/seh.js": {
-   "host -> guest (writeMemory)": 2,
+   "host -> guest (writeMemory)": 1,
    "block into a JS array ([...])": 3,
    "guest -> host (readMemory)": 3
   },
   "src/layers/win32/kernel32/thread-info.js": {
-   "host -> guest (writeMemory)": 3
+   "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/kernel32/process-policy.js": {
-   "host -> guest (writeMemory)": 6,
+   "host -> guest (writeMemory)": 4,
    "block copied (.slice)": 2,
    "block into block (.set)": 1
   },
   "src/layers/win32/kernel32/sync.js": {
-   "host -> guest (writeMemory)": 16,
+   "host -> guest (writeMemory)": 10,
    "guest -> host (readMemory)": 11,
    "block copied (.slice)": 1,
    "block into block (.set)": 1
@@ -701,11 +701,11 @@
    "host -> guest (writeMemory)": 10
   },
   "src/layers/win32/kernel32/process.js": {
-   "host -> guest (writeMemory)": 12,
+   "host -> guest (writeMemory)": 8,
    "guest -> host, string": 4
   },
   "src/layers/win32/kernel32/modules.js": {
-   "host -> guest (writeMemory)": 9,
+   "host -> guest (writeMemory)": 5,
    "guest -> host, string": 8
   },
   "src/layers/win32/kernel32/comm.js": {
@@ -724,8 +724,8 @@
    "block into block (.set)": 1
   },
   "src/layers/win32/kernel32/mailslots.js": {
-   "host -> guest (writeMemory)": 4,
    "guest -> host, string": 3,
+   "host -> guest (writeMemory)": 3,
    "guest -> host (readMemory)": 1
   },
   "src/layers/win32/kernel32/pipes.js": {
@@ -749,9 +749,9 @@
   },
   "src/layers/win32/kernel32/files.js": {
    "block copied (.slice)": 1,
-   "host -> guest (writeMemory)": 23,
    "guest -> host (readMemory)": 2,
    "guest -> host, string": 4,
+   "host -> guest (writeMemory)": 21,
    "block into block (.set)": 5,
    "block into a JS array ([...])": 1
   },
@@ -788,7 +788,7 @@
    "guest -> host (readMemory)": 1
   },
   "src/layers/win32/kernel32/environment.js": {
-   "host -> guest (writeMemory)": 10,
+   "host -> guest (writeMemory)": 9,
    "guest -> host, string": 8,
    "block into block (.set)": 1
   },
@@ -805,14 +805,14 @@
   },
   "src/layers/win32/kernel32/system.js": {
    "guest -> host (readMemory)": 6,
-   "host -> guest (writeMemory)": 22,
    "guest -> host, string": 3,
+   "host -> guest (writeMemory)": 19,
    "block into block (.set)": 2
   },
   "src/layers/win32/kernel32/actctx.js": {
    "block into block (.set)": 32,
-   "host -> guest (writeMemory)": 5,
    "block into a JS array ([...])": 2,
+   "host -> guest (writeMemory)": 4,
    "guest -> host, string": 3
   },
   "src/layers/win32/power/functions.js": {
@@ -931,7 +931,7 @@
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/kernel32/spawn.js": {
-   "host -> guest (writeMemory)": 6,
+   "host -> guest (writeMemory)": 5,
    "guest -> host, string": 9
   },
   "src/layers/win32/kernel32/atoms.js": {
@@ -977,9 +977,6 @@
    "block into block (.set)": 1,
    "host -> guest (writeMemory)": 4,
    "guest -> host (readMemory)": 1
-  },
-  "src/layers/win32/kernel32/consoleio.js": {
-   "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/msvcrt/format.js": {
    "block into block (.set)": 1,

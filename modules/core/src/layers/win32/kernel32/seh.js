@@ -324,7 +324,7 @@ export function createSeh(host){
      * @param {{ code: number, flags: number, address: number, parameters?: number[] }} what
      */
     const writeRecord = (at, what)=>{
-        guest.setBytes(at, new Uint8Array(RECORD.SIZE));
+        guest.fill(at, 0, RECORD.SIZE);
         guest.set32(at + RECORD.CODE, what.code);
         guest.set32(at + RECORD.FLAGS, what.flags);
         guest.set32(at + RECORD.NESTED, 0);

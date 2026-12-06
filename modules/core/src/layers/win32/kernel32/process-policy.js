@@ -1604,7 +1604,7 @@ export function createProcessPolicyFunctions(host){
                     return fail(ERROR_INVALID_PARAMETER);
                 }
                 const known = (processor & 0xff) < processorCount();
-                guest.setBytes(wholeAddress(out), new Uint8Array([known ? 0 : 0xff]));
+                guest.set8(wholeAddress(out), known ? 0 : 0xff);
                 return known ? 1 : fail(ERROR_INVALID_PARAMETER);
             },
         },
@@ -1624,8 +1624,7 @@ export function createProcessPolicyFunctions(host){
                 }
                 const named = wholeAddress(processor);
                 const known = guest.u16(named) === 0 && guest.u8(named + 2) < processorCount();
-                guest.setBytes(wholeAddress(out), known ? new Uint8Array([0, 0])
-                    : new Uint8Array([0xff, 0xff]));
+                guest.set16(wholeAddress(out), known ? 0 : 0xffff);
                 return known ? 1 : fail(ERROR_INVALID_PARAMETER);
             },
         },

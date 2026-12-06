@@ -398,6 +398,24 @@ test("K32GetModuleInformation reads a module's base, size and entry from its own
     assert.equal(lastError(), 6, 'ERROR_INVALID_HANDLE');
 });
 
+test('a 64-bit K32GetModuleInformation answers MODULEINFO with pointers of eight bytes', ()=>{
+    // { LPVOID lpBaseOfDll; DWORD SizeOfImage; LPVOID EntryPoint; }: 24 bytes at 64 bits.
+    const { host, lastError, plant } = hostFor({ lookup: { 'x.dll': 0x10000 } }, 8);
+    const image = new Uint8Array(0x400);
+    const view = new DataView(image.buffer);
+    view.setUint32(0x3c, 0x80, true);
+    view.setUint32(0x80 + 24 + 16, 0x1234, true);
+    view.setUint32(0x80 + 24 + 56, 0x9000, true);
+    plant(0x10000, image);
+    plant(0x500, new Uint8Array(24).fill(0xcc));
+    const entry = createModuleFunctions({ ...host, pointerSize: 8 }).K32GetModuleInformation;
+    assert.equal(entry.handler([-1, 0x10000, 0x500, 16]), 0, 'sixteen bytes are short');
+    assert.equal(lastError(), 122, 'ERROR_INSUFFICIENT_BUFFER');
+    assert.equal(entry.handler([-1, 0x10000, 0x500, 24]), 1);
+    assert.deepEqual([host.guest.ptr(0x500), host.guest.u32(0x508), host.guest.ptr(0x510)],
+        [0x10000, 0x9000, 0x11234]);
+});
+
 test('a path cut by a short buffer ends in its terminator, answers nSize and says so', ()=>{
     const f = hostFor({});
     const host = /** @type {any} */ (f.host);
@@ -584,8 +602,7 @@ test('K32EnumProcessModules hands out the image first and the bytes all of them 
             { base: 0x10000000, name: 'engine.dll', path: 'C:\\App\\engine.dll' },
         ],
     });
-    const u32 = (/** @type {number} */ address, at = 0)=>
-        new DataView(/** @type {Uint8Array} */ (written.get(address)).buffer).getUint32(at, true);
+    const u32 = (/** @type {number} */ address, at = 0)=>host.guest.u32(address + at);
     const enumerate = fns.K32EnumProcessModules;
     assert.equal(argBytesOf(enumerate), 16);
     // The sizing call: nothing fits, the whole is still said.
@@ -602,18 +619,17 @@ test('K32EnumProcessModules hands out the image first and the bytes all of them 
 });
 
 test('a 64-bit process\'s module handles are quadwords, EnumProcessModulesEx\'s as its own', ()=>{
-    const { host, written } = hostFor({ lookup: { 'game.exe': 0x400000 } }, 8);
+    const { host, plant } = hostFor({ lookup: { 'game.exe': 0x400000 } }, 8);
     const fns = createModuleFunctions({
         ...host,
         pointerSize: 8,
         list: ()=>[{ base: 0x400000, name: 'game.exe', path: 'C:\\App\\game.exe' },
             { base: 0x10000000, name: 'engine.dll', path: 'C:\\App\\engine.dll' }],
     });
-    const u32 = (/** @type {number} */ address, at = 0)=>
-        new DataView(/** @type {Uint8Array} */ (written.get(address)).buffer).getUint32(at, true);
+    const u32 = (/** @type {number} */ address, at = 0)=>host.guest.u32(address + at);
     for (const name of /** @type {const} */ (['K32EnumProcessModules', 'K32EnumProcessModulesEx']))
     {
-        written.clear();
+        plant(0x500, new Uint8Array(16).fill(0xcc));
         assert.equal(fns[name].handler([0xffffffff, 0x500, 16, 0x600, 3]), 1);
         assert.equal(u32(0x600), 16, `${name}: two handles of eight bytes`);
         assert.deepEqual([0, 4, 8, 12].map(at=>u32(0x500, at)), [0x400000, 0, 0x10000000, 0]);

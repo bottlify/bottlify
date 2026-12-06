@@ -142,8 +142,7 @@ export function createMailslots(host){
     const writeDwordIf = (address, value)=>{
         if (address !== 0)
         {
-            guest.setBytes(address, Uint8Array.of(value & 0xff, (value >>> 8) & 0xff,
-                (value >>> 16) & 0xff, value >>> 24));
+            guest.set32(address, value);
         }
     };
 

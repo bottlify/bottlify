@@ -739,9 +739,8 @@ export function createSlimSync(host, enterCritical, enterSection){
      * @param {number} section
      */
     const leaveSection = section=>{
-        const zero = new Uint8Array(4);
-        guest.setBytes(section + CS.RECURSION_COUNT, zero);
-        guest.setBytes(section + CS.OWNING_THREAD, zero);
+        guest.set32(section + CS.RECURSION_COUNT, 0);
+        guest.set32(section + CS.OWNING_THREAD, 0);
         // The count goes down as LeaveCriticalSection's `lock dec` takes it:
         // a thread on another executor entering meanwhile takes it up with
         // `lock inc`, and a plain store of the count read before lost that --

@@ -47,7 +47,7 @@ import {
     FSCTL_DELETE_REPARSE_POINT, FSCTL_GET_REPARSE_POINT, FSCTL_SET_REPARSE_POINT,
     IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK, namesDirectory, reparseRequest,
 } from './reparse.js';
-import { pointerArg, pointerWidth, wholeAddress } from '../common/pointers.js';
+import { pointerArg, wholeAddress } from '../common/pointers.js';
 import { readSecurityAttributes } from '../common/security-attributes.js';
 import { utf16 } from '../common/utf16.js';
 import { foldName } from '../../../system/text.js';
@@ -1114,7 +1114,6 @@ export function createFileFunctions(host){
         }
     };
 
-    const outPointer = pointerWidth(host.pointerSize);
     /**
      * An optional out-pointer, at the process's width: a 64-bit caller reads
      * all eight bytes, whatever its slot held before.
@@ -1124,7 +1123,7 @@ export function createFileFunctions(host){
     const writePointerIf = (address, value)=>{
         if (address !== 0)
         {
-            guest.setBytes(address, outPointer.bytes(value));
+            guest.setPtr(address, value);
         }
     };
 
@@ -6279,7 +6278,7 @@ export function createFileFunctions(host){
                 const count = Math.min(size >>> 0, MAX_WIDE_PATH);
                 if (wholeAddress(buffer) !== 0 && count > 0)
                 {
-                    guest.setBytes(wholeAddress(buffer), new Uint8Array(count * 2));
+                    guest.fill(wholeAddress(buffer), 0, count * 2);
                 }
                 return writeWideStringTo(wholeAddress(buffer), size, tempPath());
             },

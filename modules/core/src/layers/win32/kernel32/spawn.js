@@ -863,7 +863,7 @@ export function createSpawnFunctions(host){
         // Cleared first: a call that fails leaves no handle or id in it.
         if ((information >>> 0) !== 0)
         {
-            guest.setBytes(wholeAddress(information), new Uint8Array(INFORMATION.SIZE));
+            guest.fill(wholeAddress(information), 0, INFORMATION.SIZE);
         }
         const refused = createRefusal(named, line);
         if (refused !== 0)

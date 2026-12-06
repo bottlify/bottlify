@@ -623,7 +623,7 @@ export function createEnvironmentFunctions(host){
                 }
                 if (wholeAddress(destination) !== 0)
                 {
-                    guest.setBytes(wholeAddress(destination), Uint8Array.of(0));
+                    guest.set8(wholeAddress(destination), 0);
                 }
                 return expanded.length + 2;
             },

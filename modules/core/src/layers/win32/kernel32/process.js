@@ -1251,7 +1251,7 @@ export function createProcessFunctions(host){
             const block = blockFor(index);
             if (block !== 0)
             {
-                guest.setBytes(block + index * width.size, width.bytes(0));
+                guest.setPtr(block + index * width.size, 0);
             }
             return;
         }
@@ -1261,7 +1261,7 @@ export function createProcessFunctions(host){
             const block = teb === 0 ? 0 : teb + blocks.teb.TLS_SLOTS;
             if (block !== 0)
             {
-                guest.setBytes(block + index * width.size, width.bytes(0));
+                guest.setPtr(block + index * width.size, 0);
             }
         }
     };
@@ -1635,8 +1635,7 @@ export function createProcessFunctions(host){
                 {
                     if ((pointer >>> 0) !== 0)
                     {
-                        guest.setBytes(wholeAddress(pointer), Uint8Array.of(value & 0xff,
-                            value >> 8 & 0xff, value >> 16 & 0xff, value >>> 24));
+                        guest.set32(wholeAddress(pointer), value);
                     }
                 }
                 return 1;
@@ -2019,7 +2018,7 @@ export function createProcessFunctions(host){
                 const block = blockFor(slot);
                 if (block !== 0)
                 {
-                    guest.setBytes(block + slot * width.size, width.bytes(value));
+                    guest.setPtr(block + slot * width.size, value);
                     return 1;
                 }
                 stateOf().tls.set(slot, {
