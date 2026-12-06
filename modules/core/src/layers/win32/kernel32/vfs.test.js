@@ -18,7 +18,7 @@ import { createSessionSource } from '../../filesystem/internal/session-source.js
 import { PIECE_SIZE } from '../../filesystem/internal/memory-store.js';
 import { freshSpace } from '../../cache/testing.fixture.js';
 import {
-    createVolume, FETCHED_PIECE_BYTES, MISS_FETCHES, NO_ROOM, readIntoHeap, withBytes, withFile,
+    createVolume, FETCHED_PIECE_BYTES, MISS_FETCHES, NO_ROOM, readInOrder, withBytes, withFile,
 } from './vfs.js';
 import { guestOver, heapOver, readIntoPieces } from '../common/guest.fixture.js';
 import { logHost } from '../../log/testing.fixture.js';
@@ -773,19 +773,12 @@ test('a file read for parsing goes into the program heap where the volume holds 
 
         const late = await withBytes({ readInto: (node, offset, length, put)=>Promise.resolve()
             .then(()=>readIntoPieces(()=>file)(node, offset, length, put)) },
-        { heap, guest }, null, 0, file.length, async bytes=>bytes[1]);
-        assert.equal(late, 7, 'a parse that waits keeps its block until it is done');
+        { heap, guest }, null, 0, file.length, bytes=>bytes[1]);
+        assert.equal(late, 7, 'a read that waited for its blocks parses once they are here');
         assert.equal(heap.live.size, 0);
-
-        const kept = readIntoHeap(files, { heap, guest }, null, 0, file.length);
-        assert.ok(kept !== NO_ROOM && !(kept instanceof Promise));
-        assert.equal(kept.bytes.buffer, memory.buffer);
-        assert.deepEqual(kept.bytes, file);
-        assert.ok(heap.live.has(kept.address), 'kept until its caller frees it');
 
         const full = { heap: { allocate: ()=>0, free(){} }, guest };
         assert.equal(withBytes(files, full, null, 0, file.length, ()=>1), NO_ROOM);
-        assert.equal(readIntoHeap(files, full, null, 0, file.length), NO_ROOM);
         assert.equal(withBytes({ readInto: readIntoPieces(()=>file.subarray(0, 100)) }, full, null,
             0, 100, bytes=>bytes.length), 100, 'one piece is parsed in place, no room needed');
     });
@@ -811,9 +804,48 @@ test('a file read by name is closed whether it was there to read or not', async(
     assert.equal(withFile(files, memoryOf, 'C:\\dir', bytes=>bytes.length), null);
     assert.equal(withFile(files, memoryOf, 'C:\\file', bytes=>bytes[0] + bytes.length), 3
         + file.length);
-    assert.equal(await withFile(files, memoryOf, 'C:\\file', async bytes=>bytes.length, 14), 14,
+    assert.equal(withFile(files, memoryOf, 'C:\\file', bytes=>bytes.length, 14), 14,
         'its first bytes alone where asked');
     assert.deepEqual(events, ['open C:\\file', 'close C:\\file', 'open C:\\file',
         'close C:\\file']);
     assert.equal(heap.live.size, 0);
+});
+
+test('a use that answers later is refused: its bytes are the volume\'s only while it runs', ()=>{
+    // A judgement that waited (an installer database's streams) read a piece
+    // of the volume after it was handed back, when another thread may have
+    // put something else there.
+    const memory = new Uint8Array(4 << 20);
+    const guest = guestOver(memory);
+    const heap = heapOver(1 << 20, 4 << 20);
+    const small = new Uint8Array(100).fill(1);
+    const large = new Uint8Array((1 << 20) + 1).fill(2);
+    const later = async(/** @type {Uint8Array} */ bytes)=>bytes[0];
+    assert.throws(()=>withBytes({ readInto: readIntoPieces(()=>small) }, { heap, guest }, null, 0,
+        small.length, later), /answered later/, 'in place');
+    assert.throws(()=>withBytes({ readInto: readIntoPieces(()=>large) }, { heap, guest }, null, 0,
+        large.length, later), /answered later/, 'in the heap');
+    assert.equal(heap.live.size, 0, 'the block let go all the same');
+});
+
+test('a range read in order is handed each byte once, though a miss hands pieces again', ()=>{
+    const file = Uint8Array.from({ length: 300 }, (_, at)=>at & 0xff);
+    /** @type {number[]} */
+    const taken = [];
+    const files = {
+        /**
+         * @param {any} node @param {number} offset @param {number} length
+         * @param {(b: Uint8Array, at: number) => void} put
+         */
+        readInto(node, offset, length, put){
+            // The first 200 handed, then the whole again from the start, as after a miss.
+            put(file.subarray(offset, offset + 100), 0);
+            put(file.subarray(offset + 100, offset + 200), 100);
+            put(file.subarray(offset, offset + 150), 0);
+            put(file.subarray(offset + 150, offset + length), 150);
+            return length;
+        },
+    };
+    assert.equal(readInOrder(files, null, 0, 300, bytes=>taken.push(...bytes)), 300);
+    assert.deepEqual(taken, [...file]);
 });

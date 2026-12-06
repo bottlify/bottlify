@@ -109,76 +109,59 @@ export const readIntoBy = read=>(node, offset, length, put)=>
 export const NO_ROOM = Symbol('no room in the program heap');
 
 /**
- * `use`'s answer, `free` called once it has settled, either way.
+ * `use`'s answer, which it gives at once: the bytes it is handed are the
+ * volume's or a heap block's only while it runs, and nothing can hold a
+ * volume's piece past that, so an answer that waits is refused.
  *
  * @template T
- * @param {() => T} use @param {() => void} free
+ * @param {(bytes: Uint8Array) => T} use @param {Uint8Array} bytes
  * @returns {T}
  */
-const freedAfter = (use, free)=>{
-    let value;
-    try
+const usedAtOnce = (use, bytes)=>{
+    const value = use(bytes);
+    if (typeof (/** @type {any} */ (value))?.then === 'function')
     {
-        value = use();
+        throw new Error('withBytes: the use answered later, past the bytes it was handed;'
+            + ' a reader that waits reads its ranges with readInOrder');
     }
-    catch (e){
-        free();
-        throw e;
-    }
-    if (typeof (/** @type {any} */ (value))?.then !== 'function')
-    {
-        free();
-        return value;
-    }
-    return /** @type {any} */ (value).finally(free);
+    return value;
 };
 
 /**
- * A range of a volume's file read into a block of the program's heap, as
- * Windows reads a file it parses or keeps into the process: the block's
- * address and its bytes there, in place. The block is the caller's to free.
- * NO_ROOM where the heap has none; a promise where blocks had to be fetched.
+ * Each byte of a range handed to `take` once and in order, where the volume
+ * holds it: what a reader that streams a file (a digest) needs, though a
+ * read that missed blocks hands its first pieces again once they are here.
+ * The count the range had, or a promise of it.
  *
- * @param {ReadsInto} files @param {ProgramMemory} memory
- * @param {any} node @param {number} offset @param {number} length
- * @returns {{ address: number, bytes: Uint8Array } | typeof NO_ROOM
- *     | Promise<{ address: number, bytes: Uint8Array }>}
+ * @param {ReadsInto} files @param {any} node @param {number} offset @param {number} length
+ * @param {(bytes: Uint8Array) => void} take
+ * @returns {number | Promise<number>}
  */
-export function readIntoHeap(files, { heap, guest }, node, offset, length){
-    const address = heap.allocate(length);
-    if (address === 0)
-    {
-        return NO_ROOM;
-    }
-    /** @param {number} count */
-    const held = count=>({ address, bytes: guest.view(address, count) });
-    let read;
-    try
-    {
-        read = files.readInto(node, offset, length,
-            (bytes, at)=>guest.setBytes(address + at, bytes));
-    }
-    catch (e){
-        heap.free(address);
-        throw e;
-    }
-    if (typeof read === 'number')
-    {
-        return held(read);
-    }
-    return read.then(held, e=>{
-        heap.free(address);
-        throw e;
+export function readInOrder(files, node, offset, length, take){
+    let done = 0;
+    return files.readInto(node, offset, length, (bytes, at)=>{
+        const end = at + bytes.length;
+        if (end <= done)
+        {
+            return;
+        }
+        if (at > done)
+        {
+            throw new Error(`readInOrder: ${at} handed before ${done}`);
+        }
+        take(bytes.subarray(done - at));
+        done = end;
     });
 }
 
 /**
  * A range of a volume's file handed whole to `use`, for a reader that parses
- * it and keeps nothing of it: where the volume holds it in one piece (a file
- * of a mebibyte or less), in place; else read into a block of the program's
- * heap (`readIntoHeap`), freed once `use` is done. The bytes are valid only
- * inside `use`. `use`'s answer, a promise of it where blocks had to be
- * fetched, or NO_ROOM.
+ * it at once and keeps nothing of it, as Windows parses a file it reads into
+ * the process: where the volume holds it in one piece (a file of a mebibyte
+ * or less), in place; else read into a block of the program's heap, freed
+ * once `use` is done. The bytes are valid only while `use` runs, and `use`
+ * answers at once (`usedAtOnce`). Its answer, a promise of it where blocks
+ * had to be fetched, or NO_ROOM.
  *
  * @template T
  * @param {ReadsInto} files @param {ProgramMemory} memory
@@ -196,7 +179,7 @@ export function withBytes(files, memory, node, offset, length, use){
     const put = (bytes, at)=>{
         if (at === 0 && bytes.length === length && block === 0)
         {
-            used = { value: use(bytes) };
+            used = { value: usedAtOnce(use, bytes) };
             return;
         }
         if (block === 0)
@@ -220,10 +203,16 @@ export function withBytes(files, memory, node, offset, length, use){
         }
         if (block === 0)
         {
-            return use(new Uint8Array(0));
+            return usedAtOnce(use, new Uint8Array(0));
         }
-        const address = block;
-        return freedAfter(()=>use(guest.view(address, count)), ()=>heap.free(address));
+        try
+        {
+            return usedAtOnce(use, guest.view(block, count));
+        }
+        finally
+        {
+            heap.free(block);
+        }
     };
     /** @param {unknown} e @returns {never} */
     const failed = e=>{
