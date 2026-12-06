@@ -17,17 +17,19 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createComRegistry } from '../ole32/objects.js';
 import { DOCUMENT_CLASSES, IID, registerMsxmlClasses } from './dom.js';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, heapOver, readIntoPieces } from '../common/guest.fixture.js';
+import { withFile as volumeFile } from '../kernel32/vfs.js';
 
 const DOCUMENT30 = '{F5078F32-C551-11D3-89B9-0000F81FE221}';
 const VT_BSTR = 8;
 const VT_NULL = 1;
 
 /**
- * @param {{ pointerSize?: 4 | 8, base?: number }} [options]  `base`: where the
- *     memory lies, past 4 GiB for a 64-bit process's
+ * @param {{ pointerSize?: 4 | 8, base?: number,
+ *     withFile?: import('./dom.js').MsxmlHost['withFile'] }} [options]  `base`: where the
+ *     memory lies, past 4 GiB for a 64-bit process's; `withFile`, how a file is read
  */
-function harness({ pointerSize = 4, base = 0 } = {}){
+function harness({ pointerSize = 4, base = 0, withFile = ()=>null } = {}){
     const bytes = new Uint8Array(1 << 20);
     const view = new DataView(bytes.buffer);
     const guest = guestOver(bytes, pointerSize, [], 0, base);
@@ -65,7 +67,7 @@ function harness({ pointerSize = 4, base = 0 } = {}){
                 return pointer;
             },
         },
-        readFile: async()=>null,
+        withFile,
     });
     /** @param {string} text */
     const bstr = text=>{
@@ -199,6 +201,35 @@ test('load reads a document from a SAFEARRAY of bytes, as a setup engine hands i
         assert.equal(h.call(h.u32(element), 'get_nodeName', name), 0);
         assert.equal(h.readBstr(h.u32(name)), 'BurnManifest');
     });
+
+test('load reads a file past a mebibyte into the program heap and parses it there', async()=>{
+    // Windows reads the document into the process; an array of the file's
+    // size beside the guest's memory was a copy of it.
+    const text = `<root>${'<item/>'.repeat(200000)}</root>`;
+    const file = new TextEncoder().encode(text);
+    const memory = new Uint8Array(4 << 20);
+    const heap = heapOver(0x1000, memory.length);
+    const volume = {
+        stat: ()=>({ isDirectory: false, size: file.length }),
+        open: ()=>({}),
+        close(){},
+        readInto: readIntoPieces(()=>file),
+    };
+    const h = harness({ withFile: (path, use)=>volumeFile(volume, { heap,
+        guest: guestOver(memory) }, path, use) });
+    let allocated = 0;
+    const { allocate } = heap;
+    heap.allocate = bytes=>(allocated = allocate(bytes));
+    const ok = h.out();
+    assert.equal(await h.call(h.document, 'load', VT_BSTR, 0, h.bstr('C:\\large.xml'), 0, ok), 0);
+    assert.equal(h.view.getInt16(ok, true), -1, 'VARIANT_TRUE');
+    assert.deepEqual(memory.subarray(allocated, allocated + file.length), file,
+        'the file was read into a block of the heap');
+    assert.equal(heap.live.size, 0, 'and let go once parsed');
+    heap.allocate = ()=>0;
+    assert.equal(await h.call(h.document, 'load', VT_BSTR, 0, h.bstr('C:\\large.xml'), 0, ok),
+        0x8007000e | 0, 'E_OUTOFMEMORY');
+});
 
 test('a node made by the document is answered as its kind and goes into the tree', ()=>{
     const h = harness();

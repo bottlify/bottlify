@@ -17,8 +17,9 @@ import { filesystemModule } from '../../filesystem/module.js';
 import { createSessionSource } from '../../filesystem/internal/session-source.js';
 import { PIECE_SIZE } from '../../filesystem/internal/memory-store.js';
 import { freshSpace } from '../../cache/testing.fixture.js';
-import { createVolume, FETCHED_PIECE_BYTES, MISS_FETCHES, NO_ROOM, readIntoHeap, withBytes }
-    from './vfs.js';
+import {
+    createVolume, FETCHED_PIECE_BYTES, MISS_FETCHES, NO_ROOM, readIntoHeap, withBytes, withFile,
+} from './vfs.js';
 import { guestOver, heapOver, readIntoPieces } from '../common/guest.fixture.js';
 import { logHost } from '../../log/testing.fixture.js';
 
@@ -788,3 +789,31 @@ test('a file read for parsing goes into the program heap where the volume holds 
         assert.equal(withBytes({ readInto: readIntoPieces(()=>file.subarray(0, 100)) }, full, null,
             0, 100, bytes=>bytes.length), 100, 'one piece is parsed in place, no room needed');
     });
+
+test('a file read by name is closed whether it was there to read or not', async()=>{
+    const memory = new Uint8Array(4 << 20);
+    const heap = heapOver(1 << 20, 4 << 20);
+    const file = new Uint8Array((1 << 20) + 9).fill(3);
+    /** @type {string[]} */
+    const events = [];
+    const files = {
+        stat: (/** @type {string} */ path)=>(path === 'C:\\dir' ? { isDirectory: true, size: 0 }
+            : path === 'C:\\file' ? { isDirectory: false, size: file.length } : null),
+        open: (/** @type {string} */ path)=>{
+            events.push(`open ${path}`);
+            return { path };
+        },
+        close: (/** @type {{ path: string }} */ node)=>events.push(`close ${node.path}`),
+        readInto: readIntoPieces(()=>file),
+    };
+    const memoryOf = { heap, guest: guestOver(memory) };
+    assert.equal(withFile(files, memoryOf, 'C:\\none', bytes=>bytes.length), null);
+    assert.equal(withFile(files, memoryOf, 'C:\\dir', bytes=>bytes.length), null);
+    assert.equal(withFile(files, memoryOf, 'C:\\file', bytes=>bytes[0] + bytes.length), 3
+        + file.length);
+    assert.equal(await withFile(files, memoryOf, 'C:\\file', async bytes=>bytes.length, 14), 14,
+        'its first bytes alone where asked');
+    assert.deepEqual(events, ['open C:\\file', 'close C:\\file', 'open C:\\file',
+        'close C:\\file']);
+    assert.equal(heap.live.size, 0);
+});

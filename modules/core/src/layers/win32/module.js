@@ -73,7 +73,7 @@ import { PIPE_CLIENT, createNamedPipes, dropUnclaimed } from './kernel32/pipes.j
 import { createIoCompletionPorts } from './kernel32/iocp.js';
 import { createFileTimeFunctions, msToFileTime } from './kernel32/filetime.js';
 import { createConsoleIoFunctions } from './kernel32/consoleio.js';
-import { createVolume } from './kernel32/vfs.js';
+import { createVolume, withFile } from './kernel32/vfs.js';
 import { createMsvcrtFunctions } from './msvcrt/functions.js';
 import { createCrtdllFunctions } from './msvcrt/crtdll.js';
 import { createMsvcr80Functions } from './msvcrt/msvcr80.js';
@@ -2968,9 +2968,17 @@ export function createWin32Module(){
                     volume.close(node);
                 }
             };
+            /**
+             * `use` on a file of the volume read into the process, as Windows
+             * reads a file an API parses (`vfs.js` withFile).
+             *
+             * @template T
+             * @param {string} path @param {(bytes: Uint8Array) => T} use
+             */
+            const withVolumeFile = (path, use)=>withFile(volume, { heap, guest }, path, use);
             registerMsxmlClasses({
                 registry: com, vtables: comVtables, heap, guest,
-                readFile: readVolumeFile, setLastError: setError,
+                withFile: withVolumeFile, setLastError: setError,
                 divergence: config?.divergence,
             });
 
