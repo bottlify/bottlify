@@ -356,7 +356,7 @@ const SOURCE_MEDIA_SIZE = 24;
  * @property {(path: string) => number} [keyHandle]
  *           An HKEY for a key under HKEY_LOCAL_MACHINE, from the registry's
  *           own handle table; 0 for a key that is not there.
- * @property {(api: string, detail: string) => void} [divergence]
+ * @property {(api: string, detail: string, kind?: 'loss') => void} [divergence]
  */
 
 /**
@@ -906,6 +906,30 @@ export function createSetupapiFunctions(host){
                     throw new WalkEnded(told);
                 }
             };
+            /**
+             * NEEDNEWCABINET for the cabinet the last folder goes on in, as
+             * FDI's fdintNEXT_CABINET asks: CABINET_INFO, and a path buffer.
+             *
+             * @param {import('../cabinet/cabinet.js').Cabinet} at
+             */
+            const nextCabinet = async at=>{
+                const next = memory.block(16);
+                const nextView = new DataView(new ArrayBuffer(16));
+                nextView.setUint32(0, memory.string(directoryOf(full), wide), true);
+                nextView.setUint32(4, memory.string(at.next ?? '', wide), true);
+                nextView.setUint32(8, memory.string(at.nextDisk ?? '', wide), true);
+                nextView.setUint16(12, at.setId, true);
+                nextView.setUint16(14, at.index + 1, true);
+                guest.setBytes(next, new Uint8Array(nextView.buffer));
+                const told = await notify(SPFILENOTIFY.NEEDNEWCABINET, next,
+                    memory.block(MAX_PATH * (wide ? 2 : 1)));
+                if (told !== ERROR_SUCCESS)
+                {
+                    throw new WalkEnded(told);
+                }
+                host.divergence?.('SetupIterateCabinet', `${full}: a folder going on in`
+                    + ` ${at.next ?? 'the next cabinet'} is not read on there`, 'loss');
+            };
             await extractCabinet(source, async file=>{
                 const name = memory.string(file.name, wide);
                 const fields = new DataView(new ArrayBuffer(CABINET_TARGET_OFFSET));
@@ -944,7 +968,7 @@ export function createSetupapiFunctions(host){
                         await extracted(target, ERROR_SUCCESS);
                     },
                 };
-            });
+            }, { nextCabinet });
             return ERROR_SUCCESS;
         }
         catch (e){

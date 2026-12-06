@@ -275,6 +275,93 @@ test('a cabinet is read by ranges and its files written as their folder is decod
     }
 });
 
+test('SetupIterateCabinet tells of a file going on in the next cabinet, as FDI does', async()=>{
+    // fdintPARTIAL_FILE (a file begun in the cabinet before) is told of by
+    // nothing; one going on in the next is FILEINCABINET, then
+    // NEEDNEWCABINET when its data runs out here, whose error ends the walk.
+    const m = await machine();
+    const text = (/** @type {string} */ value)=>Uint8Array.from([...value].map(c=>c.charCodeAt(0)));
+    m.file('C:\\src\\part1.cab', buildCabinet({ next: ['part2.cab', 'Disk 2'],
+        folders: [{ compression: 0, blocks: [{ packed: text('one'), size: 3 }] },
+            { compression: 0, blocks: [{ packed: text('tw'), size: 2 },
+                { packed: text('o'), size: 0 }] }],
+        files: [{ name: 'before', size: 4, offset: 0, folder: 0xfffd },
+            { name: 'one', size: 3, offset: 0, folder: 0 },
+            { name: 'two', size: 3, offset: 0, folder: 0xfffe }] }));
+    /** @type {any[]} */
+    const seen = [];
+    /** @param {number} answer */
+    const walker = answer=>m.callback(([, message, param1, param2])=>{
+        if (message === SPFILENOTIFY.FILEINCABINET)
+        {
+            const name = m.readCString(m.u32(param1), 260);
+            seen.push(['file', name]);
+            `C:\\dst\\${name}`.split('').concat(['\0'])
+                .forEach((c, i)=>m.view.setUint8(param1 + 18 + i, c.charCodeAt(0)));
+            return FILEOP.DOIT;
+        }
+        if (message === SPFILENOTIFY.NEEDNEWCABINET)
+        {
+            seen.push(['need', m.readCString(m.u32(param1), 260),
+                m.readCString(m.u32(param1 + 4), 260), m.readCString(m.u32(param1 + 8), 260),
+                m.view.getUint16(param1 + 12, true), m.view.getUint16(param1 + 14, true),
+                param2 !== 0]);
+            return answer;
+        }
+        if (message === SPFILENOTIFY.FILEEXTRACTED)
+        {
+            seen.push(['done', m.readCString(m.u32(param1), 260)]);
+        }
+        return 0;
+    });
+    assert.equal(await m.fns.SetupIterateCabinetA.handler([m.str('C:\\src\\part1.cab'), 0,
+        walker(1234), 0]), 0);
+    assert.equal(m.lastError(), 1234, 'the error NEEDNEWCABINET answered');
+    assert.deepEqual(seen, [['file', 'one'], ['done', 'C:\\dst\\one'], ['file', 'two'],
+        ['need', 'C:\\src\\', 'part2.cab', 'Disk 2', 0x0622, 1, true]]);
+    assert.equal(m.contents('C:\\dst\\one'), 'one');
+    seen.length = 0;
+    assert.equal(await m.fns.SetupIterateCabinetA.handler([m.str('C:\\src\\part1.cab'), 0,
+        walker(0), 0]), 0, 'the next cabinet is not read on in');
+    assert.equal(m.lastError(), 13, 'ERROR_INVALID_DATA');
+});
+
+test('SetupIterateCabinet ends its walk at a damaged block, as FDICopy fails there', async()=>{
+    const m = await machine();
+    const text = (/** @type {string} */ value)=>Uint8Array.from([...value].map(c=>c.charCodeAt(0)));
+    const cabinet = buildCabinet({ folders: [{ compression: 0, blocks: [{ packed: text('one'),
+        size: 3 }] }, { compression: 0, blocks: [{ packed: text('two'), size: 3 }] },
+    { compression: 0, blocks: [{ packed: text('six'), size: 3 }] }],
+    files: [{ name: 'one', size: 3, offset: 0, folder: 0 },
+        { name: 'two', size: 3, offset: 0, folder: 1 },
+        { name: 'six', size: 3, offset: 0, folder: 2 }] });
+    // The second folder's data changed under its checksum.
+    cabinet[cabinet.length - 3 - 8 - 1] ^= 0xff;
+    m.file('C:\\src\\bad.cab', cabinet);
+    /** @type {any[]} */
+    const seen = [];
+    const walker = m.callback(([, message, param1])=>{
+        if (message === SPFILENOTIFY.FILEINCABINET)
+        {
+            const name = m.readCString(m.u32(param1), 260);
+            seen.push(['file', name]);
+            `C:\\dst\\${name}`.split('').concat(['\0'])
+                .forEach((c, i)=>m.view.setUint8(param1 + 18 + i, c.charCodeAt(0)));
+            return FILEOP.DOIT;
+        }
+        if (message === SPFILENOTIFY.FILEEXTRACTED)
+        {
+            seen.push(['done', m.readCString(m.u32(param1), 260)]);
+        }
+        return 0;
+    });
+    assert.equal(await m.fns.SetupIterateCabinetA.handler([m.str('C:\\src\\bad.cab'), 0, walker,
+        0]), 0);
+    assert.equal(m.lastError(), 13, 'ERROR_INVALID_DATA');
+    assert.deepEqual(seen, [['file', 'one'], ['done', 'C:\\dst\\one'], ['file', 'two']],
+        'nothing told of past the damage');
+});
+
 const INF = [
     '[Version]',
     'Signature="$Windows NT$"',

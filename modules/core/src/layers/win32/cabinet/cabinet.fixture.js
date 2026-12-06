@@ -17,13 +17,15 @@ const bytes = text=>Uint8Array.from([...text].map(c=>c.charCodeAt(0)));
  *   folders: { compression: number, blocks: { packed: Uint8Array, size: number }[] }[],
  *   files: { name: string, size: number, offset: number, folder: number }[],
  *   reserve?: Uint8Array, dataReserve?: number, checksums?: boolean,
- * }} spec
+ *   next?: [string, string],
+ * }} spec  `next`: the next cabinet of the set and its disk.
  */
 export function buildCabinet(spec){
     const reserve = spec.reserve ?? null;
     const dataReserve = spec.dataReserve ?? 0;
-    const headerSize = 36 + (reserve || dataReserve ? 4 + (reserve?.length ?? 0) : 0);
-    const foldersAt = headerSize;
+    const reserveEnd = 36 + (reserve || dataReserve ? 4 + (reserve?.length ?? 0) : 0);
+    const nextNames = spec.next ? bytes(`${spec.next[0]}\0${spec.next[1]}\0`) : new Uint8Array(0);
+    const foldersAt = reserveEnd + nextNames.length;
     const filesAt = foldersAt + spec.folders.length * 8;
     const names = spec.files.map(file=>bytes(`${file.name}\0`));
     let dataAt = filesAt + spec.files.reduce((sum, _, i)=>sum + 16 + names[i].length, 0);
@@ -42,7 +44,8 @@ export function buildCabinet(spec){
     out[25] = 1;
     view.setUint16(26, spec.folders.length, true);
     view.setUint16(28, spec.files.length, true);
-    view.setUint16(30, reserve || dataReserve ? 4 : 0, true);
+    view.setUint16(30, (reserve || dataReserve ? 4 : 0) | (spec.next ? 2 : 0), true);
+    out.set(nextNames, reserveEnd);
     view.setUint16(32, 0x0622, true);
     if (reserve || dataReserve)
     {
