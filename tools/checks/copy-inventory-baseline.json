@@ -55,6 +55,11 @@
    "block into block (.set)": 7,
    "host -> guest (writeMemory)": 12
   },
+  "src/layers/win32/kernel32/vfs.js": {
+   "host -> guest (writeMemory)": 2,
+   "block into block (.set)": 1,
+   "block copied (.slice)": 1
+  },
   "src/layers/audio/dmusic/objects.js": {
    "block copied (.slice)": 2,
    "guest -> host (readMemory)": 3,
@@ -616,11 +621,6 @@
   },
   "src/layers/win32/kernel32/fls.js": {
    "host -> guest (writeMemory)": 1
-  },
-  "src/layers/win32/kernel32/vfs.js": {
-   "host -> guest (writeMemory)": 2,
-   "block into block (.set)": 1,
-   "block copied (.slice)": 1
   },
   "src/layers/win32/msxml/dom.js": {
    "guest -> host, string": 1,
@@ -1760,7 +1760,7 @@
    "block copied (.slice)": 1,
    "host -> guest (writeMemory)": 1
   },
-  "src/layers/win32/setupapi/queue.js": {
+  "src/layers/win32/cabinet/stream.js": {
    "block copied (.slice)": 1
   },
   "src/layers/win32/setupapi/stringtable.js": {
@@ -1781,14 +1781,11 @@
    "host -> guest (writeMemory)": 24,
    "guest -> host (readMemory)": 4,
    "block into block (.set)": 3,
-   "block copied (.slice)": 2
+   "block copied (.slice)": 1
   },
   "src/layers/win32/msi/database.js": {
    "block into block (.set)": 1,
    "block into a JS array ([...])": 1
-  },
-  "src/layers/win32/cabinet/stream.js": {
-   "block copied (.slice)": 1
   },
   "src/layers/win32/msi/registration.js": {
    "block into a JS array ([...])": 1
