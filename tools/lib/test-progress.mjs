@@ -140,6 +140,15 @@ export default async function* progress(source){
         catch {
             return; // the system could not list them now; the next look will
         }
+        // A process gone is forgotten: the system gives its id to the next one.
+        const alive = new Set(processes.map(({ pid })=>pid));
+        for (const pid of seen.keys())
+        {
+            if (!alive.has(pid))
+            {
+                seen.delete(pid);
+            }
+        }
         for (const { pid, file } of processes)
         {
             const first = seen.get(pid) ?? now;
