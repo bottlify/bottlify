@@ -1270,6 +1270,22 @@ export function createCorkHost(config){
         }
     });
     /**
+     * Gives the process's own range back - its pages to the run's frames, its bytes to the
+     * machine - where its first executor took one; once, its executors gone.
+     */
+    const giveSlotBack = ()=>{
+        if (executor !== 0 || stateAt === undefined || spacePages === null)
+        {
+            return;
+        }
+        for (let page = stateAt / 65536; page < (stateAt + slotBytes) / 65536; page++)
+        {
+            spacePages.give(page);
+        }
+        machineBudget.give(slotBytes);
+        stateAt = undefined;
+    };
+    /**
      * Gives every frame of the RAM the process holds back to the run's account, its
      * executors gone so no one holds a delta: what a process gone leaves. A frame two
      * of its frames are mapped to (a far chunk's, `mapFar`) is given once. Answers how
@@ -3877,9 +3893,14 @@ export function createCorkHost(config){
         backsByFrame: ()=>mapped,
         /**
          * Gives every frame of the RAM back to the run's account once the process is
-         * gone (`giveBackAll`): how many; 0 where the memory is no space.
+         * gone (`giveBackAll`), and its own range (`giveSlotBack`): how many frames of
+         * the RAM; 0 where the memory is no space.
          */
-        giveBackAll: ()=>(mapped ? giveBackAll() : 0),
+        giveBackAll: ()=>{
+            const frames = mapped ? giveBackAll() : 0;
+            giveSlotBack();
+            return frames;
+        },
         /** Where a space's process's own range begins, for its other executors; -1 elsewhere. */
         slotAt: ()=>stateAt ?? -1,
         /** The run's free frames of the RAM, where the memory is a space; null elsewhere. */

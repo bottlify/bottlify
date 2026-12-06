@@ -536,6 +536,7 @@ test('processes in one memory take the RAM\'s frames from one account, never one
         shared: true });
     const a = spaceHost({ executors: 2, memory });
     const a1 = spaceHost({ executors: 2, executor: 1, memory, slotAt: a.slotAt() });
+    const beforeB = a.framesFree();
     const b = spaceHost({ memory });
     assert.ok(b.slotAt() > a.slotAt(), 'each process its own range of frames');
     const free = a.framesFree();
@@ -558,12 +559,46 @@ test('processes in one memory take the RAM\'s frames from one account, never one
     }
     b.writePhysical(0x40000008, Uint8Array.of(0x5b));
     assert.equal(b.giveBackAll(), 8);
-    assert.equal(b.framesFree(), free - 16, 'every frame of the one gone given back');
+    assert.equal(b.framesFree(), beforeB - 16, 'every frame of the one gone given back, its'
+        + ' own range too');
     assert.deepEqual([...a.readPhysical(0x40000008, 1), ...a.readPhysical(0x50000008, 1)],
         [0xa5, 0xa5], 'the other\'s as they were');
-    assert.equal(a.back(0x60000000, 0x60080000), true);
-    assert.ok(framesOf(a, 0x60000000).some(frame=>ofB.includes(frame)), 'given to another');
-    assert.deepEqual([...a.readPhysical(0x60000008, 1)], [0], 'zeroed as it was given');
+    // Its own range is free again too: a frame apart at a time, the lowest free each,
+    // until they reach past it into its RAM's.
+    const count = beforeB - free + 8;
+    /** @param {number} k */
+    const apart = k=>0x60000000 + k * 0x100000;
+    for (let k = 0; k < count; k++)
+    {
+        assert.equal(a.back(apart(k), apart(k) + 0x10000), true);
+    }
+    const reused = Array.from({ length: count }, (_, k)=>a.placed(apart(k)) >>> 16)
+        .indexOf(ofB[0]);
+    assert.ok(reused >= 0, 'given to another');
+    assert.deepEqual([...a.readPhysical(apart(reused) + 8, 1)], [0],
+        'zeroed as it was given');
+});
+
+// A process's own range (its state page, tables, the other executors' pages) is taken
+// from the run's frames and the machine's memory: a process gone gives it back with its
+// frames, or an installer's children would eat the bottle one range each.
+test('processes made and ended on one memory give their own ranges back, pages and machine'
+    + ' memory', ()=>{
+    const memory = new WebAssembly.Memory({ initial: 1, maximum: SPACE_RAM / 0x10000,
+        shared: true });
+    const memoryBudget = testAccount();
+    const first = spaceHost({ memory, memoryBudget });
+    const free = first.framesFree();
+    const used = first.machineMemory().used;
+    for (let k = 0; k < 4; k++)
+    {
+        const child = spaceHost({ executors: 2, memory, memoryBudget });
+        assert.ok(child.framesFree() < free, 'the child took its range');
+        assert.equal(child.back(0x40000000, 0x40010000), true);
+        child.giveBackAll();
+        assert.equal(first.framesFree(), free, `child ${k}: every page given back`);
+        assert.equal(first.machineMemory().used, used, `child ${k}: the machine's memory too`);
+    }
 });
 
 // Translated code keeps a frame's delta in a local while its region runs (`quiet.js`): a
