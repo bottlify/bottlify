@@ -19,9 +19,8 @@ import { DerError } from '../crypto/der.js';
 import { parseCertificate } from '../crypto/x509.js';
 import { TRUST, verifyAuthenticode } from './authenticode.js';
 import { defaultTrustedRoots } from './roots.js';
-import { msiSubject, subjectOf } from './subject.js';
+import { msiSubject, subjectOf, withSubjectFile } from './subject.js';
 import { fromBase64 } from '../../../system/base64.js';
-import { readInOrder } from '../kernel32/vfs.js';
 
 /**
  * How far a name a program hands these is read: whole, as Windows reads it, up to
@@ -275,49 +274,6 @@ export function createWintrustFunctions(host){
     };
 
     /**
-     * `use` on a file of the volume as a subject reads it, as Windows' SIPs
-     * read one: its headers and signature as ranges, its digest streamed in
-     * order where the volume holds it - never the file whole. Null to `use`
-     * for a file that cannot be opened; the file let go once `use` settles.
-     *
-     * @template T
-     * @param {string} path
-     * @param {(file: import('./subject.js').SubjectFile | null) => T | Promise<T>} use
-     * @returns {T | Promise<T>}
-     */
-    const withSubjectFile = (path, use)=>{
-        const stat = host.files.stat(path);
-        const node = stat && !stat.isDirectory ? host.files.open(path, { read: true }) : null;
-        if (!stat || !node)
-        {
-            return use(null);
-        }
-        const files = host.files;
-        /** @type {import('./subject.js').SubjectFile} */
-        const file = {
-            size: stat.size,
-            read: (offset, length)=>files.read(node, offset, length),
-            hash: (digest, start, end)=>readInOrder(files, node, start, end - start,
-                bytes=>digest.update(bytes)),
-        };
-        let used;
-        try
-        {
-            used = use(file);
-        }
-        catch (e){
-            files.close(node);
-            throw e;
-        }
-        if (used instanceof Promise)
-        {
-            return used.finally(()=>files.close(node));
-        }
-        files.close(node);
-        return used;
-    };
-
-    /**
      * The last error is the answer on every verification, as Wine's
      * wintrust tests (test_wintrust) see it; WTD_STATEACTION_CLOSE answers
      * zero and leaves it alone.
@@ -427,7 +383,8 @@ export function createWintrustFunctions(host){
             const subject = subjectOf(opened);
             return subject instanceof Promise ? subject.then(formed) : formed(subject);
         };
-        return withSubjectFile(host.fullPath(guest.wstr(pathPointer, WHOLE_NAME * 2)), judge);
+        return withSubjectFile(host.files, host.fullPath(guest.wstr(pathPointer,
+            WHOLE_NAME * 2)), judge);
     };
 
     /**
@@ -456,7 +413,7 @@ export function createWintrustFunctions(host){
                 catch {
                     return use(null);
                 }
-                return file?.path ? withSubjectFile(file.path, use) : use(null);
+                return file?.path ? withSubjectFile(host.files, file.path, use) : use(null);
             } }),
         WinVerifyTrust: {
             sig: 'LONG WinVerifyTrust(HWND hwnd, GUID *pgActionID, LPVOID pWVTData)',

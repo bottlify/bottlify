@@ -5110,26 +5110,8 @@ export function createWin32Module(){
                     now: ()=>kernel.clock.wallClock(),
                     // The system store ROOT is the machine's trusted roots, the
                     // ones WinVerifyTrust judges a signature by.
-                    // CryptQueryObject's files: what is here already; a file
-                    // still to come from a bundle reads as one not found.
-                    readFile: (/** @type {string} */ path)=>{
-                        const entry = volume.stat(path);
-                        const node = entry && !entry.isDirectory
-                            ? volume.open(path, { read: true }) : null;
-                        if (!entry || !node)
-                        {
-                            return null;
-                        }
-                        try
-                        {
-                            const bytes = volume.read(node, 0, entry.size);
-                            return bytes instanceof Uint8Array ? bytes : null;
-                        }
-                        finally
-                        {
-                            volume.close(node);
-                        }
-                    },
+                    // CryptQueryObject's files.
+                    files: volume,
                     trustedRoots: ()=>(config?.trustedRoots ?? defaultTrustedRoots()).map((
                         /** @type {Uint8Array | string} */ root)=>
                         (typeof root === 'string'

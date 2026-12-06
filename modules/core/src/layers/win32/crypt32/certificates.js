@@ -38,7 +38,9 @@ import { signerInfoBlock } from './signer-info.js';
 import { verifySigned } from '../crypto/signature.js';
 import { isSelfIssued, isSignedBy, parseCertificate, readGeneralNames, readName,
     rsaKeyFromBits, sameBytes, USAGE, TLS_USAGE } from '../crypto/x509.js';
-import { bytesFile, msiSubject, readSubject } from '../wintrust/subject.js';
+import { bytesFile, msiSubject, readSubject, subjectOf, withSubjectFile }
+    from '../wintrust/subject.js';
+import { NO_ROOM, withFile } from '../kernel32/vfs.js';
 import { nameToString, NAME_STR } from './names.js';
 import { bufferPort } from '../../../system/port.js';
 import { struct } from '../../../system/layout.js';
@@ -271,8 +273,8 @@ const STORE_BASE = 0x5c000000;
  * @property {() => number} now  The guest's wall clock, ms since 1970 UTC.
  * @property {() => Uint8Array[]} trustedRoots  The machine's root store, as DER.
  * @property {(api: string, detail: string) => void} [divergence]
- * @property {(path: string) => Uint8Array | null} [readFile]  A file's bytes, for
- *           CryptQueryObject's CERT_QUERY_OBJECT_FILE; absent, no file is found.
+ * @property {import('../kernel32/files.js').FileSystem} [files]  The volume, whose
+ *           files CryptQueryObject's CERT_QUERY_OBJECT_FILE reads; absent, no file is found.
  */
 
 /**
@@ -1363,6 +1365,37 @@ export function createCertificateFunctions(host){
         return null;
     };
 
+    /**
+     * CryptQueryObject's file, read as Windows reads one: a signed image's or
+     * installer database's signature where its subject says, as ranges
+     * (`withSubjectFile`), and the file into the process only as far as a
+     * certificate or message in it reaches - all of one that starts as DER,
+     * the first mebibyte for base64 (`queryContent`).
+     *
+     * @param {string} path @param {number} wanted @param {number} formats
+     * @param {(found: ReturnType<typeof queryContent>) => number} finish
+     * @returns {Promise<number>}
+     */
+    const queryFile = async(path, wanted, formats, finish)=>{
+        const files = host.files;
+        const opened = files ? await withSubjectFile(files, path, async file=>(file && {
+            size: file.size,
+            head: file.size === 0 ? -1 : (await file.read(0, 1))[0],
+            subject: (wanted & (1 << CONTENT.PKCS7_SIGNED_EMBED)) === 0 ? null
+                : await subjectOf(file) ?? await msiSubject(file),
+        })) : null;
+        if (!files || !opened)
+        {
+            return fail(ERROR_FILE_NOT_FOUND);
+        }
+        const length = opened.head === 0x30 ? opened.size : Math.min(opened.size, 0x100000);
+        const queried = await withFile(files, { heap: { allocate: host.localAlloc,
+            free: host.localFree }, guest }, path,
+        bytes=>finish(queryContent(bytes, wanted, formats, opened.subject)), length);
+        return queried === null ? fail(ERROR_FILE_NOT_FOUND)
+            : queried === NO_ROOM ? fail(ERROR_NOT_ENOUGH_MEMORY) : queried;
+    };
+
     /** @param {boolean} wide */
     const getNameString = wide=>({
         argBytes: 24,
@@ -2065,25 +2098,9 @@ export function createCertificateFunctions(host){
                 + 'const void **ppvContext)',
             handler: (/** @type {number[]} */ [objectType, object, contentTypes, formatTypes, ,
                 encodingOut, contentOut, formatOut, storeOut, messageOut, contextOut])=>{
-                /** @type {Uint8Array | null} */
-                let bytes;
-                if ((objectType >>> 0) === QUERY_OBJECT.BLOB)
-                {
-                    bytes = blobBytes(guest, object);
-                }
-                else if ((objectType >>> 0) === QUERY_OBJECT.FILE)
-                {
-                    bytes = host.readFile?.(guest.wstr(object,
-                        1024 * 2)) ?? null;
-                    if (!bytes)
-                    {
-                        return fail(ERROR_FILE_NOT_FOUND);
-                    }
-                }
-                else
-                {
-                    return fail(E_INVALIDARG);
-                }
+                const wanted = contentTypes >>> 0;
+                const formats = formatTypes >>> 0;
+                const embedded = (wanted & (1 << CONTENT.PKCS7_SIGNED_EMBED)) !== 0;
                 /** @param {ReturnType<typeof queryContent>} found */
                 const finish = found=>{
                     if (!found)
@@ -2121,7 +2138,9 @@ export function createCertificateFunctions(host){
                         {
                             const handle = nextMessage;
                             nextMessage += 4;
-                            messages.set(handle, { ...found.signed, der: found.message });
+                            // The message's own copy: what it was read from is the file's.
+                            const der = found.message.slice();
+                            messages.set(handle, { ...parseSignedData(der), der });
                             guest.setPtr(messageOut, handle);
                         }
                         else
@@ -2136,16 +2155,23 @@ export function createCertificateFunctions(host){
                     }
                     return 1;
                 };
+                if ((objectType >>> 0) === QUERY_OBJECT.FILE)
+                {
+                    return queryFile(guest.wstr(object, 1024 * 2), wanted, formats, finish);
+                }
+                if ((objectType >>> 0) !== QUERY_OBJECT.BLOB)
+                {
+                    return fail(E_INVALIDARG);
+                }
+                const bytes = blobBytes(guest, object);
                 // An installer database's signature is read out of its streams,
                 // which waits; the other forms answer at once.
-                const local = bytes;
-                if ((contentTypes & (1 << CONTENT.PKCS7_SIGNED_EMBED)) !== 0 && !readSubject(local)
-                    && local[0] === 0xd0 && local[1] === 0xcf)
+                if (embedded && !readSubject(bytes) && bytes[0] === 0xd0 && bytes[1] === 0xcf)
                 {
-                    return Promise.resolve(msiSubject(bytesFile(local))).then(subject=>finish(
-                        queryContent(local, contentTypes >>> 0, formatTypes >>> 0, subject)));
+                    return Promise.resolve(msiSubject(bytesFile(bytes))).then(subject=>finish(
+                        queryContent(bytes, wanted, formats, subject)));
                 }
-                return finish(queryContent(local, contentTypes >>> 0, formatTypes >>> 0));
+                return finish(queryContent(bytes, wanted, formats));
             },
         },
 
