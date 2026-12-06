@@ -1294,13 +1294,14 @@ test('fread of a binary stream puts the volume\'s bytes into the buffer, copied 
 
         assert.equal(await fns.fread.handler([buffer, 1, 10, stream]), 10);
         assert.ok(at(0, 10), `${late ? 'late' : 'at once'}: the first ten bytes`);
-        assert.equal(calls.read, 1, 'a small read fills the window');
+        assert.deepEqual(calls, { read: 0, readInto: 1 },
+            'a small read fills the window in the program heap');
         assert.equal(await fns.fread.handler([buffer, 1, 100, stream]), 100);
         assert.ok(at(10, 100), 'the next hundred, from the window');
-        assert.equal(calls.read, 1, 'and asks the volume nothing');
+        assert.equal(calls.readInto, 1, 'and asks the volume nothing');
         assert.equal(await fns.fread.handler([buffer, 4, 2000, stream]), 2000);
         assert.ok(at(110, 8000), 'eight thousand, past the window');
-        assert.equal(calls.readInto, 1, 'read into the buffer');
+        assert.equal(calls.readInto, 2, 'read into the buffer');
         assert.equal(sources.at(-1), data.buffer, 'from the volume\'s own bytes, no copy between');
         assert.equal(await fns.fread.handler([buffer, 1, size, stream]), size - 8110);
         assert.ok(at(8110, size - 8110), 'the rest');

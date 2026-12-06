@@ -916,7 +916,8 @@ export function createOpengl(services){
      * high half zero (the port's `pointerSize`).
      *
      * @param {number} address
-     * @param {number[] | null} values
+     * @param {ArrayLike<number> | null} values  a word is the value's ToInt32: a float
+     *     truncated toward zero, an unsigned one's bits
      * @param {'byte' | 'word' | 'float' | 'double' | 'pointer'} as
      */
     const writeQuery = (address, values, as)=>{

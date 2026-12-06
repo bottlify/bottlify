@@ -29,8 +29,8 @@ import {
 import { createMatrixStacks } from './matrix.js';
 import { CONVENTIONAL_UNITS, TEXTURE_UNITS } from './state.js';
 import {
-    baseFormatOf, compressedBytes, conformTexels, createTextureEnvironment, decodeS3tc,
-    imageBytes, imageRows, unpackImage,
+    baseFormatOf, compressedBytes, conformTexels, copyTextureEnvironment, createTextureEnvironment,
+    decodeS3tc, imageBytes, imageRows, unpackImage,
 } from './texture.js';
 import { SIZED_FORMATS, TEX, modelTexelBytes, sizedFormatOf } from './formats.js';
 import {
@@ -818,7 +818,7 @@ export function installTextureCalls(context, kernel){
                 units: units.map(unit=>({
                     enabled: new Map(unit.enabled),
                     bindings: new Map(unit.bindings),
-                    env: structuredClone(unit.env),
+                    env: copyTextureEnvironment(unit.env),
                     genEnabled: [...unit.genEnabled],
                     genModes: [...unit.genModes],
                     objectPlanes: unit.objectPlanes.map(plane=>[...plane]),
@@ -840,7 +840,6 @@ export function installTextureCalls(context, kernel){
                 if (mask & GL.TEXTURE_BIT)
                 {
                     unit.bindings = new Map(was.bindings);
-                    // The popped snapshot's own, nobody else's.
                     unit.env = was.env;
                     unit.genModes = [...was.genModes];
                     unit.objectPlanes = was.objectPlanes.map((/** @type {number[]} */ p)=>[...p]);

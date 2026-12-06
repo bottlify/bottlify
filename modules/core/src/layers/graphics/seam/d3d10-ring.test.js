@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createDeviceRing } from './d3d10-ring.js';
+import { BUFFER10, createDeviceRing } from './d3d10-ring.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { COMMAND, SHADOW } from './block.js';
 import { D3D10_COMMANDS } from '../d3d10/commands.js';
@@ -51,4 +51,64 @@ test('the ring\'s records reach the device where they lie in guest memory, copie
     assert.equal(handed[0].buffer, ram.buffer, 'a view of guest memory');
     assert.equal(handed[0].byteOffset, at);
     assert.equal(copies, 0, 'nothing read through a copy');
+});
+
+test('a take walks its run once before the device: the unmaps it notes and the objects', ()=>{
+    const ram = new Uint8Array(1 << 20);
+    const words = new DataView(ram.buffer);
+    let next = 0x10000;
+    const [first, second] = [0x80000, 0x81000];
+    const buffer = { base: first, length: 64, AddStorage: ()=>second };
+    /** @type {any[][]} */
+    const handed = [];
+    const ring = createDeviceRing({
+        allocate: bytes=>{
+            const at = next;
+            next += bytes;
+            return at;
+        },
+        memory: { guest: portOver(ram) },
+        device: {
+            commands: (/** @type {Uint8Array} */ records, /** @type {any[]} */ objects)=>{
+                handed.push(objects);
+                return 1;
+            },
+        },
+        objectAt: pointer=>(pointer === 0x1234 ? buffer : null),
+        refuse: detail=>assert.fail(detail),
+    });
+    assert.ok(ring);
+    const held = ring.attachBuffer(buffer, true);
+    ring.hostMap(buffer, 4);
+    assert.equal(words.getUint32(held + BUFFER10.COUNT, true), 2);
+    // The guest took the second storage, and its unmap is in the ring.
+    words.setUint32(held + BUFFER10.FREE, 0, true);
+    const block = ring.address();
+    const at = words.getUint32(block + SHADOW.COMMANDS, true);
+    words.setUint32(at + COMMAND.SLOT, D3D10_COMMANDS.commandSlot('Buffer.Unmap'), true);
+    words.setUint32(at + COMMAND.BYTES, 20, true);
+    words.setUint32(at + 8, 0x1234, true);
+    words.setUint32(at + 12, second, true);
+    words.setUint32(at + 16, 4, true);
+    words.setUint32(block + SHADOW.COMMAND_HEAD, 20, true);
+    const View = globalThis.Uint32Array;
+    let walks = 0;
+    globalThis.Uint32Array = /** @type {any} */ (class extends View {
+        /** @param {any} from @param {number} [offset] @param {number} [length] */
+        constructor(from, offset, length){
+            super(from, offset, length);
+            walks += from === ram.buffer ? 1 : 0;
+        }
+    });
+    try
+    {
+        ring.sync();
+    }
+    finally
+    {
+        globalThis.Uint32Array = View;
+    }
+    assert.equal(walks, 1);
+    assert.deepEqual(handed, [[buffer]]);
+    assert.equal(words.getUint32(held + BUFFER10.FREE, true), 1, 'the first storage let go');
 });

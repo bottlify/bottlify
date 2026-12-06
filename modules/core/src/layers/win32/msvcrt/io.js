@@ -257,9 +257,12 @@ function lineEnd(raw, width){
  * @property {boolean} temporary The file is removed when the descriptor closes.
  * @property {number} [console]  The standard handle a console descriptor stands for.
  * @property {boolean} [inherit] False for a pipe's end made not to be inherited.
- * @property {{ offset: number, bytes: Uint8Array, whole: boolean } | null} ahead
- *           What a stream read last took from the volume; `whole` when that
- *           read reached the end of the file.
+ * @property {{ offset: number, count: number, whole: boolean } | null} ahead
+ *           What a stream read last took from the volume into its window;
+ *           `whole` when that read reached the end of the file.
+ * @property {{ at: number, size: number } | null} window
+ *           The stream's buffer in the program's heap, as the runtime's
+ *           `_base` is: held from the first read to the close.
  */
 
 /**
@@ -311,6 +314,7 @@ const over = (file, settings)=>({
     temporary: Boolean(settings.temporary),
     console: settings.console,
     ahead: null,
+    window: null,
 });
 
 /**
@@ -354,7 +358,10 @@ const onConsole = (handle, settings)=>{
  *           layout; each change to a descriptor of the first block is
  *           written there.
  * @property {import('../common/guest.js').Guest} [guest]  Where the entries are
- *           written in place. Absent, none is.
+ *           written in place and a stream's window lies. Absent, none is.
+ * @property {{ allocate: (bytes: number) => number, free: (address: number) => any }} [heap]
+ *           Where a stream's window is held. Absent or full, a stream reads
+ *           unbuffered, as the runtime's does when its buffer cannot be had.
  */
 
 /**
@@ -574,18 +581,70 @@ export function createDescriptors(host){
      * @returns {Uint8Array | Promise<Uint8Array>}
      */
     const readAhead = (descriptor, offset, length)=>{
-        const ahead = descriptor.ahead;
-        const end = ahead ? ahead.offset + ahead.bytes.length : 0;
-        if (ahead && offset >= ahead.offset
-            && (offset + length <= end || (ahead.whole && offset < end)))
+        const held = heldAhead(descriptor, offset, length);
+        if (held)
         {
-            return ahead.bytes.subarray(offset - ahead.offset, offset - ahead.offset + length);
+            return held;
         }
         const size = Math.max(length, READ_AHEAD);
-        return settle(host.files.read(descriptor.node, offset, size), bytes=>{
-            descriptor.ahead = { offset, bytes, whole: bytes.length < size };
-            return bytes.subarray(0, length);
+        const at = windowOf(descriptor, size);
+        const guest = host.guest;
+        if (at === 0 || !guest)
+        {
+            return host.files.read(descriptor.node, offset, length);
+        }
+        descriptor.ahead = null;
+        return settle(host.files.readInto(descriptor.node, offset, size,
+            (/** @type {Uint8Array} */ bytes, /** @type {number} */ from)=>
+                guest.setBytes(at + from, bytes)), (/** @type {number} */ count)=>{
+            descriptor.ahead = { offset, count, whole: count < size };
+            return guest.view(at, Math.min(length, count));
         });
+    };
+
+    /**
+     * What the window holds of a stretch, where it holds it (or the end of
+     * the file and some of it still unconsumed); null otherwise.
+     *
+     * @param {Descriptor} descriptor @param {number} offset @param {number} length
+     */
+    const heldAhead = (descriptor, offset, length)=>{
+        const ahead = descriptor.ahead;
+        const end = ahead ? ahead.offset + ahead.count : 0;
+        if (!ahead || !descriptor.window || !host.guest || offset < ahead.offset
+            || !(offset + length <= end || (ahead.whole && offset < end)))
+        {
+            return null;
+        }
+        return host.guest.view(descriptor.window.at + offset - ahead.offset,
+            Math.min(length, end - offset));
+    };
+
+    /**
+     * The descriptor's window, `size` bytes at least: 0 where the heap has no
+     * room for it.
+     *
+     * @param {Descriptor} descriptor @param {number} size
+     */
+    const windowOf = (descriptor, size)=>{
+        if (descriptor.window && descriptor.window.size >= size)
+        {
+            return descriptor.window.at;
+        }
+        letGoOfWindow(descriptor);
+        const at = host.heap?.allocate(size) ?? 0;
+        descriptor.window = at === 0 ? null : { at, size };
+        return at;
+    };
+
+    /** @param {Descriptor} descriptor */
+    const letGoOfWindow = descriptor=>{
+        if (descriptor.window)
+        {
+            host.heap?.free(descriptor.window.at);
+        }
+        descriptor.window = null;
+        descriptor.ahead = null;
     };
 
     /**
@@ -600,13 +659,9 @@ export function createDescriptors(host){
      * @returns {number | Promise<number>}
      */
     const readAheadInto = (descriptor, offset, length, put)=>{
-        const ahead = descriptor.ahead;
-        const end = ahead ? ahead.offset + ahead.bytes.length : 0;
-        if (ahead && offset >= ahead.offset
-            && (offset + length <= end || (ahead.whole && offset < end)))
+        const held = heldAhead(descriptor, offset, length);
+        if (held)
         {
-            const held = ahead.bytes.subarray(offset - ahead.offset,
-                offset - ahead.offset + length);
             put(held, 0);
             return held.length;
         }
@@ -811,6 +866,7 @@ export function createDescriptors(host){
             {
                 host.files.remove(descriptor.path);
             }
+            letGoOfWindow(descriptor);
             return live;
         },
 

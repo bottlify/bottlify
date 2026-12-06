@@ -9,11 +9,12 @@ import assert from 'node:assert/strict';
 import { LockFlags, SPARE_FRAMES, alignOutward, carriedRanges, createDynamicBuffer }
     from './buffers.js';
 import { createFakeDevice } from './fake-device.js';
+import { testScratch } from '../../../cache/testing.fixture.js';
 
 /** @param {number} size @param {number} [alignment] */
 function buffer(size, alignment = 4){
     const gpu = createFakeDevice();
-    const dynamic = createDynamicBuffer({
+    const dynamic = createDynamicBuffer({ room: testScratch('dynamic'),
         device: gpu.device,
         queue: gpu.queue,
         size,
@@ -232,7 +233,7 @@ test('the upload cost is reported per buffer, not just in total', ()=>{
     /** @type {[string, number][]} */
     const uploads = [];
     const gpu = createFakeDevice();
-    const dynamic = createDynamicBuffer({
+    const dynamic = createDynamicBuffer({ room: testScratch('dynamic'),
         device: gpu.device,
         queue: gpu.queue,
         size: 1024,
@@ -289,7 +290,7 @@ function carrying(size){
     const gpu = createFakeDevice();
     /** @type {import('./buffers.js').Carry[]} */
     const carries = [];
-    const dynamic = createDynamicBuffer({
+    const dynamic = createDynamicBuffer({ room: testScratch('dynamic'),
         device: gpu.device, queue: gpu.queue, size, usage: 0, label: 'vertices',
         carry: carry=>carries.push(carry),
     });
@@ -344,7 +345,7 @@ test('a lock with neither flag renames while the frame being recorded read the b
     // read the bytes the lock overwrites.
     const gpu = createFakeDevice();
     const frames = { presents: 0, submits: 0 };
-    const dynamic = createDynamicBuffer({
+    const dynamic = createDynamicBuffer({ room: testScratch('dynamic'),
         device: gpu.device, queue: gpu.queue, size: 256, usage: 0, label: 'vertices', frames,
     });
     fill(dynamic, 0, 64, LockFlags.NONE, 0x22);
@@ -389,7 +390,7 @@ test('a buffer that keeps nothing renames on DISCARD with no carry and sends onl
         const gpu = createFakeDevice();
         /** @type {any[]} */
         const carries = [];
-        const dynamic = createDynamicBuffer({
+        const dynamic = createDynamicBuffer({ room: testScratch('dynamic'),
             device: gpu.device, queue: gpu.queue, size: 4096, usage: 0, label: 'scratch',
             keep: false, carry: carry=>carries.push(carry),
         });
@@ -455,14 +456,30 @@ test('a lock that renamed a backing nothing is carried into sends all of itself'
     // keep: false -- the new backing's other bytes were never written, so a
     // part named by the caller is not enough.
     const gpu = createFakeDevice();
-    const dynamic = createDynamicBuffer({ device: gpu.device, queue: gpu.queue, size: 4096,
-        usage: 0, label: 'scratch', alignment: 4, keep: false });
+    const dynamic = createDynamicBuffer({ room: testScratch('dynamic'), device: gpu.device,
+        queue: gpu.queue, size: 4096, usage: 0, label: 'scratch', alignment: 4, keep: false });
     const lock = dynamic.lock(0, 4096, LockFlags.DISCARD);
     dynamic.unlock(lock, 100, 200);
     dynamic.flush();
     const writes = gpu.of('writeBuffer');
     assert.equal(writes.at(-1).bufferOffset, 0);
     assert.equal(writes.at(-1).size, 4096);
+});
+
+test('a buffer\'s copy on the processor lies in the run cache, held from its first lock', ()=>{
+    const gpu = createFakeDevice();
+    const room = testScratch('ring');
+    const dynamic = createDynamicBuffer({ room, device: gpu.device, queue: gpu.queue,
+        size: 4096, usage: 0, label: 'ring', keep: false });
+    assert.equal(dynamic.held.shadow, 0, 'nothing held before a write');
+    const lock = dynamic.lock(0, 64, LockFlags.NOOVERWRITE);
+    assert.equal(lock.data.buffer, room.bytes(4096).buffer, 'written in the room');
+    lock.data.fill(7);
+    dynamic.unlock(lock);
+    dynamic.flush();
+    assert.deepEqual([...gpu.of('writeBuffer').at(-1).bytes.subarray(0, 4)], [7, 7, 7, 7]);
+    dynamic.release();
+    assert.equal(dynamic.held.shadow, 0, 'let go with the buffer');
 });
 
 test('a buffer read from its source keeps no shadow and sends what an unlock names at once', ()=>{

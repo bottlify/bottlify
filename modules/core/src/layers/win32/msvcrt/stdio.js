@@ -191,6 +191,7 @@ export function createStdioFunctions(host){
 
     const descriptors = host.descriptors ?? createDescriptors({
         files: host.files, write: host.write, errno: host.errno, fmode: host.fmode,
+        guest, heap: { allocate: host.allocate, free: host.free },
     });
 
     /** @param {number} pointer */

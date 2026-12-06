@@ -145,18 +145,21 @@ test('a pack into a pixel buffer is written in the store, an unpack read where i
     assert.equal(copies, 0, 'a pixel map read from the unpack buffer where it lies');
 });
 
-test('a popped attribute snapshot and a vertex array object\'s state are not cloned again', ()=>{
+test('an attribute snapshot, pushed or popped, and a vertex array\'s state are not cloned', ()=>{
     const { gl } = fixture();
     gl.glLightfv(GL.LIGHT0, GL.DIFFUSE, [0.5, 0.25, 0.125, 1]);
-    gl.glPushAttrib(GL.ALL_ATTRIB_BITS);
-    gl.glPushClientAttrib(GL.CLIENT_ALL_ATTRIB_BITS);
-    gl.glLightfv(GL.LIGHT0, GL.DIFFUSE, [1, 1, 1, 1]);
+    gl.glTexEnvi(GL.TEXTURE_ENV, GL.SOURCE0_RGB, GL.PRIMARY_COLOR);
     const clone = globalThis.structuredClone;
     globalThis.structuredClone = ()=>{
         throw new Error('cloned');
     };
     try
     {
+        gl.glPushAttrib(GL.ALL_ATTRIB_BITS);
+        gl.glPushClientAttrib(GL.CLIENT_ALL_ATTRIB_BITS);
+        gl.glLightfv(GL.LIGHT0, GL.DIFFUSE, [1, 1, 1, 1]);
+        // The combiner's slots are written in place: the snapshot keeps its own.
+        gl.glTexEnvi(GL.TEXTURE_ENV, GL.SOURCE0_RGB, GL.TEXTURE);
         gl.glPopClientAttrib();
         gl.glPopAttrib();
         const [vao] = gl.glGenVertexArrays(1);
@@ -172,6 +175,7 @@ test('a popped attribute snapshot and a vertex array object\'s state are not clo
     }
     assert.equal(gl.glGetError(), GL.NO_ERROR);
     assert.deepEqual([...gl.glGetLightfv(GL.LIGHT0, GL.DIFFUSE)], [0.5, 0.25, 0.125, 1]);
+    assert.deepEqual(gl.glGetTexEnviv(GL.TEXTURE_ENV, GL.SOURCE0_RGB), [GL.PRIMARY_COLOR]);
 });
 
 test('a luminance level read back through the pixel transfer is copied once', ()=>{

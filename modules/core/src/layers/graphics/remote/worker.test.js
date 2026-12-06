@@ -1177,11 +1177,12 @@ test('the backend\'s scratches are held in the run\'s cache under names the run 
         await device.idle();
         await settle();
         const figures = served.scratch();
-        assert.equal(figures.held, 1, 'the uniform ring\'s copy, in the run\'s cache');
+        assert.equal(figures.held, 2,
+            'the uniform ring\'s copy and the drawn vertices\' ring\'s, in the run\'s cache');
         assert.equal(figures.refused, 0);
         const { under: held, prefix } = await under();
         assert.match(prefix, /^scratch\/\d+\/$/, 'an owner of the run\'s, numbered there');
-        assert.equal(held.bodies, 1);
+        assert.equal(held.bodies, 2);
         assert.equal(held.hotBytes, figures.heldBytes, 'counted under the backend\'s names');
     }
     finally

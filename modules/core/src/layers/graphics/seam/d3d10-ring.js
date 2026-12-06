@@ -116,10 +116,8 @@ export function createDeviceRing(deps){
         bytes: ringBytes,
         guest: guest,
         shared: memory.sharedMemory, placedRun: memory.placedRun,
-        take: records=>{
-            noteUnmaps(records);
-            return device.commands(records, D3D10_COMMANDS.commandObjects(records, objectAt));
-        },
+        take: records=>device.commands(records,
+            D3D10_COMMANDS.commandObjects(records, objectAt, noteUnmap)),
         refuse,
     });
 
@@ -153,39 +151,32 @@ export function createDeviceRing(deps){
         }
         return -1;
     };
-    const unmapSlot = D3D10_COMMANDS.commandSlot('Buffer.Unmap');
     /**
-     * The unmaps a run carries, in order: each lets go of the storage the
-     * buffer was on before (the guest moved off it, and nothing after this
-     * record reads it), which a DISCARD in the guest may then take.
+     * An unmap onto `storage` lets go of the storage the buffer was on before
+     * (the guest moved off it, and nothing after the unmap reads it), which
+     * a DISCARD in the guest may then take.
      *
-     * @param {Uint8Array} records
+     * @param {{ block: number, last: number }} held @param {number} storage
      */
-    const noteUnmaps = records=>{
-        const all = new Uint32Array(records.buffer, records.byteOffset, records.byteLength >>> 2);
-        for (let at = 0; at < all.length;)
+    const moveOnto = (held, storage)=>{
+        if (storage === held.last)
         {
-            const length = all[at + 1] >>> 2;
-            if (length === 0)
-            {
-                break;
-            }
-            if (all[at] === unmapSlot)
-            {
-                const held = buffers.get(objectAt(all[at + 2]));
-                const storage = all[at + 3];
-                if (held && storage !== held.last)
-                {
-                    const index = indexOf(held.block, held.last);
-                    if (index >= 0)
-                    {
-                        write(held.block + BUFFER10.FREE,
-                            read(held.block + BUFFER10.FREE) | (1 << index));
-                    }
-                    held.last = storage;
-                }
-            }
-            at += length;
+            return;
+        }
+        const index = indexOf(held.block, held.last);
+        if (index >= 0)
+        {
+            write(held.block + BUFFER10.FREE, read(held.block + BUFFER10.FREE) | (1 << index));
+        }
+        held.last = storage;
+    };
+    const unmapSlot = D3D10_COMMANDS.commandSlot('Buffer.Unmap');
+    /** @param {number} slot @param {(index: number) => number} arg  a record of a run */
+    const noteUnmap = (slot, arg)=>{
+        const held = slot === unmapSlot ? buffers.get(objectAt(arg(0))) : undefined;
+        if (held)
+        {
+            moveOnto(held, arg(1));
         }
     };
     /** @type {RingCounters} */
@@ -350,16 +341,7 @@ export function createDeviceRing(deps){
             {
                 const storage = read(held.block + BUFFER10.CURRENT);
                 write(held.block + BUFFER10.MAPPED, 0);
-                if (storage !== held.last)
-                {
-                    const index = indexOf(held.block, held.last);
-                    if (index >= 0)
-                    {
-                        write(held.block + BUFFER10.FREE,
-                            read(held.block + BUFFER10.FREE) | (1 << index));
-                    }
-                    held.last = storage;
-                }
+                moveOnto(held, storage);
                 buffer.UnmapStorage(storage, type);
             }
             finally

@@ -73,7 +73,7 @@ import { PIPE_CLIENT, createNamedPipes, dropUnclaimed } from './kernel32/pipes.j
 import { createIoCompletionPorts } from './kernel32/iocp.js';
 import { createFileTimeFunctions, msToFileTime } from './kernel32/filetime.js';
 import { createConsoleIoFunctions } from './kernel32/consoleio.js';
-import { createVolume, withFile } from './kernel32/vfs.js';
+import { createVolume, withFile, withHeldFile } from './kernel32/vfs.js';
 import { createMsvcrtFunctions } from './msvcrt/functions.js';
 import { createCrtdllFunctions } from './msvcrt/crtdll.js';
 import { createMsvcr80Functions } from './msvcrt/msvcr80.js';
@@ -5711,23 +5711,8 @@ export function createWin32Module(){
                         serviceThread,
                         // The FromFile and FromResource functions read the same
                         // volume and modules the program does; SaveToFile writes it.
-                        readFile: async path=>{
-                            const entry = volume.stat(path);
-                            const node = entry && !entry.isDirectory
-                                ? volume.open(path, { read: true }) : null;
-                            if (!entry || !node)
-                            {
-                                return null;
-                            }
-                            try
-                            {
-                                return await volume.read(node, 0, entry.size);
-                            }
-                            finally
-                            {
-                                volume.close(node);
-                            }
-                        },
+                        withHeldFile: (path, use)=>withHeldFile(volume, { heap, guest }, path,
+                            use),
                         withFile: withVolumeFile,
                         writeFile: (path, bytes)=>{
                             const node = volume.open(path,

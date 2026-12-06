@@ -187,13 +187,15 @@ export function commandSet(slots, table){
 
     /**
      * The objects the records name, in the order `runCommands` takes them:
-     * what each pointer an object argument holds is published as.
+     * what each pointer an object argument holds is published as. `each`
+     * sees every record on the way, so a reader needs no walk of its own.
      *
      * @param {Uint8Array} records
      * @param {(pointer: number) => any} objectAt
+     * @param {(slot: number, arg: (index: number) => number) => void} [each]
      * @returns {any[]}
      */
-    const commandObjects = (records, objectAt)=>{
+    const commandObjects = (records, objectAt, each)=>{
         const all = new Uint32Array(records.buffer, records.byteOffset, records.byteLength >>> 2);
         /** @type {any[]} */
         const objects = [];
@@ -208,6 +210,7 @@ export function commandSet(slots, table){
             {
                 break;
             }
+            each?.(all[at], argAt);
             const named = entry.objects ?? NO_OBJECTS;
             for (let k = 0; k < named.length; k++)
             {

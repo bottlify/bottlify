@@ -286,7 +286,7 @@ function lift(module, options){
                 made = { kind: 'runtime', element: o[0] };
                 break;
             case Op.TypeStruct:
-                made = { kind: 'struct', members: Array.from(o) };
+                made = { kind: 'struct', members: o };
                 break;
             case Op.TypePointer:
                 made = { kind: 'pointer', storage: o[0], pointee: o[1] };
@@ -1056,7 +1056,7 @@ function lift(module, options){
     for (const id of module.order)
     {
         const ins = /** @type {import('./spirv-module.js').Instruction} */ (module.globals.get(id));
-        const o = Array.from(ins.operands);
+        const o = ins.operands;
         switch (ins.op)
         {
             case Op.TypeStruct:
@@ -1129,7 +1129,7 @@ function lift(module, options){
                 pendingSpecOps.push({ at: declarations.length, ins });
                 declarations.push('');
                 code.set(id, `_k${id}`);
-                const folded = foldSpecOp(ins.operands[0], Array.from(ins.operands.subarray(1)),
+                const folded = foldSpecOp(ins.operands[0], ins.operands.slice(1),
                     /** @type {string | undefined} */ (info(ins.type).base));
                 if (folded !== undefined)
                 {
@@ -1156,7 +1156,7 @@ function lift(module, options){
      */
     function specOp(ins){
         const inner = /** @type {import('./spirv-module.js').Instruction} */ ({
-            op: ins.operands[0], type: ins.type, id: ins.id, operands: ins.operands.subarray(1) });
+            op: ins.operands[0], type: ins.type, id: ins.id, operands: ins.operands.slice(1) });
         const text = valueExpression(inner, false);
         if (text === null)
         {
@@ -1425,7 +1425,7 @@ function lift(module, options){
      * @returns {string | null}
      */
     function valueExpression(ins, inFunction){
-        const o = Array.from(ins.operands);
+        const o = ins.operands;
         const type = ins.type;
         void inFunction;
         switch (ins.op)
@@ -2146,7 +2146,7 @@ function lift(module, options){
      * @param {string[]} out @param {string} pad
      */
     function statement(ins, out, pad){
-        const o = Array.from(ins.operands);
+        const o = ins.operands;
         const assign = (/** @type {string} */ text)=>out.push(`${pad}_r${ins.id} = ${text};`);
         switch (ins.op)
         {
@@ -2503,7 +2503,7 @@ function lift(module, options){
      * @param {import('./spirv-module.js').Instruction} ins @returns {string}
      */
     function sample(ins){
-        const o = Array.from(ins.operands);
+        const o = ins.operands;
         const s = opaque(o[0]);
         const proj = ins.op === Op.ImageSampleProjImplicitLod
             || ins.op === Op.ImageSampleProjExplicitLod
@@ -2571,7 +2571,7 @@ function lift(module, options){
      * @param {string[]} out @param {string} pad
      */
     function atomic(ins, out, pad){
-        const o = Array.from(ins.operands);
+        const o = ins.operands;
         const place = pointerExpr(o[0]);
         const storage = info(/** @type {number} */ (typeOf.get(o[0]))).storage;
         const assign = (/** @type {string} */ text)=>out.push(`${pad}_r${ins.id} = ${text};`);
@@ -2636,7 +2636,7 @@ function lift(module, options){
      * @param {string[]} out @param {string} pad
      */
     function extInst(ins, out, pad){
-        const o = Array.from(ins.operands);
+        const o = ins.operands;
         const number = o[1];
         const args = o.slice(2);
         const assign = (/** @type {string} */ text)=>out.push(`${pad}_r${ins.id} = ${text};`);

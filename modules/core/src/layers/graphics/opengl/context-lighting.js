@@ -71,12 +71,16 @@ export function installLightingCalls(context, kernel){
         materials,
         clipPlanes,
 
+        // A setter replaces a light's, a material's or a plane's array, never
+        // writes into it, so a snapshot copies the fields and shares the arrays.
         /** @param {number} mask @returns {any} */
         saveServerLighting(mask){
+            const lit = mask & GL.LIGHTING_BIT;
             return {
-                lights: mask & GL.LIGHTING_BIT ? structuredClone(lights) : null,
-                materials: mask & GL.LIGHTING_BIT ? structuredClone(materials) : null,
-                clipPlanes: mask & GL.TRANSFORM_BIT ? structuredClone(clipPlanes) : null,
+                lights: lit ? lights.map(light=>({ ...light })) : null,
+                materials: lit ? { front: { ...materials.front }, back: { ...materials.back } }
+                    : null,
+                clipPlanes: mask & GL.TRANSFORM_BIT ? [...clipPlanes] : null,
             };
         },
 
@@ -84,8 +88,6 @@ export function installLightingCalls(context, kernel){
         restoreServerLighting(saved){
             if (saved.lights)
             {
-                // A snapshot popped off the attribute stack, nobody else's: its
-                // arrays become the live ones as they are.
                 saved.lights.forEach((/** @type {any} */ light, /** @type {number} */ i)=>{
                     Object.assign(lights[i], light);
                 });
@@ -94,9 +96,7 @@ export function installLightingCalls(context, kernel){
             }
             if (saved.clipPlanes)
             {
-                saved.clipPlanes.forEach((/** @type {number[]} */ plane, /** @type {number} */ i)=>{
-                    clipPlanes[i] = [...plane];
-                });
+                clipPlanes.splice(0, CLIP_PLANES, ...saved.clipPlanes);
             }
         },
     });

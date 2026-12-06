@@ -443,10 +443,10 @@ function exported(given){
     /** @type {any[][]} */
     const asked = [];
     const loader = createTextureLoader({ images: freshSpace('d3dx-images'), ...r.host,
-        readFile: async path=>{
+        withHeldFile: async(path, use)=>{
             asked.push(['file', path]);
             const bytes = given.files?.[path];
-            return bytes ? Uint8Array.from(bytes) : null;
+            return bytes ? use(Uint8Array.from(bytes)) : null;
         },
         resource: (module, name, type)=>{
             asked.push(['resource', module, name, type]);

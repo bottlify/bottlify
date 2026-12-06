@@ -114,7 +114,7 @@ test('robust reads refuse a buffer too small, and no reset is ever told (4.5)', 
     const tint = gl.glGetUniformLocation(program, 'tint');
     assert.equal(gl.getnUniform(program, tint, 12), null);
     assert.equal(gl.glGetError(), GL.INVALID_OPERATION, 'four floats do not fit twelve bytes');
-    assert.deepEqual(gl.getnUniform(program, tint, 16).values, [0, 0, 0, 0]);
+    assert.deepEqual([...gl.getnUniform(program, tint, 16).values], [0, 0, 0, 0]);
     assert.deepEqual(gl.glGetIntegerv(GL.MAX_ELEMENT_INDEX), [-1]);
 });
 

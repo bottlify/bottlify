@@ -278,6 +278,48 @@ export function withFile(files, memory, path, use, length = Infinity){
 }
 
 /**
+ * A file named by `path` read whole into a block of the program's heap and
+ * handed to `use`, which may wait: the block is the file's until what `use`
+ * answers settles, then freed, as a D3DX loader frees the file it read once
+ * the texture is made. `use`'s answer, NO_ROOM, or null where there is no
+ * file there to read.
+ *
+ * @template T
+ * @param {NamedFiles} files @param {ProgramMemory} memory @param {string} path
+ * @param {(bytes: Uint8Array) => T | Promise<T>} use
+ * @returns {Promise<T | typeof NO_ROOM | null>}
+ */
+export async function withHeldFile(files, memory, path, use){
+    const entry = files.stat(path);
+    const node = entry && !entry.isDirectory ? files.open(path, { read: true }) : null;
+    if (!entry || !node)
+    {
+        return null;
+    }
+    const { heap, guest } = memory;
+    const block = entry.size === 0 ? 0 : heap.allocate(entry.size);
+    try
+    {
+        if (entry.size > 0 && block === 0)
+        {
+            return NO_ROOM;
+        }
+        const count = await files.readInto(node, 0, entry.size,
+            (/** @type {Uint8Array} */ bytes, /** @type {number} */ at)=>
+                guest.setBytes(block + at, bytes));
+        return await use(block === 0 ? new Uint8Array(0) : guest.view(block, count));
+    }
+    finally
+    {
+        files.close(node);
+        if (block !== 0)
+        {
+            heap.free(block);
+        }
+    }
+}
+
+/**
  * @param {any} fs  The filesystem layer's API.
  * @param {((blocks: any[]) => Promise<void>) | null} fetchBlocks
  *        Brings absent bundle blocks in. Absent itself when nothing is mounted

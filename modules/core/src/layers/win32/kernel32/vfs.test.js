@@ -19,6 +19,7 @@ import { PIECE_SIZE } from '../../filesystem/internal/memory-store.js';
 import { freshSpace } from '../../cache/testing.fixture.js';
 import {
     createVolume, FETCHED_PIECE_BYTES, MISS_FETCHES, NO_ROOM, readInOrder, withBytes, withFile,
+    withHeldFile,
 } from './vfs.js';
 import { guestOver, heapOver, readIntoPieces } from '../common/guest.fixture.js';
 import { logHost } from '../../log/testing.fixture.js';
@@ -848,4 +849,33 @@ test('a range read in order is handed each byte once, though a miss hands pieces
     };
     assert.equal(readInOrder(files, null, 0, 300, bytes=>taken.push(...bytes)), 300);
     assert.deepEqual(taken, [...file]);
+});
+
+test('a file held for a use that waits lies in a heap block until the use is done', async()=>{
+    // A D3DX loader decodes the file it read across waits, then frees it.
+    const memory = new Uint8Array(4 << 20);
+    const heap = heapOver(1 << 20, 4 << 20);
+    const file = Uint8Array.from({ length: 300000 }, (_, at)=>at & 0xff);
+    /** @type {string[]} */
+    const events = [];
+    const files = {
+        stat: (/** @type {string} */ path)=>(path === 'C:\\file'
+            ? { isDirectory: false, size: file.length } : null),
+        open: ()=>({}),
+        close: ()=>events.push('close'),
+        readInto: readIntoPieces(()=>file),
+    };
+    const memoryOf = { heap, guest: guestOver(memory) };
+    assert.equal(await withHeldFile(files, memoryOf, 'C:\\none', ()=>1), null);
+    const answer = await withHeldFile(files, memoryOf, 'C:\\file', async bytes=>{
+        await new Promise(settled=>setTimeout(settled, 1));
+        assert.equal(bytes.buffer, memory.buffer, 'in the program\'s memory');
+        assert.equal(heap.live.size, 1, 'its block held while the use waits');
+        return bytes.every((value, at)=>value === file[at]) ? bytes.length : -1;
+    });
+    assert.equal(answer, file.length);
+    assert.equal(heap.live.size, 0, 'freed once the use is done');
+    assert.equal(await withHeldFile(files, { heap: { allocate: ()=>0, free(){} },
+        guest: guestOver(memory) }, 'C:\\file', ()=>1), NO_ROOM);
+    assert.deepEqual(events, ['close', 'close']);
 });
