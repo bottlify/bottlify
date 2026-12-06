@@ -611,7 +611,7 @@
    "host -> guest (writeMemory)": 6
   },
   "src/layers/win32/ntdll/query.js": {
-   "host -> guest (writeMemory)": 15
+   "host -> guest (writeMemory)": 14
   },
   "src/layers/win32/kernel32/threading.js": {
    "block into block (.set)": 2,
@@ -2036,22 +2036,19 @@
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/ntdll/atoms.js": {
-   "guest -> host, string": 1,
-   "host -> guest (writeMemory)": 2
+   "guest -> host, string": 1
   },
   "src/layers/win32/ntdll/time.js": {
    "guest -> host (readMemory)": 1
-  },
-  "src/layers/win32/ntdll/environment.js": {
-   "host -> guest (writeMemory)": 7
   },
   "src/layers/win32/ntdll/loader.js": {
    "host -> guest (writeMemory)": 1,
    "guest -> host, string": 3
   },
   "src/layers/win32/ntdll/string-ops.js": {
-   "host -> guest (writeMemory)": 10,
-   "guest -> host, string": 7
+   "host -> guest (writeMemory)": 5,
+   "guest -> host, string": 5,
+   "guest -> host (readMemory)": 2
   },
   "src/layers/win32/ntdll/ip-strings.js": {
    "block into a JS array ([...])": 1,

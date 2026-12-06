@@ -25,7 +25,6 @@
 
 import { STATUS } from './status.js';
 import { wholeAddress } from '../common/pointers.js';
-import { utf16z } from '../common/utf16.js';
 
 /** The first word of a table, as Windows writes it: 'Atom'. */
 const SIGNATURE = 0x6d6f7441;
@@ -387,7 +386,7 @@ export function createAtomTableFunctions(host){
                     return STATUS.BUFFER_TOO_SMALL;
                 }
                 const text = found.name.slice(0, Math.floor(room / 2) - 1);
-                guest.setBytes(wholeAddress(name), utf16z(text));
+                guest.setText(wholeAddress(name), text, true);
                 guest.set32(wholeAddress(nameLength), text.length * 2);
                 return STATUS.SUCCESS;
             },
@@ -460,7 +459,7 @@ export function createAtomTableFunctions(host){
                     return STATUS.BUFFER_TOO_SMALL;
                 }
                 const text = found.name.slice(0, Math.floor((size - BASIC_NAME_AT) / 2) - 1);
-                guest.setBytes((buffer + BASIC_NAME_AT) >>> 0, utf16z(text));
+                guest.setText((buffer + BASIC_NAME_AT) >>> 0, text, true);
                 guest.set16((buffer + 4) >>> 0, text.length * 2);
                 if (returned !== 0)
                 {

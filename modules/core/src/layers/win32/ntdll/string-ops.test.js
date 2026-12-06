@@ -111,6 +111,64 @@ test('an append of nothing succeeds, and one that does not fit changes nothing',
     assert.equal(view.getUint16(DEST, true), 4);
 });
 
+test('copies and appends move the characters guest to guest, terminated where Windows does', ()=>{
+    const { view, call, descriptor } = machine();
+    const bytes = new Uint8Array(view.buffer);
+    /** @param {number} at @param {number} length @param {number} maximum @param {number} buffer */
+    const string = (at, length, maximum, buffer)=>{
+        view.setUint16(at, length, true);
+        view.setUint16(at + 2, maximum, true);
+        view.setUint32(at + 4, buffer, true);
+    };
+    /** @param {number} at @param {string} text @param {1 | 2} unit */
+    const plant = (at, text, unit)=>[...text].forEach((c, i)=>(unit === 2
+        ? view.setUint16(at + i * 2, c.charCodeAt(0), true) : bytes[at + i] = c.charCodeAt(0)));
+    /** @param {number} at @param {number} count @param {1 | 2} unit */
+    const read = (at, count, unit)=>String.fromCharCode(...Array.from({ length: count },
+        (_, i)=>(unit === 2 ? view.getUint16(at + i * 2, true) : bytes[at + i])));
+    const buffer = 0x800;
+    // RtlCopyUnicodeString: cut to the room, terminated only where a unit is left.
+    plant(TEXT, 'hello', 2);
+    string(SOURCE, 10, 12, TEXT);
+    bytes.fill(0x5a, buffer, buffer + 16);
+    string(DEST, 0, 6, buffer);
+    call('RtlCopyUnicodeString', DEST, SOURCE);
+    assert.equal(descriptor(DEST).length, 6);
+    assert.equal(read(buffer, 4, 2), 'hel\u5a5a', 'cut, no terminator');
+    string(DEST, 0, 12, buffer);
+    call('RtlCopyUnicodeString', DEST, SOURCE);
+    assert.equal(read(buffer, 6, 2), 'hello\0');
+    // RtlAppendUnicodeToString: the source to its terminator, terminated where it fits.
+    plant(TEXT + 0x40, '!?\0', 2);
+    string(DEST, 10, 14, buffer);
+    assert.equal(call('RtlAppendUnicodeToString', DEST, TEXT + 0x40), STATUS.SUCCESS);
+    assert.deepEqual([descriptor(DEST).length, read(buffer, 7, 2)], [14, 'hello!?']);
+    assert.equal(call('RtlAppendUnicodeToString', DEST, TEXT + 0x40), STATUS.BUFFER_TOO_SMALL);
+    // RtlAppendUnicodeStringToString: a counted source, terminated where it fits.
+    string(DEST, 4, 16, buffer);
+    string(SOURCE, 4, 4, TEXT + 0x40);
+    view.setUint16(buffer + 8, 0x5a5a, true);
+    assert.equal(call('RtlAppendUnicodeStringToString', DEST, SOURCE), STATUS.SUCCESS);
+    assert.deepEqual([descriptor(DEST).length, read(buffer, 5, 2)], [8, 'he!?\0']);
+    // The narrow ones never terminate; RtlUpperString upper-cases ASCII letters.
+    plant(TEXT, 'abc\0', 1);
+    bytes.fill(0x5a, buffer, buffer + 16);
+    string(DEST, 1, 8, buffer);
+    plant(buffer, 'x', 1);
+    assert.equal(call('RtlAppendAsciizToString', DEST, TEXT), STATUS.SUCCESS);
+    assert.deepEqual([descriptor(DEST).length, read(buffer, 5, 1)], [4, 'xabcZ']);
+    string(SOURCE, 3, 3, TEXT);
+    assert.equal(call('RtlAppendStringToString', DEST, SOURCE), STATUS.SUCCESS);
+    assert.deepEqual([descriptor(DEST).length, read(buffer, 8, 1)], [7, 'xabcabcZ']);
+    string(DEST, 0, 2, buffer + 0x20);
+    call('RtlCopyString', DEST, SOURCE);
+    assert.deepEqual([descriptor(DEST).length, read(buffer + 0x20, 2, 1)], [2, 'ab']);
+    string(DEST, 0, 8, buffer + 0x20);
+    call('RtlUpperString', DEST, SOURCE);
+    assert.deepEqual([descriptor(DEST).length, read(buffer + 0x20, 3, 1)], [3, 'ABC']);
+    assert.equal(read(TEXT, 3, 1), 'abc', 'the source as it was');
+});
+
 test('an ANSI character becomes its WCHAR and the pointer moves past it', ()=>{
     const { view, call } = machine();
     view.setUint8(TEXT, 0x80);

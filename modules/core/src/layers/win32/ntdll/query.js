@@ -1235,8 +1235,7 @@ export function createQueryFunctions(host){
                     {
                         return STATUS.INFO_LENGTH_MISMATCH;
                     }
-                    guest.setBytes(wholeAddress(buffer),
-                        Uint8Array.of(flags & 1, flags >>> 1 & 1));
+                    guest.set16(wholeAddress(buffer), (flags & 1) | (flags >>> 1 & 1) << 8);
                     return STATUS.SUCCESS;
                 }
                 if (named !== CURRENT_PROCESS && named !== CURRENT_THREAD
