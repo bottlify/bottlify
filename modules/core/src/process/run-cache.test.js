@@ -10,7 +10,7 @@ import {
     createLinkMemory, createReader, grainsOf, linkCarrier, openKeeperClient, openLink, reserveFlags,
 } from '@bottlify/cellar';
 import { PLACE_WORDS } from '@bottlify/cellar/advanced';
-import { openAccount } from '@bottlify/cellar';
+import { deadlineOf, openAccount, waitFor } from '@bottlify/cellar';
 import { CACHE_CALLS, openRunCache } from './run-cache.js';
 import { createRunAccount } from '../layers/cache/account.js';
 import { buffersListed, watchBuffers } from '../system/buffers.js';
@@ -225,6 +225,9 @@ const PROCESS = `
             root.put('b', new Uint8Array(4096).fill(8));
             parentPort.postMessage({ type: 'held', room, resource: resource.bytes, put, granted,
                 texels: texels.prefix, root: served.prefix });
+            const { word } = await next();
+            Atomics.store(word, 0, await root.ask('c', 4096) ? 1 : 2);
+            Atomics.notify(word, 0);
             await next();
             const released = { texels: await texels.close(), root: await root.close() };
             await module.dispose();
@@ -294,11 +297,17 @@ test('a process in a worker of its own is served names of its own: its scratches
         assert.notEqual(held.root, held.texels);
         assert.equal(run.under(held.root).bodies, 1, 'the root its channel serves holds there');
         assert.equal(run.figures().served, 1);
+        // This thread blocked on the worker while the worker asks the keeper: the keeper's
+        // thread answers it from inside the wait, or both wait out the deadline.
+        const word = new Int32Array(new SharedArrayBuffer(8));
+        worker.postMessage({ word });
+        assert.notEqual(waitFor(word, 0, 0, 1, deadlineOf(10_000)), 'timed-out');
+        assert.equal(word[0], 1, 'answered');
 
         worker.postMessage('go');
         const gone = await nextSaid();
         assert.deepEqual(gone.released, { texels: { bodies: 1, bytes: 8192, waiting: 0 },
-            root: { bodies: 1, bytes: 4096, waiting: 0 } });
+            root: { bodies: 2, bytes: 8192, waiting: 0 } }, 'b and c');
         for (let turns = 0; turns < 100 && run.figures().served > 0; turns++)
         {
             await new Promise(resolve=>setTimeout(resolve, 0));
