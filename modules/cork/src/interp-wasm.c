@@ -140,8 +140,9 @@ typedef u32 ga;
 #define GA(a) ((u32)(a))
 /* No address: what a store that reached no translated code leaves. */
 #define NOWHERE ((ga)~(ga)0)
-/* Where `a` lies in the RAM: its frame's delta added. */
-static inline u8 *at(u32 a) { return ram + (a + (frames[a >> 16] & ~3u)); }
+/* Where `a` lies in the RAM: its frame's delta added, the entry less its bits (Cellar's
+ * deltaOf: a slow-path entry carries why it has CHECK in its low half). */
+static inline u8 *at(u32 a) { return ram + (a + (frames[a >> 16] & ~0xffffu)); }
 /* Whether `n` bytes from `a` run past its frame's end: they go a byte at a time. */
 #define ACROSS(a, n) (((a) & 0xffff) > 0x10000 - (n))
 static inline u32 guest8(u32 a) { return *at(a); }

@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Tables, mmuAt, ownLayout, pageFlagsAt, pagesFor, tablesSize } from './layout.js';
 import { PageFlag, createPageTable, readableFrameOffset } from './pages.js';
+import { FRAME_CHECK, FRAME_CLOSED } from '@bottlify/cellar';
 
 function machine(){
     const layout = ownLayout({ ramSize: 1 << 20, hashSlots: 1 << 16 });
@@ -22,7 +23,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
         const bytes = new Uint8Array(memory.buffer);
         const view = new DataView(memory.buffer);
-        view.setUint32(mmuAt(layout) + 3 * 4, 0x10000 | Tables.MMU_CHECK, true);
+        view.setUint32(mmuAt(layout) + 3 * 4, 0x10000 | FRAME_CHECK | FRAME_CLOSED, true);
         bytes[pageFlagsAt(layout) + 0x31] = PageFlag.INACCESSIBLE;
         for (const reader of [view, bytes])
         {

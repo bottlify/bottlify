@@ -10,7 +10,8 @@
  * the RAM's frames in a seeded order (`scrambleFrames`, `emit/frames.itest.js`).
  */
 
-import { PAGE, Tables, markSeams, mmuAt } from '../runtime/layout.js';
+import { deltaOf, markSeams } from '@bottlify/cellar';
+import { PAGE, Tables, mmuAt } from '../runtime/layout.js';
 
 const FRAME = 1 << Tables.MMU_SHIFT;
 
@@ -31,7 +32,7 @@ export function placeFrames(memory, layout){
             view = new Uint32Array(memory.buffer, mmuAt(layout), Tables.MMU_SIZE / 4);
         }
         const entry = view[address >>> Tables.MMU_SHIFT];
-        return (address + (entry & ~Tables.MMU_BITS)) >>> 0;
+        return (address + deltaOf(entry)) >>> 0;
     };
 }
 

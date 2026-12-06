@@ -27,7 +27,8 @@
  * and page arithmetic) is handed in by `module.js`, which loaded it by URL.
  */
 
-import { RUN_HOLDER, openAccount, openCharge } from '@bottlify/cellar';
+import { FRAME_CLOSED, RUN_HOLDER, deltaOf, isUnmapped, mapFrame, markFrameClosed, openAccount,
+    openCharge } from '@bottlify/cellar';
 import { exceptionName, hostFault } from './faults.js';
 import { releasedCode, runsJavaScriptCore } from './gc-nudge.js';
 import { captureBlockContext, restoreBlockContext } from './context.js';
@@ -420,7 +421,7 @@ export function createCorkHost(config){
     // A space as large as the RAM (a 2 GiB bottle) is one too: its frames lie anywhere.
     const spaced = !long && config.space !== undefined && space >= memorySize
         && config.engineArea === undefined
-        && wideWindow === undefined && typeof engine?.mapFrame === 'function';
+        && wideWindow === undefined && typeof engine?.nullFrameOf === 'function';
     // Whether the guest's memory counts by its length, not by what it was given.
     // A wide window is 8 GiB long whatever its program takes of it, more than
     // any machine's memory here: counted by what was given wherever it runs; a
@@ -1070,7 +1071,7 @@ export function createCorkHost(config){
     const mmuWord = layout.ramMemory === undefined && typeof engine.mmuAt === 'function'
         ? engine.mmuAt(layout) >>> 2 : -1;
     /** @param {number} address */
-    const entryOf = address=>ramWords[mmuWord + (address >>> 16)] & ~3;
+    const entryOf = address=>deltaOf(ramWords[mmuWord + (address >>> 16)]);
     /**
      * A 32-bit process's far space (`roadmap/mmu.md`): past its RAM, up to what is
      * read through there (the system's shared page), each 64 KiB chunk the program
@@ -1079,7 +1080,7 @@ export function createCorkHost(config){
      */
     const mapped = spaced && mmuWord >= 0;
     const lowFarTop = !mapped && !long && mmuWord >= 0 && layout.wrap === undefined
-        && typeof engine.mapFrame === 'function'
+        && typeof engine.nullFrameOf === 'function'
         ? Math.min(2 ** 32, ...readThrough.map(([from])=>from).filter(from=>from >= memorySize))
         : 0;
     if (mapped && keptAt < 0)
@@ -1102,10 +1103,8 @@ export function createCorkHost(config){
     const frameTable = ()=>ramWords.subarray(mmuWord, mmuWord + 0x10000);
     /** Whether a frame of the space is backed. @param {number} frame */
     const isBacked = frame=>{
-        // Not mapped is CHECK at the null frame; CHECK alone is a closed page in it.
-        const entry = Atomics.load(ramWords, mmuWord + frame);
-        return (entry & 1) === 0 || ((frame * 0x10000 + (entry & ~3)) >>> 0)
-            !== engine.nullFrameOf(layout);
+        return !isUnmapped(Atomics.load(ramWords, mmuWord + frame), frame,
+            engine.nullFrameOf(layout));
     };
     /**
      * Raises CHECK on the mapped frames of [from, to) with a page the program or the
@@ -1130,7 +1129,7 @@ export function createCorkHost(config){
                 const flags = runtime.pages.get(page);
                 closed = (flags & PAGE_INACCESSIBLE) !== 0 && (flags & PAGE_HELD) === 0;
             }
-            engine.markFrameClosed(table, layout, frame, closed);
+            markFrameClosed(table, engine.nullFrameOf(layout), frame, closed);
         }
     };
     /**
@@ -1184,7 +1183,7 @@ export function createCorkHost(config){
                 closed = true;
             }
         }
-        engine.mapFrame(frameTable(), layout, frame, at, closed);
+        mapFrame(frameTable(), engine.nullFrameOf(layout), frame, at, closed ? FRAME_CLOSED : 0);
     };
     /**
      * Gives the space's frames of [from, to) frames of the RAM where they have none,
@@ -1274,8 +1273,8 @@ export function createCorkHost(config){
                 continue;
             }
             const entry = Atomics.load(ramWords, mmuWord + frame);
-            const physicalFrame = ((frame * 0x10000 + (entry & ~3)) >>> 0) >>> 16;
-            engine.mapFrame(frameTable(), layout, frame, -1);
+            const physicalFrame = ((frame * 0x10000 + deltaOf(entry)) >>> 0) >>> 16;
+            mapFrame(frameTable(), engine.nullFrameOf(layout), frame, -1);
             runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_INACCESSIBLE);
             // The next owner sets its pages' access itself: none is kept closed.
             Atomics.and(closed, (frame * 16) >>> 5, ~(0xffff << ((frame * 16) & 31)));
@@ -1318,8 +1317,8 @@ export function createCorkHost(config){
                 continue;
             }
             const entry = Atomics.load(ramWords, mmuWord + frame);
-            owned.add(((frame * 0x10000 + (entry & ~3)) >>> 0) >>> 16);
-            engine.mapFrame(frameTable(), layout, frame, -1);
+            owned.add(((frame * 0x10000 + deltaOf(entry)) >>> 0) >>> 16);
+            mapFrame(frameTable(), engine.nullFrameOf(layout), frame, -1);
         }
         for (const frame of owned)
         {
@@ -1888,7 +1887,7 @@ export function createCorkHost(config){
         const table = frameTable();
         for (let frame = 0; frame < memorySize >>> 16; frame++)
         {
-            engine.mapFrame(table, layout, frame, -1);
+            mapFrame(table, engine.nullFrameOf(layout), frame, -1);
             runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_INACCESSIBLE);
         }
     }
@@ -3279,7 +3278,7 @@ export function createCorkHost(config){
         mapFar(address, frame){
             if (address >= memorySize && address < lowFarTop)
             {
-                engine.mapFrame(ramWords.subarray(mmuWord, mmuWord + 0x10000), layout,
+                mapFrame(ramWords.subarray(mmuWord, mmuWord + 0x10000), engine.nullFrameOf(layout),
                     address >>> 16, frame < 0 ? -1 : placed(frame));
                 return;
             }

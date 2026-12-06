@@ -12,7 +12,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMachine } from '../machine.js';
-import { Tables, mapFrame, mmuAt, nullFrameOf, tablesSize } from '../runtime/layout.js';
+import { Tables, mmuAt, nullFrameOf, tablesSize } from '../runtime/layout.js';
+import { FRAME_CHECK, FRAME_SEAM, mapFrame } from '@bottlify/cellar';
 
 const CODE = 0x401000;
 const STACK = 0xf00000;
@@ -128,21 +129,21 @@ test('mapping a frame past the RAM marks the seams about it, and taking it back 
         const table = new Uint32Array(m.memory.buffer, mmuAt(m.layout), Tables.MMU_SIZE / 4);
         const [a, b] = [0x400, 0x401];
         // Two frames past the RAM given the RAM's frames 0x21 and 0x20: apart.
-        mapFrame(table, m.layout, a, 0x210000);
-        mapFrame(table, m.layout, b, 0x200000);
-        assert.equal(table[a], (0x210000 - a * 0x10000 | Tables.MMU_SEAM) >>> 0,
+        mapFrame(table, nullFrameOf(m.layout), a, 0x210000);
+        mapFrame(table, nullFrameOf(m.layout), b, 0x200000);
+        assert.equal(table[a], (0x210000 - a * 0x10000 | FRAME_SEAM) >>> 0,
             'a: its next apart');
-        assert.equal(table[b], (0x200000 - b * 0x10000 | Tables.MMU_SEAM) >>> 0,
+        assert.equal(table[b], (0x200000 - b * 0x10000 | FRAME_SEAM) >>> 0,
             'b: next unmapped');
-        assert.equal(table[a - 1] & Tables.MMU_SEAM, Tables.MMU_SEAM, 'before a: unmapped, a seam');
+        assert.equal(table[a - 1] & FRAME_SEAM, FRAME_SEAM, 'before a: unmapped, a seam');
         // b given the frame that follows a's: no seam between them.
-        mapFrame(table, m.layout, b, 0x220000);
+        mapFrame(table, nullFrameOf(m.layout), b, 0x220000);
         assert.equal(table[a], (0x210000 - a * 0x10000) >>> 0, 'a: its next follows');
         // b taken back: the null frame with CHECK, a seam again before it.
-        mapFrame(table, m.layout, b, -1);
-        assert.equal((table[b] & ~Tables.MMU_SEAM) >>> 0,
-            (nullFrameOf(m.layout) - b * 0x10000 | Tables.MMU_CHECK) >>> 0, 'b: the null frame');
-        assert.equal(table[a] & Tables.MMU_SEAM, Tables.MMU_SEAM, 'a: its next unmapped');
+        mapFrame(table, nullFrameOf(m.layout), b, -1);
+        assert.equal((table[b] & ~FRAME_SEAM) >>> 0,
+            (nullFrameOf(m.layout) - b * 0x10000 | FRAME_CHECK) >>> 0, 'b: the null frame');
+        assert.equal(table[a] & FRAME_SEAM, FRAME_SEAM, 'a: its next unmapped');
     }
     finally
     {
@@ -158,14 +159,14 @@ test('a fresh table maps the RAM to itself, each frame past it to the null frame
         const ramFrames = (16 << 20) / 0x10000;
         assert.ok(table.subarray(0, ramFrames - 1).every(entry=>entry === 0),
             'the RAM: the identity');
-        assert.equal(table[ramFrames - 1], Tables.MMU_SEAM, 'its last frame: none of the RAM next');
+        assert.equal(table[ramFrames - 1], FRAME_SEAM, 'its last frame: none of the RAM next');
         const nullFrame = nullFrameOf(m.layout);
         assert.equal(nullFrame % 0x10000, 0, 'the null frame on a frame');
         assert.ok(nullFrame + 0x10000 + m.layout.ramBase <= m.layout.tables + tablesSize(m.layout),
             'inside the tables');
         for (const frame of [ramFrames, 0x7ffe, 0xffff])
         {
-            assert.equal(table[frame], (nullFrame - frame * 0x10000 | Tables.MMU_CHECK) >>> 0,
+            assert.equal(table[frame], (nullFrame - frame * 0x10000 | FRAME_CHECK) >>> 0,
                 `frame 0x${frame.toString(16)}`);
         }
     }

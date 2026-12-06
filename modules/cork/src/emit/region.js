@@ -67,6 +67,7 @@ import { Mechanism, STACK_SLACK, Tables, blockProfileAt, blockSlot, hashSlotsOf,
     mmuAt as mmuFrom, tablesSize, transferTargetAt, usedSlot }
     from '../runtime/layout.js';
 import { PageFlag } from '../runtime/pages.js';
+import { FRAME_CHECK, FRAME_ENTRY_BITS } from '@bottlify/cellar';
 import { ANY_TOP } from '../runtime/entries.js';
 
 /** `i64.add`, the one 64-bit operation a profiling run's counts take. */
@@ -934,7 +935,7 @@ function emptyReturn(context, b, slotAt, code){
     intoState(context, b).load('i32', { offset: layout.regs + CallStack.STACK - 4 })
         // Both pages were checked above, including the readable page of a mixed frame.
         .localGet(esp).localGet(esp).i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
-        .load('i32', { offset: mmuAt(layout) }).i32const(~Tables.MMU_BITS).op(I32.and).op(I32.add)
+        .load('i32', { offset: mmuAt(layout) }).i32const(~FRAME_ENTRY_BITS).op(I32.and).op(I32.add)
         .load('i32', { offset: layout.ramBase }).op(I32.eq);
     b.if(EMPTY);
     if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && context.blockProfile)
@@ -1840,7 +1841,7 @@ export class RegionEmitter {
         b.i32const(1).op(I32.sub)
             .i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
             .load('i32', { offset: /** @type {any} */ (this.frames).at })
-            .i32const(~Tables.MMU_BITS).op(I32.and).localSet(this.stackDelta());
+            .i32const(~FRAME_ENTRY_BITS).op(I32.and).localSet(this.stackDelta());
     }
 
     /**
@@ -2723,9 +2724,9 @@ export class RegionEmitter {
                 for (const [frame, local] of this.fixedFrames)
                 {
                     b.i32const(frame * 4).load('i32', { offset: /** @type {any} */ (this.frames).at })
-                        .localTee(local).i32const(Tables.MMU_CHECK).op(I32.and)
+                        .localTee(local).i32const(FRAME_CHECK).op(I32.and)
                         .localGet(bits).op(I32.or).localSet(bits);
-                    b.localGet(local).i32const(~Tables.MMU_BITS).op(I32.and).localSet(local);
+                    b.localGet(local).i32const(~FRAME_ENTRY_BITS).op(I32.and).localSet(local);
                 }
                 piece(at, start);
                 continue;

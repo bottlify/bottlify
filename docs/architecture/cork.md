@@ -153,7 +153,9 @@ reads, which do not test their page, are not made to test from then on.
   in the RAM; a frame nothing is mapped to, or holding a page the program or the engine closed,
   has its CHECK bit up, so a read there tests its page and faults on a closed one, and one
   whose next frame lies elsewhere has its SEAM bit up, so an access across its end goes to the
-  interpreter. Outside
+  interpreter. The format is Cellar's (`frame-table.js`): an entry with CHECK says why in its low
+  half (a closed page, paged out, trimmed), so every path takes its delta as `deltaOf`, the entry
+  less its low 16 bits. Outside
   precise mode reads of a mapped frame are not checked until the program first touches a page it
   cannot reach; from that fault on, every region tests the pages it reads. Every write checks the page's flag byte (the accesses a block makes off one register once
   for all of them, as one window). A store through `esp` alone goes unchecked while no translated

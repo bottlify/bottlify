@@ -17,6 +17,7 @@
  */
 
 import { FNV_OFFSET, fnv1aString } from '../hash.js';
+import { FRAME_CHECK, deltaOf, markSeams } from '@bottlify/cellar';
 
 /** Bytes the state block takes in cork's own layout. */
 export const STATE_BLOCK_SIZE = 512;
@@ -91,11 +92,6 @@ export const Tables = Object.freeze({
     MMU,
     MMU_SIZE: 1 << 18,
     MMU_SHIFT: 16,
-    MMU_CHECK: 1,
-    /** The next frame does not follow this one in the RAM: an access across its end looks. */
-    MMU_SEAM: 2,
-    /** The entry's own bits: a delta is the entry less them. */
-    MMU_BITS: 3,
     NULL_FRAME,
     HASH,
     /**
@@ -731,24 +727,6 @@ export function mapFramesThrough(memory, layout, from, to){
 }
 
 /**
- * Each frame of `[first, last]` marked SEAM where the next frame does not follow
- * it in the RAM: its delta differs, or it is not mapped (`Tables.MMU_SEAM`). Who
- * writes an entry marks the seams about it, in the entry itself.
- *
- * @param {Uint32Array | Int32Array} table @param {number} first @param {number} last
- */
-export function markSeams(table, first, last){
-    for (let frame = Math.max(0, first); frame <= Math.min(last, table.length - 2); frame++)
-    {
-        const next = table[frame + 1];
-        const apart = (next & Tables.MMU_CHECK) !== 0
-            || (next & ~Tables.MMU_BITS) !== (table[frame] & ~Tables.MMU_BITS);
-        table[frame] = (apart ? table[frame] | Tables.MMU_SEAM
-            : table[frame] & ~Tables.MMU_SEAM) >>> 0;
-    }
-}
-
-/**
  * Where the null frame lies, as an offset from the RAM's start (a frame's
  * place): the 64 KiB-aligned frame in the room past the frame table.
  *
@@ -778,7 +756,7 @@ export function closeFramesPastRam(memory, layout){
     {
         if (table[frame] === 0)
         {
-            table[frame] = (nullFrame - frame * 0x10000 | Tables.MMU_CHECK) >>> 0;
+            table[frame] = (nullFrame - frame * 0x10000 | FRAME_CHECK) >>> 0;
         }
     }
     // The RAM's last frame is followed by none of the RAM.
@@ -789,51 +767,6 @@ export function closeFramesPastRam(memory, layout){
     {
         flags[page] |= INACCESSIBLE_PAGE;
     }
-}
-
-/**
- * Maps the guest's frame `frame` to the RAM's at `physical` (a frame's place, as
- * `nullFrameOf` gives one), or to the null frame with CHECK (-1), and marks the
- * seams about it. The frame before it and the entry itself carry SEAM while it
- * changes, so no access runs across a frame's end into a place not yet its.
- *
- * @param {Uint32Array | Int32Array} table  the frame table, its first entry frame 0's
- * @param {{ tables: number, mmu?: number, ramBase: number }} layout
- * @param {number} frame @param {number} physical
- * @param {boolean} [closed]  a page of the frame is closed: CHECK, so every access to
- *     it reads the page flags (`markFrameClosed`)
- */
-export function mapFrame(table, layout, frame, physical, closed = false){
-    const address = frame * 0x10000;
-    if (frame > 0)
-    {
-        Atomics.or(table, frame - 1, Tables.MMU_SEAM);
-    }
-    const entry = physical < 0 ? nullFrameOf(layout) - address | Tables.MMU_CHECK
-        : physical - address | (closed ? Tables.MMU_CHECK : 0);
-    Atomics.store(table, frame, entry | Tables.MMU_SEAM);
-    markSeams(table, frame - 1, frame);
-}
-
-/**
- * Raises or drops CHECK on a mapped frame as one of its pages is closed or none is: an
- * entry without CHECK says every page of its frame is readable (`roadmap/mmu.md`), so a
- * read the translator leaves untested still faults on a page the program closed. A frame
- * not mapped (the null frame's) keeps its CHECK. The seams about it follow.
- *
- * @param {Uint32Array | Int32Array} table @param {{ tables: number, mmu?: number,
- *     ramBase: number }} layout @param {number} frame @param {boolean} closed
- */
-export function markFrameClosed(table, layout, frame, closed){
-    const entry = Atomics.load(table, frame);
-    const unmapped = (entry & Tables.MMU_CHECK) !== 0 && (entry & ~Tables.MMU_BITS)
-        === ((nullFrameOf(layout) - frame * 0x10000) & ~Tables.MMU_BITS);
-    if (unmapped || ((entry & Tables.MMU_CHECK) !== 0) === closed)
-    {
-        return;
-    }
-    Atomics.store(table, frame, closed ? entry | Tables.MMU_CHECK : entry & ~Tables.MMU_CHECK);
-    markSeams(table, frame - 1, frame);
 }
 
 /**
@@ -852,7 +785,7 @@ export function frameDelta(memory, layout, address){
     const at = mmuAt(layout) + (address >>> Tables.MMU_SHIFT) * 4;
     const view = memory instanceof DataView ? memory
         : new DataView(memory.buffer, memory.byteOffset, memory.byteLength);
-    return at + 4 <= view.byteLength ? (view.getUint32(at, true) & ~Tables.MMU_BITS) >>> 0 : 0;
+    return at + 4 <= view.byteLength ? deltaOf(view.getUint32(at, true)) : 0;
 }
 
 /**

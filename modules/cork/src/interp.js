@@ -15,6 +15,7 @@
  * instruction named.
  */
 
+import { deltaOf } from '@bottlify/cellar';
 import { decode } from './decode/decoder.js';
 import { Fault, Unsupported, createState, evaluate, operandAddress } from './ir.js';
 import { ZF } from './decode/table.js';
@@ -465,7 +466,7 @@ export class BlockMemory {
      * @param {number} address
      */
     place(address){
-        return (address + (this.frames[address >>> Tables.MMU_SHIFT] & ~Tables.MMU_BITS)) >>> 0;
+        return (address + deltaOf(this.frames[address >>> Tables.MMU_SHIFT])) >>> 0;
     }
 
     /**

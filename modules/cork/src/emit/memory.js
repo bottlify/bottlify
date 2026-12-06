@@ -28,6 +28,7 @@ import { FAR as FAR_SPACE, Tables, farBase, windowBits, wrappedAddress }
 
 export { wrappedAddress };
 import { PageFlag, STORE_FLAGS } from '../runtime/pages.js';
+import { FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_SEAM } from '@bottlify/cellar';
 import { I32, I64 } from './flags.js';
 import { Exit, Local } from './region.js';
 import { atTables, codeRangesAt, mmuAt, offsetPast, pageFlagsAt } from './bases.js';
@@ -375,11 +376,11 @@ function takeFrameEntry(e, size, counted, testPages){
     const entry = e.lazyLocal(ValType.i32, 'frameEntry');
     b.localGet(Local.addr).i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
         .load('i32', { offset: frames.at }).localTee(entry)
-        .i32const(Tables.MMU_BITS).op(I32.and);
+        .i32const(FRAME_CHECK | FRAME_SEAM).op(I32.and);
     e.openGuard('frameBits', EMPTY);
     if (testPages)
     {
-        b.localGet(entry).i32const(Tables.MMU_CHECK).op(I32.and);
+        b.localGet(entry).i32const(FRAME_CHECK).op(I32.and);
         e.openGuard('checkedFrame', EMPTY);
         pageIndex(e);
         loadFlags(e, pageFlagsAt(e.layout), 'i32_8u');
@@ -396,12 +397,12 @@ function takeFrameEntry(e, size, counted, testPages){
     }
     if (size > 1)
     {
-        b.localGet(entry).i32const(Tables.MMU_SEAM).op(I32.and);
+        b.localGet(entry).i32const(FRAME_SEAM).op(I32.and);
         e.openGuard('seamFrame', EMPTY);
         seamExit(e, size, counted);
         e.close();
     }
-    b.localGet(entry).i32const(~Tables.MMU_BITS).op(I32.and).localSet(entry);
+    b.localGet(entry).i32const(~FRAME_ENTRY_BITS).op(I32.and).localSet(entry);
     e.close();
     frames.armed = entry;
 }
@@ -2834,7 +2835,7 @@ function framesApart(e, width){
 /**
  * Pushes whether `width` bytes from `addr` may not take the first frame's entry,
  * which goes into `first` without its bits: it has CHECK, or SEAM and the bytes
- * run past the frame's end (`Tables.MMU_SEAM`). An entry with neither bit, the
+ * run past the frame's end (`FRAME_SEAM`). An entry with neither bit, the
  * common one, is one test.
  *
  * @param {E} e @param {number} width @param {number} first
@@ -2843,16 +2844,16 @@ function checkedWindow(e, width, first){
     const { b } = e;
     b.localGet(Local.addr).i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
         .load('i32', { offset: /** @type {NonNullable<E['frames']>} */ (e.frames).at })
-        .localTee(first).i32const(Tables.MMU_BITS).op(I32.and);
+        .localTee(first).i32const(FRAME_CHECK | FRAME_SEAM).op(I32.and);
     b.unlikely().if(ValType.i32);
-    b.localGet(first).i32const(Tables.MMU_CHECK).op(I32.and);
+    b.localGet(first).i32const(FRAME_CHECK).op(I32.and);
     if (width > 1)
     {
         b.localGet(first).i32const(1).op(I32.shrU).i32const(1).op(I32.and);
         b.localGet(Local.addr).i32const(0xffff).op(I32.and).i32const(0x10000 - width)
             .op(I32.gtU).op(I32.and).op(I32.or);
     }
-    b.localGet(first).i32const(~Tables.MMU_BITS).op(I32.and).localSet(first);
+    b.localGet(first).i32const(~FRAME_ENTRY_BITS).op(I32.and).localSet(first);
     b.else().i32const(0).end();
 }
 
@@ -3231,7 +3232,7 @@ export function addUndoHelper(m, layout){
             body.i32const(at).op(I32.add);
         }
         body.localTee(1).localGet(1).i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
-            .load('i32', { offset: mmuAt(layout) }).i32const(~Tables.MMU_BITS).op(I32.and)
+            .load('i32', { offset: mmuAt(layout) }).i32const(~FRAME_ENTRY_BITS).op(I32.and)
             .op(I32.add);
     };
     body.localGet(2);
