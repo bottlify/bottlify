@@ -453,6 +453,12 @@ export function engineContractProblem(engineModule, url){
  *     its key (a batch's module, named by what its bytes hash to), so a store that hands
  *     records on to other threads (an executor's, through its process) may lay it once
  *     where they all read it. Optional: without it the record is read through `get`.
+ * @property {(key: string, fill: (length: number, write: (into: Uint8Array) => void)
+ *     => boolean) => boolean | null | Promise<boolean | null>} [layRecord]  The record laid
+ *     where `fill` gives room for its length - `write` lays it there, a compressed one
+ *     inflated straight into it - answering `fill`'s answer, null where there is none: a
+ *     record `withRecord` reads, laid where other threads read it. Optional: without it the
+ *     record is read through `get` and copied.
  * @property {(key: string, bytes: Uint8Array, options?: { needs?: string }) => Promise<void>} put
  *     The bytes are the store's from the call on: a directory store hands a record that is the
  *     whole of its buffer to the worker that writes it, and the caller's view of it is then

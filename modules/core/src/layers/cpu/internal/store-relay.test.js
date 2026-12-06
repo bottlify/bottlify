@@ -92,6 +92,26 @@ test('a batch module two executors read in place is laid once in the run\'s cach
     assert.equal(made.space(STORE_SPACE).look('r/1'), null, 'and is not kept');
 });
 
+test('a record read in place from a store that lays its own is laid in the run\'s cache from '
+    + 'there, never copied out', async()=>{
+    const made = await testCache();
+    const kept = made.space('kept');
+    kept.put('m/1', MODULE);
+    /** @type {import('../engine.js').TranslationStore} */
+    const store = {
+        get: async()=>assert.fail('read in place, not copied out'),
+        put: async()=>{},
+        layRecord: (key, fill)=>kept.with(key, body=>fill(body.length, into=>into.set(body)))
+            ?? null,
+    };
+    // Laid in place where the cache reserves it, not handed to it to copy.
+    const [first] = wired(store, 1, { ...made, space: name=>({ ...made.space(name),
+        put: ()=>assert.fail('laid in place, not put as a copy') }) });
+    assert.deepEqual(await first.client.store.withRecord?.('m/1', looked),
+        { length: MODULE.length, shared: true });
+    assert.deepEqual(made.space(STORE_SPACE).with('m/1', body=>[...body]), [...MODULE]);
+});
+
 test('without the run\'s cache, a module read in place crosses to each executor as a copy',
     async()=>{
         const { store, looked: asked } = countedStore({ 'm/1': MODULE });

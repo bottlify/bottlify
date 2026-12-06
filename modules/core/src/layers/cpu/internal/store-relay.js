@@ -94,14 +94,24 @@ export function answerStoreAsks({ store, cache = null, post, failed }){
         return now !== undefined ? now : from.get(key);
     };
     /**
-     * A record put into the run's cache, a copy of the store's. Its length, or where
-     * the cache had no room its bytes to send, null for none.
+     * A record laid into the run's cache: where the store reads it, inflated straight
+     * into the body the cache reserves; from a store that cannot, its copy put there.
+     * Its length, or where the cache had no room its bytes to send, null for none.
      *
      * @param {import('../engine.js').TranslationStore} from
      * @param {import('../../cache/module.js').CacheSpace} space @param {string} key
      * @returns {Promise<number | Uint8Array | null>}
      */
     const lay = async(from, space, key)=>{
+        if (space.fill !== undefined && from.layRecord !== undefined)
+        {
+            let length = 0;
+            const laid = await from.layRecord(key, (size, write)=>{
+                length = size;
+                return space.fill?.(key, size, write) === true;
+            });
+            return laid === true ? length : laid === false ? from.get(key) : null;
+        }
         const bytes = await copyOf(from, key);
         return bytes !== null && space.put(key, bytes) ? bytes.length : bytes;
     };

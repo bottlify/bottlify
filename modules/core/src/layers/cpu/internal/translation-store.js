@@ -23,7 +23,7 @@
 
 import { reserveFlags } from '@bottlify/cellar';
 import { fnv1aString } from '../../../system/hash.js';
-import { framing, unframe, unframeLater } from './record-frame.js';
+import { compressedLength, framing, inflateInto, unframe, unframeLater } from './record-frame.js';
 import { utf8 } from '../../../system/text.js';
 import { forgetLater } from '../../cache/store.js';
 
@@ -47,6 +47,7 @@ import { forgetLater } from '../../cache/store.js';
  *     flush: () => Promise<void>, close: () => Promise<void>, prepare: () => Promise<void>,
  *     getNow: (key: string) => Uint8Array | null | undefined,
  *     withRecord: NonNullable<TranslationStore['withRecord']>,
+ *     layRecord: NonNullable<TranslationStore['layRecord']>,
  *     append: (key: string, bytes: Uint8Array) => Promise<void>,
  *     touch: (key: string) => void, forget: (key: string) => void, stats: () => StoreStats,
  *     seed: (source: Uint8Array | null | Promise<Uint8Array | null>, identity?: string)
@@ -325,6 +326,44 @@ export function createCacheTranslationStore(home, name){
     /** A record's bytes, the caller's own: one lent by its body is copied out.
      * @param {Uint8Array} record @param {boolean} lent */
     const own = (record, lent)=>(lent ? record.slice() : record);
+    /**
+     * A body's record laid where `fill` gives room for it, inflated straight there
+     * where it is compressed; `fill`'s answer.
+     *
+     * @param {(length: number, write: (into: Uint8Array) => void) => boolean} fill
+     * @returns {(body: Uint8Array) => boolean | typeof UNREAD}
+     */
+    const laidBy = fill=>body=>{
+        const length = compressedLength(body);
+        if (length < 0)
+        {
+            // Stored as it is (or compressed with no length): copied from the body.
+            const record = unframe(body);
+            return record === null ? UNREAD : fill(record.length, into=>into.set(record));
+        }
+        let unread = false;
+        try
+        {
+            return fill(length, into=>{
+                try
+                {
+                    inflateInto(body, into);
+                }
+                catch (e){
+                    unread = true;
+                    throw e;
+                }
+            });
+        }
+        catch (e){
+            if (!unread)
+            {
+                throw e;
+            }
+            return UNREAD;
+        }
+    };
+
     return {
         async get(key){
             await seeding;
@@ -346,6 +385,18 @@ export function createCacheTranslationStore(home, name){
          */
         withRecord(key, read){
             const take = unframed(read);
+            return seedsTaking > 0 ? seeding.then(()=>lookup(key, take)) : lookup(key, take);
+        },
+        /**
+         * The record laid where `fill` gives room for its length, inflated straight
+         * there: `fill`'s answer, null where there is none. At once, or once a seed
+         * on its way in is.
+         *
+         * @param {string} key
+         * @param {(length: number, write: (into: Uint8Array) => void) => boolean} fill
+         */
+        layRecord(key, fill){
+            const take = laidBy(fill);
             return seedsTaking > 0 ? seeding.then(()=>lookup(key, take)) : lookup(key, take);
         },
         prepare: async()=>{},

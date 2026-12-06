@@ -16,6 +16,7 @@ import { openRunCache } from '../../../process/run-cache.js';
 import { fakeOpfs } from '../../filesystem/internal/opfs.fixture.js';
 import { STORE_FOLDER } from '../../cache/store.js';
 import { frame } from './record-frame.js';
+import { cacheSpace } from '../../cache/module.js';
 
 /** A run's cache on the origin's store `root`. @param {any} root */
 const runOn = root=>openRunCache({ budget: 16 << 20, store: root,
@@ -269,5 +270,49 @@ test('a record read in place is handed its body\'s bytes, never copied out; one 
     assert.deepEqual(read('compressed'), { same: true, length: LARGE.length, inPlace: false });
     assert.equal(store.withRecord('none', ()=>assert.fail('no record')), null);
     assert.equal(store.stats().hits, 2);
+    run.close();
+});
+
+test('a record laid where the cache gives room is inflated straight into it, no array of its '
+    + 'own; one whose frame does not read is let go of, the room with it', async()=>{
+    const run = await runOn(null);
+    const store = createCacheTranslationStore(run, 'game');
+    const space = cacheSpace(run.reader, 'laid');
+    const record = new Uint8Array(200000).map((_, i)=>(i * 7) % 251 & (i >> 9));
+    await store.put('big', record);
+    /** @type {number[]} */
+    const made = [];
+    const saved = globalThis.Uint8Array;
+    globalThis.Uint8Array = /** @type {any} */ (new Proxy(saved, { construct(target, args){
+        const array = Reflect.construct(target, args);
+        if (typeof args[0] === 'number' && array.byteLength >= 1024)
+        {
+            made.push(array.byteLength);
+        }
+        return array;
+    } }));
+    let laid;
+    try
+    {
+        laid = store.layRecord('big', (length, write)=>space.fill?.('big', length, write)
+            === true);
+    }
+    finally
+    {
+        globalThis.Uint8Array = saved;
+    }
+    assert.equal(laid, true);
+    assert.deepEqual(made, [], 'no array of the record\'s size');
+    assert.equal(space.with('big', body=>body.every((byte, i)=>byte === record[i])
+        && body.length === record.length), true);
+    assert.equal(store.layRecord('none', ()=>assert.fail('no record')), null);
+    // A compressed frame cut short: its length says 64, its deflate ends early.
+    const name = `${recordsPrefixOf('game')}${fileNameOf('bad')}`;
+    assert.ok(run.reader.put(name, Uint8Array.of(2, 64, 0, 0, 0, 0x01)));
+    assert.equal(store.layRecord('bad', (length, write)=>space.fill?.('bad', length, write)
+        === true), null, 'no record');
+    assert.equal(store.stats().unreadable, 1);
+    assert.equal(run.reader.look(name), null, 'let go of, made again');
+    assert.equal(space.look('bad'), null, 'its room let go of, nothing laid');
     run.close();
 });
