@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-
 /**
  * imagehlp's certificate calls: the WIN_CERTIFICATE entries of a PE file's
  * certificate table, which the security directory (data directory 4) locates
@@ -16,6 +15,9 @@
  * puts it; removing one closes the gap and the file ends where the table now
  * does. The directory entry is rewritten each time; the header's checksum is
  * left as it was, as ImageAddCertificate leaves it.
+ *
+ * The file is read as imagehlp reads it: its headers, then the table's range
+ * the security directory names - never the image whole.
  */
 
 const ERROR_INVALID_HANDLE = 6;
@@ -47,13 +49,17 @@ const SECURITY_DIRECTORY = 4;
  *     truncate: (node: any, size: number) => void }} files
  */
 
+/** The most of a file's start its headers are looked for in. */
+const HEAD_BYTES = 64 * 1024;
+
 /**
  * Where the security directory's entry is in a PE image, and the table it
  * names; null for a file that is not one.
  *
- * @param {Uint8Array} bytes
+ * @param {Uint8Array} bytes  the file's start
+ * @returns {{ entry: number, offset: number, size: number } | null}
  */
-export function certificateTable(bytes){
+export function securityDirectory(bytes){
     if (bytes.length < 0x40 || bytes[0] !== 0x4d || bytes[1] !== 0x5a)
     {
         return null;
@@ -72,25 +78,51 @@ export function certificateTable(bytes){
         return null;
     }
     const entry = count + 4 + SECURITY_DIRECTORY * 8;
-    const offset = view.getUint32(entry, true);
-    const size = view.getUint32(entry + 4, true);
-    /** @type {{ at: number, bytes: Uint8Array, type: number }[]} */
-    const certificates = [];
-    if (offset !== 0 && size !== 0 && offset + size <= bytes.length)
+    if (entry + 8 > bytes.length)
     {
-        for (let at = offset; at + WIN_CERTIFICATE_HEADER <= offset + size;)
-        {
-            const length = view.getUint32(at, true);
-            if (length < WIN_CERTIFICATE_HEADER || at + length > offset + size)
-            {
-                break;
-            }
-            certificates.push({ at, bytes: bytes.slice(at, at + length),
-                type: view.getUint16(at + 6, true) });
-            at += (length + 7) & ~7;
-        }
+        return null;
     }
-    return { entry, offset, size, certificates };
+    return { entry, offset: view.getUint32(entry, true), size: view.getUint32(entry + 4, true) };
+}
+
+/**
+ * The entries of a certificate table, read as the bytes of its range.
+ *
+ * @param {Uint8Array} table @param {number} offset  where the range starts in the file
+ * @returns {{ at: number, bytes: Uint8Array, type: number }[]}
+ */
+function certificatesIn(table, offset){
+    const view = new DataView(table.buffer, table.byteOffset, table.byteLength);
+    const certificates = [];
+    for (let at = 0; at + WIN_CERTIFICATE_HEADER <= table.length;)
+    {
+        const length = view.getUint32(at, true);
+        if (length < WIN_CERTIFICATE_HEADER || at + length > table.length)
+        {
+            break;
+        }
+        certificates.push({ at: offset + at, bytes: table.subarray(at, at + length),
+            type: view.getUint16(at + 6, true) });
+        at += (length + 7) & ~7;
+    }
+    return certificates;
+}
+
+/**
+ * A PE image's security directory and the certificates its table holds,
+ * from the file's bytes; null for a file that is not one.
+ *
+ * @param {Uint8Array} bytes
+ */
+export function certificateTable(bytes){
+    const directory = securityDirectory(bytes);
+    if (!directory)
+    {
+        return null;
+    }
+    const { offset, size } = directory;
+    return { ...directory, certificates: offset !== 0 && size !== 0 && offset + size
+        <= bytes.length ? certificatesIn(bytes.subarray(offset, offset + size), offset) : [] };
 }
 
 /** @param {ImageCertificatesHost} host */
@@ -103,11 +135,11 @@ export function createImageCertificateFunctions(host){
     };
 
     /**
-     * Runs `then` on the file's bytes and its table, the read waited for
-     * when it has to be.
+     * Runs `then` on the file's size and its table, read from its headers and
+     * the range they name, the reads waited for when they have to be.
      *
      * @param {number} handle
-     * @param {(file: ImageFile, bytes: Uint8Array,
+     * @param {(file: ImageFile, size: number,
      *     table: NonNullable<ReturnType<typeof certificateTable>>) => number} then
      * @returns {number | Promise<number>}
      */
@@ -118,26 +150,39 @@ export function createImageCertificateFunctions(host){
         {
             return fail(ERROR_INVALID_HANDLE);
         }
-        /** @param {Uint8Array} bytes */
-        const go = bytes=>{
-            const table = certificateTable(bytes);
-            return table ? then(file, bytes, table) : fail(ERROR_BAD_EXE_FORMAT);
-        };
-        const read = host.files.read(file.node, 0, stat.size);
-        return read instanceof Promise ? read.then(go) : go(read);
+        /**
+         * @template T, U
+         * @param {T | Promise<T>} value @param {(arrived: T) => U | Promise<U>} next
+         * @returns {U | Promise<U>}
+         */
+        const after = (value, next)=>(value instanceof Promise ? value.then(next) : next(value));
+        return after(host.files.read(file.node, 0, Math.min(stat.size, HEAD_BYTES)), head=>{
+            const directory = securityDirectory(head);
+            if (!directory)
+            {
+                return fail(ERROR_BAD_EXE_FORMAT);
+            }
+            const { offset, size } = directory;
+            if (offset === 0 || size === 0 || offset + size > stat.size)
+            {
+                return then(file, stat.size, { ...directory, certificates: [] });
+            }
+            return after(host.files.read(file.node, offset, size), table=>then(file, stat.size,
+                { ...directory, certificates: certificatesIn(table, offset) }));
+        });
     };
 
     /**
      * Writes `entries` as the file's table, at the end of the file (where it
      * already ends the file, in place), and the directory entry for it.
      *
-     * @param {ImageFile} file @param {Uint8Array} bytes
+     * @param {ImageFile} file @param {number} fileSize
      * @param {NonNullable<ReturnType<typeof certificateTable>>} table
      * @param {Uint8Array[]} entries
      */
-    const rewrite = (file, bytes, table, entries)=>{
-        const atEnd = table.offset !== 0 && table.offset + table.size >= bytes.length;
-        const start = atEnd ? table.offset : (bytes.length + 7) & ~7;
+    const rewrite = (file, fileSize, table, entries)=>{
+        const atEnd = table.offset !== 0 && table.offset + table.size >= fileSize;
+        const start = atEnd ? table.offset : (fileSize + 7) & ~7;
         const padded = entries.map(one=>{
             const out = new Uint8Array((one.length + 7) & ~7);
             out.set(one);
@@ -215,7 +260,7 @@ export function createImageCertificateFunctions(host){
             sig: 'BOOL ImageAddCertificate(HANDLE FileHandle, LPWIN_CERTIFICATE Certificate, '
                 + 'PDWORD Index)',
             handler: (/** @type {number[]} */ [handle, certificate, indexAt])=>
-                withImage(handle, (file, bytes, table)=>{
+                withImage(handle, (file, size, table)=>{
                     if (!file.write)
                     {
                         return fail(ERROR_ACCESS_DENIED);
@@ -227,7 +272,7 @@ export function createImageCertificateFunctions(host){
                     }
                     // Laid into the rewritten file before the call returns.
                     const added = guest.view(certificate, length);
-                    rewrite(file, bytes, table,
+                    rewrite(file, size, table,
                         [...table.certificates.map(one=>one.bytes), added]);
                     if (indexAt !== 0)
                     {
@@ -240,7 +285,7 @@ export function createImageCertificateFunctions(host){
         ImageRemoveCertificate: {
             sig: 'BOOL ImageRemoveCertificate(HANDLE FileHandle, DWORD Index)',
             handler: (/** @type {number[]} */ [handle, index])=>
-                withImage(handle, (file, bytes, table)=>{
+                withImage(handle, (file, size, table)=>{
                     if (!file.write)
                     {
                         return fail(ERROR_ACCESS_DENIED);
@@ -249,7 +294,7 @@ export function createImageCertificateFunctions(host){
                     {
                         return fail(ERROR_INVALID_PARAMETER);
                     }
-                    rewrite(file, bytes, table, table.certificates
+                    rewrite(file, size, table, table.certificates
                         .filter((_, at)=>at !== (index >>> 0)).map(one=>one.bytes));
                     return 1;
                 }),

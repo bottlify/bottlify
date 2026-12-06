@@ -632,6 +632,8 @@ const FILE_OBJECTS = new Set(['file', 'directory', 'pipe-read', 'pipe-write', 'p
  * @property {number} [pointerSize]  8 in a 64-bit process, whose OVERLAPPED is
  *     laid out wider (`overlappedLayout`); absent, 4.
  * @property {import('../common/guest.js').Guest} guest
+ * @property {import('./vfs.js').ProgramMemory['heap']} heap  The process heap: where
+ *     a file an API reads whole is put (BeginUpdateResource's image).
  * @property {{ read: (handle: number, buffer: number, length: number, out: number,
  *     native?: boolean, overlapped?: number,
  *     io?: { event: number, apc: number, context: number }) => any,

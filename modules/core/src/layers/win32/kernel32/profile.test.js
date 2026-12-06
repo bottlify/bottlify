@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, heapOver, readIntoPieces } from '../common/guest.fixture.js';
 import { createProfileFunctions } from './profile.js';
 import { decodeAnsi } from './locale.js';
 import { readIntoBy } from './vfs.js';
@@ -20,11 +20,15 @@ const FILE = 0x1c0;
 const VALUE = 0x200;
 const OUT = 0x400;
 
+/** Where the heap's blocks begin, past the addresses the fixtures use. */
+const HEAP = 0x1000;
+
 function fakeMemory(){
-    const bytes = new Uint8Array(0x1000);
+    const bytes = new Uint8Array(4 << 20);
     return {
         bytes,
         guest: guestOver(bytes),
+        heap: heapOver(HEAP, bytes.length),
         /** @param {number} address @param {string} text */
         put(address, text){
             for (let i = 0; i < text.length; i++)
@@ -125,6 +129,7 @@ function setup(){
     const errors = [];
     const fns = createProfileFunctions({
         guest: memory.guest,
+        heap: memory.heap,
         files,
         setLastError: code=>{
             errors.push(code);
@@ -195,6 +200,61 @@ test('a profile is parsed where the volume holds it, no copy of the file made', 
     memory.put(KEY, 'Key');
     assert.equal(fns.GetPrivateProfileStringA.handler([SECTION, KEY, DEFAULT, OUT, 64, FILE]), 5);
     assert.equal(memory.guest.cstr(OUT, 64), 'Value');
+});
+
+/**
+ * A volume that hands a file in pieces of 64 KiB, as one larger than a
+ * mebibyte is held, and refuses to make a copy of it.
+ *
+ * @param {ReturnType<typeof fakeFiles>} files
+ */
+function inPieces(files){
+    files.read = ()=>{
+        throw new Error('a whole-file copy');
+    };
+    files.readInto = readIntoPieces(node=>/** @type {Uint8Array} */ (files.nodes.get(node.path)));
+}
+
+/** A profile past a mebibyte: a padding section of long lines, then [Other]. */
+const LARGE_INI = `[Padding]\r\n${`Pad=${'x'.repeat(250)}\r\n`.repeat(5000)}${INI}`;
+
+/** Where the large profile is. */
+const LARGE_PATH = 'C:\\WINDOWS\\TEMP\\large.ini';
+
+test('a profile the volume holds in pieces is parsed in the program heap and freed', ()=>{
+    // Windows reads a profile into the process heap to parse it; an array of
+    // the file's size beside the guest's memory was a second copy of it.
+    const { memory, files, fns } = setup();
+    files.put(LARGE_PATH, LARGE_INI);
+    assert.ok(LARGE_INI.length > 1 << 20);
+    inPieces(files);
+    let allocated = 0;
+    const { allocate } = memory.heap;
+    memory.heap.allocate = bytes=>(allocated = allocate(bytes));
+    memory.put(FILE, LARGE_PATH);
+    memory.put(DEFAULT, '');
+    memory.put(SECTION, 'Other');
+    memory.put(KEY, 'Key');
+    assert.equal(fns.GetPrivateProfileStringA.handler([SECTION, KEY, DEFAULT, OUT, 64, FILE]), 5);
+    assert.equal(memory.guest.cstr(OUT, 64), 'Value');
+    assert.deepEqual(memory.bytes.subarray(allocated, allocated + LARGE_INI.length),
+        files.nodes.get(LARGE_PATH), 'the file was read into a block of the heap');
+    assert.equal(memory.heap.live.size, 0, 'and the block freed once parsed');
+});
+
+test('a profile in pieces with no room in the heap reads as one that could not be opened', ()=>{
+    const { memory, files, fns, errors } = setup();
+    files.put(LARGE_PATH, LARGE_INI);
+    inPieces(files);
+    memory.heap.allocate = ()=>0;
+    memory.put(FILE, LARGE_PATH);
+    memory.put(DEFAULT, 'dflt');
+    memory.put(SECTION, 'Other');
+    memory.put(KEY, 'Key');
+    assert.equal(fns.GetPrivateProfileStringA.handler([SECTION, KEY, DEFAULT, OUT, 64, FILE]), 4,
+        'the default, as for a file that is not there');
+    assert.equal(memory.guest.cstr(OUT, 64), 'dflt');
+    assert.deepEqual(errors, [8], 'ERROR_NOT_ENOUGH_MEMORY');
 });
 
 test('a buffer too small is cut one short for a value and two short for a list', ()=>{
@@ -364,6 +424,7 @@ test('a structure is kept as hex with a checksum, and read back only whole and i
     const errors = [];
     const fns = createProfileFunctions({
         guest: memory.guest,
+        heap: memory.heap,
         setLastError: code=>errors.push(code),
         files,
     });
@@ -479,6 +540,7 @@ test('WritePrivateProfileStringW writes what the A call writes, read from UTF-16
     };
     const fns = createProfileFunctions({
         guest: memory.guest,
+        heap: memory.heap,
         files,
     });
     assert.equal(argBytesOf(fns.WritePrivateProfileStringW), 16);
@@ -505,6 +567,7 @@ test('the wide reads answer what the A reads answer, in UTF-16 and counted in ch
         ...new Uint16Array(memory.bytes.slice(at, at + units * 2).buffer));
     const fns = createProfileFunctions({
         guest: memory.guest,
+        heap: memory.heap,
         files,
     });
     files.put('C:\\WINDOWS\\TEMP\\setup.ini', INI);
@@ -576,6 +639,7 @@ test('win.ini read and written in UTF-16 is the file the A calls read and write'
         ...new Uint16Array(memory.bytes.slice(at, at + units * 2).buffer));
     const fns = createProfileFunctions({
         guest: memory.guest,
+        heap: memory.heap,
         files,
     });
     assert.equal(argBytesOf(fns.WriteProfileStringW), 12);
@@ -628,6 +692,7 @@ test('the win.ini section calls are the private ones on win.ini, in both widths'
     };
     const fns = createProfileFunctions({
         guest: memory.guest,
+        heap: memory.heap,
         files,
     });
     assert.deepEqual([argBytesOf(fns.GetProfileSectionA), argBytesOf(fns.GetProfileSectionW),

@@ -71,6 +71,7 @@ import { COMPILED as QUATERNION_LONG } from './inguest-quaternion.x64.js';
 import { wholeAddress } from '../common/pointers.js';
 import { createCompileCache } from './compile-cache.js';
 import { signedAll } from '../../../system/signature.js';
+import { NO_ROOM } from '../kernel32/vfs.js';
 
 const E_NOTIMPL = 0x80004001;
 const E_OUTOFMEMORY = 0x8007000e;
@@ -180,6 +181,9 @@ withLongCode(QUATERNION, QUATERNION_LONG);
  *           Told of each compile, for a tool that compares the source with what came out.
  * @property {(path: string) => Promise<Uint8Array | null> | Uint8Array | null} [readFile]
  *           A file's bytes, for D3DXCreateEffectFromFile and its kin.
+ * @property {<T>(path: string, use: (bytes: Uint8Array) => T) =>
+ *     T | typeof NO_ROOM | null | Promise<T | typeof NO_ROOM | null>} [withFile]
+ *           `use` on a file read into the process (`vfs.js` withFile): a shader's source.
  * @property {import('../../cache/module.js').CacheSpace} compiles
  *           Where shader compiles done are kept: the run's cache, for every process of
  *           the run.
@@ -407,19 +411,20 @@ export function createD3dxFunctions(host, options = {}){
     /** @typedef {NonNullable<import('./preprocess.js').PreprocessOptions['include']>} Include */
 
     /**
-     * A file's text, through the host, or null.
+     * A file's text, read into the process and decoded there as D3DX reads a
+     * source it compiles: null where there is none, NO_ROOM where the heap
+     * has none for it.
      *
      * @param {string} api @param {string} path
-     * @returns {Promise<string | null>}
+     * @returns {Promise<string | null | typeof NO_ROOM>}
      */
     const fileText = async(api, path)=>{
-        if (!host.readFile)
+        if (!host.withFile)
         {
             host.divergence?.(api, `no file reader is given to this layer: ${path}`);
             return null;
         }
-        const bytes = await host.readFile(path);
-        return bytes ? latin1(bytes) : null;
+        return await host.withFile(path, latin1);
     };
 
     /**
@@ -440,11 +445,12 @@ export function createD3dxFunctions(host, options = {}){
             const target = /^([A-Za-z]:)?[\\/]/.test(name) ? name
                 : folder(found.get(parent) ?? path) + name;
             const text = await fileText(api, target);
-            if (text !== null)
+            if (typeof text === 'string')
             {
                 found.set(name, target);
             }
-            return text;
+            // An include the heap had no room for is one that would not open.
+            return text === NO_ROOM ? null : text;
         };
     };
 
@@ -454,8 +460,8 @@ export function createD3dxFunctions(host, options = {}){
      * and for a file with none, the files beside it, as the documentation
      * says D3DX honours them there and nowhere else.
      *
-     * @typedef {{ text: string | null | Promise<string | null>, include: Include | undefined }}
-     *     ShaderSource
+     * @typedef {{ text: string | null | typeof NO_ROOM
+     *     | Promise<string | null | typeof NO_ROOM>, include: Include | undefined }} ShaderSource
      */
     /**
      * A source's text, ended at a NUL inside the size given: a program that
@@ -562,9 +568,9 @@ export function createD3dxFunctions(host, options = {}){
      */
     const preprocessWork = async(source, macros, textOut, errorsOut)=>{
         const text = await source.text;
-        if (text === null)
+        if (text === null || text === NO_ROOM)
         {
-            return D3DXERR_INVALIDDATA;
+            return text === NO_ROOM ? E_OUTOFMEMORY : D3DXERR_INVALIDDATA;
         }
         const result = await preprocess(text, { defines: macros, include: source.include });
         if ('error' in result)
@@ -593,9 +599,9 @@ export function createD3dxFunctions(host, options = {}){
      */
     const compileWork = async(api, source, macros, target, shaderOut, errorsOut, tableOut)=>{
         const text = await source.text;
-        if (text === null)
+        if (text === null || text === NO_ROOM)
         {
-            return D3DXERR_INVALIDDATA;
+            return text === NO_ROOM ? E_OUTOFMEMORY : D3DXERR_INVALIDDATA;
         }
         const { entry: entryName, profile, flags } = target;
         /** What the includes handed over, by name, for the record. */
@@ -680,9 +686,9 @@ export function createD3dxFunctions(host, options = {}){
      */
     const assembleWork = async(api, source, macros, shaderOut, errorsOut)=>{
         const text = await source.text;
-        if (text === null)
+        if (text === null || text === NO_ROOM)
         {
-            return D3DXERR_INVALIDDATA;
+            return text === NO_ROOM ? E_OUTOFMEMORY : D3DXERR_INVALIDDATA;
         }
         const expanded = await preprocessTracked(text, { defines: macros,
             include: source.include });

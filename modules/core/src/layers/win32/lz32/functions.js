@@ -10,14 +10,14 @@
  *
  * A handle here is a small integer of this library's own, never a kernel
  * handle: the documented calls take and return `INT`, a program passes them
- * only back to this library, and LZClose is what releases them. The file
- * behind a handle is read whole when it is opened, because an expanded
- * stream cannot be read at an offset without expanding everything before it
- * anyway, and every file this library is asked about is small.
+ * only back to this library, and LZClose is what releases them. A handle
+ * keeps a name; its file is read when it is copied, into the program's heap
+ * as Windows' LZ state is, and let go once written.
  */
 
-import { expand, expandedName, readHeader } from './expand.js';
+import { HEADER_SIZE, expand, expandedName, readHeader } from './expand.js';
 import { encodeAnsi } from '../kernel32/locale.js';
+import { NO_ROOM, withFile } from '../kernel32/vfs.js';
 
 /**
  * How far a name a program hands these is read: whole, as Windows reads it, up to
@@ -37,6 +37,8 @@ const LZERROR_BADINHANDLE = -1;
 const LZERROR_BADOUTHANDLE = -2;
 const LZERROR_READ = -3;
 const LZERROR_WRITE = -4;
+/** No room in the heap for the file or its expansion. */
+const LZERROR_GLOBALLOC = -5;
 
 /** OFSTRUCT: the size byte, and where the path goes. */
 const OFSTRUCT_SIZE = 136;
@@ -47,13 +49,14 @@ const OFSTRUCT_PATH_LENGTH = 128;
  * @typedef {Object} LzHost
  * @property {import('../common/guest.js').Guest} guest
  * @property {any} files  The volume, as `vfs.js` speaks it.
+ * @property {import('../kernel32/vfs.js').ProgramMemory['heap']} heap  Where a
+ *     source and its expansion are put while copied.
  */
 
 /**
  * @typedef {Object} LzFile
  * @property {string} path
- * @property {Uint8Array | null} content  Read whole, expanded if it was compressed;
- *           null for a destination, which is only ever written.
+ * @property {boolean} source  Opened for reading; a destination is only ever written.
  * @property {boolean} writable
  */
 
@@ -67,24 +70,51 @@ export function createLzFunctions(host){
     const open = new Map();
     let next = 1;
 
-    /** @param {string} path @returns {Uint8Array | null} */
-    const load = path=>{
+    /** @param {string} path */
+    const exists = path=>{
         const entry = files.stat(path);
-        if (!entry?.exists || entry.isDirectory)
+        const node = entry?.exists && !entry.isDirectory ? files.open(path, { read: true }) : null;
+        if (node)
         {
-            return null;
+            files.close(node);
         }
-        const node = files.open(path, { read: true });
-        if (!node)
-        {
-            return null;
-        }
-        const read = files.read(node, 0, entry.size);
-        files.close(node);
-        // A file whose bytes are not resident cannot be answered here in the
-        // shape the caller wants; this library reads what a program just
-        // extracted beside itself, which is always here.
-        return read instanceof Promise ? null : read;
+        return node !== null;
+    };
+
+    /**
+     * The source's bytes expanded into `to`: the count written, or an error.
+     *
+     * @param {string} path @param {string} to
+     * @returns {number | Promise<number>}
+     */
+    const copy = (path, to)=>{
+        /** @param {Uint8Array} bytes */
+        const written = bytes=>{
+            const header = readHeader(bytes);
+            if (!header)
+            {
+                return store(to, bytes) ? bytes.length : LZERROR_WRITE;
+            }
+            const out = host.heap.allocate(header.length);
+            if (out === 0)
+            {
+                return LZERROR_GLOBALLOC;
+            }
+            try
+            {
+                const expanded = expand(bytes, host.guest.view(out, header.length));
+                return store(to, expanded) ? expanded.length : LZERROR_WRITE;
+            }
+            finally
+            {
+                host.heap.free(out);
+            }
+        };
+        /** @param {number | null | typeof NO_ROOM} count */
+        const answer = count=>(count === null ? LZERROR_READ
+            : count === NO_ROOM ? LZERROR_GLOBALLOC : count) >>> 0;
+        const count = withFile(files, host, path, written);
+        return count instanceof Promise ? count.then(answer) : answer(count);
     };
 
     /** @param {string} path @param {Uint8Array} bytes */
@@ -124,18 +154,16 @@ export function createLzFunctions(host){
                 return LZERROR_BADOUTHANDLE;
             }
             const handle = next++;
-            open.set(handle, { path: asked, content: null, writable: true });
+            open.set(handle, { path: asked, source: false, writable: true });
             writeOfStruct(reopen >>> 0, asked);
             return handle;
         }
         let path = asked;
-        let bytes = load(path);
-        if (bytes === null && asked.length > 0)
+        if (!exists(path) && asked.length > 0)
         {
             path = `${asked.slice(0, -1)}_`;
-            bytes = load(path);
         }
-        if (bytes === null)
+        if (!exists(path))
         {
             return LZERROR_BADINHANDLE;
         }
@@ -147,7 +175,7 @@ export function createLzFunctions(host){
         const handle = next++;
         open.set(handle, {
             path,
-            content: expand(bytes),
+            source: true,
             writable: (mode & (OF_WRITE | OF_READWRITE)) !== 0,
         });
         writeOfStruct(reopen >>> 0, path);
@@ -198,11 +226,7 @@ export function createLzFunctions(host){
                 {
                     return LZERROR_BADOUTHANDLE >>> 0;
                 }
-                if (from.content === null)
-                {
-                    return LZERROR_READ >>> 0;
-                }
-                return store(to.path, from.content) ? from.content.length : LZERROR_WRITE >>> 0;
+                return from.source ? copy(from.path, to.path) : LZERROR_READ >>> 0;
             },
         },
 
@@ -224,14 +248,21 @@ export function createLzFunctions(host){
             /** @param {number[]} args */
             handler: ([name, buffer])=>{
                 const asked = host.guest.cstr(name, WHOLE_NAME);
-                const bytes = load(asked);
-                if (bytes === null)
+                if (!exists(asked))
                 {
                     return LZERROR_BADINHANDLE >>> 0;
                 }
-                const answer = expandedName(asked, readHeader(bytes));
-                host.guest.writeAnsi(buffer, answer);
-                return 1;
+                /** @param {ReturnType<typeof readHeader> | typeof NO_ROOM} header */
+                const named = header=>{
+                    if (header === NO_ROOM)
+                    {
+                        return LZERROR_GLOBALLOC >>> 0;
+                    }
+                    host.guest.writeAnsi(buffer, expandedName(asked, header));
+                    return 1;
+                };
+                const header = withFile(files, host, asked, readHeader, HEADER_SIZE);
+                return header instanceof Promise ? header.then(named) : named(header);
             },
         },
     };

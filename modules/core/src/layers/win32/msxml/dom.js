@@ -33,6 +33,7 @@ import { selectNodes, XPathError } from './xpath.js';
 import { VARIANT } from '../common/variant.js';
 import { safeArrayLayout } from '../common/safearray.js';
 import { utf8 } from '../../../system/text.js';
+import { NO_ROOM } from '../kernel32/vfs.js';
 
 /** @typedef {import('./xml.js').XmlNode} XmlNode */
 /** @typedef {import('../ole32/objects.js').ComMethod} ComMethod */
@@ -132,7 +133,9 @@ export const DOCUMENT_CLASSES = Object.freeze([
  *     the task heap BSTRs come from, as SysAllocString's
  * @property {import('../ole32/objects.js').ComRegistry} registry
  * @property {{ publish: (object: any, interfaceId: string) => number }} vtables
- * @property {(path: string) => Promise<Uint8Array | null>} readFile
+ * @property {<T>(path: string, use: (bytes: Uint8Array) => T) =>
+ *     T | typeof NO_ROOM | null | Promise<T | typeof NO_ROOM>} withFile
+ *     `use` on a file of the volume read into the process (`vfs.js` withFile)
  * @property {(path: string, bytes: Uint8Array) => Promise<boolean>} [writeFile]
  * @property {(api: string, detail: string) => void} [divergence]
  * @property {(code: number) => void} [setLastError]  the calling thread's
@@ -1207,8 +1210,13 @@ export function registerMsxmlClasses(host){
                         reason: 'The system cannot locate the resource specified.\r\n', url: path };
                     return loaded(out, false);
                 }
-                const bytes = await host.readFile(path);
-                if (!bytes)
+                // Decoded where it was read, in the process, and let go.
+                const text = await host.withFile(path, decodeDocument);
+                if (text === NO_ROOM)
+                {
+                    return E_OUTOFMEMORY;
+                }
+                if (text === null)
                 {
                     state.root.children = [];
                     state.error = {
@@ -1216,7 +1224,7 @@ export function registerMsxmlClasses(host){
                         reason: 'The system cannot locate the object specified.\r\n', url: path };
                     return loaded(out, false);
                 }
-                return loaded(out, parseInto(state, decodeDocument(bytes), path));
+                return loaded(out, parseInto(state, text, path));
             },
             get_readyState: (/** @type {number[]} */ [out])=>{
                 answerLong(out, 4);

@@ -13,7 +13,7 @@ import { createNamedObjects } from './named-objects.js';
 import { CLOSE_HANDLE, createFileFunctions } from './files.js';
 import { createHandleTable, FIRST_HANDLE } from '../../kernel/internal/handles.js';
 import { kernelLayerAnswers } from '../kernel.fixture.js';
-import { guestOver, recordingGuest } from '../common/guest.fixture.js';
+import { NO_HEAP, guestOver, recordingGuest } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 
 const ERROR_SUCCESS = 0;
@@ -331,6 +331,7 @@ function setup(names, extra = {}, handles = createHandleTable()){
     // module, and its CloseHandle the one that answers.
     const files = createFileFunctions({
         guest,
+        heap: NO_HEAP,
         files: /** @type {any} */ ({}),
         setLastError: code=>host.setLastError(code),
         writeConsole: ()=>{},

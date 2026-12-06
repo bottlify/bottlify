@@ -29,7 +29,6 @@ import {
     signerCertificate, signingTime,
 } from '../crypto/pkcs7.js';
 import { isSelfIssued, isSignedBy, sameBytes, USAGE } from '../crypto/x509.js';
-import { readSubject } from './subject.js';
 
 /** @typedef {import('../crypto/x509.js').Certificate} Certificate */
 
@@ -178,13 +177,12 @@ function statedDigest(content){
 /**
  * WinVerifyTrust's answer for a file under the Authenticode policy.
  *
- * @param {Uint8Array} bytes
+ * @param {import('./subject.js').Subject | null} subject  the file as a subject
+ *     (`subjectOf`), null for a form no SIP answers for
  * @param {TrustOptions} options
- * @param {import('./subject.js').Subject | null} [subject]  the file as a subject,
- *     read beforehand where reading it waits (an installer database's)
- * @returns {number}
+ * @returns {number | Promise<number>}  a promise where the digest waits for the file
  */
-export function verifyAuthenticode(bytes, options, subject = readSubject(bytes)){
+export function verifyAuthenticode(subject, options){
     if (!subject)
     {
         return TRUST.TRUST_E_SUBJECT_FORM_UNKNOWN;
@@ -213,18 +211,20 @@ export function verifyAuthenticode(bytes, options, subject = readSubject(bytes))
         throw e;
     }
     const actual = subject.digest(stated.algorithm);
-    if (!actual)
-    {
-        return TRUST.NTE_BAD_ALGID;
-    }
-    if (!sameBytes(actual, stated.value))
-    {
-        return TRUST.TRUST_E_BAD_DIGEST;
-    }
-    if (options.hashOnly)
-    {
-        return TRUST.OK;
-    }
+    const judged = (/** @type {Uint8Array | null} */ digest)=>(!digest ? TRUST.NTE_BAD_ALGID
+        : !sameBytes(digest, stated.value) ? TRUST.TRUST_E_BAD_DIGEST
+            : options.hashOnly ? TRUST.OK
+                : judgeSigner(signed, options));
+    return actual instanceof Promise ? actual.then(judged) : judged(actual);
+}
+
+/**
+ * The signer of a file whose digest is the one it signed, and its chain.
+ *
+ * @param {ReturnType<typeof parseSignedData>} signed @param {TrustOptions} options
+ * @returns {number}
+ */
+function judgeSigner(signed, options){
 
     const [signer] = signed.signers;
     const certificate = signerCertificate(signed.certificates, signer);
@@ -232,7 +232,9 @@ export function verifyAuthenticode(bytes, options, subject = readSubject(bytes))
     {
         return TRUST.TRUST_E_NO_SIGNER_CERT;
     }
-    const checked = checkSigner(signer, certificate.publicKey, signedContent(signed.content));
+    // The content was there to state the digest this follows.
+    const checked = checkSigner(signer, certificate.publicKey,
+        signedContent(/** @type {NonNullable<typeof signed.content>} */ (signed.content)));
     if (checked !== 'ok')
     {
         return checked === 'digest' ? TRUST.TRUST_E_BAD_DIGEST

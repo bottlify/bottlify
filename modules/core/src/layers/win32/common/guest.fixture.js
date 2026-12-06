@@ -202,3 +202,62 @@ export function externalGrowth(call){
 
 /** The most a call that writes into the guest in place may grow external memory by. */
 export const IN_PLACE = 4 * 2 ** 20;
+
+/** A heap with no room, for a host that must be given one and a test that reads nothing whole. */
+export const NO_HEAP = Object.freeze({ allocate: ()=>0, free: (/** @type {number} */ address)=>{
+    void address;
+} });
+
+/**
+ * A heap over a test's guest bytes from `base` to `end`: blocks handed out
+ * one after another and never reused, 0 when the rest has no room, and the
+ * blocks not freed yet (`live`), for a test that holds a call to freeing
+ * what it took.
+ *
+ * @param {number} base @param {number} end
+ */
+export function heapOver(base, end){
+    let next = base;
+    /** @type {Set<number>} */
+    const live = new Set();
+    return {
+        live,
+        /** @param {number} bytes */
+        allocate(bytes){
+            const size = (Math.max(bytes, 1) + 15) & ~15;
+            if (next + size > end)
+            {
+                return 0;
+            }
+            const at = next;
+            next += size;
+            live.add(at);
+            return at;
+        },
+        /** @param {number} address */
+        free(address){
+            live.delete(address);
+        },
+    };
+}
+
+/**
+ * A volume's `readInto` over `held` (a node's whole file) that hands a range
+ * in pieces of 64 KiB, as a file past a mebibyte is held.
+ *
+ * @param {(node: any) => Uint8Array} held
+ */
+export function readIntoPieces(held){
+    /**
+     * @param {any} node @param {number} offset @param {number} length
+     * @param {(bytes: Uint8Array, at: number) => void} put
+     */
+    return (node, offset, length, put)=>{
+        const range = held(node).subarray(offset, offset + length);
+        for (let at = 0; at < range.length; at += 0x10000)
+        {
+            put(range.subarray(at, at + 0x10000), at);
+        }
+        return range.length;
+    };
+}

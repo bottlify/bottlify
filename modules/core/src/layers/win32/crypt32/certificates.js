@@ -38,7 +38,7 @@ import { signerInfoBlock } from './signer-info.js';
 import { verifySigned } from '../crypto/signature.js';
 import { isSelfIssued, isSignedBy, parseCertificate, readGeneralNames, readName,
     rsaKeyFromBits, sameBytes, USAGE, TLS_USAGE } from '../crypto/x509.js';
-import { msiSubject, readSubject } from '../wintrust/subject.js';
+import { bytesFile, msiSubject, readSubject } from '../wintrust/subject.js';
 import { nameToString, NAME_STR } from './names.js';
 import { bufferPort } from '../../../system/port.js';
 import { struct } from '../../../system/layout.js';
@@ -2142,8 +2142,8 @@ export function createCertificateFunctions(host){
                 if ((contentTypes & (1 << CONTENT.PKCS7_SIGNED_EMBED)) !== 0 && !readSubject(local)
                     && local[0] === 0xd0 && local[1] === 0xcf)
                 {
-                    return msiSubject(local).then(subject=>finish(queryContent(local,
-                        contentTypes >>> 0, formatTypes >>> 0, subject)));
+                    return Promise.resolve(msiSubject(bytesFile(local))).then(subject=>finish(
+                        queryContent(local, contentTypes >>> 0, formatTypes >>> 0, subject)));
                 }
                 return finish(queryContent(local, contentTypes >>> 0, formatTypes >>> 0));
             },

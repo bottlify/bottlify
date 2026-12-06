@@ -21,7 +21,7 @@ import {
     REG_MULTI_SZ,
     REG_SZ,
 } from './registry.js';
-import { IN_PLACE, externalGrowth, guestOver } from '../common/guest.fixture.js';
+import { IN_PLACE, externalGrowth, guestOver, readIntoPieces } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { readIntoBy } from '../kernel32/vfs.js';
 
@@ -1441,6 +1441,47 @@ test('a key saved to a file loads under a root, writes its changes back as it un
     assert.equal(await fns.RegLoadAppKeyA.handler([FILE, OUT_HANDLE, 0, 0, 0]),
         ERROR_FILE_NOT_FOUND);
 });
+
+test('a hive the volume holds in pieces is loaded as it is read, no copy of the file made',
+    async()=>{
+        // Windows loads a hive into the registry, not into the program: an
+        // array of the file's size, or a heap block a bottle may not have
+        // room for, was a copy of it.
+        const memory = fakeMemory(16 << 20);
+        const files = fakeFiles();
+        const fns = /** @type {any} */ (createRegistryFunctions({ security: new Map(),
+            guest: memory.guest, hive: createRegistryService(createHive()), files }));
+        const FILE = 0x800;
+        const VALUE_BYTES = 600 << 10;
+        memory.bytes.fill(0x5a, INPUT, INPUT + VALUE_BYTES);
+        memory.putString(SUBKEY, 'Software\\Large');
+        fns.RegCreateKeyExA.handler([HKEY_LOCAL_MACHINE, SUBKEY, 0, 0, 0, 0, 0, OUT_HANDLE, 0]);
+        const large = memory.dword(OUT_HANDLE);
+        memory.putString(NAME, 'blob');
+        assert.equal(fns.RegSetValueExA.handler([large, NAME, 0, REG_BINARY, INPUT, VALUE_BYTES]),
+            ERROR_SUCCESS);
+        memory.putString(FILE, 'C:\\temp\\large_key');
+        assert.equal(fns.RegSaveKeyA.handler([large, FILE, 0]), ERROR_SUCCESS);
+        const saved = /** @type {Uint8Array} */ (files.stored.get('c:\\temp\\large_key'));
+        assert.ok(saved.length > 1 << 20, 'a file past a mebibyte');
+        files.read = ()=>{
+            throw new Error('a whole-file copy');
+        };
+        files.readInto = readIntoPieces(node=>/** @type {Uint8Array} */ (files.stored.get(node.path)));
+
+        memory.putString(SUBKEY, 'Loaded');
+        assert.equal(await fns.RegLoadKeyA.handler([HKEY_LOCAL_MACHINE, SUBKEY, FILE]),
+            ERROR_SUCCESS);
+        memory.putString(SUBKEY, 'Loaded');
+        assert.equal(fns.RegOpenKeyExA.handler([HKEY_LOCAL_MACHINE, SUBKEY, 0, 0, OUT_HANDLE]),
+            ERROR_SUCCESS, 'the hive is there');
+        memory.putString(NAME, 'blob');
+        memory.putDword(OUT_SIZE, VALUE_BYTES);
+        assert.equal(fns.RegQueryValueExA.handler([memory.dword(OUT_HANDLE), NAME, 0, OUT_TYPE,
+            INPUT + VALUE_BYTES, OUT_SIZE]), ERROR_SUCCESS);
+        assert.deepEqual(memory.bytes.subarray(INPUT + VALUE_BYTES, INPUT + 2 * VALUE_BYTES),
+            memory.bytes.subarray(INPUT, INPUT + VALUE_BYTES), 'its value as it was saved');
+    });
 
 test('RegNotifyChangeKeyValue answers one change to the key or under it, and a close', async()=>{
     // advapi32's registry test, test_RegNotifyChangeKeyValue.

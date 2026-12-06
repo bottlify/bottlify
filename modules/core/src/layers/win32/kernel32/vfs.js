@@ -92,35 +92,189 @@ export const readIntoBy = read=>(node, offset, length, put)=>
     });
 
 /**
- * A range of a volume's file handed whole to `use`, for a reader that parses
- * it and keeps nothing of it: where the volume holds it in one piece (a file
- * of a mebibyte or less), in place and valid only inside `use`; else joined
- * into an array of its own. `use`'s answer, or a promise of it where blocks
- * had to be fetched first.
+ * The program's heap and memory, where a file Windows reads into the process
+ * to parse or keep is put.
+ *
+ * @typedef {{ heap: { allocate: (bytes: number) => number, free: (address: number) => void },
+ *     guest: { view: (address: number, length: number) => Uint8Array,
+ *         setBytes: (address: number, bytes: Uint8Array) => void } }} ProgramMemory
+ */
+
+/**
+ * @typedef {{ readInto: (node: any, offset: number, length: number,
+ *     put: (bytes: Uint8Array, at: number) => void) => number | Promise<number> }} ReadsInto
+ */
+
+/** The answer of a read into the heap that found no room: the API fails as Windows' does. */
+export const NO_ROOM = Symbol('no room in the program heap');
+
+/**
+ * `use`'s answer, which it gives at once: the bytes it is handed are the
+ * volume's or a heap block's only while it runs, and nothing can hold a
+ * volume's piece past that, so an answer that waits is refused.
  *
  * @template T
- * @param {{ readInto: (node: any, offset: number, length: number,
- *     put: (bytes: Uint8Array, at: number) => void) => number | Promise<number> }} files
- * @param {any} node @param {number} offset @param {number} length
- * @param {(bytes: Uint8Array) => T} use
- * @returns {T | Promise<T>}
+ * @param {(bytes: Uint8Array) => T} use @param {Uint8Array} bytes
+ * @returns {T}
  */
-export function withBytes(files, node, offset, length, use){
-    /** @type {{ value: T } | null} */
-    let used = null;
-    /** @type {Uint8Array | null} */
-    let joined = null;
-    /** @param {Uint8Array} bytes @param {number} at */
-    const put = (bytes, at)=>{
-        if (at === 0 && bytes.length === length)
+const usedAtOnce = (use, bytes)=>{
+    const value = use(bytes);
+    if (typeof (/** @type {any} */ (value))?.then === 'function')
+    {
+        throw new Error('withBytes: the use answered later, past the bytes it was handed;'
+            + ' a reader that waits reads its ranges with readInOrder');
+    }
+    return value;
+};
+
+/**
+ * Each byte of a range handed to `take` once and in order, where the volume
+ * holds it: what a reader that streams a file (a digest) needs, though a
+ * read that missed blocks hands its first pieces again once they are here.
+ * The count the range had, or a promise of it.
+ *
+ * @param {ReadsInto} files @param {any} node @param {number} offset @param {number} length
+ * @param {(bytes: Uint8Array) => void} take
+ * @returns {number | Promise<number>}
+ */
+export function readInOrder(files, node, offset, length, take){
+    let done = 0;
+    return files.readInto(node, offset, length, (bytes, at)=>{
+        const end = at + bytes.length;
+        if (end <= done)
         {
-            used = { value: use(bytes) };
             return;
         }
-        (joined ??= new Uint8Array(length)).set(bytes, at);
+        if (at > done)
+        {
+            throw new Error(`readInOrder: ${at} handed before ${done}`);
+        }
+        take(bytes.subarray(done - at));
+        done = end;
+    });
+}
+
+/**
+ * A range of a volume's file handed whole to `use`, for a reader that parses
+ * it at once and keeps nothing of it, as Windows parses a file it reads into
+ * the process: where the volume holds it in one piece (a file of a mebibyte
+ * or less), in place; else read into a block of the program's heap, freed
+ * once `use` is done. The bytes are valid only while `use` runs, and `use`
+ * answers at once (`usedAtOnce`). Its answer, a promise of it where blocks
+ * had to be fetched, or NO_ROOM.
+ *
+ * @template T
+ * @param {ReadsInto} files @param {ProgramMemory} memory
+ * @param {any} node @param {number} offset @param {number} length
+ * @param {(bytes: Uint8Array) => T} use
+ * @returns {T | typeof NO_ROOM | Promise<T | typeof NO_ROOM>}
+ */
+export function withBytes(files, memory, node, offset, length, use){
+    const { heap, guest } = memory;
+    /** @type {{ value: T } | null} */
+    let used = null;
+    /** The heap block the pieces go into: 0 before the first, -1 for no room. */
+    let block = 0;
+    /** @param {Uint8Array} bytes @param {number} at */
+    const put = (bytes, at)=>{
+        if (at === 0 && bytes.length === length && block === 0)
+        {
+            used = { value: usedAtOnce(use, bytes) };
+            return;
+        }
+        if (block === 0)
+        {
+            block = heap.allocate(length) || -1;
+        }
+        if (block > 0)
+        {
+            guest.setBytes(block + at, bytes);
+        }
     };
-    return settled(files.readInto(node, offset, length, put), count=>(used
-        ? used.value : use((joined ?? new Uint8Array(0)).subarray(0, count))));
+    /** @param {number} count @returns {T | typeof NO_ROOM} */
+    const parsed = count=>{
+        if (used)
+        {
+            return used.value;
+        }
+        if (block === -1)
+        {
+            return NO_ROOM;
+        }
+        if (block === 0)
+        {
+            return usedAtOnce(use, new Uint8Array(0));
+        }
+        try
+        {
+            return usedAtOnce(use, guest.view(block, count));
+        }
+        finally
+        {
+            heap.free(block);
+        }
+    };
+    /** @param {unknown} e @returns {never} */
+    const failed = e=>{
+        if (block > 0)
+        {
+            heap.free(block);
+        }
+        throw e;
+    };
+    let read;
+    try
+    {
+        read = files.readInto(node, offset, length, put);
+    }
+    catch (e){
+        failed(e);
+    }
+    return typeof read === 'number' ? parsed(read) : read.then(parsed, failed);
+}
+
+/**
+ * The volume as a file read for parsing sees it: by name, opened, read.
+ *
+ * @typedef {ReadsInto & {
+ *     stat: (path: string) => { isDirectory: boolean, size: number } | null,
+ *     open: (path: string, mode: { read: boolean }) => any,
+ *     close: (node: any) => void }} NamedFiles
+ */
+
+/**
+ * `withBytes` over the whole of a file named by `path`, or its first
+ * `length` bytes: `use`'s answer, NO_ROOM, a promise of either, or null
+ * where there is no file there to read (none, a directory, one that would
+ * not open).
+ *
+ * @template T
+ * @param {NamedFiles} files @param {ProgramMemory} memory @param {string} path
+ * @param {(bytes: Uint8Array) => T} use @param {number} [length]
+ * @returns {T | typeof NO_ROOM | null | Promise<T | typeof NO_ROOM>}
+ */
+export function withFile(files, memory, path, use, length = Infinity){
+    const entry = files.stat(path);
+    const node = entry && !entry.isDirectory ? files.open(path, { read: true }) : null;
+    if (!entry || !node)
+    {
+        return null;
+    }
+    let used;
+    try
+    {
+        used = withBytes(files, memory, node, 0, Math.min(length, entry.size), use);
+    }
+    catch (e){
+        files.close(node);
+        throw e;
+    }
+    if (!(used instanceof Promise))
+    {
+        files.close(node);
+        return used;
+    }
+    return used.finally(()=>files.close(node));
 }
 
 /**
@@ -246,6 +400,49 @@ export function createVolume(fs, fetchBlocks){
         fs.seek(node, offset, SeekFrom.BEGIN);
         return fs.read(node, length);
     }, miss, `${length} bytes at ${offset} not read`);
+
+    /**
+     * readInto that missed, a piece at a time as `readInPieces` reads, each
+     * piece's blocks fetched and the piece handed to `put` where the volume
+     * holds it: no array of the range is made.
+     *
+     * @param {any} node @param {number} offset @param {number} length
+     * @param {(bytes: Uint8Array, at: number) => void} put
+     * @returns {Promise<number>}
+     */
+    const readIntoInPieces = async(node, offset, length, put)=>{
+        let total = 0;
+        while (total < length)
+        {
+            const from = total;
+            const wanted = Math.min(FETCHED_PIECE_BYTES, length - from);
+            const piece = ()=>{
+                fs.seek(node, offset + from, SeekFrom.BEGIN);
+                return fs.readInto(node, wanted, (/** @type {Uint8Array} */ bytes,
+                    /** @type {number} */ at)=>put(bytes, from + at));
+            };
+            let count;
+            try
+            {
+                count = piece();
+            }
+            catch (e){
+                const miss = /** @type {any} */ (e);
+                if (miss?.code !== 'BLOCK_MISS')
+                {
+                    throw miss;
+                }
+                count = await fetchedAgain(piece, miss,
+                    `${wanted} bytes at ${offset + from} not read`);
+            }
+            total += count;
+            if (count < wanted)
+            {
+                break;
+            }
+        }
+        return total;
+    };
 
     /**
      * A read too large to fetch whole, fetched and copied a piece at a time.
@@ -754,13 +951,10 @@ export function createVolume(fs, fetchBlocks){
                 {
                     throw e;
                 }
-                // What was handed before the miss is handed again whole once
-                // the blocks are here.
+                // What was handed before the miss is handed again once the
+                // blocks are here.
             }
-            return settled(this.read(node, offset, length), arrived=>{
-                put(arrived, 0);
-                return arrived.length;
-            });
+            return readIntoInPieces(node, offset, length, put);
         },
 
 

@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, heapOver, readIntoPieces } from '../common/guest.fixture.js';
 import { createLzFunctions } from './functions.js';
 import { argBytesOf } from '../../../system/signature.js';
 
@@ -14,6 +14,7 @@ const OF_READ = 0x0000;
 const OF_CREATE = 0x1000;
 const OF_EXIST = 0x4000;
 const LZERROR_BADINHANDLE = -1;
+const LZERROR_GLOBALLOC = -5;
 
 /**
  * "abcabcabc" the way COMPRESS.EXE writes it: a header naming the expanded
@@ -25,14 +26,19 @@ const PACKED = new Uint8Array([
     0b00000111, 0x61, 0x62, 0x63, 0xf0, 0xf3,
 ]);
 
-/** @param {Record<string, Uint8Array>} initial */
-function setup(initial){
+/**
+ * @param {Record<string, Uint8Array>} initial
+ * @param {number} [size]  of the guest's memory: its heap is past 0x2000
+ */
+function setup(initial, size = 0x4000){
     /** @type {Map<string, Uint8Array>} */
     const store = new Map(
         Object.entries(initial).map(([path, bytes])=>[path.toLowerCase(), bytes]));
-    const memory = new Uint8Array(0x2000);
+    const memory = new Uint8Array(size);
+    const heap = heapOver(0x2000, size);
     const fns = createLzFunctions({
         guest: guestOver(memory),
+        heap,
         files: {
             /** @param {string} path */
             stat(path){
@@ -52,9 +58,10 @@ function setup(initial){
                 }
                 return { key };
             },
-            /** @param {{ key: string }} node @param {number} offset @param {number} length */
-            read: (node, offset, length)=>
-                /** @type {Uint8Array} */ (store.get(node.key)).slice(offset, offset + length),
+            read: ()=>{
+                throw new Error('a whole-file copy');
+            },
+            readInto: readIntoPieces(node=>/** @type {Uint8Array} */ (store.get(node.key))),
             /** @param {{ key: string }} node @param {number} offset @param {Uint8Array} bytes */
             write(node, offset, bytes){
                 store.set(node.key, bytes.slice());
@@ -77,7 +84,7 @@ function setup(initial){
         next = at + text.length + 1;
         return at;
     };
-    return { fns, memory, store, plant };
+    return { fns, memory, store, plant, heap };
 }
 
 test('a compressed source is copied expanded into a created destination', ()=>{
@@ -95,6 +102,45 @@ test('a compressed source is copied expanded into a created destination', ()=>{
     fns.LZClose.handler([destination]);
     assert.equal(fns.LZCopy.handler([source, destination]), LZERROR_BADINHANDLE >>> 0,
         'a closed handle is no handle');
+});
+
+test('a source past a mebibyte is expanded in the program heap and let go once written', ()=>{
+    // Windows' LZ state is the process's: a source read whole and its
+    // expansion kept as arrays beside the guest's memory were two copies.
+    const text = Uint8Array.from({ length: (1 << 20) + 5000 }, (_, at)=>0x41 + at % 26);
+    const packed = new Uint8Array(14 + Math.ceil(text.length / 8) * 9);
+    packed.set(PACKED.subarray(0, 10));
+    new DataView(packed.buffer).setUint32(10, text.length, true);
+    let at = 14;
+    for (let from = 0; from < text.length; from += 8)
+    {
+        packed[at++] = 0xff;
+        packed.set(text.subarray(from, from + 8), at);
+        at += 8;
+    }
+    const { fns, memory, store, plant, heap } = setup({ 'C:\\BIG.DA_': packed.subarray(0, at) },
+        8 << 20);
+    const OFSTRUCT = 0x1000;
+    const source = fns.LZOpenFileA.handler([plant('C:\\BIG.DA_'), OFSTRUCT, OF_READ]);
+    const destination = fns.LZOpenFileA.handler([plant('C:\\BIG.DAT'), OFSTRUCT, OF_CREATE]);
+    /** @type {number[]} */
+    const blocks = [];
+    const { allocate } = heap;
+    heap.allocate = bytes=>{
+        blocks.push(allocate(bytes));
+        return blocks[blocks.length - 1];
+    };
+    assert.equal(fns.LZCopy.handler([source, destination]), text.length);
+    assert.deepEqual(store.get('c:\\big.dat'), text);
+    assert.deepEqual(memory.subarray(blocks[0], blocks[0] + at), packed.subarray(0, at),
+        'the source was read into the heap');
+    assert.deepEqual(memory.subarray(blocks[1], blocks[1] + text.length), text,
+        'and expanded there');
+    assert.equal(heap.live.size, 0, 'both let go once written');
+
+    heap.allocate = ()=>0;
+    assert.equal(fns.LZCopy.handler([source, destination]), LZERROR_GLOBALLOC >>> 0,
+        'no room in the heap');
 });
 
 test('a name that is not there is tried with an underscore; an existence check says which', ()=>{

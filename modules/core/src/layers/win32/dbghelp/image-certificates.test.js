@@ -32,9 +32,11 @@ const winCertificate = (length, type)=>{
 
 /** @param {Uint8Array} image @param {boolean} [writable] */
 function machine(image, writable = true){
-    const memory = new Uint8Array(0x10000);
+    const memory = new Uint8Array(8 << 20);
     const view = new DataView(memory.buffer);
     const file = { bytes: image.slice() };
+    /** The longest range read off the volume as one array. */
+    const reads = { largest: 0 };
     let lastError = 0;
     const fns = createImageCertificateFunctions({
         guest: guestOver(memory),
@@ -44,7 +46,10 @@ function machine(image, writable = true){
         fileOf: handle=>(handle === 4 ? { path: 'C:\\a.exe', node: file, write: writable } : null),
         files: {
             stat: ()=>({ size: file.bytes.length }),
-            read: (node, offset, length)=>node.bytes.slice(offset, offset + length),
+            read: (node, offset, length)=>{
+                reads.largest = Math.max(reads.largest, length);
+                return node.bytes.slice(offset, offset + length);
+            },
             write: (node, offset, bytes)=>{
                 if (offset + bytes.length > node.bytes.length)
                 {
@@ -62,8 +67,26 @@ function machine(image, writable = true){
             },
         },
     });
-    return { memory, view, fns, file, error: ()=>lastError };
+    return { memory, view, fns, file, reads, error: ()=>lastError };
 }
+
+test('an image past a mebibyte is read as imagehlp reads it: headers, then the table', ()=>{
+    // imagehlp reads the headers and the certificate table's range; reading
+    // the image whole made a copy its size on every call.
+    const small = buildExe({ imports: {}, data: {}, codeSize: 0x10, code: ()=>[0xc3] });
+    const image = new Uint8Array((1 << 20) + 4096);
+    image.set(small);
+    const { memory, view, fns, reads } = machine(image);
+    memory.set(winCertificate(13, 2), 0x100);
+    assert.equal(fns.ImageAddCertificate.handler([4, 0x100, 0x80]), 1);
+    assert.equal(fns.ImageEnumerateCertificates.handler([4, 0xff, 0x84, 0, 0]), 1);
+    assert.equal(view.getUint32(0x84, true), 1);
+    view.setUint32(0x88, 64, true);
+    assert.equal(fns.ImageGetCertificateData.handler([4, 0, 0x200, 0x88]), 1);
+    assert.deepEqual(memory.subarray(0x200, 0x20d), winCertificate(13, 2));
+    assert.ok(reads.largest <= 64 << 10,
+        `no range longer than the headers' read (${reads.largest})`);
+});
 
 test('certificates are added at the end, enumerated by type, read back and removed', ()=>{
     const image = buildExe({ imports: {}, data: {}, codeSize: 0x10, code: ()=>[0xc3] });

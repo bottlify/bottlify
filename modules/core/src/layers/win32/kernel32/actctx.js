@@ -37,10 +37,12 @@ import { x65599Step } from '../../../system/hash.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 import { signed } from '../../../system/signature.js';
+import { NO_ROOM } from './vfs.js';
 
 /** Codes and statuses these calls answer with. */
 const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_PATH_NOT_FOUND = 3;
+const ERROR_NOT_ENOUGH_MEMORY = 8;
 const ERROR_INVALID_PARAMETER = 87;
 const ERROR_INSUFFICIENT_BUFFER = 122;
 const ERROR_RESOURCE_TYPE_NOT_FOUND = 1813;
@@ -58,6 +60,17 @@ const STATUS_SXS_SECTION_NOT_FOUND = 0xc0150001;
 const STATUS_SXS_KEY_NOT_FOUND = 0xc0150008;
 
 const INVALID_HANDLE_VALUE = 0xffffffff;
+
+/** A manifest a build needed and the heap had no room to read: the build fails for it. */
+class NoRoom extends Error {
+    /** @param {string} path */
+    constructor(path){
+        super(`no room in the heap to read ${path}`);
+    }
+}
+
+/** A source that is an image: its manifest is a resource of it. */
+const IMAGE = Symbol('an image');
 
 /** ACTCTX's flags, and its fields' offsets. */
 const ACTCTX_FLAG_PROCESSOR_ARCHITECTURE_VALID = 0x1;
@@ -278,7 +291,9 @@ const CONTEXT_MAGIC = 0xc07e3e11;
  *     Guest memory the processor executes, for the fastcall entries.
  * @property {(address: number) => void} [free]
  * @property {() => number} teb  the running thread's
- * @property {(path: string) => Uint8Array | null | Promise<Uint8Array | null>} readFile
+ * @property {<T>(path: string, use: (bytes: Uint8Array) => T) =>
+ *     T | typeof NO_ROOM | null | Promise<T | typeof NO_ROOM>} withFile
+ *     `use` on a file of the volume read into the process (`vfs.js` withFile)
  * @property {(path: string) => { exists?: boolean, isDirectory?: boolean } | null} stat
  * @property {(path: string, pattern: string) => { name: string, isDirectory: boolean }[]} [list]
  * @property {(path: string) => string} fullPath  a path the way the file calls resolve it
@@ -642,6 +657,23 @@ export function createActivationContexts(host){
     };
 
     /**
+     * A manifest file, read into the process and parsed there: null where
+     * there is none or it is not one. No room for it in the heap ends the
+     * build that wanted it (`NoRoom`).
+     *
+     * @param {string} path
+     * @returns {Promise<Manifest | null>}
+     */
+    const manifestFile = async path=>{
+        const manifest = await host.withFile(path, parsed);
+        if (manifest === NO_ROOM)
+        {
+            throw new NoRoom(path);
+        }
+        return manifest;
+    };
+
+    /**
      * The bottle's own store: every manifest under WinSxS\Manifests, its
      * files in the directory of the same name, and the publisher policies
      * under WinSxS\Policies.
@@ -657,7 +689,7 @@ export function createActivationContexts(host){
         for (const entry of list(`${STORE}Manifests`, '*.manifest'))
         {
             const manifestPath = `${STORE}Manifests\\${entry.name}`;
-            const manifest = parsed(await host.readFile(manifestPath));
+            const manifest = await manifestFile(manifestPath);
             if (manifest?.identity)
             {
                 const directoryName = entry.name.replace(/\.manifest$/i, '');
@@ -669,8 +701,8 @@ export function createActivationContexts(host){
         {
             for (const entry of list(`${STORE}Policies\\${folder.name}`, '*.policy'))
             {
-                const policy = parsed(await host.readFile(
-                    `${STORE}Policies\\${folder.name}\\${entry.name}`));
+                const policy = await manifestFile(
+                    `${STORE}Policies\\${folder.name}\\${entry.name}`);
                 if (policy?.redirectsFor)
                 {
                     policies.push(policy);
@@ -816,10 +848,9 @@ export function createActivationContexts(host){
                     continue;
                 }
                 // A DLL's manifest is its lowest numbered one, whatever its language.
-                const bytes = kind === 'dll'
-                    ? await host.fileResource?.(path, RT_MANIFEST, null) ?? null
-                    : await host.readFile(path);
-                const manifest = parsed(bytes);
+                const manifest = kind === 'dll'
+                    ? parsed(await host.fileResource?.(path, RT_MANIFEST, null) ?? null)
+                    : await manifestFile(path);
                 if (manifest?.identity && identityMatches(wanted, manifest.identity))
                 {
                     return { identity: manifest.identity, manifest, manifestPath: path,
@@ -856,7 +887,7 @@ export function createActivationContexts(host){
      * @param {{ manifestPath: string | null, appDirectory: string }} where
      * @returns {Promise<Context | string>} the context, or why there is none
      */
-    const build = async(root, where)=>{
+    const buildAll = async(root, where)=>{
         /** @type {Assembly[]} */
         const assemblies = [{ identity: root.identity ?? { name: '', type: null, version: null,
             processorArchitecture: null, publicKeyToken: null, language: null },
@@ -1696,6 +1727,28 @@ export function createActivationContexts(host){
     };
 
     /**
+     * `buildAll`, a manifest it needed and had no room to read answered as
+     * the NoRoom that stopped it.
+     *
+     * @param {Manifest} root
+     * @param {{ manifestPath: string | null, appDirectory: string }} where
+     * @returns {Promise<Context | string | NoRoom>}
+     */
+    const build = async(root, where)=>{
+        try
+        {
+            return await buildAll(root, where);
+        }
+        catch (e){
+            if (e instanceof NoRoom)
+            {
+                return e;
+            }
+            throw e;
+        }
+    };
+
+    /**
      * CreateActCtx's body: the manifest found, the context built, its
      * handle or the error.
      *
@@ -1703,8 +1756,8 @@ export function createActivationContexts(host){
      * @returns {Promise<{ context: Context } | { error: number }>}
      */
     const create = async request=>{
-        /** @type {Uint8Array | null} */
-        let bytes;
+        /** @type {ReturnType<typeof parseManifest>} */
+        let read;
         /** @type {string} */
         let manifestPath;
         /** @type {string} */
@@ -1719,11 +1772,12 @@ export function createActivationContexts(host){
         const resource = request.resource ?? CREATEPROCESS_MANIFEST_RESOURCE_ID;
         if (request.module !== 0)
         {
-            bytes = host.moduleResource?.(request.module, RT_MANIFEST, resource) ?? null;
+            const bytes = host.moduleResource?.(request.module, RT_MANIFEST, resource) ?? null;
             if (bytes === null)
             {
                 return { error: missing };
             }
+            read = parseManifest(bytes);
             const path = host.modulePath?.(request.module) ?? host.imagePath();
             manifestPath = path;
             appDirectory = assemblyDirectory ?? directoryOf(path);
@@ -1743,27 +1797,44 @@ export function createActivationContexts(host){
                 const parent = host.stat(directoryOf(path).replace(/\\$/, ''));
                 return { error: parent?.exists ? ERROR_FILE_NOT_FOUND : ERROR_PATH_NOT_FOUND };
             }
-            bytes = await host.readFile(path);
-            // An image named as the source holds its manifest as a resource.
-            const image = bytes !== null && bytes[0] === 0x4d && bytes[1] === 0x5a;
-            if (request.resource !== null || image)
+            // Read into the process and parsed there; an image named as the
+            // source holds its manifest as a resource.
+            const file = request.resource !== null ? IMAGE : await host.withFile(path,
+                bytes=>(bytes[0] === 0x4d && bytes[1] === 0x5a ? IMAGE : parseManifest(bytes)));
+            if (file === NO_ROOM)
             {
-                bytes = await host.fileResource?.(path, RT_MANIFEST, resource) ?? null;
+                return { error: ERROR_NOT_ENOUGH_MEMORY };
+            }
+            if (file === null)
+            {
+                return { error: ERROR_FILE_NOT_FOUND };
+            }
+            if (file === IMAGE)
+            {
+                const bytes = await host.fileResource?.(path, RT_MANIFEST, resource) ?? null;
                 if (bytes === null)
                 {
                     return { error: missing };
                 }
+                read = parseManifest(bytes);
+            }
+            else
+            {
+                read = file;
             }
             manifestPath = path;
             appDirectory = assemblyDirectory ?? directoryOf(path);
         }
-        const read = parseManifest(/** @type {Uint8Array} */ (bytes));
         if ('refused' in read)
         {
             host.divergence?.('CreateActCtx', `the manifest is refused: ${read.refused}`);
             return { error: ERROR_SXS_CANT_GEN_ACTCTX };
         }
         const built = await build(read.manifest, { manifestPath, appDirectory });
+        if (built instanceof NoRoom)
+        {
+            return { error: ERROR_NOT_ENOUGH_MEMORY };
+        }
         if (typeof built === 'string')
         {
             host.divergence?.('CreateActCtx', `no context: ${built}`);
@@ -2161,11 +2232,11 @@ export function createActivationContexts(host){
          * @returns {Promise<string | null>} why there is no context, or null
          */
         async processDefaultFrom(resource, imagePath){
-            /** @type {Uint8Array | null} */
-            let bytes = resource;
             /** @type {string | null} */
             let manifestPath = null;
-            if (bytes === null)
+            /** @type {ReturnType<typeof parseManifest> | null | typeof NO_ROOM} */
+            let read = resource === null ? null : parseManifest(resource);
+            if (resource === null)
             {
                 const external = `${imagePath}.manifest`;
                 const entry = host.stat(external);
@@ -2173,23 +2244,26 @@ export function createActivationContexts(host){
                 {
                     return null;
                 }
-                bytes = await host.readFile(external);
+                read = await host.withFile(external, parseManifest);
                 manifestPath = external;
             }
-            if (bytes === null)
+            if (read === NO_ROOM)
+            {
+                return new NoRoom(`${imagePath}.manifest`).message;
+            }
+            if (read === null)
             {
                 return null;
             }
-            const read = parseManifest(bytes);
             if ('refused' in read)
             {
                 return `the program's manifest is refused: ${read.refused}`;
             }
             const built = await build(read.manifest,
                 { manifestPath: manifestPath ?? imagePath, appDirectory: directoryOf(imagePath) });
-            if (typeof built === 'string')
+            if (typeof built === 'string' || built instanceof NoRoom)
             {
-                return built;
+                return typeof built === 'string' ? built : built.message;
             }
             processDefault = built;
             return null;
@@ -2214,7 +2288,8 @@ export function createActivationContexts(host){
             }
             const built = await build(read.manifest,
                 { manifestPath: path, appDirectory: directoryOf(host.imagePath()) });
-            return typeof built === 'string' ? { refused: built } : { handle: built.handle };
+            return typeof built === 'string' ? { refused: built }
+                : built instanceof NoRoom ? { refused: built.message } : { handle: built.handle };
         },
 
         /**

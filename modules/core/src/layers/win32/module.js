@@ -73,7 +73,7 @@ import { PIPE_CLIENT, createNamedPipes, dropUnclaimed } from './kernel32/pipes.j
 import { createIoCompletionPorts } from './kernel32/iocp.js';
 import { createFileTimeFunctions, msToFileTime } from './kernel32/filetime.js';
 import { createConsoleIoFunctions } from './kernel32/consoleio.js';
-import { createVolume } from './kernel32/vfs.js';
+import { createVolume, withFile } from './kernel32/vfs.js';
 import { createMsvcrtFunctions } from './msvcrt/functions.js';
 import { createCrtdllFunctions } from './msvcrt/crtdll.js';
 import { createMsvcr80Functions } from './msvcrt/msvcr80.js';
@@ -2968,9 +2968,17 @@ export function createWin32Module(){
                     volume.close(node);
                 }
             };
+            /**
+             * `use` on a file of the volume read into the process, as Windows
+             * reads a file an API parses (`vfs.js` withFile).
+             *
+             * @template T
+             * @param {string} path @param {(bytes: Uint8Array) => T} use
+             */
+            const withVolumeFile = (path, use)=>withFile(volume, { heap, guest }, path, use);
             registerMsxmlClasses({
                 registry: com, vtables: comVtables, heap, guest,
-                readFile: readVolumeFile, setLastError: setError,
+                withFile: withVolumeFile, setLastError: setError,
                 divergence: config?.divergence,
             });
 
@@ -3585,23 +3593,7 @@ export function createWin32Module(){
                 free: address=>heap.free(address),
                 teb: ()=>kernel.currentThread()?.tebAddress ?? 0,
                 architecture: pointerSize === 8 ? 'amd64' : 'x86',
-                readFile: async path=>{
-                    const entry = volume.stat(path);
-                    const node = entry && !entry.isDirectory
-                        ? volume.open(path, { read: true }) : null;
-                    if (!entry || !node)
-                    {
-                        return null;
-                    }
-                    try
-                    {
-                        return await volume.read(node, 0, entry.size);
-                    }
-                    finally
-                    {
-                        volume.close(node);
-                    }
-                },
+                withFile: withVolumeFile,
                 stat: path=>volume.stat(path),
                 list: (path, pattern)=>volume.list(path, pattern),
                 // A source resolved as the file calls resolve it: against the
@@ -4253,6 +4245,7 @@ export function createWin32Module(){
                     ...createProfileFunctions({
                         guest,
                         files: volume,
+                        heap,
                         setLastError: setError,
                         registry: hive,
                     }),
@@ -4569,6 +4562,7 @@ export function createWin32Module(){
                     // one that knows about files answers for all of them.
                     ...createFileFunctions({
                         guest,
+                        heap,
                         pointerSize,
                         divergence: config?.divergence,
                         // Asked when called: the table is assembled by then.
@@ -4954,7 +4948,7 @@ export function createWin32Module(){
                     directx: directx?.version,
                 }),
 
-                'LZ32.dll': ()=>createLzFunctions({ guest, files: volume }),
+                'LZ32.dll': ()=>createLzFunctions({ guest, files: volume, heap }),
 
                 // The Patch API's applying half: the delta patches a Windows
                 // Installer patch's PatchFiles action and setups apply.
@@ -5734,6 +5728,7 @@ export function createWin32Module(){
                                 volume.close(node);
                             }
                         },
+                        withFile: withVolumeFile,
                         writeFile: (path, bytes)=>{
                             const node = volume.open(path,
                                 { read: false, write: true, create: true, truncate: true });
@@ -6409,6 +6404,7 @@ export function createWin32Module(){
                         // and a backup is a file of the volume.
                         hive,
                         files: volume,
+                        heap,
                         now: ()=>Math.floor(kernel.clock.wallClock() / 1000),
                         computerName: COMPUTER_NAME,
                         setRegisters,

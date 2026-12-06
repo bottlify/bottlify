@@ -40,7 +40,7 @@ import { createIniMapping } from './ini-mapping.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16 } from '../common/utf16.js';
 import { decoderFor, utf8 } from '../../../system/text.js';
-import { withBytes } from './vfs.js';
+import { NO_ROOM, withBytes } from './vfs.js';
 
 /** Where a profile file with no directory of its own is. */
 const WINDOWS_DIRECTORY = 'C:\\WINDOWS';
@@ -54,6 +54,8 @@ const MAX_VALUE = 0x10000;
  * @typedef {Object} ProfileHost
  * @property {import('../common/guest.js').Guest} guest
  * @property {import('./files.js').FileSystem} files
+ * @property {import('./vfs.js').ProgramMemory['heap']} heap  Where a file in pieces is
+ *     read to be parsed, as Windows reads a profile into the process heap.
  * @property {(code: number) => void} [setLastError]
  * @property {import('./ini-mapping.js').MappingRegistry} [registry]
  *           The run's registry, where IniFileMapping sends a section
@@ -66,6 +68,7 @@ const ERROR_BAD_LENGTH = 24;
 const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_ACCESS_DENIED = 5;
+const ERROR_NOT_ENOUGH_MEMORY = 8;
 const ERROR_SHARING_VIOLATION = 32;
 const ERROR_INVALID_PARAMETER = 87;
 
@@ -274,7 +277,7 @@ export function createProfileFunctions(host){
      * are not resident is answered late, which the bridge turns into a wait.
      *
      * @param {string} path
-     * @returns {ProfileLine[] | null | Promise<ProfileLine[]>}
+     * @returns {ProfileLine[] | null | Promise<ProfileLine[] | null>}
      */
     const load = path=>{
         const entry = files.stat(path);
@@ -288,8 +291,8 @@ export function createProfileFunctions(host){
             host.setLastError?.(openError(path));
             return null;
         }
-        // Read where the volume holds it, decoded and let go of: nothing of the
-        // bytes is kept.
+        // Read where the volume holds it, or into the heap, decoded and let go
+        // of: nothing of the bytes is kept.
         /** @param {Uint8Array} bytes */
         const parse = bytes=>{
             const encoding = encodingOf(bytes);
@@ -313,13 +316,25 @@ export function createProfileFunctions(host){
             }
             return lines.map(parseLine);
         };
-        const parsed = withBytes(files, node, 0, entry.size, parse);
+        /** @param {ProfileLine[] | typeof NO_ROOM} lines */
+        const done = lines=>{
+            files.close(node);
+            if (lines !== NO_ROOM)
+            {
+                return lines;
+            }
+            host.setLastError?.(ERROR_NOT_ENOUGH_MEMORY);
+            return null;
+        };
+        const parsed = withBytes(files, host, node, 0, entry.size, parse);
         if (parsed instanceof Promise)
         {
-            return parsed.finally(()=>files.close(node));
+            return parsed.then(done, e=>{
+                files.close(node);
+                throw e;
+            });
         }
-        files.close(node);
-        return parsed;
+        return done(parsed);
     };
 
     /** @param {string} path @param {ProfileLine[]} lines */
@@ -352,7 +367,8 @@ export function createProfileFunctions(host){
         {
             return refused();
         }
-        return loaded instanceof Promise ? loaded.then(answer) : answer(loaded);
+        return loaded instanceof Promise
+            ? loaded.then(lines=>(lines === null ? refused() : answer(lines))) : answer(loaded);
     };
 
     /**

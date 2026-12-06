@@ -1288,7 +1288,10 @@ test('a C runtime checking its own load runs where Windows runs it, and stops wh
                     return at;
                 },
                 teb: ()=>0x100,
-                readFile: path=>files.get(path.toLowerCase()) ?? null,
+                withFile: (path, use)=>{
+                    const held = files.get(path.toLowerCase());
+                    return held ? use(held) : null;
+                },
                 stat: path=>(exists(path) ? { exists: true, isDirectory: false } : null),
                 fullPath: path=>path,
                 imagePath: ()=>'C:\\app\\game.exe',

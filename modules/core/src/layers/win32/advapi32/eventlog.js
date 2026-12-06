@@ -31,7 +31,7 @@ import { HKEY_LOCAL_MACHINE } from './registry.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 import { signed } from '../../../system/signature.js';
-import { withBytes } from '../kernel32/vfs.js';
+import { NO_ROOM, withBytes } from '../kernel32/vfs.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -125,6 +125,8 @@ const MAX_NAME = 0x8000;
  *           are the standard three, and every source writes to Application.
  * @property {import('../ole32/storage.js').StorageFiles} [files]
  *           Where a backup is written and read. Without it a backup is refused.
+ * @property {import('../kernel32/vfs.js').ProgramMemory['heap']} [heap]  Given with
+ *           `files`: where a backup in pieces is read to be parsed.
  * @property {() => number} [now]  The wall clock, in seconds since 1970.
  * @property {string} [computerName]
  * @property {() => any} [currentThread]  The calling thread, whose activity id
@@ -599,26 +601,32 @@ export function createEventLogFunctions(host){
                 return fail(RPC_S_SERVER_UNAVAILABLE);
             }
             const path = read(wholeAddress(fileName), MAX_NAME);
-            const found = host.files?.stat(path);
-            if (!host.files || !found?.exists || found.isDirectory)
+            const { files, heap } = host;
+            const found = files?.stat(path);
+            if (!files || !heap || !found?.exists || found.isDirectory)
             {
                 return fail(ERROR_FILE_NOT_FOUND);
             }
-            const files = host.files;
             const node = files.open(path, { read: true });
             if (!node)
             {
                 return fail(ERROR_ACCESS_DENIED);
             }
-            /** @param {EventRecord[] | number} records */
+            /** @param {EventRecord[] | number | typeof NO_ROOM} records */
             const opened = records=>{
                 files.close(node);
-                return typeof records === 'number' ? fail(records)
-                    : host.handles.open('eventlog', { kind: 'backup', records, cursor: null });
+                return records === NO_ROOM ? fail(ERROR_NOT_ENOUGH_MEMORY)
+                    : typeof records === 'number' ? fail(records)
+                        : host.handles.open('eventlog', { kind: 'backup', records, cursor: null });
             };
-            // Parsed where the volume holds the file: a record copies what it keeps.
-            const records = withBytes(files, node, 0, found.size, parseFile);
-            return records instanceof Promise ? records.then(opened) : opened(records);
+            // Parsed where the volume holds the file or in the heap: a record
+            // copies what it keeps.
+            const records = withBytes(files, { heap, guest: host.guest }, node, 0, found.size,
+                parseFile);
+            return records instanceof Promise ? records.then(opened, e=>{
+                files.close(node);
+                throw e;
+            }) : opened(records);
         },
     });
 

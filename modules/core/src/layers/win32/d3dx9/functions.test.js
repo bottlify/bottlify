@@ -323,9 +323,9 @@ function endingMemory(ends){
     let free = 0x100;
     const fns = /** @type {any} */ (createD3dxFunctions({ compiles: freshSpace('d3dx-compiles'), images: freshSpace('d3dx-images'),
         guest: guestOver(memory, 4, ends),
-        readFile: async path=>{
+        withFile: async(path, use)=>{
             opened.push(path);
-            return new TextEncoder().encode('float4 tint() : COLOR0 { return 1; }');
+            return use(new TextEncoder().encode('float4 tint() : COLOR0 { return 1; }'));
         },
         heap: { allocate: bytes=>{
             const at = free;
