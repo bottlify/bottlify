@@ -115,7 +115,6 @@
    "block copied (.slice)": 1
   },
   "src/layers/graphics/webgpu/internal/buffers.js": {
-   "block copied (new TypedArray)": 1,
    "block into block (.set)": 2
   },
   "src/layers/graphics/webgpu/internal/bindings.js": {
@@ -306,27 +305,19 @@
    "block copied (.slice)": 5
   },
   "src/layers/graphics/opengl/spirv-module.js": {
-   "block into a JS array (Array.from)": 4
-  },
-  "src/layers/graphics/opengl/spirv-glsl.js": {
-   "block into a JS array (Array.from)": 8
+   "block into a JS array (Array.from)": 1
   },
   "src/layers/graphics/opengl/context-glsl.js": {
    "block copied (.slice)": 1,
-   "block into block (.set)": 1,
-   "block into a JS array (Array.from)": 1
+   "block into block (.set)": 1
   },
   "src/layers/graphics/opengl/texture-copy.js": {
    "block into block (.set)": 3
   },
   "src/layers/graphics/opengl/context-textures.js": {
-   "cloned (structuredClone)": 1,
    "block into block (.set)": 9,
    "block copied (.slice)": 3,
    "guest -> host (readMemory)": 1
-  },
-  "src/layers/graphics/opengl/context-lighting.js": {
-   "cloned (structuredClone)": 3
   },
   "src/layers/graphics/opengl/context-arrays.js": {
    "guest -> host (readMemory)": 1,
@@ -626,7 +617,7 @@
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/kernel32/vfs.js": {
-   "host -> guest (writeMemory)": 1,
+   "host -> guest (writeMemory)": 2,
    "block into block (.set)": 1,
    "block copied (.slice)": 1
   },
@@ -1043,8 +1034,8 @@
    "block into block (.set)": 2
   },
   "src/layers/win32/msvcrt/io.js": {
-   "guest -> host, string": 2,
-   "host -> guest (writeMemory)": 4
+   "host -> guest (writeMemory)": 5,
+   "guest -> host, string": 2
   },
   "src/layers/win32/msvcrt/stdio.js": {
    "guest -> host, string": 3,
