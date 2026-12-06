@@ -113,7 +113,7 @@ const LONG_READ = 1 << 20;
  *
  * @param {(operation: string, args: any[]) => any} ask
  * @param {Int32Array} words @param {number} index
- * @param {import('../../cache/module.js').CacheSpace | null} space  where the chunks are
+ * @param {import('./page-file.js').PieceSpace | null} space  where the chunks are
  *     kept; none keeps no chunk
  */
 function keptDrive(ask, words, index, space){
@@ -259,7 +259,7 @@ function keptDrive(ask, words, index, space){
  * thread's own, the space of the run's cache the chunks it reads are kept in.
  *
  * @typedef {{ revisions?: Int32Array | null, sharing?: SharedArrayBuffer | null,
- *     chunks?: import('../../cache/module.js').CacheSpace | null }} VolumeMemory
+ *     chunks?: import('./page-file.js').PieceSpace | null }} VolumeMemory
  */
 
 /**
