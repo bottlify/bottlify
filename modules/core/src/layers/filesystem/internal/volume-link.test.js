@@ -190,6 +190,35 @@ test('the chunks a process reads from afar are the run cache\'s: another process
     assert.equal(chunks.look(`${key}0`), null, 'what was kept before the change is let go');
 });
 
+// A chunk's name carries its drive's word: once the word moves no process asks for it again,
+// so one whose process went before it saw the move would hold the run's room until evicted.
+test('the chunks a process put go with it: none is left under a word that moves after it',
+    async()=>{
+        const run = { pageFile: await testPageFile(), drives: new Map(), volumes: new Map(),
+            writables: new Map(),
+            watchers: new Set(), revisions: new Int32Array(new SharedArrayBuffer(26 * 4)) };
+        const here_ = await createFilesystemModule().create({ pageFile: await testPageFile(),
+            volume: run }, await logHost());
+        const file = here_.open('C:\\data.bin', { write: true,
+            disposition: here_.Disposition.CREATE_NEW });
+        here_.write(file, new Uint8Array(65536 + 5).fill(3));
+        here_.close(file);
+        const handlers = volumeHandlers(run).volume;
+        const chunks = freshSpace('volume');
+        const volume = remoteVolume((method, args)=>/** @type {any} */ (handlers)[method](...args),
+            { revisions: run.revisions, chunks });
+        const there = await createFilesystemModule().create({ volume }, await logHost());
+        const opened = there.open('C:\\data.bin', { read: true, shareWrite: true });
+        assert.equal(there.read(opened, 65536 + 5).length, 65536 + 5);
+        there.close(opened);
+        const key = `2.${Atomics.load(run.revisions, 2)}\0data.bin\0`;
+        assert.equal(chunks.look(`${key}0`), 'hot');
+        assert.equal(chunks.look(`${key}1`), 'hot');
+        /** @type {any} */ (volume).close?.();
+        assert.equal(chunks.look(`${key}0`), null, 'gone with the process');
+        assert.equal(chunks.look(`${key}1`), null);
+    });
+
 test('a process on the run\'s volume from afar links a file as one standing on it does: one file'
     + ' under both names, for both of them', async()=>{
     const run = { pageFile: await testPageFile(), drives: new Map(), volumes: new Map(),

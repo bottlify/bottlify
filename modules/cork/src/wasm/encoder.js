@@ -301,6 +301,16 @@ const readPlaced = (bytes, at)=>(bytes[at] & 0x7f | (bytes[at + 1] & 0x7f) << 7
  */
 export function withRangeAt(bytes, at, use){
     const places = at === 0 ? [] : placesOf(bytes);
+    // Five bytes hold an address under 2 GiB: one moved past it would be cut, not refused.
+    for (const place of places)
+    {
+        const address = readPlaced(bytes, place);
+        if (address + at >= 2 ** 31)
+        {
+            throw new RangeError(`encoder: the placed address 0x${address.toString(16)} at`
+                + ` byte ${place}, moved by 0x${at.toString(16)}, lies past 2 GiB`);
+        }
+    }
     for (const place of places)
     {
         writePlaced(bytes, place, readPlaced(bytes, place) + at);
