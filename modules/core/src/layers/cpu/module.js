@@ -549,8 +549,8 @@ export function createCpuModule(){
                 // A space larger than the RAM (`CorkHostConfig.space`): 32-bit, each frame
                 // of it given a frame of the RAM as the guest is given it.
                 space: config?.space,
-                // With `space`, the run's guest memory, its frames pages of it (`guestMemoryOf`).
-                memory: config?.memory,
+                // The run's memory: with `space`, its frames pages of it (`runMemoryOf`).
+                run: config?.run,
                 // A gone process's memory, taken in place of a new one where it
                 // fits (`CorkHostConfig.reused`).
                 reused: config?.reused,
@@ -873,7 +873,7 @@ export function createCpuModule(){
                         memorySize: settings.memorySize,
                         ...settings.ramLimit === undefined ? {} : { ramLimit: settings.ramLimit },
                         ...settings.space === undefined ? {} : { space: settings.space },
-                        ...settings.memory === undefined ? {} : { memory: settings.memory },
+                        ...settings.run === undefined ? {} : { run: settings.run },
                         trapPort: settings.trapPort,
                         entryVector: settings.entryVector,
                         initialStack: settings.initialStack,
@@ -957,7 +957,7 @@ export function createCpuModule(){
                         state.bell = bell;
                         const host = state.host;
                         const openOne = (/** @type {number} */ index)=>createRemoteExecutor({ host, index,
-                            engineUrl: settings.engineUrl, bell,
+                            engineUrl: settings.engineUrl, bell, run: settings.run,
                             ...(settings.executorWorker
                                 ? { workerUrl: new URL(settings.executorWorker) } : {}),
                             unbroken: state.unbroken.buffer,

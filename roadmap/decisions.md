@@ -2822,7 +2822,7 @@ headers (`credentialless` lets other origins' resources load). The engine's modu
 where there is no `SharedArrayBuffer`, so the refusal can be said. *2026-11-25.*
 
 **A291. Cellar is a dependency from npm, not a release fetched into the tree.** `@bottlify/core` and
-`@bottlify/cork` depend on `@bottlify/cellar` (`~1.2.0`) and import it by its name; the script that
+`@bottlify/cork` depend on `@bottlify/cellar` (`~1.4.0`) and import it by its name; the script that
 fetched a GitHub release into `vendor/cellar/` as a lock file pinned it, and the install hook that
 ran it, are gone. Cellar is the project's own, published from its repository's CI only once its
 checks pass there, arm64 among them, with provenance: npm and the lock file give the same pin and

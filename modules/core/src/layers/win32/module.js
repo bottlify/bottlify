@@ -1163,6 +1163,9 @@ export function createWin32Module(){
             // it may be given, which its address space (the arena) may pass or fall
             // short of, as a machine's RAM does.
             const physicalMemory = config?.ramLimit ?? arena.size;
+            // The page file's room the commit limit holds past the RAM: as large as the RAM,
+            // as Windows manages one, where the run does not say.
+            const pageFile = config?.pageFile ?? physicalMemory;
             const modules = config?.modules ?? {
                 find: ()=>null, byBase: ()=>null, imagePath: ()=>'',
             };
@@ -3989,7 +3992,7 @@ export function createWin32Module(){
                     ...createHeapFunctions({
                         guest,
                         pointerSize,
-                        arena, physicalMemory, allocator,
+                        arena, physicalMemory, pageFile, allocator,
                         viewAt, back: arenaBack, unback: arenaUnback,
                         guestHeap,
                         // A child's memory, reached where the child runs.

@@ -35,7 +35,7 @@ import { jumpBytes, relocatablePrefix } from './layers/loader/internal/hooks.js'
 
 import { blockLayouts, createProcessBlocks } from './layers/win32/kernel32/teb.js';
 import { DEBUG_EVENT } from './layers/win32/kernel32/debug-events.js';
-import { listedFrom, noteBuffer, ownedMemory, runBuffers, watchBuffers, watchingBuffers }
+import { listedFrom, markGuest, noteBuffer, runBuffers, watchBuffers, watchingBuffers }
     from './system/buffers.js';
 import { KUSER, KUSER_REGION, SHARED_USER_DATA, createSharedUserData, sharedPageAt }
     from './layers/win32/kernel32/shared-data.js';
@@ -59,8 +59,7 @@ import { createCallRepeats } from './call-repeats.js';
 import { withConcurrency } from './concurrency.js';
 import { SHARED_MODULE_BYTES, withHeldModules } from './layers/cpu/internal/store-link.js';
 import { runSharedCharge } from './layers/cpu/internal/cork-host.js';
-import { openAccount, pageArena } from '@bottlify/cellar';
-import { guestHead, openGuestPages } from './system/guest-memory.js';
+import { createMemory, openAccount } from '@bottlify/cellar';
 import { PROGRAMS_LIBRARY, WINDOWS_DIRECTORY } from './layers/win32/programs/table.js';
 import { RUN_ONCE_ROUTINE } from './layers/win32/programs/functions.js';
 import { frameworkNeeded } from './layers/win32/mscoree/need.js';
@@ -76,7 +75,7 @@ import { createModuleTable, pathKey } from './process/module-table.js';
 import { createSystemModules, shapeOf } from './process/system-modules.js';
 import { bindSidecar } from './process/sidecar.js';
 import { joinedScratches, openRunCache } from './process/run-cache.js';
-import { createRunAccount } from './layers/cache/account.js';
+import { RUN_CACHE_BYTES, createRunAccount } from './layers/cache/account.js';
 import { cacheSpace } from './layers/cache/module.js';
 import { processesBeside } from './process/beside.js';
 import { processMemories } from './process/memories.js';
@@ -3768,7 +3767,7 @@ const LONG_IMAGE_BASE = 0x00400000;
 const wideRam = window=>window - 65536;
 
 /**
- * Whether the run's guest memory is made (`guestMemoryOf`): a space asked or not refused,
+ * Whether the run's memory is the guests' (`runMemoryOf`): a space asked or not refused,
  * a growing memory, a bottle of 2 GiB at most, shared memory there to make it of.
  *
  * @param {import('./app-options.js').AppOptions} options
@@ -3779,27 +3778,44 @@ function guestMemoryAsked(options){
         && typeof SharedArrayBuffer === 'function';
 }
 
+/** The threads one run names at once in its memory's identities: every worker, with room. */
+const RUN_THREADS = 256;
+
 /**
- * The run's guest memory (`roadmap/one-machine-buffer.md`): one memory the RAM's size at
- * most, holding Cellar's account of its pages in its first page and growing as pages are
- * given - to a process whose space is larger than its RAM (`cpu.space`), its frames and
- * tables, and to the run's cache, its bodies. Its RAM as a 32-bit process's in a space
- * has it (`spaced`): the bottle rounded up to a power of two, 2 GiB at most; none where
- * the run asks no space.
+ * The disk's room the page file may take, as Cellar weighs it (`createMemory`'s
+ * `diskRoom`): what a page's storage has left; none known under node.
+ */
+async function diskRoomNow(){
+    const storage = /** @type {any} */ (globalThis).navigator?.storage;
+    if (typeof storage?.estimate !== 'function')
+    {
+        return Infinity;
+    }
+    const { quota = Infinity, usage = 0 } = await storage.estimate();
+    return quota - usage;
+}
+
+/**
+ * The run's memory (`roadmap/one-machine-buffer.md`), Cellar's (`createMemory`), made
+ * once by the run and opened by every thread of it: the run's accounts, its cache and
+ * its links, and, where the run asks a space (`guestMemoryAsked`), every 32-bit
+ * process's frames and tables. `hot` is the RAM: the bottle rounded up to a power of
+ * two, and where the guests' RAM is a memory of each process's own, the cache's budget
+ * beside it. `limit` is the commit limit Windows answers (`GlobalMemoryStatusEx`): the
+ * RAM and a page file as large, as Windows manages one, where the disk has the room.
  *
  * @param {import('./app-options.js').AppOptions} options
- * @returns {{ memory: WebAssembly.Memory, pages: import('@bottlify/cellar').Pages } | null}
  */
-function guestMemoryOf(options){
-    if (!guestMemoryAsked(options))
-    {
-        return null;
-    }
-    const bottle = options.memorySize ?? DEFAULT_MEMORY_SIZE;
-    const ram = 2 ** Math.ceil(Math.log2(bottle));
-    const memory = ownedMemory({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' },
-        { initial: guestHead(ram).first, maximum: ram / 65536, shared: true });
-    return { memory, pages: openGuestPages(memory, ram) };
+async function runMemoryOf(options){
+    const ram = 2 ** Math.ceil(Math.log2(options.memorySize ?? DEFAULT_MEMORY_SIZE));
+    const budget = options.cache?.budget;
+    const hot = guestMemoryAsked(options) ? ram
+        : ram + (Number.isFinite(budget) ? /** @type {number} */ (budget) : RUN_CACHE_BYTES);
+    const diskRoom = await diskRoomNow();
+    const limit = hot + Math.max(0, Math.min(hot, diskRoom));
+    const run = await createMemory({ memory: { hot, limit }, threads: RUN_THREADS, diskRoom });
+    markGuest(noteBuffer({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' }, run.memory));
+    return run;
 }
 
 /**
@@ -3948,13 +3964,15 @@ export async function createApp(options){
     // is bounded where named, the bottle's RAM where none is named: the bottle
     // is the machine, and what its processes are given is bounded by it, as
     // Windows's by its RAM. The tab's is bounded only where named.
+    // The run's memory (`runMemoryOf`), which a process of the run is handed.
+    const run = options.run ?? await runMemoryOf(options);
+    options = { ...options, run };
     if (options.memoryBudget === undefined)
     {
-        // A cache in the guest's memory (`guestMemoryOf`) has no budget of its own: the
-        // bottle bounds it with the guest, and the guest's need lets its cold bodies go.
-        const inGuest = !options.system && (options.guestMemory !== undefined
-            || guestMemoryAsked(options));
-        const memoryBudget = createRunAccount({
+        // A cache in the guest's memory has no budget of its own: the bottle bounds it
+        // with the guest, and the guest's need lets its cold bodies go.
+        const inGuest = !options.system && guestMemoryAsked(options);
+        const memoryBudget = createRunAccount(run, {
             machineMemory: options.machineMemory ?? options.memorySize ?? DEFAULT_MEMORY_SIZE,
             tabMemory: options.tabMemory,
             cacheBytes: options.cache?.budget ?? (inGuest ? Infinity : undefined) });
@@ -4089,17 +4107,10 @@ export async function createApp(options){
     // through a reader there (`processesBeside`). A process joined to a run
     // across a link is handed the run's reader (`options.cache`).
     // Both keep what they let go of from memory in the run's own folder.
-    // Its keeper holds everything in the guest's memory (`guestMemoryOf`), its pages
-    // taken from the account the guest's frames are: the cache is guest memory.
-    // A process of the run (`system`) takes the run's memory where it was handed one.
-    const guestMemory = options.system ? options.guestMemory ?? null
-        : options.guestMemory ?? guestMemoryOf(options);
-    if (guestMemory !== null)
-    {
-        options = { ...options, guestMemory };
-    }
+    // Its keeper holds everything in the run's memory, its pages taken from the
+    // account the guest's frames are where the run is a space: the cache is guest memory.
     const runCache = options.system ? null : await openRunCache({
-        ...guestMemory ? { memory: pageArena(guestMemory.memory, guestMemory.pages) } : {},
+        memory: run.arena,
         store: await storeRootOf(options),
         // Opened only where the origin's store is not the cache's disk.
         runFolder: ()=>openRunFolderOf(options, events),

@@ -82,8 +82,8 @@ function harness({ lend = true, holdsWait = true } = {}){
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         frameQueued: ()=>null,
         remote: (/** @type {any} */ factory, /** @type {any} */ services)=>{
-            const rings = { calls: createRingMemory(CALLS_BYTES),
-                replies: createRingMemory(REPLIES_BYTES) };
+            const rings = { calls: createRingMemory({ capacity: CALLS_BYTES }),
+                replies: createRingMemory({ capacity: REPLIES_BYTES }) };
             const played = playedOpengl(factory, { ...services,
                 writeBack: services.guest.setBytes,
                 fenced: lend ? createFenceReader({ fence, memory: bytes }) : undefined });

@@ -14,19 +14,19 @@
  * system, answering what it is asked meanwhile. Its pacing is the engine's
  * ring pacing, read from the link rather than from a page's ring.
  *
- * The same file runs under a page's `Worker` and Node's `worker_threads`. It
- * is told `{ type: 'start', end, volume, graphics, display, memories, options, run }` --
- * its side of the link, the run's volume memory (`volume-link.js`), its way in
- * to the run's graphics worker and the port its surfaces' pictures go out on
- * (or null), the memories of gone processes it may run in, the process as
- * `createApp` takes it, how long it may run -- and answers
- * `{ type: 'exited', code, diagnostics, memories }` (the memories it leaves, for the
- * run's next process), or `{ type: 'failed', message, diagnostics }`.
+ * The same file runs under a page's `Worker` and Node's `worker_threads`. The
+ * run attaches it (Cellar's `attach`): the run's memory, its side of the link and
+ * `{ volume, memories, options, run, ... }` -- the run's volume memory
+ * (`volume-link.js`), the memories of gone processes it may run in, the process as
+ * `createApp` takes it, how long it may run. Its way in to the run's graphics worker
+ * and the port its surfaces' pictures go out on come after, in `{ type: 'ports' }`,
+ * as ports cross only by a message. It answers `{ type: 'exited', code, diagnostics,
+ * memories }` (the memories it leaves, for the run's next process), or `{ type:
+ * 'failed', message, diagnostics }`.
  */
 
 import { createApp, createMacrotask } from '../app.js';
-import { openLink } from '@bottlify/cellar';
-import { joinedId, openGuestPages } from '../system/guest-memory.js';
+import { joined } from '@bottlify/cellar';
 import { remoteSystem } from '../system-link.js';
 import { remoteStore } from '../layers/cpu/internal/store-link.js';
 import { recordsIn } from '../layers/cpu/internal/translation-store.js';
@@ -145,13 +145,15 @@ export const plainOf = (read, failed = ()=>null)=>{
 /**
  * Runs one process to its end.
  *
- * @param {{ end: import('@bottlify/cellar').LinkEnd,
- *     volume?: import('../layers/filesystem/internal/volume-link.js').VolumeMemory | null,
+ * @param {{ volume?: import('../layers/filesystem/internal/volume-link.js').VolumeMemory | null,
  *     graphics?: MessagePort | null,
  *     display?: MessagePort | null, options: any, run?: any,
  *     windowCells?: Int32Array | null, memories?: any[],
- *     runMemory?: { memory: WebAssembly.Memory, bytes: number } | null,
  *     records?: string | null, cache: import('../layers/cache/module.js').Joined }} start
+ * @param {import('@bottlify/cellar').MemoryHandle & { link: import('@bottlify/cellar').Link }}
+ *     here  the run's memory as this worker joined it, and its side of the link
+ * @param {Record<string, Record<string, (...args: any[]) => any>>} handlers  what that side
+ *     answers with, filled here
  *     `memories`: the run's memories of gone processes (`SpareMemory`) the
  *     process takes from, and puts its own back into as it goes; `records`: where the
  *     run's translation store keeps its records in the run's cache, read here in place
@@ -160,12 +162,10 @@ export const plainOf = (read, failed = ()=>null)=>{
  *     code, its layers' diagnostics as it ended and the system libraries it knew, as
  *     plain data, or null
  */
-export async function serveProcess(start){
-    const { end, volume, graphics, display, options, run, windowCells = null,
-        memories = [], cache, runMemory = null, records = null } = start;
-    /** @type {Record<string, Record<string, (...args: any[]) => any>>} */
-    const handlers = {};
-    const link = openLink(end, handlers);
+export async function serveProcess(start, here, handlers){
+    const { volume, graphics, display, options, run, windowCells = null,
+        memories = [], cache, records = null } = start;
+    const link = here.link;
     /** @type {any} */
     let app = null;
     /**
@@ -314,9 +314,8 @@ export async function serveProcess(start){
         app = await createApp({
             ...options,
             spareMemories: memories,
-            // The run's memory and its account of pages, opened again here over it.
-            ...runMemory ? { guestMemory: { memory: runMemory.memory,
-                pages: openGuestPages(runMemory.memory, runMemory.bytes) } } : {},
+            // The run's memory as this worker opened it.
+            run: here,
             // The open files it inherited, at the position the parent's opens
             // hold, which a read or write here reads and moves across the link.
             inheritedFiles: handedFiles(options.inheritedFiles,
@@ -358,9 +357,7 @@ export async function serveProcess(start){
         options.executable = undefined;
         // Its machine stands: what only a process answers (a report) can now be asked.
         // A link closed under it means the process is ending, which settles it too.
-        // Its id in the run memory's identities with it, said gone when the process ends.
-        link.call('process', 'built', [runMemory ? joinedId(runMemory.memory) : 0])
-            .catch(()=>{});
+        link.call('process', 'built', []).catch(()=>{});
     }
     catch (e){
         madeNow();
@@ -463,6 +460,27 @@ let toRun = null;
  */
 const bind = (listen, send)=>{
     toRun = send;
+    /**
+     * What its side of the link answers with, filled by `serveProcess`.
+     *
+     * @type {Record<string, Record<string, (...args: any[]) => any>>}
+     */
+    const handlers = {};
+    /** The ports, which cross by a message of their own once it is attached. */
+    const ports = settledPorts();
+    // Before its own listener: the run's attach is the first message (Cellar's `joined`).
+    joined({ handlers }).then(here=>ports.promise.then(({ graphics, display })=>{
+        const data = here.extra;
+        // What the process ran in and left goes back with its exit: the run's
+        // next process takes it rather than a memory of its own.
+        const memories = Array.isArray(data.memories) ? data.memories : [];
+        return serveProcess({ ...data, graphics, display, memories }, here, handlers).then(
+            ({ code, diagnostics, systemLibraries, journal })=>
+                send({ type: 'exited', code, diagnostics, systemLibraries, journal,
+                    memories: memories.splice(0) }),
+            (/** @type {any} */ e)=>send({ type: 'failed', message: errorText(e),
+                diagnostics: e?.diagnostics ?? null }));
+    }), (/** @type {any} */ e)=>send({ type: 'failed', message: errorText(e), diagnostics: null }));
     listen(data=>{
         // A worker of the run's translation pool, lent to this process or asked
         // back: taken by the machine, or kept until the machine is built.
@@ -470,22 +488,23 @@ const bind = (listen, send)=>{
         {
             lendings.push(data);
             lendings.apply?.();
-            return;
         }
-        if (data?.type !== 'start')
+        else if (data?.type === 'ports')
         {
-            return;
+            ports.settle({ graphics: data.graphics ?? null, display: data.display ?? null });
         }
-        // What the process ran in and left goes back with its exit: the run's
-        // next process takes it rather than a memory of its own.
-        const memories = Array.isArray(data.memories) ? data.memories : [];
-        serveProcess({ ...data, memories }).then(
-            ({ code, diagnostics, systemLibraries, journal })=>
-                send({ type: 'exited', code, diagnostics, systemLibraries, journal,
-                    memories: memories.splice(0) }),
-            (/** @type {any} */ e)=>send({ type: 'failed', message: errorText(e),
-                diagnostics: e?.diagnostics ?? null }));
     });
+};
+
+/** The ports' message, awaited: the run sends it at once after its attach. */
+const settledPorts = ()=>{
+    /** @type {(ports: { graphics: MessagePort | null, display: MessagePort | null }) => void} */
+    let settle = ()=>{};
+    /** @type {Promise<{ graphics: MessagePort | null, display: MessagePort | null }>} */
+    const promise = new Promise(resolve=>{
+        settle = resolve;
+    });
+    return { promise, settle };
 };
 
 if (typeof self !== 'undefined' && typeof (/** @type {any} */ (self)).postMessage === 'function')

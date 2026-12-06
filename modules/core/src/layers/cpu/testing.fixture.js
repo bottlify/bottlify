@@ -6,14 +6,19 @@
 
 /**
  * The run's accounts as a test makes them: the run's own (`createRunAccount`),
- * in memory, of no limit unless the test names the machine's or the tab's, so
- * a host a test builds takes and gives back as every host of a run does.
+ * placed in one run memory the test file's every account shares, of no limit
+ * unless the test names the machine's or the tab's, so a host a test builds
+ * takes and gives back as every host of a run does.
  */
 
+import { createMemory } from '@bottlify/cellar';
 import { createRunAccount } from '../cache/account.js';
 
+/** The test file's run memory: Cellar's head and the small ranges accounts are placed in. */
+export const testRun = await createMemory({ memory: { hot: 16 << 20 } });
+
 /** @param {{ machineMemory?: number, tabMemory?: number, cacheBytes?: number }} [sizes] */
-export const testAccount = (sizes = {})=>createRunAccount(sizes);
+export const testAccount = (sizes = {})=>createRunAccount(testRun, sizes);
 
 /**
  * What an executor a test opens asks of the account across its link

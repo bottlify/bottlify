@@ -17,13 +17,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createCorkHost } from '../../modules/core/src/layers/cpu/internal/cork-host.js';
-import { createRunAccount } from '../../modules/core/src/layers/cache/account.js';
+import { testAccount } from '../../modules/core/src/layers/cpu/testing.fixture.js';
 import * as engine from '../../modules/cork/src/index.js';
 import { quantile, recordFor, sameWork, warmWorkMs, workOf } from './stand.js';
 import { withoutFaultingTailCalls } from '../../modules/core/src/tail-calls.js';
 
 const expected = JSON.parse(readFileSync(new URL('expected.json', import.meta.url), 'utf8'));
-const arm = { createCorkHost, createRunAccount, engine };
+const arm = { createCorkHost, createRunAccount: testAccount, engine };
 
 /** @param {string} name */
 const workloadOf = name=>{
@@ -65,7 +65,7 @@ for (const [what, other] of /** @type {[string, Record<string, any>][]} */ ([
 
 test('an arm with far chunks runs its 64-bit workloads with the table of far chunks', ()=>{
     // The stand's memory is its RAM whole: the table lies past everything.
-    const host = createCorkHost({ memoryBudget: createRunAccount(), engine, memorySize: 16 << 20,
+    const host = createCorkHost({ memoryBudget: testAccount(), engine, memorySize: 16 << 20,
         trapPort: 0xb077, entryVector: 0x7000, initialStack: 0x800000, bits: 64, far: true,
         sliceMs: Infinity, cork: { clock: 'virtual', worker: false } });
     assert.deepEqual(host.farSpace(), { base: 2 ** 32, top: 2 ** 36, chunk: 2 ** 16 });

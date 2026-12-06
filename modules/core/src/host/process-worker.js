@@ -10,6 +10,7 @@
  * none, carrying the same messages either way.
  *
  * @typedef {Object} ProcessWorker
+ * @property {any} raw  the worker itself, as the run's memory attaches it (Cellar's `attach`)
  * @property {(message: any, transfer?: Transferable[]) => void} post
  * @property {(handler: (data: any) => void) => void} onMessage
  * @property {(handler: (reason: string) => void) => void} onLost
@@ -26,6 +27,7 @@ export async function openProcessWorker(url = new URL('./process.worker.js', imp
     {
         const worker = new globalThis.Worker(url, { type: 'module' });
         return {
+            raw: worker,
             post: (message, transfer)=>worker.postMessage(message, transfer ?? []),
             onMessage: handler=>worker.addEventListener('message',
                 (/** @type {any} */ event)=>handler(event.data)),
@@ -37,6 +39,7 @@ export async function openProcessWorker(url = new URL('./process.worker.js', imp
     const { Worker } = await import('node:worker_threads');
     const worker = new Worker(typeof url === 'string' ? new URL(url) : url);
     return {
+        raw: worker,
         post: (message, transfer)=>worker.postMessage(message, /** @type {any} */ (transfer)),
         onMessage: handler=>worker.on('message', handler),
         onLost: handler=>{

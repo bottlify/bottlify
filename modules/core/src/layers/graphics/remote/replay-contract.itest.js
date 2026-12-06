@@ -308,8 +308,8 @@ function rig(version, way, caps = {}){
         {
             const bytes = way.endsWith('small') ? SMALL_RING_BYTES
                 : way.endsWith('parts') ? PARTS_RING_BYTES : RING_BYTES;
-            const rings = { calls: createRingMemory(bytes.calls),
-                replies: createRingMemory(bytes.replies) };
+            const rings = { calls: createRingMemory({ capacity: bytes.calls }),
+                replies: createRingMemory({ capacity: bytes.replies }) };
             const sender = createSender({
                 rings,
                 now: ()=>0,

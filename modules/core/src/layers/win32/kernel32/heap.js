@@ -1290,6 +1290,8 @@ const viewPageProtection = (view, page)=>{
  * @property {{ base: number, size: number }} arena   Guest bytes to allocate out of.
  * @property {number} [physicalMemory]  The machine's RAM as the program is told it: the
  *     run's limit on what it may be given; the arena's size where not given.
+ * @property {number} [pageFile]  The page file's room: the commit limit is the RAM and it
+ *     (the run's memory's `limit` past its `hot`); as large as the RAM where not given.
  * @property {(from: number, to: number) => boolean} [back]  Makes the guest's memory hold
  *           [from, to) (`createHeapAllocator`'s); false where it cannot.
  * @property {(from: number, to: number) => void} [unback]  Gives back what holds the whole
@@ -1436,7 +1438,8 @@ export function createHeapFunctions(host){
         const free = freeInArena();
         const total = host.physicalMemory ?? host.arena.size;
         const used = Math.max(0, host.arena.size - free);
-        return { free, total, availPhys: Math.max(0, Math.min(total - used, free)) };
+        return { free, total, availPhys: Math.max(0, Math.min(total - used, free)),
+            pageFile: host.pageFile ?? total };
     };
     /** The most the arena has had handed out at any GetProcessMemoryInfo. */
     let peakUsed = 0;
@@ -4434,7 +4437,7 @@ export function createHeapFunctions(host){
                 {
                     return 0;
                 }
-                const { free, total, availPhys } = memoryNow();
+                const { free, total, availPhys, pageFile } = memoryNow();
                 const data = new Uint8Array(MEMORYSTATUS.SIZE);
                 const view = new DataView(data.buffer);
                 view.setUint32(MEMORYSTATUS.dwLength, MEMORYSTATUS.SIZE, true);
@@ -4442,15 +4445,14 @@ export function createHeapFunctions(host){
                     total === 0 ? 0 : Math.round((total - availPhys) / total * 100), true);
                 view.setUint32(MEMORYSTATUS.dwTotalPhys, total, true);
                 view.setUint32(MEMORYSTATUS.dwAvailPhys, Math.min(availPhys, 0xffffffff), true);
-                // The commit limit: memory and the page file Windows manages
-                // itself, as large as memory by default. A program refuses a
-                // machine whose limit is no more than its memory -- paging
-                // turned off -- and the 32-bit form stops at 4 GB, as Windows
+                // The commit limit: memory and the page file (the run's memory's limit).
+                // A program refuses a machine whose limit is no more than its memory --
+                // paging turned off -- and the 32-bit form stops at 4 GB, as Windows
                 // clips it.
-                view.setUint32(MEMORYSTATUS.dwTotalPageFile, Math.min(2 * total, 0xffffffff),
-                    true);
-                view.setUint32(MEMORYSTATUS.dwAvailPageFile, Math.min(free + total, 0xffffffff),
-                    true);
+                view.setUint32(MEMORYSTATUS.dwTotalPageFile, Math.min(total + pageFile,
+                    0xffffffff), true);
+                view.setUint32(MEMORYSTATUS.dwAvailPageFile, Math.min(availPhys + pageFile,
+                    0xffffffff), true);
                 view.setUint32(MEMORYSTATUS.dwTotalVirtual, total, true);
                 view.setUint32(MEMORYSTATUS.dwAvailVirtual, free, true);
                 guest.setBytes(wholeAddress(buffer), data);
@@ -4567,7 +4569,7 @@ export function createHeapFunctions(host){
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                const { free, total, availPhys } = memoryNow();
+                const { free, total, availPhys, pageFile } = memoryNow();
                 const data = new Uint8Array(MEMORYSTATUSEX.SIZE);
                 const view = new DataView(data.buffer);
                 view.setUint32(MEMORYSTATUSEX.dwLength, MEMORYSTATUSEX.SIZE, true);
@@ -4575,9 +4577,10 @@ export function createHeapFunctions(host){
                     total === 0 ? 0 : Math.round((total - availPhys) / total * 100), true);
                 view.setBigUint64(MEMORYSTATUSEX.ullTotalPhys, BigInt(total), true);
                 view.setBigUint64(MEMORYSTATUSEX.ullAvailPhys, BigInt(availPhys), true);
-                // Memory and a system-managed page file as large (GlobalMemoryStatus).
-                view.setBigUint64(MEMORYSTATUSEX.ullTotalPageFile, BigInt(2 * total), true);
-                view.setBigUint64(MEMORYSTATUSEX.ullAvailPageFile, BigInt(availPhys + total), true);
+                // The commit limit: memory and the page file (GlobalMemoryStatus).
+                view.setBigUint64(MEMORYSTATUSEX.ullTotalPageFile, BigInt(total + pageFile), true);
+                view.setBigUint64(MEMORYSTATUSEX.ullAvailPageFile, BigInt(availPhys + pageFile),
+                    true);
                 // The address space is the arena's, whatever the RAM.
                 view.setBigUint64(MEMORYSTATUSEX.ullTotalVirtual, BigInt(host.arena.size), true);
                 view.setBigUint64(MEMORYSTATUSEX.ullAvailVirtual, BigInt(free), true);

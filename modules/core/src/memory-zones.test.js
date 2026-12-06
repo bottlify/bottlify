@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openAccount } from '@bottlify/cellar';
 import { NOT_MEASURED, withZones, zonesTable } from './memory-zones.js';
-import { createRunAccount } from './layers/cache/account.js';
+import { testAccount } from './layers/cpu/testing.fixture.js';
 
 const MIB = 1024 * 1024;
 
@@ -20,7 +20,7 @@ const MIB = 1024 * 1024;
  * @param {{ machineMemory?: number, tabMemory?: number }} [sizes]
  */
 const metricsOf = (kinds, sizes = { machineMemory: 1024 * MIB })=>{
-    const accounts = createRunAccount(sizes);
+    const accounts = testAccount(sizes);
     const machine = openAccount(accounts.machine);
     const tab = openAccount(accounts.tab);
     for (const [kind, bytes] of Object.entries(kinds))

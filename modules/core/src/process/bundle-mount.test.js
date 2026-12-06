@@ -236,9 +236,9 @@ test('with no room in the cache, a block a read waits on is held for it and one 
     + 'is passed over', async()=>{
     const { file, container } = await containerOf('SSDZSS');
     const { asked, fetch } = recording(container);
-    const { createRunAccount } = await import('../layers/cache/account.js');
+    const { testAccount } = await import('../layers/cpu/testing.fixture.js');
     const { openAccount } = await import('@bottlify/cellar');
-    const account = createRunAccount({ machineMemory: 32 << 20 });
+    const account = testAccount({ machineMemory: 32 << 20 });
     const home = await openRunCache({ account: account.machine });
     const guest = openAccount(account.machine);
     const { limit, used } = guest.figures();

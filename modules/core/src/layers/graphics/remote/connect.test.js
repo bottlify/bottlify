@@ -289,8 +289,8 @@ test('the worker\'s GPU going away is told, and a root is made over two rings of
     assert.equal(root.Hello(), 0);
     const message = worker.posted.find(posted=>posted.type === 'root');
     assert.equal(message.api, 'd3d9');
-    assert.ok(message.rings.calls.data instanceof SharedArrayBuffer
-        && message.rings.replies.data instanceof SharedArrayBuffer);
+    assert.ok(message.rings.calls.data.buffer instanceof SharedArrayBuffer
+        && message.rings.replies.data.buffer instanceof SharedArrayBuffer);
     assert.deepEqual(message.options, { vertexShaderVersion: { major: 2, minor: 0 },
         gamma: true, pointerSize: 4 },
     'what crosses is the plain part, whether the ramp shows and the process\'s width');
@@ -298,8 +298,8 @@ test('the worker\'s GPU going away is told, and a root is made over two rings of
 });
 
 test('a present waits only once the played side owes more than its bound', async()=>{
-    const sender = createSender({ rings: { calls: createRingMemory(1 << 16),
-        replies: createRingMemory(1 << 16) }, serve: false, framesAhead: 1 });
+    const sender = createSender({ rings: { calls: createRingMemory({ capacity: 1 << 16 }),
+        replies: createRingMemory({ capacity: 1 << 16 }) }, serve: false, framesAhead: 1 });
     assert.equal(sender.called(WAIT.PACED, 'Present'), undefined);
     const held = sender.called(WAIT.PACED, 'Present');
     assert.ok(held instanceof Promise, 'the second present waits for the first');

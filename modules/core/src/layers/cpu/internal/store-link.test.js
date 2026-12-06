@@ -22,7 +22,7 @@ import { createDirectoryTranslationStore } from '../../../process/directory-tran
 import { remoteStore, storeHandlers, withHeldModules } from './store-link.js';
 import { openAccount } from '@bottlify/cellar';
 import { sharedModulesOf } from '@bottlify/cork';
-import { createRunAccount } from '../../cache/account.js';
+import { testAccount } from '../testing.fixture.js';
 import { runSharedCharge } from './cork-host.js';
 
 /** @param {any} value */
@@ -277,7 +277,7 @@ test('a process across the link has a store made for it, and where JavaScriptCor
 test('the modules kept for processes across the link are the one holder cork keeps for the '
     + 'store, paid from the tab\'s account as the modules of its own runtimes are', async()=>{
     const store = await opened();
-    const account = createRunAccount({ machineMemory: 1 << 30 });
+    const account = testAccount({ machineMemory: 1 << 30 });
     const charge = runSharedCharge(account);
     const translation = ()=>openAccount(account.tab).figures().kinds.translation.bytes;
     const before = translation();
@@ -294,7 +294,7 @@ test('the run\'s kept modules hold the tab\'s account, never the guest\'s room; 
     // Doom 3's demo under 2 GiB: the modules kept for the run's runtimes held 1.36 GB of one
     // account with the guest, and the game's heap blocks of 30 MB were refused.
     const store = await opened();
-    const account = createRunAccount({ machineMemory: 64 << 20, tabMemory: 64 << 20 });
+    const account = testAccount({ machineMemory: 64 << 20, tabMemory: 64 << 20 });
     const run = await openRunCache({ account: account.machine });
     try
     {

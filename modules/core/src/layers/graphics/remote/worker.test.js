@@ -36,8 +36,8 @@ let rootsMade = 0;
  * @param {(data: any) => void} send @param {Record<string, any>} data
  */
 function rootOn(send, data){
-    const rings = { calls: createRingMemory(CALLS_BYTES),
-        replies: createRingMemory(REPLIES_BYTES) };
+    const rings = { calls: createRingMemory({ capacity: CALLS_BYTES }),
+        replies: createRingMemory({ capacity: REPLIES_BYTES }) };
     const id = ++rootsMade;
     send({ ...data, type: 'root', id, rings });
     return Object.assign(createSender({ rings, framesAhead: 100 }), { id });

@@ -965,7 +965,7 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
             const swept = played.read(buffer, call=>{
                 // A call the caller waits for may be answered later, filling
                 // its arguments then: they must outlive the batch's bytes.
-                if (call.wait !== WAIT.NONE && call.a && buffer === rings.calls.data)
+                if (call.wait !== WAIT.NONE && call.a && buffer === rings.calls.data.buffer)
                 {
                     ownViews(call.a);
                 }

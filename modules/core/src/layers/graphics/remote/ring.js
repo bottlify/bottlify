@@ -128,7 +128,9 @@ const bodyAt = room=>((room + 7) & ~7) + HEAD;
 export function openRingOut(memory, { strings = Infinity } = {}){
     const ring = openRing(memory);
     const data = /** @type {SharedArrayBuffer} */ (ring.bytes.buffer);
-    const words = new DataView(data);
+    // The ring's own offsets (`reserve`) count from its bytes, which lie past its control words.
+    const base = ring.bytes.byteOffset;
+    const words = new DataView(data, base, ring.bytes.byteLength);
     /** The longest body one record holds. */
     const longest = (ring.maxRecord - SLACK) & ~7;
     /** Records that found no room, oldest first. @type {Waiting[]} */
@@ -173,7 +175,7 @@ export function openRingOut(memory, { strings = Infinity } = {}){
                 {
                     room = at;
                     const body = bodyAt(at);
-                    return new Uint8Array(data, body, at + length - body);
+                    return new Uint8Array(data, base + body, at + length - body);
                 }
             }
         }

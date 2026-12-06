@@ -11,6 +11,7 @@
  * instruction count; the wider interpreter tier is `cork-host.itest.js`.
  */
 
+import { createMemory } from '@bottlify/cellar';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { roomy } from '../../cache/testing.fixture.js';
@@ -60,6 +61,9 @@ function spaceHost(config = {}){
     return host({ space: 2 ** 31, memorySize: SPACE_RAM, ...rest,
         cork: { hashSlots: 1 << 16, ...cork } });
 }
+
+/** A run's memory of `SPACE_RAM` for a space's frames (Cellar's `createMemory`). */
+const spaceRun = ()=>createMemory({ memory: { hot: SPACE_RAM } });
 
 test('the translator is given what its zone leaves under the iOS hack, elsewhere no ceiling', ()=>{
     const zone = 64 << 20;
@@ -315,8 +319,8 @@ for (const [tier, cork] of /** @type {[string, any][]} */ ([
 {
     test(`a space larger than the RAM backs what the guest is given with frames of the RAM, on`
         + ` the ${tier} tier: a loop stores and reads there, past the RAM; a frame not backed`
-        + ` faults; the RAM's frames run out`, ()=>{
-        const h = spaceHost({ cork });
+        + ` faults; the RAM's frames run out`, async()=>{
+        const h = spaceHost({ run: await spaceRun(), cork });
         // mov ebx, 0x40000000; mov ecx, 400000;
         // L: mov [ebx+0x100], ecx; mov eax, [ebx+0x100]; dec ecx; jnz L;
         // mov eax, 0x11223344; mov [ebx+0xfffe], eax; mov edx, [ebx+0xfffe];
@@ -442,8 +446,8 @@ for (const [tier, cork] of /** @type {[string, any][]} */ ([
 // the RAM's frames after its own where they are free: a span over its frames is one run,
 // read and written in place, not frames apart a reader joins into a copy.
 test('a space grows a range into the frames of the RAM after its own where they are free,'
-    + ' not into a hole below them, and into a run of its own where they are not', ()=>{
-    const h = spaceHost();
+    + ' not into a hole below them, and into a run of its own where they are not', async()=>{
+    const h = spaceHost({ run: await spaceRun() });
     // A frame below the range, given back: the lowest free frame is a hole under it.
     assert.equal(h.back(0x30000000, 0x30010000), true);
     assert.equal(h.back(0x40000000, 0x40020000), true);
@@ -457,8 +461,8 @@ test('a space grows a range into the frames of the RAM after its own where they 
 });
 
 test('a space larger than the RAM refuses a host write into a frame not backed, and zeroes'
-    + ' there hold nothing', ()=>{
-    const h = spaceHost();
+    + ' there hold nothing', async()=>{
+    const h = spaceHost({ run: await spaceRun() });
     assert.throws(()=>h.writePhysical(0x40000000, Uint8Array.of(1)), /no region holds/);
     assert.throws(()=>h.writeData(0x40000000, Uint8Array.of(1)), /no region holds/);
     assert.throws(()=>h.writeU32Data(0x40000000, 1), /no region holds/);
@@ -475,8 +479,8 @@ test('a space larger than the RAM refuses a host write into a frame not backed, 
 // is (owner, 2026-12-04), so another process's RAM may be the same memory, and the
 // memory is as long as the frames given. Nothing of the engine's is in the guest's space.
 test('a space keeps the engine\'s state in a run of the RAM\'s frames, none of it in the'
-    + ' guest\'s space, the memory as long as what was given', ()=>{
-    const h = spaceHost({ executors: 2 });
+    + ' guest\'s space, the memory as long as what was given', async()=>{
+    const h = spaceHost({ executors: 2, run: await spaceRun() });
     const layout = h.stateLayout();
     const slot = h.slotAt();
     assert.ok(slot >= 0x10000 && slot % 0x10000 === 0 && layout.regs === slot,
@@ -497,8 +501,8 @@ test('a space keeps the engine\'s state in a run of the RAM\'s frames, none of i
 
 // A frame given over the closed low range (`closedBelow`, the null pointer's) opens
 // none of it: a store through NULL faults whatever else the frame holds.
-test('a space\'s frame given below closedBelow keeps that range closed', ()=>{
-    const h = spaceHost({ closedBelow: 0x10000 });
+test('a space\'s frame given below closedBelow keeps that range closed', async()=>{
+    const h = spaceHost({ closedBelow: 0x10000, run: await spaceRun() });
     assert.equal(h.back(0, 0x30000), true);
     // xor eax, eax; mov [eax+0x28], eax; hlt
     load(h, 0x20000, [0x31, 0xc0, 0x89, 0x40, 0x28, 0xf4]);
@@ -509,8 +513,8 @@ test('a space\'s frame given below closedBelow keeps that range closed', ()=>{
 
 // A frame the guest holds no longer goes back to the RAM's frames: unmapped at once,
 // given again only zeroed, and counted off what the guest was given.
-test('a space larger than the RAM gives a frame back, and backs it again zeroed', ()=>{
-    const h = spaceHost();
+test('a space larger than the RAM gives a frame back, and backs it again zeroed', async()=>{
+    const h = spaceHost({ run: await spaceRun() });
     assert.equal(h.back(0x40000000, 0x40010000), true);
     const frame = h.placed(0x40000000) >>> 16;
     h.writePhysical(0x40000100, Uint8Array.of(7));
@@ -532,13 +536,12 @@ test('a space larger than the RAM gives a frame back, and backs it again zeroed'
 // given twice, whichever process or executor asks, and a process gone gives back every
 // frame it held, the others' as they were.
 test('processes in one memory take the RAM\'s frames from one account, never one twice, and'
-    + ' one gone gives all of its own back', ()=>{
-    const memory = new WebAssembly.Memory({ initial: 1, maximum: SPACE_RAM / 0x10000,
-        shared: true });
-    const a = spaceHost({ executors: 2, memory });
-    const a1 = spaceHost({ executors: 2, executor: 1, memory, slotAt: a.slotAt() });
+    + ' one gone gives all of its own back', async()=>{
+    const run = await spaceRun();
+    const a = spaceHost({ executors: 2, run });
+    const a1 = spaceHost({ executors: 2, executor: 1, run, slotAt: a.slotAt() });
     const beforeB = a.framesFree();
-    const b = spaceHost({ memory });
+    const b = spaceHost({ run });
     assert.ok(b.slotAt() > a.slotAt(), 'each process its own range of frames');
     const free = a.framesFree();
     for (let k = 0; k < 8; k++)
@@ -584,16 +587,15 @@ test('processes in one memory take the RAM\'s frames from one account, never one
 // from the run's frames and the machine's memory: a process gone gives it back with its
 // frames, or an installer's children would eat the bottle one range each.
 test('processes made and ended on one memory give their own ranges back, pages and machine'
-    + ' memory', ()=>{
-    const memory = new WebAssembly.Memory({ initial: 1, maximum: SPACE_RAM / 0x10000,
-        shared: true });
+    + ' memory', async()=>{
+    const run = await spaceRun();
     const memoryBudget = testAccount();
-    const first = spaceHost({ memory, memoryBudget });
+    const first = spaceHost({ run, memoryBudget });
     const free = first.framesFree();
     const used = first.machineMemory().used;
     for (let k = 0; k < 4; k++)
     {
-        const child = spaceHost({ executors: 2, memory, memoryBudget });
+        const child = spaceHost({ executors: 2, run, memoryBudget });
         assert.ok(child.framesFree() < free, 'the child took its range');
         assert.equal(child.back(0x40000000, 0x40010000), true);
         child.giveBackAll();
@@ -604,11 +606,11 @@ test('processes made and ended on one memory give their own ranges back, pages a
 
 // V8 hands a thread the buffer it saw before another thread grew the memory: an executor
 // whose memory grew elsewhere reads the frames given there whole, not cut at the old end.
-test('an executor reads frames another one was given past the end its stale buffer says', ()=>{
-    const memory = new WebAssembly.Memory({ initial: 1, maximum: SPACE_RAM / 0x10000,
-        shared: true });
-    const first = spaceHost({ executors: 2, memory });
-    const second = spaceHost({ executors: 2, executor: 1, memory: staleMemory(memory),
+test('an executor reads frames another one was given past the end its stale buffer says', async()=>{
+    const run = await spaceRun();
+    const first = spaceHost({ executors: 2, run });
+    const second = spaceHost({ executors: 2, executor: 1,
+        run: { ...run, memory: staleMemory(run.memory) },
         slotAt: first.slotAt() });
     for (let k = 0; k < 16; k++)
     {
@@ -623,9 +625,10 @@ test('an executor reads frames another one was given past the end its stale buff
 // frame taken from the table is not given again while another executor is inside the
 // slice it was in when the frame was taken, so its stores land in a frame nobody holds.
 test('a frame given back is not given again before the other executors leave their slices',
-    ()=>{
-        const first = spaceHost({ executors: 2 });
-        const second = spaceHost({ executors: 2, executor: 1, memory: first.wasmMemory(),
+    async()=>{
+        const run = await spaceRun();
+        const first = spaceHost({ executors: 2, run });
+        const second = spaceHost({ executors: 2, executor: 1, run,
             slotAt: first.slotAt() });
         assert.equal(first.back(0x20000, 0x30000), true, 'the code\'s frame');
         assert.equal(first.back(0x40000000, 0x40010000), true);

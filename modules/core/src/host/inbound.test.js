@@ -30,7 +30,7 @@ test('the engine reads the page\'s messages out of their shared ring as a browse
         const { createRingMemory } = await import('@bottlify/cellar');
         const { createInboundReader, createInboundWriter } =
             await import(`./inbound.js?browser=${stamp}`);
-        const memory = createRingMemory(4096);
+        const memory = createRingMemory({ capacity: 4096 });
         /** @type {any[]} */
         const received = [];
         const reader = createInboundReader(memory, (/** @type {any} */ message)=>

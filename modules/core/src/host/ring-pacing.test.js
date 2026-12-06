@@ -13,7 +13,7 @@ import { ringPacing } from './ring-pacing.js';
 
 /** @param {any[]} received */
 function pacingOver(/** @type {any[]} */ received, deps = {}){
-    const memory = createRingMemory(4096);
+    const memory = createRingMemory({ capacity: 4096 });
     let macrotasks = 0;
     const pacing = ringPacing({
         inbound: createInboundReader(memory, message=>received.push(message)),

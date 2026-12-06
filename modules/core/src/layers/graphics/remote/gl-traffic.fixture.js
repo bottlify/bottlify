@@ -117,8 +117,8 @@ export async function glTraffic(options = {}){
             return null;
         },
         remote: remote ? (/** @type {any} */ factory, /** @type {any} */ services)=>{
-            const rings = { calls: createRingMemory(CALLS_BYTES),
-                replies: createRingMemory(REPLIES_BYTES) };
+            const rings = { calls: createRingMemory({ capacity: CALLS_BYTES }),
+                replies: createRingMemory({ capacity: REPLIES_BYTES }) };
             const played = playedOpengl(made=>{
                 playedSide = factory(made);
                 return playedSide;

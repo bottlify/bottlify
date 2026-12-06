@@ -20,7 +20,7 @@ import { createBell, createRemoteExecutor } from './executor.js';
 import { unbrokenTable } from './unbroken.js';
 import * as engine from '../../../../../cork/src/index.js';
 import { openAccount } from '@bottlify/cellar';
-import { testAccount, testAccountCalls } from '../testing.fixture.js';
+import { testAccount, testAccountCalls, testRun } from '../testing.fixture.js';
 import { accountLosses } from '../module.js';
 import { testLog } from '../../log/testing.fixture.js';
 import { openRunCache } from '../../../process/run-cache.js';
@@ -145,7 +145,7 @@ test('programs run on another executor in a worker leave what they leave on the 
         const process = createCorkHost({ ...CONFIG, engine, executors: 2 });
         handle(local);
         handle(process);
-        const remote = await createRemoteExecutor({ storeFailed: failOnStore,
+        const remote = await createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
             account: testAccountCalls,
             host: process, index: 1, engineUrl: ENGINE_URL,
             config: { ...CONFIG, executors: 2 } });
@@ -205,7 +205,7 @@ test('an answer to another executor leaves the process\'s own count where it is'
     // the process's count -- a frame presented inside another executor's call --
     // reads what the process's executor retired, not the other's.
     const process = createCorkHost({ ...CONFIG, engine, executors: 2 });
-    const remote = await createRemoteExecutor({ storeFailed: failOnStore,
+    const remote = await createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
         account: testAccountCalls,
         host: process, index: 1, engineUrl: ENGINE_URL,
         config: { ...CONFIG, executors: 2 } });
@@ -259,7 +259,7 @@ test('an answer to another executor leaves the process\'s own count where it is'
 test('an answer to another executor moves its state between the two blocks, through no memory of '
     + 'our own', async()=>{
     const process = createCorkHost({ ...CONFIG, engine, executors: 2 });
-    const remote = await createRemoteExecutor({ storeFailed: failOnStore,
+    const remote = await createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
         account: testAccountCalls,
         host: process, index: 1, engineUrl: ENGINE_URL,
         config: { ...CONFIG, executors: 2 } });
@@ -331,7 +331,7 @@ test('another executor\'s translator keeps its regions in the run\'s store throu
     const run = async()=>{
         const process = createCorkHost({ ...config, engine });
         handle(process);
-        const remote = await createRemoteExecutor({ storeFailed: failOnStore,
+        const remote = await createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
             account: testAccountCalls,
             host: process, index: 1, engineUrl: ENGINE_URL,
             config, store });
@@ -377,7 +377,7 @@ test('a store on one executor into code another translated reaches the other\'s 
     async()=>{
         const process = createCorkHost({ ...CONFIG, engine, executors: 2 });
         handle(process);
-        const remote = await createRemoteExecutor({ storeFailed: failOnStore,
+        const remote = await createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
             account: testAccountCalls,
             host: process, index: 1, engineUrl: ENGINE_URL,
             config: { ...CONFIG, executors: 2 } });
@@ -460,7 +460,7 @@ test('what one executor learns of the process reaches the others: the stacks the
     + ' was told of, code translated on one of them, a read that faulted', async()=>{
     const process = createCorkHost({ ...CONFIG, engine, executors: 2 });
     handle(process);
-    const remote = await createRemoteExecutor({ storeFailed: failOnStore,
+    const remote = await createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
         account: testAccountCalls,
         host: process, index: 1, engineUrl: ENGINE_URL,
         config: { ...CONFIG, executors: 2 } });
@@ -523,7 +523,7 @@ test('two executors at once: interlocked counters, a spin lock and a compare-and
         return false;
     });
     const bell = createBell();
-    const remotes = await Promise.all([1, 2].map(index=>createRemoteExecutor({
+    const remotes = await Promise.all([1, 2].map(index=>createRemoteExecutor({ run: testRun,
         storeFailed: failOnStore, account: testAccountCalls, host: process, index,
         engineUrl: ENGINE_URL, config, bell })));
     const COUNTER = DATA;
@@ -623,7 +623,7 @@ for (const told of [true, false])
         {
             table.add(ROUTINE, routine.length);
         }
-        const remote = await createRemoteExecutor({ storeFailed: failOnStore,
+        const remote = await createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
             account: testAccountCalls,
             host: process, index: 1, engineUrl: ENGINE_URL,
             config: { ...CONFIG, executors: 2 }, unbroken: table.buffer });
@@ -669,12 +669,12 @@ test('an executor whose worker is lost before it is ready fails its start, and d
     const process = createCorkHost({ ...CONFIG, engine, executors: 2 });
     for (const body of ['throw new Error("broken at load")', 'process.exit(3)'])
     {
-        await assert.rejects(createRemoteExecutor({ storeFailed: failOnStore,
+        await assert.rejects(createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
             account: testAccountCalls,
             host: process, index: 1,
             engineUrl: ENGINE_URL, config: { ...CONFIG, executors: 2 },
             workerUrl: new URL(`data:text/javascript,${encodeURIComponent(body)}`) }),
-        /executor 1: .*(broken at load|exited \(3\))/);
+        /executor 1: .*(broken at load|exit code 3)/);
     }
 });
 
@@ -683,7 +683,8 @@ test('an executor whose worker goes after it is ready ends the slice out on it, 
     // A worker gone after its `ready` said nothing: the slice out on it never
     // ended, and the process waited on the bell for good with its thread.
     const process = createCorkHost({ ...CONFIG, engine, executors: 2 });
-    const remote = await createRemoteExecutor({ storeFailed: failOnStore,
+    const live = testRun.figures().identities.live;
+    const remote = await createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
         account: testAccountCalls,
         host: process, index: 1, engineUrl: ENGINE_URL,
         config: { ...CONFIG, executors: 2 },
@@ -725,6 +726,11 @@ test('an executor whose worker goes after it is ready ends the slice out on it, 
         // One told after it went is told at once.
         remote.onGone(reason=>told.push(reason));
         assert.equal(told.length, 2);
+        // Ended in the middle of its call: said gone in the run's memory by its attach,
+        // fenced, its place and its link's range given back.
+        assert.equal(testRun.figures().identities.live, live, 'its identity parted');
+        assert.ok(testRun.figures().identities.fencedEver > 0, 'fenced as it went');
+        assert.equal(testRun.figures().workers, 0, 'no worker attached any more');
     }
     finally
     {
@@ -746,7 +752,7 @@ async function runFull(memoryBudget, account, fill){
     const config = { ...CONFIG, memoryBudget, executors: 2 };
     const process = createCorkHost({ ...config, engine });
     handle(process);
-    const remote = await createRemoteExecutor({ storeFailed: failOnStore,
+    const remote = await createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
         account, host: process, index: 1,
         engineUrl: ENGINE_URL, config });
     fill();

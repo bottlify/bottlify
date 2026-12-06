@@ -5,10 +5,6 @@
    "new SharedArrayBuffer": {
     "count": 2,
     "reason": "the page engine's nap word (4 bytes) and the volume's 26 revision words: signals, task 6"
-   },
-   "ownedMemory()": {
-    "count": 1,
-    "reason": "the run's one memory (guestMemoryOf): the guest's RAM and the run's cache in its pages, made once by the run and handed to the main process's cork host and the keeper (roadmap/one-machine-buffer.md, stage 1); the machine buffer itself, made where the run is, not in a process"
    }
   },
   "modules/core/src/host/frame-clock.js": {
@@ -45,12 +41,6 @@
     "reason": "the serving engine's posted-batch word, 4 bytes: task 6"
    }
   },
-  "modules/core/src/layers/cache/account.js": {
-   "createArena()": {
-    "count": 1,
-    "reason": "the run's two accounts' words (machine and tab), one wasm page for both; until the kernel's pool (one-machine-buffer.md, 5)"
-   }
-  },
   "modules/core/src/layers/cpu/internal/cork-host.js": {
    "new SharedArrayBuffer": {
     "count": 1,
@@ -58,10 +48,6 @@
    }
   },
   "modules/core/src/layers/cpu/internal/executor.js": {
-   "createLinkMemory()": {
-    "count": 1,
-    "reason": "the executor link, LINK_BYTES: task 6"
-   },
    "new SharedArrayBuffer": {
     "count": 2,
     "reason": "the executor's bell and state words: task 6"
@@ -141,12 +127,6 @@
     "reason": "the struct staging buffer and the outgoing dwords, grown to the largest asked: task 7"
    }
   },
-  "modules/core/src/layers/graphics/webgpu/internal/buffers.js": {
-   "ownedBuffer()": {
-    "count": 1,
-    "reason": "the dynamic buffer's CPU shadow, as long as the buffer: a graphics driver's data, task 7"
-   }
-  },
   "modules/core/src/layers/graphics/webgpu/internal/fake-device.js": {
    "ownedBuffer()": {
     "count": 3,
@@ -197,12 +177,6 @@
    "new SharedArrayBuffer": {
     "count": 1,
     "reason": "the window cells, WINDOW_CELLS words: task 6"
-   }
-  },
-  "modules/core/src/process/beside.js": {
-   "createLinkMemory()": {
-    "count": 1,
-    "reason": "the process's link to the run cache (CACHE_CALLS): task 6"
    }
   }
  }

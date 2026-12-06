@@ -469,8 +469,8 @@ test('a level read back answers what was uploaded, wherever the device is', asyn
  * @param {any} factory @param {any} services
  */
 const acrossRings = (factory, services)=>{
-    const rings = { calls: createRingMemory(CALLS_BYTES),
-        replies: createRingMemory(REPLIES_BYTES) };
+    const rings = { calls: createRingMemory({ capacity: CALLS_BYTES }),
+        replies: createRingMemory({ capacity: REPLIES_BYTES }) };
     const played = playedOpengl(factory, { ...services, writeBack: services.guest.setBytes });
     const receiver = createReceiver({ played: /** @type {any} */ (played), rings });
     const sender = createSender({ rings });

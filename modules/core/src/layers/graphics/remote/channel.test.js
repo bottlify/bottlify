@@ -30,7 +30,8 @@ function sender(gapMs){
     const timers = [];
     /** @type {number[]} */
     const sent = [];
-    const rings = { calls: createRingMemory(64 << 10), replies: createRingMemory(64 << 10) };
+    const rings = { calls: createRingMemory({ capacity: 64 << 10 }),
+        replies: createRingMemory({ capacity: 64 << 10 }) };
     const made = createSender({
         rings,
         serve: false,
@@ -91,7 +92,8 @@ function sender(gapMs){
  * @param {any} played @param {any} [options]  the receiver's own
  */
 function receiverOf(played, options = {}){
-    const rings = { calls: createRingMemory(64 << 10), replies: createRingMemory(64 << 10) };
+    const rings = { calls: createRingMemory({ capacity: 64 << 10 }),
+        replies: createRingMemory({ capacity: 64 << 10 }) };
     const receiver = createReceiver({ played, rings, serve: false, ...options });
     const calls = openRingOut(rings.calls);
     /** @type {any[]} */
@@ -289,7 +291,8 @@ test('the played side says how far its GPU ran behind with its diagnostics', ()=
 
 test('a sender closed hands its owner nothing the played side said before it was read: the root has'
     + ' ended, its process with it', ()=>{
-    const rings = { calls: createRingMemory(64 << 10), replies: createRingMemory(64 << 10) };
+    const rings = { calls: createRingMemory({ capacity: 64 << 10 }),
+        replies: createRingMemory({ capacity: 64 << 10 }) };
     /** @type {number[]} */
     const played = [];
     const made = createSender({ rings, serve: false, later: NONE, now: ()=>0, gapMs: 0,
@@ -333,7 +336,8 @@ const turns = async(count = 4)=>{
  * @param {Record<string, (...args: any[]) => any>} methods
  */
 function ringed(t, methods){
-    const rings = { calls: createRingMemory(16 << 10), replies: createRingMemory(16 << 10) };
+    const rings = { calls: createRingMemory({ capacity: 16 << 10 }),
+        replies: createRingMemory({ capacity: 16 << 10 }) };
     const player = createPlayer({ root: { refCount: 1, ...methods }, ship: ()=>{},
         read: ()=>new Uint8Array(0) });
     const sent = createSender({ rings, later: ()=>{} });
@@ -459,7 +463,8 @@ test('an answer\'s bytes are the program\'s own: what the played side says after
 // the played side has the view it had, and nothing past it is lent.
 test('a lend past the memory the played side was sent goes as bytes until the growth is marked',
     ()=>{
-        const rings = { calls: createRingMemory(1 << 16), replies: createRingMemory(1 << 16) };
+        const rings = { calls: createRingMemory({ capacity: 1 << 16 }),
+            replies: createRingMemory({ capacity: 1 << 16 }) };
         let memory = new Uint8Array(new SharedArrayBuffer(1 << 17));
         const lending = createSender({ rings, serve: false,
             lending: { ...createLendingBuffers(), memory: ()=>memory } });

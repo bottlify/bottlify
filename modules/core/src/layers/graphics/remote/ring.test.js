@@ -18,14 +18,14 @@ const NONE = ()=>undefined;
  * @param {number} capacity @param {(kind: number) => boolean | void} [answer]
  */
 function pair(capacity, answer = ()=>true){
-    const memory = createRingMemory(capacity);
+    const memory = createRingMemory({ capacity });
     const out = openRingOut(memory);
     /** @type {{ kind: number, bytes: Uint8Array, number: number, time: number, shared: boolean,
      *     start: number }[]} */
     const taken = [];
     const into = openRingIn(memory, (kind, buffer, start, length, number, time)=>{
         taken.push({ kind, bytes: new Uint8Array(buffer, start, length).slice(), number, time,
-            shared: buffer === memory.data, start });
+            shared: buffer === memory.data.buffer, start });
         return answer(kind);
     });
     return { memory, out, into, taken };
@@ -150,7 +150,7 @@ test('what finds no room waits in order, every record after it behind it, and go
 test('a record held past its taking keeps its bytes, and nothing after it is read until it is given'
     + ' back', ()=>{
     let hold = true;
-    const memory = createRingMemory(16 << 10);
+    const memory = createRingMemory({ capacity: 16 << 10 });
     const out = openRingOut(memory);
     /** @type {Uint8Array[]} */
     const views = [];
@@ -199,7 +199,7 @@ test('a close ends the reader\'s serving, once what was written before is read, 
     await turns();
     assert.equal(taken.length, 1, 'held, the first stops the rest');
     assert.ok(out.waiting() > 0, 'the writer waits for room');
-    const other = openRingOut(createRingMemory(16 << 10));
+    const other = openRingOut(createRingMemory({ capacity: 16 << 10 }));
     other.writer.value(bytesOf(100, 1), NONE);
     assert.equal(other.writer.placed(), true);
     other.close();

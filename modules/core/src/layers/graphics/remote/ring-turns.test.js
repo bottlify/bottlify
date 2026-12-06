@@ -30,7 +30,7 @@ const settled = async()=>{
 
 test('a ring served takes one record a task: the thread\'s other tasks run between two, and no'
     + ' turn is waited for after the last', async t=>{
-    const memory = createRingMemory(64 << 10);
+    const memory = createRingMemory({ capacity: 64 << 10 });
     const out = openRingOut(memory);
     // Open, a ring's waits keep the process alive: closed however the test ends.
     t.after(()=>{

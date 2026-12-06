@@ -28,15 +28,13 @@
  */
 
 import { FRAME_CLOSED, RUN_HOLDER, deltaOf, isUnmapped, mapFrame, markFrameClosed, openAccount,
-    openCharge } from '@bottlify/cellar';
+    openCharge, reaches, viewReaching } from '@bottlify/cellar';
 import { exceptionName, hostFault } from './faults.js';
 import { releasedCode, runsJavaScriptCore } from './gc-nudge.js';
 import { captureBlockContext, restoreBlockContext } from './context.js';
 import { createPorts } from './ports.js';
 import { createQuiet } from './quiet.js';
 import { markGuest, ownedMemory } from '../../../system/buffers.js';
-import { guestHead, openGuestPages } from '../../../system/guest-memory.js';
-import { bufferReaching, reaches } from '../../../system/memory-reach.js';
 
 /**
  * How a guest's memory is counted in the run's account: by its length where
@@ -156,6 +154,18 @@ const ENGINE_EXPORTS = Object.freeze([
 const hex = (value, width = 8)=>(value >>> 0).toString(16).padStart(width, '0');
 
 /**
+ * `memory`'s buffer as far as `end` at least: a stale one another thread's grow left
+ * this thread is taken again, and a place past the memory throws (Cellar's
+ * `viewReaching`).
+ *
+ * @param {WebAssembly.Memory} memory @param {number} end
+ */
+export const reaching = (memory, end)=>{
+    viewReaching(new Uint8Array(memory.buffer), memory, end);
+    return memory.buffer;
+};
+
+/**
  * @typedef {Object} CorkHostConfig
  * @property {any} engine  The cork engine module: `{ createEngine, ownLayout,
  *     pagesFor, Tables, STATE_BLOCK_SIZE }`.
@@ -213,6 +223,8 @@ const hex = (value, width = 8)=>(value >>> 0).toString(16).padStart(width, '0');
  *     block is at the start of the memory.
  * @property {WebAssembly.Memory} [memory]  The memory, made by the host of another executor of
  *     the process (`wasmMemory`) -- shared, sized for `executors` -- rather than one of its own.
+ * @property {import('@bottlify/cellar').MemoryHandle} [run]  With `space`: the run's memory
+ *     as this thread opened it (Cellar's `createMemory`, `openMemory`), its pages the frames.
  * @property {{ memory: WebAssembly.Memory, guestEnd: number, executors?: number,
  *     written?: [number, number][], engine?: { layout: string, ranges: [number, number][] } }}
  *     [reused]  The memory of a process that has gone, taken instead of a new one where it is
@@ -410,18 +422,22 @@ export function createCorkHost(config){
         executor = 0, memory: given, reused, tsc, features, translationZone, bits = 32,
         window: wideWindow, codeBase = 0, hostAlias, wideRam, memoryBudget, memoryCredit,
         memoryHolder, memoryRoom = null, onMemoryRefused, guestCharge, ramLimit = Infinity,
-        far: farAsked = false, space = memorySize, slotAt } = config;
+        far: farAsked = false, space = memorySize, slotAt, run: runMemory } = config;
     const long = bits === 64;
     /**
-     * A space larger than the RAM (`space`): the memory is the RAM, grown as its frames
-     * are given (Cellar's pages, their account in the memory's head, `guestHead`), and
-     * the process's own range - its state page, tables, other executors' pages - a run
-     * of those frames.
+     * A space larger than the RAM (`space`): the memory is the run's (`run`), grown as its
+     * frames are given (Cellar's pages), and the process's own range - its state page,
+     * tables, other executors' pages - a run of those frames.
      */
     // A space as large as the RAM (a 2 GiB bottle) is one too: its frames lie anywhere.
     const spaced = !long && config.space !== undefined && space >= memorySize
         && config.engineArea === undefined
         && wideWindow === undefined && typeof engine?.nullFrameOf === 'function';
+    if (spaced && runMemory === undefined)
+    {
+        throw new Error('cpu: the frames of a space are pages of the run memory (`run`), and'
+            + ' none was given');
+    }
     // Whether the guest's memory counts by its length, not by what it was given.
     // A wide window is 8 GiB long whatever its program takes of it, more than
     // any machine's memory here: counted by what was given wherever it runs; a
@@ -545,14 +561,11 @@ export function createCorkHost(config){
      */
     const newGuestMemory = (initial, maximum)=>ownedMemory({ layer: 'cpu',
         purpose: 'guest memory', kind: 'guest' }, { initial, maximum, shared: true });
-    /**
-     * A space's memory and its account of frames (`spaced`): the memory made here,
-     * holding the account's page alone, or given - another executor's, or the run's -
-     * and grown as frames are given; null elsewhere.
-     */
-    const spaceMemory = !spaced ? null
-        : given ?? newGuestMemory(guestHead(memorySize).first, memorySize / 65536);
-    const spacePages = spaceMemory === null ? null : openGuestPages(spaceMemory, memorySize);
+    /** A space's memory and its account of frames (`spaced`), the run's; null elsewhere. */
+    const spaceMemory = spaced ? /** @type {NonNullable<typeof runMemory>} */ (runMemory).memory
+        : null;
+    const spacePages = spaced ? /** @type {NonNullable<typeof runMemory>} */ (runMemory).pages
+        : null;
     /** The bytes of the process's own range: its first executor's pages, the others', their record. */
     const slotBytes = !spaced ? 0 : (pagesFor(own, past + KEPT_CLOSED_BYTES)
         + (executors - 1) * executorPages + sharedPages) * 65536;
@@ -908,7 +921,7 @@ export function createCorkHost(config){
     // growing one is shared, whose growth leaves every view as it was: the
     // views over the engine's pages are taken once. Those over the RAM are
     // taken again as the memory grows (`fitRam`).
-    const stateBuffer = bufferReaching(memory, Math.max(stateBase + blockSize, layout.regs + 128,
+    const stateBuffer = reaching(memory, Math.max(stateBase + blockSize, layout.regs + 128,
         layout.xmm + 256));
     const block = new Uint8Array(stateBuffer, stateBase, blockSize);
     const blockView = new DataView(stateBuffer, stateBase, blockSize);
@@ -972,7 +985,7 @@ export function createCorkHost(config){
             return false;
         }
         held = now;
-        const buffer = bufferReaching(memory, ramMemory === undefined ? layout.ramBase + held : 0);
+        const buffer = reaching(memory, ramMemory === undefined ? layout.ramBase + held : 0);
         const rams = ramMemory === undefined ? buffer : ramMemory.buffer;
         wholeWords = new Int32Array(buffer);
         ramWords = new Int32Array(rams);
@@ -1088,13 +1101,13 @@ export function createCorkHost(config){
         throw new Error('cpu: a space larger than the RAM lays its state out past the RAM');
     }
     /**
-     * A space (`spaced`): the account of the RAM's frames, Cellar's of the memory's
-     * pages (in the memory's head, `guestHead`), which every executor and every process
+     * A space (`spaced`): the account of the RAM's frames, Cellar's of the run memory's
+     * pages, which every executor and every process
      * whose RAM the memory is shares, a frame a page. A frame of the space is backed
      * where its entry has no CHECK.
      */
     const physical = mapped ? spacePages : null;
-    const keptClosed = mapped ? new Int32Array(bufferReaching(memory, keptAt + KEPT_CLOSED_BYTES),
+    const keptClosed = mapped ? new Int32Array(reaching(memory, keptAt + KEPT_CLOSED_BYTES),
         keptAt, KEPT_CLOSED_BYTES / 4) : null;
     /** Whether the program closed a page of a frame not backed. @param {number} page */
     const keptShut = page=>(Atomics.load(/** @type {Int32Array} */ (keptClosed), page >>> 5)
@@ -1103,8 +1116,7 @@ export function createCorkHost(config){
     const frameTable = ()=>ramWords.subarray(mmuWord, mmuWord + 0x10000);
     /** Whether a frame of the space is backed. @param {number} frame */
     const isBacked = frame=>{
-        return !isUnmapped(Atomics.load(ramWords, mmuWord + frame), frame,
-            engine.nullFrameOf(layout));
+        return !isUnmapped(frameTable(), frame, engine.nullFrameOf(layout));
     };
     /**
      * Raises CHECK on the mapped frames of [from, to) with a page the program or the
@@ -1990,7 +2002,7 @@ export function createCorkHost(config){
             return held;
         }
         const from = held;
-        const buffer = bufferReaching(memory, layout.ramBase + want);
+        const buffer = reaching(memory, layout.ramBase + want);
         wholeWords = new Int32Array(buffer);
         ramWords = new Int32Array(buffer);
         ramData = new DataView(buffer);

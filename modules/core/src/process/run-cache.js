@@ -43,7 +43,7 @@
 import { ChannelClosed, SPIN_MS, answerKeeper, createChannel, createReader, keeperWords,
     linkCarrier, mayWait, openKeeper, openKeeperClient, openServer, whileWaiting }
     from '@bottlify/cellar';
-import { createRunAccount } from '../layers/cache/account.js';
+import { RUN_CACHE_BYTES } from '../layers/cache/account.js';
 import { ownedSpace } from '../layers/cache/module.js';
 import { createScratches } from '../layers/cache/scratch.js';
 import { STORE_FOLDER, forgotten, isOtherStore } from '../layers/cache/store.js';
@@ -113,8 +113,8 @@ export function joinedScratches(joined){
  *     onLoss?: (detail: string) => void, onFull?: (reason: string) => void,
  *     sweepMs?: number, now?: () => number,
  *     memory?: import('@bottlify/cellar').KeeperOptions['memory'] }} [opened]
- *     `account`: the machine's (`createRunAccount`), by default one with no limit
- *     and the cache's segments at most `budget`;
+ *     `account`: the machine's (`createRunAccount`), by default the keeper's own of
+ *     the cache's segments at most `budget`;
  *     `store`: the directory the origin's store is made in (`originRoot`, a
  *     test's), the cache's disk where it opens;
  *     `runFolder`: where the cache's disk is made where the store is none or
@@ -145,7 +145,7 @@ export async function openRunCache(opened = {}){
             onFull(reason);
         }
     };
-    const account = opened.account ?? createRunAccount({ cacheBytes: budget }).machine;
+    const account = opened.account;
     /**
      * The most placed in the keeper's segments at once, read at each sweep and
      * each look (the most its segments held, the keeper counts itself): what
@@ -162,7 +162,9 @@ export async function openRunCache(opened = {}){
             hotBytes: number, placedBytes: number }>} */ ({}) };
     /** @param {import('@bottlify/cellar').Disk | null} disk */
     const open = disk=>openKeeper({
-        account, controlKind: 'keeper', segmentBytes: SEGMENT_BYTES, coldAfterMs: IDLE_MS, disk,
+        // A cache alone (a tool's, a test's) counts in an account of the keeper's own.
+        ...account ? { account, controlKind: 'keeper' } : { budget: budget ?? RUN_CACHE_BYTES },
+        segmentBytes: SEGMENT_BYTES, coldAfterMs: IDLE_MS, disk,
         ...now ? { now } : {},
         ...memory ? { memory } : {},
     });
@@ -309,7 +311,7 @@ export async function openRunCache(opened = {}){
      * names let go of by its release, or, where it never said so, when the
      * channel closes - a tail unless the run closed it, going.
      *
-     * @param {SharedArrayBuffer} channel @param {string} prefix
+     * @param {Uint8Array} channel @param {string} prefix
      */
     const serveOn = (channel, prefix)=>{
         let out = true;
@@ -459,11 +461,11 @@ export async function openRunCache(opened = {}){
                  * that is not its, or comes after it went, is closed unserved,
                  * so nothing waits on it.
                  *
-                 * @param {string} prefix @param {SharedArrayBuffer} channel
+                 * @param {string} prefix @param {Uint8Array} channel
                  */
                 served(prefix, channel){
                     const shared = typeof SharedArrayBuffer === 'function'
-                        && channel instanceof SharedArrayBuffer;
+                        && channel?.buffer instanceof SharedArrayBuffer;
                     if (!shared || !mine.delete(prefix) || !ownersOut.delete(prefix))
                     {
                         if (shared)
@@ -608,7 +610,7 @@ export async function openRunCache(opened = {}){
  * loop cannot reach. `ended` once either side closed it, every request sent
  * before the close answered.
  *
- * @param {SharedArrayBuffer} memory
+ * @param {Uint8Array} memory  a channel's range (`createChannel`)
  * @param {Parameters<typeof keeperWords>[0]} answer
  * @returns {{ close: () => void, ended: Promise<void>, now: () => void }}
  */
@@ -790,7 +792,7 @@ function releaseOwner(keeper, prefix, held, { onTail, quiet }){
  * @param {{ shared: import('@bottlify/cellar').SharedIndex }} joined
  * @param {import('@bottlify/cellar').Link} link
  * @param {((message: { type: 'cache-serve', prefix: string,
- *     channel: SharedArrayBuffer }) => void) | null} post  to the keeper's thread
+ *     channel: Uint8Array }) => void) | null} post  to the keeper's thread
  */
 export function remoteCache(joined, link, post){
     const client = openKeeperClient(linkCarrier(link));

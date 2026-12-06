@@ -172,9 +172,9 @@ export async function layerConfig(deps){
             memorySize: programLoaded.wide !== undefined ? programLoaded.wide.window - 4096
                 : spaced ? 2 ** Math.ceil(Math.log2(ramLimit)) : memorySize,
             ...spaced ? { space: memorySize } : {},
-            // In a space, the run's guest memory (`guestMemoryOf`): its frames and tables pages of
-            // it, beside the run's cache.
-            ...spaced && options.guestMemory ? { memory: options.guestMemory.memory } : {},
+            // The run's memory (`runMemoryOf`): in a space, its frames and tables pages of it,
+            // beside the run's cache; another executor is attached by it.
+            run: options.run,
             // What the program may be given of it: its RAM (`AppOptions.memorySize`).
             ramLimit,
             ...(engineArea ? { engineArea } : {}),
@@ -948,8 +948,10 @@ export async function layerConfig(deps){
                 restore: (context, images)=>core().api('cpu').fpu.restore?.(context, images)
                     ?? false,
             },
-            // The machine's RAM as the program is told it (`AppOptions.memorySize`).
+            // The machine's RAM as the program is told it (`AppOptions.memorySize`), and
+            // the page file's room beside it: the run's commit limit past its RAM.
             ramLimit,
+            ...options.run ? { pageFile: options.run.limit - options.run.hot } : {},
             // In a gone process's memory, where the bytes it left end: each block
             // zeroed below it as it is handed out (`createHeapAllocator`).
             arena: { base: HEAP_BASE, size: HEAP_SIZE,

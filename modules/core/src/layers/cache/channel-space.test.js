@@ -8,7 +8,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
 import {
-    answerKeeper, createChannel, grainsOf, openClient, openKeeper, reserveFlags, serveKeeperChannel,
+    answerKeeper, createChannel, createMemory, grainsOf, openClient, openKeeper, reserveFlags,
+    serveKeeperChannel,
 } from '@bottlify/cellar';
 import { createCacheModule } from './module.js';
 import { openRunCache } from '../../process/run-cache.js';
@@ -85,13 +86,15 @@ async function servedKeeper(channels = 1){
 async function inWorker(script, data){
     const worker = new Worker(`
         const { parentPort, workerData } = require('node:worker_threads');
-        import(workerData.url).then(async({ channelSpace })=>{
-            const { joined, channels } = workerData;
+        Promise.all([import(workerData.url), import(workerData.cellar)]).then(
+            async([{ channelSpace }, { openMemory }])=>{
+            const { joined, channels, memory } = workerData;
             const post = message=>parentPort.postMessage(message);
             try { await (async()=>{ ${script} })(); }
             catch (error) { post({ error: String(error && error.stack || error) }); }
         });`, { eval: true,
-        workerData: { url: new URL('./module.js', import.meta.url).href, ...data } });
+        workerData: { url: new URL('./module.js', import.meta.url).href,
+            cellar: import.meta.resolve('@bottlify/cellar'), ...data } });
     try
     {
         const said = await new Promise((resolve, reject)=>{
@@ -202,13 +205,18 @@ test('an owner that leaves bodies past what it held, or goes without letting go,
         const { run, memories, tails, joined } = await servedKeeper(1);
         try
         {
+            // Its end opened with its thread's identity in the run's memory.
+            const memory = await createMemory({ memory: { hot: 4 << 20 } });
             const said = await inWorker(`
-                const space = channelSpace(joined, channels[0]);
+                const here = openMemory(memory);
+                const space = channelSpace(joined, channels[0], here.identity);
                 space.put('a', new Uint8Array(10));
                 space.put('b', new Uint8Array(20));
-                post({ prefix: space.prefix });`, { joined, channels: memories });
-            // Its channel closed from its end with its names out: its worker gone.
-            openClient(memories[0].channel).close();
+                post({ prefix: space.prefix, id: here.identity.id });`,
+            { joined, channels: memories, memory: memory.memory });
+            // Its worker gone with its names out: said gone, its end is taken over and closed.
+            memory.identities.gone(said.id);
+            openClient(memories[0].channel, { identity: memory.identity }).close();
             await unserved(run);
             assert.deepEqual(tails,
                 [{ prefix: said.prefix, bodies: 2, bytes: 30, held: 0, why: 'unreleased' }]);

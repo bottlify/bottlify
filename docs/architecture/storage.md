@@ -7,13 +7,12 @@ address: from another machine, without a secure context, there is neither OPFS n
 `SharedArrayBuffer`.
 
 The run's cache is guest memory: its keeper holds everything - its index, every body - in the
-run's one memory, its pages taken from the account a 32-bit process's frames are taken from
-(Cellar's `openPages` and `pageArena`), the memory growing with what is given, the bottle at
-most. A run that asks no space (`cpu.space: false`, or a bottle past 2 GiB) gives it a memory
-of its own. The memory's head holds Cellar's table of thread identities, then the pages'
-account ([`system/guest-memory.js`](../../modules/core/src/system/guest-memory.js)): a thread
-joins it once, and the thread that started a worker says it gone when it ends, so the pages it
-held are given back.
+run's one memory, Cellar's (`createMemory`, `runMemoryOf` in `app.js`), its pages taken from the
+account a 32-bit process's frames are taken from, the memory growing with what is given. Its
+`hot` is the bottle's RAM rounded up to a power of two, and the cache's budget beside it where the
+run asks no space (`cpu.space: false`, or a bottle past 2 GiB); its `limit`, the commit limit,
+is that and a page file as large where the disk has the room. The run's accounts lie in it too,
+and every worker the run attaches opens it.
 
 | Store | Where | What it holds | How it works |
 | --- | --- | --- | --- |

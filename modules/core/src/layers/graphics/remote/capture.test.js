@@ -99,8 +99,8 @@ const asked = calls=>calls.map(call=>[call.op,
 test('a capture played again asks of the GPU what the run asked, with the program\'s bytes zeroed',
     async()=>{
         const run = await worker(true);
-        const rings = { calls: createRingMemory(CALLS_BYTES),
-            replies: createRingMemory(REPLIES_BYTES) };
+        const rings = { calls: createRingMemory({ capacity: CALLS_BYTES }),
+            replies: createRingMemory({ capacity: REPLIES_BYTES }) };
         run.scope.onmessage({ data: { type: 'root', id: 1, api: 'd3d9', options: {}, rings } });
         const sender = createSender({ rings, framesAhead: 100 });
         const ram = new Uint8Array(4 << 20);
@@ -202,8 +202,8 @@ test('a capture played again asks of the GPU what the run asked, with the progra
         {
             if (record.kind === CAPTURE.ROOT)
             {
-                const made = { calls: createRingMemory(CALLS_BYTES),
-                    replies: createRingMemory(REPLIES_BYTES) };
+                const made = { calls: createRingMemory({ capacity: CALLS_BYTES }),
+                    replies: createRingMemory({ capacity: REPLIES_BYTES }) };
                 again.scope.onmessage({ data: { type: 'root', id: record.root,
                     api: record.json.api, options: record.json.options, rings: made } });
                 await settle();

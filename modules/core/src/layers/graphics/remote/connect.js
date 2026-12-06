@@ -587,10 +587,10 @@ export function connectGraphicsWorker(options){
             // its messages name the root.
             const id = ++rootsMade;
             roots++;
-            const rings = { calls: createRingMemory(CALLS_BYTES),
-                replies: createRingMemory(REPLIES_BYTES) };
-            noteBuffer({ layer: 'graphics', purpose: 'call ring' }, rings.calls.data);
-            noteBuffer({ layer: 'graphics', purpose: 'reply ring' }, rings.replies.data);
+            const rings = { calls: createRingMemory({ capacity: CALLS_BYTES }),
+                replies: createRingMemory({ capacity: REPLIES_BYTES }) };
+            noteBuffer({ layer: 'graphics', purpose: 'call ring' }, rings.calls.data.buffer);
+            noteBuffer({ layer: 'graphics', purpose: 'reply ring' }, rings.replies.data.buffer);
             // Joined to the run's cache, its one memory handed on by message. The
             // root is the owner of its names, let go of when it goes.
             const served = api in OWNS_NAMES ? cache?.serve(OWNS_NAMES[api]) ?? null : null;

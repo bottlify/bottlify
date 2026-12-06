@@ -323,9 +323,9 @@ test('a block a read waits on that the run\'s memory has no room for is still re
     + ' never more than a bounded few', async()=>{
     // Doom 3's demo under 2 GiB: the account full, every block of its pak refused, and each
     // read of it failed after four fetches - the game parsed what it was not given as a TGA.
-    const { createRunAccount } = await import('../../../cache/account.js');
+    const { testAccount } = await import('../../../cpu/testing.fixture.js');
     const { openAccount } = await import('@bottlify/cellar');
-    const account = createRunAccount({ machineMemory: 32 << 20 });
+    const account = testAccount({ machineMemory: 32 << 20 });
     const run = await openRunCache({ account: account.machine });
     const cache = createBlockCache({ cache: run, kept: false, name: NAME, blockCount: 8192 });
     try

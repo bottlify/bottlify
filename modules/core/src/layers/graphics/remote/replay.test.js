@@ -1069,8 +1069,8 @@ test('frames played from a record ask of the GPU what the device itself asked', 
  * @param {any} services
  */
 function acrossRings(services){
-    const rings = { calls: createRingMemory(CALLS_BYTES),
-        replies: createRingMemory(REPLIES_BYTES) };
+    const rings = { calls: createRingMemory({ capacity: CALLS_BYTES }),
+        replies: createRingMemory({ capacity: REPLIES_BYTES }) };
     /** @type {ReturnType<typeof createReceiver> | null} */
     let receiver = null;
     const played = playedDirect3D(createDirect3D9, { ...deviceRooms(), ...services,

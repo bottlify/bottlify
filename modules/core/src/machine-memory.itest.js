@@ -21,7 +21,7 @@ import assert from 'node:assert/strict';
 import { createApp } from './app.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 import { openAccount } from '@bottlify/cellar';
-import { createRunAccount } from './layers/cache/account.js';
+import { testAccount } from './layers/cpu/testing.fixture.js';
 import { fakeOpfs } from './layers/filesystem/internal/opfs.fixture.js';
 import { bigLibrary } from '../../../tools/fixtures/big-library.mjs';
 
@@ -168,7 +168,7 @@ for (const { guestCharge, cores, concurrency } of CASES)
     test(`a run never holds more than the machine's memory, guests counted by ${guestCharge}`
         + ` (${executors}${concurrency > 1 ? ', each child in a worker of its own' : ''})`,
     { timeout: 600_000 }, async()=>{
-        const budget = createRunAccount({ machineMemory: 1280 * MiB });
+        const budget = testAccount({ machineMemory: 1280 * MiB });
         const { codes } = await runParent({ budget, cores, concurrency, guestCharge });
         const report = openAccount(budget.machine).figures();
         const tab = openAccount(budget.tab).figures();

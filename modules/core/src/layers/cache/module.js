@@ -70,7 +70,7 @@ import { createScratches } from './scratch.js';
  * prefix of the names it holds alone (`channelSpace`), or null where the run
  * has no cache to serve.
  *
- * @typedef {(name: string) => { channel: SharedArrayBuffer, prefix: string } | null} Serve
+ * @typedef {(name: string) => { channel: Uint8Array, prefix: string } | null} Serve
  */
 
 /**
@@ -219,11 +219,13 @@ export function joinedSpace(joined, name){
  * is no tail.
  *
  * @param {Joined} joined
- * @param {{ channel: SharedArrayBuffer, prefix: string }} served  the owner's channel and
+ * @param {{ channel: Uint8Array, prefix: string }} served  the owner's channel and
  *     the prefix of its names, as the keeper's side served them (`RunCache.serve`)
+ * @param {import('@bottlify/cellar').Identity} [identity]  this thread's in the run's
+ *     memory: its end of the channel is taken over, and closed, once it is said gone
  */
-export function channelSpace(joined, { channel, prefix }){
-    const carrier = openClient(channel);
+export function channelSpace(joined, { channel, prefix }, identity){
+    const carrier = openClient(channel, identity === undefined ? {} : { identity });
     const client = openKeeperClient(carrier);
     /**
      * Room the keeper granted, by whole name, for the next reserve of it: the

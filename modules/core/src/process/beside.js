@@ -8,9 +8,6 @@ import { FIRST_PROCESS_ID } from './process-layout.js';
 import { createSyncObjects } from '../layers/kernel/internal/sync.js';
 import { STILL_ACTIVE } from '../layers/kernel/internal/processes.js';
 import { STEAM_PATH, announceSteamClient } from '../layers/win32/steamclient/functions.js';
-import { createLinkMemory, openLink } from '@bottlify/cellar';
-import { noteBuffer } from '../system/buffers.js';
-import { sayGone } from '../system/guest-memory.js';
 import { CACHE_CALLS } from './run-cache.js';
 import { comHandlers } from '../com-link.js';
 import { pipeHandlers } from '../system-pipes.js';
@@ -204,7 +201,7 @@ export function processesBeside(deps){
      *     its parent, as the run reaches it: where its image is read, and the
      *     sound it lends
      * @param {any} request
-     * @param {{ link: ReturnType<typeof openLink> | null, code: number | null,
+     * @param {{ link: import('@bottlify/cellar').Link | null, code: number | null,
      *     opened?: () => void }} [reach]
      *     how its parent's TerminateProcess reaches it: given its link once
      *     there is one, and the code it was ended with before then
@@ -221,13 +218,6 @@ export function processesBeside(deps){
                 detail: `${request.imagePath} is not on the volume, and did not start` });
             return { code: 2 };
         }
-        // Its calls in place are the run's cache's: room for a name, a few out at once.
-        const memory = createLinkMemory(CACHE_CALLS);
-        // A link's own rings are buffers of their own (Cellar 1.3 types them as views too).
-        noteBuffer({ layer: 'process', purpose: 'process link ring, to the worker' },
-            /** @type {SharedArrayBuffer} */ (memory.a.out.data));
-        noteBuffer({ layer: 'process', purpose: 'process link ring, from the worker' },
-            /** @type {SharedArrayBuffer} */ (memory.a.in.data));
         // Its classes, served to and from every other process of the run.
         const com = comHandlers(/** @type {any} */ (classTable), {
             call: (method, args)=>link.call('com', method, args),
@@ -265,9 +255,14 @@ export function processesBeside(deps){
         const cacheAcross = runCache.across();
         /** Settled once its worker has built its machine, or has ended without. */
         const built = settled();
-        /** Its worker's id in the run memory's identities, said gone as it ends; 0 for none. */
-        let identity = 0;
-        const link = openLink(memory.a, {
+        /**
+         * Its side of the link the run's memory placed as it attached the worker (Cellar's
+         * `attach`), answering with these handlers from then on.
+         *
+         * @type {import('@bottlify/cellar').Link}
+         */
+        let link;
+        const handlers = {
             ...systemHandlers(/** @type {any} */ (system),
                 (target, method, args)=>link.ask(target, method, args), windowsAcross),
             ...objects,
@@ -280,10 +275,7 @@ export function processesBeside(deps){
             process: {
                 output: (/** @type {number} */ handle, /** @type {string} */ text)=>
                     events.emit('output', { handle, text }),
-                built: (/** @type {number} */ id)=>{
-                    identity = id;
-                    built.settle();
-                },
+                built: ()=>built.settle(),
             },
             // Everything else that happens to it, for the page subscribed here.
             events: {
@@ -340,33 +332,25 @@ export function processesBeside(deps){
                     }
                 },
             },
-        }, { words: cacheAcross?.words });
-        const answering = link.serve();
+        };
+        /** Its link served until it closes, once attached. @type {Promise<void> | null} */
+        let answering = null;
         /**
          * What the teardown lets go, as far as the start got: a start that
          * failed half-way - its worker refused - leaves nothing standing either.
          *
          * @type {{ worker: import('../host/process-worker.js').ProcessWorker | null,
          *     sound: { giveBack: () => void } | null, shown: { dispose: () => void } | null,
-         *     display: MessageChannel | null, asked: any, holder?: number,
+         *     display: MessageChannel | null, asked: any, holder?: number, attached: boolean,
          *     cache: { shared: any, segments: (SharedArrayBuffer | null)[],
          *         leave: () => void } | null }}
          */
         const held = { worker: null, sound: null, shown: null, display: null, asked: null,
-            cache: null };
+            cache: null, attached: false };
         /** The code it exited with, once it has. @type {number | null} */
         let ended = null;
         try
         {
-            if (reach)
-            {
-                reach.link = link;
-                reach.opened?.();
-                if (reach.code !== null)
-                {
-                    terminateAcross(link, reach.code);
-                }
-            }
             // Its own way in to the run's graphics worker, where its Direct3D
             // devices draw; what they present comes back here, to the run's
             // presenter, as every root's frames do.
@@ -399,24 +383,8 @@ export function processesBeside(deps){
             const joined = runCache.join((/** @type {any} */ message)=>
                 worker.post({ type: 'cache', message }));
             held.cache = joined;
-            translationPool?.addProcess(request.id, /** @type {PoolProcess} */ ({
-                lend: (port, token)=>worker.post({ type: 'translator', port, token }, [port]),
-                recall: token=>worker.post({ type: 'recall', token }),
-            })).catch(()=>{});
-            // The page's input reaches it as the run routes it (`routedInput`).
-            const asked = { image: request.imagePath, id: request.id, link,
-                ready: built.promise,
-                diagnostics: ()=>link.call('report', 'diagnostics', []),
-                frames: (/** @type {number} */ count)=>link.call('report', 'frames', [count]),
-                read: (/** @type {number} */ address, /** @type {number} */ length)=>
-                    link.call('report', 'read', [address, length]),
-                standing: (/** @type {number} */ journal)=>
-                    link.call('report', 'standing', [journal]) };
-            held.asked = asked;
-            standingAcross.add(asked);
-            events.emit('process-started', { image: request.imagePath, sequenceBase: logSequence(),
-                worker: true });
-            return await new Promise((resolve, reject)=>{
+            // Its exit, listened for before it is attached: what it says comes from then on.
+            const exit = new Promise((resolve, reject)=>{
                 worker.onMessage(data=>{
                     if (data?.type === 'exited')
                     {
@@ -456,24 +424,28 @@ export function processesBeside(deps){
                     }
                 });
                 worker.onLost(reason=>reject(new Error(reason)));
-                // The graphics layer's knobs, not the run's presenter or a
-                // callback: neither crosses, and the child shows nothing itself.
-                const knobs = Object.fromEntries(Object.entries(options.graphics ?? {})
-                    .filter(([key, value])=>key !== 'presenter' && typeof value !== 'function'));
-                // A gone process's memory to run in, where the run keeps one: it
-                // crosses to the worker, and comes back as it ends.
-                const handed = spareMemories.at(-1);
-                if (handed)
-                {
-                    spareMemories.splice(spareMemories.indexOf(handed), 1);
-                }
-                // Its holder of the machine's memory, claimed here and given back
-                // here once the worker is gone, whatever ended it: the memory it
-                // was handed is its own from now on.
-                held.holder = claimHolder();
-                worker.post({
-                    type: 'start',
-                    end: memory.b,
+            });
+            // Settled by the teardown where the attach fails first.
+            exit.catch(()=>{});
+            // The graphics layer's knobs, not the run's presenter or a
+            // callback: neither crosses, and the child shows nothing itself.
+            const knobs = Object.fromEntries(Object.entries(options.graphics ?? {})
+                .filter(([key, value])=>key !== 'presenter' && typeof value !== 'function'));
+            // A gone process's memory to run in, where the run keeps one: it
+            // crosses to the worker, and comes back as it ends.
+            const handed = spareMemories.at(-1);
+            if (handed)
+            {
+                spareMemories.splice(spareMemories.indexOf(handed), 1);
+            }
+            // Its holder of the machine's memory, claimed here and given back
+            // here once the worker is gone, whatever ended it: the memory it
+            // was handed is its own from now on.
+            held.holder = claimHolder();
+            // Attached by the run's memory, the process's start its `extra`: the worker
+            // joins it, opens the memory and its side of the link, and runs.
+            ({ link } = await options.run.attach(worker.raw, { link: CACHE_CALLS, handlers,
+                calls: { words: cacheAcross?.words }, extra: {
                     memories: handed ? [handed] : [],
                     volume: { revisions: system.volume.revisions ?? null,
                         sharing: system.volume.sharingMemory ?? null },
@@ -483,13 +455,6 @@ export function processesBeside(deps){
                     cache: { shared: joined.shared, segments: joined.segments },
                     // Where the run's store keeps its records in that cache, if it does.
                     records: translationStore?.records ?? null,
-                    // The run's one memory, where it has one: the process takes its frames
-                    // and tables from its account there, not a memory of its own.
-                    runMemory: options.guestMemory ? { memory: options.guestMemory.memory,
-                        bytes: (options.guestMemory.pages.first + options.guestMemory.pages.count)
-                            * 65536 } : null,
-                    graphics: graphics?.port1 ?? null,
-                    display: display?.port2 ?? null,
                     options: {
                         ...portableOptions(options),
                         ...held.holder === undefined ? {} : { memoryHolder: held.holder },
@@ -529,12 +494,44 @@ export function processesBeside(deps){
                         maxTurns: runOptionsNow()?.maxTurns,
                         timeoutMs: runOptionsNow()?.timeoutMs,
                     },
-                }, [...graphics ? [graphics.port1] : [], ...display ? [display.port2] : []]);
-                // Sent: its image lies in its worker's memory from here, and the
-                // file is not kept here for the process's life (decision A13).
-                image = null;
-                request.image = undefined;
-            });
+                } }));
+            held.attached = true;
+            answering = link.serve();
+            // Ports cross by a message only.
+            worker.post({ type: 'ports', graphics: graphics?.port1 ?? null,
+                display: display?.port2 ?? null },
+            [...graphics ? [graphics.port1] : [], ...display ? [display.port2] : []]);
+            // Sent: its image lies in its worker's memory from here, and the
+            // file is not kept here for the process's life (decision A13).
+            image = null;
+            request.image = undefined;
+            if (reach)
+            {
+                reach.link = link;
+                reach.opened?.();
+                if (reach.code !== null)
+                {
+                    terminateAcross(link, reach.code);
+                }
+            }
+            translationPool?.addProcess(request.id, /** @type {PoolProcess} */ ({
+                lend: (port, token)=>worker.post({ type: 'translator', port, token }, [port]),
+                recall: token=>worker.post({ type: 'recall', token }),
+            })).catch(()=>{});
+            // The page's input reaches it as the run routes it (`routedInput`).
+            const asked = { image: request.imagePath, id: request.id, link,
+                ready: built.promise,
+                diagnostics: ()=>link.call('report', 'diagnostics', []),
+                frames: (/** @type {number} */ count)=>link.call('report', 'frames', [count]),
+                read: (/** @type {number} */ address, /** @type {number} */ length)=>
+                    link.call('report', 'read', [address, length]),
+                standing: (/** @type {number} */ journal)=>
+                    link.call('report', 'standing', [journal]) };
+            held.asked = asked;
+            standingAcross.add(asked);
+            events.emit('process-started', { image: request.imagePath, sequenceBase: logSequence(),
+                worker: true });
+            return await exit;
         }
         finally
         {
@@ -547,8 +544,9 @@ export function processesBeside(deps){
                 // the first process standing never meets a worker going down.
                 ()=>standingAcross.delete(held.asked),
                 ()=>built.settle(),
-                ()=>held.worker?.terminate(),
-                ()=>options.guestMemory && sayGone(options.guestMemory.memory, identity),
+                // Ended and said gone in the run's memory, its link closed, where it was
+                // attached; its attach ended it otherwise.
+                ()=>(held.attached ? options.run.end(held.worker?.raw) : held.worker?.terminate()),
                 ()=>held.cache?.leave(),
                 // A worker ended without saying so: what it held goes with it.
                 ()=>{
@@ -586,7 +584,7 @@ export function processesBeside(deps){
                 },
                 ()=>com.gone(),
                 async()=>{
-                    link.close();
+                    link?.close();
                     await answering;
                 },
                 // Once its link answers no more: an owner it did not let go of
@@ -613,7 +611,7 @@ export function processesBeside(deps){
     /**
      * Tells a process in a worker of its own its parent ended it.
      *
-     * @param {ReturnType<typeof openLink>} link @param {number} code
+     * @param {import('@bottlify/cellar').Link} link @param {number} code
      */
     const terminateAcross = (link, code)=>{
         link.call('control', 'terminate', [code]).catch(()=>{
@@ -646,7 +644,7 @@ export function processesBeside(deps){
      */
     const startAcross = (from, request, exited, over)=>{
         across.value++;
-        /** @type {{ link: ReturnType<typeof openLink> | null, code: number | null,
+        /** @type {{ link: import('@bottlify/cellar').Link | null, code: number | null,
          *     opened?: () => void }} */
         const reach = { link: null, code: null };
         const opened = settled();
@@ -764,7 +762,7 @@ export function processesBeside(deps){
      * is gone. False when there is no room: the parent runs it
      * beside itself, in its own worker.
      *
-     * @param {ReturnType<typeof openLink>} link  the parent's
+     * @param {import('@bottlify/cellar').Link} link  the parent's
      * @param {any} asked  the child, as values
      * @param {(handle: number, id: number, flags?: number) => any} inheritPipe  one more
      *     handle onto an end the parent's link serves, held for the child, with the
@@ -1250,7 +1248,7 @@ const STATUS_NO_MEMORY = 0xc0000017;
 const SYSTEM_OPTIONS = new Set(['system', 'relay', 'pacing', 'device', 'bundle', 'storage',
     'discs', 'files', 'seed', 'events', 'spawned', 'logSinks', 'watchImport', 'hooks',
     'executable', 'inheritedFiles', 'startup', 'graphics', 'audio', 'cork', 'log',
-    'com', 'memoryCredit', 'memoryHolder']);
+    'com', 'memoryCredit', 'memoryHolder', 'run']);
 
 /**
  * A value as it crosses to another thread's start: data -- numbers, strings,

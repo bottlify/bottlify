@@ -142,8 +142,8 @@ export async function createRemoteApp(wiring){
     // input and visibility written into a ring rung on the signal word, which
     // the engine reads between turns.
     const inbound = (options.concurrency ?? 1) > 1
-        ? createRingMemory(INBOUND_BYTES, { buffer: /** @type {SharedArrayBuffer} */ (
-            signal.buffer), index: 0 })
+        ? createRingMemory({ capacity: INBOUND_BYTES,
+            bell: { buffer: /** @type {SharedArrayBuffer} */ (signal.buffer), index: 0 } })
         : null;
     const inboundWriter = inbound ? createInboundWriter(inbound) : null;
     /** @param {any} message @param {any[]} [handOver] */

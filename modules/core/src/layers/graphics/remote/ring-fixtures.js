@@ -41,7 +41,8 @@ export const nothingWrittenBack = (address, bytes)=>{
 export function carriedTo(played, options = {}){
     const { calls = CALLS_BYTES, replies = REPLIES_BYTES, receiver: receiverOptions = {},
         held = false, served = false, ...senderOptions } = options;
-    const rings = { calls: createRingMemory(calls), replies: createRingMemory(replies) };
+    const rings = { calls: createRingMemory({ capacity: calls }),
+        replies: createRingMemory({ capacity: replies }) };
     const receiver = createReceiver({ played, rings, serve: false, ...receiverOptions });
     /** Plays what was sent and reads what was said back, until neither side has more. */
     const pump = ()=>{

@@ -26,7 +26,7 @@ import * as engine from '../../../../../cork/src/index.js';
 import { seedRecords } from '../../../../../cork/src/runtime/cache.js';
 import { features } from '../../../../../cork/src/wasm/features.js';
 import { testAccount } from '../testing.fixture.js';
-import { guestHead, openGuestPages } from '../../../system/guest-memory.js';
+import { createMemory } from '@bottlify/cellar';
 
 const IMAGES = new URL('../../../../../cork/bench/micro/images/', import.meta.url);
 const IMAGE_BASE = 0x401000;
@@ -45,26 +45,25 @@ const ENTRY_VECTOR = 0x7000;
  *
  * @param {Uint8Array} image @param {any} store @param {HostOptions} [options]
  */
-function hostFor(image, store, { cork = {}, module = engine, memorySize = 16 << 20,
+async function hostFor(image, store, { cork = {}, module = engine, memorySize = 16 << 20,
     taken = -1 } = {})
 {
-    // In a space (`taken` the pages of its memory taken before the host is made), the
+    // In a space (`taken` the pages of its run's memory taken before the host is made), the
     // process's state and tables lie where its run gave it pages: after those taken.
-    const memory = taken < 0 ? undefined : new WebAssembly.Memory({
-        initial: guestHead(memorySize).first, maximum: memorySize / 65536, shared: true });
-    if (memory !== undefined && taken > 0)
+    const run = taken < 0 ? undefined : await createMemory({ memory: { hot: memorySize } });
+    if (run !== undefined && taken > 0)
     {
-        openGuestPages(memory, memorySize).takeRun(taken);
+        run.pages.takeRun(taken);
     }
     const host = createCorkHost({ memoryBudget: testAccount(),
-        ...memory === undefined ? {} : { space: 2 ** 31, memory },
+        ...run === undefined ? {} : { space: 2 ** 31, run },
         engine: module, memorySize, trapPort: 0xb077, entryVector: ENTRY_VECTOR,
         // The store is what these count, over every start the images run twice: a count,
         // not the host's rate (`hotThreshold` 64, halved every `hotDecay`).
         initialStack: 0x800000, cork: { store, bundleId: 'bench', timings: true, hotThreshold: 2,
             hotDecay: 0, ...cork },
     });
-    if (memory !== undefined)
+    if (run !== undefined)
     {
         host.back(0, 0x10000);
         host.back(IMAGE_BASE & ~0xffff, (IMAGE_BASE + image.length + 0x2ffff) & ~0xffff);
@@ -81,7 +80,7 @@ function hostFor(image, store, { cork = {}, module = engine, memorySize = 16 << 
  * One call of the program's main, to its `hlt`, the event loop turning between
  * slices as the engine's frames let it: a store answers between them.
  *
- * @param {ReturnType<typeof hostFor>} host
+ * @param {Awaited<ReturnType<typeof hostFor>>} host
  */
 async function iteration(host){
     host.runSlice(100_000);
@@ -135,7 +134,7 @@ function x87Program(control){
 async function capture(image, options = {}, iterations = 3){
     const store = await createDirectoryTranslationStore(createMemoryDirectory(), 'bench');
     await store.prepare();
-    const host = hostFor(image, store, options);
+    const host = await hostFor(image, store, options);
     for (let i = 0; i < iterations; i++)
     {
         await iteration(host);
@@ -157,7 +156,7 @@ async function firstIteration(image, seed, options = {}){
     {
         await store.seed(seed);
     }
-    const host = hostFor(image, store, options);
+    const host = await hostFor(image, store, options);
     const eax = await iteration(host);
     return { eax, cork: host.cork().diagnostics() };
 }
@@ -267,7 +266,7 @@ test('an empty store\'s first iteration forms and emits what one without a store
         for (const name of ['crc-x87', 'fmath-x87', 'game-x87'])
         {
             const image = imageOf(name);
-            const host = hostFor(image, null);
+            const host = await hostFor(image, null);
             const eax = await iteration(host);
             const without = host.cork().diagnostics();
             const empty = await firstIteration(image, null);
@@ -283,7 +282,7 @@ test('a program that writes its own code sums the same with an empty store or a 
         // before it runs it: a region formed there before a store answers is
         // out of date by the time it would be published.
         const image = imageOf('patch-x87');
-        const without = await iteration(hostFor(image, null));
+        const without = await iteration(await hostFor(image, null));
         const empty = await firstIteration(image, null);
         const seeded = await firstIteration(image, await capture(image));
         assert.equal(empty.eax, without, 'an empty store');
@@ -313,7 +312,7 @@ test('a run that translated, saved and ended gives the next run on the same fold
     const counted = { cork: { sliceMs: Infinity } };
     const folder = createMemoryDirectory();
     const first = await createDirectoryTranslationStore(folder, 'bench');
-    const cold = hostFor(image, first, counted);
+    const cold = await hostFor(image, first, counted);
     const sum = await iteration(cold);
     for (let i = 1; i < 3; i++)
     {
@@ -323,7 +322,7 @@ test('a run that translated, saved and ended gives the next run on the same fold
     await first.close();
 
     const second = await createDirectoryTranslationStore(folder, 'bench');
-    const warm = hostFor(image, second, counted);
+    const warm = await hostFor(image, second, counted);
     const eax = await iteration(warm);
     const cork = warm.cork().diagnostics();
     assert.equal(eax, sum, 'the program\'s own checksum, as its first iteration had it');

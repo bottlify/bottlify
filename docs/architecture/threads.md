@@ -175,11 +175,12 @@ looks at its doorbell for a few microseconds before it sleeps on it, since a thr
 sleep costs far more than the answer. The rings and every wait between two threads of a run - the
 link, the page's input ring, the executors' links, the graphics worker's rings and lends, the
 sharing table's lock - are one mechanism, Cellar's bell: a wait looks, then sleeps counted beside its word,
-and whoever moves the word notifies only when one sleeps. A thread that opens the run memory's
-pages joins its table of identities once
-([`core/src/system/guest-memory.js`](../../modules/core/src/system/guest-memory.js)); an executor's
-or a process's worker tells its id to the thread that started it, which says it gone after it ends
-it, so pages it took and held are given back. When a process ends, however it ends, its link is closed:
+and whoever moves the word notifies only when one sleeps. The run's memory is Cellar's
+([memory](https://github.com/bottlify/cellar/blob/dev/docs/memory.md), `createMemory` in
+`app.js`'s `runMemoryOf`): a process's worker and an executor's are attached by it (`attach`,
+`joined` in the worker), which places their link in it, hands them their start, and says the
+worker gone when it ends or is ended (`end`), so what it held - its place, its link, the pages it
+took - is given back. A process's graphics and display ports cross after, in a message. When a process ends, however it ends, its link is closed:
 every call still waiting on it fails (a COM call into it answers `RPC_E_SERVER_DIED`), a call made
 after fails at once, and the run detaches the windows the process answered for, so nothing asks a
 gone process again. The translation workers lent to it and the graphics thread let go of what they

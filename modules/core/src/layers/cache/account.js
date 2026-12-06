@@ -10,7 +10,7 @@
  * tab's, what the shell holds outside it (`roadmap/decisions.md` A243).
  */
 
-import { createAccountMemory, createArena, openAccount } from '@bottlify/cellar';
+import { accountBytes, createAccountMemory, openAccount } from '@bottlify/cellar';
 
 const MIB = 1024 * 1024;
 
@@ -22,38 +22,37 @@ const MIB = 1024 * 1024;
  */
 export const RUN_CACHE_BYTES = 224 * MIB;
 
-/** The memory both accounts' words lie in: one wasm page holds them with room. */
-const ACCOUNTS_BYTES = 65536;
-
 /**
  * @typedef {{ machine: import('@bottlify/cellar').AccountMemory,
  *     tab: import('@bottlify/cellar').AccountMemory }} RunAccounts
  */
 
+/** @param {number | undefined} bytes */
+const limitOf = bytes=>(bytes !== undefined && bytes > 0 ? bytes : Infinity);
+
 /**
  * The run's two accounts, neither taking room from the other (the owner's
- * ruling, 2026-12-03). The machine's: `machineMemory` bytes (none: no limit)
- * for the guests' memories, the run's cache's segments (at most `cacheBytes`)
- * and its keeper's own records beside them (`keeper`). The tab's: `tabMemory`
+ * ruling, 2026-12-03), placed in the run's memory (`run`, Cellar's `createMemory`)
+ * as every primitive of the run is. The machine's: `machineMemory` bytes (none: no
+ * limit) for the guests' memories and the run's cache. The tab's: `tabMemory`
  * bytes (none unless named) for the engine's own parts and the translator's
- * modules, which let their coldest go where it has no room. A process holds
- * its part of both on one holder number (`claimRunHolder`).
+ * modules, which let their coldest go where it has no room. A process holds its
+ * part of both on one holder number (`claimRunHolder`).
  *
+ * @param {import('@bottlify/cellar').MemoryHandle} run
  * @param {{ machineMemory?: number, tabMemory?: number, cacheBytes?: number }} [sizes]
  * @returns {RunAccounts}
  */
-export function createRunAccount(sizes = {}){
+export function createRunAccount(run, sizes = {}){
     const { machineMemory, tabMemory, cacheBytes = RUN_CACHE_BYTES } = sizes;
-    /** @param {number | undefined} bytes */
-    const limitOf = bytes=>(bytes !== undefined && bytes > 0 ? bytes : Infinity);
-    // Both accounts' words in one memory of a wasm page: one place outside the
-    // machine's RAM, until the kernel's pool holds them (one-machine-buffer.md, 5).
-    const memory = createArena({ most: ACCOUNTS_BYTES });
+    /** @param {number} limit @param {Record<string, number>} kinds */
+    const placed = (limit, kinds)=>createAccountMemory({ limit, kinds, memory: run.memory,
+        at: run.place(accountBytes()) });
     return {
-        machine: createAccountMemory({ limit: limitOf(machineMemory),
-            kinds: { cache: cacheBytes, guest: Infinity, keeper: Infinity }, memory }),
-        tab: createAccountMemory({ limit: limitOf(tabMemory),
-            kinds: { engine: Infinity, translation: Infinity }, memory }),
+        // The guests' memories, the run's cache's segments and its keeper's own records.
+        machine: placed(limitOf(machineMemory), { cache: cacheBytes, guest: Infinity,
+            keeper: Infinity }),
+        tab: placed(limitOf(tabMemory), { engine: Infinity, translation: Infinity }),
     };
 }
 

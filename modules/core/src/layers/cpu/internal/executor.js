@@ -21,10 +21,9 @@
 
 import { BELL_BYTES, Bell, LINK_BYTES, STATE_BYTES, Said, Word, lookFor }
     from './executor-channel.js';
-import { createLinkMemory, openDoorbell, openLink } from '@bottlify/cellar';
+import { openDoorbell } from '@bottlify/cellar';
 import { answerStoreAsks } from './store-relay.js';
-import { bufferReaching } from '../../../system/memory-reach.js';
-import { sayGone } from '../../../system/guest-memory.js';
+import { reaching } from './cork-host.js';
 
 /**
  * A worker, as a page's `Worker` or Node's `worker_threads` makes one, named
@@ -37,6 +36,7 @@ async function openWorker(url, name){
     {
         const worker = new globalThis.Worker(url, { type: 'module', name });
         return {
+            raw: worker,
             post: (/** @type {any} */ message, /** @type {any[]} */ transfer = [])=>
                 worker.postMessage(message, transfer),
             onMessage: (/** @type {(data: any) => void} */ handler)=>worker.addEventListener(
@@ -51,6 +51,7 @@ async function openWorker(url, name){
     const { Worker } = await import('node:worker_threads');
     const worker = new Worker(url, { name });
     return {
+        raw: worker,
         post: (/** @type {any} */ message, /** @type {any[]} */ transfer = [])=>
             worker.postMessage(message, transfer),
         onMessage: (/** @type {(data: any) => void} */ handler)=>worker.on('message', handler),
@@ -63,6 +64,29 @@ async function openWorker(url, name){
         },
     };
 }
+
+/** A promise settled or failed once, by whichever comes first, and whether it is. */
+const settledOnce = ()=>{
+    let done = false;
+    /** @type {() => void} */
+    let settle = ()=>{};
+    /** @type {(e: Error) => void} */
+    let fail = ()=>{};
+    /** @type {Promise<void>} */
+    const promise = new Promise((resolve, reject)=>{
+        settle = ()=>{
+            done = true;
+            resolve();
+        };
+        fail = e=>{
+            done = true;
+            reject(e);
+        };
+    });
+    promise.catch(()=>{});
+    return { promise, settle: ()=>settle(), fail: (/** @type {Error} */ e)=>fail(e),
+        done: ()=>done };
+};
 
 /** How a step answers when nothing is run about it. @param {() => void} reply */
 const DIRECT = reply=>reply();
@@ -157,6 +181,7 @@ export function createBell(){
  * Opens executor `index` of the process whose first executor is `host`.
  *
  * @param {{ host: any, index: number, engineUrl: string,
+ *     run: import('@bottlify/cellar').MemoryHandle,
  *     config: Omit<import('./cork-host.js').CorkHostConfig, 'engine' | 'memory' | 'executor'>,
  *     workerUrl?: URL, bell?: ReturnType<typeof createBell>,
  *     unbroken?: SharedArrayBuffer | ArrayBuffer,
@@ -166,8 +191,9 @@ export function createBell(){
  *     account: { room: ((bytes: number) => boolean) | null,
  *         refused: (refusal: any) => void },
  *     storeFailed: (detail: string) => void }} options
- *     host: the process's cork host, made for `config.executors`; config: the configuration
- *     it was made with; bell: the one its executors share, when it waits on several;
+ *     host: the process's cork host, made for `config.executors`; run: the run's memory as
+ *     the process's thread opened it, which attaches the executor's worker; config: the
+ *     configuration it was made with; bell: the one its executors share, when it waits on several;
  *     unbroken: the routines no slice ends inside (`unbroken.js`), the process's table;
  *     store: the run's translation store, which the executor's translator asks through here;
  *     cache: the run's cache as this process reaches it (`join`, and its `STORE_SPACE`
@@ -177,7 +203,7 @@ export function createBell(){
  *     worker, the link's calls do; storeFailed: a record of the store it asked for that was
  *     not written or read, said as a loss
  */
-export async function createRemoteExecutor({ host, index, engineUrl, config,
+export async function createRemoteExecutor({ host, index, engineUrl, config, run,
     workerUrl = new URL('./executor.worker.js', import.meta.url), bell = createBell(),
     unbroken = undefined, store = null, cache = null, account, storeFailed })
 {
@@ -192,9 +218,6 @@ export async function createRemoteExecutor({ host, index, engineUrl, config,
     {
         throw new Error('executor: another executor needs the process\'s memory shared');
     }
-    // Two words a call each way: a slice's budget, answered with what it retired
-    // and how it ended; a trap's value, answered with what the answer did to it.
-    const linked = createLinkMemory({ capacity: LINK_BYTES, words: 2, bellA: bell.memory });
     const state = new Int32Array(new SharedArrayBuffer(STATE_BYTES));
     const worker = await openWorker(workerUrl, `executor e${index}`);
     /** @type {string | null} */
@@ -211,10 +234,13 @@ export async function createRemoteExecutor({ host, index, engineUrl, config,
     const storeAsks = answerStoreAsks({ store,
         cache: cache ? { space: cache.space, joined: joined !== null } : null,
         post: message=>worker.post(message), failed: storeFailed });
-    /** Whether it said it is ready. */
+    /** Whether it joined the run (`attach`): a worker lost before is its attach's failure. */
     let ready = false;
-    /** The worker's id in the memory's identities, 0 where it joined none. */
-    let identity = 0;
+    /**
+     * Settled once its host stands - it lays out its own state block, which the process
+     * writes a thread into only after - or once it fails or goes before.
+     */
+    const built = settledOnce();
     /** Whether the process ended it (`close`): its worker's exit is then no loss. */
     let closing = false;
     /** Why its worker went after it was ready, without the process ending it. @type {string | null} */
@@ -232,84 +258,54 @@ export async function createRemoteExecutor({ host, index, engineUrl, config,
             listener(/** @type {string} */ (lost));
         }
     };
-    const started = new Promise((resolve, reject)=>{
-        // A worker that fails to load or dies before it is ready says
-        // nothing of its own: without this the process waited for its
-        // `ready` for good, and so did its dispose. One that dies after
-        // says nothing either: a slice out on it never ends, and the
-        // process waiting on the bell waited for good with its thread.
-        worker.onLost(reason=>{
-            if (!ready)
-            {
-                failed ??= reason;
-                reject(new Error(`executor ${index}: ${reason}`));
-                return;
-            }
-            if (closing || lost !== null)
-            {
-                return;
-            }
-            lost = reason;
-            failed ??= reason;
-            sayGone(memory, identity);
-            bell.ring();
-            if (!running)
-            {
-                tellGone();
-            }
-        });
-        worker.onMessage(data=>{
-            if (data?.type === 'ready')
-            {
-                ready = true;
-                identity = data.identity;
-                resolve(undefined);
-            }
-            else if (data?.type === 'failed')
-            {
-                failed = data.message;
-                reject(new Error(`executor ${index}: ${data.message}`));
-            }
-            else if (data?.type === 'diagnostics')
-            {
-                asked.get(data.id)?.(data.value);
-                asked.delete(data.id);
-            }
-            else if (data?.type === 'store')
-            {
-                storeAsks.answer(data);
-            }
-            else if (data?.type === 'kept')
-            {
-                // Functions its translator emitted, kept by the process's translator,
-                // which writes the run's cache, for every thread of the run.
-                host.cork().keepHanded?.(data.entries);
-            }
-        });
-        worker.post({ type: 'start', engineUrl, memory, link: linked.b, state: state.buffer,
-            bell: bell.buffer, unbroken, store: store !== null,
-            cache: joined === null ? null : { shared: joined.shared },
-            // In a space, where its process's own range lies (`slotAt`): a run of frames
-            // the process's first executor took.
-            config: { ...config, executor: index,
-                ...host.slotAt?.() >= 0 ? { slotAt: host.slotAt() } : {} } });
+    // A worker that fails to load or dies before it joined fails its attach. One that
+    // dies after says nothing of its own: a slice out on it never ends, and the
+    // process waiting on the bell waited for good with its thread. Its attach says it
+    // gone in the run's memory either way.
+    worker.onLost(reason=>{
+        built.fail(new Error(reason));
+        if (!ready || closing || lost !== null)
+        {
+            return;
+        }
+        lost = reason;
+        failed ??= reason;
+        bell.ring();
+        if (!running)
+        {
+            tellGone();
+        }
     });
-    try
-    {
-        await started;
-    }
-    catch (e){
-        // What failed to start holds the process's memory: let it go.
-        await worker.terminate().catch(()=>{});
-        throw e;
-    }
+    worker.onMessage(data=>{
+        if (data?.type === 'failed')
+        {
+            failed = data.message;
+            built.fail(new Error(data.message));
+            bell.ring();
+        }
+        else if (data?.type === 'diagnostics')
+        {
+            asked.get(data.id)?.(data.value);
+            asked.delete(data.id);
+        }
+        else if (data?.type === 'store')
+        {
+            storeAsks.answer(data);
+        }
+        else if (data?.type === 'kept')
+        {
+            // Functions its translator emitted, kept by the process's translator,
+            // which writes the run's cache, for every thread of the run.
+            host.cork().keepHanded?.(data.entries);
+        }
+    });
     const own = /** @type {Uint8Array} */ (host.block());
     // The two state blocks as words: an answer swaps them in place, so the
     // other executor's state is the process's for the handler and its own
     // goes back after, with no third copy of either in memory of our own.
     const ownWords = new Int32Array(own.buffer, own.byteOffset, own.length >> 2);
     const theirBase = host.executorBase(index);
-    const theirBuffer = bufferReaching(memory, theirBase + own.length);
+    const theirBuffer = reaching(memory, theirBase + own.length);
     const theirBlock = new Uint8Array(theirBuffer, theirBase, own.length);
     const theirWords = new Int32Array(theirBuffer, theirBase, own.length >> 2);
     // The retired-instruction word in a block is the executor's, not the
@@ -413,21 +409,67 @@ export async function createRemoteExecutor({ host, index, engineUrl, config,
         host.raiseTrap(trapped);
         return 0;
     };
-    const link = openLink(linked.a, { executor: {
-        fault: (/** @type {any} */ record)=>answerAround(()=>(host.offerFault(record) ? Said.CLAIMED : 0)),
-        // A held page this executor's thread found: waited out where the hold was made.
-        held: (/** @type {number} */ address)=>(host.offerHeldPage?.(address) ? Said.CLAIMED : 0),
-        room: (/** @type {number} */ bytes)=>account.room?.(bytes) ?? false,
-        refused: (/** @type {any} */ refusal)=>{
-            account.refused(refusal);
-        },
-        ended: (/** @type {any} */ record)=>{
-            endFault = record;
-        },
-    } }, { words: (request, reply)=>{
-        trapped = request[0] >>> 0;
-        reply[0] = answerAround(raiseTrapped);
-    } });
+    // Two words a call each way: a slice's budget, answered with what it retired
+    // and how it ended; a trap's value, answered with what the answer did to it.
+    /** @type {import('@bottlify/cellar').Link} */
+    let link;
+    try
+    {
+        ({ link } = await run.attach(worker.raw, {
+            extra: { engineUrl, memory, state: state.buffer, bell: bell.buffer, unbroken,
+                store: store !== null, cache: joined === null ? null : { shared: joined.shared },
+                // In a space, where its process's own range lies (`slotAt`): a run of frames
+                // the process's first executor took.
+                // Its own opening of the run's memory is the one it joins with.
+                config: { ...config, run: undefined, executor: index,
+                    ...host.slotAt?.() >= 0 ? { slotAt: host.slotAt() } : {} } },
+            link: { capacity: LINK_BYTES, words: 2, bellA: bell.memory },
+            handlers: { executor: {
+                fault: (/** @type {any} */ record)=>answerAround(()=>(host.offerFault(record)
+                    ? Said.CLAIMED : 0)),
+                // A held page this executor's thread found: waited out where the hold was made.
+                held: (/** @type {number} */ address)=>(host.offerHeldPage?.(address)
+                    ? Said.CLAIMED : 0),
+                room: (/** @type {number} */ bytes)=>account.room?.(bytes) ?? false,
+                refused: (/** @type {any} */ refusal)=>{
+                    account.refused(refusal);
+                },
+                ended: (/** @type {any} */ record)=>{
+                    endFault = record;
+                },
+                built: ()=>built.settle(),
+            } },
+            calls: { words: (request, reply)=>{
+                trapped = request[0] >>> 0;
+                reply[0] = answerAround(raiseTrapped);
+            } } }));
+    }
+    catch (e){
+        // What failed to start holds the process's memory: let it go.
+        await worker.terminate().catch(()=>{});
+        throw new Error(`executor ${index}: ${failed ?? /** @type {any} */ (e)?.message ?? e}`,
+            { cause: e });
+    }
+    ready = true;
+    try
+    {
+        // Its link is pumped here, not served: its `built` is handled as it comes.
+        while (!built.done())
+        {
+            const seen = bell.rung();
+            link.pump();
+            if (!built.done())
+            {
+                await bell.waitAsync(seen, 50);
+            }
+        }
+        await built.promise;
+    }
+    catch (e){
+        await run.end(worker.raw).catch(()=>{});
+        throw new Error(`executor ${index}: ${failed ?? /** @type {any} */ (e)?.message ?? e}`,
+            { cause: e });
+    }
 
     const executor = {
         index,
@@ -616,8 +658,9 @@ export async function createRemoteExecutor({ host, index, engineUrl, config,
          */
         close(){
             closing = true;
-            link.close();
-            return worker.terminate().then(()=>sayGone(memory, identity));
+            // Ended and said gone in the run's memory: its link closed, its place given back.
+            // One whose worker exited was said gone by its attach as it went.
+            return lost === null ? run.end(worker.raw) : worker.terminate();
         },
         /** How the store's records this executor asked for crossed to it. */
         storeAnswers: ()=>({ ...storeAsks.counts }),

@@ -12,7 +12,7 @@ import {
 import { PLACE_WORDS } from '@bottlify/cellar/advanced';
 import { deadlineOf, openAccount, waitFor } from '@bottlify/cellar';
 import { CACHE_CALLS, openRunCache } from './run-cache.js';
-import { createRunAccount } from '../layers/cache/account.js';
+import { testAccount } from '../layers/cpu/testing.fixture.js';
 import { buffersListed, watchBuffers } from '../system/buffers.js';
 
 /**
@@ -377,7 +377,7 @@ test('the run\'s own scratches (its presenter\'s) are held under names of its ow
 
 test('a take of the run\'s account that does not fit lets the cache\'s bodies go, a bundle\'s '
     + 'blocks among them: one keeper, one budget', async()=>{
-    const account = createRunAccount({ machineMemory: 64 << 20 });
+    const account = testAccount({ machineMemory: 64 << 20 });
     const run = await openRunCache({ account: account.machine });
     try
     {

@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openAccount } from '@bottlify/cellar';
 import { processMemories } from './memories.js';
-import { createRunAccount } from '../layers/cache/account.js';
+import { testAccount } from '../layers/cpu/testing.fixture.js';
 
 const MIB = 1 << 20;
 
@@ -17,7 +17,7 @@ const spare = mib=>/** @type {any} */ ({ memory: { buffer: { byteLength: mib * M
 
 test('a run keeps gone processes\' memories up to 2 GiB of length in all, oldest out first', ()=>{
     const { keepSpare, spareMemories } = processMemories({
-        options: { memoryBudget: createRunAccount() } });
+        options: { memoryBudget: testAccount() } });
     const [a, b, c] = [spare(1024), spare(512), spare(768)];
     keepSpare(a);
     keepSpare(b);
@@ -29,7 +29,7 @@ test('a run keeps gone processes\' memories up to 2 GiB of length in all, oldest
 });
 
 test('a process with every memory holder held is refused, not counted on the run', ()=>{
-    const memoryBudget = createRunAccount();
+    const memoryBudget = testAccount();
     const { claimHolder, dropHolder } = processMemories({ options: { memoryBudget } });
     const held = [];
     for (let i = 0; i < 127; i++)
@@ -46,7 +46,7 @@ test('a process with every memory holder held is refused, not counted on the run
 });
 
 test('a holder claimed in one account past the run\'s claim is said, not shared', ()=>{
-    const memoryBudget = createRunAccount();
+    const memoryBudget = testAccount();
     const { claimHolder } = processMemories({ options: { memoryBudget } });
     openAccount(memoryBudget.machine).claim();
     assert.throws(()=>claimHolder(), /holder 2 of the machine is 1 of the tab/);

@@ -22,20 +22,18 @@ import { createCorkHost } from './cork-host.js';
 import { startGcNudge } from './gc-nudge.js';
 import { storeClient } from './store-relay.js';
 import { ANSWER_BOUNDS_US, Bell, Said, Word, lookFor } from './executor-channel.js';
-import { openLink } from '@bottlify/cellar';
+import { joined } from '@bottlify/cellar';
 import { UNBROKEN_STEP, UNBROKEN_STEPS, unbrokenTable } from './unbroken.js';
 import { errorText } from '../../../system/error-text.js';
-import { joinedId } from '../../../system/guest-memory.js';
 
 /**
- * What the process sends once: where the engine is, the host's configuration,
- * the memory and its side of the link.
+ * What the process hands the executor as it attaches it (Cellar's `attach`, `extra`):
+ * where the engine is, the host's configuration and the process's memory.
  *
  * @typedef {Object} ExecutorStart
  * @property {string} engineUrl
  * @property {Omit<import('./cork-host.js').CorkHostConfig, 'engine' | 'memory'>} config
  * @property {WebAssembly.Memory} memory
- * @property {import('@bottlify/cellar').LinkEnd} link
  * @property {SharedArrayBuffer} state  the words beside the link (`Word`)
  * @property {SharedArrayBuffer} bell  the process's word for all its executors' turns
  * @property {SharedArrayBuffer} [unbroken]  the routines no slice ends inside
@@ -129,29 +127,31 @@ const spent = { startedAt: 0, slicesMs: 0, answerWaitMs: 0, idleMs: 0, slices: 0
     answerWaits: new Array(ANSWER_BOUNDS_US.length + 1).fill(0), answerBoundsUs: ANSWER_BOUNDS_US };
 
 /**
+ * The executor's side of its link, opened as the process attached it: its waits look
+ * as long as the slices out say (`look`), and each send interrupts the process's own
+ * slice too, which answers between its own turns.
+ */
+const calls = { look: ()=>0, interrupt: ()=>{} };
+
+/**
  * @param {ExecutorStart} start
+ * @param {import('@bottlify/cellar').MemoryHandle & { link: import('@bottlify/cellar').Link }}
+ *     here  the run's memory as this worker joined it, and its side of the link to the process
  * @param {(message: any, transfer?: any[]) => void} send
  */
-async function serve(
-    { engineUrl, config, memory, link: linked, state: stateBuffer, bell, unbroken, store, cache },
-    send)
+async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbroken, store,
+    cache }, here, send)
 {
+    const link = here.link;
     storeRelay?.join(cache);
     const engine = await import(engineUrl);
     // The run's cache the translator keeps its functions in, read here in place.
     const kept = storeRelay?.kept() ?? null;
     // Its takes of the run's account ask the process across the link, which
     // asks the run's cache for room and says a refusal (`createRemoteExecutor`).
-    /** @type {import('@bottlify/cellar').Link | null} */
-    let link = null;
-    const across = (/** @type {string} */ method, /** @type {any[]} */ args)=>{
-        if (link === null)
-        {
-            throw new Error('cpu: an executor asked of the account before its link opened');
-        }
-        return link.ask('executor', method, args);
-    };
-    const host = createCorkHost({ ...config, engine, memory,
+    const across = (/** @type {string} */ method, /** @type {any[]} */ args)=>
+        link.ask('executor', method, args);
+    const host = createCorkHost({ ...config, engine, memory, run: here,
         memoryRoom: (/** @type {number} */ bytes)=>across('room', [bytes]) === true,
         onMemoryRefused: (/** @type {any} */ refusal)=>{
             across('refused', [refusal]);
@@ -174,8 +174,8 @@ async function serve(
     // How long a wait looks before it sleeps: longer while the host has a core
     // to spare, which the slices out say (`Bell.RUNNING`).
     const look = lookFor(bellWords, /** @type {any} */ (globalThis).navigator?.hardwareConcurrency);
-    // Each send interrupts the process's own slice too: it answers between its own turns.
-    link = openLink(linked, {}, { spinMs: look, afterSend: ()=>host.interruptProcess() });
+    calls.look = look;
+    calls.interrupt = ()=>host.interruptProcess();
     const words = new Int32Array(stateBuffer);
     waits = link;
     /**
@@ -259,8 +259,8 @@ async function serve(
         spent.faults++;
         return (flags & Said.CLAIMED) !== 0;
     });
-    // Its name in the memory's identities, which the process says gone when it ends.
-    send({ type: 'ready', identity: joinedId(memory) });
+    // Its host stands, its state block laid out: the process may put a thread on it.
+    link.call('executor', 'built', []).catch(()=>{});
     // A turn of the event loop that waits for no timer: node's setImmediate,
     // or a message to itself. Not the message in node: its first message event
     // loads its fetch, http2 and TLS modules, 50 ms the first thread placed here
@@ -404,13 +404,15 @@ async function serve(
  */
 function bind(listen, send){
     storeRelay = storeClient(send);
+    // Before its own listener: the process's attach is the first message (Cellar's `joined`).
+    joined({ calls: { spinMs: ()=>calls.look(), afterSend: ()=>calls.interrupt() } }).then(
+        here=>serve(here.extra, here, send).catch(e=>{
+            send({ type: 'failed', message: errorText(e) });
+            here.link.close();
+        }),
+        e=>send({ type: 'failed', message: errorText(e) }));
     listen(data=>{
-        if (data?.type === 'start')
-        {
-            serve(data, send).catch(e=>send({ type: 'failed',
-                message: errorText(e) }));
-        }
-        else if (storeRelay?.take(data))
+        if (storeRelay?.take(data))
         {
             // An answer of the store's, or a message of the run's cache.
         }
