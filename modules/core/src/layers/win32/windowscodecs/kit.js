@@ -48,9 +48,12 @@ export const E_INVALIDARG = 0x80070057 | 0;
  * @property {(call: { entry: number, args: number[], thread?: unknown }) => Promise<number>}
  *     callGuest
  * @property {() => unknown} currentThread
- * @property {(path: string) => Promise<Uint8Array | null>} readFile
- * @property {(handle: number) => Promise<Uint8Array | null>} [readHandle]
- *     a file handle's whole contents, or null for no file
+ * @property {import('../kernel32/vfs.js').NamedFiles & {
+ *     read: (node: any, offset: number, length: number)
+ *         => Uint8Array | Promise<Uint8Array> }} files
+ *     the volume, whose files the codecs read into the process or as a stream
+ * @property {(handle: number) => { path: string, node: any } | null} [fileOf]
+ *     the open file a handle names, or null for none
  * @property {(handle: number) => HeldPixels | null} [bitmapOf]  an HBITMAP's pixels, top-down
  * @property {(handle: number) => HeldPixels | null} [iconOf]  an HICON's pixels, its mask
  *     made alpha

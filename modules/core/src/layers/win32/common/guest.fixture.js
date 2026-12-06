@@ -263,9 +263,10 @@ export function readIntoPieces(held){
 }
 
 /**
- * A volume of named files that hands each only in pieces of 64 KiB and has
- * no whole read, for a test that holds a reader to never asking for a file
- * whole: the files by path, and the opens not yet closed (`opened`).
+ * A volume of named files that hands each only in pieces of 64 KiB and reads
+ * a range of at most that, for a test that holds a reader to never asking
+ * for a file whole: the files by path, and the opens not yet closed
+ * (`opened`).
  *
  * @param {Record<string, Uint8Array>} held
  */
@@ -297,5 +298,13 @@ export function piecesVolume(held){
         /** @param {object} node */
         close: node=>void opened.delete(node),
         readInto: readIntoPieces(node=>/** @type {Uint8Array} */ (of.get(node))),
+        /** @param {object} node @param {number} offset @param {number} length */
+        read: (node, offset, length)=>{
+            if (length > 0x10000)
+            {
+                throw new Error(`a read of ${length} bytes: past a piece, the file read whole`);
+            }
+            return /** @type {Uint8Array} */ (of.get(node)).slice(offset, offset + length);
+        },
     };
 }

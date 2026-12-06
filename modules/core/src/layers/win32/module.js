@@ -2990,10 +2990,8 @@ export function createWin32Module(){
                     objectAt: pointer=>bridge.interfaceObject(pointer),
                     callGuest: call=>bridge.callGuest(call),
                     currentThread: ()=>kernel.currentThread(),
-                    readFile: path=>readVolumeFile(path),
-                    readHandle: async handle=>{
-                        /** @type {{ path: string, node: any } | null} */
-                        let file;
+                    files: volume,
+                    fileOf: handle=>{
                         try
                         {
                             file = handles.resolve(handle, 'file') ?? null;
