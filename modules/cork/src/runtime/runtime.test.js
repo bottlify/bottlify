@@ -25,9 +25,16 @@ const CODE = 0x1000;
 /** A little-endian dword's bytes. @param {number} value */
 const le32 = value=>[0, 8, 16, 24].map(shift=>value >>> shift & 0xff);
 
-/** A machine of 4 MiB with cork's own layout and a runtime over it. */
-function machine(config = {}, ramSize = 4 << 20, imports = {}){
-    const layout = ownLayout({ ramSize, hashSlots: 1 << 16 });
+/**
+ * A machine of 4 MiB with cork's own layout and a runtime over it; with `stateAt`, its
+ * state and tables in its process's own range there, past the RAM.
+ *
+ * @param {object} [config] @param {number} [ramSize] @param {object} [imports]
+ * @param {number} [stateAt]
+ */
+function machine(config = {}, ramSize = 4 << 20, imports = {}, stateAt = undefined){
+    const layout = ownLayout({ ramSize, hashSlots: 1 << 16,
+        ...stateAt === undefined ? {} : { ramBase: 0, stateAt } });
     const memory = new WebAssembly.Memory({ initial: pagesFor(layout,
         tablesSize(layout) + (/** @type {any} */ (config).blockProfile ? Tables.BLOCK_PROFILE_SIZE : 0)) });
     const bytes = ()=>new Uint8Array(memory.buffer);
@@ -1193,6 +1200,67 @@ test('a batch module read in place is compiled inside the read: its bytes overwr
     const exit = second.runtime.run(second.runtime.entryOf(CODE), 1_000_000);
     assert.equal(exit.kind, 'halt', 'the stored module runs');
     assert.equal(second.reg(1), 0);
+});
+
+// Every process under the MMU has its own range, elsewhere than 0: its batch modules were
+// moved there in a copy of each, one a compile, as the store's bytes are read by others too.
+test('a process whose range lies elsewhere compiles a stored batch module from the store\'s own '
+    + 'bytes, and processes at other places share the compiled module', async()=>{
+    const { memoryTranslationStore } = await import('./cache.js');
+    const settle = ()=>new Promise(resolve=>setTimeout(resolve, 0));
+    const kept = memoryTranslationStore();
+    /** @type {Uint8Array[]} */
+    const lent = [];
+    const store = { ...kept,
+        withRecord: (/** @type {string} */ key, /** @type {(record: Uint8Array) => any} */ read)=>
+            kept.withRecord?.(key, record=>{
+                lent.push(record);
+                return read(record);
+            }) ?? null };
+    /** @param {any} given @param {number} stateAt */
+    const run = async(given, stateAt)=>{
+        const m = machine({ store: given, bundleId: 'test' }, 4 << 20, {}, stateAt);
+        m.write(CODE, COUNTDOWN);
+        m.setReg(4, 0x80000);
+        m.runtime.noteHot(CODE);
+        await m.runtime.translatePending();
+        await settle();
+        await settle();
+        const exit = m.runtime.run(m.runtime.entryOf(CODE), 1_000_000);
+        assert.equal(exit.kind, 'halt', `at 0x${stateAt.toString(16)}: runs`);
+        assert.equal(m.reg(1), 0);
+        return m.runtime.diagnostics();
+    };
+    await run(kept, 0x500000);
+    /** @type {any[]} */
+    const compiled = [];
+    const { Module, compile } = WebAssembly;
+    WebAssembly.Module = /** @type {any} */ (new Proxy(Module, { construct(target, args){
+        compiled.push(args[0]);
+        return Reflect.construct(target, args);
+    } }));
+    WebAssembly.compile = bytes=>{
+        compiled.push(bytes);
+        return compile(bytes);
+    };
+    try
+    {
+        const second = await run(store, 0x600000);
+        assert.equal(second.cacheHits, 1, 'from the store');
+        assert.equal(lent.length, 1, 'read in place');
+        const record = lent[0];
+        const inPlace = compiled.filter(bytes=>bytes.buffer === record.buffer);
+        assert.equal(inPlace.length, 1, 'compiled where the store keeps it');
+        assert.deepEqual(compiled.filter(bytes=>bytes.buffer !== record.buffer
+            && bytes.length === inPlace[0].length), [], 'no copy of it made');
+        const third = await run(store, 0x700000);
+        assert.equal(third.sharedModules, 1, 'the compiled module shared at another place');
+    }
+    finally
+    {
+        WebAssembly.Module = Module;
+        WebAssembly.compile = compile;
+    }
 });
 
 test('a runtime sharing a store instantiates the batch modules another compiled, and runs them '

@@ -33,7 +33,7 @@
 import { LONG_WIDE, registerLocal } from './width.js';
 import { CF, ZF } from '../decode/table.js';
 import { EMPTY } from '../wasm/encoder.js';
-import { lockWordAt } from './bases.js';
+import { baseOf, lockWordAt } from './bases.js';
 import { I32, Kind } from './flags.js';
 import { Local } from './region.js';
 import { checkAccess, noteStore, ramAt, windowAddress } from './memory.js';
@@ -138,11 +138,13 @@ export function lockHeld(e, body){
         return;
     }
     e.openLoop('lockWord');
-    b.i32const(at).i32const(0).i32const(1).atomic('cmpxchg_i32');
+    const taken = baseOf(b, at);
+    b.i32const(0).i32const(1).atomic('cmpxchg_i32', { offset: taken });
     b.brIf(e.depthOf('lockWord'));
     e.close();
     body();
-    b.i32const(at).i32const(0).atomic('store_i32');
+    const given = baseOf(b, at);
+    b.i32const(0).atomic('store_i32', { offset: given });
 }
 
 /**

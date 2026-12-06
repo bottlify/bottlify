@@ -947,10 +947,10 @@ const RANGE_FIELDS = Object.freeze(['tables', 'wrap', 'lockWord', 'far', 'pageFl
 /**
  * The layout a process's translations are made for: `layout` with its process's range
  * (`place`) moved `by` towards 0 - the whole way unless told - and marked `placed`. A
- * translation made for it writes each address in the range as one to be moved
- * (`emit/bases.js`), and is moved where the range lies as it is loaded (`withRangeAt`):
- * its bytes, its key and its kept functions are the same wherever the process's range
- * lies, in any run. A layout with no range is given back as it is.
+ * translation made for it writes each address in the range from the range's place, which
+ * its instance is given (`emit/bases.js`, `RANGE_IMPORT`): its bytes, its key, its kept
+ * functions and its compiled module are the same wherever the process's range lies, in
+ * any run. A layout with no range is given back as it is.
  *
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  * @param {number} [by]  a test's, to make one marked but where it is (0)

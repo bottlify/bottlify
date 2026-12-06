@@ -29,6 +29,7 @@ import { openLink } from '@bottlify/cellar';
 import { joinedId, openGuestPages } from '../system/guest-memory.js';
 import { remoteSystem } from '../system-link.js';
 import { remoteStore } from '../layers/cpu/internal/store-link.js';
+import { recordsIn } from '../layers/cpu/internal/translation-store.js';
 import { ringPacing } from './ring-pacing.js';
 import { traceOpfsRejections } from './opfs-trace.js';
 import { portEnd } from '../layers/graphics/remote/connect.js';
@@ -150,9 +151,10 @@ export const plainOf = (read, failed = ()=>null)=>{
  *     display?: MessagePort | null, options: any, run?: any,
  *     windowCells?: Int32Array | null, memories?: any[],
  *     runMemory?: { memory: WebAssembly.Memory, bytes: number } | null,
- *     cache: import('../layers/cache/module.js').Joined }} start
+ *     records?: string | null, cache: import('../layers/cache/module.js').Joined }} start
  *     `memories`: the run's memories of gone processes (`SpareMemory`) the
- *     process takes from, and puts its own back into as it goes
+ *     process takes from, and puts its own back into as it goes; `records`: where the
+ *     run's translation store keeps its records in the run's cache, read here in place
  * @returns {Promise<{ code: number, diagnostics: any, systemLibraries: any,
  *     journal?: { time: number, text: string }[] | null }>} its exit
  *     code, its layers' diagnostics as it ended and the system libraries it knew, as
@@ -160,7 +162,7 @@ export const plainOf = (read, failed = ()=>null)=>{
  */
 export async function serveProcess(start){
     const { end, volume, graphics, display, options, run, windowCells = null,
-        memories = [], cache, runMemory = null } = start;
+        memories = [], cache, runMemory = null, records = null } = start;
     /** @type {Record<string, Record<string, (...args: any[]) => any>>} */
     const handlers = {};
     const link = openLink(end, handlers);
@@ -343,7 +345,8 @@ export async function serveProcess(start){
                 store: options.cork?.config?.store === 'run'
                     ? remoteStore({ ask: (method, args)=>ask('store', method, args),
                         call: (method, args)=>link.call('store', method, args),
-                        post: toRun ?? undefined })
+                        post: toRun ?? undefined }, undefined,
+                    records ? recordsIn(cacheReader, records) : null)
                     : options.cork?.config?.store,
                 doorbell: { posted, bell: link.bell.memory } } },
             pacing: ringPacing({ inbound: { bell: link.bell, drain: link.pump },

@@ -12,8 +12,9 @@
  */
 
 import { formRegion } from '../region.js';
-import { ModuleBuilder, withRangeAt } from '../wasm/encoder.js';
+import { ModuleBuilder, RANGE_IMPORT } from '../wasm/encoder.js';
 import { features } from '../wasm/features.js';
+import { widthOf } from '../emit/width.js';
 import {
     TIER_SLOT, emitRegion, enterRegion, finishModule, prepareModule, mathImports,
 } from '../emit/region.js';
@@ -72,10 +73,18 @@ export function createTestMachine(given = {}){
     const layout = executor === 0 ? first
         : executorLayout(first, firstPages * PAGE + (executor - 1) * executorBytes(first),
             executor);
-    // What regions are translated for, and the two globals that place them here.
-    const emitLayout = placedLayout(shared ? sharedLayout(first) : layout);
-    const bases = shared ? Object.fromEntries(Object.entries(basesOf(layout)).map(([name, value])=>
-        [name, new WebAssembly.Global({ value: 'i32', mutable: false }, value)])) : {};
+    // What regions are translated for, and the globals that place them here: the range's
+    // place, and the two bases of a shared layout.
+    const translatedFor = shared ? sharedLayout(first) : layout;
+    const emitLayout = placedLayout(translatedFor);
+    /** @param {number} value */
+    const constant = value=>new WebAssembly.Global({ value: 'i32', mutable: false }, value);
+    const bases = {
+        ...emitLayout.placed === true
+            ? { [RANGE_IMPORT.field]: constant(translatedFor.place ?? 0) } : {},
+        ...shared ? Object.fromEntries(Object.entries(basesOf(layout)).map(([name, value])=>
+            [name, constant(value)])) : {},
+    };
     const memory = new WebAssembly.Memory({
         initial: firstPages + executor * executorBytes(first) / PAGE });
     const pages = createPageTable(memory, layout);
@@ -100,6 +109,9 @@ export function createTestMachine(given = {}){
     const view = ()=>new DataView(memory.buffer);
     const bytes = ()=>new Uint8Array(memory.buffer);
     const found = { ...features(), ...given.features };
+    // Where the range lies, where the regions carry it as their last parameter.
+    const rangeParam = widthOf(emitLayout, found).range === undefined ? undefined
+        : translatedFor.place ?? 0;
     // The function table and the entry hash a runtime keeps, so a program
     // run through `runProgram` transfers between its regions as the
     // runtime's would.
@@ -208,8 +220,7 @@ export function createTestMachine(given = {}){
             finishModule(context, [translation.functionIndex]);
             m.exportFunction('region', translation.functionIndex);
             const built = m.toBytes();
-            const compiled = withRangeAt(built, rangeAt ?? 0,
-                moved=>new WebAssembly.Module(moved)); // throws with the engine's message
+            const compiled = new WebAssembly.Module(built); // throws with the engine's message
             const instance = new WebAssembly.Instance(compiled, {
                 env: {
                     memory, ...mathImports(), ...helperImports(), ...(table ? { table } : {}),
@@ -262,7 +273,7 @@ export function createTestMachine(given = {}){
                     {
                         throw new Error(`no block starts at 0x${eip.toString(16)}`);
                     }
-                    const code = enterRegion(run, label, budget, view(), layout) >>> 0;
+                    const code = enterRegion(run, label, budget, view(), layout, rangeParam) >>> 0;
                     return { kind: code & 0xff, vector: code >>> 8 };
                 },
             };

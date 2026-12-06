@@ -11,7 +11,7 @@ import { formRegion } from '../region.js';
 import { emitBatch, relinkBatch } from './emit-built.js';
 import { keptEmitCache } from './kept.js';
 import { ownLayout, placedLayout, sharedLayout } from './layout.js';
-import { placesOf } from '../wasm/encoder.js';
+import { RANGE_IMPORT } from '../wasm/encoder.js';
 
 const FEATURES = { simd: true, tailCalls: true, defaultNaNNegative: false };
 const OPTIONS = { hash: true, place: true, trapPort: 0xb077, profileCalls: true };
@@ -292,10 +292,10 @@ test('a relink formed where the pages lie in the guest\'s memory makes the modul
     }
 });
 
-// A process's translations are made for its range at 0 and moved where it lies as they
-// are loaded (`placedLayout`): the layout, the bytes and the kept functions, places
-// included, are the same wherever the run put the range. That every address of the range
-// is moved is the corpus's to judge (`emit/corpus-placed.itest.js`).
+// A process's translations are made for its range at 0, its instances given where it lies
+// (`placedLayout`): the layout, the bytes and the kept functions are the same wherever the
+// run put the range. That every address of the range reads its place is the corpus's to
+// judge (`emit/corpus-placed.itest.js`).
 test('the translation of a process and its kept functions are the same wherever its range lies',
     ()=>{
         /** A process's layouts with its range at `stateAt`: one executor's, several's shared.
@@ -312,14 +312,18 @@ test('the translation of a process and its kept functions are the same wherever 
             const there = placedLayout(elsewhere[k]);
             assert.equal(placed.id, there.id, 'one layout');
             const made = relinkBatch(relink, placed, FEATURES, OPTIONS).module;
-            assert.ok(placesOf(made).length > 0, 'addresses to move');
+            assert.deepEqual(WebAssembly.Module.imports(new WebAssembly.Module(
+                /** @type {Uint8Array<ArrayBuffer>} */ (made)))
+                .find(one=>one.kind === 'global'),
+            { module: RANGE_IMPORT.module, name: RANGE_IMPORT.field, kind: 'global' },
+            'its first global where the range lies');
             assert.deepEqual(relinkBatch(relink, there, FEATURES, OPTIONS).module, made);
             const cache = roomyCache();
             relinkBatch(relink, placed, FEATURES, OPTIONS, cache);
             const kept = relinkBatch(again, there, FEATURES, OPTIONS, cache);
             assert.equal(cache.hits, 20, 'kept where the range lay elsewhere');
             assert.deepEqual(kept.module, relinkBatch(again, there, FEATURES, OPTIONS).module,
-                'their places kept with them');
+                'kept as made');
         });
     });
 

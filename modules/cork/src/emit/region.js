@@ -61,8 +61,8 @@ import {
 } from './memory.js';
 import { importHelpers } from './helpers.js';
 import { LONG_SCRATCH, WIDTH_32, registerLocal, widthOf } from './width.js';
-import { atState, atTables, importBases, intoState, intoTables, mmuAt, offsetPast, pageFlagsAt,
-    usedAt } from './bases.js';
+import { atState, atTables, baseOf, importBases, intoState, intoTables, mmuAt, offsetPast,
+    pageFlagsAt, usedAt } from './bases.js';
 import { Mechanism, STACK_SLACK, Tables, blockProfileAt, blockSlot, hashSlotsOf, mechanismAt,
     mmuAt as mmuFrom, tablesSize, transferTargetAt, usedSlot }
     from '../runtime/layout.js';
@@ -104,9 +104,11 @@ const MATH_IMPORTS = Object.freeze([
  * @param {number} label @param {number} budget
  * @param {DataView} view  over the memory the state block is in
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @param {number} [range]  where the process's range lies, for regions whose last parameter
+ *     carries it (`Width.range`) in place of ebx
  * @returns {number} the exit code
  */
-export function enterRegion(fn, label, budget, view, layout){
+export function enterRegion(fn, label, budget, view, layout, range = undefined){
     // The reads are written out rather than put in helpers: a helper's
     // closures would be most of the garbage a call into a page left to the
     // interpreter makes, entered again once per call.
@@ -124,7 +126,7 @@ export function enterRegion(fn, label, budget, view, layout){
     }
     return fn(label, budget,
         view.getInt32(regs, true), view.getInt32(regs + 4, true),
-        view.getInt32(regs + 8, true), view.getInt32(regs + 12, true));
+        view.getInt32(regs + 8, true), range ?? view.getInt32(regs + 12, true));
 }
 
 /** The import object entries for `MATH_IMPORTS`. */
@@ -304,8 +306,6 @@ const BLOCK_MARK_AT = 1020;
  * @param {number} index @param {number} copy
  */
 const blockMark = (index, copy)=>(0x6b5a0000 | (copy & 0xf) << 12 | index & 0xfff) >>> 0;
-/** The registers among the parameters: eax, ecx, edx, ebx. */
-const CARRIED_REGS = STATE_PARAMS - 2;
 /**
  * A region's record fields as the state block keeps them between regions:
  * each local, its offset in the record (`recordOffsets`) and whether long
@@ -468,7 +468,7 @@ export function prepareModule(m, layout, features, memory = {},
         crossTailCalls = true,
         callDepth = CallStack.LIMIT } = {})
 {
-    const width = widthOf(layout);
+    const width = widthOf(layout, features);
     // A region keeps the record between regions and takes the registers a
     // transfer carries as parameters: a layout with no place for the record
     // has none of the state a region leaves in the block.
@@ -542,7 +542,8 @@ export function prepareModule(m, layout, features, memory = {},
         math[name] = m.importFunction('env', name, types[name] ?? unary);
     }
     const regionType = m.type({
-        params: [ValType.i32, ValType.i32, ...width.carried.map(()=>width.regType)],
+        params: [ValType.i32, ValType.i32, ...width.carried.map(()=>width.regType),
+            ...width.range === undefined ? [] : [ValType.i32]],
         results: [ValType.i32],
     });
     // The helpers are one shared module every region imports, rather than a
@@ -698,6 +699,7 @@ export function finishModule(context, functions){
     const key = STATE_PARAMS + 2;
     const hashBase = layout.tables + Tables.HASH;
     const b = new Body();
+    b.range = context.width.range ?? -1;
     const pass = ()=>{
         for (let local = 0; local < STATE_PARAMS; local++)
         {
@@ -949,10 +951,9 @@ function emptyReturn(context, b, slotAt, code){
     // The low six bits are the dwords popped plus one: the return address's and the rest.
     atState(context, b).localGet(esp).localGet(code).i32const(63).op(I32.and).i32const(2)
         .op(I32.shl).op(I32.add).store('i32', { offset: layout.regs + 16 });
-    for (let r = 0; r < CARRIED_REGS; r++)
-    {
-        atState(context, b).localGet(Local.reg + r).store('i32', { offset: layout.regs + r * 4 });
-    }
+    context.width.carried.forEach((r, i)=>{
+        atState(context, b).localGet(Local.reg + i).store('i32', { offset: layout.regs + r * 4 });
+    });
     atState(context, b).localGet(Local.budget).localGet(code).i32const(6).op(I32.shrU)
         .i32const(1).op(I32.add).op(I32.sub)
         .store('i32', { offset: layout.regs + CallStack.BUDGET });
@@ -1031,6 +1032,10 @@ function addResume(m, layout, bases, materialise, transfer, width = WIDTH_32){
     for (const r of width.carried)
     {
         atState(bases, b).load(value, { offset: layout.regs + r * width.slot });
+    }
+    if (width.range !== undefined)
+    {
+        b.rangeAt();
     }
     b.returnCall(transfer);
     b.end();
@@ -1272,6 +1277,7 @@ export class RegionEmitter {
             scratch: (type, second = 0)=>emitter.lazyLocal(type, second ? 'second' : 'scratch'),
             armed: -1 };
         this.b.frames = this.frames;
+        this.b.range = this.width.range ?? -1;
         /** Each access group's frame delta local (`frameDelta`). @type {Map<object, number>} */
         this.frameDeltas = new Map();
         /** The stack's delta local (`stackDelta`), -1 until made. */
@@ -2120,8 +2126,10 @@ export class RegionEmitter {
         // The region entered: the store keeps only the regions a run entered
         // (`Tables.USED`). Read first, so a hot entry writes nothing.
         const used = offsetPast(usedAt(this.layout), usedSlot(this.region.entry));
-        this.b.i32const(used).load('i32_8u').op(0x45 /* i32.eqz */).if(EMPTY)
-            .i32const(used).i32const(1).store('i32_8').end();
+        const { b } = this;
+        b.load('i32_8u', { offset: baseOf(b, used) }).op(0x45 /* i32.eqz */).if(EMPTY);
+        const at = baseOf(b, used);
+        b.i32const(1).store('i32_8', { offset: at }).end();
         this.b.i32const(1).globalSet(this.context.entered);
         this.loadState(true);
         this.resetRun(true);
@@ -2565,6 +2573,7 @@ export class RegionEmitter {
         const b = this.b = new Body(1024);
         b.guest = this.guest;
         b.frames = this.frames;
+        b.range = this.width.range ?? -1;
         const places = new Array(this.deferred.length * 3);
         let placed = places.length;
         /** @param {number} at @param {number} start */

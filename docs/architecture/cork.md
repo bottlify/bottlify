@@ -42,8 +42,8 @@ each is handed out, so what the program is given reads as in a new memory
 (program address `a` at offset `a`, the state block with the registers, 512 bytes, in the
 program's first 64 KiB, which a Windows program never maps, on pages that fault the program's
 stores - in a space larger than the RAM, past the RAM before the tables, the process's own
-range (`stateAt`), translated for the range at 0 and moved where it lies as a module is
-loaded, so a translation is stored and found wherever a run puts the range - and cork's tables
+range (`stateAt`), translated for the range at 0 with its place given to each instance, so a
+translation is stored, found and compiled once wherever a run puts the range - and cork's tables
 with one flag byte per 4 KiB page) is in
 [cork's README](../cork/how-it-works.md). With several executors, each further one
 has a state page and tables of its own (`executorLayout`), while the program's memory is

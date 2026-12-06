@@ -96,8 +96,8 @@ export function regionsIn(module){
  */
 export function createStore(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { atRange, cacheVersion, emitLayout, entries, formHere, found, leaveOut, profiling,
-        guestBytes, layout, rangeAt, read, settings, sharedMemory, view
+    const { cacheVersion, emitLayout, entries, formHere, found, leaveOut, profiling,
+        guestBytes, layout, read, settings, sharedMemory, view
     } = /** @type {import('./state.js').Base} */ (state);
     /**
      * The regions this run took from the store, by store key: their entries, whose byte
@@ -747,8 +747,8 @@ export function createStore(state){
     };
     /**
      * A batch module compiled from its record where the store keeps it, inside the
-     * read (`withRecord`): the bytes are not the runtime's past it. Others read them
-     * there too, so one moved to this process's range (`atRange`) is moved in a copy.
+     * read (`withRecord`): the bytes are not the runtime's past it, and are compiled as
+     * they lie, whatever process's range they serve (`RANGE_IMPORT`).
      * Where the work here is bounded (`holding`) it is compiled off this thread a share
      * at a call (`compileOn`), read again as its compile starts: the engine copies the
      * bytes as it is asked. Null where the engine refuses it.
@@ -757,15 +757,13 @@ export function createStore(state){
      * @returns {WebAssembly.Module | import('./state.js').Compiling | null}
      */
     const compileStored = (store, key, module)=>{
-        /** @param {Uint8Array} bytes */
-        const moved = bytes=>(rangeAt === 0 ? bytes : bytes.slice());
         if (rt.holding())
         {
             return { length: module.length, start: async()=>{
                 const compiling = await store.withRecord(key, (/** @type {Uint8Array} */ record)=>{
                     const bytes = moduleIn(record);
                     return bytes === null ? null
-                        : atRange(moved(bytes), one=>WebAssembly.compile(one));
+                        : WebAssembly.compile(/** @type {Uint8Array<ArrayBuffer>} */ (bytes));
                 });
                 if (compiling === null)
                 {
@@ -776,7 +774,7 @@ export function createStore(state){
         }
         try
         {
-            const compiled = atRange(moved(module), one=>new WebAssembly.Module(one));
+            const compiled = new WebAssembly.Module(/** @type {Uint8Array<ArrayBuffer>} */ (module));
             rt.compiledBytes.set(compiled, module.length);
             rt.share(key, compiled, module.length);
             return compiled;

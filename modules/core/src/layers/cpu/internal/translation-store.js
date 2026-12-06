@@ -44,6 +44,7 @@ import { forgetLater } from '../../cache/store.js';
  */
 /**
  * @typedef {TranslationStore & {
+ *     records: string,
  *     flush: () => Promise<void>, close: () => Promise<void>, prepare: () => Promise<void>,
  *     getNow: (key: string) => Uint8Array | null | undefined,
  *     withRecord: NonNullable<TranslationStore['withRecord']>,
@@ -96,6 +97,85 @@ const NAMES_MS = 2000;
 /** The names of a bundle's records in the run's cache. @param {string} name */
 export const recordsPrefixOf = name=>`${RECORDS}/${name.replace(/[^A-Za-z0-9._-]/g, '_')
     || 'bundle'}/`;
+
+/**
+ * `read`'s answer for a body's record: a record stored as it is is the body's
+ * bytes (`lent`), one compressed is inflated.
+ *
+ * @template T @param {(record: Uint8Array, lent: boolean) => T} read
+ * @returns {(body: Uint8Array) => T | typeof UNREAD}
+ */
+const unframed = read=>body=>{
+    const record = unframe(body);
+    return record === null ? UNREAD : read(record, body[0] === 0);
+};
+
+/** A record's bytes, the caller's own: one lent by its body is copied out.
+ * @param {Uint8Array} record @param {boolean} lent */
+const own = (record, lent)=>(lent ? record.slice() : record);
+
+/**
+ * A body's record laid where `fill` gives room for it, inflated straight there
+ * where it is compressed; `fill`'s answer.
+ *
+ * @param {(length: number, write: (into: Uint8Array) => void) => boolean} fill
+ * @returns {(body: Uint8Array) => boolean | typeof UNREAD}
+ */
+const laidBy = fill=>body=>{
+    const length = compressedLength(body);
+    if (length < 0)
+    {
+        // Stored as it is (or compressed with no length): copied from the body.
+        const record = unframe(body);
+        return record === null ? UNREAD : fill(record.length, into=>into.set(record));
+    }
+    let unread = false;
+    try
+    {
+        return fill(length, into=>{
+            try
+            {
+                inflateInto(body, into);
+            }
+            catch (e){
+                unread = true;
+                throw e;
+            }
+        });
+    }
+    catch (e){
+        if (!unread)
+        {
+            throw e;
+        }
+        return UNREAD;
+    }
+};
+
+/**
+ * A store's records read in place from another thread's reader of the run's cache (a
+ * process in a worker of its own): a lookup asks the store's thread nothing, a cold
+ * record raised by the reader's keeper. Only reads: a body that does not read as a
+ * record is a miss here, let go of by the store's own lookup.
+ *
+ * @param {import('@bottlify/cellar').Reader} reader
+ * @param {string} prefix  the store's (`records`)
+ */
+export function recordsIn(reader, prefix){
+    /** @template T @param {string} key @param {(body: Uint8Array) => T | typeof UNREAD} take */
+    const lookup = (key, take)=>{
+        const got = reader.with(`${prefix}${fileNameOf(key)}`, take, { wait: true });
+        return got === undefined || got === UNREAD ? null : /** @type {T} */ (got);
+    };
+    return {
+        /** @param {string} key */
+        getNow: key=>lookup(key, unframed(own)),
+        /** @template T @param {string} key @param {(record: Uint8Array) => T} read */
+        withRecord: (key, read)=>lookup(key, unframed(read)),
+        /** @param {string} key @param {(length: number, write: (into: Uint8Array) => void) => boolean} fill */
+        layRecord: (key, fill)=>lookup(key, laidBy(fill)),
+    };
+}
 
 /**
  * A translation store whose records are bodies of the run's cache.
@@ -312,59 +392,9 @@ export function createCacheTranslationStore(home, name){
             return null;
         }
     };
-    /**
-     * `read`'s answer for a body's record: a record stored as it is is the body's
-     * bytes (`lent`), one compressed is inflated.
-     *
-     * @template T @param {(record: Uint8Array, lent: boolean) => T} read
-     * @returns {(body: Uint8Array) => T | typeof UNREAD}
-     */
-    const unframed = read=>body=>{
-        const record = unframe(body);
-        return record === null ? UNREAD : read(record, body[0] === 0);
-    };
-    /** A record's bytes, the caller's own: one lent by its body is copied out.
-     * @param {Uint8Array} record @param {boolean} lent */
-    const own = (record, lent)=>(lent ? record.slice() : record);
-    /**
-     * A body's record laid where `fill` gives room for it, inflated straight there
-     * where it is compressed; `fill`'s answer.
-     *
-     * @param {(length: number, write: (into: Uint8Array) => void) => boolean} fill
-     * @returns {(body: Uint8Array) => boolean | typeof UNREAD}
-     */
-    const laidBy = fill=>body=>{
-        const length = compressedLength(body);
-        if (length < 0)
-        {
-            // Stored as it is (or compressed with no length): copied from the body.
-            const record = unframe(body);
-            return record === null ? UNREAD : fill(record.length, into=>into.set(record));
-        }
-        let unread = false;
-        try
-        {
-            return fill(length, into=>{
-                try
-                {
-                    inflateInto(body, into);
-                }
-                catch (e){
-                    unread = true;
-                    throw e;
-                }
-            });
-        }
-        catch (e){
-            if (!unread)
-            {
-                throw e;
-            }
-            return UNREAD;
-        }
-    };
-
     return {
+        /** The names its records lie under in the run's cache (`recordsIn`). */
+        records: prefix,
         async get(key){
             await seeding;
             return lookup(key, unframed(own));

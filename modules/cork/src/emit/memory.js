@@ -32,7 +32,7 @@ import { FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED }
     from '@bottlify/cellar';
 import { I32, I64 } from './flags.js';
 import { Exit, Local } from './region.js';
-import { atTables, codeRangesAt, mmuAt, offsetPast, pageFlagsAt } from './bases.js';
+import { atTables, codeRangesAt, intoRange, mmuAt, offsetPast, pageFlagsAt } from './bases.js';
 
 /** @typedef {import('./region.js').RegionEmitter} E */
 
@@ -573,9 +573,11 @@ export function addCodeHitHelper(m, layout, shared = false){
     {
         b.block(EMPTY);
         b.loop(EMPTY);
-        b.localGet(1).localGet(3);
+        b.localGet(1);
+        const at = intoRange(b, flags);
+        b.localGet(3);
         marked();
-        b.atomic('cmpxchg_i32_8', { offset: flags }).localTee(2);
+        b.atomic('cmpxchg_i32_8', { offset: at }).localTee(2);
         b.localGet(3).op(I32.eq).brIf(1);
         // Changed under it: tried again while still watched.
         b.localGet(2).localTee(3).i32const(PageFlag.WATCH).op(I32.and).op(I32.eqz).brIf(1);
@@ -586,8 +588,9 @@ export function addCodeHitHelper(m, layout, shared = false){
     else
     {
         b.localGet(1);
+        const at = intoRange(b, flags);
         marked();
-        b.store('i32_8', { offset: flags });
+        b.store('i32_8', { offset: at });
     }
     b.end();
     b.localGet(3).i32const(PageFlag.HAS_CODE).op(I32.and);
