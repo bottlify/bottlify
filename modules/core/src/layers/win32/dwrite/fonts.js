@@ -101,6 +101,7 @@ export function localized(names, ids){
  * @property {number} loader       the loader's pointer, 0 for the local file loader
  * @property {string | null} path  the local file's path
  * @property {Uint8Array | null} bytes
+ * @property {number} holders     the objects that read it (`hold` in functions.js)
  * @property {ReturnType<typeof import('./system.js').createSystemFace> | null} system
  */
 

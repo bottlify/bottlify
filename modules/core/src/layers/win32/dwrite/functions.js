@@ -255,11 +255,49 @@ export function createDwriteFunctions(host){
         if (!file)
         {
             const path = loader === 0 ? fromLocalKey(key).path : null;
-            file = { id, key, loader, path, bytes: null,
+            file = { id, key, loader, path, bytes: null, holders: 0,
                 system: path === null ? null : systemFace(path) };
             files.set(id, file);
         }
         return file;
+    };
+
+    /**
+     * A file record taken by an object that reads it: a file, a stream, a
+     * face, a collection. When the last lets go the record goes, and with it
+     * its faces and the heap blocks of its bytes and its key, as DirectWrite
+     * lets go of a file no object references.
+     *
+     * @param {import('./fonts.js').FileRef} file
+     */
+    const hold = file=>{
+        file.holders++;
+    };
+    /** @param {import('./fonts.js').FileRef} file */
+    const letGo = file=>{
+        if (--file.holders > 0)
+        {
+            return;
+        }
+        files.delete(file.id);
+        for (const [id, face] of faceData)
+        {
+            if (face.file === file)
+            {
+                faceData.delete(id);
+            }
+        }
+        // A system face's bytes are every record's of its path, and stay.
+        for (const bytes of file.bytes && !file.system ? [file.bytes, file.key] : [file.key])
+        {
+            const at = guestCopies.get(bytes);
+            if (at !== undefined)
+            {
+                guestCopies.delete(bytes);
+                host.heap.free(at);
+            }
+        }
+        file.bytes = null;
     };
 
     /**
@@ -476,7 +514,8 @@ export function createDwriteFunctions(host){
         {
             return DWRITE_E_FILENOTFOUND;
         }
-        return give(out, newStream(data, fromLocalKey(key).modified), IID.FONT_FILE_STREAM);
+        return give(out, newStream(file, data, fromLocalKey(key).modified),
+            IID.FONT_FILE_STREAM);
     };
     /** @type {ComMethod[]} */
     const loaderMethods = [
@@ -527,12 +566,15 @@ export function createDwriteFunctions(host){
         interfaces: [descriptors.localLoader, descriptors.fileLoader], state: null });
 
     /**
-     * IDWriteFontFileStream over bytes, kept in guest memory while it lives.
+     * IDWriteFontFileStream over a file's bytes, which it holds while it lives.
      *
-     * @param {Uint8Array} data @param {bigint} modified
+     * @param {import('./fonts.js').FileRef} file @param {Uint8Array} data
+     * @param {bigint} modified
      */
-    const newStream = (data, modified)=>newObject([descriptors.stream], { data, at: 0,
-        modified }, ()=>{});
+    const newStream = (file, data, modified)=>{
+        hold(file);
+        return newObject([descriptors.stream], { data, at: 0, modified }, ()=>letGo(file));
+    };
     descriptors.stream = { id: IID.FONT_FILE_STREAM, methods: [
         { sig: 'HRESULT ReadFileFragment(void const **start, UINT64 offset, UINT64 size, '
               + 'void **context)',
@@ -568,7 +610,10 @@ export function createDwriteFunctions(host){
      *
      * @param {import('./fonts.js').FileRef} file
      */
-    const newFile = file=>newObject([descriptors.file], { file, key: inGuest(file.key) });
+    const newFile = file=>{
+        hold(file);
+        return newObject([descriptors.file], { file, key: inGuest(file.key) }, ()=>letGo(file));
+    };
     // A file holds no reference of its loader's: the factory's registration
     // holds it, and a program's AddRef and Release cannot be called from a
     // Release, which is where a file's would go.
@@ -663,10 +708,12 @@ export function createDwriteFunctions(host){
             return alive;
         }
         factory.addRef();
+        hold(face.file);
         const object = newObject([descriptors.face], { face, factory, fileObject: null },
             ()=>{
                 cache.delete(face);
                 object.state.fileObject?.release();
+                letGo(face.file);
                 factory.release();
             });
         cache.set(face, object);
@@ -821,7 +868,7 @@ export function createDwriteFunctions(host){
             const at = inGuest(face.bytes) + table.byteOffset - face.bytes.byteOffset;
             guest.setPtr(dataAt, at);
             guest.set32(sizeAt, table.length);
-            // The whole file stays in memory while the face lives: nothing to release.
+            // The whole file stays in the heap while the face holds it: nothing to release.
             guest.setPtr(contextAt, 0);
             guest.set32s(existsAt, [1]);
             return S_OK;
@@ -920,6 +967,8 @@ export function createDwriteFunctions(host){
         systemFamilies = SYSTEM_FAMILIES.map(family=>({ names: [['en-us', family.name]],
             fonts: family.fonts.map(font=>{
                 const file = fileRef(0, localKey(font.path, host.modified?.(font.path) ?? 0n));
+                // The system collection's files stay as long as the process.
+                hold(file);
                 /** @type {import('./fonts.js').Face | null} */
                 let face = null;
                 return { file, index: 0, simulations: 0, weight: font.weight, stretch: 5,
@@ -933,12 +982,13 @@ export function createDwriteFunctions(host){
     };
 
     /**
-     * IDWriteFontCollection over families.
+     * IDWriteFontCollection over families, holding the files a program's
+     * collection was read from.
      *
      * @param {any} factory @param {import('./fonts.js').FamilyEntry[]} families
-     * @param {boolean} system
+     * @param {boolean} system @param {Iterable<import('./fonts.js').FileRef>} [held]
      */
-    const newCollection = (factory, families, system)=>{
+    const newCollection = (factory, families, system, held = [])=>{
         // The system collection holds its factory; one a program loads does not.
         if (system)
         {
@@ -955,6 +1005,10 @@ export function createDwriteFunctions(host){
                 if (system)
                 {
                     factory.release();
+                }
+                for (const file of held)
+                {
+                    letGo(file);
                 }
             });
         return collection;
@@ -1461,6 +1515,9 @@ export function createDwriteFunctions(host){
             const current = cell + guest.pointerSize;
             /** @type {import('./fonts.js').Face[]} */
             const faces = [];
+            /** The files read, held from the program's release of them to the collection's. */
+            /** @type {Set<import('./fonts.js').FileRef>} */
+            const held = new Set();
             try
             {
                 // IDWriteFontCollectionLoader::CreateEnumeratorFromKey(factory, key, size, &e).
@@ -1492,6 +1549,11 @@ export function createDwriteFunctions(host){
                             + ' program made itself is left out: only files the factory made'
                             + ' are read', 'loss');
                     }
+                    if (file && !held.has(file))
+                    {
+                        hold(file);
+                        held.add(file);
+                    }
                     const data = file ? await bytesOf(file, thread) : null;
                     if (data)
                     {
@@ -1514,11 +1576,16 @@ export function createDwriteFunctions(host){
                 }
                 await method(thread, enumerator, 2, []);
             }
+            catch (e){
+                held.forEach(letGo);
+                throw e;
+            }
             finally
             {
                 host.heap.free(cell);
             }
-            return give(out, newCollection(o, familiesOf(faces), false), IID.FONT_COLLECTION);
+            return give(out, newCollection(o, familiesOf(faces), false, held),
+                IID.FONT_COLLECTION);
         } },
         { sig: 'HRESULT RegisterFontCollectionLoader(IDWriteFontCollectionLoader*)',
             name: 'RegisterFontCollectionLoader', argBytes: bytes(1), invoke: (o, [loader])=>

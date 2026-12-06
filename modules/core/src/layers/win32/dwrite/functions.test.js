@@ -15,6 +15,7 @@ import { argBytesOf } from '../../../system/signature.js';
 const S_OK = 0;
 const E_INVALIDARG = 0x80070057;
 const E_NOINTERFACE = 0x80004002;
+const E_OUTOFMEMORY = 0x8007000e;
 const E_NOT_SUFFICIENT_BUFFER = 0x8007007a;
 const DWRITE_E_NOFONT = 0x88985002;
 const DWRITE_E_FILENOTFOUND = 0x88985003;
@@ -28,7 +29,7 @@ const IID_RENDERING_PARAMS = '{2F0DA53A-2ADD-47CD-82EE-D9EC34688E75}';
  * program's own COM objects as tables of JS functions, at the process's width.
  *
  * @param {{ measure?: any, files?: Record<string, Uint8Array>, pointerSize?: 4 | 8,
- *     base?: number }} [options]
+ *     base?: number, room?: number }} [options]
  */
 function harness(options = {}){
     const { pointerSize = 4, base = 0 } = options;
@@ -46,15 +47,21 @@ function harness(options = {}){
     const said = [];
     let result = 0;
     const volume = piecesVolume(options.files ?? {});
+    /** The blocks given back. @type {number[]} */
+    const freed = [];
     const host = {
         guest,
         heap: {
             allocate: (/** @type {number} */ bytes)=>{
+                if (bytes > (options.room ?? Infinity))
+                {
+                    return 0;
+                }
                 const at = next;
                 next += (bytes + 15) & ~15;
                 return at;
             },
-            free: ()=>0,
+            free: (/** @type {number} */ at)=>void freed.push(at),
         },
         vtables: {
             publish: (/** @type {any} */ object, /** @type {string} */ iid)=>{
@@ -149,7 +156,7 @@ function harness(options = {}){
         return ptr(out);
     };
     return { memory, view, host, fns, alloc, u32, ptr, wide, call, guestObject, guid, factory, said,
-        faceName,
+        faceName, freed,
         result: ()=>result, pointers };
 }
 
@@ -285,6 +292,44 @@ test('a local font file is read into the heap, its fragments handed from there',
     assert.equal(await h.call(h.u32(stream), 'ReadFileFragment', fragment, 0, 0, 64, 0,
         fragment + 4), S_OK);
     assert.equal(h.u32(fragment), start - 0x100000, 'one block, the file read once');
+});
+
+test('a font file lies in the heap while an object holds it, and goes with the last', async()=>{
+    // Past a mebibyte, in pieces: read into one heap block, freed when the
+    // last file, stream or face reading it is released, as DirectWrite
+    // unmaps it; a block there is no room for is E_OUTOFMEMORY.
+    const font = new Uint8Array((1 << 20) + 100).map((_, at)=>at * 13 & 0xff);
+    font.set(fontWithNames([[3, 0x409, 'Trajan Pro']]));
+    const h = harness({ files: { 'C:\\title.ttf': font } });
+    const factory = await h.factory(1);
+    const out = h.alloc(4);
+    const name = h.wide('C:\\title.ttf');
+    assert.equal(await h.call(factory, 'CreateFontFileReference', name, 0, out), S_OK);
+    const file = h.u32(out);
+    const loader = h.alloc(4);
+    assert.equal(await h.call(file, 'GetLoader', loader), S_OK);
+    const key = h.alloc(8);
+    assert.equal(await h.call(file, 'GetReferenceKey', key, key + 4), S_OK);
+    const stream = h.alloc(4);
+    assert.equal(await h.call(h.u32(loader), 'CreateStreamFromKey', h.u32(key), h.u32(key + 4),
+        stream), S_OK);
+    const fragment = h.alloc(8);
+    assert.equal(await h.call(h.u32(stream), 'ReadFileFragment', fragment, 0, 0, 64, 0,
+        fragment + 4), S_OK);
+    const block = h.u32(fragment);
+    const release = (/** @type {number} */ pointer)=>h.pointers.get(pointer)?.object.release();
+    release(file);
+    assert.ok(!h.freed.includes(block), 'the stream still holds the file');
+    release(h.u32(stream));
+    assert.ok(h.freed.includes(block), 'the last holder gone, its block freed');
+
+    const tight = harness({ files: { 'C:\\title.ttf': font }, room: 1 << 20 });
+    const small = await tight.factory(1);
+    const answer = tight.alloc(4);
+    assert.equal(await tight.call(small, 'CreateFontFileReference',
+        tight.wide('C:\\title.ttf'), 0, answer), S_OK);
+    assert.equal(await tight.call(tight.u32(answer), 'Analyze', answer, answer, answer, answer),
+        E_OUTOFMEMORY);
 });
 
 test('a font file the program names: a local one, or not found', async()=>{
