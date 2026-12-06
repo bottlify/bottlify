@@ -30,7 +30,6 @@ import { PID } from './summary.js';
 import { editIni } from './ini.js';
 import { replaces } from './versioning.js';
 import { patchFiles } from './patch.js';
-import { createMd5 } from '../crypto/digest.js';
 import { REMOVAL_ACTIONS, productGone, unpublishProduct } from './removal.js';
 import { CLASS_ACTIONS, iconPath, publishIcons } from './classes.js';
 import { SW_SHOWNORMAL, darwinBlock, encodeShellLink } from '../common/shell-link.js';
@@ -44,7 +43,8 @@ import {
     ERROR_INSTALL_SUSPEND, ERROR_NO_MORE_ITEMS, INSTALLMESSAGE, log, message, actionStart,
     actionEnded, errorMessage, REGISTRY_TICKS, COMPONENT_TICKS, PROGRESS_RESET, progressed,
     actionData,
-    schedule, makeDirectories, create, readFile, writeFile, componentOf, installing,
+    schedule, makeDirectories, create, writeFile, componentOf, installing, copyFile,
+    fileMd5, readText,
     componentWide, registryPath, registryRoot, registryValue,
 } from './steps.js';
 import { windows1252 } from '../../../system/text.js';
@@ -233,16 +233,7 @@ async function filesToCopy(engine){
             ? session.files.get(file.version)?.version ?? null : file.version;
         const existing = there ? {
             version: await host.fileVersion?.(target) ?? null,
-            md5: async()=>{
-                const bytes = await readFile(host.files, target);
-                if (!bytes)
-                {
-                    return null;
-                }
-                const md5 = createMd5();
-                md5.update(bytes);
-                return md5.digest();
-            },
+            md5: ()=>fileMd5(host.files, target),
         } : null;
         if (await replaces({ version, hash: hashes.get(file.key) ?? null }, existing, mode))
         {
@@ -327,13 +318,11 @@ async function copyFiles(engine){
             const source = `${session.sourcePath(component.directory)}`
                 + `${shortSourceNames ? file.shortName : file.name}`;
             await begun(file);
-            const bytes = await readFile(files, source);
-            if (!bytes)
+            if (await copyFile(files, source, /** @type {string} */ (file.target)) === null)
             {
                 await errorMessage(engine, 1308, [source]);
                 return ERROR_INSTALL_FAILURE;
             }
-            writeFile(files, /** @type {string} */ (file.target), bytes);
             setAttributes(file);
             await progressed(engine, file.size);
         }
@@ -485,8 +474,7 @@ async function writeIniValues(engine){
         const value = session.formatText(String(row[5] ?? ''));
         const action = Number(row[6] ?? 0);
         await schedule(engine, 'WriteIniValues', async()=>{
-            const bytes = await readFile(host.files, path);
-            const text = bytes ? windows1252.decode(bytes) : '';
+            const text = await readText(host.files, path) ?? '';
             writeFile(host.files, path, encodeAnsi(editIni(text, section, key, value, action)));
         });
     }
@@ -532,11 +520,7 @@ async function duplicateFiles(engine){
         const name = row[3] === null ? file.name : String(row[3]).split('|').pop() ?? file.name;
         const from = file.target;
         await schedule(engine, 'DuplicateFiles', async()=>{
-            const bytes = await readFile(host.files, from);
-            if (bytes)
-            {
-                writeFile(host.files, `${normalize(directory)}${name}`, bytes);
-            }
+            await copyFile(host.files, from, `${normalize(directory)}${name}`);
         });
     }
     return ERROR_SUCCESS;

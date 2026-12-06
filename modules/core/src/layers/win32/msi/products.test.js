@@ -18,6 +18,8 @@ import { EXECUTE_SEQUENCE, machine, run } from './install.fixture.js';
 import { createProductFunctions, decomposeDescriptor, unpackGuid } from './products.js';
 import { descriptor, packGuid } from './system.js';
 import { readFile } from './actions.js';
+import { copyFile, fileMd5, writeFile } from './steps.js';
+import { createHash } from 'node:crypto';
 import { INSTALLSTATE } from './session.js';
 import { guestOver } from '../common/guest.fixture.js';
 
@@ -81,7 +83,7 @@ async function installed(){
             writeU32: (address, value)=>view.setUint32(address, value >>> 0, true),
             guest: guestOver(memory),
             get: ()=>null,
-            readFile: path=>readFile(host.files, path),
+            hashPath: async path=>(path === '' ? null : fileMd5(host.files, path)),
             statPath: path=>(path === '' ? null : host.files.stat(path)),
             readPath: async path=>(path === '' ? null : readFile(host.files, path)),
             openPackage: async()=>null,
@@ -215,6 +217,23 @@ test('a file\'s MD5 hash, and a missing component repaired by its feature', asyn
         .toString(16).padStart(8, '0'));
     // MD5("abc") is 900150983cd24fb0d6963f7d28e17f72, read as four little-endian words.
     assert.deepEqual(hash, ['98500190', 'b04fd23c', '7d3f96d6', '727fe128']);
+    // A file past a mebibyte is digested as it is read, never read whole.
+    const large = new Uint8Array(3 << 20).map((_, at)=>at * 7 & 0xff);
+    assert.ok(writeFile(host.files, 'C:\\large.bin', large));
+    const read = host.files.read;
+    /** @param {any} node @param {number} offset @param {number} length */
+    const pieceRead = (node, offset, length)=>{
+        assert.ok(length <= 1 << 20, `a read of ${length} bytes`);
+        return read.call(host.files, node, offset, length);
+    };
+    host.files.read = pieceRead;
+    assert.equal(await fns.MsiGetFileHashA.handler([put(0x500, 'C:\\large.bin'), 0, 0x80]), 0);
+    assert.equal(await copyFile(host.files, 'C:\\large.bin', 'C:\\copy.bin'), true,
+        'and copied a piece at a time');
+    host.files.read = read;
+    assert.deepEqual(await readFile(host.files, 'C:\\copy.bin'), large);
+    assert.deepEqual(new Uint8Array(view.buffer, 0x84, 16),
+        new Uint8Array(createHash('md5').update(large).digest()));
     host.files.remove('C:\\Program Files\\Game\\game.exe');
     view.setUint32(0x40, 128, true);
     await fns.MsiProvideComponentA.handler([put(0x100, PRODUCT), put(0x600, 'Main'),
