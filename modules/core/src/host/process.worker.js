@@ -25,7 +25,8 @@
  */
 
 import { createApp, createMacrotask } from '../app.js';
-import { openLink, openPages } from '@bottlify/cellar';
+import { openLink } from '@bottlify/cellar';
+import { joinedId, openGuestPages } from '../system/guest-memory.js';
 import { remoteSystem } from '../system-link.js';
 import { remoteStore } from '../layers/cpu/internal/store-link.js';
 import { ringPacing } from './ring-pacing.js';
@@ -148,7 +149,7 @@ export const plainOf = (read, failed = ()=>null)=>{
  *     graphics?: MessagePort | null,
  *     display?: MessagePort | null, options: any, run?: any,
  *     windowCells?: Int32Array | null, memories?: any[],
- *     runMemory?: { memory: WebAssembly.Memory, count: number } | null,
+ *     runMemory?: { memory: WebAssembly.Memory, bytes: number } | null,
  *     cache: import('../layers/cache/module.js').Joined }} start
  *     `memories`: the run's memories of gone processes (`SpareMemory`) the
  *     process takes from, and puts its own back into as it goes
@@ -312,8 +313,8 @@ export async function serveProcess(start){
             ...options,
             spareMemories: memories,
             // The run's memory and its account of pages, opened again here over it.
-            ...runMemory ? { guestMemory: { memory: runMemory.memory, pages: openPages({
-                memory: runMemory.memory, at: 0, first: 1, count: runMemory.count }) } } : {},
+            ...runMemory ? { guestMemory: { memory: runMemory.memory,
+                pages: openGuestPages(runMemory.memory, runMemory.bytes) } } : {},
             // The open files it inherited, at the position the parent's opens
             // hold, which a read or write here reads and moves across the link.
             inheritedFiles: handedFiles(options.inheritedFiles,
@@ -354,7 +355,9 @@ export async function serveProcess(start){
         options.executable = undefined;
         // Its machine stands: what only a process answers (a report) can now be asked.
         // A link closed under it means the process is ending, which settles it too.
-        link.call('process', 'built', []).catch(()=>{});
+        // Its id in the run memory's identities with it, said gone when the process ends.
+        link.call('process', 'built', [runMemory ? joinedId(runMemory.memory) : 0])
+            .catch(()=>{});
     }
     catch (e){
         madeNow();

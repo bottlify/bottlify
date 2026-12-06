@@ -10,6 +10,7 @@ import { STILL_ACTIVE } from '../layers/kernel/internal/processes.js';
 import { STEAM_PATH, announceSteamClient } from '../layers/win32/steamclient/functions.js';
 import { createLinkMemory, openLink } from '@bottlify/cellar';
 import { noteBuffer } from '../system/buffers.js';
+import { sayGone } from '../system/guest-memory.js';
 import { CACHE_CALLS } from './run-cache.js';
 import { comHandlers } from '../com-link.js';
 import { pipeHandlers } from '../system-pipes.js';
@@ -222,10 +223,11 @@ export function processesBeside(deps){
         }
         // Its calls in place are the run's cache's: room for a name, a few out at once.
         const memory = createLinkMemory(CACHE_CALLS);
+        // A link's own rings are buffers of their own (Cellar 1.3 types them as views too).
         noteBuffer({ layer: 'process', purpose: 'process link ring, to the worker' },
-            memory.a.out.data);
+            /** @type {SharedArrayBuffer} */ (memory.a.out.data));
         noteBuffer({ layer: 'process', purpose: 'process link ring, from the worker' },
-            memory.a.in.data);
+            /** @type {SharedArrayBuffer} */ (memory.a.in.data));
         // Its classes, served to and from every other process of the run.
         const com = comHandlers(/** @type {any} */ (classTable), {
             call: (method, args)=>link.call('com', method, args),
@@ -263,6 +265,8 @@ export function processesBeside(deps){
         const cacheAcross = runCache.across();
         /** Settled once its worker has built its machine, or has ended without. */
         const built = settled();
+        /** Its worker's id in the run memory's identities, said gone as it ends; 0 for none. */
+        let identity = 0;
         const link = openLink(memory.a, {
             ...systemHandlers(/** @type {any} */ (system),
                 (target, method, args)=>link.ask(target, method, args), windowsAcross),
@@ -276,7 +280,10 @@ export function processesBeside(deps){
             process: {
                 output: (/** @type {number} */ handle, /** @type {string} */ text)=>
                     events.emit('output', { handle, text }),
-                built: ()=>built.settle(),
+                built: (/** @type {number} */ id)=>{
+                    identity = id;
+                    built.settle();
+                },
             },
             // Everything else that happens to it, for the page subscribed here.
             events: {
@@ -477,7 +484,8 @@ export function processesBeside(deps){
                     // The run's one memory, where it has one: the process takes its frames
                     // and tables from its account there, not a memory of its own.
                     runMemory: options.guestMemory ? { memory: options.guestMemory.memory,
-                        count: options.guestMemory.pages.count } : null,
+                        bytes: (options.guestMemory.pages.first + options.guestMemory.pages.count)
+                            * 65536 } : null,
                     graphics: graphics?.port1 ?? null,
                     display: display?.port2 ?? null,
                     options: {
@@ -538,6 +546,7 @@ export function processesBeside(deps){
                 ()=>standingAcross.delete(held.asked),
                 ()=>built.settle(),
                 ()=>held.worker?.terminate(),
+                ()=>options.guestMemory && sayGone(options.guestMemory.memory, identity),
                 ()=>held.cache?.leave(),
                 // A worker ended without saying so: what it held goes with it.
                 ()=>{

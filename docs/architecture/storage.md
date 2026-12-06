@@ -10,7 +10,10 @@ The run's cache is guest memory: its keeper holds everything - its index, every 
 run's one memory, its pages taken from the account a 32-bit process's frames are taken from
 (Cellar's `openPages` and `pageArena`), the memory growing with what is given, the bottle at
 most. A run that asks no space (`cpu.space: false`, or a bottle past 2 GiB) gives it a memory
-of its own.
+of its own. The memory's head holds Cellar's table of thread identities, then the pages'
+account ([`system/guest-memory.js`](../../modules/core/src/system/guest-memory.js)): a thread
+joins it once, and the thread that started a worker says it gone when it ends, so the pages it
+held are given back.
 
 | Store | Where | What it holds | How it works |
 | --- | --- | --- | --- |

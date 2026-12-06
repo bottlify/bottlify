@@ -19,6 +19,7 @@ import { freshThreadFpu } from './context.js';
 import * as engine from '../../../../../cork/src/index.js';
 import { testLog } from '../../log/testing.fixture.js';
 import { testAccount } from '../testing.fixture.js';
+import { staleMemory } from '../../../system/memory-reach.fixture.js';
 import { readPlaced, placeFrames, scrambleFrames }
     from '../../../../../cork/src/testing/frames.js';
 
@@ -599,6 +600,23 @@ test('processes made and ended on one memory give their own ranges back, pages a
         assert.equal(first.framesFree(), free, `child ${k}: every page given back`);
         assert.equal(first.machineMemory().used, used, `child ${k}: the machine's memory too`);
     }
+});
+
+// V8 hands a thread the buffer it saw before another thread grew the memory: an executor
+// whose memory grew elsewhere reads the frames given there whole, not cut at the old end.
+test('an executor reads frames another one was given past the end its stale buffer says', ()=>{
+    const memory = new WebAssembly.Memory({ initial: 1, maximum: SPACE_RAM / 0x10000,
+        shared: true });
+    const first = spaceHost({ executors: 2, memory });
+    const second = spaceHost({ executors: 2, executor: 1, memory: staleMemory(memory),
+        slotAt: first.slotAt() });
+    for (let k = 0; k < 16; k++)
+    {
+        assert.equal(first.back(0x40000000 + k * 0x10000, 0x40010000 + k * 0x10000), true);
+    }
+    const last = 0x40000000 + 15 * 0x10000 + 8;
+    first.writePhysical(last, Uint8Array.of(0x5a));
+    assert.deepEqual([...second.readPhysical(last, 1)], [0x5a]);
 });
 
 // Translated code keeps a frame's delta in a local while its region runs (`quiet.js`): a

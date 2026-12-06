@@ -59,7 +59,8 @@ import { createCallRepeats } from './call-repeats.js';
 import { withConcurrency } from './concurrency.js';
 import { SHARED_MODULE_BYTES, withHeldModules } from './layers/cpu/internal/store-link.js';
 import { runSharedCharge } from './layers/cpu/internal/cork-host.js';
-import { openAccount, openPages, pageArena } from '@bottlify/cellar';
+import { openAccount, pageArena } from '@bottlify/cellar';
+import { guestHead, openGuestPages } from './system/guest-memory.js';
 import { PROGRAMS_LIBRARY, WINDOWS_DIRECTORY } from './layers/win32/programs/table.js';
 import { RUN_ONCE_ROUTINE } from './layers/win32/programs/functions.js';
 import { frameworkNeeded } from './layers/win32/mscoree/need.js';
@@ -3796,8 +3797,8 @@ function guestMemoryOf(options){
     const bottle = options.memorySize ?? DEFAULT_MEMORY_SIZE;
     const ram = 2 ** Math.ceil(Math.log2(bottle));
     const memory = ownedMemory({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' },
-        { initial: 1, maximum: ram / 65536, shared: true });
-    return { memory, pages: openPages({ memory, at: 0, first: 1, count: ram / 65536 - 1 }) };
+        { initial: guestHead(ram).first, maximum: ram / 65536, shared: true });
+    return { memory, pages: openGuestPages(memory, ram) };
 }
 
 /**
