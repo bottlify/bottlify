@@ -12,7 +12,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createDataLoaders } from './loaders.js';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, piecesVolume } from '../common/guest.fixture.js';
+import { readIntoHeap } from '../kernel32/vfs.js';
 
 const S_OK = 0;
 const E_FAIL = 0x80004005 | 0;
@@ -20,7 +21,7 @@ const NOT_FOUND = 0x887c0002 | 0;
 const INVALID_DATA = 0x88760b59 | 0;
 
 function machine(){
-    const bytes = new Uint8Array(1 << 18);
+    const bytes = new Uint8Array(4 << 20);
     const view = new DataView(bytes.buffer);
     // Above 0xffff: a lower address is a resource's number, not its name.
     let next = 0x10000;
@@ -30,20 +31,28 @@ function machine(){
     const freed = new Set();
     /** @type {Map<string, Uint8Array>} */
     const files = new Map();
+    const room = { left: true };
+    const heap = { allocate: (/** @type {number} */ size)=>{
+        if (!room.left)
+        {
+            return 0;
+        }
+        const at = next;
+        next += (size + 15) & ~15;
+        return at;
+    }, free: (/** @type {number} */ at)=>void freed.add(at) };
+    const guest = guestOver(bytes);
     const fns = createDataLoaders({
-        guest: guestOver(bytes),
-        heap: { allocate: size=>{
-            const at = next;
-            next += (size + 15) & ~15;
-            return at;
-        }, free: at=>freed.add(at) },
+        guest,
+        heap,
         vtables: { publish: (object, id)=>{
             const at = next;
             next += 16;
             pointers.set(at, object.interfaceFor(id));
             return at;
         }, unpublish: ()=>true },
-        readFile: path=>files.get(path) ?? null,
+        readIntoHeap: path=>readIntoHeap(piecesVolume(Object.fromEntries(files)), { heap, guest },
+            path),
         resource: (module, name)=>(name === 'present' ? Uint8Array.of(1, 2, 3) : null),
     }, { prefix: 'D3DX11', fileNotFound: NOT_FOUND,
         string: (at, wide)=>{
@@ -70,7 +79,7 @@ function machine(){
     /** @param {number} loader @param {string} name @param {...number} args */
     const call = (loader, name, ...args)=>pointers.get(loader).methods
         .find((/** @type {any} */ m)=>m.name === name).invoke(null, args);
-    return { fns, out, ansi, u32, call, files, bytes, freed };
+    return { fns, out, ansi, u32, call, files, bytes, freed, room };
 }
 
 test('a memory loader hands the program\'s own bytes back; Load does nothing', ()=>{
@@ -115,6 +124,27 @@ test('a file loader reads at each Load, keeps the last bytes when the file goes,
     assert.ok(m.freed.has(first), 'and frees what it replaced');
     assert.equal(m.call(loader, 'Destroy'), S_OK);
     assert.ok(m.freed.has(m.u32(where)), 'and the loader frees it when destroyed');
+});
+
+test('a file loader reads a file the volume holds in pieces straight into the heap', async()=>{
+    // D3DX reads the file into its own memory: no copy of it on the side.
+    const m = machine();
+    const out = m.out();
+    const file = Uint8Array.from({ length: (1 << 20) + 9 }, (_, at)=>at * 11 & 0xff);
+    m.files.set('large', file);
+    m.fns.D3DX11CreateAsyncFileLoaderA.handler([m.ansi('large'), out]);
+    const loader = m.u32(out);
+    const where = m.out();
+    const size = m.out();
+    m.room.left = false;
+    assert.equal(await m.call(loader, 'Load'), E_FAIL, 'no room in the heap fails the load');
+    m.room.left = true;
+    assert.equal(await m.call(loader, 'Load'), S_OK);
+    assert.equal(m.call(loader, 'Decompress', where, size), S_OK);
+    assert.equal(m.u32(size), file.length);
+    assert.deepEqual(m.bytes.subarray(m.u32(where), m.u32(where) + file.length), file);
+    m.call(loader, 'Destroy');
+    assert.ok(m.freed.has(m.u32(where)));
 });
 
 test('a resource loader is refused for a resource the module does not have', async()=>{

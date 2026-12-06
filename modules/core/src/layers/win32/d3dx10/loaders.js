@@ -5,6 +5,7 @@
  */
 
 import { wholeAddress } from '../common/pointers.js';
+import { NO_ROOM } from '../kernel32/vfs.js';
 
 /**
  * D3DX's data loaders, ID3DX10DataLoader and ID3DX11DataLoader: what an
@@ -33,7 +34,8 @@ const RT_RCDATA = 10;
  * @property {{ allocate: (bytes: number) => number, free: (address: number) => any }} [heap]
  * @property {{ publish: (object: any, interfaceId: string) => number,
  *     unpublish?: (object: any, interfaceId: string) => boolean }} [vtables]
- * @property {(path: string) => Promise<Uint8Array | null> | Uint8Array | null} [readFile]
+ * @property {(path: string) => Promise<{ at: number, size: number } | typeof NO_ROOM | null>}
+ *     [readIntoHeap]  a file read into a heap block the caller frees (`vfs.js` readIntoHeap)
  * @property {(module: number, name: string | number, type: number)
  *     => Uint8Array | null | Promise<Uint8Array | null>}
  *     [resource]
@@ -163,18 +165,17 @@ export function createDataLoaders(host, how){
             };
             return publishLoader({
                 load: async()=>{
-                    const bytes = await host.readFile?.(path) ?? null;
-                    if (!bytes)
+                    const block = await host.readIntoHeap?.(path) ?? null;
+                    if (!block)
                     {
                         return fileNotFound;
                     }
-                    const at = held(bytes);
-                    if (!at)
+                    if (block === NO_ROOM)
                     {
                         return E_FAIL;
                     }
                     drop();
-                    data = { at, size: bytes.length };
+                    data = block;
                     return S_OK;
                 },
                 data: ()=>data,

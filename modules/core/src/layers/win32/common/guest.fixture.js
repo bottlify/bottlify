@@ -261,3 +261,41 @@ export function readIntoPieces(held){
         return range.length;
     };
 }
+
+/**
+ * A volume of named files that hands each only in pieces of 64 KiB and has
+ * no whole read, for a test that holds a reader to never asking for a file
+ * whole: the files by path, and the opens not yet closed (`opened`).
+ *
+ * @param {Record<string, Uint8Array>} held
+ */
+export function piecesVolume(held){
+    const named = new Map(Object.entries(held).map(([path, bytes])=>[path.toLowerCase(), bytes]));
+    /** @type {Set<object>} */
+    const opened = new Set();
+    /** @type {WeakMap<object, Uint8Array>} */
+    const of = new WeakMap();
+    return {
+        opened,
+        /** @param {string} path */
+        stat: path=>{
+            const bytes = named.get(path.toLowerCase());
+            return bytes ? { isDirectory: false, exists: true, size: bytes.length } : null;
+        },
+        /** @param {string} path */
+        open: path=>{
+            const bytes = named.get(path.toLowerCase());
+            if (!bytes)
+            {
+                return null;
+            }
+            const node = {};
+            of.set(node, bytes);
+            opened.add(node);
+            return node;
+        },
+        /** @param {object} node */
+        close: node=>void opened.delete(node),
+        readInto: readIntoPieces(node=>/** @type {Uint8Array} */ (of.get(node))),
+    };
+}
