@@ -1232,6 +1232,8 @@ export function createMsvcrtFunctions(host){
             files, write: host.write, errno, fmode: ()=>globals.get('fmode'),
             handles: host.handles,
             guest: host.guest,
+            ...host.allocate && host.free ? { heap: { allocate: host.allocate, free: host.free } }
+                : {},
             ...host.ioinfo ? { ioinfo: host.ioinfo } : {},
         })
         : null;

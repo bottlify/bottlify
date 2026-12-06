@@ -58,6 +58,7 @@ function build(contents = {}, { late = false, fmode = 0 } = {}){
     const descriptors = createDescriptors({
         files, errno: code=>errno.push(code), fmode: ()=>fmode,
         write: (handle, text)=>console.push([handle, text]),
+        guest: memory.guest, heap: { allocate: memory.allocate, free: ()=>true },
     });
     const fns = /** @type {Record<string, any>} */ (createIoFunctions({
         ...memory, files, errno: code=>errno.push(code),
@@ -1265,4 +1266,36 @@ test('in a 64-bit process _stat is _stat64i32, _stati64 _stat64 and _utime _utim
         assert.deepEqual(stamps, [['C:\\game\\data.bin', 2208988800000]],
             `${name}: the modification time, an __int64 after the access time's`);
     }
+});
+
+test('a stream reads ahead into a window in the program heap, let go at the close', ()=>{
+    const memory = fakeMemory();
+    const text = bytesOf(MYTEXT);
+    const files = fakeVolume({ 'C:\\game\\a.txt': text },
+        { directories: ['C:\\', 'C:\\game'] });
+    /** @type {number[]} */
+    const held = [];
+    /** @type {number[]} */
+    const freed = [];
+    const descriptors = createDescriptors({ files, errno: ()=>{}, guest: memory.guest,
+        heap: { allocate: bytes=>{
+            const at = memory.allocate(bytes);
+            held.push(at);
+            return at;
+        }, free: at=>freed.push(at) } });
+    const fns = /** @type {Record<string, any>} */ (createIoFunctions({ ...memory, files,
+        errno: ()=>{} }, descriptors));
+    const fd = fns._open.handler([memory.put('C:\\game\\a.txt'), O_RDONLY | O_BINARY, 0]);
+    const descriptor = /** @type {any} */ (descriptors.get(fd));
+    const reads = files.reads;
+    const first = /** @type {Uint8Array} */ (descriptors.pull(descriptor, 64, true));
+    const second = /** @type {Uint8Array} */ (descriptors.pull(descriptor, 64, true));
+    assert.equal(files.reads - reads, 1, 'the second line from what the first read');
+    assert.equal(held.length, 1, 'one window');
+    assert.deepEqual(memory.bytes.subarray(held[0], held[0] + text.length), text);
+    assert.equal(second.buffer, memory.bytes.buffer, 'answered where it lies in the heap');
+    assert.equal(String.fromCharCode(...second), 'second line\n');
+    assert.equal(first.length, 29);
+    fns._close.handler([fd]);
+    assert.deepEqual(freed, held);
 });
