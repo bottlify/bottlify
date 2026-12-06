@@ -40,7 +40,7 @@ import { wholeAddress } from '../common/pointers.js';
 import { utf16 } from '../common/utf16.js';
 import { foldName, utf8 } from '../../../system/text.js';
 import { signed } from '../../../system/signature.js';
-import { NO_ROOM, withBytes } from '../kernel32/vfs.js';
+import { readInOrder } from '../kernel32/vfs.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -64,6 +64,8 @@ const REG_NOTIFY_CHANGE_LAST_SET = 0x4;
 const REG_NOTIFY_CHANGE_ALL = 0xf;
 const REG_NOTIFY_THREAD_AGNOSTIC = 0x10000000;
 const ERROR_BADDB = 1009;
+/** What a hive's pieces are decoded through. */
+const HIVE_SCRATCH = new Uint8Array(64 * 1024);
 const STATUS_SUCCESS = 0;
 const STATUS_ACCESS_DENIED = 0xc0000022;
 const STATUS_CANNOT_DELETE = 0xc0000121;
@@ -191,8 +193,6 @@ export { USER_NAME };
  * @property {import('../ole32/storage.js').StorageFiles} [files]
  *           The volume a hive is saved to and loaded from. Without it a
  *           save is refused and a load finds no file.
- * @property {import('../kernel32/vfs.js').ProgramMemory['heap']} [heap]  Given with
- *           `files`: where a hive in pieces is read to be parsed.
  * @property {(api: string, detail: string) => void} [divergence]
  * @property {import('./named-security.js').FileSecurity} security  The run's file-security
  *     store (named-security.js).
@@ -1713,9 +1713,9 @@ export function createRegistryFunctions(host){
      * @returns {Promise<HiveTree | number> | HiveTree | number}
      */
     const readHive = path=>{
-        const { files, heap } = host;
+        const files = host.files;
         const found = files?.stat(path);
-        if (!files || !heap || !found?.exists || found.isDirectory)
+        if (!files || !found?.exists || found.isDirectory)
         {
             return ERROR_FILE_NOT_FOUND;
         }
@@ -1724,10 +1724,23 @@ export function createRegistryFunctions(host){
         {
             return ERROR_ACCESS_DENIED;
         }
-        // Decoded where the volume holds the file, or in the heap.
+        // Windows loads a hive into the registry, the system's memory and not
+        // the program's: read in order and decoded as it comes, no copy of
+        // the file anywhere. A piece is decoded through a scratch of its own,
+        // as a decoder takes no view of shared memory.
+        const decoder = new TextDecoder('utf-8');
+        let text = '';
         /** @param {Uint8Array} bytes */
-        const parse = bytes=>{
-            const text = utf8.decode(bytes);
+        const take = bytes=>{
+            for (let at = 0; at < bytes.length; at += HIVE_SCRATCH.length)
+            {
+                const part = bytes.subarray(at, at + HIVE_SCRATCH.length);
+                HIVE_SCRATCH.set(part);
+                text += decoder.decode(HIVE_SCRATCH.subarray(0, part.length), { stream: true });
+            }
+        };
+        const parse = ()=>{
+            text += decoder.decode();
             if (!text.startsWith(HIVE_MAGIC))
             {
                 return ERROR_BADDB;
@@ -1740,15 +1753,21 @@ export function createRegistryFunctions(host){
                 return ERROR_BADDB;
             }
         };
-        /** @param {HiveTree | number | typeof NO_ROOM} tree */
-        const read = tree=>(tree === NO_ROOM ? ERROR_NOT_ENOUGH_MEMORY : tree);
-        const tree = withBytes(files, { heap, guest: host.guest }, node, 0, found.size, parse);
-        if (tree instanceof Promise)
+        let read;
+        try
         {
-            return tree.finally(()=>files.close(node)).then(read);
+            read = readInOrder(files, node, 0, found.size, take);
+        }
+        catch (e){
+            files.close(node);
+            throw e;
+        }
+        if (read instanceof Promise)
+        {
+            return read.finally(()=>files.close(node)).then(parse);
         }
         files.close(node);
-        return read(tree);
+        return parse();
     };
 
     /**

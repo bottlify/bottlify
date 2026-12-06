@@ -21,14 +21,12 @@ import {
     REG_MULTI_SZ,
     REG_SZ,
 } from './registry.js';
-import { IN_PLACE, externalGrowth, guestOver, heapOver, readIntoPieces }
-    from '../common/guest.fixture.js';
+import { IN_PLACE, externalGrowth, guestOver, readIntoPieces } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { readIntoBy } from '../kernel32/vfs.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
-const ERROR_NOT_ENOUGH_MEMORY = 8;
 const ERROR_ACCESS_DENIED = 5;
 const ERROR_INVALID_HANDLE = 6;
 const ERROR_INVALID_PARAMETER = 87;
@@ -1365,7 +1363,6 @@ test('a key saved to a file loads under a root, writes its changes back as it un
         guest: memory.guest,
         hive,
         files,
-        heap: heapOver(0x10000, 0x11000),
     }));
     const ERROR_ALREADY_EXISTS = 183;
     const STATUS_CANNOT_DELETE = 0xc0000121;
@@ -1445,15 +1442,15 @@ test('a key saved to a file loads under a root, writes its changes back as it un
         ERROR_FILE_NOT_FOUND);
 });
 
-test('a hive the volume holds in pieces is parsed in the program heap, or refused for no room',
+test('a hive the volume holds in pieces is loaded as it is read, no copy of the file made',
     async()=>{
-        // Windows reads a hive into the process to load it; an array of the
-        // file's size beside the guest's memory was a second copy of it.
+        // Windows loads a hive into the registry, not into the program: an
+        // array of the file's size, or a heap block a bottle may not have
+        // room for, was a copy of it.
         const memory = fakeMemory(16 << 20);
         const files = fakeFiles();
-        const heap = heapOver(8 << 20, 16 << 20);
         const fns = /** @type {any} */ (createRegistryFunctions({ security: new Map(),
-            guest: memory.guest, hive: createRegistryService(createHive()), files, heap }));
+            guest: memory.guest, hive: createRegistryService(createHive()), files }));
         const FILE = 0x800;
         const VALUE_BYTES = 600 << 10;
         memory.bytes.fill(0x5a, INPUT, INPUT + VALUE_BYTES);
@@ -1471,21 +1468,19 @@ test('a hive the volume holds in pieces is parsed in the program heap, or refuse
             throw new Error('a whole-file copy');
         };
         files.readInto = readIntoPieces(node=>/** @type {Uint8Array} */ (files.stored.get(node.path)));
-        let allocated = 0;
-        const { allocate } = heap;
-        heap.allocate = bytes=>(allocated = allocate(bytes));
 
         memory.putString(SUBKEY, 'Loaded');
         assert.equal(await fns.RegLoadKeyA.handler([HKEY_LOCAL_MACHINE, SUBKEY, FILE]),
             ERROR_SUCCESS);
-        assert.deepEqual(memory.bytes.subarray(allocated, allocated + saved.length), saved,
-            'the file was read into a block of the heap');
-        assert.equal(heap.live.size, 0, 'and the block freed once parsed');
-        fns.RegUnLoadKeyA.handler([HKEY_LOCAL_MACHINE, SUBKEY]);
-
-        heap.allocate = ()=>0;
-        assert.equal(await fns.RegLoadKeyA.handler([HKEY_LOCAL_MACHINE, SUBKEY, FILE]),
-            ERROR_NOT_ENOUGH_MEMORY);
+        memory.putString(SUBKEY, 'Loaded');
+        assert.equal(fns.RegOpenKeyExA.handler([HKEY_LOCAL_MACHINE, SUBKEY, 0, 0, OUT_HANDLE]),
+            ERROR_SUCCESS, 'the hive is there');
+        memory.putString(NAME, 'blob');
+        memory.putDword(OUT_SIZE, VALUE_BYTES);
+        assert.equal(fns.RegQueryValueExA.handler([memory.dword(OUT_HANDLE), NAME, 0, OUT_TYPE,
+            INPUT + VALUE_BYTES, OUT_SIZE]), ERROR_SUCCESS);
+        assert.deepEqual(memory.bytes.subarray(INPUT + VALUE_BYTES, INPUT + 2 * VALUE_BYTES),
+            memory.bytes.subarray(INPUT, INPUT + VALUE_BYTES), 'its value as it was saved');
     });
 
 test('RegNotifyChangeKeyValue answers one change to the key or under it, and a close', async()=>{

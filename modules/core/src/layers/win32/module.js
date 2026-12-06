@@ -6371,7 +6371,6 @@ export function createWin32Module(){
                             ?.[EXPAND_ENVIRONMENT]?.(text) ?? text,
                         // Where RegSaveKey writes a hive and RegLoadKey reads one.
                         files: volume,
-                        heap,
                         // The run's file-security store, and how a path is made
                         // absolute to key it by.
                         security: fileSecurity,
