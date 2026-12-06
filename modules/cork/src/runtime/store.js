@@ -597,7 +597,8 @@ export function createStore(state){
 
     /**
      * Puts a batch's module in the store, as the translation worker digested
-     * and packed it where it did, and answers the key it is kept under.
+     * and packed it where it did, and answers the key it is kept under. One
+     * made here, a relink's too, is packed in the room before it, not copied.
      *
      * @param {any} store @param {import('./emit-built.js').BuiltBatch} batch
      * @returns {string}
@@ -607,7 +608,7 @@ export function createStore(state){
             layoutId: emitLayout.id, bundleId: settings.bundleId ?? 'unknown' }, batch.module,
         batch.digest);
         store.put(key, batch.packed ?? packRegion({ module: batch.module, labels: [], cut: [],
-            entryTop: 0, instructions: 0 }, cacheVersion)).catch(()=>{});
+            entryTop: 0, instructions: 0 }, cacheVersion, true)).catch(()=>{});
         return key;
     };
 
