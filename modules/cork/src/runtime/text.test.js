@@ -18,6 +18,7 @@ import { packRegion, unpackRegion } from './cache.js';
  */
 function asBrowser(work){
     const decode = TextDecoder.prototype.decode;
+    /** @param {any} input @param {any} [options] */
     TextDecoder.prototype.decode = function(input, options){
         if (input && /** @type {any} */ (input).buffer instanceof SharedArrayBuffer)
         {
@@ -54,7 +55,7 @@ test('a cache record and a kept entry read from shared memory, as the run\'s cac
             labels: [[0x1000, 0]], cut: [], entryTop: 6, instructions: 42 }));
         assert.equal(asBrowser(()=>unpackRegion(record))?.instructions, 42);
         const entry = entryOf('ké:4198400', [3], { typeIndex: 1, locals: [1],
-            body: new Uint8Array(8), hints: [1], places: [],
+            body: new Uint8Array(8), hints: [1],
             region: { labels: [[1, 0]], cut: [], entryTop: 0, instructions: 1 } });
         const bytes = new Uint8Array(new SharedArrayBuffer(entry.length));
         entry.write(bytes, 0);

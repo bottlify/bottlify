@@ -77,12 +77,12 @@ Where the program's addresses go through a frame table to a RAM (Bottlify's defa
 32-bit program), its state page lies past the RAM before its tables (`ownLayout`'s `stateAt`),
 its own range, and nothing of cork's lies in the program's space. A run puts that range wherever
 its memory has room, so a translation is made for the range at 0 (`placedLayout`): each address
-in it is written as a five-byte LEB128 whose place the module lists (its `cork.places` section),
-and the runtime moves them to where the range lies before it compiles the module, as a Windows
-loader applies `.reloc` (`withRangeAt`, in place: no copy). The bytes, the key they are stored under and a kept
-function are the same in every run; the compiled code is the place's own, and runtimes share it
-only at the same place. The addresses cost 3 % more bytes for a process of one executor, 2 % for
-the shared layout (1400 regions of the benchmark programs).
+in it is an offset from where the range lies, which the module imports as its first global
+(`RANGE_IMPORT`) and each instance is given. The bytes, the key they are stored under, a kept
+function and the compiled code are the same in every run and every process: a module is compiled
+from the store's bytes where they lie and shared by processes whose ranges lie apart. Read from the
+global, the benchmark programs' regions are 8 % smaller than with each address a five-byte
+constant moved as the module was loaded, which copied the module at every compile.
 
 ## Functions cork knows by their bytes
 

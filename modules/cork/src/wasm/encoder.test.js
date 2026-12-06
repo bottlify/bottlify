@@ -6,8 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Body, EMPTY, ModuleBuilder, ValType, leb128s32, leb128s64, leb128u, withRangeAt,
-    placesOf } from './encoder.js';
+import { Body, EMPTY, ModuleBuilder, RANGE_IMPORT, ValType, leb128s32, leb128s64,
+    leb128u } from './encoder.js';
 import { allowMemory64, ifRoom } from '../testing/memory64.js';
 import { features, memory64 } from './features.js';
 
@@ -636,50 +636,41 @@ test('a guest access goes through the frame table by its address and its displac
     assert.equal(view.getUint32(base + 0x1000c, true), 0, 'not at its own address');
 });
 
-// The process's range's addresses are written for a range at 0 and moved as the module is
-// loaded (`withRangeAt`): an offset and a constant, in a body another was inserted into.
-test('placed addresses are five-byte LEB128 whose places a module lists, moved when loaded',
-    ()=>{
-        const memory = new WebAssembly.Memory({ initial: 2 });
-        const m = new ModuleBuilder();
-        m.importMemory('env', 'memory', { min: 2 });
-        const type = m.type({ params: [], results: [ValType.i32] });
-        const b = new Body();
-        // (load [0 + placed 8]) + placed 16, a nop inserted before both.
-        b.i32const(0).load('i32', { offset: { place: 8 } }).i32const({ place: 16 })
-            .op(0x6a);
-        b.insert(0, new Body().nop());
-        m.exportFunction('f', m.function(type, [], b));
-        const bytes = m.toBytes();
-        assert.equal(placesOf(bytes).length, 2, 'both listed');
-        const words = new Int32Array(memory.buffer);
-        words[8 / 4] = 1;
-        words[(8 + 0x1000) / 4] = 100;
-        /** @param {Uint8Array} module */
-        const run = module=>/** @type {any} */ (new WebAssembly.Instance(
-            new WebAssembly.Module(/** @type {Uint8Array<ArrayBuffer>} */ (module)),
-            { env: { memory } }).exports).f();
-        assert.equal(run(bytes), 1 + 16, 'at 0, as written');
-        const before = bytes.slice();
-        assert.equal(withRangeAt(bytes, 0x1000, run), 100 + 16 + 0x1000, 'moved by its place');
-        assert.deepEqual(bytes, before, 'moved back, where they lay');
-    });
-
-// A placed address is under 2 GiB, what its five bytes hold signed or not: one moved past it
-// would be cut to its low bits and read or written elsewhere.
-test('a placed address moved past 2 GiB is refused, naming it, and the bytes are left as they'
-    + ' were', ()=>{
+// The process's range's addresses are offsets from its place, which the instance is given as
+// the module's first global (`RANGE_GLOBAL`): an offset and a constant, in a body another was
+// inserted into; one module, compiled once, for every place.
+test('placed addresses read where the range lies from the first global, one module for every '
+    + 'place', ()=>{
+    const memory = new WebAssembly.Memory({ initial: 2 });
     const m = new ModuleBuilder();
-    m.importMemory('env', 'memory', { min: 1 });
+    m.importMemory('env', 'memory', { min: 2 });
+    m.importGlobal(RANGE_IMPORT.module, RANGE_IMPORT.field, ValType.i32, false);
     const type = m.type({ params: [], results: [ValType.i32] });
-    m.exportFunction('f', m.function(type, [], new Body().i32const({ place: 0x10 })));
-    const bytes = m.toBytes();
-    const before = bytes.slice();
-    let used = false;
-    assert.throws(()=>withRangeAt(bytes, 2 ** 31 - 0x10, ()=>{
-        used = true;
-    }), /0x10 at byte \d+, moved by 0x7ffffff0, lies past 2 GiB/);
-    assert.equal(used, false, 'nothing compiled from cut addresses');
-    assert.deepEqual(bytes, before);
-    assert.doesNotThrow(()=>withRangeAt(bytes, 2 ** 31 - 0x11, ()=>{}), 'the last byte under it');
+    const b = new Body();
+    // (load [0 + placed 8]) + placed 16, a nop inserted before both.
+    b.i32const(0).load('i32', { offset: { place: 8 } }).i32const({ place: 16 })
+        .op(0x6a);
+    b.insert(0, new Body().nop());
+    m.exportFunction('f', m.function(type, [], b));
+    const module = new WebAssembly.Module(m.toBytes());
+    const words = new Int32Array(memory.buffer);
+    words[8 / 4] = 1;
+    words[(8 + 0x1000) / 4] = 100;
+    /** @param {number} at */
+    const run = at=>/** @type {any} */ (new WebAssembly.Instance(module, { env: { memory,
+        [RANGE_IMPORT.field]: new WebAssembly.Global({ value: 'i32', mutable: false }, at) } })
+        .exports).f();
+    assert.equal(run(0), 1 + 16, 'at 0, as written');
+    assert.equal(run(0x1000), 100 + 16 + 0x1000, 'at its place');
+});
+
+// A body that reads the range in a module whose first global is something else would read
+// that global as the range's place.
+test('a body reading the range\'s place goes only into a module that imports it first', ()=>{
+    const m = new ModuleBuilder();
+    m.importGlobal('env', 'stateBase', ValType.i32, false);
+    m.importGlobal(RANGE_IMPORT.module, RANGE_IMPORT.field, ValType.i32, false);
+    const type = m.type({ params: [], results: [ValType.i32] });
+    assert.throws(()=>m.function(type, [], new Body().i32const({ place: 4 })), /RANGE_GLOBAL/);
+    assert.doesNotThrow(()=>m.function(type, [], new Body().i32const(4)), 'nor any other body');
 });

@@ -40,7 +40,7 @@ const RANGE_AT = 4 << 20;
  *     cases' pages, holding the RAM up to them; atomic: the regions in the atomic variant,
  *     as every executor of a process with more than one runs them; placed: the process's
  *     state and tables in a range of their own past the RAM, the code made for it at 0 and
- *     moved there as it is loaded (`placedLayout`)
+ *     given the range's place as it is instantiated (`placedLayout`)
  */
 export function testTranslatedCorpus(part, of,
     { executor = 0, shared = false, growing = false, atomic = false, placed = false } = {})
@@ -48,7 +48,7 @@ export function testTranslatedCorpus(part, of,
     test(`translated code leaves what the processor left, on every case it translates in full`
         + ` (part ${part + 1} of ${of}${executor > 0 ? `, executor ${executor}` : ''}`
         + `${shared ? ', the shared layout' : ''}${growing ? ', a growing memory' : ''}`
-        + `${atomic ? ', atomic' : ''}${placed ? ', the range of its process moved' : ''})`,
+        + `${atomic ? ', atomic' : ''}${placed ? ', the range of its process elsewhere' : ''})`,
     ()=>{
         const cases = loadX86Corpus()
             .filter((one, index)=>index % of === part && ONLY.test(one.name));

@@ -22,12 +22,12 @@
  * nothing at all, and its bytes are what they were.
  *
  * Under a placed layout (`placedLayout`) the process's range is at 0 as the code is
- * made, and every address in it is written as one the loader moves to where the range
- * lies (`Placed`): the bases above, and the process's tables, whose addresses translated
- * code takes from here alone.
+ * made, and every address in it is its offset from where the range lies, which the
+ * instance is given as its first global (`Placed`): the bases above, and the process's
+ * tables, whose addresses translated code takes from here alone.
  */
 
-import { ValType } from '../wasm/encoder.js';
+import { RANGE_IMPORT, ValType } from '../wasm/encoder.js';
 import * as at from '../runtime/layout.js';
 
 /** i32.add. */
@@ -35,8 +35,8 @@ const I32_ADD = 0x6a;
 
 /**
  * @typedef {{ stateBase?: number, tablesBase?: number, moved?: boolean }} Bases
- *     the globals' indices, absent under a layout of one executor's own; placed: that
- *     layout's range is moved as its module is loaded
+ *     the globals' indices, absent under a layout of one executor's own; moved: that
+ *     layout's state and tables lie in the process's range, wherever it lies
  * @typedef {import('../wasm/encoder.js').Body} Body
  * @typedef {import('../wasm/encoder.js').Placed} Placed
  * @typedef {import('../../../core/src/layers/cpu/engine.js').StateLayout} StateLayout
@@ -46,8 +46,8 @@ const I32_ADD = 0x6a;
 const RANGE = Object.freeze({ place: 0 });
 
 /**
- * An address of a process's range as translated code writes it: one the loader moves
- * under a placed layout.
+ * An address of a process's range as translated code writes it: from where the range
+ * lies under a placed layout.
  *
  * @param {{ placed?: boolean }} layout @param {number} address
  * @returns {number | Placed}
@@ -62,6 +62,22 @@ const inRange = (layout, address)=>(layout.placed === true ? { place: address } 
  */
 export const offsetPast = (address, by)=>(typeof address === 'number' ? address + by
     : { place: address.place + by });
+
+/**
+ * The memarg offset of an access at `address` past the i32 on the stack: under a placed
+ * layout the range's place is added to that i32 first, as a store or an atomic, whose value
+ * lies over the address, cannot have it added by its own `offset`.
+ *
+ * @param {Body} b @param {number | Placed} address
+ */
+export const intoRange = (b, address)=>{
+    if (typeof address === 'number')
+    {
+        return address;
+    }
+    b.rangeAt().op(I32_ADD);
+    return address.place;
+};
 
 /** The page flags (`pageFlagsAt`). @param {StateLayout} layout */
 export const pageFlagsAt = layout=>inRange(layout, at.pageFlagsAt(layout));
@@ -80,14 +96,19 @@ export const lockWordAt = layout=>(layout.lockWord === undefined ? undefined
     : inRange(layout, layout.lockWord));
 
 /**
- * The two globals, imported under the shared layout; none otherwise. Called
- * before the module defines a global of its own.
+ * The two globals, imported under the shared layout; none otherwise. Under a placed
+ * layout where its range lies comes first (`RANGE_GLOBAL`). Called before the module
+ * imports or defines any other global.
  *
  * @param {import('../wasm/encoder.js').ModuleBuilder} m
  * @param {{ shared?: boolean, placed?: boolean }} layout
  * @returns {Bases}
  */
 export function importBases(m, layout){
+    if (layout.placed === true)
+    {
+        m.importGlobal(RANGE_IMPORT.module, RANGE_IMPORT.field, ValType.i32, false);
+    }
     if (layout.shared !== true)
     {
         return layout.placed === true ? { moved: true } : {};

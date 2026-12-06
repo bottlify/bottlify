@@ -17,7 +17,7 @@
 import { TIER_SLOT } from '../emit/region.js';
 import { MODE_64 } from '../decode/decoder.js';
 import { features as probeFeatures, wideLanes } from '../wasm/features.js';
-import { Body, ModuleBuilder, ValType, withRangeAt } from '../wasm/encoder.js';
+import { Body, ModuleBuilder, RANGE_IMPORT, ValType } from '../wasm/encoder.js';
 import { SHARED_MAX_PAGES } from '../wasm/shared-import.js';
 import { RUNTIME_HELPERS, routineHelper } from '../helpers.js';
 import { createEntries } from './entries.js';
@@ -122,22 +122,20 @@ export function baseState({ memory, ram, layout, sharedLayout = undefined, confi
     // translation's key and its kept function are the same on every executor;
     // this executor's own otherwise. Whatever reads or writes the state from
     // here, the helpers included, keeps to the executor's own (`layout`). Made for
-    // the process's range at 0 where it names one (`placedLayout`), and moved to where
-    // the range lies as each module is loaded (`atRange`): the same translation, key
-    // and kept function wherever the run put the process.
+    // the process's range at 0 where it names one (`placedLayout`), the range's place
+    // given to each instance (`RANGE_IMPORT`): the same translation, key, kept function
+    // and compiled module wherever the run put the process.
     const emitLayout = placedLayout(sharedLayout ?? layout);
-    /** Where the process's range lies: how far a translation's placed addresses move. */
-    const rangeAt = (sharedLayout ?? layout).place ?? 0;
-    /**
-     * `compile`'s answer for a module's bytes as this runtime compiles them.
-     *
-     * @template T @param {Uint8Array} bytes @param {(bytes: Uint8Array<ArrayBuffer>) => T} compile
-     */
-    const atRange = (bytes, compile)=>withRangeAt(bytes, rangeAt, compile);
-    /** The globals an instance of a shared-layout module is given: where this executor's are. */
-    const baseGlobals = emitLayout.shared === true ? Object.fromEntries(
-        Object.entries(basesOf(layout)).map(([name, at])=>[name,
-            new WebAssembly.Global({ value: 'i32', mutable: false }, at)])) : {};
+    /** @param {number} at */
+    const constant = at=>new WebAssembly.Global({ value: 'i32', mutable: false }, at);
+    /** The globals an instance is given: where the process's range lies, and under the
+     * shared layout where this executor's state and tables are. */
+    const baseGlobals = {
+        ...emitLayout.placed === true
+            ? { [RANGE_IMPORT.field]: constant((sharedLayout ?? layout).place ?? 0) } : {},
+        ...emitLayout.shared === true ? Object.fromEntries(
+            Object.entries(basesOf(layout)).map(([name, at])=>[name, constant(at)])) : {},
+    };
     // A shared memory links only to modules whose import says so, with a
     // maximum: every module emitted here, and the helpers, declare it.
     const sharedMemory = typeof SharedArrayBuffer === 'function'
@@ -229,7 +227,7 @@ export function baseState({ memory, ram, layout, sharedLayout = undefined, confi
     const sharesStore = sharedStoreOf(settings.store ?? null);
     return { memory, ram, layout, sharedLayout, config, imports, features, nowMs, ramOf, codeBase,
         read, readBytes, settings, cacheVersion, clock, formOptions, formHere, leaveOut, found,
-        emitLayout, rangeAt, atRange, baseGlobals, sharedMemory, codeShared, pages, codePages,
+        emitLayout, baseGlobals, sharedMemory, codeShared, pages, codePages,
         table, resumable, entries, view, guestBytes, counterWord, profiling, transfersCounted,
         sharesStore };
 }

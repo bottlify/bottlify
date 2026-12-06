@@ -38,7 +38,7 @@ import { flatSpans } from './spans.js';
 export function createPublish(state){
     const rt = /** @type {import('./state.js').State} */ (state);
     const { cacheVersion, clock, codePages, codeShared, emitLayout, entries, formOptions, found,
-        rangeAt, atRange, read, settings, table } = /** @type {import('./state.js').Base} */ (state);
+        read, settings, table } = /** @type {import('./state.js').Base} */ (state);
     const { EVICT_HOLD, GRANULES, WATCH_REGIONS, barrenAdd, batchInstances, byPage, checkedAt,
         closedIn, closedPages, compiledBytes, countExtents, counts, cover, coverKeys, crtFormed,
         dropped, emitCache, emitOptions, evictedKeys, freeTable, freeTranslator, heldStarts,
@@ -746,7 +746,8 @@ export function createPublish(state){
             counts.compiledApart++;
             // A module the store reads in place is read again and compiled inside that read.
             batch.started.push((bytes instanceof Uint8Array
-                ? atRange(bytes, moved=>WebAssembly.compile(moved)) : bytes.start())
+                ? WebAssembly.compile(/** @type {Uint8Array<ArrayBuffer>} */ (bytes))
+                : bytes.start())
                 .then(module=>{
                     compiledBytes.set(module, bytes.length);
                     batch.compiled.set(source, module);
@@ -961,7 +962,7 @@ export function createPublish(state){
                     ...given,
                     form: formOptions,
                 },
-                layout: emitLayout, rangeAt, features: found, options: emitOptions(),
+                layout: emitLayout, features: found, options: emitOptions(),
                 ...storeVersionFor(store),
             }, transfer);
             return published;
