@@ -383,6 +383,25 @@ export function processesBeside(deps){
             const joined = runCache.join((/** @type {any} */ message)=>
                 worker.post({ type: 'cache', message }));
             held.cache = joined;
+            // The page's input reaches it as the run routes it (`routedInput`).
+            // Listed from its start; asked nothing before its worker joined.
+            /** @param {string} method @param {any[]} args */
+            const report = (method, args)=>(link ? link.call('report', method, args)
+                : Promise.resolve(null));
+            const asked = { image: request.imagePath, id: request.id,
+                get link(){
+                    return link;
+                },
+                ready: built.promise,
+                diagnostics: ()=>report('diagnostics', []),
+                frames: (/** @type {number} */ count)=>report('frames', [count]),
+                read: (/** @type {number} */ address, /** @type {number} */ length)=>
+                    report('read', [address, length]),
+                standing: (/** @type {number} */ journal)=>report('standing', [journal]) };
+            held.asked = asked;
+            standingAcross.add(asked);
+            events.emit('process-started', { image: request.imagePath, sequenceBase: logSequence(),
+                worker: true });
             // Its exit, listened for before it is attached: what it says comes from then on.
             const exit = new Promise((resolve, reject)=>{
                 worker.onMessage(data=>{
@@ -518,19 +537,6 @@ export function processesBeside(deps){
                 lend: (port, token)=>worker.post({ type: 'translator', port, token }, [port]),
                 recall: token=>worker.post({ type: 'recall', token }),
             })).catch(()=>{});
-            // The page's input reaches it as the run routes it (`routedInput`).
-            const asked = { image: request.imagePath, id: request.id, link,
-                ready: built.promise,
-                diagnostics: ()=>link.call('report', 'diagnostics', []),
-                frames: (/** @type {number} */ count)=>link.call('report', 'frames', [count]),
-                read: (/** @type {number} */ address, /** @type {number} */ length)=>
-                    link.call('report', 'read', [address, length]),
-                standing: (/** @type {number} */ journal)=>
-                    link.call('report', 'standing', [journal]) };
-            held.asked = asked;
-            standingAcross.add(asked);
-            events.emit('process-started', { image: request.imagePath, sequenceBase: logSequence(),
-                worker: true });
             return await exit;
         }
         finally

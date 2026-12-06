@@ -3800,17 +3800,19 @@ async function diskRoomNow(){
  * once by the run and opened by every thread of it: the run's accounts, its cache and
  * its links, and, where the run asks a space (`guestMemoryAsked`), every 32-bit
  * process's frames and tables. `hot` is the RAM: the bottle rounded up to a power of
- * two, and where the guests' RAM is a memory of each process's own, the cache's budget
- * beside it. `limit` is the commit limit Windows answers (`GlobalMemoryStatusEx`): the
- * RAM and a page file twice as large, within what the disk has room for.
+ * two; where the guests' RAM is a memory of each process's own, the cache's budget beside
+ * it, 4 GiB at most - the memory then holds the cache and the links alone, and Cellar
+ * 1.4.0 makes no memory64 under Node 26 (CL14). `limit` is the commit limit Windows
+ * answers (`GlobalMemoryStatusEx`): the RAM and a page file twice as large, within what
+ * the disk has room for.
  *
  * @param {import('./app-options.js').AppOptions} options
  */
 async function runMemoryOf(options){
     const ram = 2 ** Math.ceil(Math.log2(options.memorySize ?? DEFAULT_MEMORY_SIZE));
     const budget = options.cache?.budget;
-    const hot = guestMemoryAsked(options) ? ram
-        : ram + (Number.isFinite(budget) ? /** @type {number} */ (budget) : RUN_CACHE_BYTES);
+    const hot = guestMemoryAsked(options) ? ram : Math.min(2 ** 32,
+        ram + (Number.isFinite(budget) ? /** @type {number} */ (budget) : RUN_CACHE_BYTES));
     const diskRoom = await diskRoomNow();
     const limit = hot + Math.max(0, Math.min(2 * hot, diskRoom));
     const run = await createMemory({ memory: { hot, limit }, threads: RUN_THREADS, diskRoom });

@@ -949,9 +949,10 @@ export async function layerConfig(deps){
                     ?? false,
             },
             // The machine's RAM as the program is told it (`AppOptions.memorySize`), and
-            // the page file's room beside it: the run's commit limit past its RAM.
+            // the page file's room beside it: in a space, whose RAM is the run's memory,
+            // the run's commit limit past its RAM.
             ramLimit,
-            ...options.run ? { pageFile: options.run.limit - options.run.hot } : {},
+            ...spaced && options.run ? { pageFile: options.run.limit - options.run.hot } : {},
             // In a gone process's memory, where the bytes it left end: each block
             // zeroed below it as it is handed out (`createHeapAllocator`).
             arena: { base: HEAP_BASE, size: HEAP_SIZE,

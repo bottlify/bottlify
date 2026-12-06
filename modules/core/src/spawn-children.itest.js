@@ -331,7 +331,7 @@ test('a child takes the memory of the child before it, zeroed where that one wro
         assert.equal(codes.length, 2, 'both children ran');
         assert.notEqual(codes[0], 0, 'the writer was given a block');
         assert.equal(codes[1], codes[0], 'the reader was given the same block, and found it zero');
-        assert.equal(made, 2, 'the parent\'s memory and one more, not one per child');
+        assert.equal(made, 3, 'the run\'s memory, the parent\'s and one more, not one per child');
         assert.equal(whole, 0, 'none of them holding the whole RAM from its start');
     });
 
@@ -399,7 +399,7 @@ test('children that ran at once hand their memories to the ones started after th
         app.on('process-started', ()=>children++);
         assert.equal(await app.run({ timeoutMs: 60_000 }), 0);
         assert.equal(children, 4, 'four children ran');
-        assert.equal(made, 3, 'the parent\'s memory and the first pair\'s, not one per child');
+        assert.equal(made, 4, 'the run\'s memory, the parent\'s, the first pair\'s: not one a child');
     });
 
 test('a child starts from its image as it was when CreateProcess was called, gone from the disk'

@@ -87,8 +87,9 @@ test('a process\'s memory holds what the program commits, not its whole RAM',
             memorySize: ram, cpu: { space: false } });
         t.after(()=>app.dispose());
         assert.equal(await app.run({ timeoutMs: 60_000 }), 0, 'every commit given and written');
-        assert.equal(made.length, 1);
-        const held = made[0].buffer.byteLength;
+        // The run's memory (its cache and links) first, then the process's own.
+        assert.equal(made.length, 2);
+        const held = made[1].buffer.byteLength;
         assert.ok(held >= 512 * MIB, `the memory grew to hold what was committed: ${held}`);
         assert.ok(held < ram, `and no further than that: ${held} of ${ram}`);
     });
@@ -317,8 +318,9 @@ for (const eager of [false, true])
             memorySize: ram, cpu: { cores: 8, eager, space: false } });
         t.after(()=>app.dispose());
         assert.equal(await app.run({ timeoutMs: 60_000 }), 0, 'committed and written');
-        assert.equal(made.length, 1);
-        const bytes = made[0].buffer.byteLength;
+        // The run's memory (its cache and links) first, then the process's own.
+        assert.equal(made.length, 2);
+        const bytes = made[1].buffer.byteLength;
         if (eager)
         {
             // Every executor's pages, cut out at 0x14000000: under 512 MiB.
