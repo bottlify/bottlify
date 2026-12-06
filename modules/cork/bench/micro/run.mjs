@@ -14,7 +14,7 @@
  * and of the emit digest (`tools/checks/emit-digest.mjs`).
  *
  *   node modules/cork/bench/micro/run.mjs [name...] [--warm N] [--iters N] [--reps N]
- *       [--cork JSON] [--bits 64] [--blocks DIR] [--json]
+ *       [--cork JSON] [--bits 64] [--space] [--blocks DIR] [--json]
  *
  * Each rep makes a fresh host and times its first iteration (`coldMs`: the
  * interpreter, the translator and the tier-up), runs `--warm` iterations and

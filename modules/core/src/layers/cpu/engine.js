@@ -485,6 +485,9 @@ export function engineContractProblem(engineModule, url){
  *     other runtimes of its thread (`sharedModuleBytes`) only from the second
  *     runtime handed it on, a child run beside its parent; `hold` is called all the same.
  *     Optional.
+ * @property {string} [records]  The names its records lie under in the run's cache, where it
+ *     keeps them there: a process in a worker of its own reads them in place (`recordsIn`).
+ *     Optional.
  * @property {(key: string) => Uint8Array | null | undefined} [getNow]  The record at once,
  *     without a turn of the event loop, where the store can answer so; undefined where it
  *     cannot yet, and the translator asks `get`. Optional.

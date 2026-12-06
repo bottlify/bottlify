@@ -19,7 +19,9 @@
  * the thread that holds it: the translator publishes a batch in the call that
  * formed it when every lookup is answered at once (`getNow`), and a batch's
  * lookups cross together (`getManyNow`), one wait for the batch. A record
- * crosses as it is put and is not waited on.
+ * crosses as it is put and is not waited on. Where the store's records are bodies
+ * of the run's cache, which the process reads too (`recordsIn`), a lookup reads
+ * them in place there and crosses nothing.
  *
  * A batch's compiled module crosses too, as a message (`hold`): the store's
  * thread keeps it alive for the run (`withHeldModules`), so a process in
@@ -172,11 +174,39 @@ export function withHeldModules(store, cap, { holderOf, agent = undefined, charg
  *     `ask` blocks for `storeHandlers`' answer, `call` does not; `post` sends a message to the
  *     store's thread, which can carry a compiled module
  * @param {string} [agent]  the thread's agent string
+ * @param {ReturnType<typeof import('./translation-store.js').recordsIn> | null} [records]
+ *     the store's records read in place, where they lie in the run's cache: a lookup then
+ *     crosses nothing, and only what is written goes across the link
  * @returns {TranslationStore & {
  *     getManyNow: (keys: string[]) => (Uint8Array | null)[] | undefined }}
  */
-export function remoteStore(link, agent = undefined){
+export function remoteStore(link, agent = undefined, records = null){
     const post = keepsCodeByBytes(agent) ? link.post : undefined;
+    /** What is written: across the link, to the store's thread, not waited on. */
+    const written = {
+        /** @param {string} key @param {Uint8Array} bytes @param {{ needs?: string }} [options] */
+        put: async(key, bytes, options)=>{
+            link.call('put', options === undefined ? [key, bytes] : [key, bytes, options])
+                .catch(()=>{});
+        },
+        /** @param {string} key @param {Uint8Array} bytes */
+        append: async(key, bytes)=>{
+            link.call('append', [key, bytes]).catch(()=>{});
+        },
+        /** @param {string} key */
+        touch: key=>{
+            link.call('touch', [key]).catch(()=>{});
+        },
+        ...post ? { hold: (/** @type {string} */ key, /** @type {WebAssembly.Module} */
+            module, /** @type {number} */ bytes)=>post({ type: 'module', key, module, bytes }) }
+            : {},
+    };
+    if (records !== null)
+    {
+        return { alone: true, ...records, ...written,
+            getManyNow: keys=>keys.map(records.getNow),
+            get: async key=>records.getNow(key) };
+    }
     /**
      * @param {string[]} keys
      * @returns {(Uint8Array | null)[] | undefined} undefined where the link cannot answer, and
@@ -209,21 +239,6 @@ export function remoteStore(link, agent = undefined){
         },
         /** @param {string} key */
         get: key=>link.call('get', [key]).catch(()=>null),
-        /** @param {string} key @param {Uint8Array} bytes @param {{ needs?: string }} [options] */
-        put: async(key, bytes, options)=>{
-            link.call('put', options === undefined ? [key, bytes] : [key, bytes, options])
-                .catch(()=>{});
-        },
-        /** @param {string} key @param {Uint8Array} bytes */
-        append: async(key, bytes)=>{
-            link.call('append', [key, bytes]).catch(()=>{});
-        },
-        /** @param {string} key */
-        touch: key=>{
-            link.call('touch', [key]).catch(()=>{});
-        },
-        ...post ? { hold: (/** @type {string} */ key, /** @type {WebAssembly.Module} */
-            module, /** @type {number} */ bytes)=>post({ type: 'module', key, module, bytes }) }
-            : {},
+        ...written,
     };
 }

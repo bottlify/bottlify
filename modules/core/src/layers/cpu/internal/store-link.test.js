@@ -14,7 +14,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { decodeValue, encodeValue } from '@bottlify/cellar/advanced';
-import { createMemoryDirectory } from './translation-store.js';
+import {
+    createCacheTranslationStore, createMemoryDirectory, recordsIn,
+} from './translation-store.js';
+import { openRunCache } from '../../../process/run-cache.js';
 import { createDirectoryTranslationStore } from '../../../process/directory-translation-store.js';
 import { remoteStore, storeHandlers, withHeldModules } from './store-link.js';
 import { openAccount } from '@bottlify/cellar';
@@ -111,6 +114,97 @@ for (const seed of [1, 2, 3, 4, 5, 6])
     });
 }
 
+for (const seed of [7, 8, 9])
+{
+    test(`a store whose records the process reads in place answers as the store itself, and `
+        + `a lookup crosses nothing (seed ${seed})`, async()=>{
+        const next = random(seed);
+        const direct = await opened();
+        const run = await openRunCache({});
+        try
+        {
+            const kept = createCacheTranslationStore(run, 'gate');
+            const { store: handlers } = storeHandlers(kept);
+            /** @type {string[]} */
+            const crossed = [];
+            /** @type {Promise<any>[]} */
+            const calls = [];
+            const remote = remoteStore({
+                ask: method=>{
+                    crossed.push(method);
+                    return undefined;
+                },
+                call: (method, args)=>{
+                    crossed.push(method);
+                    const pending = Promise.resolve(/** @type {any} */ (handlers)[method](
+                        ...across(args)));
+                    calls.push(pending);
+                    return pending;
+                },
+            }, undefined, recordsIn(run.reader, kept.records));
+            const keys = Array.from({ length: 12 }, (_, i)=>`region-${seed}-${i}`);
+            for (let step = 0; step < 200; step++)
+            {
+                const key = keys[next(keys.length)];
+                const op = next(4);
+                if (op === 0)
+                {
+                    // Plain records and ones long enough to be kept compressed.
+                    const length = next(2) === 0 ? 1 + next(64) : 4096 + next(4096);
+                    const bytes = Uint8Array.from({ length }, (_, i)=>(i < 64 ? next(256) : 7));
+                    await direct.put(key, bytes);
+                    await remote.put?.(key, bytes.slice());
+                    await Promise.all(calls);
+                    await kept.flush();
+                }
+                else if (op === 1)
+                {
+                    assert.equal(shown(remote.getNow?.(key)), shown(direct.getNow(key)),
+                        `step ${step}: getNow ${key}`);
+                }
+                else if (op === 2)
+                {
+                    const read = await remote.withRecord?.(key, record=>shown(record));
+                    assert.equal(read ?? 'null', shown(direct.getNow(key)),
+                        `step ${step}: withRecord ${key}`);
+                }
+                else
+                {
+                    assert.equal(shown(await remote.get(key)), shown(await direct.get(key)),
+                        `step ${step}: get ${key}`);
+                }
+            }
+            assert.deepEqual(crossed.filter(method=>method !== 'put'), [],
+                'only what is written crosses');
+        }
+        finally
+        {
+            run.close();
+        }
+    });
+}
+
+test('a record the process reads in place is lent from the run\'s cache, not copied', async()=>{
+    const run = await openRunCache({});
+    try
+    {
+        const kept = createCacheTranslationStore(run, 'gate');
+        await kept.put('module', Uint8Array.of(1, 2, 3));
+        await kept.flush();
+        const records = recordsIn(run.reader, kept.records);
+        const remote = remoteStore({ ask: ()=>assert.fail('asked'), call: async()=>assert.fail(
+            'called') }, undefined, records);
+        const lent = remote.withRecord?.('module', record=>({ bytes: shown(record),
+            shared: record.buffer instanceof SharedArrayBuffer }));
+        assert.deepEqual(lent, { bytes: '1,2,3', shared: true });
+        assert.equal(remote.withRecord?.('none', ()=>assert.fail('no record')), null);
+    }
+    finally
+    {
+        run.close();
+    }
+});
+
 test('a lookup the link cannot answer is no answer, and the translator asks again later',
     ()=>{
         const remote = remoteStore({
@@ -199,7 +293,6 @@ test('the run\'s kept modules hold the tab\'s account, never the guest\'s room; 
     + ' own limit the oldest go', async()=>{
     // Doom 3's demo under 2 GiB: the modules kept for the run's runtimes held 1.36 GB of one
     // account with the guest, and the game's heap blocks of 30 MB were refused.
-    const { openRunCache } = await import('../../../process/run-cache.js');
     const store = await opened();
     const account = createRunAccount({ machineMemory: 64 << 20, tabMemory: 64 << 20 });
     const run = await openRunCache({ account: account.machine });

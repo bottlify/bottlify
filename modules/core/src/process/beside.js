@@ -481,6 +481,8 @@ export function processesBeside(deps){
                     // read where the run keeps them.
                     windowCells: system.windows?.cells ?? null,
                     cache: { shared: joined.shared, segments: joined.segments },
+                    // Where the run's store keeps its records in that cache, if it does.
+                    records: translationStore?.records ?? null,
                     // The run's one memory, where it has one: the process takes its frames
                     // and tables from its account there, not a memory of its own.
                     runMemory: options.guestMemory ? { memory: options.guestMemory.memory,
