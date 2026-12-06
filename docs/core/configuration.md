@@ -37,7 +37,7 @@ other (memory access, guest calls, COM publishing). The settings below are the o
 | `cpu.cores` | automatic | How many processors the program is told it has, 1 to 32, and how many executors run its threads at once: past the process's own thread each is a worker over the same memory. Unset, a browser page gets one fewer than the host's processors (`navigator.hardwareConcurrency`), at most eight; Safari and a phone get one. Under Node it is `BOTTLIFY_CORES` from the environment, or one. `executors`, its older name, is refused. |
 | `cpu.hostMemory` | unknown | The host machine's memory in bytes. A 64-bit program linked past 4 GiB with no relocations (a game at 0x140000000) runs there, over a window of 8 GiB its RAM is a memory64 memory of; one that needs 16 GiB gets it only where this is 32 GB or more, and is refused otherwise. |
 | `cork.moduleUrl` | beside `core.js` | Where the translator is loaded from, for a bundler that moves it. |
-| `cork.config.store` | `'local'` | Where translations are kept between runs: `'local'`, the origin's private file system; a store of your own, when the engine runs on the calling thread; `null`, none. |
+| `cork.config.store` | `'local'` | Where translations are kept between runs: `'local'`, the origin's private file system; a store of your own, when the engine runs on the calling thread (a `TranslationStore`, [`engine.js`](../../modules/core/src/layers/cpu/engine.js); with `withRecord` its batch modules are read in place, and a process with several cores refuses one without `layRecord`); `null`, none. |
 
 The program is told of one processor for each executor (GetSystemInfo, the process block,
 `cpuid`'s count and cores, GetLogicalProcessorInformation, `NUMBER_OF_PROCESSORS`, the registry's
