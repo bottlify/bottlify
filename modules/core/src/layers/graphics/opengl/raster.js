@@ -55,6 +55,8 @@ const BPP = 4;
  * @property {number} width
  * @property {number} height
  * @property {Uint8Array} bytes  BGRX, `width * 4` bytes to a row, row zero at the top.
+ * @property {number} written  counts the colour writes into `bytes`, so a reader
+ *           tells a drawn buffer from one it saw before without keeping a copy.
  * @property {Float32Array | null} depth  window z per pixel, or none when the
  *           format has no depth buffer -- and then the depth test never runs.
  */
@@ -116,6 +118,7 @@ export function createFramebuffer(width, height, options = {}){
         width,
         height,
         bytes: new Uint8Array(pixels * BPP),
+        written: 0,
         depth: options.depth ? new Float32Array(pixels).fill(1) : null,
     };
 }
@@ -173,6 +176,7 @@ function roundByte(value){
 export function fillBox(target, colour, box, mask = [true, true, true, true]){
     const [r, g, b, a] = colour;
     const clipped = clipBox(box, target);
+    target.written++;
     for (let y = clipped.y0; y < clipped.y1; y++)
     {
         for (let x = clipped.x0; x < clipped.x1; x++)
@@ -440,6 +444,7 @@ export function writeFragment(target, x, y, z, colour, operations){
             target.depth[index] = z;
         }
     }
+    target.written++;
     const at = index * BPP;
     const stored = [
         target.bytes[at + 2], target.bytes[at + 1], target.bytes[at], target.bytes[at + 3],

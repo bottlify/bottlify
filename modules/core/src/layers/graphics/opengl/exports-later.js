@@ -383,8 +383,7 @@ export function laterEntryPoints(h){
             const answered = context.getUniform(program >>> 0, location | 0);
             if (answered)
             {
-                writeQuery(out, answered.float ? answered.values.map(Math.trunc)
-                    : answered.values, 'word');
+                writeQuery(out, answered.values, 'word');
             }
         }),
 
@@ -995,10 +994,7 @@ export function laterEntryPoints(h){
             const answered = context.getUniform(program >>> 0, location | 0);
             if (answered)
             {
-                /** @param {number} v */
-                const unsigned = v=>Math.trunc(v) >>> 0;
-                writeQuery(out, answered.float ? answered.values.map(unsigned) : answered.values,
-                    'word');
+                writeQuery(out, answered.values, 'word');
             }
         }),
         // 4.5's robustness: the same answers, into a buffer of a size.
@@ -1008,11 +1004,7 @@ export function laterEntryPoints(h){
                 const answered = context.getnUniform(program >>> 0, location | 0, size | 0);
                 if (answered)
                 {
-                    const values = kind === 'f' || !answered.float ? answered.values
-                        : answered.values.map((/** @type {number} */ v)=>(kind === 'ui'
-                            ? Math.trunc(v) >>> 0
-                            : Math.trunc(v)));
-                    writeQuery(out, values, kind === 'f' ? 'float' : 'word');
+                    writeQuery(out, answered.values, kind === 'f' ? 'float' : 'word');
                 }
             });
             return [[`glGetnUniform${kind}v`, handler]];

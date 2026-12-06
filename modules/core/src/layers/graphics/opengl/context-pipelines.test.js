@@ -49,7 +49,7 @@ test('separable programs\' stages draw together, each uniform its own program\'s
     gl.uniform(gl.glGetUniformLocation(fragment, 'tint'), 1, [5, 6, 7, 8], 'f', 4);
     assert.equal(gl.glGetError(), GL.NO_ERROR, 'glUniform reaches the active program');
     assert.deepEqual(gl.getUniform(fragment, gl.glGetUniformLocation(fragment, 'tint')).values,
-        [5, 6, 7, 8]);
+        new Float32Array([5, 6, 7, 8]));
 
     gl.glValidateProgramPipeline(pipeline);
     assert.deepEqual(gl.glGetProgramPipelineiv(pipeline, GL.VALIDATE_STATUS), [1],

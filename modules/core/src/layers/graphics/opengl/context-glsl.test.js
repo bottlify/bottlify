@@ -195,7 +195,8 @@ test('glUniform* writes the program in use, typed, and the values read back', ()
     gl.glUseProgram(prog);
     gl.uniform(at('tint'), 1, [1, 2, 3, 4], 'f', 4);
     assert.equal(gl.glGetError(), GL.NO_ERROR);
-    assert.deepEqual(gl.getUniform(prog, at('tint')), { values: [1, 2, 3, 4], float: true });
+    assert.deepEqual(gl.getUniform(prog, at('tint')), { values: new Float32Array([1, 2, 3, 4]),
+        float: true });
 
     gl.uniform(at('tint'), 1, [1, 2, 3], 'f', 3);
     assert.equal(gl.glGetError(), GL.INVALID_OPERATION, 'a size other than the uniform\'s');
@@ -218,9 +219,9 @@ test('glUniform* writes the program in use, typed, and the values read back', ()
         .map(l=>gl.getUniform(prog, l).values[0]), [0, 10, 20]);
     // A bool from either form.
     gl.uniform(at('on'), 1, [0.5], 'f', 1);
-    assert.deepEqual(gl.getUniform(prog, at('on')), { values: [1], float: false });
+    assert.deepEqual(gl.getUniform(prog, at('on')), { values: new Int32Array([1]), float: false });
     gl.uniform(at('on'), 1, [0], 'i', 1);
-    assert.deepEqual(gl.getUniform(prog, at('on')).values, [0]);
+    assert.deepEqual([...gl.getUniform(prog, at('on')).values], [0]);
     // A sampler by glUniform1i alone, within the units.
     gl.uniform(at('image'), 1, [3], 'i', 1);
     assert.equal(gl.glGetError(), GL.NO_ERROR);
@@ -230,14 +231,14 @@ test('glUniform* writes the program in use, typed, and the values read back', ()
     assert.equal(gl.glGetError(), GL.INVALID_VALUE);
     // A matrix of the uniform's shape, transposed when asked.
     gl.uniformMatrix(at('skew'), 1, 0, [1, 2, 3, 4, 5, 6], 2, 3);
-    assert.deepEqual(gl.getUniform(prog, at('skew')).values, [1, 2, 3, 4, 5, 6]);
+    assert.deepEqual([...gl.getUniform(prog, at('skew')).values], [1, 2, 3, 4, 5, 6]);
     gl.uniformMatrix(at('skew'), 1, 1, [1, 2, 3, 4, 5, 6], 2, 3);
-    assert.deepEqual(gl.getUniform(prog, at('skew')).values, [1, 3, 5, 2, 4, 6],
+    assert.deepEqual([...gl.getUniform(prog, at('skew')).values], [1, 3, 5, 2, 4, 6],
         'given row by row, kept column by column');
     gl.uniformMatrix(at('skew'), 1, 0, [1, 2, 3, 4, 5, 6], 3, 2);
     assert.equal(gl.glGetError(), GL.INVALID_OPERATION, 'a mat3x2 into a mat2x3');
     gl.uniformMatrix(at('mvp'), 1, 0, new Array(16).fill(2), 4, 4);
-    assert.deepEqual(gl.getUniform(prog, at('mvp')).values, new Array(16).fill(2));
+    assert.deepEqual([...gl.getUniform(prog, at('mvp')).values], new Array(16).fill(2));
 });
 
 test('a relink resets the uniforms; a failed relink keeps drawing with what linked last', ()=>{
@@ -248,7 +249,7 @@ test('a relink resets the uniforms; a failed relink keeps drawing with what link
     gl.uniform(tint, 1, [1, 1, 1, 1], 'f', 4);
     const before = gl.side.glslExecutable();
     gl.glLinkProgram(prog);
-    assert.deepEqual(gl.getUniform(prog, tint).values, [0, 0, 0, 0]);
+    assert.deepEqual([...gl.getUniform(prog, tint).values], [0, 0, 0, 0]);
     assert.notEqual(gl.side.glslExecutable(), before, 'a new executable');
 
     const kept = gl.side.glslExecutable();
@@ -290,7 +291,7 @@ test('a display list records glUseProgram and the uniforms, and not the object c
     assert.deepEqual(gl.glGetIntegerv(GL.CURRENT_PROGRAM), [0], 'compiled, not run');
     gl.glCallList(1);
     assert.deepEqual(gl.glGetIntegerv(GL.CURRENT_PROGRAM), [prog]);
-    assert.deepEqual(gl.getUniform(prog, tint).values, [0.5, 0.5, 0.5, 1]);
+    assert.deepEqual([...gl.getUniform(prog, tint).values], [0.5, 0.5, 0.5, 1]);
 });
 
 test('the version, the shading language and the limits are what is implemented', ()=>{
@@ -369,10 +370,10 @@ test('a program\'s uniforms are written by name of the program, current or not (
     const skew = gl.glGetUniformLocation(made, 'skew');
     gl.programUniform(made, tint, 1, [1, 2, 3, 4], 'f', 4, null);
     assert.equal(gl.glGetError(), GL.NO_ERROR, 'no program is current');
-    assert.deepEqual(gl.getUniform(made, tint).values, [1, 2, 3, 4]);
+    assert.deepEqual([...gl.getUniform(made, tint).values], [1, 2, 3, 4]);
     gl.programUniform(made, skew, 1, [1, 2, 3, 4, 5, 6], 'f', 6,
         { cols: 2, rows: 3, transpose: true });
-    assert.deepEqual(gl.getUniform(made, skew).values, [1, 3, 5, 2, 4, 6], 'given row by row');
+    assert.deepEqual([...gl.getUniform(made, skew).values], [1, 3, 5, 2, 4, 6], 'given row by row');
     gl.programUniform(made, tint, 1, [1, 2, 3, 4], 'i', 4, null);
     assert.equal(gl.glGetError(), GL.INVALID_OPERATION, 'the uniform\'s own type');
     const unlinked = gl.glCreateProgram();
@@ -382,7 +383,7 @@ test('a program\'s uniforms are written by name of the program, current or not (
     assert.equal(gl.glGetError(), GL.INVALID_VALUE, 'no such program');
     gl.glUseProgram(made);
     gl.uniform(tint, 1, [9, 9, 9, 9], 'f', 4);
-    assert.deepEqual(gl.getUniform(made, tint).values, [9, 9, 9, 9], 'the bound form still');
+    assert.deepEqual([...gl.getUniform(made, tint).values], [9, 9, 9, 9], 'the bound form still');
     // A relink that fails leaves the program's executable in use, and the
     // program not linked: the bound form still writes it, the named one not.
     gl.glAttachShader(made, shader(gl, GL.FRAGMENT_SHADER, 'void main() { broken }'));

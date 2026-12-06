@@ -2153,7 +2153,7 @@ export function installShaderCalls(context, kernel){
          * refused when its values would not fit `size` bytes.
          *
          * @param {number} programName @param {number} location @param {number} size
-         * @returns {{ values: number[], float: boolean, unsigned?: boolean } | null}
+         * @returns {{ values: ArrayLike<number>, float: boolean, unsigned?: boolean } | null}
          */
         getnUniform(programName, location, size){
             if (!enter('getnUniform', [programName, location, size]))
@@ -2171,8 +2171,9 @@ export function installShaderCalls(context, kernel){
 
         /**
          * @param {number} programName @param {number} location
-         * @returns {{ values: number[], float: boolean, unsigned?: boolean } | null}
-         *     the element's values, and whether it holds floats or unsigned integers
+         * @returns {{ values: ArrayLike<number>, float: boolean, unsigned?: boolean } | null}
+         *     the element's values, a view of the program's uniform store the caller
+         *     reads before the next call, and whether it holds floats or unsigned integers
          */
         getUniform(programName, location){
             if (!enter('getUniform', [programName, location]))
@@ -2198,11 +2199,11 @@ export function installShaderCalls(context, kernel){
                 || ((type.kind === 'scalar' || type.kind === 'vector')
                     && (type.base === 'float' || type.base === 'double'));
             const source = float ? executable.floats : executable.ints;
-            const values = Array.from(source.subarray(at, at + leaf.words));
             const unsigned = (type.kind === 'scalar' || type.kind === 'vector')
                 && type.base === 'uint';
-            return unsigned ? { values: values.map(v=>v >>> 0), float, unsigned }
-                : { values, float };
+            return unsigned ? { values: new Uint32Array(source.buffer, source.byteOffset + at * 4,
+                leaf.words), float, unsigned }
+                : { values: source.subarray(at, at + leaf.words), float };
         },
     });
     installSubroutineCalls(context, kernel, objectOf, ()=>currentProgram?.executable

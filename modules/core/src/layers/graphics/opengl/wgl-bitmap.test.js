@@ -104,7 +104,33 @@ test('a context on a bitmap draws there at glFinish, into the bitmap selected th
     f.wgl.wglDeleteContext(gl);
 });
 
-test('meeting the bitmap again keeps its snapshots in place, no copy made', ()=>{
+test('a draw is told by the colour buffer\'s write count, no copy of the buffer kept', ()=>{
+    const f = fixture([{ width: 4, height: 4, bitCount: 32 }]);
+    assert.ok(f.wgl.SetPixelFormat(MEMORY_DC, bitmapFormat(32)));
+    const gl = f.wgl.wglCreateContext(MEMORY_DC);
+    const slice = Uint8Array.prototype.slice;
+    let copies = 0;
+    Uint8Array.prototype.slice = /** @this {Uint8Array} @param {number} [start] @param {number} [end] */ function(start, end){
+        copies += this === gl.framebuffer.bytes ? 1 : 0;
+        return slice.call(this, start, end);
+    };
+    try
+    {
+        assert.ok(f.wgl.wglMakeCurrent(MEMORY_DC, gl));
+        clear(gl, 0x10, 0x20, 0x30);
+        f.wgl.meetBitmap(gl);
+    }
+    finally
+    {
+        Uint8Array.prototype.slice = slice;
+    }
+    assert.equal(copies, 0);
+    assert.equal(word(f.bitmaps[0].surface.bytes, 0) & 0xffffff, 0x102030);
+    f.wgl.wglMakeCurrent(MEMORY_DC, null);
+    f.wgl.wglDeleteContext(gl);
+});
+
+test('meeting the bitmap again keeps its snapshot in place, no copy made', ()=>{
     const f = fixture([{ width: 4, height: 4, bitCount: 32 }]);
     assert.ok(f.wgl.SetPixelFormat(MEMORY_DC, bitmapFormat(32)));
     const gl = f.wgl.wglCreateContext(MEMORY_DC);
@@ -133,7 +159,7 @@ test('meeting the bitmap again keeps its snapshots in place, no copy made', ()=>
     {
         Uint8Array.prototype.slice = slice;
     }
-    assert.equal(copies, 0, 'the snapshots of the buffer and the bitmap are reused');
+    assert.equal(copies, 0, 'the bitmap\'s snapshot is reused');
     // The bitmap's first row is the top one, its first byte a blue.
     assert.deepEqual([...gl.glReadPixels(0, 3, 1, 1, GL.RGBA, GL.UNSIGNED_BYTE)].slice(0, 3),
         [0x50, 0x50, 0x99], 'the program\'s own write to the bitmap is read in');

@@ -27,9 +27,10 @@
  * sixteen-bit DIB writes 32-bit pixels into it; what Windows writes past the
  * end of the bitmap's bits that way is not written here.
  *
- * Whether anything was drawn is the buffer against the copy taken when it
- * last met a bitmap: a draw reaches the buffer through the entry points and
- * through the command ring alike, so the buffer is what can tell. The
+ * Whether anything was drawn is the buffer's write count (`raster.js`
+ * `written`) against the count when it last met a bitmap: a draw reaches the
+ * buffer through the entry points and the command ring alike, and every
+ * colour write counts, so the buffer is what can tell. The
  * buffer's row zero is its top, as a top-down DIB's is; a bitmap of another
  * size is met over the rectangle the two share, from the top left.
  */
@@ -60,10 +61,11 @@ export function createBitmapDrawables(gdi){
     /**
      * Each context on a memory DC: the DC it was last made current on, the
      * bytes a pixel takes (`word`) and the depth of its values (`depth`), the
-     * bitmap its buffer last met, and the buffer as it was then.
+     * bitmap its buffer last met, the buffer then and its write count, and
+     * the bitmap's pixels then.
      *
      * @type {WeakMap<any, { hdc: number, word: number, depth: number, bitmap: number,
-     *     synced: Uint8Array, seen: Uint8Array }>}
+     *     synced: Uint8Array, written: number, seen: Uint8Array }>}
      */
     const bound = new WeakMap();
 
@@ -196,7 +198,7 @@ export function createBitmapDrawables(gdi){
                 return;
             }
             const created = { hdc, word: made.colorBits === 16 ? 2 : 4, depth: made.depth,
-                bitmap: 0, synced: new Uint8Array(0), seen: new Uint8Array(0) };
+                bitmap: 0, synced: new Uint8Array(0), written: 0, seen: new Uint8Array(0) };
             const selected = gdi.bitmapSurface(hdc);
             const frame = context.framebuffer;
             if (selected && frame?.bytes?.length > 0)
@@ -204,7 +206,8 @@ export function createBitmapDrawables(gdi){
                 load(frame, selected.surface, created);
             }
             created.bitmap = selected?.bitmap ?? 0;
-            created.synced = frame?.bytes ? frame.bytes.slice() : new Uint8Array(0);
+            created.synced = frame?.bytes ?? new Uint8Array(0);
+            created.written = frame?.written ?? 0;
             created.seen = selected ? selected.surface.bytes.slice() : new Uint8Array(0);
             bound.set(context, created);
         },
@@ -228,7 +231,7 @@ export function createBitmapDrawables(gdi){
             {
                 return;
             }
-            if (!same(frame.bytes, record.synced))
+            if (frame.bytes !== record.synced || frame.written !== record.written)
             {
                 store(frame, selected.surface, record);
             }
@@ -244,7 +247,8 @@ export function createBitmapDrawables(gdi){
                 return;
             }
             record.bitmap = selected.bitmap;
-            record.synced = keep(record.synced, frame.bytes);
+            record.synced = frame.bytes;
+            record.written = frame.written;
             record.seen = keep(record.seen, selected.surface.bytes);
         },
 

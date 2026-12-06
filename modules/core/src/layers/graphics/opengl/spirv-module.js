@@ -114,7 +114,7 @@ export const Decoration = Object.freeze({
  * @property {number} op
  * @property {number} type  its result type, 0 where it has none
  * @property {number} id  its result id, 0 where it has none
- * @property {Uint32Array} operands
+ * @property {number[]} operands
  */
 
 /**
@@ -237,7 +237,8 @@ export function readSpirv(bytes){
         const type = !RESULT_ONLY.has(op) && !NO_RESULT.has(op) ? all[k++] ?? 0 : 0;
         const id = !NO_RESULT.has(op) ? all[k++] ?? 0 : 0;
         /** @type {Instruction} */
-        const instruction = { op, type, id, operands: all.subarray(k) };
+        // One array per instruction, so its readers slice and map it as they need.
+        const instruction = { op, type, id, operands: Array.from(all.subarray(k)) };
         const o = instruction.operands;
         switch (op)
         {
@@ -253,13 +254,13 @@ export function readSpirv(bytes){
             case Op.EntryPoint: {
                 const name = literalString(o, 2);
                 module.entryPoints.push({ model: o[0], id: o[1], name: name.text,
-                    interface: Array.from(o.subarray(2 + name.words)) });
+                    interface: o.slice(2 + name.words) });
                 continue;
             }
             case Op.ExecutionMode:
             case Op.ExecutionModeId: {
                 const list = module.modes.get(o[0]) ?? [];
-                list.push({ mode: o[1], operands: Array.from(o.subarray(2)) });
+                list.push({ mode: o[1], operands: o.slice(2) });
                 module.modes.set(o[0], list);
                 continue;
             }
@@ -269,14 +270,14 @@ export function readSpirv(bytes){
             case Op.Decorate:
             case Op.DecorateId: {
                 const own = module.decorations.get(o[0]) ?? new Map();
-                own.set(o[1], Array.from(o.subarray(2)));
+                own.set(o[1], o.slice(2));
                 module.decorations.set(o[0], own);
                 continue;
             }
             case Op.MemberDecorate: {
                 const members = module.memberDecorations.get(o[0]) ?? new Map();
                 const own = members.get(o[1]) ?? new Map();
-                own.set(o[2], Array.from(o.subarray(3)));
+                own.set(o[2], o.slice(3));
                 members.set(o[1], own);
                 module.memberDecorations.set(o[0], members);
                 continue;
@@ -286,7 +287,7 @@ export function readSpirv(bytes){
                 groups.set(id, module.decorations.get(id) ?? new Map());
                 continue;
             case Op.GroupDecorate:
-                for (const target of o.subarray(1))
+                for (const target of o.slice(1))
                 {
                     const own = module.decorations.get(target) ?? new Map();
                     for (const [decoration, values] of groups.get(o[0]) ?? [])

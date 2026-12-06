@@ -66,14 +66,14 @@ test('glUniform*ui writes an unsigned uniform only, and glGetUniformuiv reads it
     const pair = gl.glGetUniformLocation(prog, 'pair');
     gl.uniform(mask, 1, [0xffffffff], 'u', 1);
     assert.equal(gl.glGetError(), GL.NO_ERROR);
-    assert.deepEqual(gl.getUniform(prog, mask), { values: [0xffffffff], float: false,
-        unsigned: true });
+    assert.deepEqual(gl.getUniform(prog, mask), { values: new Uint32Array([0xffffffff]),
+        float: false, unsigned: true });
     gl.uniform(mask, 1, [3], 'i', 1);
     assert.equal(gl.glGetError(), GL.INVALID_OPERATION, 'an int form into a uint');
     gl.uniform(pair, 1, [1, 2], 'u', 1);
     assert.equal(gl.glGetError(), GL.INVALID_OPERATION, 'a size other than the uniform\'s');
     gl.uniform(pair, 1, [1, 2], 'u', 2);
-    assert.deepEqual(gl.getUniform(prog, pair)?.values, [1, 2]);
+    assert.deepEqual([...gl.getUniform(prog, pair)?.values ?? []], [1, 2]);
     const types = Object.fromEntries([0, 1, 2, 3, 4, 5, 6, 7].map(k=>gl.glGetActiveUniform(prog,
         k)).filter(Boolean).map((/** @type {any} */ u)=>[u.name, u.type]));
     assert.equal(types.mask, GL.UNSIGNED_INT);

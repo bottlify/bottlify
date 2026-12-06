@@ -186,9 +186,9 @@ void main() { c = colour * float(k + v.y + m[1][1]) * f; }`]])
     gl.uniform(v, 1, [2, 4], 'd', 2);
     gl.uniformMatrix(m, 1, 1, [1, 2, 3, 4], 2, 2, 'd');
     assert.equal(gl.glGetError(), GL.NO_ERROR);
-    assert.deepEqual(gl.getUniform(program, k).values, [Math.fround(1 / 3)],
+    assert.deepEqual([...gl.getUniform(program, k).values], [Math.fround(1 / 3)],
         'kept as the shader carries it');
-    assert.deepEqual(gl.getUniform(program, m).values, [1, 3, 2, 4], 'given row by row');
+    assert.deepEqual([...gl.getUniform(program, m).values], [1, 3, 2, 4], 'given row by row');
     gl.uniform(k, 1, [1], 'f', 1);
     assert.equal(gl.glGetError(), GL.INVALID_OPERATION, 'a float call for a double');
     gl.uniform(f, 1, [1], 'd', 1);
