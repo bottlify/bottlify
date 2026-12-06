@@ -2727,8 +2727,7 @@ export function createLocaleFunctions(host){
                 // ends before the character the page lacks never used it.
                 if (usedDefaultOut !== 0)
                 {
-                    guest.setBytes(usedDefaultOut,
-                        new Uint8Array([encoded.usedDefault(written) ? 1 : 0, 0, 0, 0]));
+                    guest.set32(usedDefaultOut, encoded.usedDefault(written) ? 1 : 0);
                 }
                 if (room === 0)
                 {

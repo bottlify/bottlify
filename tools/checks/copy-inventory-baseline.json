@@ -24,7 +24,7 @@
   },
   "src/layers/win32/kernel32/locale.js": {
    "guest -> host, string": 10,
-   "host -> guest (writeMemory)": 12,
+   "host -> guest (writeMemory)": 11,
    "block into a JS array (Array.from)": 1
   },
   "src/system/guid.js": {
@@ -695,7 +695,7 @@
    "host -> guest (writeMemory)": 8
   },
   "src/layers/win32/kernel32/process.js": {
-   "host -> guest (writeMemory)": 8,
+   "host -> guest (writeMemory)": 5,
    "guest -> host, string": 4
   },
   "src/layers/win32/kernel32/modules.js": {
@@ -742,9 +742,8 @@
    "block copied (.slice)": 1,
    "guest -> host (readMemory)": 2,
    "guest -> host, string": 4,
-   "host -> guest (writeMemory)": 20,
-   "block into block (.set)": 5,
-   "block into a JS array ([...])": 1
+   "host -> guest (writeMemory)": 14,
+   "block into block (.set)": 1
   },
   "src/layers/win32/user32/unicode.js": {
    "block into block (.set)": 4,
@@ -796,8 +795,8 @@
   "src/layers/win32/kernel32/system.js": {
    "guest -> host (readMemory)": 6,
    "guest -> host, string": 3,
-   "host -> guest (writeMemory)": 6,
-   "block into block (.set)": 2
+   "block into block (.set)": 1,
+   "host -> guest (writeMemory)": 2
   },
   "src/layers/win32/kernel32/actctx.js": {
    "block into block (.set)": 32,
@@ -935,7 +934,7 @@
   "src/layers/win32/kernel32/seh64.js": {
    "block copied (.slice)": 4,
    "block into block (.set)": 2,
-   "host -> guest (writeMemory)": 9,
+   "host -> guest (writeMemory)": 6,
    "guest -> host (readMemory)": 1
   },
   "src/layers/win32/kernel32/thread-calls.js": {

@@ -592,27 +592,14 @@ export function createSystemFunctions(host){
             }
 
             const unit = wide ? 2 : 1;
-            const bytes = wide ? null : encodeAnsi(text);
-            const length = bytes === null ? text.length : bytes.length;
-            /** Writes the first `count` characters, and a terminator when asked. */
-            /** @param {number} address @param {number} count @param {boolean} terminated */
-            const put = (address, count, terminated)=>{
-                if (bytes === null)
-                {
-                    const units = new Uint16Array(count + (terminated ? 1 : 0));
-                    for (let at = 0; at < count; at++)
-                    {
-                        units[at] = text.charCodeAt(at);
-                    }
-                    guest.setBytes(address, new Uint8Array(units.buffer));
-                }
-                else
-                {
-                    const out = new Uint8Array(count + (terminated ? 1 : 0));
-                    out.set(bytes.subarray(0, count));
-                    guest.setBytes(address, out);
-                }
-            };
+            const length = wide ? text.length : encodeAnsi(text).length;
+            /**
+             * Writes the first `count` characters, and a terminator when asked.
+             *
+             * @param {number} address @param {number} count @param {boolean} terminated
+             */
+            const put = (address, count, terminated)=>guest.setText(address, text, wide,
+                count + (terminated ? 1 : 0), terminated);
             if (error === ERROR_INVALID_PARAMETER || (!wide && length >= ANSI_MESSAGE_LIMIT))
             {
                 if (wide && !allocating && text.length > 0)
@@ -1024,8 +1011,7 @@ export function createSystemFunctions(host){
             {
                 if ((argument >>> 0) !== 0)
                 {
-                    guest.setBytes(wholeAddress(argument),
-                        Uint8Array.of(redirectionOff(), 0, 0, 0));
+                    guest.set32(wholeAddress(argument), redirectionOff());
                 }
                 turnRedirection(true);
             }
@@ -1299,8 +1285,7 @@ export function createSystemFunctions(host){
                         {
                             return STATUS_ACCESS_VIOLATION;
                         }
-                        guest.setBytes(wholeAddress(old),
-                            Uint8Array.of(redirectionOff(), 0, 0, 0));
+                        guest.set32(wholeAddress(old), redirectionOff());
                         turnRedirection((disable >>> 0) !== 0);
                         return STATUS_SUCCESS;
                     },

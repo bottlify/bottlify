@@ -1475,8 +1475,11 @@ export function createProcessFunctions(host){
                     setError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                guest.setBytes(wholeAddress(status),
-                    Uint8Array.of(1, 128, 255, 0, ...imm32(0xffffffff), ...imm32(0xffffffff)));
+                // On mains, no battery, its charge and times unknown.
+                const at = wholeAddress(status);
+                guest.set32(at, 1 | 128 << 8 | 255 << 16);
+                guest.set32(at + 4, 0xffffffff);
+                guest.set32(at + 8, 0xffffffff);
                 return 1;
             },
         },
@@ -1791,13 +1794,11 @@ export function createProcessFunctions(host){
                 // DWORD_PTRs: a quadword each in a 64-bit process.
                 if (wholeAddress(processMask) !== 0)
                 {
-                    guest.setBytes(wholeAddress(processMask),
-                        width.bytes(processors.processMask()));
+                    guest.setPtr(wholeAddress(processMask), processors.processMask());
                 }
                 if (wholeAddress(systemMask) !== 0)
                 {
-                    guest.setBytes(wholeAddress(systemMask),
-                        width.bytes(processors.systemMask()));
+                    guest.setPtr(wholeAddress(systemMask), processors.systemMask());
                 }
                 return 1;
             },
