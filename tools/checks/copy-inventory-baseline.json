@@ -614,10 +614,9 @@
    "host -> guest (writeMemory)": 14
   },
   "src/layers/win32/kernel32/threading.js": {
-   "block into block (.set)": 2,
-   "host -> guest (writeMemory)": 4,
    "guest -> host, string": 2,
-   "block copied (.slice)": 1
+   "block copied (.slice)": 1,
+   "host -> guest (writeMemory)": 2
   },
   "src/layers/win32/kernel32/fls.js": {
    "host -> guest (writeMemory)": 1

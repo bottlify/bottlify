@@ -898,7 +898,7 @@ test('every function declares the stack it pops', ()=>{
 });
 
 test('a Toolhelp snapshot holds this process and nothing after it', ()=>{
-    const { use, fns, host, written, errors } = setup();
+    const { use, fns, host, errors } = setup();
     host.processId = 0x2a4;
     host.imagePath = ()=>'C:\\App\\Setup.exe';
     const bytes = new Uint8Array(0x1000);
@@ -908,7 +908,7 @@ test('a Toolhelp snapshot holds this process and nothing after it', ()=>{
     const snapshot = fns.CreateToolhelp32Snapshot.handler([0x2, 0]);
     assert.ok(snapshot > 0);
     assert.equal(fns.Process32First.handler([snapshot, 0x100]), 1);
-    const entry = written.get(0x100);
+    const entry = bytes.subarray(0x100);
     assert.ok(entry);
     const view = new DataView(entry.buffer, entry.byteOffset);
     assert.equal(view.getUint32(8, true), 0x2a4, 'th32ProcessID');
@@ -927,14 +927,42 @@ test('a Toolhelp snapshot holds this process and nothing after it', ()=>{
     assert.equal(argBytesOf(fns.Process32Next), 8);
 });
 
+test('a 64-bit process\'s Toolhelp entries are laid out with eight-byte pointers', ()=>{
+    // PROCESSENTRY32: th32DefaultHeapID is a ULONG_PTR, moving what follows
+    // by four; MODULEENTRY32: modBaseAddr and hModule are pointers.
+    const bytes = new Uint8Array(0x1000);
+    const { fns, host } = setup(undefined, { guest: guestOver(bytes, 8), pointerSize: 8 });
+    host.processId = 0x2a4;
+    host.imagePath = ()=>'C:\\App\\Setup.exe';
+    host.modules = ()=>[{ name: 'Setup.exe', base: 0x140000000, size: 0x3d000,
+        path: 'C:\\App\\Setup.exe' }];
+    const memory = new DataView(bytes.buffer);
+    const text = (/** @type {number} */ at)=>new TextDecoder().decode(
+        bytes.subarray(at, bytes.indexOf(0, at)));
+    memory.setUint32(0x100, 304, true);
+    assert.equal(fns.Process32First.handler([fns.CreateToolhelp32Snapshot.handler([0x2, 0]),
+        0x100]), 1);
+    assert.equal(memory.getUint32(0x108, true), 0x2a4, 'th32ProcessID');
+    assert.equal(memory.getUint32(0x11c, true), 1, 'cntThreads at 28');
+    assert.equal(text(0x100 + 44), 'Setup.exe', 'szExeFile at 44');
+    memory.setUint32(0x400, 568, true);
+    assert.equal(fns.Module32First.handler([fns.CreateToolhelp32Snapshot.handler([0x8, 0]),
+        0x400]), 1);
+    assert.equal(memory.getBigUint64(0x400 + 24, true), 0x140000000n, 'modBaseAddr at 24');
+    assert.equal(memory.getUint32(0x400 + 32, true), 0x3d000, 'modBaseSize at 32');
+    assert.equal(memory.getBigUint64(0x400 + 40, true), 0x140000000n, 'hModule at 40');
+    assert.equal(text(0x400 + 48), 'Setup.exe', 'szModule at 48');
+    assert.equal(text(0x400 + 48 + 256), 'C:\\App\\Setup.exe', 'szExePath');
+});
+
 test('a child\'s snapshot names the process that started it as its parent', ()=>{
-    const { use, fns, host, written } = setup();
+    const { use, fns, host } = setup();
     Object.assign(host, { processId: 0x2a8, parentProcessId: 0x2a4 });
     const bytes = new Uint8Array(0x1000);
     use(bytes);
     bytes.set([296 & 0xff, 296 >> 8, 0, 0], 0x100);
     fns.Process32First.handler([fns.CreateToolhelp32Snapshot.handler([0x2, 0]), 0x100]);
-    const entry = /** @type {Uint8Array} */ (written.get(0x100));
+    const entry = /** @type {Uint8Array} */ (bytes.subarray(0x100));
     assert.equal(new DataView(entry.buffer, entry.byteOffset).getUint32(24, true), 0x2a4);
 });
 
@@ -955,7 +983,7 @@ test('a snapshot names the image in the ANSI page', ()=>{
     // The euro sign is 0x80 there, the trade mark 0x99 and an em dash 0x97,
     // as the ANSI calls read those bytes; an image named with them is named
     // with them in the entry too.
-    const { use, fns, host, written } = setup();
+    const { use, fns, host } = setup();
     host.imagePath = ()=>'C:\\App\\\u20ac\u2122\u2014\u00e9.exe';
     const bytes = new Uint8Array(0x1000);
     use(bytes);
@@ -963,7 +991,7 @@ test('a snapshot names the image in the ANSI page', ()=>{
 
     const snapshot = fns.CreateToolhelp32Snapshot.handler([0x2, 0]);
     assert.equal(fns.Process32First.handler([snapshot, 0x100]), 1);
-    const entry = /** @type {Uint8Array} */ (written.get(0x100));
+    const entry = /** @type {Uint8Array} */ (bytes.subarray(0x100));
     assert.deepEqual([...entry.subarray(36, 45)],
         [0x80, 0x99, 0x97, 0xe9, 0x2e, 0x65, 0x78, 0x65, 0]);
 });
@@ -972,7 +1000,7 @@ test('a snapshot taken with its modules lists them in either width, the image fi
     // What a crash reporter and a debugging library walk to name the
     // modules of the process: MODULEENTRY32 is 548 bytes, the wide one
     // 1064, the id always one, the base both the address and the handle.
-    const { use, fns, host, written, errors } = setup();
+    const { use, fns, host, errors } = setup();
     host.processId = 0x2a4;
     host.modules = ()=>[
         { name: 'Game.exe', base: 0x400000, size: 0x3d000, path: 'C:\\Games\\Title\\Game.exe' },
@@ -988,7 +1016,7 @@ test('a snapshot taken with its modules lists them in either width, the image fi
 
     const snapshot = fns.CreateToolhelp32Snapshot.handler([0x8, 0]);
     assert.equal(fns.Module32First.handler([snapshot, 0x100]), 1);
-    let entry = /** @type {Uint8Array} */ (written.get(0x100));
+    let entry = /** @type {Uint8Array} */ (bytes.subarray(0x100));
     let view = new DataView(entry.buffer, entry.byteOffset);
     assert.deepEqual([0, 4, 8, 20, 24, 28].map(at=>view.getUint32(at, true)),
         [548, 1, 0x2a4, 0x400000, 0x3d000, 0x400000]);
@@ -996,7 +1024,7 @@ test('a snapshot taken with its modules lists them in either width, the image fi
     assert.equal(ansi(entry, 288), 'C:\\Games\\Title\\Game.exe', 'szExePath');
 
     assert.equal(fns.Module32Next.handler([snapshot, 0x100]), 1);
-    entry = /** @type {Uint8Array} */ (written.get(0x100));
+    entry = /** @type {Uint8Array} */ (bytes.subarray(0x100));
     assert.equal(ansi(entry, 32), 'KERNEL32.dll');
     assert.equal(ansi(entry, 288), 'C:\\WINDOWS\\system32\\KERNEL32.dll',
         'a module of the system is where the system keeps it');
@@ -1004,7 +1032,7 @@ test('a snapshot taken with its modules lists them in either width, the image fi
     assert.equal(errors.at(-1), 18, 'ERROR_NO_MORE_FILES');
 
     assert.equal(fns.Module32FirstW.handler([snapshot, 0x400]), 1);
-    entry = /** @type {Uint8Array} */ (written.get(0x400));
+    entry = /** @type {Uint8Array} */ (bytes.subarray(0x400));
     view = new DataView(entry.buffer, entry.byteOffset);
     assert.equal(view.getUint32(0, true), 1064);
     const wide = (/** @type {number} */ at, /** @type {number} */ length)=>String.fromCharCode(
@@ -1522,7 +1550,7 @@ test('an Open call with no name at all is ERROR_INVALID_PARAMETER, not "no such 
 test('a snapshot lists the children still running and every thread, each walk to its end', ()=>{
     // Wine's kernel32 process.c test_Toolhelp walks the threads to find a
     // suspended child's; Thread32First was missing, a null pointer called.
-    const { use, fns, host, written, errors } = setup();
+    const { use, fns, host, errors } = setup();
     host.processId = 0x2a4;
     host.imagePath = ()=>'C:\\App\\Setup.exe';
     const bytes = new Uint8Array(0x1000);
@@ -1546,7 +1574,7 @@ test('a snapshot lists the children still running and every thread, each walk to
         for (let ok = table[first].handler([snapshot, 0x100]); ok;
             ok = table[next].handler([snapshot, 0x100]))
         {
-            const entry = /** @type {Uint8Array} */ (written.get(0x100));
+            const entry = /** @type {Uint8Array} */ (bytes.subarray(0x100));
             const view = new DataView(entry.buffer, entry.byteOffset);
             seen.push([view.getUint32(8, true), view.getUint32(size === 28 ? 12 : 24, true)]);
         }
@@ -1774,20 +1802,21 @@ test('DUPLICATE_SAME_ATTRIBUTES gives the duplicate its source\'s flags, not the
 test('Process32FirstW and Process32NextW walk the same processes into a PROCESSENTRY32W', ()=>{
     // 556 bytes: the narrow entry's 36 before the name, then MAX_PATH wide
     // characters for it.
-    const { use, fns, host, written, errors } = setup();
+    const { use, fns, host, errors } = setup();
     host.processId = 0x2a4;
     host.imagePath = ()=>'C:\\App\\Setup\u20ac.exe';
     const bytes = new Uint8Array(0x1000);
     const memory = new DataView(bytes.buffer);
     use(bytes);
     memory.setUint32(0x100, 556, true);
+    bytes.fill(0x5a, 0x100 + 556, 0x100 + 560);
 
     const snapshot = fns.CreateToolhelp32Snapshot.handler([0x2, 0]);
     assert.equal(argBytesOf(fns.Process32FirstW), 8);
     assert.equal(argBytesOf(fns.Process32NextW), 8);
     assert.equal(fns.Process32FirstW.handler([snapshot, 0x100]), 1);
-    const entry = /** @type {Uint8Array} */ (written.get(0x100));
-    assert.equal(entry.length, 556);
+    const entry = /** @type {Uint8Array} */ (bytes.subarray(0x100));
+    assert.equal(bytes[0x100 + 556], 0x5a, 'nothing written past its 556 bytes');
     const view = new DataView(entry.buffer, entry.byteOffset);
     assert.equal(view.getUint32(0, true), 556, 'dwSize');
     assert.equal(view.getUint32(8, true), 0x2a4, 'th32ProcessID');

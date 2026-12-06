@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { encodeAnsi } from './locale.js';
 import { FILE_OBJECT_KINDS, isStandardHandle, untagged } from './handle-tags.js';
 import { TAKEN } from './named-objects.js';
 import { askChild, childThread, threadEnd } from './cross-process.js';
@@ -15,6 +14,7 @@ import { createSyncNatives } from './sync-natives.js';
 import { createDirectoryNatives } from './object-directories.js';
 import { overlappedLayout } from '../common/overlapped.js';
 import { wholeAddress } from '../common/pointers.js';
+import { struct } from '../../../system/layout.js';
 import { readSecurityAttributes } from '../common/security-attributes.js';
 import { EVENT_SLOTS, EVENT_WORD_SLOTS, MUTEX_SLOTS, SEMAPHORE_SLOTS, eventStateCode,
     releaseMutexCode, waitOneCode } from './wait-one.js';
@@ -204,40 +204,32 @@ const STATUS_OF_RIGHTS = /** @type {Record<number, number>} */ ({
  *           What a wait on a pipe handle waits for.
  */
 
-/** PROCESSENTRY32, as a caller of the era declares it: 296 bytes. */
-const PROCESSENTRY32 = Object.freeze({
-    dwSize: 0,
-    th32ProcessID: 8,
-    cntThreads: 20,
-    th32ParentProcessID: 24,
-    pcPriClassBase: 28,
-    szExeFile: 36,
-    SIZE: 296,
-});
-/** THREADENTRY32: the size, a use count, the thread, its process and its priority. */
-const THREADENTRY32 = Object.freeze({
-    dwSize: 0,
-    th32ThreadID: 8,
-    th32OwnerProcessID: 12,
-    tpBasePri: 16,
-    SIZE: 28,
-});
-/**
- * MODULEENTRY32 and MODULEENTRY32W: eight DWORDs, then the module's name in
- * 256 characters and its path in 260, of a byte or of two.
- */
-const MODULEENTRY32 = Object.freeze({
-    th32ModuleID: 4,
-    th32ProcessID: 8,
-    GlblcntUsage: 12,
-    ProccntUsage: 16,
-    modBaseAddr: 20,
-    modBaseSize: 24,
-    hModule: 28,
-    szModule: 32,
-    NAME: 256,
-});
 const MAX_PATH = 260;
+/** A module's name in MODULEENTRY32, in characters. */
+const MAX_MODULE_NAME = 256;
+/**
+ * PROCESSENTRY32 and its W form, the image's name of a byte or of two
+ * characters: 296 and 556 bytes in a 32-bit process.
+ *
+ * @param {'u8' | 'u16'} unit
+ */
+const processEntry = unit=>struct([['dwSize', 'u32'], [null, 'u32'], ['th32ProcessID', 'u32'],
+    [null, 'ptr'], [null, 'u32'], ['cntThreads', 'u32'], ['th32ParentProcessID', 'u32'],
+    ['pcPriClassBase', 'i32'], [null, 'u32'], ['szExeFile', unit, MAX_PATH]]);
+const PROCESSENTRY32 = { ansi: processEntry('u8'), wide: processEntry('u16') };
+/** THREADENTRY32: the size, a use count, the thread, its process and its priority. */
+const THREADENTRY32 = struct([['dwSize', 'u32'], [null, 'u32'], ['th32ThreadID', 'u32'],
+    ['th32OwnerProcessID', 'u32'], ['tpBasePri', 'i32'], [null, 'i32'], [null, 'u32']]);
+/**
+ * MODULEENTRY32 and its W form: 548 and 1064 bytes in a 32-bit process.
+ *
+ * @param {'u8' | 'u16'} unit
+ */
+const moduleEntry = unit=>struct([['dwSize', 'u32'], ['th32ModuleID', 'u32'],
+    ['th32ProcessID', 'u32'], ['GlblcntUsage', 'u32'], ['ProccntUsage', 'u32'],
+    ['modBaseAddr', 'ptr'], ['modBaseSize', 'u32'], ['hModule', 'ptr'],
+    ['szModule', unit, MAX_MODULE_NAME], ['szExePath', unit, MAX_PATH]]);
+const MODULEENTRY32 = { ansi: moduleEntry('u8'), wide: moduleEntry('u16') };
 const TH32CS_SNAPPROCESS = 0x2;
 const TH32CS_SNAPTHREAD = 0x4;
 const TH32CS_SNAPHEAPLIST = 0x1;
@@ -342,9 +334,9 @@ export function createThreadingFunctions(host){
             host.setLastError(ERROR_INVALID_HANDLE);
             return 0;
         }
-        const layout = processes ? PROCESSENTRY32 : THREADENTRY32;
-        const size = processes && wide
-            ? PROCESSENTRY32.szExeFile + MAX_PATH * 2 : layout.SIZE;
+        const layout = (processes ? PROCESSENTRY32[wide ? 'wide' : 'ansi'] : THREADENTRY32)
+            .at(host.pointerSize);
+        const size = layout.SIZE;
         const list = processes ? snapshot.processes : snapshot.threads;
         const at = first ? 0 : (processes ? snapshot.process : snapshot.thread);
         if ((snapshot.flags & (processes ? TH32CS_SNAPPROCESS : TH32CS_SNAPTHREAD)) === 0
@@ -358,40 +350,28 @@ export function createThreadingFunctions(host){
             host.setLastError(ERROR_INSUFFICIENT_BUFFER);
             return 0;
         }
-        const bytes = new Uint8Array(size);
-        const view = new DataView(bytes.buffer);
-        view.setUint32(0, size, true);
+        const out = wholeAddress(entry);
+        guest.fill(out, 0, size);
+        guest.set32(out + layout.dwSize, size);
         if (processes)
         {
             const process = snapshot.processes[at];
-            view.setUint32(PROCESSENTRY32.th32ProcessID, process.id, true);
-            view.setUint32(PROCESSENTRY32.cntThreads, process.threads, true);
-            view.setUint32(PROCESSENTRY32.th32ParentProcessID, process.parent, true);
-            view.setUint32(PROCESSENTRY32.pcPriClassBase, NORMAL_PRIORITY_BASE, true);
-            const name = process.path.slice(process.path.lastIndexOf('\\') + 1)
-                .slice(0, MAX_PATH - 1);
-            if (wide)
-            {
-                for (let i = 0; i < name.length; i++)
-                {
-                    view.setUint16(PROCESSENTRY32.szExeFile + i * 2, name.charCodeAt(i), true);
-                }
-            }
-            else
-            {
-                bytes.set(encodeAnsi(name), PROCESSENTRY32.szExeFile);
-            }
+            guest.set32(out + layout.th32ProcessID, process.id);
+            guest.set32(out + layout.cntThreads, process.threads);
+            guest.set32(out + layout.th32ParentProcessID, process.parent);
+            guest.set32(out + layout.pcPriClassBase, NORMAL_PRIORITY_BASE);
+            guest.setText(out + layout.szExeFile,
+                process.path.slice(process.path.lastIndexOf('\\') + 1), wide, MAX_PATH);
             snapshot.process = at + 1;
         }
         else
         {
             const thread = snapshot.threads[at];
-            view.setUint32(THREADENTRY32.th32ThreadID, thread.id, true);
-            view.setUint32(THREADENTRY32.th32OwnerProcessID, thread.owner, true);
-            view.setUint32(THREADENTRY32.tpBasePri, NORMAL_PRIORITY_BASE, true);
+            guest.set32(out + layout.th32ThreadID, thread.id);
+            guest.set32(out + layout.th32OwnerProcessID, thread.owner);
+            guest.set32(out + layout.tpBasePri, NORMAL_PRIORITY_BASE);
             snapshot.thread = at + 1;
         }
-        guest.setBytes(wholeAddress(entry), bytes);
         return 1;
     };
 
@@ -418,42 +398,28 @@ export function createThreadingFunctions(host){
             host.setLastError(ERROR_NO_MORE_FILES);
             return 0;
         }
-        const unit = wide ? 2 : 1;
-        const size = MODULEENTRY32.szModule + (MODULEENTRY32.NAME + MAX_PATH) * unit;
+        const layout = MODULEENTRY32[wide ? 'wide' : 'ansi'].at(host.pointerSize);
+        const size = layout.SIZE;
         if (guest.u32(wholeAddress(entry)) < size)
         {
             host.setLastError(ERROR_INSUFFICIENT_BUFFER);
             return 0;
         }
         const module = snapshot.modules[at];
-        const bytes = new Uint8Array(size);
-        const view = new DataView(bytes.buffer);
-        view.setUint32(0, size, true);
-        view.setUint32(MODULEENTRY32.th32ModuleID, 1, true);
-        view.setUint32(MODULEENTRY32.th32ProcessID, (host.processId ?? 0x1000) >>> 0, true);
-        view.setUint32(MODULEENTRY32.GlblcntUsage, 0xffff, true);
-        view.setUint32(MODULEENTRY32.ProccntUsage, 0xffff, true);
-        view.setUint32(MODULEENTRY32.modBaseAddr, module.base, true);
-        view.setUint32(MODULEENTRY32.modBaseSize, module.size, true);
-        view.setUint32(MODULEENTRY32.hModule, module.base, true);
-        /** @param {string} text @param {number} offset @param {number} room */
-        const put = (text, offset, room)=>{
-            const kept = text.slice(0, room - 1);
-            if (!wide)
-            {
-                bytes.set(encodeAnsi(kept), offset);
-                return;
-            }
-            for (let i = 0; i < kept.length; i++)
-            {
-                view.setUint16(offset + i * 2, kept.charCodeAt(i), true);
-            }
-        };
-        put(module.path.slice(module.path.lastIndexOf('\\') + 1), MODULEENTRY32.szModule,
-            MODULEENTRY32.NAME);
-        put(module.path, MODULEENTRY32.szModule + MODULEENTRY32.NAME * unit, MAX_PATH);
+        const out = wholeAddress(entry);
+        guest.fill(out, 0, size);
+        guest.set32(out + layout.dwSize, size);
+        guest.set32(out + layout.th32ModuleID, 1);
+        guest.set32(out + layout.th32ProcessID, host.processId ?? 0x1000);
+        guest.set32(out + layout.GlblcntUsage, 0xffff);
+        guest.set32(out + layout.ProccntUsage, 0xffff);
+        guest.setPtr(out + layout.modBaseAddr, module.base);
+        guest.set32(out + layout.modBaseSize, module.size);
+        guest.setPtr(out + layout.hModule, module.base);
+        guest.setText(out + layout.szModule,
+            module.path.slice(module.path.lastIndexOf('\\') + 1), wide, MAX_MODULE_NAME);
+        guest.setText(out + layout.szExePath, module.path, wide, MAX_PATH);
         snapshot.module = at + 1;
-        guest.setBytes(wholeAddress(entry), bytes);
         return 1;
     };
 
@@ -1960,7 +1926,7 @@ export function createThreadingFunctions(host){
                         .map(id=>({ id, owner: process.id }))),
                     modules: (flags & TH32CS_SNAPMODULE) === 0 ? [] : (host.modules?.() ?? [])
                         .map(module=>({
-                            base: module.base >>> 0,
+                            base: module.base,
                             size: (module.size ?? 0) >>> 0,
                             path: module.path ?? `C:\\WINDOWS\\system32\\${module.name}`,
                         })),
