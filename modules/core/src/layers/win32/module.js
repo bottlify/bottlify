@@ -2279,7 +2279,7 @@ export function createWin32Module(){
                 callerThread: ()=>bridge.callerThread(),
                 setLastError: setError,
                 // A font file the program adds: read where its path leads.
-                readFile: path=>readVolumeFile(path),
+                withHeldFile: (path, use)=>withHeldFile(volume, { heap, guest }, path, use),
                 fullPath: path=>filesystem.resolve(path).path || path,
             });
 

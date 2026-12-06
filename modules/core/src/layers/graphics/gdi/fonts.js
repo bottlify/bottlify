@@ -516,7 +516,11 @@ export function createFontEngine(options){
             {
                 return false;
             }
-            const face = new scope.FontFace(family, bytes);
+            // The browser's engine keeps a copy of its own, as the GPU keeps a
+            // texture's, and takes it only from a buffer that is not shared:
+            // guest memory is.
+            const face = new scope.FontFace(family, bytes.buffer instanceof ArrayBuffer ? bytes
+                : bytes.slice());
             await face.load();
             scope.fonts.add(face);
             // What was measured and drawn of that name was a stand-in's: its

@@ -577,8 +577,8 @@ const RASTER_FONTTYPE = 0x0001;
  * @property {(hdc: number) => void} [windowContextCurrent]
  *           Brings a window's context up to where its window now is and what
  *           of it shows, before it draws: the window manager's to say.
- * @property {(path: string) => Promise<Uint8Array | null>} [readFile]
- *           A file's bytes from the volume, for a font file a program adds.
+ * @property {import('./font-resources.js').FontResourceHost['withHeldFile']} [withHeldFile]
+ *           A font file a program adds, read into the process while it loads.
  * @property {(path: string) => string} [fullPath]
  *           A path as the program's current directory makes it absolute.
  * @property {(address: number, length: number) => boolean} [canWrite]
@@ -1863,7 +1863,7 @@ export function createGdiFunctions(host){
 
     /** The font files the program added, drawn and enumerated with the system's faces. */
     const fontResources = createFontResources({
-        readFile: host.readFile, fullPath: host.fullPath,
+        withHeldFile: host.withHeldFile, fullPath: host.fullPath,
         addFont: host.graphics?.addFont
             && ((family, bytes)=>{
                 // Once the face has loaded: what was measured before was a stand-in's.
