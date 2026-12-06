@@ -11,7 +11,7 @@ import { KUSER, SHARED_USER_DATA } from '../layers/win32/kernel32/shared-data.js
 import { corkArtifacts, engineVersion } from './system-host.js';
 import { SETTINGS, processorName } from '../settings.js';
 import { TEB, TEB64 } from '../layers/win32/kernel32/teb.js';
-import { moduleKeyOf, readWholeFile, resourceOfImage, withLibraryExtension } from './libraries.js';
+import { moduleKeyOf, readWholeFile, withLibraryExtension } from './libraries.js';
 import { GRAPHICS_CHOICES } from '../layers/graphics/choice.js';
 import { CORK_TSC_MHZ } from '../layers/cpu/internal/cork-host.js';
 import { DIR_EXCEPTION } from '../layers/loader/internal/pe.js';
@@ -351,14 +351,6 @@ export async function layerConfig(deps){
             // segment's bytes read out of its stream -- goes back to the same
             // heap it came from.
             free: (/** @type {number} */ address)=>core().api('win32').heap().free(address),
-            // How DirectMusic's loader reads a wave a segment names. The
-            // loader knows the file's name and not where the volume keeps it,
-            // and the layer that answers for the volume is below audio, so
-            // the reader is handed down as a thunk the same way the mixer is
-            // handed to win32. It waits for the bundle's blocks as a program's
-            // image does.
-            readFile: (/** @type {string} */ path)=>readWholeFile(core().api('filesystem'),
-                { fetch: fetchBundleBlocks }, path),
             // Whether anything is reading the other end of the ring. Told from
             // outside because only the assembling caller knows whether it
             // opened a device, and it decides whether a program's play cursor
@@ -676,12 +668,6 @@ export async function layerConfig(deps){
             // The Windows the machine is, and what the program says it knows,
             // which is all Windows 10 needs to decide what to tell it.
             windows: options.windows,
-            // A resource of an image on the volume, read as data: an
-            // assembly's manifest in a DLL that CreateActCtx and the private
-            // assembly search read.
-            fileResource: async(/** @type {string} */ path, /** @type {number} */ type,
-                /** @type {number | null} */ id)=>resourceOfImage(
-                await readWholeFile(core().api('filesystem'), blocks(), path), type, id),
             directx: options.graphicsApi
                 ? GRAPHICS_CHOICES[options.graphicsApi].directx ?? undefined : undefined,
             compatibility: compatibilityOf(options.executable),

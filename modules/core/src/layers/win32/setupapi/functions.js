@@ -5,9 +5,10 @@
  */
 
 import { INF_STYLE_OLDNT, INF_STYLE_WIN4, infText, parseInf } from './inf.js';
-import { decodeFolder, folderOf, readCabinet } from '../cabinet/cabinet.js';
+import { CabinetError, folderOf } from '../cabinet/cabinet.js';
+import { extractCabinet, readCabinetHead } from '../cabinet/stream.js';
 import { HEADER_SIZE, createExpander, readHeader as lzHeader } from '../lz32/expand.js';
-import { streamFile } from '../kernel32/vfs.js';
+import { readNamed, streamFile } from '../kernel32/vfs.js';
 import {
     commitQueue, lookup, pushCopy, queueFileList, queueInfCopy, queueInstallSection,
     targetDirectory as listTarget,
@@ -80,6 +81,15 @@ const ERROR_INVALID_CLASS = 0xe0000206;
 const ERROR_BAD_SERVICE_INSTALLSECT = 0xe0000217;
 const ERROR_SERVICE_EXISTS = 1073;
 const ERROR_INVALID_FLAGS = 1004;
+
+/** A callback's answer that ends a cabinet's walk with its error. */
+class WalkEnded extends Error {
+    /** @param {number} code */
+    constructor(code){
+        super(`the walk ended with ${code}`);
+        this.code = code;
+    }
+}
 /** The device property formats: the device's registry properties, its instance, its relations, its bus, its container. */
 const DEVPKEY_DEVICE = '{a45c254e-df1c-4efd-8020-67d146a850e0}';
 const DEVPKEY_INSTANCE = '{78c34fc8-104a-4aca-9ea4-524d52996e57}';
@@ -346,7 +356,7 @@ const SOURCE_MEDIA_SIZE = 24;
  * @property {(path: string) => number} [keyHandle]
  *           An HKEY for a key under HKEY_LOCAL_MACHINE, from the registry's
  *           own handle table; 0 for a key that is not there.
- * @property {(api: string, detail: string) => void} [divergence]
+ * @property {(api: string, detail: string, kind?: 'loss') => void} [divergence]
  */
 
 /**
@@ -558,6 +568,106 @@ export function createSetupapiFunctions(host){
         }
     };
 
+    /**
+     * `use` on the cabinet at `from`, read by ranges as FDI reads one through
+     * its read callback: its directory from its head, its folders a batch of
+     * blocks at a time (`extractCabinet`). `use`'s answer; `unreadable` for a
+     * file that is no cabinet or one that cannot be decoded; null for none.
+     *
+     * @template T, U
+     * @param {string} from
+     * @param {(source: import('../cabinet/stream.js').ByteSource,
+     *     cabinet: import('../cabinet/cabinet.js').Cabinet) => T | Promise<T>} use
+     * @param {U} unreadable
+     * @returns {Promise<T | U | null>}
+     */
+    const withCabinet = async(from, use, unreadable)=>await readNamed(host.files, from,
+        async(node, size)=>{
+            const source = { size, read: (/** @type {number} */ offset,
+                /** @type {number} */ length)=>host.files.read(node, offset, length) };
+            try
+            {
+                return await use(source, await readCabinetHead(source));
+            }
+            catch (e){
+                if (!(e instanceof CabinetError))
+                {
+                    throw e;
+                }
+                return unreadable;
+            }
+        });
+
+    /**
+     * The file `pick` chooses of a cabinet's list, where this cabinet alone
+     * holds it (its folder not continued from or into another); else null.
+     *
+     * @param {import('../cabinet/cabinet.js').Cabinet} cabinet
+     * @param {(files: import('../cabinet/cabinet.js').CabinetFile[])
+     *     => import('../cabinet/cabinet.js').CabinetFile | undefined} pick
+     */
+    const pickedIn = (cabinet, pick)=>{
+        const file = pick(cabinet.files);
+        return file && folderOf(cabinet, file) ? file : null;
+    };
+
+    /**
+     * The file `pick` chooses written to `to` as its folder is decoded, a
+     * block at a time, as FDI extracts one: no copy of the cabinet or of the
+     * file whole anywhere. ERROR_FILE_NOT_FOUND where the cabinet or the file
+     * is not there, ERROR_INVALID_DATA for a cabinet that cannot be read; the
+     * error, or ERROR_SUCCESS.
+     *
+     * @param {string} from @param {string | null} to
+     * @param {(files: import('../cabinet/cabinet.js').CabinetFile[])
+     *     => import('../cabinet/cabinet.js').CabinetFile | undefined} pick
+     * @returns {Promise<number>}
+     */
+    const copyFromCabinet = async(from, to, pick)=>await withCabinet(from,
+        async(source, cabinet)=>{
+            const wanted = pickedIn(cabinet, pick);
+            if (!wanted)
+            {
+                return ERROR_FILE_NOT_FOUND;
+            }
+            const node = openTarget(to);
+            if (typeof node === 'number')
+            {
+                return node;
+            }
+            let found = false;
+            try
+            {
+                await extractCabinet(source, file=>{
+                    if (found || file.name !== wanted.name || file.folder !== wanted.folder
+                        || file.offset !== wanted.offset)
+                    {
+                        return null;
+                    }
+                    found = true;
+                    return { write: (at, bytes)=>{
+                        host.files.write(node, at, bytes);
+                    }, close: ()=>{} };
+                }, { eager: true });
+                return ERROR_SUCCESS;
+            }
+            finally
+            {
+                host.files.close(node);
+            }
+        }, ERROR_INVALID_DATA) ?? ERROR_FILE_NOT_FOUND;
+
+    /**
+     * A cabinet file's name as a queue's source names it: its last element,
+     * in any case.
+     *
+     * @param {string} name
+     * @returns {(files: import('../cabinet/cabinet.js').CabinetFile[])
+     *     => import('../cabinet/cabinet.js').CabinetFile | undefined}
+     */
+    const fileNamed = name=>files=>files.find(file=>
+        file.name.split(/[\\/]/).pop()?.toLowerCase() === name.toLowerCase());
+
     const windows = host.folders.Windows;
     const system = host.folders.System;
     /** The directory a DIRID stands for, or null for one this machine has none for. */
@@ -738,24 +848,22 @@ export function createSetupapiFunctions(host){
 
     /**
      * SetupIterateCabinet's walk over one cabinet: CABINETINFO, then for
-     * each file FILEINCABINET, and FILEEXTRACTED for each one extracted.
+     * each file FILEINCABINET, and FILEEXTRACTED for each one extracted,
+     * written as its folder is decoded (`extractCabinet`) before the next
+     * file is told of. A callback's error ends the walk (`WalkEnded`).
      *
      * The notifications' structures are the W ones for the W call: strings
      * in UTF-16, and the target name a buffer of WCHARs.
      *
-     * @param {Uint8Array} bytes @param {string} full @param {number} pathArgument
+     * @param {import('../cabinet/stream.js').ByteSource} source
+     * @param {import('../cabinet/cabinet.js').Cabinet} cabinet
+     * @param {string} full @param {number} pathArgument
      * @param {number} callback @param {number} context @param {any} thread
      * @param {boolean} wide
      */
-    const iterateCabinet = async(bytes, full, pathArgument, callback, context, thread, wide)=>{
-        let cabinet;
-        try
-        {
-            cabinet = readCabinet(bytes);
-        }
-        catch {
-            return ERROR_INVALID_DATA;
-        }
+    const iterateCabinet = async(source, cabinet, full, pathArgument, callback, context,
+        thread, wide)=>
+    {
         if (!callback)
         {
             return ERROR_INVALID_DATA;
@@ -764,6 +872,8 @@ export function createSetupapiFunctions(host){
         /** @param {number} message @param {number} param1 @param {number} param2 */
         const notify = async(message, param1, param2)=>(await host.call(callback >>> 0,
             [context >>> 0, message, param1 >>> 0, param2 >>> 0], thread)) >>> 0;
+        /** The file being written, closed if the walk ends inside it. */
+        let writing = null;
         try
         {
             const info = memory.block(16);
@@ -780,13 +890,47 @@ export function createSetupapiFunctions(host){
                 return answer;
             }
 
-            /** @type {Map<number, Uint8Array>} */
-            const streams = new Map();
             const recordSize = wide ? FILE_IN_CABINET_INFO_W_SIZE : FILE_IN_CABINET_INFO_SIZE;
             const record = memory.block(recordSize);
             const paths = memory.block(FILEPATHS_SIZE);
-            for (const file of cabinet.files)
-            {
+            /** @param {string} target @param {number} error */
+            const extracted = async(target, error)=>{
+                const pathsView = new DataView(new ArrayBuffer(FILEPATHS_SIZE));
+                pathsView.setUint32(0, memory.string(target, wide), true);
+                pathsView.setUint32(4, pathArgument >>> 0, true);
+                pathsView.setUint32(8, error, true);
+                guest.setBytes(paths, new Uint8Array(pathsView.buffer));
+                const told = await notify(SPFILENOTIFY.FILEEXTRACTED, paths, 0);
+                if (told !== ERROR_SUCCESS)
+                {
+                    throw new WalkEnded(told);
+                }
+            };
+            /**
+             * NEEDNEWCABINET for the cabinet the last folder goes on in, as
+             * FDI's fdintNEXT_CABINET asks: CABINET_INFO, and a path buffer.
+             *
+             * @param {import('../cabinet/cabinet.js').Cabinet} at
+             */
+            const nextCabinet = async at=>{
+                const next = memory.block(16);
+                const nextView = new DataView(new ArrayBuffer(16));
+                nextView.setUint32(0, memory.string(directoryOf(full), wide), true);
+                nextView.setUint32(4, memory.string(at.next ?? '', wide), true);
+                nextView.setUint32(8, memory.string(at.nextDisk ?? '', wide), true);
+                nextView.setUint16(12, at.setId, true);
+                nextView.setUint16(14, at.index + 1, true);
+                guest.setBytes(next, new Uint8Array(nextView.buffer));
+                const told = await notify(SPFILENOTIFY.NEEDNEWCABINET, next,
+                    memory.block(MAX_PATH * (wide ? 2 : 1)));
+                if (told !== ERROR_SUCCESS)
+                {
+                    throw new WalkEnded(told);
+                }
+                host.divergence?.('SetupIterateCabinet', `${full}: a folder going on in`
+                    + ` ${at.next ?? 'the next cabinet'} is not read on there`, 'loss');
+            };
+            await extractCabinet(source, async file=>{
                 const name = memory.string(file.name, wide);
                 const fields = new DataView(new ArrayBuffer(CABINET_TARGET_OFFSET));
                 fields.setUint32(0, name, true);
@@ -800,51 +944,46 @@ export function createSetupapiFunctions(host){
                 const operation = await notify(SPFILENOTIFY.FILEINCABINET, record, pathArgument);
                 if (operation === FILEOP.ABORT)
                 {
-                    return guest.u32(record + 8) || ERROR_INVALID_DATA;
+                    throw new WalkEnded(guest.u32(record + 8) || ERROR_INVALID_DATA);
                 }
                 if (operation !== FILEOP.DOIT)
                 {
-                    continue;
+                    return null;
                 }
                 const target = optionalText(record + CABINET_TARGET_OFFSET, wide) ?? '';
-                let error = ERROR_SUCCESS;
-                const folder = folderOf(cabinet, file);
-                if (!folder)
+                const node = openTarget(pathOf(target));
+                if (typeof node === 'number')
                 {
-                    error = ERROR_INVALID_DATA;
+                    await extracted(target, node);
+                    return null;
                 }
-                else
-                {
-                    try
-                    {
-                        let stream = streams.get(file.folder);
-                        if (!stream)
-                        {
-                            stream = decodeFolder(cabinet, file.folder);
-                            streams.set(file.folder, stream);
-                        }
-                        error = writeWhole(pathOf(target),
-                            stream.subarray(file.offset, file.offset + file.size));
-                    }
-                    catch {
-                        error = ERROR_INVALID_DATA;
-                    }
-                }
-                const pathsView = new DataView(new ArrayBuffer(FILEPATHS_SIZE));
-                pathsView.setUint32(0, memory.string(target, wide), true);
-                pathsView.setUint32(4, pathArgument >>> 0, true);
-                pathsView.setUint32(8, error, true);
-                guest.setBytes(paths, new Uint8Array(pathsView.buffer));
-                const extracted = await notify(SPFILENOTIFY.FILEEXTRACTED, paths, 0);
-                if (extracted !== ERROR_SUCCESS)
-                {
-                    return extracted;
-                }
-            }
+                writing = node;
+                return {
+                    write: (at, bytes)=>{
+                        host.files.write(node, at, bytes);
+                    },
+                    close: async()=>{
+                        writing = null;
+                        host.files.close(node);
+                        await extracted(target, ERROR_SUCCESS);
+                    },
+                };
+            }, { nextCabinet });
             return ERROR_SUCCESS;
+        }
+        catch (e){
+            if (!(e instanceof WalkEnded))
+            {
+                throw e;
+            }
+            return e.code;
         }
         finally
         {
+            if (writing)
+            {
+                host.files.close(writing);
+            }
             memory.release();
         }
     };
@@ -951,8 +1090,22 @@ export function createSetupapiFunctions(host){
                     return source !== null && target !== null && exists(source)
                         && Boolean(host.files.rename(source, target));
                 },
-                readWhole: path=>readWhole(pathOf(path)),
-                writeWhole: (path, bytes)=>writeWhole(pathOf(path), bytes),
+                isFile: path=>{
+                    const full = pathOf(path);
+                    return full !== null && exists(full) && !host.files.stat(full)?.isDirectory;
+                },
+                cabinetHolds: async(cabinet, name)=>{
+                    const full = pathOf(cabinet);
+                    return full === null ? ERROR_FILE_NOT_FOUND
+                        : await withCabinet(full, (_, held)=>(pickedIn(held, fileNamed(name))
+                            ? ERROR_SUCCESS : ERROR_FILE_NOT_FOUND), ERROR_INVALID_DATA)
+                            ?? ERROR_FILE_NOT_FOUND;
+                },
+                copy: (source, target)=>('path' in source
+                    ? copyExpanded(/** @type {string} */ (pathOf(source.path)), pathOf(target),
+                        true)
+                    : copyFromCabinet(/** @type {string} */ (pathOf(source.cabinet)),
+                        pathOf(target), fileNamed(source.name))),
                 makeDirectories: directory=>{
                     const full = pathOf(directory);
                     if (full !== null)
@@ -2331,45 +2484,16 @@ export function createSetupapiFunctions(host){
     const COMPONENTS_KEY = 'SYSTEM\\CurrentControlSet\\Control\\Setup\\OsComponents';
     const HKEY_LOCAL_MACHINE = 0x80000002;
 
-    /**
-     * What a file is, compressed or not: an LZ-compressed (SZDD) file the
-     * size its header promises; a cabinet the size of its first file, which
-     * is what decompressing it gives, called MSZIP whatever its folders
-     * use, as Windows calls it; anything else itself. Null for a file that
-     * is not there.
-     *
-     * @param {Uint8Array} bytes
-     */
-    const compressionOf = bytes=>{
-        const lz = lzHeader(bytes);
-        if (lz)
-        {
-            return { type: FILE_COMPRESSION.WINLZA, target: lz.length };
-        }
-        if (bytes[0] === 0x4d && bytes[1] === 0x53 && bytes[2] === 0x43 && bytes[3] === 0x46)
-        {
-            try
-            {
-                const first = readCabinet(bytes).files[0];
-                if (first)
-                {
-                    return { type: FILE_COMPRESSION.MSZIP, target: first.size };
-                }
-            }
-            catch {
-                // Not a cabinet after all: what it is, is itself.
-            }
-        }
-        return { type: FILE_COMPRESSION.NONE, target: bytes.length };
-    };
-
     /** @param {Uint8Array} head */
     const isCabinet = head=>head[0] === 0x4d && head[1] === 0x53 && head[2] === 0x43
         && head[3] === 0x46;
 
     /**
-     * What the file at `path` is (`compressionOf`) and its size, read only
-     * as far as that needs: an LZ file's header, a cabinet whole. Null where
+     * What the file at `path` is and its size, read only as far as that
+     * needs: an LZ-compressed (SZDD) file, by its header, the size it
+     * promises; a cabinet, by its directory, the size of its first file,
+     * which is what decompressing it gives, called MSZIP whatever its
+     * folders use, as Windows calls it; anything else itself. Null where
      * there is no file.
      *
      * @param {string | null} path
@@ -2381,34 +2505,16 @@ export function createSetupapiFunctions(host){
         {
             return null;
         }
-        if (isCabinet(head))
-        {
-            const bytes = await readWhole(path);
-            return bytes && { size: bytes.length, ...compressionOf(bytes) };
-        }
         const size = host.files.stat(path)?.size ?? head.length;
+        const first = isCabinet(head)
+            ? await withCabinet(path, (_, cabinet)=>cabinet.files[0] ?? null, null) : null;
+        if (first)
+        {
+            return { size, type: FILE_COMPRESSION.MSZIP, target: first.size };
+        }
         const lz = lzHeader(head);
         return lz ? { size, type: FILE_COMPRESSION.WINLZA, target: lz.length }
             : { size, type: FILE_COMPRESSION.NONE, target: size };
-    };
-
-    /**
-     * A cabinet's first file, decoded from its folder whole; null for bytes
-     * that are no cabinet.
-     *
-     * @param {Uint8Array} bytes
-     */
-    const firstOfCabinet = bytes=>{
-        try
-        {
-            const cabinet = readCabinet(bytes);
-            const first = cabinet.files[0];
-            return first ? decodeFolder(cabinet, first.folder)
-                .slice(first.offset, first.offset + first.size) : null;
-        }
-        catch {
-            return null;
-        }
     };
 
     /** The setup log's two files once SetupOpenLog has opened them. */
@@ -3742,10 +3848,10 @@ export function createSetupapiFunctions(host){
                             return copyExpanded(from, pathOf(target),
                                 kind === FILE_COMPRESSION.NONE);
                         }
-                        const bytes = await readWhole(from);
-                        const out = bytes && firstOfCabinet(bytes);
-                        return out ? writeWhole(pathOf(target), out)
-                            : bytes ? ERROR_INVALID_DATA : ERROR_FILE_NOT_FOUND;
+                        // A cabinet with no file of its own to give is no data to decompress.
+                        const code = await copyFromCabinet(from, pathOf(target),
+                            files=>files[0]);
+                        return code === ERROR_FILE_NOT_FOUND ? ERROR_INVALID_DATA : code;
                     });
                 },
             }))),
@@ -4334,16 +4440,18 @@ export function createSetupapiFunctions(host){
                         return fail(ERROR_NOT_ENOUGH_MEMORY);
                     }
                     const full = pathOf(name);
-                    const bytes = readWhole(full);
-                    if (full === null || bytes === null)
+                    const thread = host.callerThread();
+                    const walked = full === null || !exists(full) ? null
+                        : withCabinet(full, (source, cabinet)=>iterateCabinet(source, cabinet,
+                            full, cabinetPointer, callback, context, thread, wide),
+                        ERROR_INVALID_DATA);
+                    if (walked === null)
                     {
                         return fail(ERROR_FILE_NOT_FOUND);
                     }
-                    const thread = host.callerThread();
-                    return Promise.resolve(bytes)
-                        .then(data=>iterateCabinet(data, full, cabinetPointer, callback, context,
-                            thread, wide))
-                        .then(code=>{
+                    return walked
+                        .then(answer=>{
+                            const code = answer ?? ERROR_FILE_NOT_FOUND;
                             host.setLastErrorFor(thread, code);
                             return code === ERROR_SUCCESS ? 1 : 0;
                         });

@@ -27,6 +27,8 @@ const cfhdrNEXT_CABINET = 0x0002;
 const cfhdrRESERVE_PRESENT = 0x0004;
 
 const ifoldCONTINUED_FROM_PREV = 0xfffd;
+/** CFFILE.iFolder of a file that begins in this cabinet's last folder and goes on in the next. */
+export const ifoldCONTINUED_TO_NEXT = 0xfffe;
 
 /** CFFOLDER.typeCompress: the method in the low nibble, LZX's window above. */
 export const COMPRESSION = Object.freeze({ NONE: 0, MSZIP: 1, QUANTUM: 2, LZX: 3 });
@@ -68,6 +70,7 @@ export class CabinetError extends Error {
  * @property {number} folderReserve @property {number} dataReserve
  * @property {string | null} previous @property {string | null} next
  *           The cabinets before and after this one in a set.
+ * @property {string | null} nextDisk  The disk the next one is on.
  * @property {CabinetFolder[]} folders
  * @property {CabinetFile[]} files
  * @property {Uint8Array} bytes
@@ -159,6 +162,8 @@ export function readCabinet(bytes){
     let previous = null;
     /** @type {string | null} */
     let next = null;
+    /** @type {string | null} */
+    let nextDisk = null;
     if (flags & cfhdrPREV_CABINET)
     {
         const cabinet = cString(bytes, at);
@@ -169,7 +174,9 @@ export function readCabinet(bytes){
     {
         const cabinet = cString(bytes, at);
         next = cabinet.text;
-        at = cString(bytes, cabinet.next).next;
+        const disk = cString(bytes, cabinet.next);
+        nextDisk = disk.text;
+        at = disk.next;
     }
     /** @type {CabinetFolder[]} */
     const folders = [];
@@ -209,7 +216,7 @@ export function readCabinet(bytes){
     }
     return {
         size, setId: view.getUint16(32, true), index: view.getUint16(34, true), flags,
-        reserve, folderReserve, dataReserve, previous, next, folders, files, bytes,
+        reserve, folderReserve, dataReserve, previous, next, nextDisk, folders, files, bytes,
     };
 }
 

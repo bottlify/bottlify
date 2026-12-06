@@ -19,27 +19,27 @@ import { createHive } from '../advapi32/registry.js';
 import { filesystemModule } from '../../filesystem/module.js';
 import { createVolume } from '../kernel32/vfs.js';
 import { logHost } from '../../log/testing.fixture.js';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, heapOver } from '../common/guest.fixture.js';
 
 const MSIDBOPEN_READONLY = 0;
 const MSIDBOPEN_CREATE = 3;
 const PID_TITLE = 2;
 const VT_LPSTR = 30;
 
-/** msi.dll over a flat memory and a fresh volume. */
-async function setup(){
-    const memory = new Uint8Array(0x100000);
-    let next = 0x80000;
+/**
+ * msi.dll over a flat memory and a fresh volume, its heap above 512 KiB.
+ *
+ * @param {number} [size]  the memory's bytes
+ */
+async function setup(size = 0x100000){
+    const memory = new Uint8Array(size);
+    const heap = heapOver(0x80000, size);
     const files = /** @type {any} */ (createVolume(await filesystemModule.create({ pageFile: await testPageFile() }, await logHost()), null));
     files.mkdir('C:\\work');
     const fns = /** @type {any} */ (createMsiFunctions(/** @type {any} */ ({
         guest: guestOver(memory),
-        allocate: (/** @type {number} */ size)=>{
-            const at = next;
-            next += size + 16;
-            return at;
-        },
-        free: ()=>{},
+        allocate: (/** @type {number} */ bytes)=>heap.allocate(bytes),
+        free: (/** @type {number} */ at)=>heap.free(at),
         hive: createHive(),
         files,
         fullPath: (/** @type {string} */ path)=>path,
@@ -70,7 +70,7 @@ async function setup(){
         await call('MsiRecordGetStringA', [handle, field, 0x8000, 0x48]);
         return decodeAnsi(memory.subarray(0x8000, memory.indexOf(0, 0x8000)));
     };
-    return { files, call, put, view, run, fieldText };
+    return { files, call, put, view, run, fieldText, heap, memory };
 }
 
 test('a created database, filled and committed, reads back from its file', async()=>{
@@ -168,3 +168,37 @@ test('a table exported to an archive file imports into another database', async(
     const again = await run('SELECT `Count` FROM `Fruit`', merged);
     assert.equal(await call('MsiViewFetch', [again, 0x4c]), 0, 'merged in');
 });
+
+test('MsiRecordSetStream reads a file into a heap block the record holds until it closes',
+    async()=>{
+        // Past a mebibyte, the volume holds it in pieces: read into one block
+        // of the process's heap, as msi.dll reads a file into memory for the
+        // stream, never whole into a host array; no room is ERROR_OUTOFMEMORY.
+        const { files, call, put, view, heap, memory } = await setup(0x300000);
+        const data = Uint8Array.from({ length: (1 << 20) + 5 }, (_, at)=>at * 11 & 0xff);
+        const node = files.open('C:\\work\\big.bin', { write: true, create: true });
+        files.write(node, 0, data);
+        files.close(node);
+        const read = files.read;
+        files.read = (/** @type {any[]} */ ...args)=>{
+            assert.ok(args[2] <= 0x10000, `a read of ${args[2]} bytes: the file read whole`);
+            return read.apply(files, args);
+        };
+        const record = await call('MsiCreateRecord', [1]);
+        const before = heap.live.size;
+        assert.equal(await call('MsiRecordSetStreamA', [record, 1, put('C:\\work\\big.bin')]), 0);
+        assert.equal(heap.live.size, before + 1, 'one heap block, the file in it');
+        assert.equal(await call('MsiRecordDataSize', [record, 1]), data.length);
+        view.setUint32(0x60, 16, true);
+        assert.equal(await call('MsiRecordReadStream', [record, 1, 0x9000, 0x60]), 0);
+        assert.deepEqual(memory.subarray(0x9000, 0x9010), data.subarray(0, 16));
+        assert.equal(await call('MsiCloseHandle', [record]), 0);
+        assert.equal(heap.live.size, before, 'the block goes with the record');
+
+        const tight = await setup();
+        const big = tight.files.open('C:\\work\\big.bin', { write: true, create: true });
+        tight.files.write(big, 0, data);
+        tight.files.close(big);
+        assert.equal(await tight.call('MsiRecordSetStreamA', [await tight.call('MsiCreateRecord',
+            [1]), 1, tight.put('C:\\work\\big.bin')]), 14, 'ERROR_OUTOFMEMORY');
+    });

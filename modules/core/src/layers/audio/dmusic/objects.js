@@ -23,6 +23,7 @@
 
 import { createComObject } from '../../win32/ole32/objects.js';
 import { readToEnd } from '../../win32/common/stream-read.js';
+import { NO_ROOM } from '../../win32/kernel32/vfs.js';
 import { GUID_NULL } from '../../../system/guid.js';
 import { parseSegment, parseWave, musicToMs, PPQ } from './riff.js';
 import { createPlayer, volumeToGain } from './player.js';
@@ -77,7 +78,10 @@ const STREAM_SEEK_END = 2;
  * @property {(address: number) => void} [free]      Gives it back.
  * @property {(entry: number, args: number[], thread?: any) => Promise<number>} [callGuest]
  * @property {() => any} [callerThread]
- * @property {(path: string) => Promise<Uint8Array | null>} [readFile]
+ * @property {<T>(path: string, use: (bytes: Uint8Array) => T | Promise<T>)
+ *     => Promise<T | typeof NO_ROOM | null>} [withHeldFile]
+ *     `use` on a file read into the process's heap and held while `use` runs
+ *     (`vfs.js` withHeldFile); null where there is no file.
  * @property {(bytes: Uint8Array, shape: { formatTag: number, sampleRate: number,
  *     channels: number }) => Promise<{ samples: Int16Array, sampleRate: number,
  *     channels: number } | null>} [decodeWave]
@@ -261,15 +265,19 @@ export function createDirectMusic(host){
     };
 
     /**
-     * The bytes behind a wave reference: the file beside the segment, then in
-     * the search directory, then wherever the name alone points. Async,
-     * because a file read is, and the bridge parks the calling thread until
-     * it settles rather than the read happening behind the program's back.
+     * `use` on the file behind a reference, read into the process as the
+     * loader's file stream reads one and held while `use` runs: the file
+     * beside the segment, then in the search directory, then wherever the
+     * name alone points. `use`'s answer, which is never null; null where no
+     * file is there, or the heap has no room for it (said). Async, because a
+     * file read is, and the bridge parks the calling thread until it settles.
      *
+     * @template T
      * @param {string} file @param {string} beside
-     * @returns {Promise<Uint8Array | null>}
+     * @param {(bytes: Uint8Array) => T | Promise<T>} use
+     * @returns {Promise<T | null>}
      */
-    const loadFile = async(file, beside)=>{
+    const withLoadedFile = async(file, beside, use)=>{
         if (!file)
         {
             return null;
@@ -280,10 +288,15 @@ export function createDirectMusic(host){
                 ...(searchDirectory ? [joinPath(searchDirectory, file)] : []), file];
         for (const candidate of candidates)
         {
-            const bytes = await host.readFile?.(candidate);
-            if (bytes)
+            const answer = await host.withHeldFile?.(candidate, use) ?? null;
+            if (answer === NO_ROOM)
             {
-                return bytes;
+                host.divergence?.('IDirectMusicLoader', `no room in the heap to read ${candidate}`);
+                return null;
+            }
+            if (answer !== null)
+            {
+                return answer;
             }
         }
         return null;
@@ -345,16 +358,26 @@ export function createDirectMusic(host){
     const resolveProgram = async(parsed, beside, state, thread)=>{
         /** @type {import('./player.js').WaveProgramItem[]} */
         const items = [];
+        /**
+         * A wave's samples decoded, and copied while its bytes are there: the
+         * player keeps what it plays outside guest memory (G3).
+         *
+         * @param {Uint8Array} bytes
+         */
+        const take = async bytes=>{
+            const decoded = await waveSamples(bytes);
+            return { decoded, samples: decoded?.samples?.slice() ?? null };
+        };
         for (const wave of parsed.waves)
         {
-            const bytes = (state.loader ? await waveFromLoader(state, wave.file, thread) : null)
-                ?? await loadFile(wave.file, beside);
-            if (!bytes)
+            const bytes = state.loader ? await waveFromLoader(state, wave.file, thread) : null;
+            const taken = bytes ? await take(bytes) : await withLoadedFile(wave.file, beside, take);
+            if (!taken)
             {
                 continue;
             }
-            const decoded = await waveSamples(bytes);
-            if (!decoded || !decoded.samples || decoded.samples.length === 0)
+            const { decoded, samples } = taken;
+            if (!decoded || !samples || samples.length === 0)
             {
                 host.divergence?.('IDirectMusicSegment::Download',
                     `no decoder for wave tag 0x${(decoded?.formatTag ?? 0).toString(16)}`
@@ -363,7 +386,7 @@ export function createDirectMusic(host){
             }
             items.push({
                 timeMs: Math.max(0, musicToMs(parsed.tempo, wave.start)),
-                samples: decoded.samples.slice(),
+                samples,
                 sampleRate: decoded.sampleRate,
                 channels: decoded.channels,
                 gain: volumeToGain(wave.volume),
@@ -1932,16 +1955,17 @@ export function createDirectMusic(host){
                     return finishLoad(iid, guest.snapshot(desc.memData, desc.memLength),
                         '', out);
                 }
+                // A segment is parsed while its file is read; it keeps what it parsed.
                 if (desc.filename !== '')
                 {
-                    return loadFile(desc.filename, '')
-                        .then(bytes=>bytes ? finishLoad(iid, bytes, dirOf(desc.filename), out)
-                            : E_FAIL);
+                    return withLoadedFile(desc.filename, '',
+                        bytes=>finishLoad(iid, bytes, dirOf(desc.filename), out))
+                        .then(code=>code ?? E_FAIL);
                 }
                 if (desc.name !== '')
                 {
-                    return loadFile(desc.name, '')
-                        .then(bytes=>bytes ? finishLoad(iid, bytes, '', out) : E_FAIL);
+                    return withLoadedFile(desc.name, '', bytes=>finishLoad(iid, bytes, '', out))
+                        .then(code=>code ?? E_FAIL);
                 }
                 if (desc.stream !== 0)
                 {
@@ -1985,8 +2009,8 @@ export function createDirectMusic(host){
                     return E_INVALIDARG;
                 }
                 const name = guest.wstr(path, 520);
-                return loadFile(name, '')
-                    .then(bytes=>bytes ? finishLoad(iid, bytes, dirOf(name), out) : E_FAIL);
+                return withLoadedFile(name, '', bytes=>finishLoad(iid, bytes, dirOf(name), out))
+                    .then(code=>code ?? E_FAIL);
             }],
         ]);
         return {

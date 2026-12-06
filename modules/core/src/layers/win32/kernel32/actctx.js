@@ -38,6 +38,7 @@ import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 import { signed } from '../../../system/signature.js';
 import { NO_ROOM } from './vfs.js';
+import { resourceOfImage } from '../../loader/internal/resources.js';
 
 /** Codes and statuses these calls answer with. */
 const ERROR_FILE_NOT_FOUND = 2;
@@ -69,8 +70,8 @@ class NoRoom extends Error {
     }
 }
 
-/** A source that is an image: its manifest is a resource of it. */
-const IMAGE = Symbol('an image');
+/** A source that is an image with no manifest resource of the number asked. */
+const NO_MANIFEST = Symbol('an image without the manifest');
 
 /** ACTCTX's flags, and its fields' offsets. */
 const ACTCTX_FLAG_PROCESSOR_ARCHITECTURE_VALID = 0x1;
@@ -300,10 +301,6 @@ const CONTEXT_MAGIC = 0xc07e3e11;
  * @property {() => string} imagePath  the running program's
  * @property {(base: number, type: number, id: number) => Uint8Array | null} [moduleResource]
  *     A loaded module's resource, by its base.
- * @property {(path: string, type: number, id: number | null)
- *     => Uint8Array | null | Promise<Uint8Array | null>} [fileResource]
- *     A resource of an image on the volume, read as data; a null id is the
- *     type's lowest numbered one, in any language.
  * @property {(address: number) => number | null} [moduleAt]  the base of the module holding it
  * @property {(name: string) => boolean} [answers]  whether the engine's own table has a DLL
  * @property {(base: number) => string | null} [modulePath]
@@ -657,15 +654,17 @@ export function createActivationContexts(host){
     };
 
     /**
-     * A manifest file, read into the process and parsed there: null where
-     * there is none or it is not one. No room for it in the heap ends the
-     * build that wanted it (`NoRoom`).
+     * A manifest file, or a DLL's lowest numbered manifest resource where
+     * `image`, read into the process and parsed there: null where there is
+     * none or it is not one. No room for it in the heap ends the build that
+     * wanted it (`NoRoom`).
      *
-     * @param {string} path
+     * @param {string} path @param {boolean} [image]
      * @returns {Promise<Manifest | null>}
      */
-    const manifestFile = async path=>{
-        const manifest = await host.withFile(path, parsed);
+    const manifestFile = async(path, image = false)=>{
+        const manifest = await host.withFile(path,
+            bytes=>parsed(image ? resourceOfImage(bytes, RT_MANIFEST, null) : bytes));
         if (manifest === NO_ROOM)
         {
             throw new NoRoom(path);
@@ -848,9 +847,7 @@ export function createActivationContexts(host){
                     continue;
                 }
                 // A DLL's manifest is its lowest numbered one, whatever its language.
-                const manifest = kind === 'dll'
-                    ? parsed(await host.fileResource?.(path, RT_MANIFEST, null) ?? null)
-                    : await manifestFile(path);
+                const manifest = await manifestFile(path, kind === 'dll');
                 if (manifest?.identity && identityMatches(wanted, manifest.identity))
                 {
                     return { identity: manifest.identity, manifest, manifestPath: path,
@@ -1799,8 +1796,15 @@ export function createActivationContexts(host){
             }
             // Read into the process and parsed there; an image named as the
             // source holds its manifest as a resource.
-            const file = request.resource !== null ? IMAGE : await host.withFile(path,
-                bytes=>(bytes[0] === 0x4d && bytes[1] === 0x5a ? IMAGE : parseManifest(bytes)));
+            const file = await host.withFile(path, bytes=>{
+                if (request.resource === null && (bytes[0] !== 0x4d || bytes[1] !== 0x5a))
+                {
+                    return parseManifest(bytes);
+                }
+                // As LoadLibraryEx reads an image as data, for its resource.
+                const manifest = resourceOfImage(bytes, RT_MANIFEST, resource);
+                return manifest ? parseManifest(manifest) : NO_MANIFEST;
+            });
             if (file === NO_ROOM)
             {
                 return { error: ERROR_NOT_ENOUGH_MEMORY };
@@ -1809,19 +1813,11 @@ export function createActivationContexts(host){
             {
                 return { error: ERROR_FILE_NOT_FOUND };
             }
-            if (file === IMAGE)
+            if (file === NO_MANIFEST)
             {
-                const bytes = await host.fileResource?.(path, RT_MANIFEST, resource) ?? null;
-                if (bytes === null)
-                {
-                    return { error: missing };
-                }
-                read = parseManifest(bytes);
+                return { error: missing };
             }
-            else
-            {
-                read = file;
-            }
+            read = file;
             manifestPath = path;
             appDirectory = assemblyDirectory ?? directoryOf(path);
         }

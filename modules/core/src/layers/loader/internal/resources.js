@@ -22,7 +22,7 @@
  * no NUL after them. Reading it as a C string runs into the next name.
  */
 
-import { rvaToFileOffset } from './pe.js';
+import { parsePe, rvaToFileOffset } from './pe.js';
 import { foldName } from '../../../system/text.js';
 
 const DIR_RESOURCE = 2;
@@ -464,4 +464,43 @@ function openTree(source, image){
             };
         },
     };
+}
+
+/**
+ * One resource of an image's bytes, by type and numeric id -- or, for a null
+ * id, the one of the type with the lowest numeric id, in whichever language,
+ * as the loader takes an assembly's manifest out of its DLL -- or null for a
+ * file that is not an image or has none.
+ *
+ * @param {Uint8Array | null} file @param {number} type @param {number | null} id
+ * @returns {Uint8Array | null}
+ */
+export function resourceOfImage(file, type, id){
+    if (!file)
+    {
+        return null;
+    }
+    try
+    {
+        const image = parsePe(file, { wide: true });
+        // No id: the lowest numbered one, whatever languages it has; its
+        // language then chosen as FindResource chooses one, neutral first.
+        const name = id ?? listResources(file, image)
+            .filter(entry=>entry.type === type && typeof entry.name === 'number')
+            .map(entry=>Number(entry.name)).sort((a, b)=>a - b)[0];
+        if (name === undefined)
+        {
+            return null;
+        }
+        const found = findResource(file, image, type, name);
+        if (!found)
+        {
+            return null;
+        }
+        const at = rvaToFileOffset(image, found.rva);
+        return file.slice(at, at + found.size);
+    }
+    catch {
+        return null;
+    }
 }

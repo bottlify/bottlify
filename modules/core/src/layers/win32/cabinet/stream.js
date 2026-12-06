@@ -18,7 +18,7 @@
  */
 
 import {
-    CabinetError, createFolderDecoder, decodeBlock, folderOf, readCabinet,
+    CabinetError, createFolderDecoder, decodeBlock, folderOf, ifoldCONTINUED_TO_NEXT, readCabinet,
 } from './cabinet.js';
 
 /**
@@ -78,19 +78,25 @@ export async function readCabinetHead(source){
  * @param {ByteSource} source
  * @param {(file: import('./cabinet.js').CabinetFile)
  *     => FileSink | null | Promise<FileSink | null>} sink
- * @param {{ eager?: boolean }} [options]
+ * @param {{ eager?: boolean,
+ *     nextCabinet?: (cabinet: import('./cabinet.js').Cabinet) => Promise<void> }} [options]
  *        `eager`: every file of a folder is asked for before the folder is
  *        read, so a folder none is wanted from is not read at all; otherwise
  *        each is asked for as the output reaches it, which is the order an
  *        extractor that is told of a file when it is about to be written
- *        expects.
+ *        expects. `nextCabinet`: the files that go on into the next cabinet
+ *        are asked for too, as FDI tells of them, and the last folder's
+ *        block that goes on there is told of by calling it, as FDI's
+ *        fdintNEXT_CABINET; reading on in the next is not done here.
  * @returns {Promise<void>}
  */
-export async function extractCabinet(source, sink, { eager = false } = {}){
+export async function extractCabinet(source, sink, { eager = false, nextCabinet } = {}){
     const cabinet = await readCabinetHead(source);
+    const last = cabinet.folders.at(-1);
     for (const folder of cabinet.folders)
     {
-        const wanted = cabinet.files.filter(file=>folderOf(cabinet, file) === folder)
+        const wanted = cabinet.files.filter(file=>folderOf(cabinet, file) === folder
+            || (nextCabinet && folder === last && file.folder === ifoldCONTINUED_TO_NEXT))
             .sort((left, right)=>left.offset - right.offset);
         if (wanted.length === 0)
         {
@@ -168,6 +174,12 @@ export async function extractCabinet(source, sink, { eager = false } = {}){
             const packed = view.getUint16(4, true);
             const size = view.getUint16(6, true);
             const headerCopy = header.slice(4);
+            if (size === 0 && nextCabinet)
+            {
+                await nextCabinet(cabinet);
+                throw new CabinetError('a folder continued into the next cabinet is not read on'
+                    + ' there', 'unsupported');
+            }
             const data = await take(at + 8 + cabinet.dataReserve, packed);
             const out = decodeBlock(decode, headerCopy, data, checksum, size, block);
             // The block's bytes in pieces, cut where a file ends or the next

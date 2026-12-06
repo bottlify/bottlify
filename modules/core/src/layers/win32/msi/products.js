@@ -22,6 +22,7 @@
 import { INSTALLSTATE } from './session.js';
 import { squashGuid, valueText } from './registration.js';
 import { decodeShellLink } from '../common/shell-link.js';
+import { NO_ROOM } from '../kernel32/vfs.js';
 import { formatGuid } from '../../../system/guid.js';
 import { REG_EXPAND_SZ, REG_SZ } from '../advapi32/registry.js';
 import { encodeAnsi } from '../kernel32/locale.js';
@@ -32,6 +33,7 @@ const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_PATH_NOT_FOUND = 3;
 const ERROR_INVALID_HANDLE = 6;
+const ERROR_OUTOFMEMORY = 14;
 const ERROR_INVALID_PARAMETER = 87;
 const ERROR_MORE_DATA = 234;
 const ERROR_NO_MORE_ITEMS = 259;
@@ -159,8 +161,10 @@ export function decomposeDescriptor(descriptor){
  * @property {(path: string) => any} statPath
  *     The entry a program's path names; null for none, a path that names
  *     nothing (an empty one) among them.
- * @property {(path: string) => Promise<Uint8Array | null>} readPath
- *     The bytes of the file a program's path names, or null.
+ * @property {<T>(path: string, use: (bytes: Uint8Array) => T)
+ *     => Promise<T | typeof NO_ROOM | null>} withPath
+ *     `use` on the file a program's path names, read into the process to parse
+ *     (`vfs.js` withFile); NO_ROOM, or null where there is no file.
  * @property {(path: string) => Promise<Uint8Array | null>} hashPath
  *     The MD5 of the file a program's path names, digested as it is read, or null.
  * @property {(wide: boolean) => (address: number) => string | null} reader
@@ -807,8 +811,12 @@ export function createProductFunctions(context){
             {
                 return ERROR_INVALID_PARAMETER;
             }
-            const bytes = await context.readPath(path);
-            const link = bytes ? decodeShellLink(bytes) : null;
+            // The link read into the process, as IShellLink's Load reads it.
+            const link = await context.withPath(path, decodeShellLink);
+            if (link === NO_ROOM)
+            {
+                return ERROR_OUTOFMEMORY;
+            }
             const parts = link?.darwinId ? decomposeDescriptor(link.darwinId) : null;
             if (!parts)
             {
