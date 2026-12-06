@@ -16,6 +16,9 @@
   "src/layers/loader/internal/pe.js": {
    "block into block (.set)": 1
   },
+  "src/layers/loader/internal/resources.js": {
+   "block copied (.slice)": 1
+  },
   "src/layers/cache/module.js": {
    "block into block (.set)": 1
   },
@@ -1778,7 +1781,7 @@
    "block copied (.slice)": 1
   },
   "src/layers/win32/setupapi/functions.js": {
-   "host -> guest (writeMemory)": 24,
+   "host -> guest (writeMemory)": 25,
    "guest -> host (readMemory)": 4,
    "block into block (.set)": 3,
    "block copied (.slice)": 1
@@ -2159,9 +2162,6 @@
   },
   "src/process/beside.js": {
    "cloned to another thread (postMessage)": 2
-  },
-  "src/process/libraries.js": {
-   "block copied (.slice)": 1
   },
   "src/process/image-resources.js": {
    "block into block (.set)": 1
