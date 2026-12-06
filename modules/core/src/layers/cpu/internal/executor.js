@@ -23,6 +23,8 @@ import { BELL_BYTES, Bell, LINK_BYTES, STATE_BYTES, Said, Word, lookFor }
     from './executor-channel.js';
 import { createLinkMemory, openDoorbell, openLink } from '@bottlify/cellar';
 import { answerStoreAsks } from './store-relay.js';
+import { bufferReaching } from '../../../system/memory-reach.js';
+import { sayGone } from '../../../system/guest-memory.js';
 
 /**
  * A worker, as a page's `Worker` or Node's `worker_threads` makes one, named
@@ -211,6 +213,8 @@ export async function createRemoteExecutor({ host, index, engineUrl, config,
         post: message=>worker.post(message), failed: storeFailed });
     /** Whether it said it is ready. */
     let ready = false;
+    /** The worker's id in the memory's identities, 0 where it joined none. */
+    let identity = 0;
     /** Whether the process ended it (`close`): its worker's exit is then no loss. */
     let closing = false;
     /** Why its worker went after it was ready, without the process ending it. @type {string | null} */
@@ -247,6 +251,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config,
             }
             lost = reason;
             failed ??= reason;
+            sayGone(memory, identity);
             bell.ring();
             if (!running)
             {
@@ -257,6 +262,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config,
             if (data?.type === 'ready')
             {
                 ready = true;
+                identity = data.identity;
                 resolve(undefined);
             }
             else if (data?.type === 'failed')
@@ -302,8 +308,10 @@ export async function createRemoteExecutor({ host, index, engineUrl, config,
     // other executor's state is the process's for the handler and its own
     // goes back after, with no third copy of either in memory of our own.
     const ownWords = new Int32Array(own.buffer, own.byteOffset, own.length >> 2);
-    const theirBlock = new Uint8Array(memory.buffer, host.executorBase(index), own.length);
-    const theirWords = new Int32Array(memory.buffer, host.executorBase(index), own.length >> 2);
+    const theirBase = host.executorBase(index);
+    const theirBuffer = bufferReaching(memory, theirBase + own.length);
+    const theirBlock = new Uint8Array(theirBuffer, theirBase, own.length);
+    const theirWords = new Int32Array(theirBuffer, theirBase, own.length >> 2);
     // The retired-instruction word in a block is the executor's, not the
     // thread's (`restoreBlockContext` leaves it where it is for the same
     // reason): swapped with the rest, the process's own count, folded in a
@@ -609,7 +617,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config,
         close(){
             closing = true;
             link.close();
-            return worker.terminate();
+            return worker.terminate().then(()=>sayGone(memory, identity));
         },
         /** How the store's records this executor asked for crossed to it. */
         storeAnswers: ()=>({ ...storeAsks.counts }),

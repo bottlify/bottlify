@@ -318,6 +318,13 @@ class BlockState64 {
         this.rip = this.view.getBigUint64(layout.eip, true);
         this.rflags = this.view.getUint32(layout.eflags, true);
         this.faultEip = 0;
+        /**
+         * The host's answer to a frame paged out or trimmed (Cellar's frames): true
+         * once it is in, false for the access's fault.
+         *
+         * @type {((frame: number) => boolean) | null}
+         */
+        this.frameAway = null;
         if (layout.ramMemory !== undefined && ram === undefined)
         {
             throw new Error('cork: a wide layout\'s state is given its RAM\'s memory');

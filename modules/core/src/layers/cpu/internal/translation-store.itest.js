@@ -26,7 +26,7 @@ import * as engine from '../../../../../cork/src/index.js';
 import { seedRecords } from '../../../../../cork/src/runtime/cache.js';
 import { features } from '../../../../../cork/src/wasm/features.js';
 import { testAccount } from '../testing.fixture.js';
-import { openPages } from '@bottlify/cellar';
+import { guestHead, openGuestPages } from '../../../system/guest-memory.js';
 
 const IMAGES = new URL('../../../../../cork/bench/micro/images/', import.meta.url);
 const IMAGE_BASE = 0x401000;
@@ -50,11 +50,11 @@ function hostFor(image, store, { cork = {}, module = engine, memorySize = 16 << 
 {
     // In a space (`taken` the pages of its memory taken before the host is made), the
     // process's state and tables lie where its run gave it pages: after those taken.
-    const memory = taken < 0 ? undefined : new WebAssembly.Memory({ initial: 1,
-        maximum: memorySize / 65536, shared: true });
+    const memory = taken < 0 ? undefined : new WebAssembly.Memory({
+        initial: guestHead(memorySize).first, maximum: memorySize / 65536, shared: true });
     if (memory !== undefined && taken > 0)
     {
-        openPages({ memory, at: 0, first: 1, count: memorySize / 65536 - 1 }).takeRun(taken);
+        openGuestPages(memory, memorySize).takeRun(taken);
     }
     const host = createCorkHost({ memoryBudget: testAccount(),
         ...memory === undefined ? {} : { space: 2 ** 31, memory },

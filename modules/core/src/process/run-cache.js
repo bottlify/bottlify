@@ -41,14 +41,14 @@
  */
 
 import { ChannelClosed, SPIN_MS, answerKeeper, createChannel, createReader, keeperWords,
-    linkCarrier, mayWait, openKeeper, openKeeperClient, openServer } from '@bottlify/cellar';
+    linkCarrier, mayWait, openKeeper, openKeeperClient, openServer, whileWaiting }
+    from '@bottlify/cellar';
 import { createRunAccount } from '../layers/cache/account.js';
 import { ownedSpace } from '../layers/cache/module.js';
 import { createScratches } from '../layers/cache/scratch.js';
 import { STORE_FOLDER, forgotten, isOtherStore } from '../layers/cache/store.js';
 import { opfsDisk } from '../layers/filesystem/internal/opfs-disk.js';
 import { heldBuffers, markGuest } from '../system/buffers.js';
-import { answerWhileWaiting } from '../system/answering-waits.js';
 
 const MIB = 1024 * 1024;
 
@@ -256,7 +256,7 @@ export async function openRunCache(opened = {}){
     const served = new Set();
     // A wait of this thread's on another, which its event loop cannot reach,
     // answers them too: the thread waited for may be waiting on the keeper.
-    const unanswer = answerWhileWaiting(()=>{
+    whileWaiting(()=>{
         for (const one of served)
         {
             one.now();
@@ -586,7 +586,7 @@ export async function openRunCache(opened = {}){
                 one.close();
             }
             served.clear();
-            unanswer();
+            whileWaiting(null);
             clearInterval(sweeping);
             unlist();
             if (!keeper.close() && persistent)

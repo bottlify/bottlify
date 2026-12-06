@@ -17,6 +17,7 @@
  */
 
 import { Tables, codeRangesAt, mmuAt, pageFlagsAt } from './layout.js';
+import { FRAME_CHECK, deltaOf } from '@bottlify/cellar';
 
 /**
  * Page flag bits. CLOSED marks a page holding a block with no entry inside a
@@ -87,7 +88,7 @@ export function readableFrameOffset(memory, layout, address, size){
     // A memory short of the table (a module's own copy of pages) is its own place.
     const at = mmuAt(layout) + (address >>> 16) * 4;
     const entry = at + 4 <= view.byteLength ? view.getUint32(at, true) : 0;
-    if ((entry & Tables.MMU_CHECK) !== 0)
+    if ((entry & FRAME_CHECK) !== 0)
     {
         const flags = pageFlagsAt(layout);
         for (let page = address >>> 12; page <= Math.floor((address + size - 1) / 4096); page++)
@@ -100,7 +101,7 @@ export function readableFrameOffset(memory, layout, address, size){
             }
         }
     }
-    return (address + (entry & ~Tables.MMU_BITS)) >>> 0;
+    return (address + deltaOf(entry)) >>> 0;
 }
 
 /** Bytes in a guest page. */

@@ -25,6 +25,7 @@ import { ANSWER_BOUNDS_US, Bell, Said, Word, lookFor } from './executor-channel.
 import { openLink } from '@bottlify/cellar';
 import { UNBROKEN_STEP, UNBROKEN_STEPS, unbrokenTable } from './unbroken.js';
 import { errorText } from '../../../system/error-text.js';
+import { joinedId } from '../../../system/guest-memory.js';
 
 /**
  * What the process sends once: where the engine is, the host's configuration,
@@ -258,7 +259,8 @@ async function serve(
         spent.faults++;
         return (flags & Said.CLAIMED) !== 0;
     });
-    send({ type: 'ready' });
+    // Its name in the memory's identities, which the process says gone when it ends.
+    send({ type: 'ready', identity: joinedId(memory) });
     // A turn of the event loop that waits for no timer: node's setImmediate,
     // or a message to itself. Not the message in node: its first message event
     // loads its fetch, http2 and TLS modules, 50 ms the first thread placed here

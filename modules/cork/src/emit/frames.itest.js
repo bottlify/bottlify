@@ -28,9 +28,11 @@ import { createTestMachine } from '../testing/machine.js';
 import { FIXED_FRAME_MISS, STACK_FRAME_MISS, stackWindow } from './memory.js';
 import { buildHelpersModule } from './helpers.js';
 import { BlockMemory } from '../interp.js';
-import { Tables, markSeams, mmuAt, ownLayout, pagesFor, pageFlagsAt, tablesSize,
+import { Tables, mmuAt, nullFrameOf, ownLayout, pagesFor, pageFlagsAt, tablesSize,
     writeStackBounds } from '../runtime/layout.js';
 import { PageFlag } from '../runtime/pages.js';
+import { FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_TRIMMED, mapFrame, markSeams }
+    from '@bottlify/cellar';
 import { createMachine } from '../machine.js';
 import { placeFrames, scrambleFrames, writePlaced } from '../testing/frames.js';
 
@@ -217,7 +219,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
         const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
         const view = new DataView(memory.buffer);
         const address = 0x30004;
-        view.setUint32(mmuAt(layout) + (address >>> Tables.MMU_SHIFT) * 4, 0x10001, true);
+        view.setUint32(mmuAt(layout) + (address >>> Tables.MMU_SHIFT) * 4,
+            0x10000 | FRAME_CHECK | FRAME_CLOSED, true);
         view.setUint8(pageFlagsAt(layout) + (address >>> 12) + 1, PageFlag.INACCESSIBLE);
         view.setUint8(layout.ramBase + 0x40004, 0x78);
         view.setUint8(layout.ramBase + 0x40005, 0x56);
@@ -239,7 +242,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
             // mov ebx, address; movzx eax, byte [ebx]; hlt
             bytes.set([0xbb, ...le(address), 0x0f, 0xb6, 0x03, 0xf4], layout.ramBase + pc);
             view.setUint32(layout.eip, pc, true);
-            view.setUint32(mmuAt(layout) + (address >>> Tables.MMU_SHIFT) * 4, 0x10001, true);
+            view.setUint32(mmuAt(layout) + (address >>> Tables.MMU_SHIFT) * 4,
+                0x10000 | FRAME_CHECK | FRAME_CLOSED, true);
             bytes[pageFlagsAt(layout) + (address >>> 12) + 1] = PageFlag.INACCESSIBLE;
             bytes.set([0x78, 0x56], layout.ramBase + 0x40004);
             if (executor === 'wasm interpreter')
@@ -268,6 +272,66 @@ for (const bits of /** @type {const} */ ([32, 64]))
         });
     }
 
+    // A frame paged out (Cellar's FRAME_OUT, at the null frame) or trimmed (FRAME_TRIMMED,
+    // where it lies) is read on no tier: every one leaves for the host, which faults it in.
+    for (const [reason, bit] of /** @type {const} */ ([['paged out', FRAME_OUT],
+        ['trimmed', FRAME_TRIMMED]]))
+    {
+        for (const executor of ['JS interpreter', 'wasm interpreter', 'translated code'])
+        {
+            test(`${executor} reads no frame ${reason}: the host faults it in (${bits})`, ()=>{
+                const layout = ownLayout({ ramSize: 1 << 20, bits });
+                const area = layout.tables + tablesSize(layout);
+                const memory = new WebAssembly.Memory({ initial: pagesFor(layout,
+                    tablesSize(layout) + WASM_INTERPRETER_AREA) });
+                const bytes = new Uint8Array(memory.buffer);
+                const view = new DataView(memory.buffer);
+                const table = new Uint32Array(memory.buffer, mmuAt(layout), Tables.MMU_SIZE / 4);
+                const pc = 0x10000;
+                const address = 0x30004;
+                // mov ebx, address; movzx eax, byte [ebx]; hlt
+                bytes.set([0xbb, ...le(address), 0x0f, 0xb6, 0x03, 0xf4], layout.ramBase + pc);
+                view.setUint32(layout.eip, pc, true);
+                view.setUint32(layout.regs, 0x1234, true);
+                bytes[layout.ramBase + 0x40004] = 0x78;
+                const nullFrame = nullFrameOf(layout);
+                mapFrame(table, nullFrame, 3, bit === FRAME_OUT ? -1 : 0x40000, bit);
+                if (executor === 'JS interpreter')
+                {
+                    /** @type {number[]} */
+                    const asked = [];
+                    const owner = { faultEip: CODE, frameAway: (/** @type {number} */ frame)=>{
+                        asked.push(frame);
+                        mapFrame(table, nullFrame, frame, 0x40000);
+                        return true;
+                    } };
+                    const guest = new BlockMemory(memory, layout, null, owner);
+                    assert.equal(guest.read(address, 1), 0x78, 'read where it was faulted in');
+                    assert.deepEqual(asked, [3]);
+                    mapFrame(table, nullFrame, 3, bit === FRAME_OUT ? -1 : 0x40000, bit);
+                    owner.frameAway = ()=>false;
+                    assert.throws(()=>guest.read(address, 1), { vector: 13, address },
+                        'one the host does not fault in faults the access');
+                    return;
+                }
+                if (executor === 'wasm interpreter')
+                {
+                    const tier = createWasmInterpreter({ memory, layout, area, hotThreshold: 2,
+                        statics: layout.regs + WASM_INTERPRETER_STATICS_AT, parkBase: 0 });
+                    assert.ok(tier);
+                    assert.notEqual(tier.run(10), WasmExit.HALT);
+                }
+                else
+                {
+                    const exit = translatedRead(memory, layout, bits, pc)();
+                    assert.equal(exit & 0xff, Exit.FAULT);
+                    assert.equal(view.getUint32(layout.eip, true), pc + 5, 'at the read');
+                }
+                assert.equal(view.getUint32(layout.regs, true), 0x1234, 'nothing read');
+            });
+        }
+    }
+
     test(`a read spanning two equal CHECK entries takes the exact path (${bits})`, ()=>{
         const layout = ownLayout({ ramSize: 1 << 20, bits });
         const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
@@ -278,7 +342,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         bytes.set([0xbb, ...le(address), 0x0f, 0xb7, 0x03, 0xf4], layout.ramBase + pc);
         for (const frame of [3, 4])
         {
-            view.setUint32(mmuAt(layout) + frame * 4, Tables.MMU_CHECK, true);
+            view.setUint32(mmuAt(layout) + frame * 4, FRAME_CHECK | FRAME_CLOSED, true);
         }
         // Their seams, as whoever writes the table marks them.
         markSeams(new Uint32Array(memory.buffer, mmuAt(layout), Tables.MMU_SIZE / 4), 2, 4);
@@ -326,7 +390,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         view.setUint32(/** @type {number} */ (layout.stackLo), 0x40000, true);
         view.setUint32(/** @type {number} */ (layout.stackHi), sp + 0x1000, true);
         view.setUint8(pageFlagsAt(layout) + 0x3f, PageFlag.INACCESSIBLE);
-        view.setUint32(mmuAt(layout) + 3 * 4, Tables.MMU_CHECK, true);
+        view.setUint32(mmuAt(layout) + 3 * 4, FRAME_CHECK | FRAME_CLOSED, true);
         const enter = translatedRead(memory, layout, bits, pc);
         const miss = enter();
         assert.equal(miss >>> 8, STACK_FRAME_MISS);
@@ -397,7 +461,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         const pc = 0x10000;
         // mov eax, [absolute disp32]; hlt. SIB with no base is absolute in both modes.
         bytes.set([0x8b, 0x04, 0x25, ...le(address), 0xf4], layout.ramBase + pc);
-        view.setUint32(mmuAt(layout) + 3 * 4, 0x10000 | Tables.MMU_CHECK, true);
+        view.setUint32(mmuAt(layout) + 3 * 4, 0x10000 | FRAME_CHECK | FRAME_CLOSED, true);
         view.setUint32(layout.ramBase + 0x40004, 0x12345678, true);
         view.setUint32(layout.eip, pc, true);
         const miss = translatedRead(memory, layout, bits, pc)();
@@ -422,7 +486,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
             0x8b, 0x04, 0x25, ...le(address), 0xf4], layout.ramBase + pc);
         view.setUint32(layout.eip, pc, true);
         const enter = translatedRead(memory, layout, bits, pc, 0, ()=>{
-            view.setUint32(mmuAt(layout) + 3 * 4, Tables.MMU_CHECK, true);
+            view.setUint32(mmuAt(layout) + 3 * 4, FRAME_CHECK | FRAME_CLOSED, true);
             return 0;
         });
         const exit = enter();
@@ -437,7 +501,7 @@ for (const bits of /** @type {const} */ ([32, 64]))
         const guest = new BlockMemory(memory, layout, null, { faultEip: CODE });
         const address = 0x7ffe0000;
         guest.pageFlags[address >>> 12] = PageFlag.INACCESSIBLE;
-        guest.frames[address >>> Tables.MMU_SHIFT] = Tables.MMU_CHECK;
+        guest.frames[address >>> Tables.MMU_SHIFT] = FRAME_CHECK | FRAME_CLOSED;
         guest.ramBytes[guest.wrapped(address)] = 0x78;
         const fault = { vector: 13, address, write: false };
         assert.throws(()=>guest.read(address, 1), fault);
@@ -629,7 +693,8 @@ test('a hot fixed-address load runs translated after its frame requires CHECK', 
         assert.ok(first.translated > 0);
         const { layout, memory } = machine;
         const view = new DataView(memory.buffer);
-        view.setUint32(mmuAt(layout) + (address >>> Tables.MMU_SHIFT) * 4, Tables.MMU_CHECK, true);
+        view.setUint32(mmuAt(layout) + (address >>> Tables.MMU_SHIFT) * 4,
+            FRAME_CHECK | FRAME_CLOSED, true);
         view.setUint8(pageFlagsAt(layout) + (address >>> 12) + 1, PageFlag.INACCESSIBLE);
         machine.setReg('eip', CODE);
         const second = await machine.run({ maxInstructions: 30000 });

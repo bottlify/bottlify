@@ -140,8 +140,9 @@ typedef u32 ga;
 #define GA(a) ((u32)(a))
 /* No address: what a store that reached no translated code leaves. */
 #define NOWHERE ((ga)~(ga)0)
-/* Where `a` lies in the RAM: its frame's delta added. */
-static inline u8 *at(u32 a) { return ram + (a + (frames[a >> 16] & ~3u)); }
+/* Where `a` lies in the RAM: its frame's delta added, the entry less its bits (Cellar's
+ * deltaOf: a slow-path entry carries why it has CHECK in its low half). */
+static inline u8 *at(u32 a) { return ram + (a + (frames[a >> 16] & ~0xffffu)); }
 /* Whether `n` bytes from `a` run past its frame's end: they go a byte at a time. */
 #define ACROSS(a, n) (((a) & 0xffff) > 0x10000 - (n))
 static inline u32 guest8(u32 a) { return *at(a); }
@@ -206,6 +207,19 @@ static inline const u8 *fetched(ga a)
 #endif
 static u8 *pageFlags;
 static u8 *codeRanges;
+#ifdef WIDE
+#define flagsAt(a) (pageFlags[(a) >> 12])
+#else
+/* A frame paged out or trimmed (Cellar's FRAME_OUT, FRAME_TRIMMED): its bytes are not
+ * where its entry points, so its pages read as closed and the access leaves for the
+ * host, which faults the frame in. */
+#define FRAME_AWAY 0x18u
+/* Page `a`'s flags, its frame away counted as closed. */
+static inline u32 flagsAt(u32 a)
+{
+    return pageFlags[a >> 12] | ((frames[a >> 16] & FRAME_AWAY) ? INACCESSIBLE : 0);
+}
+#endif
 #ifdef LONG
 static u64 *regs;
 static u64 *ripField;
@@ -460,8 +474,8 @@ static inline void store(u32 a, u32 size, u32 v)
 /* Whether an access of `size` bytes at `a` touches a page with any of `flags`. */
 static inline u32 touches(ga a, u32 size, u32 flags)
 {
-    u32 f = pageFlags[a >> 12];
-    if ((a & 0xfff) > 0x1000 - size) f |= pageFlags[(a + size - 1) >> 12];
+    u32 f = flagsAt(a);
+    if ((a & 0xfff) > 0x1000 - size) f |= flagsAt(a + size - 1);
     return f & flags;
 }
 
@@ -506,11 +520,11 @@ static u32 repeatBulk(u32 kind, u32 size, u32 down)
         if (room < n) n = room;
     }
     u32 bytes = n << SIZE_INDEX(size);
-    if (n == 0 || (pageFlags[to >> 12] & (INACCESSIBLE | HAS_CODE | WATCH)) != 0) return 0;
+    if (n == 0 || (flagsAt(to) & (INACCESSIBLE | HAS_CODE | WATCH)) != 0) return 0;
     ga low = down ? to + size - bytes : to;
     if (kind == 0xa4)
     {
-        if ((pageFlags[from >> 12] & INACCESSIBLE) != 0
+        if ((flagsAt(from) & INACCESSIBLE) != 0
             || (down ? from - to : to - from) - 1 < bytes - 1) return 0;
         guestCopy(low, down ? from + size - bytes : from, bytes);
         regs[6] = down ? from64 - bytes : from64 + bytes;
@@ -540,8 +554,8 @@ static void passBulk(u32 kind, u32 size, u32 down, u32 stopOnEqual)
         u32 room = pageRoom(from, size, down);
         if (room < n) n = room;
     }
-    if (n < 2 || (pageFlags[to >> 12] & INACCESSIBLE) != 0
-        || (kind == 0xa6 && (pageFlags[from >> 12] & INACCESSIBLE) != 0)) return;
+    if (n < 2 || (flagsAt(to) & INACCESSIBLE) != 0
+        || (kind == 0xa6 && (flagsAt(from) & INACCESSIBLE) != 0)) return;
     ga step = down ? (ga)0 - size : size, apart = from - to;
     u64 value = regOf(0, size, 0);
     u32 k = 0;
@@ -578,13 +592,13 @@ static u32 repeatBulk(u32 kind, u32 size, u32 down)
         if (room < n) n = room;
     }
     u32 bytes = n << SIZE_INDEX(size);
-    if (n == 0 || (pageFlags[to >> 12] & (INACCESSIBLE | HAS_CODE | WATCH)) != 0) return 0;
+    if (n == 0 || (flagsAt(to) & (INACCESSIBLE | HAS_CODE | WATCH)) != 0) return 0;
     /* The run's lowest bytes: going down, the pointers less the bytes before
      * their own elements. */
     u32 low = down ? to + size - bytes : to;
     if (kind == 0xa4)
     {
-        if ((pageFlags[from >> 12] & INACCESSIBLE) != 0
+        if ((flagsAt(from) & INACCESSIBLE) != 0
             || (down ? from - to : to - from) - 1 < bytes - 1) return 0;
         guestCopy(low, down ? from + size - bytes : from, bytes);
         regs[6] = down ? from - bytes : from + bytes;
@@ -620,8 +634,8 @@ static void passBulk(u32 kind, u32 size, u32 down, u32 stopOnEqual)
         room = pageRoom(from, size, down);
         if (room < n) n = room;
     }
-    if (n < 2 || (pageFlags[to >> 12] & INACCESSIBLE) != 0
-        || (kind == 0xa6 && (pageFlags[from >> 12] & INACCESSIBLE) != 0)) return;
+    if (n < 2 || (flagsAt(to) & INACCESSIBLE) != 0
+        || (kind == 0xa6 && (flagsAt(from) & INACCESSIBLE) != 0)) return;
     u32 step = down ? (u32)-(i32)size : size, apart = from - to, value = regOf(0, size);
     u32 k = 0, a = to;
     for (; k < n - 1; k++, a += step)
@@ -3083,8 +3097,8 @@ static u32 runInteger(u32 budget)
         /* As runInteger's, and code whose fifteen bytes could reach 2^32 is the
          * host's to fetch. */
         ga at = GA(rip);
-        if (rip > WINDOW - 16 || (pageFlags[at >> 12] & (INACCESSIBLE | NO_EXECUTE))
-            || ((at & 0xfff) > 0xff0 && (pageFlags[(at + 15) >> 12] & (INACCESSIBLE | NO_EXECUTE))))
+        if (rip > WINDOW - 16 || (flagsAt(at) & (INACCESSIBLE | NO_EXECUTE))
+            || ((at & 0xfff) > 0xff0 && (flagsAt(at + 15) & (INACCESSIBLE | NO_EXECUTE))))
         {
             code = W_UNSUPPORTED;
             break;
@@ -4310,9 +4324,9 @@ static u32 runInteger(u32 budget)
         /* A fetch within one page that runs, or across into one that does; anything
          * else -- a page no-access, or one that only reads, as the null range does --
          * is the host's to fault. */
-        if ((pageFlags[eip >> 12] & (INACCESSIBLE | NO_EXECUTE))
+        if ((flagsAt(eip) & (INACCESSIBLE | NO_EXECUTE))
             || ((eip & 0xfff) > 0xff0
-                && (pageFlags[(eip + 15) >> 12] & (INACCESSIBLE | NO_EXECUTE))))
+                && (flagsAt(eip + 15) & (INACCESSIBLE | NO_EXECUTE))))
         {
             code = W_UNSUPPORTED;
             break;

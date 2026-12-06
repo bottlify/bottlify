@@ -15,9 +15,11 @@ and a table maps it into the RAM.
 - **Space** - the program's addresses (2 GiB, 4 GiB large-address-aware, more at 64 bits).
   **RAM** - the bottle's memory, one wasm memory; smaller than the space.
 - **Frame** - 64 KiB of the space. **Frame table** - one dword a frame, at `mmuAt(layout)`.
-  **Entry** - that dword: **delta** (where the frame lies in the RAM, less its address) and two
-  bits. **CHECK** (bit 0): look closer - not mapped, on disk, or a page in it closed.
-  **SEAM** (bit 1): the next frame does not follow this one in the RAM.
+  **Entry** - that dword, Cellar's format (`frame-table.js`): **delta** (where the frame lies in
+  the RAM, less its address) and bits in its low half. **CHECK** (bit 0): look closer - not
+  mapped, on disk, trimmed, or a page in it closed (CLOSED, OUT, TRIMMED say which).
+  **SEAM** (bit 1): the next frame does not follow this one in the RAM. A delta is
+  `deltaOf(entry)`, the entry less its low 16 bits; `& ~3` holds only where CHECK is clear.
 - **Null frame** - the frame an unmapped entry points at; read as zero, never written.
 - **Backed** - a frame of the space given a frame of the RAM (`back`, `backRange`).
 - **Page** - 4 KiB; its flags (closed, held, code) are virtual and live apart from the table.
@@ -106,7 +108,7 @@ Doom 3's demo (bundle 3f84befac918afe335547b36) on this VM unless said.
 - **Unmapped** is an entry with CHECK pointing at the null frame (one physical frame, never
   written). Every path that meets CHECK takes the slow path, which reads the 4 KiB page flags.
 - **Page flags** stay virtual and 4 KiB (protection, code, watch). SEAM, bit 1 of the entry
-  (`Tables.MMU_SEAM`), marks a frame whose next frame does not follow it in the RAM; whoever writes
+  (Cellar's `FRAME_SEAM`), marks a frame whose next frame does not follow it in the RAM; whoever writes
   an entry marks the seams about it (`markSeams`).
 - **Reads** test no page flags on the fast path; **stores** always do (`checkAccess`).
 - **A delta kept in a local** (stack, fixed address, group, loop stream, an edge's) was loaded

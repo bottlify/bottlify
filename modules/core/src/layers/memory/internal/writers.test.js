@@ -6,14 +6,15 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { WRITER_COLUMNS, WRITER_ROWS, createWriterAccount } from './writers.js';
+import { WRITER_COLUMNS, WRITER_COUNTS, WRITER_ROWS, createWriterAccount } from './writers.js';
 import { createTableMemory, openTable } from '@bottlify/cellar';
 
 /** The account over a real table, with a dictionary that numbers words in order. */
 function account(rows = WRITER_ROWS){
     /** @type {string[]} */
     const words = [];
-    const table = openTable(createTableMemory({ rows, columns: WRITER_COLUMNS }));
+    const table = openTable(createTableMemory({ rows, columns: WRITER_COLUMNS,
+        counting: WRITER_COUNTS }));
     const made = createWriterAccount({
         table,
         intern: text=>{
