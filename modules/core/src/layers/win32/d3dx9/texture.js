@@ -12,6 +12,7 @@ import {
     layoutOf, resample,
 } from './pixels.js';
 import { wholeAddress } from '../common/pointers.js';
+import { NO_ROOM } from '../kernel32/vfs.js';
 import { createImageCache, decodedFrom, plainDecoded } from './image-cache.js';
 
 /**
@@ -67,8 +68,10 @@ const RT_RCDATA = 10;
  * @property {(call: { entry: number, args: number[], thread?: any }) => Promise<number>}
  *     [callGuest]
  * @property {() => any} [currentThread]
- * @property {(path: string) => Promise<Uint8Array | null> | Uint8Array | null} [readFile]
- *     A file's bytes, for the FromFile loaders; null when there is no such file.
+ * @property {(path: string, use: (bytes: Uint8Array) => Promise<number>) =>
+ *     Promise<number | typeof NO_ROOM | null>} [withHeldFile]
+ *     `use` on a file read into the program's heap for the FromFile loaders, held
+ *     until `use` is done (`vfs.js` withHeldFile); null when there is no such file.
  * @property {(module: number, name: string | number, type: number) =>
  *     Promise<Uint8Array | null> | Uint8Array | null} [resource]
  *     A module's resource, for the FromResource loaders.
@@ -78,6 +81,15 @@ const RT_RCDATA = 10;
  */
 
 /** @typedef {(object: number, slot: number, rest: number[]) => Promise<number>} GuestMethod */
+
+/**
+ * Where a loader's image is: `use` handed its bytes, or null for none, for
+ * as long as what `use` answers takes - a file read into the program's heap
+ * is let go of after.
+ *
+ * @typedef {(use: (bytes: Uint8Array | null | Promise<Uint8Array | null>) => Promise<number>)
+ *     => Promise<number>} Found
+ */
 
 /**
  * What a loader is asked to make, as the Ex forms' arguments say it.
@@ -183,23 +195,29 @@ export function createTextureLoader(host){
             : guest.snapshot(data, size >>> 0)),
         /**
          * @param {string} api @param {number} at @param {boolean} wide
-         * @returns {Promise<Uint8Array | null>}
+         * @param {(bytes: Uint8Array | null) => Promise<number>} use
+         * @returns {Promise<number>}
          */
-        file: async(api, at, wide)=>{
+        file: async(api, at, wide, use)=>{
             const path = nameAt(at, wide);
-            if (!host.readFile)
+            if (!host.withHeldFile)
             {
                 host.divergence?.(api, `no file reader is given to this layer: ${path}`);
-                return null;
+                return use(null);
             }
-            const bytes = await host.readFile(path);
-            if (!bytes)
+            const answer = await host.withHeldFile(path, use);
+            if (answer === NO_ROOM)
+            {
+                return E_OUTOFMEMORY;
+            }
+            if (answer === null)
             {
                 // Windows answers the same for a file that is not there; said all the
                 // same, since a file a bottle lacks is the usual reason.
                 host.divergence?.(api, `answered D3DXERR_INVALIDDATA: no file ${path}`);
+                return use(null);
             }
-            return bytes;
+            return answer;
         },
         /**
          * @param {string} api @param {number} module @param {number} name @param {boolean} wide
@@ -539,7 +557,8 @@ export function createTextureLoader(host){
         {
             return D3DERR_INVALIDCALL;
         }
-        return buildVolume(api, device, found(), ask, host.currentThread?.());
+        const thread = host.currentThread?.();
+        return found(bytes=>buildVolume(api, device, bytes, ask, thread));
     };
 
     /**
@@ -559,7 +578,7 @@ export function createTextureLoader(host){
      *
      * @param {string} api @param {boolean} cube
      * @param {(args: number[]) => { device: number, given: boolean,
-     *     found: () => Uint8Array | null | Promise<Uint8Array | null>, ask: TextureAsk }} parse
+     *     found: Found, ask: TextureAsk }} parse
      *     `given` false where the call names no image at all.
      * @returns {(args: number[]) => number | Promise<number>}
      */
@@ -573,12 +592,13 @@ export function createTextureLoader(host){
         {
             return D3DERR_INVALIDCALL;
         }
-        return build(api, device, found(), ask, cube, host.currentThread?.());
+        const thread = host.currentThread?.();
+        return found(bytes=>build(api, device, bytes, ask, cube, thread));
     };
 
     const fromMemory = loader('D3DXCreateTextureFromFileInMemoryEx', false,
         ([device, data, size, ...rest])=>({ device, given: data !== 0 && size !== 0,
-            found: ()=>sources.memory(data, size), ask: askOf(rest) }));
+            found: use=>use(sources.memory(data, size)), ask: askOf(rest) }));
 
     /**
      * The bytes of each level in the texture's format.
@@ -1068,8 +1088,8 @@ export function createTextureLoader(host){
      * arguments.
      *
      * @param {string} api
-     * @param {(args: number[]) => { given: boolean, found: () => Uint8Array | null
-     *     | Promise<Uint8Array | null>, sourceRect: number, colorKey: number, info: number }} parse
+     * @param {(args: number[]) => { given: boolean, found: Found, sourceRect: number,
+     *     colorKey: number, info: number }} parse
      * @returns {(args: number[]) => number | Promise<number>}
      */
     const surfaceLoader = (api, parse)=>args=>{
@@ -1079,7 +1099,8 @@ export function createTextureLoader(host){
         {
             return D3DERR_INVALIDCALL;
         }
-        return surfaceFromImage(api, dest, destRect, found(), sourceRect, colorKey, info);
+        return found(bytes=>surfaceFromImage(api, dest, destRect, bytes, sourceRect, colorKey,
+            info));
     };
 
     /** @type {Record<string, { argBytes?: number, sig?: string, handler: (args: number[]) => any }>} */
@@ -1101,7 +1122,7 @@ export function createTextureLoader(host){
             + 'LPCVOID pSrcData, UINT SrcDataSize, LPDIRECT3DTEXTURE9 *ppTexture)',
             handler: loader('D3DXCreateTextureFromFileInMemory', false, ([device, data, size,
                 out])=>({ device, given: data !== 0 && size !== 0,
-                found: ()=>sources.memory(data, size), ask: plainAsk(out) })),
+                found: use=>use(sources.memory(data, size)), ask: plainAsk(out) })),
         },
         D3DXCreateCubeTextureFromFileInMemoryEx: {
             sig: 'HRESULT D3DXCreateCubeTextureFromFileInMemoryEx(LPDIRECT3DDEVICE9 pDevice, '
@@ -1111,13 +1132,13 @@ export function createTextureLoader(host){
             + 'LPDIRECT3DCUBETEXTURE9 *ppCubeTexture)',
             handler: loader('D3DXCreateCubeTextureFromFileInMemoryEx', true, ([device, data,
                 size, edge, ...rest])=>({ device, given: data !== 0 && size !== 0,
-                found: ()=>sources.memory(data, size), ask: askOf([edge, edge, ...rest]) })),
+                found: use=>use(sources.memory(data, size)), ask: askOf([edge, edge, ...rest]) })),
         },
         /** The same without Ex: (pDevice, pSrcData, SrcDataSize, ppCubeTexture). */
         D3DXCreateCubeTextureFromFileInMemory: { argBytes: 16,
             handler: loader('D3DXCreateCubeTextureFromFileInMemory', true, ([device, data,
                 size, out])=>({ device, given: data !== 0 && size !== 0,
-                found: ()=>sources.memory(data, size), ask: plainAsk(out) })) },
+                found: use=>use(sources.memory(data, size)), ask: plainAsk(out) })) },
         D3DXGetImageInfoFromFileInMemory: {
             sig: 'HRESULT D3DXGetImageInfoFromFileInMemory(LPCVOID pSrcData, '
                 + 'UINT SrcDataSize, D3DXIMAGE_INFO *pSrcInfo)',
@@ -1128,7 +1149,7 @@ export function createTextureLoader(host){
             + 'LPCVOID pSrcData, UINT SrcDataSize, LPDIRECT3DVOLUMETEXTURE9 *ppVolumeTexture)',
             handler: volumeLoader('D3DXCreateVolumeTextureFromFileInMemory', ([device, data,
                 size, out])=>({ device, given: data !== 0 && size !== 0,
-                found: ()=>sources.memory(data, size), ask: plainVolumeAsk(out) })),
+                found: use=>use(sources.memory(data, size)), ask: plainVolumeAsk(out) })),
         },
         D3DXCreateVolumeTextureFromFileInMemoryEx: {
             sig: 'HRESULT D3DXCreateVolumeTextureFromFileInMemoryEx(LPDIRECT3DDEVICE9 pDevice, '
@@ -1138,7 +1159,7 @@ export function createTextureLoader(host){
             + 'PALETTEENTRY *pPalette, LPDIRECT3DVOLUMETEXTURE9 *ppVolumeTexture)',
             handler: volumeLoader('D3DXCreateVolumeTextureFromFileInMemoryEx', ([device, data,
                 size, ...rest])=>({ device, given: data !== 0 && size !== 0,
-                found: ()=>sources.memory(data, size), ask: volumeAskOf(rest) })),
+                found: use=>use(sources.memory(data, size)), ask: volumeAskOf(rest) })),
         },
         D3DXLoadSurfaceFromFileInMemory: {
             sig: 'HRESULT D3DXLoadSurfaceFromFileInMemory(LPDIRECT3DSURFACE9 pDestSurface, '
@@ -1147,7 +1168,7 @@ export function createTextureLoader(host){
             + 'D3DXIMAGE_INFO *pSrcInfo)',
             handler: surfaceLoader('D3DXLoadSurfaceFromFileInMemory', ([, , , data, size,
                 sourceRect, , colorKey, info])=>({ given: data !== 0 && size !== 0,
-                found: ()=>sources.memory(data, size), sourceRect, colorKey, info })),
+                found: use=>use(sources.memory(data, size)), sourceRect, colorKey, info })),
         },
         D3DXLoadSurfaceFromSurface: {
             sig: 'HRESULT D3DXLoadSurfaceFromSurface(LPDIRECT3DSURFACE9 pDestSurface, '
@@ -1183,7 +1204,8 @@ export function createTextureLoader(host){
             [named('D3DXCreateTextureFromFile')]: { argBytes: 12,
                 handler: loader(named('D3DXCreateTextureFromFile'), false, ([device, file,
                     out])=>({ device, given: file !== 0, ask: plainAsk(out),
-                    found: ()=>sources.file(named('D3DXCreateTextureFromFile'), file, wide) })) },
+                    found: use=>sources.file(named('D3DXCreateTextureFromFile'), file,
+                        wide, use) })) },
             /**
              * HRESULT D3DXCreateTextureFromFileEx(LPDIRECT3DDEVICE9 pDevice, LPCTSTR pSrcFile,
              *     UINT Width, UINT Height, UINT MipLevels, DWORD Usage, D3DFORMAT Format,
@@ -1194,7 +1216,8 @@ export function createTextureLoader(host){
             [named('D3DXCreateTextureFromFileEx')]: { argBytes: 56,
                 handler: loader(named('D3DXCreateTextureFromFileEx'), false, ([device, file,
                     ...rest])=>({ device, given: file !== 0, ask: askOf(rest),
-                    found: ()=>sources.file(named('D3DXCreateTextureFromFileEx'), file, wide) })) },
+                    found: use=>sources.file(named('D3DXCreateTextureFromFileEx'), file,
+                        wide, use) })) },
             /**
              * HRESULT D3DXCreateTextureFromResource(LPDIRECT3DDEVICE9 pDevice,
              *     HMODULE hSrcModule, LPCTSTR pSrcResource, LPDIRECT3DTEXTURE9 *ppTexture)
@@ -1202,14 +1225,14 @@ export function createTextureLoader(host){
             [named('D3DXCreateTextureFromResource')]: { argBytes: 16,
                 handler: loader(named('D3DXCreateTextureFromResource'), false, ([device, module,
                     name, out])=>({ device, given: true, ask: plainAsk(out),
-                    found: ()=>sources.resource(named('D3DXCreateTextureFromResource'), module,
-                        name, wide) })) },
+                    found: use=>use(sources.resource(named('D3DXCreateTextureFromResource'), module,
+                        name, wide)) })) },
             /** The Ex form: the module and resource, then as D3DXCreateTextureFromFileEx. */
             [named('D3DXCreateTextureFromResourceEx')]: { argBytes: 60,
                 handler: loader(named('D3DXCreateTextureFromResourceEx'), false, ([device,
                     module, name, ...rest])=>({ device, given: true, ask: askOf(rest),
-                    found: ()=>sources.resource(named('D3DXCreateTextureFromResourceEx'), module,
-                        name, wide) })) },
+                    found: use=>use(sources.resource(named('D3DXCreateTextureFromResourceEx'),
+                        module, name, wide)) })) },
             /**
              * HRESULT D3DXCreateCubeTextureFromFile(LPDIRECT3DDEVICE9 pDevice,
              *     LPCTSTR pSrcFile, LPDIRECT3DCUBETEXTURE9 *ppCubeTexture)
@@ -1217,8 +1240,8 @@ export function createTextureLoader(host){
             [named('D3DXCreateCubeTextureFromFile')]: { argBytes: 12,
                 handler: loader(named('D3DXCreateCubeTextureFromFile'), true, ([device, file,
                     out])=>({ device, given: file !== 0, ask: plainAsk(out),
-                    found: ()=>sources.file(named('D3DXCreateCubeTextureFromFile'), file,
-                        wide) })) },
+                    found: use=>sources.file(named('D3DXCreateCubeTextureFromFile'), file,
+                        wide, use) })) },
             /**
              * HRESULT D3DXCreateCubeTextureFromFileEx(LPDIRECT3DDEVICE9 pDevice,
              *     LPCTSTR pSrcFile, UINT Size, UINT MipLevels, DWORD Usage, D3DFORMAT Format,
@@ -1229,8 +1252,8 @@ export function createTextureLoader(host){
             [named('D3DXCreateCubeTextureFromFileEx')]: { argBytes: 52,
                 handler: loader(named('D3DXCreateCubeTextureFromFileEx'), true, ([device, file,
                     edge, ...rest])=>({ device, given: file !== 0, ask: askOf([edge, edge,
-                    ...rest]), found: ()=>sources.file(named('D3DXCreateCubeTextureFromFileEx'),
-                    file, wide) })) },
+                    ...rest]), found: use=>sources.file(named('D3DXCreateCubeTextureFromFileEx'),
+                    file, wide, use) })) },
             /**
              * HRESULT D3DXCreateCubeTextureFromResource(LPDIRECT3DDEVICE9 pDevice,
              *     HMODULE hSrcModule, LPCTSTR pSrcResource,
@@ -1239,15 +1262,15 @@ export function createTextureLoader(host){
             [named('D3DXCreateCubeTextureFromResource')]: { argBytes: 16,
                 handler: loader(named('D3DXCreateCubeTextureFromResource'), true, ([device,
                     module, name, out])=>({ device, given: true, ask: plainAsk(out),
-                    found: ()=>sources.resource(named('D3DXCreateCubeTextureFromResource'),
-                        module, name, wide) })) },
+                    found: use=>use(sources.resource(named('D3DXCreateCubeTextureFromResource'),
+                        module, name, wide)) })) },
             /** The Ex form: the module and resource, then as D3DXCreateCubeTextureFromFileEx. */
             [named('D3DXCreateCubeTextureFromResourceEx')]: { argBytes: 56,
                 handler: loader(named('D3DXCreateCubeTextureFromResourceEx'), true, ([device,
                     module, name, edge, ...rest])=>({ device, given: true,
                     ask: askOf([edge, edge, ...rest]),
-                    found: ()=>sources.resource(named('D3DXCreateCubeTextureFromResourceEx'),
-                        module, name, wide) })) },
+                    found: use=>use(sources.resource(named('D3DXCreateCubeTextureFromResourceEx'),
+                        module, name, wide)) })) },
             /**
              * HRESULT D3DXCreateVolumeTextureFromFile(LPDIRECT3DDEVICE9 pDevice,
              *     LPCTSTR pSrcFile, LPDIRECT3DVOLUMETEXTURE9 *ppVolumeTexture)
@@ -1255,19 +1278,19 @@ export function createTextureLoader(host){
             [named('D3DXCreateVolumeTextureFromFile')]: { argBytes: 12,
                 handler: volumeLoader(named('D3DXCreateVolumeTextureFromFile'), ([device, file,
                     out])=>({ device, given: file !== 0, ask: plainVolumeAsk(out),
-                    found: ()=>sources.file(named('D3DXCreateVolumeTextureFromFile'), file,
-                        wide) })) },
+                    found: use=>sources.file(named('D3DXCreateVolumeTextureFromFile'), file,
+                        wide, use) })) },
             /** The Ex form: the file, then as D3DXCreateVolumeTextureFromFileInMemoryEx. */
             [named('D3DXCreateVolumeTextureFromFileEx')]: { argBytes: 60,
                 handler: volumeLoader(named('D3DXCreateVolumeTextureFromFileEx'), ([device, file,
                     ...rest])=>({ device, given: file !== 0, ask: volumeAskOf(rest),
-                    found: ()=>sources.file(named('D3DXCreateVolumeTextureFromFileEx'), file,
-                        wide) })) },
+                    found: use=>sources.file(named('D3DXCreateVolumeTextureFromFileEx'), file,
+                        wide, use) })) },
             /** HRESULT D3DXGetImageInfoFromFile(LPCTSTR pSrcFile, D3DXIMAGE_INFO *pSrcInfo) */
             [named('D3DXGetImageInfoFromFile')]: { argBytes: 8,
                 handler: (/** @type {number[]} */ [file, info])=>((file >>> 0) === 0
-                    ? D3DERR_INVALIDCALL : describe(named('D3DXGetImageInfoFromFile'),
-                        sources.file(named('D3DXGetImageInfoFromFile'), file, wide), info)) },
+                    ? D3DERR_INVALIDCALL : sources.file(named('D3DXGetImageInfoFromFile'), file,
+                        wide, bytes=>describe(named('D3DXGetImageInfoFromFile'), bytes, info))) },
             /**
              * HRESULT D3DXGetImageInfoFromResource(HMODULE hSrcModule, LPCTSTR pSrcResource,
              *     D3DXIMAGE_INFO *pSrcInfo)
@@ -1285,8 +1308,8 @@ export function createTextureLoader(host){
             [named('D3DXLoadSurfaceFromFile')]: { argBytes: 32,
                 handler: surfaceLoader(named('D3DXLoadSurfaceFromFile'), ([, , , file,
                     sourceRect, , colorKey, info])=>({ given: file !== 0, sourceRect, colorKey,
-                    info, found: ()=>sources.file(named('D3DXLoadSurfaceFromFile'), file,
-                        wide) })) },
+                    info, found: use=>sources.file(named('D3DXLoadSurfaceFromFile'), file,
+                        wide, use) })) },
             /**
              * HRESULT D3DXLoadSurfaceFromResource(LPDIRECT3DSURFACE9 pDestSurface,
              *     const PALETTEENTRY *pDestPalette, const RECT *pDestRect,
@@ -1296,8 +1319,8 @@ export function createTextureLoader(host){
             [named('D3DXLoadSurfaceFromResource')]: { argBytes: 36,
                 handler: surfaceLoader(named('D3DXLoadSurfaceFromResource'), ([, , , module,
                     name, sourceRect, , colorKey, info])=>({ given: true, sourceRect, colorKey,
-                    info, found: ()=>sources.resource(named('D3DXLoadSurfaceFromResource'),
-                        module, name, wide) })) },
+                    info, found: use=>use(sources.resource(named('D3DXLoadSurfaceFromResource'),
+                        module, name, wide)) })) },
         });
     }
 

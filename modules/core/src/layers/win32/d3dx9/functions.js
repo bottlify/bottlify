@@ -179,8 +179,10 @@ withLongCode(QUATERNION, QUATERNION_LONG);
  *     included: Record<string, string>, messages: string, tokens: Uint32Array | null })
  *     => void} [shaderCompiled]
  *           Told of each compile, for a tool that compares the source with what came out.
- * @property {(path: string) => Promise<Uint8Array | null> | Uint8Array | null} [readFile]
- *           A file's bytes, for D3DXCreateEffectFromFile and its kin.
+ * @property {(path: string, use: (bytes: Uint8Array) => number | Promise<number>) =>
+ *     Promise<number | typeof NO_ROOM | null>} [withHeldFile]
+ *           `use` on a file read into the program's heap and held until `use` is done
+ *           (`vfs.js` withHeldFile): a texture's or an effect's.
  * @property {<T>(path: string, use: (bytes: Uint8Array) => T) =>
  *     T | typeof NO_ROOM | null | Promise<T | typeof NO_ROOM | null>} [withFile]
  *           `use` on a file read into the process (`vfs.js` withFile): a shader's source.

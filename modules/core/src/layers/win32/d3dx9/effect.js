@@ -48,6 +48,7 @@ import { TABLE } from './preshader.js';
 import { compileShader } from './hlsl-compile.js';
 import { PARAMETER, PC, PT, buildEffect, isSampler, isShader, isTexture } from './effect-model.js';
 import { FX_2_0, readCompiledEffect } from './effect-binary.js';
+import { NO_ROOM } from '../kernel32/vfs.js';
 import { COMPILED as SETTERS_IN_GUEST } from './effect-setters.x86.js';
 import { COMPILED as SETTERS_LONG } from './effect-setters.x64.js';
 import { COMPILED as COMMIT_IN_GUEST } from './effect-commit.x86.js';
@@ -276,8 +277,10 @@ const COLOR_SCALE = 255;
  *     CommitChanges answer with, so a pass's states reach the program's state
  *     manager without a turn of the run loop for each.
  * @property {() => any} [currentThread]
- * @property {(path: string) => Promise<Uint8Array | null> | Uint8Array | null} [readFile]
- *     A file's bytes, for the FromFile functions; without it they are refused.
+ * @property {(path: string, use: (bytes: Uint8Array) => number | Promise<number>) =>
+ *     Promise<number | typeof NO_ROOM | null>} [withHeldFile]
+ *     `use` on a file read into the program's heap for the FromFile functions, held
+ *     until `use` is done (`vfs.js` withHeldFile); without it they are refused.
  * @property {(module: number, name: string | number, type: number) =>
  *     Promise<Uint8Array | null> | Uint8Array | null} [resource]
  *     A module's resource, for the FromResource functions; without it they are refused.
@@ -4426,19 +4429,22 @@ export function createEffects(host, helpers, options = {}){
     };
 
     /**
-     * A file's bytes for the FromFile functions, through the host.
+     * `use` on a file the FromFile functions read into the process, null for
+     * none; E_OUTOFMEMORY where the heap has no room for it.
      *
      * @param {string} api @param {string} path
-     * @returns {Promise<Uint8Array | null>}
+     * @param {(bytes: Uint8Array | null) => number | Promise<number>} use
+     * @returns {Promise<number>}
      */
-    const fileBytes = async(api, path)=>{
-        if (!host.readFile)
+    const fromFile = async(api, path, use)=>{
+        if (!host.withHeldFile)
         {
             host.divergence?.(api, 'answered D3DXERR_INVALIDDATA: no file reader is given to '
                 + 'this layer');
-            return null;
+            return use(null);
         }
-        return host.readFile(path);
+        const answer = await host.withHeldFile(path, use);
+        return answer === NO_ROOM ? E_OUTOFMEMORY : answer ?? use(null);
     };
 
     /**
@@ -4507,15 +4513,17 @@ export function createEffects(host, helpers, options = {}){
                 [`D3DXCreateEffectFromFile${suffix}`, { argBytes: 32,
                     handler: (/** @type {number[]} */ [device, file, defines, include, flags, pool,
                         out, errors])=>((device >>> 0) === 0 || (file >>> 0) === 0
-                        ? D3DERR_INVALIDCALL : effectFrom(`D3DXCreateEffectFromFile${suffix}`,
-                            fileBytes(`D3DXCreateEffectFromFile${suffix}`, path(file)),
-                            { device, defines, include, skip: 0, flags, pool, out, errors })) }],
+                        ? D3DERR_INVALIDCALL : fromFile(`D3DXCreateEffectFromFile${suffix}`,
+                            path(file), bytes=>effectFrom(`D3DXCreateEffectFromFile${suffix}`,
+                                Promise.resolve(bytes), { device, defines, include, skip: 0,
+                                    flags, pool, out, errors }))) }],
                 [`D3DXCreateEffectFromFileEx${suffix}`, { argBytes: 36,
                     handler: (/** @type {number[]} */ [device, file, defines, include, skip, flags,
                         pool, out, errors])=>((device >>> 0) === 0 || (file >>> 0) === 0
-                        ? D3DERR_INVALIDCALL : effectFrom(`D3DXCreateEffectFromFileEx${suffix}`,
-                            fileBytes(`D3DXCreateEffectFromFileEx${suffix}`, path(file)),
-                            { device, defines, include, skip, flags, pool, out, errors })) }],
+                        ? D3DERR_INVALIDCALL : fromFile(`D3DXCreateEffectFromFileEx${suffix}`,
+                            path(file), bytes=>effectFrom(`D3DXCreateEffectFromFileEx${suffix}`,
+                                Promise.resolve(bytes), { device, defines, include, skip, flags,
+                                    pool, out, errors }))) }],
                 [`D3DXCreateEffectFromResource${suffix}`, { argBytes: 36,
                     handler: (/** @type {number[]} */ [device, module, name, defines, include,
                         flags, pool, out, errors])=>((device >>> 0) === 0 ? D3DERR_INVALIDCALL
@@ -4539,7 +4547,7 @@ export function createEffects(host, helpers, options = {}){
                             return D3DERR_INVALIDCALL;
                         }
                         guest.set32(out, 0);
-                        return fileBytes(api, path(file)).then(bytes=>(bytes ? createCompiler(api,
+                        return fromFile(api, path(file), bytes=>(bytes ? createCompiler(api,
                             { bytes, defines, include, flags, out, errors })
                             : D3DXERR_INVALIDDATA));
                     } }],
