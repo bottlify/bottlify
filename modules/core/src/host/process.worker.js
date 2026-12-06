@@ -358,6 +358,8 @@ export async function serveProcess(start){
     }
     catch (e){
         madeNow();
+        // What it kept of the run's volume goes with it, while the link to the keeper stands.
+        system.volume.close();
         await frames?.close();
         link.close();
         await serving;
@@ -408,6 +410,7 @@ export async function serveProcess(start){
     finally
     {
         await app.dispose();
+        system.volume.close();
         await frames?.close();
         link.close();
         await serving;
