@@ -192,6 +192,38 @@ async function machine(extra = {}, pointerSize = 4){
     };
 }
 
+test('SetupDecompressOrCopyFile expands an LZ file as it reads it; its info reads the header',
+    async()=>{
+        // Past a mebibyte, held in pieces: no read of it whole, its expansion
+        // written as it is made.
+        const m = await machine();
+        const data = Uint8Array.from({ length: (1 << 20) + 5 }, (_, at)=>at * 13 & 0xff);
+        const body = [];
+        for (let at = 0; at < data.length; at += 8)
+        {
+            body.push(0xff, ...data.subarray(at, at + 8));
+        }
+        m.file('C:\\src\\big.dl_', Uint8Array.from([0x53, 0x5a, 0x44, 0x44, 0x88, 0xf0, 0x27,
+            0x33, 0x41, 0x6c, data.length & 0xff, data.length >>> 8 & 0xff,
+            data.length >>> 16 & 0xff, 0, ...body]));
+        const read = m.volume.read;
+        m.volume.read = (/** @type {any[]} */ ...args)=>{
+            assert.ok(args[2] <= 0x10000, `a read of ${args[2]} bytes: the file read whole`);
+            return read.apply(m.volume, args);
+        };
+        const sizes = m.buffer(12);
+        assert.equal(await m.fns.SetupGetFileCompressionInfoExA.handler([m.str('C:\\src\\big.dl_'),
+            m.buffer(64), 64, 0, sizes, sizes + 4, sizes + 8]), 1);
+        assert.deepEqual([m.u32(sizes + 4), m.u32(sizes + 8)], [data.length, 1],
+            'the size the header promises, FILE_COMPRESSION_WINLZA');
+        assert.equal(await m.fns.SetupDecompressOrCopyFileA.handler([m.str('C:\\src\\big.dl_'),
+            m.str('C:\\dst\\big.dll'), 0]), 0);
+        m.volume.read = read;
+        const node = m.volume.open('C:\\dst\\big.dll', { read: true });
+        assert.deepEqual(await m.volume.read(node, 0, data.length + 1), data);
+        m.volume.close(node);
+    });
+
 const INF = [
     '[Version]',
     'Signature="$Windows NT$"',

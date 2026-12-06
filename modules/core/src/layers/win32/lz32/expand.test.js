@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { expand, expandedName, readHeader } from './expand.js';
+import { createExpander, expand, expandedName, readHeader } from './expand.js';
 
 /** @param {number} length @param {number} lastCharacter @param {number[]} body */
 const compressed = (length, lastCharacter, body)=>Uint8Array.from([
@@ -39,4 +39,34 @@ test('a file with no header is its own expansion', ()=>{
     assert.equal(expand(plain), plain);
     assert.equal(readHeader(plain), null);
     assert.equal(expandedName('x.ex_', null), 'x.ex_');
+});
+
+test('a compressed file fed a byte at a time expands as it does whole, in pieces', ()=>{
+    // LZCopy and VerInstallFile expand a file as the volume hands it: a
+    // reference split between two pieces is the same reference.
+    const data = Uint8Array.from({ length: (1 << 20) + 37 }, (_, at)=>(at * 31 >>> 3) & 0xff);
+    const body = [0b11111110, 0x00, 0x00, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67];
+    for (let at = 0; at < data.length; at += 8)
+    {
+        body.push(0xff, ...data.subarray(at, at + 8));
+    }
+    const length = 3 + 7 + data.length;
+    const bytes = compressed(length, 0, body);
+    const whole = expand(bytes);
+    /** @type {Uint8Array[]} */
+    const pieces = [];
+    const expander = createExpander(piece=>pieces.push(piece.slice()));
+    for (let at = 0; at < bytes.length; at += at < 64 ? 1 : 4093)
+    {
+        expander.push(bytes.subarray(at, at < 64 ? at + 1 : at + 4093));
+    }
+    assert.equal(expander.end(), length);
+    assert.ok(pieces.every(piece=>piece.length <= 0x10000), 'handed on a piece at a time');
+    const joined = new Uint8Array(length);
+    pieces.reduce((at, piece)=>(joined.set(piece, at), at + piece.length), 0);
+    assert.deepEqual(joined, whole);
+    assert.deepEqual(joined.subarray(10), data);
+    const plain = createExpander(piece=>pieces.push(piece));
+    plain.push(Uint8Array.of(1, 2, 3));
+    assert.equal(plain.end(), 3, 'a file shorter than a header is itself');
 });

@@ -6,7 +6,8 @@
 
 import { INF_STYLE_OLDNT, INF_STYLE_WIN4, infText, parseInf } from './inf.js';
 import { decodeFolder, folderOf, readCabinet } from '../cabinet/cabinet.js';
-import { expand as expandLz, readHeader as lzHeader } from '../lz32/expand.js';
+import { HEADER_SIZE, createExpander, readHeader as lzHeader } from '../lz32/expand.js';
+import { streamFile } from '../kernel32/vfs.js';
 import {
     commitQueue, lookup, pushCopy, queueFileList, queueInfCopy, queueInstallSection,
     targetDirectory as listTarget,
@@ -426,13 +427,13 @@ export function createSetupapiFunctions(host){
     };
 
     /**
-     * A whole file off the volume: bytes, a promise of them for a file not
-     * resident yet, or null for none.
+     * A whole file off the volume, or its first `length` bytes: bytes, a
+     * promise of them for a file not resident yet, or null for none.
      *
-     * @param {string | null} path
+     * @param {string | null} path @param {number} [length]
      * @returns {Uint8Array | Promise<Uint8Array> | null}
      */
-    const readWhole = path=>{
+    const readWhole = (path, length = Infinity)=>{
         if (path === null)
         {
             return null;
@@ -456,7 +457,7 @@ export function createSetupapiFunctions(host){
         {
             return null;
         }
-        const read = host.files.read(node, 0, stat.size);
+        const read = host.files.read(node, 0, Math.min(stat.size, length));
         if (read instanceof Uint8Array)
         {
             host.files.close(node);
@@ -491,6 +492,22 @@ export function createSetupapiFunctions(host){
      * @param {string | null} path @param {Uint8Array} bytes
      */
     const writeWhole = (path, bytes)=>{
+        const node = openTarget(path);
+        if (typeof node === 'number')
+        {
+            return node;
+        }
+        host.files.write(node, 0, bytes);
+        host.files.close(node);
+        return ERROR_SUCCESS;
+    };
+
+    /**
+     * A file opened to be written whole, emptied; the error where it cannot be.
+     *
+     * @param {string | null} path @returns {any}
+     */
+    const openTarget = path=>{
         if (path === null)
         {
             return ERROR_PATH_NOT_FOUND;
@@ -500,14 +517,45 @@ export function createSetupapiFunctions(host){
         {
             return ERROR_PATH_NOT_FOUND;
         }
-        const node = host.files.open(path, { write: true, create: true, truncate: true });
-        if (!node)
+        return host.files.open(path, { write: true, create: true, truncate: true })
+            ?? ERROR_ACCESS_DENIED;
+    };
+
+    /**
+     * `from` written to `to` as it is read, an LZ-compressed file expanded on
+     * the way (`createExpander`, which hands any other file on as it is)
+     * unless `raw`, as Windows copies and expands a file a buffer at a time:
+     * no copy of it whole anywhere. The error, or ERROR_SUCCESS.
+     *
+     * @param {string} from @param {string | null} to @param {boolean} raw
+     * @returns {Promise<number>}
+     */
+    const copyExpanded = async(from, to, raw)=>{
+        const node = openTarget(to);
+        if (typeof node === 'number')
         {
-            return ERROR_ACCESS_DENIED;
+            return node;
         }
-        host.files.write(node, 0, bytes);
-        host.files.close(node);
-        return ERROR_SUCCESS;
+        let at = 0;
+        const write = (/** @type {Uint8Array} */ piece)=>{
+            host.files.write(node, at, piece);
+            at += piece.length;
+        };
+        const expander = createExpander(write);
+        try
+        {
+            if (await streamFile(host.files, from, raw ? write
+                : bytes=>expander.push(bytes)) === null)
+            {
+                return ERROR_FILE_NOT_FOUND;
+            }
+            expander.end();
+            return ERROR_SUCCESS;
+        }
+        finally
+        {
+            host.files.close(node);
+        }
     };
 
     const windows = host.folders.Windows;
@@ -2315,32 +2363,52 @@ export function createSetupapiFunctions(host){
         return { type: FILE_COMPRESSION.NONE, target: bytes.length };
     };
 
+    /** @param {Uint8Array} head */
+    const isCabinet = head=>head[0] === 0x4d && head[1] === 0x53 && head[2] === 0x43
+        && head[3] === 0x46;
+
     /**
-     * A file's bytes as a type says to read them: an LZ file expanded, a
-     * cabinet's first file, anything else as it is. Null for bytes that are
-     * not what the type says.
+     * What the file at `path` is (`compressionOf`) and its size, read only
+     * as far as that needs: an LZ file's header, a cabinet whole. Null where
+     * there is no file.
      *
-     * @param {Uint8Array} bytes @param {number} type
+     * @param {string | null} path
+     * @returns {Promise<{ size: number, type: number, target: number } | null>}
      */
-    const decompressed = (bytes, type)=>{
-        if (type === FILE_COMPRESSION.WINLZA)
+    const compressionAt = async path=>{
+        const head = await readWhole(path, HEADER_SIZE);
+        if (path === null || head === null)
         {
-            return expandLz(bytes);
+            return null;
         }
-        if (type === FILE_COMPRESSION.MSZIP || type === FILE_COMPRESSION.NTCAB)
+        if (isCabinet(head))
         {
-            try
-            {
-                const cabinet = readCabinet(bytes);
-                const first = cabinet.files[0];
-                return first ? decodeFolder(cabinet, first.folder)
-                    .slice(first.offset, first.offset + first.size) : null;
-            }
-            catch {
-                return null;
-            }
+            const bytes = await readWhole(path);
+            return bytes && { size: bytes.length, ...compressionOf(bytes) };
         }
-        return bytes;
+        const size = host.files.stat(path)?.size ?? head.length;
+        const lz = lzHeader(head);
+        return lz ? { size, type: FILE_COMPRESSION.WINLZA, target: lz.length }
+            : { size, type: FILE_COMPRESSION.NONE, target: size };
+    };
+
+    /**
+     * A cabinet's first file, decoded from its folder whole; null for bytes
+     * that are no cabinet.
+     *
+     * @param {Uint8Array} bytes
+     */
+    const firstOfCabinet = bytes=>{
+        try
+        {
+            const cabinet = readCabinet(bytes);
+            const first = cabinet.files[0];
+            return first ? decodeFolder(cabinet, first.folder)
+                .slice(first.offset, first.offset + first.size) : null;
+        }
+        catch {
+            return null;
+        }
     };
 
     /** The setup log's two files once SetupOpenLog has opened them. */
@@ -3569,10 +3637,8 @@ export function createSetupapiFunctions(host){
                     {
                         return ERROR_INVALID_PARAMETER;
                     }
-                    const bytes = readWhole(pathOf(source));
-                    /** @param {Uint8Array | null} data */
-                    const answer = data=>{
-                        if (data === null)
+                    return compressionAt(pathOf(source)).then(what=>{
+                        if (what === null)
                         {
                             return ERROR_FILE_NOT_FOUND;
                         }
@@ -3583,14 +3649,12 @@ export function createSetupapiFunctions(host){
                             return ERROR_NOT_ENOUGH_MEMORY;
                         }
                         guest.setBytes(name, encoded);
-                        const what = compressionOf(data);
                         guest.setPtr(nameOut, name);
-                        guest.set32(sourceSize, data.length);
+                        guest.set32(sourceSize, what.size);
                         guest.set32(targetSize, what.target);
                         guest.set32(type, what.type);
                         return ERROR_SUCCESS;
-                    };
-                    return bytes instanceof Promise ? bytes.then(answer) : answer(bytes);
+                    });
                 },
             }))),
 
@@ -3621,10 +3685,8 @@ export function createSetupapiFunctions(host){
                     {
                         return fail(ERROR_INVALID_PARAMETER);
                     }
-                    const bytes = readWhole(pathOf(source));
-                    /** @param {Uint8Array | null} data */
-                    const answer = data=>{
-                        if (data === null)
+                    return compressionAt(pathOf(source)).then(what=>{
+                        if (what === null)
                         {
                             return fail(ERROR_FILE_NOT_FOUND);
                         }
@@ -3633,8 +3695,7 @@ export function createSetupapiFunctions(host){
                             return fail(ERROR_INSUFFICIENT_BUFFER);
                         }
                         guest.setText(buffer, source, wide);
-                        const what = compressionOf(data);
-                        for (const [pointer, value] of [[sourceSize, data.length],
+                        for (const [pointer, value] of [[sourceSize, what.size],
                             [targetSize, what.target], [type, what.type]])
                         {
                             if (pointer !== 0)
@@ -3643,8 +3704,7 @@ export function createSetupapiFunctions(host){
                             }
                         }
                         return 1;
-                    };
-                    return bytes instanceof Promise ? bytes.then(answer) : answer(bytes);
+                    });
                 },
             }))),
 
@@ -3669,18 +3729,24 @@ export function createSetupapiFunctions(host){
                     {
                         return ERROR_INVALID_PARAMETER;
                     }
-                    const bytes = readWhole(pathOf(source));
-                    /** @param {Uint8Array | null} data */
-                    const copy = data=>{
-                        if (data === null)
+                    const from = pathOf(source);
+                    return Promise.resolve(readWhole(from, HEADER_SIZE)).then(async head=>{
+                        if (from === null || head === null)
                         {
                             return ERROR_FILE_NOT_FOUND;
                         }
-                        const out = decompressed(data, asked ?? compressionOf(data).type);
-                        return out === null ? ERROR_INVALID_DATA
-                            : writeWhole(pathOf(target), out);
-                    };
-                    return bytes instanceof Promise ? bytes.then(copy) : copy(bytes);
+                        const kind = asked ?? (isCabinet(head) ? FILE_COMPRESSION.MSZIP
+                            : FILE_COMPRESSION.WINLZA);
+                        if (kind !== FILE_COMPRESSION.MSZIP && kind !== FILE_COMPRESSION.NTCAB)
+                        {
+                            return copyExpanded(from, pathOf(target),
+                                kind === FILE_COMPRESSION.NONE);
+                        }
+                        const bytes = await readWhole(from);
+                        const out = bytes && firstOfCabinet(bytes);
+                        return out ? writeWhole(pathOf(target), out)
+                            : bytes ? ERROR_INVALID_DATA : ERROR_FILE_NOT_FOUND;
+                    });
                 },
             }))),
 
