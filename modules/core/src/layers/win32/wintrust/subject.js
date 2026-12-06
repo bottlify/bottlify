@@ -59,7 +59,8 @@ import { readInOrder } from '../kernel32/vfs.js';
  * for a file that cannot be opened; the file let go once `use` settles.
  *
  * @template T
- * @param {import('../kernel32/files.js').FileSystem} files @param {string} path
+ * @param {import('../kernel32/vfs.js').NamedFiles & { read: (node: any, offset: number,
+ *     length: number) => Uint8Array | Promise<Uint8Array> }} files @param {string} path
  * @param {(file: SubjectFile | null) => T | Promise<T>} use
  * @returns {T | Promise<T>}
  */

@@ -9,7 +9,8 @@ import assert from 'node:assert/strict';
 import { GUID_NULL, GUID_SIZE, formatGuid, parseGuid } from '../../../system/guid.js';
 import { IID_IUNKNOWN, createComObject, createComRegistry } from './objects.js';
 import { createOleFunctions, createTaskAllocator } from './functions.js';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, piecesVolume } from '../common/guest.fixture.js';
+import { createEntry, createRoot, nameKey, serializeCompoundFile } from './cfb.js';
 import { HKEY_CLASSES_ROOT, createHive } from '../advapi32/registry.js';
 import { argBytesOf } from '../../../system/signature.js';
 
@@ -216,8 +217,16 @@ function fakeHost(){
  * @param {boolean} [options.taskAllocator]  Whether the process has an IMalloc to give.
  * @param {4 | 8} [options.pointerSize]  8 for a 64-bit process.
  */
-function setup({ interfaces = [IID_TEST], taskAllocator = true, pointerSize = 4 } = {}){
+/**
+ * @param {{ interfaces?: string[], taskAllocator?: boolean, pointerSize?: 4 | 8,
+ *     files?: Record<string, Uint8Array> }} [options]  `files` the volume's
+ */
+function setup({ interfaces = [IID_TEST], taskAllocator = true, pointerSize = 4, files } = {}){
     const host = fakeHost();
+    if (files)
+    {
+        /** @type {any} */ (host).files = piecesVolume(files);
+    }
     /** @type {any} */ (host).pointerSize = pointerSize;
     // The guest's memory at the process's width, as win32 hands it.
     host.guest = guestOver(host.bytes, pointerSize);
@@ -256,6 +265,22 @@ function setup({ interfaces = [IID_TEST], taskAllocator = true, pointerSize = 4 
 
 /** @param {any} fns @param {number} mode */
 const initialize = (fns, mode)=>fns.CoInitializeEx.handler([0, mode]);
+
+test('GetClassFile reads a storage file\'s header and root, never the file whole', async()=>{
+    // Past a mebibyte, held in pieces: read as ranges, as Windows opens a docfile.
+    const root = createRoot();
+    root.clsid = CLSID_TEST;
+    const contents = createEntry('Contents', 'stream');
+    contents.data = new Uint8Array((1 << 20) + 300).fill(7);
+    root.children.set(nameKey('Contents'), contents);
+    const { host, fns } = setup({ files: { 'C:\\doc.stg': serializeCompoundFile(root) } });
+    const NAME = 0x7400;
+    const OUT = 0x7300;
+    [...'C:\\doc.stg\0'].forEach((c, i)=>host.guest.set16(NAME + i * 2, c.charCodeAt(0)));
+    assert.equal(await fns.GetClassFile.handler([NAME, OUT]), S_OK);
+    assert.equal(formatGuid(host.bytes.subarray(OUT, OUT + 16)), CLSID_TEST);
+    assert.equal(/** @type {any} */ (host).files.opened.size, 0);
+});
 
 /** @param {any} fns */
 const createInstance = (fns, { clsid = CLSID_ARG, outer = 0, iid = IID_ARG, ppv = PPV } = {})=>
