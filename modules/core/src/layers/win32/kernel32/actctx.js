@@ -38,8 +38,7 @@ import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 import { signed } from '../../../system/signature.js';
 import { NO_ROOM } from './vfs.js';
-import { parsePe, rvaToFileOffset } from '../../loader/internal/pe.js';
-import { findResource, listResources } from '../../loader/internal/resources.js';
+import { resourceOfImage } from '../../loader/internal/resources.js';
 
 /** Codes and statuses these calls answer with. */
 const ERROR_FILE_NOT_FOUND = 2;
@@ -122,30 +121,6 @@ const ENDED_FLAGS = Object.freeze([ACTCTX_FLAG_PROCESSOR_ARCHITECTURE_VALID,
 const RT_MANIFEST = 24;
 const CREATEPROCESS_MANIFEST_RESOURCE_ID = 1;
 const ISOLATIONAWARE_MANIFEST_RESOURCE_ID = 2;
-
-/**
- * An image's manifest resource, as LoadLibraryEx reads one from an image
- * read as data: the one numbered `id`, or with no id the lowest numbered,
- * in whichever language; null for a file that is no image or has none.
- *
- * @param {Uint8Array} file @param {number | null} id
- * @returns {Uint8Array | null}
- */
-function manifestResource(file, id){
-    try
-    {
-        const image = parsePe(file, { wide: true });
-        const name = id ?? listResources(file, image)
-            .filter(entry=>entry.type === RT_MANIFEST && typeof entry.name === 'number')
-            .map(entry=>Number(entry.name)).sort((a, b)=>a - b)[0];
-        const found = name === undefined ? null : findResource(file, image, RT_MANIFEST, name);
-        const at = found ? rvaToFileOffset(image, found.rva) : -1;
-        return found && at >= 0 ? file.subarray(at, at + found.size) : null;
-    }
-    catch {
-        return null;
-    }
-}
 
 /** The sections FindActCtxSectionString and FindActCtxSectionGuid look in. */
 const SECTION_DLL_REDIRECTION = 2;
@@ -689,7 +664,7 @@ export function createActivationContexts(host){
      */
     const manifestFile = async(path, image = false)=>{
         const manifest = await host.withFile(path,
-            bytes=>parsed(image ? manifestResource(bytes, null) : bytes));
+            bytes=>parsed(image ? resourceOfImage(bytes, RT_MANIFEST, null) : bytes));
         if (manifest === NO_ROOM)
         {
             throw new NoRoom(path);
@@ -1826,7 +1801,8 @@ export function createActivationContexts(host){
                 {
                     return parseManifest(bytes);
                 }
-                const manifest = manifestResource(bytes, resource);
+                // As LoadLibraryEx reads an image as data, for its resource.
+                const manifest = resourceOfImage(bytes, RT_MANIFEST, resource);
                 return manifest ? parseManifest(manifest) : NO_MANIFEST;
             });
             if (file === NO_ROOM)

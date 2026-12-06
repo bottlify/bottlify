@@ -13,8 +13,6 @@
  */
 
 import { mangledCall } from '../layers/loader/internal/mangling.js';
-import { parsePe, rvaToFileOffset } from '../layers/loader/internal/pe.js';
-import { findResource, listResources } from '../layers/loader/internal/resources.js';
 
 /**
  * One event's payload as a line.
@@ -508,45 +506,6 @@ export const ERROR_FILE_INVALID = 1006;
 
 /** A page: a view of a file is mapped in whole ones. */
 export const PAGE_SIZE = 0x1000;
-
-/**
- * One resource of an image's bytes, by type and numeric id -- or, for a null
- * id, the one of the type with the lowest numeric id, in whichever language,
- * as the loader takes an assembly's manifest out of its DLL -- or null for a
- * file that is not an image or has none.
- *
- * @param {Uint8Array | null} file @param {number} type @param {number | null} id
- * @returns {Uint8Array | null}
- */
-export function resourceOfImage(file, type, id){
-    if (!file)
-    {
-        return null;
-    }
-    try
-    {
-        const image = parsePe(file, { wide: true });
-        // No id: the lowest numbered one, whatever languages it has; its
-        // language then chosen as FindResource chooses one, neutral first.
-        const name = id ?? listResources(file, image)
-            .filter(entry=>entry.type === type && typeof entry.name === 'number')
-            .map(entry=>Number(entry.name)).sort((a, b)=>a - b)[0];
-        if (name === undefined)
-        {
-            return null;
-        }
-        const found = findResource(file, image, type, name);
-        if (!found)
-        {
-            return null;
-        }
-        const at = rvaToFileOffset(image, found.rva);
-        return file.slice(at, at + found.size);
-    }
-    catch {
-        return null;
-    }
-}
 
 /**
  * The most a host-side whole-file read asks of the volume at once: a quarter of

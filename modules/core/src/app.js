@@ -95,8 +95,9 @@ import { layerConfig } from './process/layer-config.js';
 import { processController } from './process/controller.js';
 import {
     LIBRARY_ALIGN, RT_MANIFEST, exportTables, libraryCandidates, moduleKeyOf, pathDirectories,
-    placeLibrary, readWholeFile, resourceOfImage, startDirectoryOf,
+    placeLibrary, readWholeFile, startDirectoryOf,
 } from './process/libraries.js';
+import { resourceOfImage } from './layers/loader/internal/resources.js';
 import { FNV_OFFSET, fnv1aString, fnv1aWord } from './system/hash.js';
 
 /**

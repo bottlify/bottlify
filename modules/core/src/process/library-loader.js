@@ -16,6 +16,7 @@
 import { watchedArgument } from '../watch-arguments.js';
 import { describeAddress } from '../trace.js';
 import { parsePe, readExports, readImports } from '../layers/loader/internal/pe.js';
+import { resourceOfImage } from '../layers/loader/internal/resources.js';
 import { readTls } from '../layers/loader/internal/tls.js';
 import { mapImage } from '../layers/loader/internal/image.js';
 import { blockLayouts } from '../layers/win32/kernel32/teb.js';
@@ -31,7 +32,7 @@ import {
     LOAD_AS_DATA, LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE, LOAD_LIBRARY_AS_IMAGE_RESOURCE,
     LOAD_WITH_ALTERED_SEARCH_PATH, PAGE_SIZE, RT_MANIFEST, SYSTEM_LIBRARY_DIRECTORIES,
     createMissingImports, exportTables, libraryCandidates, missingImportCall, moduleKeyOf,
-    pathDirectories, placeLibrary, readWholeFile, resourceOfImage, searchedDirectories,
+    pathDirectories, placeLibrary, readWholeFile, searchedDirectories,
     withLibraryExtension,
 } from './libraries.js';
 
