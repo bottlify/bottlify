@@ -675,13 +675,8 @@
    "guest -> host, string": 1
   },
   "src/layers/win32/kernel32/fpu-context.js": {
-   "block into block (.set)": 2,
+   "host -> guest (writeMemory)": 2,
    "block copied (.slice)": 2
-  },
-  "src/layers/win32/kernel32/seh.js": {
-   "host -> guest (writeMemory)": 1,
-   "block into a JS array ([...])": 3,
-   "guest -> host (readMemory)": 3
   },
   "src/layers/win32/kernel32/thread-info.js": {
    "host -> guest (writeMemory)": 1
@@ -692,13 +687,13 @@
    "block into block (.set)": 1
   },
   "src/layers/win32/kernel32/sync.js": {
-   "host -> guest (writeMemory)": 7,
-   "guest -> host (readMemory)": 11,
+   "host -> guest (writeMemory)": 6,
+   "guest -> host (readMemory)": 8,
    "block copied (.slice)": 1,
    "block into block (.set)": 1
   },
   "src/layers/win32/kernel32/heap.js": {
-   "host -> guest (writeMemory)": 9
+   "host -> guest (writeMemory)": 8
   },
   "src/layers/win32/kernel32/process.js": {
    "host -> guest (writeMemory)": 8,
@@ -708,9 +703,7 @@
    "guest -> host, string": 8
   },
   "src/layers/win32/kernel32/comm.js": {
-   "guest -> host, string": 1,
-   "guest -> host (readMemory)": 2,
-   "host -> guest (writeMemory)": 2
+   "guest -> host, string": 1
   },
   "src/layers/win32/kernel32/resource-update.js": {
    "block into block (.set)": 8,

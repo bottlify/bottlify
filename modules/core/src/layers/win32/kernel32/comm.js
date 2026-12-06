@@ -22,7 +22,7 @@
  */
 
 import { createRefusals } from '../common/refusal.js';
-import { applyCommSettings, DCB_SIZE, parseCommString, TIMEOUTS_SIZE } from './comm-dcb.js';
+import { applyCommSettings, parseCommString } from './comm-dcb.js';
 import { wholeAddress } from '../common/pointers.js';
 import { signed } from '../../../system/signature.js';
 
@@ -125,16 +125,8 @@ export function createCommFunctions(host){
                 host.setLastError(ERROR_INVALID_PARAMETER);
                 return 0;
             }
-            // Copies: the settings change both, and they go back through the write path.
-            const block = guest.snapshot(wholeAddress(dcb), DCB_SIZE);
-            const times = withTimeouts && (timeouts >>> 0) !== 0
-                ? guest.snapshot(wholeAddress(timeouts), TIMEOUTS_SIZE) : null;
-            applyCommSettings(settings, block, times);
-            guest.setBytes(wholeAddress(dcb), block);
-            if (times)
-            {
-                guest.setBytes(wholeAddress(timeouts), times);
-            }
+            applyCommSettings(settings, guest, wholeAddress(dcb),
+                withTimeouts ? wholeAddress(timeouts) : 0);
             return 1;
         },
     });

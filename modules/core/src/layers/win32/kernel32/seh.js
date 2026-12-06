@@ -350,11 +350,10 @@ export function createSeh(host){
         // processor are the thread's own.
         // The debug registers too: a handler reads Dr6 for what stopped the
         // thread and may set Dr0-Dr3/Dr7 in the record it continues from.
-        const bytes = new Uint8Array(CONTEXT.SIZE);
         const images = host.float?.images() ?? null;
-        writeFloatGroups(images, bytes, CONTEXT_FLOATING_POINT | CONTEXT_EXTENDED_REGISTERS);
-        writeDebugGroup(host.currentThread?.(), bytes, CONTEXT_DEBUG_REGISTERS);
-        guest.setBytes(at, bytes);
+        guest.fill(at, 0, CONTEXT.SIZE);
+        writeFloatGroups(images, guest, at, CONTEXT_FLOATING_POINT | CONTEXT_EXTENDED_REGISTERS);
+        writeDebugGroup(host.currentThread?.(), guest, at, CONTEXT_DEBUG_REGISTERS);
         guest.set32(at + CONTEXT.FLAGS, (images === null ? CONTEXT_FULL | CONTEXT_DEBUG_REGISTERS
             : CONTEXT_FULL | CONTEXT_DEBUG_REGISTERS | CONTEXT_FLOATING_POINT
                 | CONTEXT_EXTENDED_REGISTERS) >>> 0);
@@ -806,13 +805,15 @@ export function createSeh(host){
         // the call's return address.
         // Met in a host function, that function is named: its address is a
         // trap's, which says nothing.
+        /** Bytes as hex, read where they lie. @param {number} where @param {number} length */
+        const hexBytes = (where, length)=>Array.from({ length }, (_, index)=>
+            guest.u8(wholeAddress(where) + index).toString(16).padStart(2, '0')).join(' ');
         // The call's own bytes and the registers say which slot it went
         // through (`ff 50 18` is [eax+0x18]) and whose table held the null.
         const nullCall = ()=>{
             const back = guest.u32(wholeAddress(registers.esp)) >>> 0;
             const bytes = host.isMapped((back - 7) >>> 0)
-                ? ` (${[...guest.snapshot(wholeAddress((back - 7) >>> 0), 7)]
-                    .map(byte=>byte.toString(16).padStart(2, '0')).join(' ')}`
+                ? ` (${hexBytes((back - 7) >>> 0, 7)}`
                     + ` eax=${hex(registers.eax)} ecx=${hex(registers.ecx)}`
                     + ` edx=${hex(registers.edx)} esi=${hex(registers.esi)}`
                     + ` edi=${hex(registers.edi)})` : '';
@@ -827,8 +828,7 @@ export function createSeh(host){
         // otherwise.
         const refused = what.code === STATUS.ILLEGAL_INSTRUCTION
             && host.isMapped(what.address >>> 0)
-            ? ` (${[...guest.snapshot(wholeAddress(what.address), 8)]
-                .map(byte=>byte.toString(16).padStart(2, '0')).join(' ')})` : '';
+            ? ` (${hexBytes(what.address, 8)})` : '';
         // An access violation names the address it could not reach, and
         // whether it read or wrote there: what a caught one was after.
         const reached = what.code === STATUS.ACCESS_VIOLATION && what.parameters?.length === 2
@@ -842,8 +842,7 @@ export function createSeh(host){
         // code a protection decrypts as it runs is not in the file to read.
         /** @param {number} where @param {number} length */
         const bytesAt = (where, length)=>(host.isMapped(where >>> 0)
-            ? [...guest.snapshot(wholeAddress(where), length)]
-                .map(byte=>byte.toString(16).padStart(2, '0')).join(' ') : 'unmapped');
+            ? hexBytes(where, length) : 'unmapped');
         /** @param {number} index */
         const stackWord = index=>{
             const slot = (registers.esp + index * 4) >>> 0;

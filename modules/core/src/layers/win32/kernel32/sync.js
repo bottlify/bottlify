@@ -516,9 +516,7 @@ export function createSyncFunctions(host){
      * @param {number} at @param {any} thread
      */
     const writeLongContext = (at, thread)=>{
-        const bytes = guest.snapshot(at, CONTEXT64.SIZE);
-        const view = new DataView(bytes.buffer);
-        const flags = view.getUint32(CONTEXT64.FLAGS, true);
+        const flags = guest.u32(at + CONTEXT64.FLAGS);
         const long = thread.resumeRegisters?.long ?? savedLong(thread.context);
         const { eip, eflags } = stoppedRegisters(thread);
         const gpr = [...long.gpr];
@@ -528,8 +526,7 @@ export function createSyncFunctions(host){
             gpr[RSP_INDEX] = BigInt(thread.resumeStack >>> 0);
         }
         /** @param {number} index */
-        const put = index=>view.setBigUint64(CONTEXT64.RAX + index * 8,
-            BigInt.asUintN(64, gpr[index]), true);
+        const put = index=>guest.set64(at + CONTEXT64.RAX + index * 8, gpr[index]);
         if ((flags & CONTEXT64_INTEGER) === CONTEXT64_INTEGER)
         {
             gpr.forEach((_, index)=>index !== RSP_INDEX && put(index));
@@ -537,15 +534,14 @@ export function createSyncFunctions(host){
         if ((flags & CONTEXT64_CONTROL) === CONTEXT64_CONTROL)
         {
             put(RSP_INDEX);
-            view.setBigUint64(CONTEXT64.RIP, BigInt(thread.parkedReturn ?? eip ?? 0), true);
-            view.setUint32(CONTEXT64.EFLAGS, eflags ?? 0x202, true);
+            guest.set64(at + CONTEXT64.RIP, thread.parkedReturn ?? eip ?? 0);
+            guest.set32(at + CONTEXT64.EFLAGS, eflags ?? 0x202);
         }
         if ((flags & CONTEXT64_FLOATING_POINT) === CONTEXT64_FLOATING_POINT)
         {
-            bytes.set(long.xmm.subarray(0, 256), CONTEXT64.XMM0);
-            view.setUint32(CONTEXT64.MXCSR, long.mxcsr >>> 0, true);
+            guest.setBytes(at + CONTEXT64.XMM0, long.xmm.subarray(0, 256));
+            guest.set32(at + CONTEXT64.MXCSR, long.mxcsr);
         }
-        guest.setBytes(at, bytes);
     };
 
     /**
@@ -636,12 +632,10 @@ export function createSyncFunctions(host){
      * @param {any} [context]  The stopped thread's.
      */
     const writeThreadContext = (at, registers, thread, context)=>{
-        const bytes = guest.snapshot(at, CONTEXT_BYTES);
-        const view = new DataView(bytes.buffer);
-        const flags = view.getUint32(0, true);
+        const flags = guest.u32(at);
         /** @param {number} offset @param {number | undefined} value */
-        const put = (offset, value)=>view.setUint32(offset, (value ?? 0) >>> 0, true);
-        writeDebugGroup(thread, bytes, flags);
+        const put = (offset, value)=>guest.set32(at + offset, value ?? 0);
+        writeDebugGroup(thread, guest, at, flags);
         if ((flags & CONTEXT_SEGMENTS) === CONTEXT_SEGMENTS)
         {
             put(0x8c, SELECTORS.GS);
@@ -665,8 +659,7 @@ export function createSyncFunctions(host){
             put(0xc8, SELECTORS.DATA);
         }
         // The calling thread's own as they stand, another's from where it stopped.
-        writeFloatGroups(host.float?.images(context) ?? null, bytes, flags);
-        guest.setBytes(at, bytes);
+        writeFloatGroups(host.float?.images(context) ?? null, guest, at, flags);
     };
 
     /**
@@ -929,8 +922,7 @@ export function createSyncFunctions(host){
             /** @param {number[]} args */
             handler: ([pointer, spinCount])=>{
                 const at = wholeAddress(pointer) + cs.SPIN_COUNT;
-                const bytes = guest.snapshot(at, 4);
-                const previous = (bytes[0] | bytes[1] << 8 | bytes[2] << 16 | bytes[3] << 24) >>> 0;
+                const previous = guest.u32(at);
                 guest.set32(at, spinCount | 0);
                 return previous;
             },

@@ -168,39 +168,39 @@ function newForm(text){
 }
 
 /**
- * The DCB and COMMTIMEOUTS a control string makes of the ones given.
+ * The DCB and COMMTIMEOUTS a control string makes of the ones given, changed where
+ * they lie.
  *
- * @param {CommSettings} settings @param {Uint8Array} dcb  DCB_SIZE bytes
- * @param {Uint8Array | null} timeouts  TIMEOUTS_SIZE bytes, when asked for
+ * @param {CommSettings} settings
+ * @param {import('../../../system/port.js').Port} guest
+ * @param {number} dcb @param {number} timeouts  0 when not asked for
  */
-export function applyCommSettings(settings, dcb, timeouts){
-    const view = new DataView(dcb.buffer, dcb.byteOffset, DCB_SIZE);
+export function applyCommSettings(settings, guest, dcb, timeouts){
     for (const [name, value] of Object.entries(settings.fields))
     {
-        const at = DCB[/** @type {'Parity'} */ (name)];
+        const at = dcb + DCB[/** @type {'Parity'} */ (name)];
         if (name === 'BaudRate')
         {
-            view.setUint32(at, value, true);
+            guest.set32(at, value);
         }
         else
         {
-            view.setUint8(at, value);
+            guest.set8(at, value);
         }
     }
-    let bits = view.getUint32(DCB.bits, true);
+    let bits = guest.u32(dcb + DCB.bits);
     for (const [name, value] of Object.entries(settings.bits))
     {
         const [shift, mask] = BITS[/** @type {'fOutX'} */ (name)];
         bits = ((bits & ~(mask << shift)) | ((value & mask) << shift)) >>> 0;
     }
-    view.setUint32(DCB.bits, bits, true);
-    if (timeouts && settings.timeouts !== null)
+    guest.set32(dcb + DCB.bits, bits);
+    if (timeouts !== 0 && settings.timeouts !== null)
     {
-        timeouts.fill(0);
+        guest.fill(timeouts, 0, TIMEOUTS_SIZE);
         if (settings.timeouts === 'on')
         {
-            new DataView(timeouts.buffer, timeouts.byteOffset, TIMEOUTS_SIZE)
-                .setUint32(16, WRITE_TIMEOUT_ON, true);
+            guest.set32(timeouts + 16, WRITE_TIMEOUT_ON);
         }
     }
 }

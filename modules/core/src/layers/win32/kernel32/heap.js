@@ -2270,8 +2270,7 @@ export function createHeapFunctions(host){
             return 0;
         }
         const kept = Math.min(previous, wanted);
-        // Both blocks are held until the free below: the view never overlaps.
-        guest.setBytes(moved, guest.view(address, kept));
+        guest.copy(moved, address, kept);
         if (zeroTail && wanted > kept)
         {
             zero(moved + kept, wanted - kept);
