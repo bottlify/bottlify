@@ -275,7 +275,8 @@ export function createAudioModule(){
                 callerThread: ()=>bridge.callerThread(),
                 output: ()=>output,
                 now: config?.now ?? (()=>Date.now()),
-                readFile: config?.readFile,
+                withHeldFile: (/** @type {string} */ path,
+                    /** @type {(bytes: Uint8Array) => any} */ use)=>win32.withHeldFile(path, use),
                 decodeWave,
             });
 

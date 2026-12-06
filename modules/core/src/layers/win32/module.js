@@ -3585,7 +3585,6 @@ export function createWin32Module(){
                     return entry ? guest.snapshot((modules.moduleBase?.(base) ?? base) + entry.rva,
                         entry.size) : null;
                 },
-                fileResource: (path, type, id)=>config?.fileResource?.(path, type, id) ?? null,
                 moduleAt: address=>modules.containing?.(address)?.base ?? null,
                 modulePath,
                 answers: name=>answeredNames().has(name.toLowerCase()),
@@ -7567,6 +7566,16 @@ export function createWin32Module(){
                  * allocators hand out the same address.
                  */
                 heap: ()=>heap,
+                /**
+                 * `use` on a file of the volume read into a block of that heap,
+                 * held until what `use` answers settles (`vfs.js` withHeldFile):
+                 * how a layer above reads a file a system library reads into the
+                 * process, as DirectMusic's loader reads a segment or a wave.
+                 *
+                 * @template T
+                 * @param {string} path @param {(bytes: Uint8Array) => T | Promise<T>} use
+                 */
+                withHeldFile: (path, use)=>withHeldFile(volume, { heap, guest }, path, use),
                 /**
                  * The loader mapped and bound an image at `base`: kernel32
                  * watches its copy-on-write pages from now on (A248).

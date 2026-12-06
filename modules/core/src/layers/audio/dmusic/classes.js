@@ -39,7 +39,9 @@ export * from './ids.js';
  * @property {() => any} [callerThread]
  * @property {() => any} [output]
  * @property {() => number} [now]
- * @property {(path: string) => Promise<Uint8Array | null>} [readFile]
+ * @property {<T>(path: string, use: (bytes: Uint8Array) => T | Promise<T>)
+ *     => Promise<T | typeof import('../../win32/kernel32/vfs.js').NO_ROOM | null>} [withHeldFile]
+ *     `use` on a file read into the process's heap, held while `use` runs.
  * @property {(bytes: Uint8Array, shape: any) => Promise<any>} [decodeWave]
  */
 

@@ -4,7 +4,8 @@
  * See LICENSE for details
  */
 
-import { guestOver } from '../../win32/common/guest.fixture.js';
+import { guestOver, heapOver, piecesVolume } from '../../win32/common/guest.fixture.js';
+import { withHeldFile } from '../../win32/kernel32/vfs.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createComObject } from '../../win32/ole32/objects.js';
@@ -121,8 +122,12 @@ function rig(configure){
         signal: (/** @type {number} */ handle)=>signals.push(handle),
         allocate: (/** @type {number} */ bytes)=>space.alloc(bytes),
         free: ()=>{},
-        readFile: async(/** @type {string} */ path)=>
-            files.get(path) ?? files.get(path.toLowerCase()) ?? null,
+        withHeldFile: async(/** @type {string} */ path,
+            /** @type {(bytes: Uint8Array) => any} */ use)=>
+        {
+            const held = files.get(path) ?? files.get(path.toLowerCase());
+            return held ? await use(held) : null;
+        },
         divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>{
             divergences.push({ api, detail });
         },
@@ -212,6 +217,50 @@ test('the loader reads a segment from memory and its wave plays through the mixe
     assert.equal(out.tracks[0].closed, true);
     assert.equal(await call(performance, ids.IID_DIRECTMUSIC_PERFORMANCE8, 'IsPlaying',
         [segmentPointer, 0]), S_FALSE);
+});
+
+test('a wave past a mebibyte is read into the heap, held while it decodes, then let go', async()=>{
+    // DirectMusic's loader reads a file through its stream into the process:
+    // the volume hands it in pieces, never whole into a host array. No room
+    // for it is said, and the wave left silent.
+    const samples = new Int16Array((1 << 19) + 100).map((_, at)=>at & 0x7fff);
+    const { segment, wave } = { ...segmentWithWave(), wave: wavFile(samples,
+        { sampleRate: 1000, channels: 1 }) };
+    const memory = new Uint8Array(4 << 20);
+    const heap = heapOver(0x1000, memory.length);
+    const volume = piecesVolume({ 'a.wav': wave });
+    const { space, out, divergences, dm } = rig(host=>{
+        host.withHeldFile = (/** @type {string} */ path,
+            /** @type {(bytes: Uint8Array) => any} */ use)=>withHeldFile(volume,
+            { heap, guest: guestOver(memory) }, path, use);
+    });
+    const loader = createComObject(ids.CLSID_DIRECTMUSIC_LOADER, dm.loader());
+    const performance = createComObject(ids.CLSID_DIRECTMUSIC_PERFORMANCE, dm.performance());
+    const block = space.alloc(segment.length);
+    space.writeBytes(block, segment);
+    const desc = space.alloc(ids.DMUS_OBJECTDESC.SIZE);
+    space.writeU32(desc + ids.DMUS_OBJECTDESC.dwSize, ids.DMUS_OBJECTDESC.SIZE);
+    space.writeU32(desc + ids.DMUS_OBJECTDESC.dwValidData,
+        ids.DMUS_OBJ.CLASS | ids.DMUS_OBJ.MEMORY);
+    space.writeGuid(desc + ids.DMUS_OBJECTDESC.guidClass, ids.CLSID_DIRECTMUSIC_SEGMENT);
+    space.writeU32(desc + ids.DMUS_OBJECTDESC.llMemLength, segment.length);
+    space.writeU32(desc + ids.DMUS_OBJECTDESC.pbMemData, block);
+    /** A segment loaded and played: what its wave gave the mixer. */
+    const played = async()=>{
+        const segmentOut = space.alloc(4);
+        assert.equal(await call(loader, ids.IID_DIRECTMUSIC_LOADER8, 'GetObject',
+            [desc, 0, segmentOut]), S_OK);
+        await call(performance, ids.IID_DIRECTMUSIC_PERFORMANCE8, 'PlaySegmentEx',
+            [space.readU32(segmentOut), 0, 0, 0, 0, 0, space.alloc(4), 0, 0]);
+    };
+    await played();
+    assert.equal(out.tracks.length, 1);
+    assert.ok(out.tracks[0].bytes > 0, 'its samples crossed to the mixer');
+    assert.equal(heap.live.size, 0, 'the file let go once its samples were taken');
+    heap.allocate = ()=>0;
+    await played();
+    assert.equal(out.tracks.length, 1, 'no room: the wave silent');
+    assert.match(divergences.at(-1)?.detail ?? '', /no room in the heap to read/);
 });
 
 test('LoadObjectFromFile reads a named file and hands back a segment', async()=>{

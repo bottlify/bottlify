@@ -10,6 +10,7 @@ import { guestOver, heapOver, readIntoPieces } from '../common/guest.fixture.js'
 import { withFile } from './vfs.js';
 import { formatGuid, parseGuid } from '../../../system/guid.js';
 import { createActivationContexts, hashKey } from './actctx.js';
+import { buildImage, buildResources } from '../../loader/internal/resources.test.js';
 
 const HEAD = '<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">';
 const MANIFEST1 = `${HEAD}<assemblyIdentity version="1.0.0.0" name="Wine.Test" type="win32">`
@@ -26,7 +27,7 @@ const TEB = 0x7000;
 const SCRATCH = 0x100;
 
 /**
- * @param {Record<string, string>} [volume]  path -> file text
+ * @param {Record<string, string | Uint8Array>} [volume]  path -> file text, or bytes
  * @param {Record<string, any>} [extra]  more of the host: resources, modules
  */
 function setup(volume = {}, extra = {}){
@@ -38,7 +39,7 @@ function setup(volume = {}, extra = {}){
     /** @type {string[]} */
     const said = [];
     const files = new Map(Object.entries(volume).map(([path, text])=>[path.toLowerCase(),
-        new TextEncoder().encode(text)]));
+        typeof text === 'string' ? new TextEncoder().encode(text) : text]));
     const spelled = Object.keys(volume);
     const { functions, loaderApi } = createActivationContexts({
         ...extra,
@@ -406,6 +407,51 @@ test('a caller\'s own frame goes on the stack as it is; the stack can be freed w
     assert.equal(t.errors.at(-1), 87);
 });
 
+/**
+ * A DLL holding `manifest` as its RT_MANIFEST resource 124, and `padding`
+ * bytes after its sections.
+ *
+ * @param {string} manifest @param {number} padding
+ */
+function manifestImage(manifest, padding){
+    const image = buildImage(buildResources([{ type: 24, names: [{ name: 124,
+        langs: [{ lang: 0x409, data: [...new TextEncoder().encode(manifest)] }] }] }])).bytes;
+    const file = new Uint8Array(image.length + padding);
+    file.set(image);
+    return file;
+}
+
+test('a manifest in an image past a mebibyte is read into the program heap, as data', async()=>{
+    // CreateActCtx reads an image as LoadLibraryEx reads one as data, into
+    // the process: never whole into a host array beside the guest's memory.
+    const image = manifestImage(MANIFEST1, 1 << 20);
+    const memory = new Uint8Array(4 << 20);
+    const heap = heapOver(0x1000, memory.length);
+    const volume = {
+        stat: (/** @type {string} */ path)=>(path.toLowerCase() === 'c:\\app\\lib.dll'
+            ? { isDirectory: false, size: image.length } : null),
+        open: (/** @type {string} */ path)=>({ path }),
+        close(){},
+        readInto: readIntoPieces(()=>image),
+    };
+    const t = setup({ 'C:\\app\\lib.dll': image }, {
+        withFile: (/** @type {string} */ path, /** @type {(bytes: Uint8Array) => any} */ use)=>
+            withFile(volume, { heap, guest: guestOver(memory) }, path, use) });
+    const source = t.putWide(0x200, 'C:\\app\\lib.dll');
+    /** @param {number} at @param {number} value */
+    const put = (at, value)=>t.view.setUint32(SCRATCH + at, value, true);
+    const create = ()=>{
+        t.bytes.fill(0, SCRATCH, SCRATCH + 32);
+        [[0, 32], [4, 0x8], [8, source], [20, 124]].forEach(([at, value])=>put(at, value));
+        return t.functions.CreateActCtxW.handler([SCRATCH]);
+    };
+    assert.notEqual(await create(), 0xffffffff, 'the context made from its resource');
+    assert.equal(heap.live.size, 0, 'the image let go once its manifest is parsed');
+    heap.allocate = ()=>0;
+    assert.equal(await create(), 0xffffffff);
+    assert.equal(t.errors.at(-1), 8, 'ERROR_NOT_ENOUGH_MEMORY');
+});
+
 test('a manifest past a mebibyte is read into the program heap and parsed there', async()=>{
     // Windows reads a manifest into the process to parse it; an array of the
     // file's size beside the guest's memory was a copy of it.
@@ -550,16 +596,14 @@ test('an image\'s manifest is resource 1 unless named; a module\'s names its fil
         + 'name="sxs_dll" version="1.0.0.0" processorArchitecture="x86" language="fr-FR"/>'
         + '</dependentAssembly></dependency></assembly>';
     const encoder = new TextEncoder();
-    const t = setup({ 'C:\\app\\lib.dll': 'MZ', 'C:\\app\\exe.manifest': EXE,
+    const t = setup({ 'C:\\app\\lib.dll': manifestImage(MANIFEST1, 0),
+        'C:\\app\\exe.manifest': EXE,
         'C:\\app\\sxs_dll.manifest': DEP, 'C:\\lang\\exe.manifest': EXE,
         'C:\\lang\\fr-FR\\sxs_dll.manifest': DEP }, {
         moduleResource: (/** @type {number} */ base, /** @type {number} */ type,
             /** @type {number} */ id)=>(base === 0x400000 && type === 24 && id === 124
             ? encoder.encode(MANIFEST1) : null),
         modulePath: ()=>'C:\\app\\test.exe',
-        fileResource: (/** @type {string} */ path, /** @type {number} */ type,
-            /** @type {number | null} */ id)=>(type === 24 && id === 124
-            ? encoder.encode(MANIFEST1) : null),
     });
     /** @param {Record<number, number>} fields */
     const request = fields=>{
