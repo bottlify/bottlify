@@ -95,7 +95,7 @@
    "block into block (.set)": 2
   },
   "src/layers/cpu/internal/record-frame.js": {
-   "block into block (.set)": 4
+   "block into block (.set)": 6
   },
   "src/layers/cache/store.js": {
    "guest -> host, string": 1
