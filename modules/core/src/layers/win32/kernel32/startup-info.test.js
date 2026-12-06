@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestOver } from '../common/guest.fixture.js';
-import { STARTUPINFO, readStartupInfo, startupInfoBytes } from './startup-info.js';
+import { STARTUPINFO, readStartupInfo, writeStartupInfo } from './startup-info.js';
 import { createEnvironmentFunctions } from './environment.js';
 import { argBytesOf } from '../../../system/signature.js';
 
@@ -48,7 +48,9 @@ test('the child reads back every field its parent handed CreateProcess', ()=>{
         stdInput: 0, stdOutput: 0, stdError: 0,
     });
     // And back into the structure, the strings where the child put them.
-    const view = new DataView(startupInfoBytes(record, { desktop: 0x900, title: 0x980 }).buffer);
+    const bytes = new Uint8Array(STARTUPINFO.SIZE);
+    writeStartupInfo(guestOver(bytes), 0, record, { desktop: 0x900, title: 0x980 });
+    const view = new DataView(bytes.buffer);
     const original = new DataView(parentStartup().buffer);
     for (const at of [STARTUPINFO.CB, STARTUPINFO.X, STARTUPINFO.Y, STARTUPINFO.X_SIZE,
         STARTUPINFO.Y_SIZE, STARTUPINFO.X_COUNT_CHARS, STARTUPINFO.Y_COUNT_CHARS,

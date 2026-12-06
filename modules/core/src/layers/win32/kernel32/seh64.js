@@ -368,11 +368,7 @@ export function createSeh64(host){
     /** A DWORD64 argument from its two dwords, low first. @param {number} low @param {number} high */
     const joined = (low, high)=>(high >>> 0) * 2 ** 32 + (low >>> 0);
     /** @param {number} at @param {number | bigint} value */
-    const writeQuad = (at, value)=>{
-        const bytes = new Uint8Array(8);
-        new DataView(bytes.buffer).setBigUint64(0, quadOf(value), true);
-        guest.setBytes(wholeAddress(at), bytes);
-    };
+    const writeQuad = (at, value)=>guest.set64(wholeAddress(at), quadOf(value));
 
     /** The last top-level filter SetUnhandledExceptionFilter installed. */
     let topLevelFilter = 0;
@@ -494,13 +490,14 @@ export function createSeh64(host){
                 (_, index)=>valueOf(readQuad(at + RECORD64.INFORMATION + index * 8))) };
     };
 
-    /** EXCEPTION_POINTERS: the record and the context, each a quadword. */
-    const pointerPair = (/** @type {number} */ record, /** @type {number} */ context)=>{
-        const bytes = new Uint8Array(16);
-        const view = new DataView(bytes.buffer);
-        view.setBigUint64(0, quadOf(record), true);
-        view.setBigUint64(8, quadOf(context), true);
-        return bytes;
+    /**
+     * EXCEPTION_POINTERS at `at`: the record and the context, each a quadword.
+     *
+     * @param {number} at @param {number} record @param {number} context
+     */
+    const setPointers = (at, record, context)=>{
+        guest.set64(at, quadOf(record));
+        guest.set64(at + 8, quadOf(context));
     };
 
     /**
@@ -866,8 +863,7 @@ export function createSeh64(host){
                     const scratch = scratchBelow(pass.floor);
                     writeRecord(scratch.record, pass.record);
                     writeContext(scratch.context, visit.context);
-                    guest.setBytes(scratch.pointers,
-                        pointerPair(scratch.record, scratch.context));
+                    setPointers(scratch.pointers, scratch.record, scratch.context);
                     answer = await host.callFunclet({
                         entry: visit.fn.imageBase + scope.handler,
                         rcx: scratch.pointers, rdx: establisher, stack: scratch.top,
@@ -1086,7 +1082,7 @@ export function createSeh64(host){
                 address: wholeAddress(what.address),
                 ...what.parameters ? { parameters: what.parameters } : {} });
             writeContext(scratch.context, faultContext);
-            guest.setBytes(scratch.pointers, pointerPair(scratch.record, scratch.context));
+            setPointers(scratch.pointers, scratch.record, scratch.context);
             const answer = await host.callFunclet({
                 entry: topLevelFilter, rcx: scratch.pointers, stack: scratch.top,
                 thread: host.currentThread(),
@@ -1398,8 +1394,7 @@ export function createSeh64(host){
                     guest.setBytes(wholeAddress(out), bytes);
                     if (wholeAddress(hash) !== 0)
                     {
-                        guest.setBytes(wholeAddress(hash),
-                            new Uint8Array(Uint32Array.of(sum).buffer));
+                        guest.set32(wholeAddress(hash), sum);
                     }
                     return frames.length;
                 },

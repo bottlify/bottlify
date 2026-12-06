@@ -111,6 +111,17 @@ export function createStringOperations(host){
         return buffer === 0 || length === 0 ? new Uint8Array(0) : guest.view(buffer, length);
     };
 
+    /**
+     * A counted string's characters where they lie: where they start and their
+     * length in bytes.
+     *
+     * @param {number} at
+     */
+    const span = at=>{
+        const { length, buffer } = readDescriptor(wholeAddress(at));
+        return { from: buffer, length: buffer === 0 ? 0 : length };
+    };
+
     /** The units of a wide counted string. @param {number} at */
     const wideUnits = at=>textUnits(countedText(readDescriptor(wholeAddress(at)), true));
 
@@ -150,13 +161,16 @@ export function createStringOperations(host){
      * Copies characters into a counted string's buffer as far as its room
      * allows, terminating when there is room left, and sets its length.
      *
-     * @param {number} destination @param {Uint8Array} bytes @param {number} unit 1 or 2
-     * @param {boolean} terminate
+     * @param {number} destination @param {number} from @param {number} count  bytes
+     * @param {number} unit 1 or 2 @param {boolean} terminate
      */
-    const copyInto = (destination, bytes, unit, terminate)=>{
+    const copyInto = (destination, from, count, unit, terminate)=>{
         const to = readDescriptor(wholeAddress(destination));
-        const length = Math.min(bytes.length, to.maximumLength) & (unit === 2 ? ~1 : ~0);
-        guest.setBytes(to.buffer, bytes.subarray(0, length));
+        const length = Math.min(count, to.maximumLength) & (unit === 2 ? ~1 : ~0);
+        if (length > 0)
+        {
+            guest.copy(to.buffer, from, length);
+        }
         if (terminate && length + unit <= to.maximumLength)
         {
             guest.fill(to.buffer + length, 0, unit);
@@ -169,25 +183,26 @@ export function createStringOperations(host){
      * when the whole of it does not fit; a wide one is terminated when there
      * is room.
      *
-     * @param {number} destination @param {Uint8Array} bytes @param {number} unit
+     * @param {number} destination @param {number} from @param {number} count  bytes
+     * @param {number} unit
      */
-    const append = (destination, bytes, unit)=>{
+    const append = (destination, from, count, unit)=>{
         // Nothing to append fits anywhere, even where the length is already
         // past the room.
-        if (bytes.length === 0)
+        if (count === 0)
         {
             return STATUS.SUCCESS;
         }
         const to = readDescriptor(wholeAddress(destination));
-        const length = to.length + bytes.length;
+        const length = to.length + count;
         if (length > to.maximumLength)
         {
             return STATUS.BUFFER_TOO_SMALL;
         }
-        guest.setBytes(to.buffer + to.length, bytes);
+        guest.copy(to.buffer + to.length, from, count);
         if (unit === 2 && length + 2 <= to.maximumLength)
         {
-            guest.setBytes(to.buffer + length, new Uint8Array(2));
+            guest.set16(to.buffer + length, 0);
         }
         writeDescriptor(destination >>> 0, { ...to, length });
         return STATUS.SUCCESS;
@@ -318,7 +333,8 @@ export function createStringOperations(host){
                     writeDescriptor(wholeAddress(destination), { ...to, length: 0 });
                     return 0;
                 }
-                copyInto(destination, narrowBytes(source), 1, false);
+                const { from, length } = span(source);
+                copyInto(destination, from, length, 1, false);
                 return 0;
             },
         },
@@ -327,8 +343,8 @@ export function createStringOperations(host){
             sig: 'VOID RtlCopyUnicodeString(PUNICODE_STRING Destination, PCUNICODE_STRING Source)',
             /** @param {number[]} args */
             handler: ([destination, source])=>{
-                const units = source === 0 ? [] : wideUnits(source);
-                copyInto(destination, bytesOfUnits(units), 2, true);
+                const { from, length } = source === 0 ? { from: 0, length: 0 } : span(source);
+                copyInto(destination, from, length, 2, true);
                 return 0;
             },
         },
@@ -336,7 +352,10 @@ export function createStringOperations(host){
         RtlAppendStringToString: {
             sig: 'NTSTATUS RtlAppendStringToString(PSTRING Destination, const STRING *Source)',
             /** @param {number[]} args */
-            handler: ([destination, source])=>append(destination, narrowBytes(source), 1),
+            handler: ([destination, source])=>{
+                const { from, length } = span(source);
+                return append(destination, from, length, 1);
+            },
         },
 
         RtlAppendAsciizToString: {
@@ -347,8 +366,8 @@ export function createStringOperations(host){
                 {
                     return STATUS.SUCCESS;
                 }
-                return append(destination, encodeAnsi(guest.cstr(wholeAddress(source),
-                    0x10000)), 1);
+                return append(destination, wholeAddress(source),
+                    guest.stringBytes(wholeAddress(source), false, 0x10000).length, 1);
             },
         },
 
@@ -360,8 +379,8 @@ export function createStringOperations(host){
                 {
                     return STATUS.SUCCESS;
                 }
-                return append(destination,
-                    utf16(guest.wstr(wholeAddress(source), 0x20000)), 2);
+                return append(destination, wholeAddress(source),
+                    guest.stringBytes(wholeAddress(source), true, 0x20000).length, 2);
             },
         },
 
@@ -369,8 +388,10 @@ export function createStringOperations(host){
             sig: 'NTSTATUS RtlAppendUnicodeStringToString(PUNICODE_STRING Destination, '
                 + 'PCUNICODE_STRING Source)',
             /** @param {number[]} args */
-            handler: ([destination, source])=>append(destination,
-                bytesOfUnits(wideUnits(source)), 2),
+            handler: ([destination, source])=>{
+                const { from, length } = span(source);
+                return append(destination, from, length & ~1, 2);
+            },
         },
 
         /** ASCII letters only. */
@@ -399,7 +420,13 @@ export function createStringOperations(host){
             sig: 'VOID RtlUpperString(PSTRING Destination, const STRING *Source)',
             /** @param {number[]} args */
             handler: ([destination, source])=>{
-                copyInto(destination, narrowBytes(source).map(upperByte), 1, false);
+                const { from, length } = span(source);
+                copyInto(destination, from, length, 1, false);
+                const { buffer, length: copied } = readDescriptor(wholeAddress(destination));
+                for (let at = buffer; at < buffer + copied; at++)
+                {
+                    guest.set8(at, upperByte(guest.u8(at)));
+                }
                 return 0;
             },
         },
@@ -675,8 +702,7 @@ export function createStringOperations(host){
                 {
                     return STATUS.ACCESS_VIOLATION;
                 }
-                guest.setBytes(wholeAddress(out),
-                    encodeAnsi(text.length < room ? `${text}\0` : text));
+                guest.setText(wholeAddress(out), text, false, Infinity, text.length < room);
                 return STATUS.SUCCESS;
             },
         },
@@ -841,7 +867,7 @@ export function createStringOperations(host){
                 if (error === 87)
                 {
                     // What was written before the fault stays, unterminated.
-                    guest.setBytes(wholeAddress(buffer), utf16(text.slice(0, total)));
+                    guest.setText(wholeAddress(buffer), text, true, total, false);
                     return STATUS.INVALID_PARAMETER;
                 }
                 if (error !== 0 || text.length > room)

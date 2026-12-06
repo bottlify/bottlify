@@ -65,11 +65,11 @@ const FIND_DATA = 0x600;
  * copy, exactly as the real memory layer may, so anything that stores what it
  * read has to say so.
  */
-function fakeMemory(size = 0x1000){
+function fakeMemory(size = 0x1000, pointerSize = /** @type {4 | 8} */ (4)){
     const bytes = new Uint8Array(size);
     return {
         bytes,
-        guest: guestOver(bytes),
+        guest: guestOver(bytes, pointerSize),
         /** @param {number} address @param {number} length */
         readMemory: (address, length)=>bytes.slice(address, address + length),
         /** @param {number} address @param {Uint8Array} data */
@@ -332,7 +332,7 @@ function parent(path){
 
 /** @param {Record<string, any>} [extra]  More of the host, for the calls that need it. */
 function setup(extra = {}, memorySize = 0x1000){
-    const memory = fakeMemory(memorySize);
+    const memory = fakeMemory(memorySize, extra.pointerSize);
     const files = fakeFiles();
     const handles = createHandleTable();
     /** @type {{ code: number }} */

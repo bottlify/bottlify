@@ -20,9 +20,8 @@
  * Names are compared case-insensitively, as Windows compares them.
  */
 
-import { encodeAnsi } from './locale.js';
 import { wholeAddress } from '../common/pointers.js';
-import { utf16, utf16z } from '../common/utf16.js';
+import { utf16 } from '../common/utf16.js';
 import { foldName } from '../../../system/text.js';
 
 /** Atoms a caller allocates start here; below it are the integer atoms. */
@@ -209,8 +208,7 @@ export function createAtomFunctions(host){
             return kept.length;
         }
         const kept = text.slice(0, room - 1);
-        guest.setBytes(wholeAddress(buffer),
-            wide ? utf16z(kept) : encodeAnsi(`${kept}\0`));
+        guest.setText(wholeAddress(buffer), kept, wide);
         if (kept.length < text.length && (global || kept.length === 0))
         {
             host.setLastError?.(short);

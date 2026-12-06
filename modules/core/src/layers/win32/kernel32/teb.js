@@ -27,7 +27,6 @@
  * ones where they belong.
  */
 
-import { utf16z } from '../common/utf16.js';
 
 /** Field offsets in the thread block, and the size a whole one occupies. */
 export const TEB = Object.freeze({
@@ -397,9 +396,29 @@ export function createProcessBlocks(options){
     const { allocate, guest, processId, version, imageBase } = options;
     const { pointer, teb: tebFields, peb: pebFields, ldr: ldrFields, entry: entryFields,
         params: paramsFields } = blockLayouts(options.pointerSize);
-    // A UNICODE_STRING is two 16-bit counts and a pointer, which is aligned:
-    // eight bytes in all, or sixteen with a 64-bit pointer.
-    const stringSize = pointer * 2;
+    /**
+     * A UNICODE_STRING at `at` over `text` written at `buffer`: the length
+     * excludes the terminator and the maximum includes it, which is how a
+     * caller tells a full buffer from one with room left. Two 16-bit counts
+     * and an aligned pointer: sixteen bytes with a 64-bit one, the four
+     * between them zero. Answers the bytes the text took.
+     *
+     * @param {number} at @param {number} buffer @param {string} text
+     */
+    const setUnicodeString = (at, buffer, text)=>{
+        // The memory port alone is handed here, before the process's text exists.
+        for (let unit = 0; unit <= text.length; unit++)
+        {
+            guest.set16(buffer + unit * 2, unit < text.length ? text.charCodeAt(unit) : 0);
+        }
+        guest.set32(at, (text.length * 2 | (text.length * 2 + 2) << 16) >>> 0);
+        if (pointer === 8)
+        {
+            guest.set32(at + 4, 0);
+        }
+        guest.setPtr(at + pointer, buffer);
+        return text.length * 2 + 2;
+    };
     const imagePath = options.imagePath ?? '';
     const commandLine = options.commandLine ?? '';
     const currentDirectory = options.currentDirectory ?? '';
@@ -457,28 +476,14 @@ export function createProcessBlocks(options){
      * @param {string} text
      */
     const writeUnicodeString = (at, text)=>{
-        const bytes = utf16z(text);
-        guest.setBytes(strings, bytes);
-
-        const descriptor = new Uint8Array(stringSize);
-        const fields = new DataView(descriptor.buffer);
-        // The length excludes the terminator and the maximum includes it, which
-        // is how a caller tells a full buffer from one with room left.
-        fields.setUint16(0, text.length * 2, true);
-        fields.setUint16(2, bytes.length, true);
-        fields.setUint32(pointer, strings, true);
-        guest.setBytes(at, descriptor);
-        strings += bytes.length + 2 & ~1;
+        strings += setUnicodeString(at, strings, text) + 2 & ~1;
     };
 
     // The service pack's name, in the room between the block and its
     // parameters rather than in the arena the parameters' strings share.
     // Empty when there is none: a reader copies it without looking first.
     const csdVersion = version.csdVersion ?? '';
-    const csdText = utf16z(csdVersion);
-    guest.setBytes(peb + pebFields.SIZE, csdText);
-    guest.set32(peb + pebFields.CSD_VERSION, (csdVersion.length * 2 | csdText.length << 16) >>> 0);
-    guest.setPtr(peb + pebFields.CSD_VERSION + pointer, peb + pebFields.SIZE);
+    setUnicodeString(peb + pebFields.CSD_VERSION, peb + pebFields.SIZE, csdVersion);
 
     guest.set32(params + paramsFields.MAXIMUM_LENGTH, paramsFields.SIZE + STRING_ARENA);
     guest.set32(params + paramsFields.LENGTH, paramsFields.SIZE);
@@ -561,24 +566,6 @@ export function createProcessBlocks(options){
     };
 
     /**
-     * A `UNICODE_STRING` describing a wide buffer this call places itself,
-     * rather than one carved out of a shared arena -- each module entry owns
-     * exactly as much string room as its two names need and no more.
-     *
-     * @param {number} descriptorAt @param {number} bufferAt @param {string} text
-     */
-    const writeEntryString = (descriptorAt, bufferAt, text)=>{
-        const bytes = utf16z(text);
-        guest.setBytes(bufferAt, bytes);
-        const descriptor = new Uint8Array(stringSize);
-        const fields = new DataView(descriptor.buffer);
-        fields.setUint16(0, text.length * 2, true);
-        fields.setUint16(2, bytes.length, true);
-        fields.setUint32(pointer, bufferAt, true);
-        guest.setBytes(descriptorAt, descriptor);
-    };
-
-    /**
      * Joins one more module to all three lists -- the loader's own table at
      * process start, or a library `LoadLibrary` mapped afterwards. What a
      * name lacks in one order it never lacks in another: this is the one
@@ -609,8 +596,9 @@ export function createProcessBlocks(options){
 
         const fullNameBuffer = entry + entryFields.SIZE;
         const baseNameBuffer = fullNameBuffer + fullName.length * 2 + 2;
-        writeEntryString(entry + entryFields.FULL_DLL_NAME, fullNameBuffer, fullName);
-        writeEntryString(entry + entryFields.BASE_DLL_NAME, baseNameBuffer, baseName);
+        // Each module entry owns exactly as much string room as its two names need.
+        setUnicodeString(entry + entryFields.FULL_DLL_NAME, fullNameBuffer, fullName);
+        setUnicodeString(entry + entryFields.BASE_DLL_NAME, baseNameBuffer, baseName);
 
         insertTail(loadHead, entry + entryFields.IN_LOAD_ORDER_LINKS);
         insertTail(memoryHead, entry + entryFields.IN_MEMORY_ORDER_LINKS);

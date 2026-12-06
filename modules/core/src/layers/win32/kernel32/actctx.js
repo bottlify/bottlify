@@ -630,7 +630,7 @@ export function createActivationContexts(host){
         const at = host.allocate(size);
         if (at !== 0)
         {
-            guest.setBytes(at, new Uint8Array(size));
+            guest.fill(at, 0, size);
         }
         return at;
     };

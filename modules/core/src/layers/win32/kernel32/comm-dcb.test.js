@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { applyCommSettings, parseCommString } from './comm-dcb.js';
+import { guestOver } from '../common/guest.fixture.js';
 
 /**
  * The DCB a string makes of one filled with `fill`, as its fields.
@@ -15,15 +16,16 @@ import { applyCommSettings, parseCommString } from './comm-dcb.js';
  */
 function build(text, fill){
     const settings = parseCommString(text);
-    const dcb = new Uint8Array(28).fill(fill);
-    const timeouts = new Uint8Array(20).fill(fill);
+    const memory = new Uint8Array(48).fill(fill);
+    const dcb = memory.subarray(0, 28);
+    const timeouts = memory.subarray(28);
     if (settings)
     {
-        applyCommSettings(settings, dcb, timeouts);
+        applyCommSettings(settings, guestOver(memory), 0, 28);
     }
     const view = new DataView(dcb.buffer);
     const bits = view.getUint32(8, true);
-    const times = new DataView(timeouts.buffer);
+    const times = new DataView(timeouts.buffer, 28);
     return {
         ok: settings !== null,
         length: view.getUint32(0, true), baud: view.getUint32(4, true),

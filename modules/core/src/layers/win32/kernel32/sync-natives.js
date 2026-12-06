@@ -80,7 +80,7 @@ export function createSyncNatives(host){
     const writeByteIf = (address, value)=>{
         if ((address >>> 0) !== 0)
         {
-            guest.setBytes(wholeAddress(address), new Uint8Array([value & 0xff]));
+            guest.set8(wholeAddress(address), value);
         }
     };
 

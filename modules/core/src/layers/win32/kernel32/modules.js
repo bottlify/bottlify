@@ -20,9 +20,8 @@
  * instruction is the address that works at the last.
  */
 
-import { encodeAnsi } from './locale.js';
 import { wholeAddress } from '../common/pointers.js';
-import { utf16, utf16z } from '../common/utf16.js';
+import { struct } from '../../../system/layout.js';
 import { signed } from '../../../system/signature.js';
 
 /**
@@ -85,8 +84,8 @@ const ERROR_INSUFFICIENT_BUFFER = 122;
 const ERROR_NOACCESS = 998;
 /** What GetMappedFileName answers for an address no file is mapped at. */
 const ERROR_UNEXP_NET_ERR = 59;
-/** sizeof(MODULEINFO): the base, the image's size and its entry point. */
-const MODULEINFO_SIZE = 12;
+/** psapi's MODULEINFO: the base, the image's size and its entry point. */
+const MODULEINFO = struct([['lpBaseOfDll', 'ptr'], ['SizeOfImage', 'u32'], ['EntryPoint', 'ptr']]);
 
 /**
  * A pointer whose high word is zero is an ordinal, not a string. It is the rule
@@ -415,15 +414,7 @@ export function createModuleFunctions(host){
             return 0;
         }
         const fits = path.length < room;
-        const kept = `${fits ? path : path.slice(0, room - 1)}\0`;
-        if (wide)
-        {
-            guest.setBytes(wholeAddress(buffer), utf16(kept));
-        }
-        else
-        {
-            guest.setBytes(wholeAddress(buffer), encodeAnsi(kept));
-        }
+        guest.setText(wholeAddress(buffer), fits ? path : path.slice(0, room - 1), wide);
         // A whole path clears the last error, as Windows' does.
         host.setLastError(fits ? 0 : ERROR_INSUFFICIENT_BUFFER);
         return fits ? path.length : room;
@@ -460,13 +451,7 @@ export function createModuleFunctions(host){
             host.setLastError(ERROR_INSUFFICIENT_BUFFER);
             return 0;
         }
-        if (!wide)
-        {
-            return guest.writeAnsi(wholeAddress(buffer), text, size >>> 0);
-        }
-        const kept = text.slice(0, (size >>> 0) - 1);
-        guest.setBytes(wholeAddress(buffer), utf16z(kept));
-        return kept.length;
+        return guest.setText(wholeAddress(buffer), text, wide, size >>> 0);
     };
 
     /**
@@ -516,18 +501,11 @@ export function createModuleFunctions(host){
             // Windows leaves it; one of no size is not touched.
             if (size > 0 && buffer !== 0)
             {
-                guest.setBytes(buffer, new Uint8Array(wide ? 2 : 1));
+                guest.fill(buffer, 0, wide ? 2 : 1);
             }
             return text.length + 1;
         }
-        if (wide)
-        {
-            guest.setBytes(buffer, utf16z(text));
-        }
-        else
-        {
-            guest.setBytes(buffer, encodeAnsi(`${text}\0`));
-        }
+        guest.setText(buffer, text, wide);
         return text.length;
     };
 
@@ -567,15 +545,11 @@ export function createModuleFunctions(host){
         }
         const bases = (host.list?.() ?? []).map(module=>module.base >>> 0);
         const fits = Math.min(bases.length, Math.floor((size >>> 0) / handleSize));
-        if (fits > 0)
+        for (let at = 0; at < fits; at++)
         {
-            const out = new DataView(new ArrayBuffer(fits * handleSize));
-            bases.slice(0, fits).forEach((base, at)=>out.setUint32(at * handleSize, base, true));
-            guest.setBytes(wholeAddress(handles), new Uint8Array(out.buffer));
+            guest.setPtr(wholeAddress(handles) + at * handleSize, bases[at]);
         }
-        const total = new DataView(new ArrayBuffer(4));
-        total.setUint32(0, bases.length * handleSize, true);
-        guest.setBytes(wholeAddress(needed), new Uint8Array(total.buffer));
+        guest.set32(wholeAddress(needed), bases.length * handleSize);
         return 1;
     };
 
@@ -904,7 +878,8 @@ export function createModuleFunctions(host){
                     host.setLastError(ERROR_INVALID_HANDLE);
                     return 0;
                 }
-                if ((size >>> 0) < MODULEINFO_SIZE)
+                const fields = MODULEINFO.at(host.pointerSize);
+                if ((size >>> 0) < fields.SIZE)
                 {
                     host.setLastError(ERROR_INSUFFICIENT_BUFFER);
                     return 0;
@@ -912,11 +887,10 @@ export function createModuleFunctions(host){
                 const read = (/** @type {number} */ address)=>guest.u32(address);
                 const optional = module.base + read(module.base + 0x3c) + 24;
                 const entry = read(optional + 16);
-                const out = new DataView(new ArrayBuffer(MODULEINFO_SIZE));
-                out.setUint32(0, module.base, true);
-                out.setUint32(4, read(optional + 56), true);
-                out.setUint32(8, entry === 0 ? 0 : module.base + entry, true);
-                guest.setBytes(wholeAddress(info), new Uint8Array(out.buffer));
+                const at = wholeAddress(info);
+                guest.setPtr(at + fields.lpBaseOfDll, module.base);
+                guest.set32(at + fields.SizeOfImage, read(optional + 56));
+                guest.setPtr(at + fields.EntryPoint, entry === 0 ? 0 : module.base + entry);
                 return 1;
             },
         },

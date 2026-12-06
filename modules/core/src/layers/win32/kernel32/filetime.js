@@ -124,15 +124,19 @@ export function systemTimeToMs(bytes){
     return new Date(ms).getUTCDate() === day ? ms : null;
 }
 
-/** @param {number} ms @returns {Uint8Array} the SYSTEMTIME, day of the week filled in */
-function msToSystemTime(ms){
+/**
+ * The SYSTEMTIME of a moment written where it lies, the day of the week filled in.
+ *
+ * @param {{ set32: (address: number, value: number) => void }} guest
+ * @param {number} address @param {number} ms
+ */
+export function setSystemTime(guest, address, ms){
+    // Two words to a dword: half the checked writes.
     const at = new Date(ms);
-    const bytes = new Uint8Array(SYSTEMTIME_SIZE);
-    const view = new DataView(bytes.buffer);
-    [at.getUTCFullYear(), at.getUTCMonth() + 1, at.getUTCDay(), at.getUTCDate(), at.getUTCHours(),
-        at.getUTCMinutes(), at.getUTCSeconds(), at.getUTCMilliseconds()]
-        .forEach((value, index)=>view.setUint16(index * 2, value, true));
-    return bytes;
+    guest.set32(address, at.getUTCFullYear() | (at.getUTCMonth() + 1) << 16);
+    guest.set32(address + 4, at.getUTCDay() | at.getUTCDate() << 16);
+    guest.set32(address + 8, at.getUTCHours() | at.getUTCMinutes() << 16);
+    guest.set32(address + 12, at.getUTCSeconds() | at.getUTCMilliseconds() << 16);
 }
 
 /**
@@ -479,11 +483,7 @@ export function createFileTimeFunctions(host){
     };
 
     /** @param {number} address @param {bigint} value */
-    const writeFileTime = (address, value)=>{
-        const bytes = new Uint8Array(8);
-        new DataView(bytes.buffer).setBigUint64(0, value, true);
-        guest.setBytes(address, bytes);
-    };
+    const writeFileTime = (address, value)=>guest.set64(address, value);
 
     /**
      * A file's recorded times, in FILETIME units. The volume keeps one time
@@ -1034,7 +1034,7 @@ export function createFileTimeFunctions(host){
                     - (moment.getUTCMonth() === 0 && moment.getUTCDate() === 1 ? 1 : 0);
                 const first = localBy(year);
                 const wall = new Date(first).getUTCFullYear() === year ? first : localBy(year + 1);
-                guest.setBytes(wholeAddress(local), msToSystemTime(wall));
+                setSystemTime(guest, wholeAddress(local), wall);
                 return 1;
             },
         },
@@ -1056,7 +1056,7 @@ export function createFileTimeFunctions(host){
                 const data = zone === 0 ? currentZone()
                     : dynamicRules(wholeAddress(zone), new Date(wall).getUTCFullYear());
                 const bias = biasOnLocalClock(new DataView(data.buffer, data.byteOffset), wall);
-                guest.setBytes(wholeAddress(universal), msToSystemTime(wall + bias * 60_000));
+                setSystemTime(guest, wholeAddress(universal), wall + bias * 60_000);
                 return 1;
             },
         },
@@ -1087,7 +1087,7 @@ export function createFileTimeFunctions(host){
                     ? currentZone()
                     : guest.view(wholeAddress(zone), TIME_ZONE_INFORMATION.SIZE);
                 const bias = biasAt(new DataView(data.buffer, data.byteOffset), utc);
-                guest.setBytes(wholeAddress(local), msToSystemTime(utc - bias * 60_000));
+                setSystemTime(guest, wholeAddress(local), utc - bias * 60_000);
                 return 1;
             },
         },
@@ -1119,7 +1119,7 @@ export function createFileTimeFunctions(host){
                     ? currentZone()
                     : guest.view(wholeAddress(zone), TIME_ZONE_INFORMATION.SIZE);
                 const bias = biasOnLocalClock(new DataView(data.buffer, data.byteOffset), wall);
-                guest.setBytes(wholeAddress(universal), msToSystemTime(wall + bias * 60_000));
+                setSystemTime(guest, wholeAddress(universal), wall + bias * 60_000);
                 return 1;
             },
         },

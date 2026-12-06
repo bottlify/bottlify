@@ -29,7 +29,6 @@
  */
 
 import { overlappedLayout, overlappedResult } from '../common/overlapped.js';
-import { encodeAnsi } from './locale.js';
 import { msToFileTime } from './filetime.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16 } from '../common/utf16.js';
@@ -549,14 +548,14 @@ export function createDriveFunctions(host){
      * says the room is short.
      *
      * @param {number} buffer @param {number} room @param {string} text
-     * @param {(text: string) => Uint8Array} encode
+     * @param {boolean} wide
      */
-    const fits = (buffer, room, text, encode)=>{
+    const fits = (buffer, room, text, wide)=>{
         if ((buffer >>> 0) === 0 || text.length + 1 > (room >>> 0))
         {
             return false;
         }
-        guest.setBytes(wholeAddress(buffer), encode(`${text}\0`));
+        guest.setText(wholeAddress(buffer), text, wide);
         return true;
     };
 
@@ -564,9 +563,9 @@ export function createDriveFunctions(host){
      * The volume calls whose only difference is the width of their strings.
      *
      * @param {(address: number) => string} read
-     * @param {(text: string) => Uint8Array} encode
+     * @param {boolean} wide
      */
-    const volumeCalls = (read, encode)=>({
+    const volumeCalls = (read, wide)=>({
         /**
          * A name for a path, as QueryDosDevice then reports it -- `\??\` in
          * front and its slashes turned unless the target is raw. What it
@@ -628,7 +627,7 @@ export function createDriveFunctions(host){
                     host.setLastError(ERROR_NO_MORE_FILES);
                     return 0xffffffff;
                 }
-                if (!fits(buffer, room, volumeName(first), encode))
+                if (!fits(buffer, room, volumeName(first), wide))
                 {
                     host.setLastError(ERROR_FILENAME_EXCED_RANGE);
                     return 0xffffffff;
@@ -655,7 +654,7 @@ export function createDriveFunctions(host){
                     host.setLastError(ERROR_NO_MORE_FILES);
                     return 0;
                 }
-                if (!fits(buffer, room, volumeName(rest[0]), encode))
+                if (!fits(buffer, room, volumeName(rest[0]), wide))
                 {
                     host.setLastError(ERROR_FILENAME_EXCED_RANGE);
                     return 0;
@@ -710,7 +709,7 @@ export function createDriveFunctions(host){
                         : ERROR_FILE_NOT_FOUND);
                     return 0;
                 }
-                fits(buffer, room, volumeName(letter), encode);
+                fits(buffer, room, volumeName(letter), wide);
                 return 1;
             },
         },
@@ -744,7 +743,7 @@ export function createDriveFunctions(host){
                     host.setLastError(ERROR_FILENAME_EXCED_RANGE);
                     return 0;
                 }
-                guest.setBytes(wholeAddress(buffer), encode(`${answer}\0`));
+                guest.setText(wholeAddress(buffer), answer, wide);
                 return 1;
             },
         },
@@ -777,7 +776,7 @@ export function createDriveFunctions(host){
                     host.setLastError(ERROR_MORE_DATA);
                     return 0;
                 }
-                guest.setBytes(wholeAddress(buffer), encode(list));
+                guest.setText(wholeAddress(buffer), list.slice(0, -1), wide);
                 return 1;
             },
         },
@@ -787,9 +786,9 @@ export function createDriveFunctions(host){
      * GetVolumeInformation in either width; only the text differs.
      *
      * @param {(address: number) => string} readPath
-     * @param {(text: string) => Uint8Array} encode
+     * @param {boolean} wide
      */
-    const volumeInformation = (readPath, encode)=>({
+    const volumeInformation = (readPath, wide)=>({
         argBytes: 32,
         /** @param {number[]} args */
         handler: args=>{
@@ -816,7 +815,7 @@ export function createDriveFunctions(host){
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                guest.setBytes(wholeAddress(labelBuffer), encode(label + '\0'));
+                guest.setText(wholeAddress(labelBuffer), label, wide);
             }
             if (systemName !== 0)
             {
@@ -825,7 +824,7 @@ export function createDriveFunctions(host){
                     host.setLastError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                guest.setBytes(wholeAddress(systemName), encode(system + '\0'));
+                guest.setText(wholeAddress(systemName), system, wide);
             }
             writeDwordIf(serial >>> 0, number);
             writeDwordIf(componentLength >>> 0, component);
@@ -1023,9 +1022,9 @@ export function createDriveFunctions(host){
      * GetComputerName in either width: the name is ASCII, so the sizes are
      * the same numbers counted in characters.
      *
-     * @param {(text: string) => Uint8Array} encode
+     * @param {boolean} wide
      */
-    const computerName = encode=>({
+    const computerName = wide=>({
         argBytes: 8,
         /** @param {number[]} args */
         handler: ([buffer, size])=>{
@@ -1041,7 +1040,7 @@ export function createDriveFunctions(host){
                 host.setLastError(ERROR_BUFFER_OVERFLOW);
                 return 0;
             }
-            guest.setBytes(wholeAddress(buffer), encode(COMPUTER_NAME + '\0'));
+            guest.setText(wholeAddress(buffer), COMPUTER_NAME, wide);
             guest.set32(wholeAddress(size), COMPUTER_NAME.length);
             return 1;
         },
@@ -1054,9 +1053,9 @@ export function createDriveFunctions(host){
      * being no cluster. A name that does not fit is ERROR_MORE_DATA, with
      * the room it needs, its terminator counted.
      *
-     * @param {(text: string) => Uint8Array} encode
+     * @param {boolean} wide
      */
-    const computerNameEx = encode=>({
+    const computerNameEx = wide=>({
         argBytes: 12,
         /** @param {number[]} args */
         handler: ([type, buffer, size])=>{
@@ -1074,7 +1073,7 @@ export function createDriveFunctions(host){
                 host.setLastError(ERROR_MORE_DATA);
                 return 0;
             }
-            guest.setBytes(wholeAddress(buffer), encode(`${name}\0`));
+            guest.setText(wholeAddress(buffer), name, wide);
             guest.set32(wholeAddress(size), name.length);
             return 1;
         },
@@ -1092,9 +1091,9 @@ export function createDriveFunctions(host){
      * a buffer too small for the list is stored nothing.
      *
      * @param {(address: number) => string} readName
-     * @param {(text: string) => Uint8Array} encode
+     * @param {boolean} wide
      */
-    const queryDosDevice = (readName, encode)=>({
+    const queryDosDevice = (readName, wide)=>({
         argBytes: 12,
         /** @param {number[]} args */
         handler: ([name, target, max])=>{
@@ -1130,7 +1129,7 @@ export function createDriveFunctions(host){
                 host.setLastError(ERROR_INSUFFICIENT_BUFFER);
                 return 0;
             }
-            guest.setBytes(wholeAddress(target), encode(list));
+            guest.setText(wholeAddress(target), list.slice(0, -1), wide);
             return list.length;
         },
     });
@@ -1141,11 +1140,11 @@ export function createDriveFunctions(host){
      * length reported is the block without that final terminator when it
      * fits, and with it when it does not, which is the same two-call
      * protocol as everything else that fills a buffer here. Counted in the
-     * characters of `encode`'s spelling.
+     * characters of its width.
      *
-     * @param {(text: string) => Uint8Array} encode
+     * @param {boolean} wide
      */
-    const driveStrings = encode=>({
+    const driveStrings = wide=>({
         argBytes: 8,
         /** @param {number[]} args */
         handler: ([size, buffer])=>{
@@ -1155,7 +1154,7 @@ export function createDriveFunctions(host){
             {
                 return needed;
             }
-            guest.setBytes(wholeAddress(buffer), encode(block + '\0'));
+            guest.setText(wholeAddress(buffer), block, wide);
             return block.length;
         },
     });
@@ -1174,9 +1173,9 @@ export function createDriveFunctions(host){
         return 0;
     };
 
-    const ansiVolumes = volumeCalls(address=>guest.cstr(address, WHOLE_NAME), encodeAnsi);
+    const ansiVolumes = volumeCalls(address=>guest.cstr(address, WHOLE_NAME), false);
     const wideVolumes = volumeCalls(address=>guest.wstr(address, WHOLE_NAME * 2),
-        utf16);
+        true);
 
     return {
         // The volume calls, each in both widths (`volumeCalls`).
@@ -1267,13 +1266,13 @@ export function createDriveFunctions(host){
         QueryDosDeviceA: signed(
             'DWORD QueryDosDeviceA(LPCSTR lpDeviceName, '
                 + 'LPSTR lpTargetPath, DWORD ucchMax)',
-            queryDosDevice(address=>guest.cstr(address, WHOLE_NAME), encodeAnsi)),
+            queryDosDevice(address=>guest.cstr(address, WHOLE_NAME), false)),
 
         QueryDosDeviceW: signed(
             'DWORD QueryDosDeviceW(LPCWSTR lpDeviceName, '
                 + 'LPWSTR lpTargetPath, DWORD ucchMax)',
             queryDosDevice(address=>guest.wstr(address, WHOLE_NAME * 2),
-                utf16)),
+                true)),
 
         /**
          * A bitmask where bit 0 is A: and bit 2 is C:. A caller walks it rather
@@ -1295,13 +1294,13 @@ export function createDriveFunctions(host){
         GetLogicalDriveStringsA: signed(
             'DWORD GetLogicalDriveStringsA(DWORD nBufferLength, '
                 + 'LPSTR lpBuffer)',
-            driveStrings(encodeAnsi)),
+            driveStrings(false)),
 
         /** The same block in wide characters; the sizes are in characters too. */
         GetLogicalDriveStringsW: signed(
             'DWORD GetLogicalDriveStringsW(DWORD nBufferLength, '
                 + 'LPWSTR lpBuffer)',
-            driveStrings(utf16)),
+            driveStrings(true)),
 
         GetDriveTypeA: {
             sig: 'UINT GetDriveTypeA(LPCSTR lpRootPathName)',
@@ -1360,7 +1359,7 @@ export function createDriveFunctions(host){
                 + 'LPDWORD lpMaximumComponentLength, LPDWORD lpFileSystemFlags, '
                 + 'LPSTR lpFileSystemNameBuffer, DWORD nFileSystemNameSize)',
             volumeInformation(
-                address=>guest.cstr(address, WHOLE_NAME), encodeAnsi)),
+                address=>guest.cstr(address, WHOLE_NAME), false)),
 
         /** GetVolumeInformationW: the same answers, the names in UTF-16 and sized in characters. */
         GetVolumeInformationW: signed(
@@ -1369,7 +1368,7 @@ export function createDriveFunctions(host){
                 + 'LPDWORD lpMaximumComponentLength, LPDWORD lpFileSystemFlags, '
                 + 'LPSTR lpFileSystemNameBuffer, DWORD nFileSystemNameSize)',
             volumeInformation(
-                address=>guest.wstr(address, WHOLE_NAME * 2), utf16)),
+                address=>guest.wstr(address, WHOLE_NAME * 2), true)),
 
         /**
          * GetVolumeInformationW's answers for the volume an open file or
@@ -1403,7 +1402,7 @@ export function createDriveFunctions(host){
                         host.setLastError(ERROR_BAD_LENGTH);
                         return 0;
                     }
-                    guest.setBytes(wholeAddress(buffer), utf16(text + '\0'));
+                    guest.setText(wholeAddress(buffer), text, true);
                 }
                 writeDwordIf(wholeAddress(serial), facts.serial);
                 writeDwordIf(wholeAddress(componentLength), facts.component);
@@ -1449,20 +1448,20 @@ export function createDriveFunctions(host){
          */
         GetComputerNameA: signed(
             'BOOL GetComputerNameA(LPSTR lpBuffer, LPDWORD nSize)',
-            computerName(encodeAnsi)),
+            computerName(false)),
 
         /** The size in characters. */
         GetComputerNameW: signed(
             'BOOL GetComputerNameW(LPWSTR lpBuffer, LPDWORD nSize)',
-            computerName(utf16)),
+            computerName(true)),
 
         GetComputerNameExA: signed(
             'BOOL GetComputerNameExA(COMPUTER_NAME_FORMAT NameType, '
                 + 'LPTSTR lpBuffer, LPDWORD nSize)',
-            computerNameEx(encodeAnsi)),
+            computerNameEx(false)),
         GetComputerNameExW: signed(
             'BOOL GetComputerNameExW(COMPUTER_NAME_FORMAT NameType, '
                 + 'LPTSTR lpBuffer, LPDWORD nSize)',
-            computerNameEx(utf16)),
+            computerNameEx(true)),
     };
 }

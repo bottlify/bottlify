@@ -610,7 +610,8 @@ test('GetCurrentThreadStackLimits answers the reservation\'s bottom and the stac
     assert.equal(host.view.getUint32(0x44, true), 0x00300000);
     assert.equal(argBytesOf(fns.GetCurrentThreadStackLimits), 8);
 
-    const long = createProcessFunctions({ ...host, pointerSize: 8 });
+    const long = createProcessFunctions({ ...host, pointerSize: 8,
+        guest: guestOver(host.bytes, 8) });
     host.view.setBigUint64(0x100 + TEB64.STACK_BASE, 0x7ff00300000n, true);
     host.view.setBigUint64(0x100 + TEB64.DEALLOCATION_STACK, 0x7ff00200000n, true);
     long.GetCurrentThreadStackLimits.handler([0x40, 0x48]);
@@ -652,6 +653,7 @@ test('a 64-bit thread\'s slots are quadwords, at 0x1480 in its block, its last e
     const fns = createProcessFunctions({
         ...host,
         pointerSize: 8,
+        guest: guestOver(host.bytes, 8),
         allThreads: ()=>[host.threads.first, host.threads.second],
         tlsBlock: ()=>host.currentThread().tebAddress + TEB64.TLS_SLOTS,
     });

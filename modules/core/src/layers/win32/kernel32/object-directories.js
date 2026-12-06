@@ -224,7 +224,7 @@ export function createDirectoryNatives(host){
                 {
                     if (room >= ENTRY_BYTES)
                     {
-                        guest.setBytes(wholeAddress(buffer), new Uint8Array(ENTRY_BYTES));
+                        guest.fill(wholeAddress(buffer), 0, ENTRY_BYTES);
                     }
                     answer(ENTRY_BYTES);
                     return STATUS.NO_MORE_ENTRIES;
@@ -335,8 +335,7 @@ export function createDirectoryNatives(host){
                     bytes[at * 2 + 1] = target.charCodeAt(at) >>> 8;
                 }
                 guest.setBytes(guest.u32(wholeAddress(string) + 4), bytes);
-                guest.setBytes(wholeAddress(string), Uint8Array.of((needed - 2) & 0xff,
-                    (needed - 2) >>> 8));
+                guest.set16(wholeAddress(string), needed - 2);
                 return STATUS.SUCCESS;
             },
         },

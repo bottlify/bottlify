@@ -18,7 +18,6 @@
 
 import { STATUS } from './status.js';
 import { wholeAddress } from '../common/pointers.js';
-import { utf16, utf16z } from '../common/utf16.js';
 import { foldName } from '../../../system/text.js';
 
 const STATUS_VARIABLE_NOT_FOUND = 0xc0000100;
@@ -151,13 +150,13 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
             {
                 if (written + text.length + 1 <= count)
                 {
-                    guest.setBytes(destination + written * 2, utf16z(text));
+                    guest.setText(destination + written * 2, text, true);
                     written += text.length;
                     continue;
                 }
                 if (written < count)
                 {
-                    guest.setBytes(destination + written * 2, utf16('\0'));
+                    guest.set16(destination + written * 2, 0);
                 }
                 stopped = true;
                 break;
@@ -165,7 +164,7 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
             const fits = Math.max(0, Math.min(text.length, count - 1 - written));
             if (fits > 0)
             {
-                guest.setBytes(destination + written * 2, utf16(text.slice(0, fits)));
+                guest.setText(destination + written * 2, text, true, fits, false);
                 written += fits;
             }
             if (fits < text.length)
@@ -176,7 +175,7 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
         }
         if (!stopped && written < count)
         {
-            guest.setBytes(destination + written * 2, utf16('\0'));
+            guest.set16(destination + written * 2, 0);
         }
         return total;
     };
@@ -186,7 +185,7 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
         const at = allocate(text.length * 2);
         if (at !== 0)
         {
-            guest.setBytes(at, utf16(text));
+            guest.setText(at, text.slice(0, -1), true);
         }
         return at;
     };
@@ -201,7 +200,7 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
         {
             return STATUS.BUFFER_TOO_SMALL;
         }
-        guest.setBytes(buffer, utf16(value.length * 2 + 2 <= room ? `${value}\0` : value));
+        guest.setText(buffer, value, true, Infinity, value.length * 2 + 2 <= room);
         return STATUS.SUCCESS;
     };
 
@@ -405,7 +404,7 @@ export function createEnvironmentFunctions({ guest, kernel32, allocate, free }){
         const scratch = allocate((key.length + (value?.length ?? 0) + 2) * 2);
         try
         {
-            guest.setBytes(scratch, utf16(`${key}\0${value ?? ''}\0`));
+            guest.setText(scratch, `${key}\0${value ?? ''}`, true);
             kernel32.SetEnvironmentVariableW.handler([scratch,
                 value === null ? 0 : scratch + (key.length + 1) * 2]);
         }

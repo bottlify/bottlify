@@ -463,7 +463,7 @@ export function createThreadInfoFunctions(host){
                 const teb = thread?.tebAddress ?? 0;
                 const asked = guest.u32(wholeAddress(pointer));
                 const had = teb === 0 ? 0 : tebDword(thread, fields.GUARANTEED_STACK_BYTES);
-                guest.setBytes(wholeAddress(pointer), dwordBytes(had));
+                guest.set32(wholeAddress(pointer), had);
                 const pointerBytes = host.pointerSize === 8 ? 8 : 4;
                 const reserved = teb === 0 ? 0 : tebDword(thread, fields.STACK_BASE)
                     - tebDword(thread, fields.DEALLOCATION_STACK);
@@ -475,7 +475,7 @@ export function createThreadInfoFunctions(host){
                 const pages = Math.max(Math.ceil(asked / PAGE) * PAGE, PAGE * pointerBytes / 4);
                 if (asked !== 0 && pages > had)
                 {
-                    guest.setBytes(teb + fields.GUARANTEED_STACK_BYTES, dwordBytes(pages));
+                    guest.set32(teb + fields.GUARANTEED_STACK_BYTES, pages);
                 }
                 return 1;
             },

@@ -118,7 +118,7 @@ const languageName = language=>LANGUAGE_NAMES.get(language & 0xffff)
  * longer than the buffer when it was cut, which is how a caller learns to ask
  * again with more room.
  *
- * @param {(address: number, text: string) => void} write  Text and its terminator.
+ * @param {(address: number, text: string) => void} write  Text, written with a terminator.
  */
 export function verLanguageName(write){
     return {
@@ -129,7 +129,7 @@ export function verLanguageName(write){
             const room = size >>> 0;
             if ((buffer >>> 0) !== 0 && room > 0)
             {
-                write(wholeAddress(buffer), `${name.slice(0, room - 1)}\0`);
+                write(wholeAddress(buffer), name.slice(0, room - 1));
             }
             return name.length;
         },

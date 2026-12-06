@@ -45,18 +45,19 @@ const EXTENDED_BYTES = 512;
  */
 
 /**
- * Lays the groups `flags` names into a record's bytes.
+ * Lays the groups `flags` names into the record at `at`.
  *
- * @param {FloatImages | null} images @param {Uint8Array} bytes @param {number} flags
+ * @param {FloatImages | null} images
+ * @param {import('../../../system/port.js').Port} guest @param {number} at @param {number} flags
  */
-export function writeFloatGroups(images, bytes, flags){
+export function writeFloatGroups(images, guest, at, flags){
     if ((flags & CONTEXT_FLOATING_POINT) === CONTEXT_FLOATING_POINT && images?.floatSave)
     {
-        bytes.set(images.floatSave.subarray(0, FLOAT_SAVE_BYTES), FLOAT_SAVE_AT);
+        guest.setBytes(at + FLOAT_SAVE_AT, images.floatSave.subarray(0, FLOAT_SAVE_BYTES));
     }
     if ((flags & CONTEXT_EXTENDED_REGISTERS) === CONTEXT_EXTENDED_REGISTERS && images?.extended)
     {
-        bytes.set(images.extended, EXTENDED_AT);
+        guest.setBytes(at + EXTENDED_AT, images.extended);
     }
 }
 

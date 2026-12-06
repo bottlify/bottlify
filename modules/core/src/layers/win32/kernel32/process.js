@@ -1251,7 +1251,7 @@ export function createProcessFunctions(host){
             const block = blockFor(index);
             if (block !== 0)
             {
-                guest.setBytes(block + index * width.size, width.bytes(0));
+                guest.setPtr(block + index * width.size, 0);
             }
             return;
         }
@@ -1261,7 +1261,7 @@ export function createProcessFunctions(host){
             const block = teb === 0 ? 0 : teb + blocks.teb.TLS_SLOTS;
             if (block !== 0)
             {
-                guest.setBytes(block + index * width.size, width.bytes(0));
+                guest.setPtr(block + index * width.size, 0);
             }
         }
     };
@@ -1475,8 +1475,11 @@ export function createProcessFunctions(host){
                     setError(ERROR_INVALID_PARAMETER);
                     return 0;
                 }
-                guest.setBytes(wholeAddress(status),
-                    Uint8Array.of(1, 128, 255, 0, ...imm32(0xffffffff), ...imm32(0xffffffff)));
+                // On mains, no battery, its charge and times unknown.
+                const at = wholeAddress(status);
+                guest.set32(at, 1 | 128 << 8 | 255 << 16);
+                guest.set32(at + 4, 0xffffffff);
+                guest.set32(at + 8, 0xffffffff);
                 return 1;
             },
         },
@@ -1635,8 +1638,7 @@ export function createProcessFunctions(host){
                 {
                     if ((pointer >>> 0) !== 0)
                     {
-                        guest.setBytes(wholeAddress(pointer), Uint8Array.of(value & 0xff,
-                            value >> 8 & 0xff, value >> 16 & 0xff, value >>> 24));
+                        guest.set32(wholeAddress(pointer), value);
                     }
                 }
                 return 1;
@@ -1792,13 +1794,11 @@ export function createProcessFunctions(host){
                 // DWORD_PTRs: a quadword each in a 64-bit process.
                 if (wholeAddress(processMask) !== 0)
                 {
-                    guest.setBytes(wholeAddress(processMask),
-                        width.bytes(processors.processMask()));
+                    guest.setPtr(wholeAddress(processMask), processors.processMask());
                 }
                 if (wholeAddress(systemMask) !== 0)
                 {
-                    guest.setBytes(wholeAddress(systemMask),
-                        width.bytes(processors.systemMask()));
+                    guest.setPtr(wholeAddress(systemMask), processors.systemMask());
                 }
                 return 1;
             },
@@ -2019,7 +2019,7 @@ export function createProcessFunctions(host){
                 const block = blockFor(slot);
                 if (block !== 0)
                 {
-                    guest.setBytes(block + slot * width.size, width.bytes(value));
+                    guest.setPtr(block + slot * width.size, value);
                     return 1;
                 }
                 stateOf().tls.set(slot, {

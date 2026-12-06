@@ -39,21 +39,31 @@ export function createBitmapFunctions({ guest }){
     const open = header=>{
         const size = guest.u32(header);
         const buffer = bufferOf(header);
-        // A copy: its bits are changed here and written back through the write path.
-        const bytes = guest.snapshot(buffer, Math.ceil(size / 8));
+        // Read in place: every call reads what it looks for before it changes a bit.
+        const bytes = guest.view(buffer, Math.ceil(size / 8));
         return {
-            size, bytes,
+            size,
             /** @param {number} n */
             get: n=>(bytes[n >> 3] >> (n & 7) & 1) === 1,
             /** @param {number} start @param {number} count @param {boolean} on */
             fill: (start, count, on)=>{
-                for (let n = start; n < start + count; n++)
+                const end = start + count;
+                /** @param {number} byte @param {number} mask */
+                const change = (byte, mask)=>{
+                    const was = guest.u8(buffer + byte);
+                    guest.set8(buffer + byte, on ? was | mask : was & ~mask);
+                };
+                const first = start >> 3;
+                const last = (end - 1) >> 3;
+                if (first === last)
                 {
-                    bytes[n >> 3] = on ? bytes[n >> 3] | 1 << (n & 7)
-                        : bytes[n >> 3] & ~(1 << (n & 7));
+                    change(first, (1 << (end - (first << 3))) - (1 << (start & 7)));
+                    return;
                 }
-                guest.setBytes(buffer + (start >> 3),
-                    bytes.subarray(start >> 3, ((start + count - 1) >> 3) + 1));
+                // The partial bytes at either end, and the whole ones between filled at once.
+                change(first, 0x100 - (1 << (start & 7)));
+                change(last, (1 << (end - (last << 3))) - 1);
+                guest.fill(buffer + first + 1, on ? 0xff : 0, last - first - 1);
             },
             buffer,
         };

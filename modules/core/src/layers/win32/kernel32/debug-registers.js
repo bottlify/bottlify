@@ -48,18 +48,18 @@ const hasDebugRegisters = flags=>
 const debugRegistersOf = thread=>({ ...thread?.debugRegisters ?? clear() });
 
 /**
- * Lays a thread's debug registers into a record's bytes, when its flags name them.
+ * Lays a thread's debug registers into the record at `at`, when its flags name them.
  *
- * @param {any} thread @param {Uint8Array} bytes @param {number} flags
+ * @param {any} thread
+ * @param {import('../../../system/port.js').Port} guest @param {number} at @param {number} flags
  */
-export function writeDebugGroup(thread, bytes, flags){
+export function writeDebugGroup(thread, guest, at, flags){
     if (!hasDebugRegisters(flags))
     {
         return;
     }
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const values = debugRegistersOf(thread);
-    NAMES.forEach((name, index)=>view.setUint32(FIRST_AT + index * 4, values[name] >>> 0, true));
+    NAMES.forEach((name, index)=>guest.set32(at + FIRST_AT + index * 4, values[name]));
 }
 
 /**

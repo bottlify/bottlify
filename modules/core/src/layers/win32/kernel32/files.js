@@ -47,9 +47,8 @@ import {
     FSCTL_DELETE_REPARSE_POINT, FSCTL_GET_REPARSE_POINT, FSCTL_SET_REPARSE_POINT,
     IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK, namesDirectory, reparseRequest,
 } from './reparse.js';
-import { pointerArg, pointerWidth, wholeAddress } from '../common/pointers.js';
+import { pointerArg, wholeAddress } from '../common/pointers.js';
 import { readSecurityAttributes } from '../common/security-attributes.js';
-import { utf16 } from '../common/utf16.js';
 import { foldName } from '../../../system/text.js';
 import { signed } from '../../../system/signature.js';
 
@@ -1114,7 +1113,6 @@ export function createFileFunctions(host){
         }
     };
 
-    const outPointer = pointerWidth(host.pointerSize);
     /**
      * An optional out-pointer, at the process's width: a 64-bit caller reads
      * all eight bytes, whatever its slot held before.
@@ -1124,7 +1122,7 @@ export function createFileFunctions(host){
     const writePointerIf = (address, value)=>{
         if (address !== 0)
         {
-            guest.setBytes(address, outPointer.bytes(value));
+            guest.setPtr(address, value);
         }
     };
 
@@ -1554,42 +1552,46 @@ export function createFileFunctions(host){
     };
 
     /**
-     * A WIN32_FIND_DATAA with its head filled -- attributes, the three times,
-     * the size -- which is also the whole of a WIN32_FILE_ATTRIBUTE_DATA.
+     * A find data's head at `address` -- attributes, the three times, the
+     * size -- which is also the whole of a WIN32_FILE_ATTRIBUTE_DATA.
      *
-     * @param {DirectoryEntry | FileStat} entry
+     * @param {number} address @param {DirectoryEntry | FileStat} entry
      */
-    const findDataHead = entry=>{
-        const data = new Uint8Array(WIN32_FIND_DATAA.SIZE);
-        const view = new DataView(data.buffer);
-        view.setUint32(WIN32_FIND_DATAA.dwFileAttributes, attributesOf(entry), true);
+    const writeFindHead = (address, entry)=>{
+        guest.set32(address + WIN32_FIND_DATAA.dwFileAttributes, attributesOf(entry));
         // One time for all three: the volume records when a file was last
         // written and nothing else, and a program comparing dates compares
         // the write time.
         const time = msToFileTime(entry.modified ?? 0);
-        view.setBigUint64(WIN32_FIND_DATAA.ftCreationTime, time, true);
-        view.setBigUint64(WIN32_FIND_DATAA.ftLastAccessTime, time, true);
-        view.setBigUint64(WIN32_FIND_DATAA.ftLastWriteTime, time, true);
+        guest.set64(address + WIN32_FIND_DATAA.ftCreationTime, time);
+        guest.set64(address + WIN32_FIND_DATAA.ftLastAccessTime, time);
+        guest.set64(address + WIN32_FIND_DATAA.ftLastWriteTime, time);
         const size = entry.size ?? 0;
-        view.setUint32(WIN32_FIND_DATAA.nFileSizeHigh, high(size), true);
-        view.setUint32(WIN32_FIND_DATAA.nFileSizeLow, low(size), true);
-        // A reparse point's tag goes where the structure keeps it.
-        view.setUint32(WIN32_FIND_DATAA.dwReserved0, entry.reparseTag ?? 0, true);
-        return data;
+        guest.set32(address + WIN32_FIND_DATAA.nFileSizeHigh, high(size));
+        guest.set32(address + WIN32_FIND_DATAA.nFileSizeLow, low(size));
     };
 
     /**
-     * Fills in a whole WIN32_FIND_DATAA. Written in one piece so that no field
-     * can be left holding whatever the caller's buffer had in it -- the times
-     * and the alternate 8.3 name we have nothing to say about are zeros the
-     * guest can read, not gaps.
+     * A whole WIN32_FIND_DATA of either width, cleared first so that no field
+     * is left holding whatever the caller's buffer had in it -- the alternate
+     * 8.3 name we have nothing to say about is zeros the guest can read, not
+     * a gap. A reparse point's tag goes where the structure keeps it.
      *
-     * @param {number} address @param {DirectoryEntry} entry
+     * @param {number} address @param {DirectoryEntry} entry @param {boolean} wide
      */
-    const writeFindData = (address, entry)=>{
-        const data = findDataHead(entry);
-        data.set(encodeName(entry.name.slice(0, MAX_PATH - 1)), WIN32_FIND_DATAA.cFileName);
-        guest.setBytes(address, data);
+    const writeFindData = (address, entry, wide)=>{
+        guest.fill(address, 0, wide ? WIN32_FIND_DATAW.SIZE : WIN32_FIND_DATAA.SIZE);
+        writeFindHead(address, entry);
+        guest.set32(address + WIN32_FIND_DATAA.dwReserved0, entry.reparseTag ?? 0);
+        const name = entry.name.slice(0, MAX_PATH - 1);
+        if (wide)
+        {
+            guest.setText(address + WIN32_FIND_DATAW.cFileName, name, true);
+        }
+        else
+        {
+            guest.setBytes(address + WIN32_FIND_DATAA.cFileName, encodeName(name));
+        }
     };
 
     /**
@@ -1658,18 +1660,8 @@ export function createFileFunctions(host){
         {
             return text.length + 1;
         }
-        guest.setBytes(buffer, utf16(text + String.fromCharCode(0)));
+        guest.setText(buffer, text, true);
         return text.length;
-    };
-
-    /** @param {number} address @param {DirectoryEntry} entry */
-    const writeWideFindData = (address, entry)=>{
-        // The same head as the ANSI form's, the reparse tag in it; the names
-        // after it are twice as wide.
-        const data = new Uint8Array(WIN32_FIND_DATAW.SIZE);
-        data.set(findDataHead(entry).subarray(0, WIN32_FIND_DATAW.cFileName));
-        data.set(utf16(entry.name.slice(0, MAX_PATH - 1)), WIN32_FIND_DATAW.cFileName);
-        guest.setBytes(address, data);
     };
 
     /**
@@ -1699,7 +1691,7 @@ export function createFileFunctions(host){
         raw: pointer=>pointer === 0 ? '' : readName(wholeAddress(pointer), MAX_PATH_LIST),
         list: pointer=>readName(wholeAddress(pointer), MAX_PATH_LIST),
         write: writeStringTo,
-        findData: writeFindData,
+        findData: (address, entry)=>writeFindData(address, entry, false),
         unit: 1,
     };
 
@@ -1711,7 +1703,7 @@ export function createFileFunctions(host){
             MAX_WIDE_PATH * 2),
         list: pointer=>guest.wstr(wholeAddress(pointer), MAX_PATH_LIST * 2),
         write: writeWideStringTo,
-        findData: writeWideFindData,
+        findData: (address, entry)=>writeFindData(address, entry, true),
         unit: 2,
     };
 
@@ -2630,9 +2622,8 @@ export function createFileFunctions(host){
             {
                 return fail(piped);
             }
-            const data = new Uint8Array(WIN32_FILE_ATTRIBUTE_DATA_SIZE);
-            new DataView(data.buffer).setUint32(0, FILE_ATTRIBUTE_NORMAL, true);
-            guest.setBytes(wholeAddress(out), data);
+            guest.set32(wholeAddress(out), FILE_ATTRIBUTE_NORMAL);
+            guest.fill(wholeAddress(out) + 4, 0, WIN32_FILE_ATTRIBUTE_DATA_SIZE - 4);
             return 1;
         }
         const path = text.path(name);
@@ -2641,8 +2632,7 @@ export function createFileFunctions(host){
         {
             return fail(missing(path));
         }
-        guest.setBytes(wholeAddress(out),
-            findDataHead(entry).subarray(0, WIN32_FILE_ATTRIBUTE_DATA_SIZE));
+        writeFindHead(wholeAddress(out), entry);
         return 1;
     });
 
@@ -6279,7 +6269,7 @@ export function createFileFunctions(host){
                 const count = Math.min(size >>> 0, MAX_WIDE_PATH);
                 if (wholeAddress(buffer) !== 0 && count > 0)
                 {
-                    guest.setBytes(wholeAddress(buffer), new Uint8Array(count * 2));
+                    guest.fill(wholeAddress(buffer), 0, count * 2);
                 }
                 return writeWideStringTo(wholeAddress(buffer), size, tempPath());
             },
@@ -6455,19 +6445,17 @@ export function createFileFunctions(host){
                     const fits = path.length < OFSTRUCT_PATH_MAX;
                     if (code === ERROR_SUCCESS)
                     {
-                        const data = new Uint8Array(OFSTRUCT_SIZE);
-                        data[0] = OFSTRUCT_SIZE;
-                        data[1] = 1;
-                        data.set(encodeAnsi(path.slice(0, OFSTRUCT_PATH_MAX - 1)), OFSTRUCT_PATH);
-                        guest.setBytes(wholeAddress(reopen), data);
+                        const at = wholeAddress(reopen);
+                        guest.fill(at, 0, OFSTRUCT_SIZE);
+                        guest.set8(at, OFSTRUCT_SIZE);
+                        guest.set8(at + 1, 1);
+                        guest.setText(at + OFSTRUCT_PATH, path, false, OFSTRUCT_PATH_MAX);
                         return;
                     }
-                    guest.setBytes(wholeAddress(reopen) + 2,
-                        Uint8Array.of(code & 0xff, code >>> 8 & 0xff));
+                    guest.set16(wholeAddress(reopen) + 2, code);
                     if (fits)
                     {
-                        guest.setBytes(wholeAddress(reopen) + OFSTRUCT_PATH,
-                            Uint8Array.from([...encodeAnsi(path), 0]));
+                        guest.setText(wholeAddress(reopen) + OFSTRUCT_PATH, path, false);
                     }
                 };
                 const answer = openFileStyle(path, style >>> 0);

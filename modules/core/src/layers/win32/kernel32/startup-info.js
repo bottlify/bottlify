@@ -88,30 +88,26 @@ export function readStartupInfo(bytes, readText, parentDesktop){
 }
 
 /**
- * The structure a child's GetStartupInfo fills in from its record, with
- * its strings at the addresses given.
+ * The structure a child's GetStartupInfo fills in from its record, written
+ * at `at` up to its standard handles, which the caller answers; its strings
+ * at the addresses given.
  *
+ * @param {import('../../../system/port.js').Port} guest @param {number} at
  * @param {StartupRecord | null} record  null for a process no parent described.
  * @param {{ desktop: number, title: number }} strings  Where each string is, 0 for none.
- * @returns {Uint8Array}
  */
-export function startupInfoBytes(record, strings){
-    const bytes = new Uint8Array(STARTUPINFO.SIZE);
-    const view = new DataView(bytes.buffer);
-    view.setUint32(STARTUPINFO.CB, STARTUPINFO.SIZE, true);
+export function writeStartupInfo(guest, at, record, strings){
+    guest.fill(at, 0, STARTUPINFO.STD_INPUT);
+    guest.set32(at + STARTUPINFO.CB, STARTUPINFO.SIZE);
     if (record === null)
     {
-        return bytes;
+        return;
     }
-    for (const [name, at] of DWORDS)
+    for (const [name, offset] of DWORDS)
     {
-        view.setUint32(at, record[name] >>> 0, true);
+        guest.set32(at + offset, record[name]);
     }
-    view.setUint16(STARTUPINFO.SHOW_WINDOW, record.showWindow & 0xffff, true);
-    view.setUint32(STARTUPINFO.DESKTOP, strings.desktop >>> 0, true);
-    view.setUint32(STARTUPINFO.TITLE, strings.title >>> 0, true);
-    view.setUint32(STARTUPINFO.STD_INPUT, record.stdInput >>> 0, true);
-    view.setUint32(STARTUPINFO.STD_OUTPUT, record.stdOutput >>> 0, true);
-    view.setUint32(STARTUPINFO.STD_ERROR, record.stdError >>> 0, true);
-    return bytes;
+    guest.set16(at + STARTUPINFO.SHOW_WINDOW, record.showWindow);
+    guest.set32(at + STARTUPINFO.DESKTOP, strings.desktop);
+    guest.set32(at + STARTUPINFO.TITLE, strings.title);
 }

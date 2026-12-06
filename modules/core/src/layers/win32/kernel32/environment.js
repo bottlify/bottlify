@@ -22,12 +22,11 @@
  */
 
 import { encodeAnsi } from './locale.js';
-import { STARTF_USESTDHANDLES, STARTUPINFO, startupInfoBytes } from './startup-info.js';
+import { STARTF_USESTDHANDLES, STARTUPINFO, writeStartupInfo } from './startup-info.js';
 import {
     PROCESSOR, PROCESSOR_IDENTIFIER, PROCESSOR_LEVEL, PROCESSOR_REVISION,
 } from './processor.js';
 import { wholeAddress } from '../common/pointers.js';
-import { utf16, utf16z } from '../common/utf16.js';
 import { foldName } from '../../../system/text.js';
 import { signed } from '../../../system/signature.js';
 
@@ -287,18 +286,9 @@ export function createEnvironmentFunctions(host){
 
         const entries = variables.entries().map(([name, value])=>`${name}=${value}`);
         const text = `${entries.map(entry=>`${entry}\0`).join('')}\0`;
-        const bytes = wide ? new Uint8Array(text.length * 2) : encodeAnsi(text);
-        if (wide)
-        {
-            for (let at = 0; at < text.length; at++)
-            {
-                const code = text.charCodeAt(at);
-                bytes[at * 2] = code & 0xff;
-                bytes[at * 2 + 1] = code >> 8;
-            }
-        }
-        const address = host.allocate(bytes.length);
-        guest.setBytes(address, bytes);
+        // The ANSI page is a byte a character.
+        const address = host.allocate(text.length * (wide ? 2 : 1));
+        guest.setText(address, text.slice(0, -1), wide);
         blocks.set(key, address);
         return address;
     };
@@ -317,7 +307,7 @@ export function createEnvironmentFunctions(host){
         {
             return path.length + 1;
         }
-        guest.setBytes(wholeAddress(buffer), encodeAnsi(`${path}\0`));
+        guest.setText(wholeAddress(buffer), path, false);
         return path.length;
     };
 
@@ -425,7 +415,7 @@ export function createEnvironmentFunctions(host){
         {
             return path.length + 1;
         }
-        guest.setBytes(wholeAddress(buffer), utf16z(path));
+        guest.setText(wholeAddress(buffer), path, true);
         return path.length;
     };
 
@@ -449,9 +439,8 @@ export function createEnvironmentFunctions(host){
                 {
                     // The 64-bit layout carries only its size: the parent's record
                     // is not laid out at that width yet.
-                    const bytes = new Uint8Array(STARTUPINFO_SIZE64);
-                    new DataView(bytes.buffer).setUint32(0, STARTUPINFO_SIZE64, true);
-                    guest.setBytes(wholeAddress(info), bytes);
+                    guest.fill(wholeAddress(info), 0, STARTUPINFO_SIZE64);
+                    guest.set32(wholeAddress(info), STARTUPINFO_SIZE64);
                     return 0;
                 }
                 const record = host.startup?.() ?? null;
@@ -459,27 +448,20 @@ export function createEnvironmentFunctions(host){
                     desktop: record?.desktop == null ? 0 : place(record.desktop, wide),
                     title: record?.title == null ? 0 : place(record.title, wide),
                 };
-                const bytes = startupInfoBytes(record, strings);
-                const view = new DataView(bytes.buffer);
-                if ((view.getUint32(STARTUPINFO.FLAGS, true) & STARTF_USESTDHANDLES) === 0)
+                const at = wholeAddress(info);
+                writeStartupInfo(guest, at, record, strings);
+                // No standard handles were handed: the ANSI form answers
+                // INVALID_HANDLE_VALUE for each, the wide form leaves the
+                // caller's fields as they were (Wine's process.c
+                // test_StdHandleInheritance, as Windows answers).
+                const handed = record !== null && (record.flags & STARTF_USESTDHANDLES) !== 0;
+                if (!handed && wide)
                 {
-                    // No standard handles were handed: the ANSI form answers
-                    // INVALID_HANDLE_VALUE for each, the wide form leaves the
-                    // caller's fields as they were (Wine's process.c
-                    // test_StdHandleInheritance, as Windows answers).
-                    if (wide)
-                    {
-                        guest.setBytes(wholeAddress(info), bytes.subarray(0,
-                            STARTUPINFO.STD_INPUT));
-                        return 0;
-                    }
-                    for (const at of [STARTUPINFO.STD_INPUT, STARTUPINFO.STD_OUTPUT,
-                        STARTUPINFO.STD_ERROR])
-                    {
-                        view.setUint32(at, 0xffffffff, true);
-                    }
+                    return 0;
                 }
-                guest.setBytes(wholeAddress(info), bytes);
+                guest.set32(at + STARTUPINFO.STD_INPUT, handed ? record.stdInput : 0xffffffff);
+                guest.set32(at + STARTUPINFO.STD_OUTPUT, handed ? record.stdOutput : 0xffffffff);
+                guest.set32(at + STARTUPINFO.STD_ERROR, handed ? record.stdError : 0xffffffff);
                 return 0;
             },
         };
@@ -616,14 +598,13 @@ export function createEnvironmentFunctions(host){
                     : expand(guest.cstr(wholeAddress(source), 0x8000)));
                 if ((size >>> 0) >= expanded.length + 2 && wholeAddress(destination) !== 0)
                 {
-                    const bytes = new Uint8Array(expanded.length + 1);
-                    bytes.set(expanded);
-                    guest.setBytes(wholeAddress(destination), bytes);
+                    guest.setBytes(wholeAddress(destination), expanded);
+                    guest.set8(wholeAddress(destination) + expanded.length, 0);
                     return expanded.length + 1;
                 }
                 if (wholeAddress(destination) !== 0)
                 {
-                    guest.setBytes(wholeAddress(destination), Uint8Array.of(0));
+                    guest.set8(wholeAddress(destination), 0);
                 }
                 return expanded.length + 2;
             },
@@ -647,7 +628,11 @@ export function createEnvironmentFunctions(host){
                 {
                     for (const { at, units } of placeExpansion(pieces, size >>> 0))
                     {
-                        guest.setBytes(wholeAddress(destination) + at * 2, utf16(units));
+                        for (let unit = 0; unit < units.length; unit++)
+                        {
+                            guest.set16(wholeAddress(destination) + (at + unit) * 2,
+                                units.charCodeAt(unit));
+                        }
                     }
                 }
                 return length + 1;
@@ -765,9 +750,7 @@ export function createUserenvFunctions(host){
                     return 0;
                 }
                 const block = host.block() >>> 0;
-                const bytes = new Uint8Array(4);
-                new DataView(bytes.buffer).setUint32(0, block, true);
-                guest.setBytes(wholeAddress(out), bytes);
+                guest.set32(wholeAddress(out), block);
                 return block === 0 ? 0 : 1;
             },
         },

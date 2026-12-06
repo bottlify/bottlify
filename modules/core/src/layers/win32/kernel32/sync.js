@@ -21,7 +21,7 @@ import { SYNCHRONIZE, allows } from './access.js';
 import { floatGroupsOf, writeFloatGroups } from './fpu-context.js';
 import { CONTEXT_DEBUG_REGISTERS, debugGroupOf, setDebugRegisters, writeDebugGroup }
     from './debug-registers.js';
-import { pointerWidth, wholeAddress } from '../common/pointers.js';
+import { wholeAddress } from '../common/pointers.js';
 import { argBytesOf, signed } from '../../../system/signature.js';
 
 /**
@@ -516,9 +516,7 @@ export function createSyncFunctions(host){
      * @param {number} at @param {any} thread
      */
     const writeLongContext = (at, thread)=>{
-        const bytes = guest.snapshot(at, CONTEXT64.SIZE);
-        const view = new DataView(bytes.buffer);
-        const flags = view.getUint32(CONTEXT64.FLAGS, true);
+        const flags = guest.u32(at + CONTEXT64.FLAGS);
         const long = thread.resumeRegisters?.long ?? savedLong(thread.context);
         const { eip, eflags } = stoppedRegisters(thread);
         const gpr = [...long.gpr];
@@ -528,8 +526,7 @@ export function createSyncFunctions(host){
             gpr[RSP_INDEX] = BigInt(thread.resumeStack >>> 0);
         }
         /** @param {number} index */
-        const put = index=>view.setBigUint64(CONTEXT64.RAX + index * 8,
-            BigInt.asUintN(64, gpr[index]), true);
+        const put = index=>guest.set64(at + CONTEXT64.RAX + index * 8, gpr[index]);
         if ((flags & CONTEXT64_INTEGER) === CONTEXT64_INTEGER)
         {
             gpr.forEach((_, index)=>index !== RSP_INDEX && put(index));
@@ -537,15 +534,14 @@ export function createSyncFunctions(host){
         if ((flags & CONTEXT64_CONTROL) === CONTEXT64_CONTROL)
         {
             put(RSP_INDEX);
-            view.setBigUint64(CONTEXT64.RIP, BigInt(thread.parkedReturn ?? eip ?? 0), true);
-            view.setUint32(CONTEXT64.EFLAGS, eflags ?? 0x202, true);
+            guest.set64(at + CONTEXT64.RIP, thread.parkedReturn ?? eip ?? 0);
+            guest.set32(at + CONTEXT64.EFLAGS, eflags ?? 0x202);
         }
         if ((flags & CONTEXT64_FLOATING_POINT) === CONTEXT64_FLOATING_POINT)
         {
-            bytes.set(long.xmm.subarray(0, 256), CONTEXT64.XMM0);
-            view.setUint32(CONTEXT64.MXCSR, long.mxcsr >>> 0, true);
+            guest.setBytes(at + CONTEXT64.XMM0, long.xmm.subarray(0, 256));
+            guest.set32(at + CONTEXT64.MXCSR, long.mxcsr);
         }
-        guest.setBytes(at, bytes);
     };
 
     /**
@@ -636,12 +632,10 @@ export function createSyncFunctions(host){
      * @param {any} [context]  The stopped thread's.
      */
     const writeThreadContext = (at, registers, thread, context)=>{
-        const bytes = guest.snapshot(at, CONTEXT_BYTES);
-        const view = new DataView(bytes.buffer);
-        const flags = view.getUint32(0, true);
+        const flags = guest.u32(at);
         /** @param {number} offset @param {number | undefined} value */
-        const put = (offset, value)=>view.setUint32(offset, (value ?? 0) >>> 0, true);
-        writeDebugGroup(thread, bytes, flags);
+        const put = (offset, value)=>guest.set32(at + offset, value ?? 0);
+        writeDebugGroup(thread, guest, at, flags);
         if ((flags & CONTEXT_SEGMENTS) === CONTEXT_SEGMENTS)
         {
             put(0x8c, SELECTORS.GS);
@@ -665,8 +659,7 @@ export function createSyncFunctions(host){
             put(0xc8, SELECTORS.DATA);
         }
         // The calling thread's own as they stand, another's from where it stopped.
-        writeFloatGroups(host.float?.images(context) ?? null, bytes, flags);
-        guest.setBytes(at, bytes);
+        writeFloatGroups(host.float?.images(context) ?? null, guest, at, flags);
     };
 
     /**
@@ -687,9 +680,7 @@ export function createSyncFunctions(host){
         const write = (address, value)=>{
             if ((address >>> 0) !== 0)
             {
-                const bytes = new Uint8Array(8);
-                new DataView(bytes.buffer).setBigInt64(0, value, true);
-                guest.setBytes(wholeAddress(address), bytes);
+                guest.set64(wholeAddress(address), value);
             }
         };
         write(creation, now);
@@ -796,8 +787,8 @@ export function createSyncFunctions(host){
         host.critical.forget(address);
         // Written whole rather than field by field: the guest allocated this and
         // its contents are whatever was there before.
-        guest.setBytes(address, new Uint8Array(cs.SIZE));
-        guest.setBytes(address, new Uint8Array(host.pointerSize ?? 4).fill(0xff));
+        guest.fill(address, 0, cs.SIZE);
+        guest.fill(address, 0xff, host.pointerSize ?? 4);
         guest.set32(address + cs.LOCK_COUNT, CS_UNLOCKED);
         guest.set32(address + cs.SPIN_COUNT, spinCount);
     };
@@ -910,12 +901,11 @@ export function createSyncFunctions(host){
                     const debug = host.allocate(debugSize);
                     if (debug !== 0)
                     {
-                        guest.setBytes(debug, new Uint8Array(debugSize));
+                        guest.fill(debug, 0, debugSize);
                         // CriticalSection, the pointer after Type and CreatorBackTraceIndex.
-                        const width = pointerWidth(handleSize);
-                        guest.setBytes(debug + handleSize, width.bytes(wholeAddress(pointer)));
+                        guest.setPtr(debug + handleSize, wholeAddress(pointer));
                         // DebugInfo, the section's first field, which initialise set to -1.
-                        guest.setBytes(wholeAddress(pointer), width.bytes(debug));
+                        guest.setPtr(wholeAddress(pointer), debug);
                     }
                 }
                 return 1;
@@ -932,8 +922,7 @@ export function createSyncFunctions(host){
             /** @param {number[]} args */
             handler: ([pointer, spinCount])=>{
                 const at = wholeAddress(pointer) + cs.SPIN_COUNT;
-                const bytes = guest.snapshot(at, 4);
-                const previous = (bytes[0] | bytes[1] << 8 | bytes[2] << 16 | bytes[3] << 24) >>> 0;
+                const previous = guest.u32(at);
                 guest.set32(at, spinCount | 0);
                 return previous;
             },
@@ -961,7 +950,7 @@ export function createSyncFunctions(host){
             handler: ([pointer])=>{
                 const address = wholeAddress(pointer);
                 host.critical.forget(address);
-                guest.setBytes(address, new Uint8Array(cs.SIZE));
+                guest.fill(address, 0, cs.SIZE);
                 guest.set32(address + cs.LOCK_COUNT, CS_UNLOCKED);
                 return 0;
             },
@@ -1209,10 +1198,7 @@ export function createSyncFunctions(host){
                 const write = (address, ms)=>{
                     if ((address >>> 0) !== 0)
                     {
-                        const bytes = new Uint8Array(8);
-                        new DataView(bytes.buffer).setBigUint64(0,
-                            BigInt(Math.round(ms * 10000)), true);
-                        guest.setBytes(wholeAddress(address), bytes);
+                        guest.set64(wholeAddress(address), BigInt(Math.round(ms * 10000)));
                     }
                 };
                 write(idle, total - busy);
@@ -1512,19 +1498,19 @@ export function createSyncFunctions(host){
                     return 0;
                 }
                 const [base, limit, type, dpl, pages] = descriptor;
-                const bytes = new Uint8Array(8);
-                const view = new DataView(bytes.buffer);
-                if (index !== 0)
+                const at = wholeAddress(out);
+                if (index === 0)
                 {
-                    view.setUint16(0, limit & 0xffff, true);
-                    view.setUint16(2, base & 0xffff, true);
-                    bytes[4] = base >>> 16 & 0xff;
-                    bytes[5] = type | dpl << 5 | 0x80;
-                    // The high limit, 32-bit operands, and page granularity when flat.
-                    bytes[6] = (limit >>> 16 & 0xf) | 0x40 | (pages ? 0x80 : 0);
-                    bytes[7] = base >>> 24;
+                    guest.set64(at, 0);
+                    return 1;
                 }
-                guest.setBytes(wholeAddress(out), bytes);
+                guest.set16(at, limit);
+                guest.set16(at + 2, base);
+                guest.set8(at + 4, base >>> 16);
+                guest.set8(at + 5, type | dpl << 5 | 0x80);
+                // The high limit, 32-bit operands, and page granularity when flat.
+                guest.set8(at + 6, (limit >>> 16 & 0xf) | 0x40 | (pages ? 0x80 : 0));
+                guest.set8(at + 7, base >>> 24);
                 return 1;
             },
         },
