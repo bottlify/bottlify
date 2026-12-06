@@ -730,6 +730,18 @@ export function createTextureEnvironment(){
     };
 }
 
+/**
+ * A copy for the attribute stack: glTexEnv writes the combiner's source and
+ * operand slots in place, and replaces the colour.
+ *
+ * @param {TextureEnvironment} env @returns {TextureEnvironment}
+ */
+export function copyTextureEnvironment(env){
+    const c = env.combine;
+    return { ...env, combine: { ...c, sourceRgb: [...c.sourceRgb], sourceAlpha: [...c.sourceAlpha],
+        operandRgb: [...c.operandRgb], operandAlpha: [...c.operandAlpha] } };
+}
+
 /** @param {number} value @returns {number} */
 const clamp01 = value=>(value < 0 ? 0 : value > 1 ? 1 : value);
 
