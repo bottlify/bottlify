@@ -504,7 +504,8 @@
    "block into a JS array (Array.from)": 1
   },
   "src/layers/graphics/gdi/fonts.js": {
-   "block into block (.set)": 1
+   "block into block (.set)": 1,
+   "block copied (.slice)": 1
   },
   "src/layers/graphics/gdi/surface.js": {
    "block into block (.set)": 1
@@ -901,6 +902,9 @@
   },
   "src/layers/win32/gdiplus/stream.js": {
    "host -> guest (writeMemory)": 1
+  },
+  "src/layers/win32/lz32/expand.js": {
+   "block into block (.set)": 1
   },
   "src/layers/win32/version/functions.js": {
    "block into block (.set)": 4,
@@ -1481,10 +1485,8 @@
    "host -> guest (writeMemory)": 4
   },
   "src/layers/win32/windowscodecs/objects.js": {
-   "host -> guest (writeMemory)": 7,
+   "host -> guest (writeMemory)": 8,
    "guest -> host (readMemory)": 2,
-   "block copied (.slice)": 1,
-   "block into block (.set)": 1,
    "guest -> host, string": 3
   },
   "src/layers/win32/script/variant.js": {
@@ -1635,7 +1637,7 @@
    "block into block (.set)": 8,
    "block copied (TypedArray.from)": 2,
    "host -> guest (writeMemory)": 3,
-   "block copied (.slice)": 1
+   "block copied (.slice)": 2
   },
   "src/layers/win32/crypt32/encoding.js": {
    "block into a JS array ([...])": 2,
@@ -1720,11 +1722,11 @@
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/dwrite/functions.js": {
-   "host -> guest (writeMemory)": 5,
-   "block into block (.set)": 1,
+   "block into block (.set)": 2,
+   "host -> guest (writeMemory)": 6,
    "block into a JS array ([...])": 1,
-   "guest -> host (readMemory)": 2,
-   "guest -> host, string": 5
+   "guest -> host, string": 5,
+   "guest -> host (readMemory)": 1
   },
   "src/layers/win32/dbghelp/image-certificates.js": {
    "block into block (.set)": 2,
@@ -1755,6 +1757,7 @@
    "guest -> host, string": 4
   },
   "src/layers/win32/dsetup/functions.js": {
+   "block copied (.slice)": 1,
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/setupapi/queue.js": {
@@ -1820,7 +1823,7 @@
    "guest -> host, string": 1
   },
   "src/layers/win32/advapi32/eventlog.js": {
-   "block into block (.set)": 6,
+   "block into block (.set)": 9,
    "block copied (.slice)": 2,
    "guest -> host, string": 1,
    "guest -> host (readMemory)": 3,
@@ -1935,7 +1938,7 @@
    "host -> guest (writeMemory)": 1
   },
   "src/layers/win32/d3dx10/functions.js": {
-   "host -> guest (writeMemory)": 4,
+   "host -> guest (writeMemory)": 2,
    "guest -> host, string": 7
   },
   "src/layers/win32/winspool/functions.js": {

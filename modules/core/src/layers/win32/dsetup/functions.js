@@ -23,10 +23,12 @@ import { decodeAnsi } from '../kernel32/locale.js';
 import { parsePe, rvaToFileOffset } from '../../loader/internal/pe.js';
 import { findResource } from '../../loader/internal/resources.js';
 import { signed } from '../../../system/signature.js';
+import { NO_ROOM } from '../kernel32/vfs.js';
 
 /** DirectXSetup's answer when everything is in place and no restart is needed. */
 export const DSETUPERR_SUCCESS = 0;
 
+const ERROR_NOT_ENOUGH_MEMORY = 8;
 const ERROR_INVALID_PARAMETER = 87;
 const ERROR_RESOURCE_NAME_NOT_FOUND = 1814;
 
@@ -91,7 +93,10 @@ export const DIRECTX_VERSION_WORDS = versionWords();
  * @property {() => string | null} [brought]
  *     Where the program found the dsetup.dll this table is loaded in place of:
  *     its redistributable's dsetup32.dll, beside it, holds the licence.
- * @property {(path: string) => Promise<Uint8Array | null>} [readFile]
+ * @property {<T>(path: string, use: (bytes: Uint8Array) => T) => T
+ *     | typeof import('../kernel32/vfs.js').NO_ROOM | null
+ *     | Promise<T | typeof import('../kernel32/vfs.js').NO_ROOM | null>} [withFile]
+ *     `use` on a file read into the process (`vfs.js` withFile); null for none
  */
 
 /**
@@ -142,9 +147,15 @@ export function createDsetupFunctions(host){
                 host.guest.setText(to, '', wide);
             }
             const copy = host.brought?.() ?? null;
-            const library = copy === null ? null
-                : await host.readFile?.(copy.replace(/[^\\/]*$/, 'dsetup32.dll')) ?? null;
-            const bytes = library && licenceIn(library, language & 0xffff);
+            // The library read into the process, as LoadLibraryEx reads it for
+            // its resource; the licence's own copy kept, the library let go.
+            const bytes = copy === null ? null
+                : await host.withFile?.(copy.replace(/[^\\/]*$/, 'dsetup32.dll'),
+                    library=>licenceIn(library, language & 0xffff)?.slice() ?? null) ?? null;
+            if (bytes === NO_ROOM)
+            {
+                return fail(ERROR_NOT_ENOUGH_MEMORY);
+            }
             if (!bytes)
             {
                 return fail(ERROR_RESOURCE_NAME_NOT_FOUND);

@@ -22,7 +22,6 @@
 import { INSTALLSTATE } from './session.js';
 import { squashGuid, valueText } from './registration.js';
 import { decodeShellLink } from '../common/shell-link.js';
-import { createMd5 } from '../crypto/digest.js';
 import { formatGuid } from '../../../system/guid.js';
 import { REG_EXPAND_SZ, REG_SZ } from '../advapi32/registry.js';
 import { encodeAnsi } from '../kernel32/locale.js';
@@ -162,6 +161,8 @@ export function decomposeDescriptor(descriptor){
  *     nothing (an empty one) among them.
  * @property {(path: string) => Promise<Uint8Array | null>} readPath
  *     The bytes of the file a program's path names, or null.
+ * @property {(path: string) => Promise<Uint8Array | null>} hashPath
+ *     The MD5 of the file a program's path names, digested as it is read, or null.
  * @property {(wide: boolean) => (address: number) => string | null} reader
  * @property {(wide: boolean, text: string, buffer: number, size: number) => number} answerString
  * @property {(wide: boolean, text: string, buffer: number) => void} putFixed
@@ -170,7 +171,6 @@ export function decomposeDescriptor(descriptor){
  * @property {(address: number, value: number) => void} writeU32
  * @property {import('../common/guest.js').Guest} guest  the process's memory, at its width
  * @property {(handle: number, kind: string) => any} get
- * @property {(path: string) => Promise<Uint8Array | null>} readFile
  * @property {(path: string) => Promise<{ compound: any } | null>} openPackage
  *     A package's compound file, or null for a file that is not one.
  * @property {(productCode: string | null, request: string) => Promise<number>} maintain
@@ -780,14 +780,12 @@ export function createProductFunctions(context){
             {
                 return ERROR_PATH_NOT_FOUND;
             }
-            const bytes = await context.readPath(name);
-            if (!bytes)
+            const digest = await context.hashPath(name);
+            if (!digest)
             {
                 return ERROR_FILE_NOT_FOUND;
             }
-            const md5 = createMd5();
-            md5.update(bytes);
-            context.guest.setBytes(hash + 4, md5.digest());
+            context.guest.setBytes(hash + 4, digest);
             return ERROR_SUCCESS;
         }),
         ...both('MsiGetFileSignatureInformation', 20, wide=>([path, flags, certificate])=>{

@@ -17,7 +17,7 @@
 
 import assert from 'node:assert/strict';
 import { createCrypt32Functions } from './functions.js';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, piecesVolume } from '../common/guest.fixture.js';
 /** @param {string[]} lines */
 const der = lines=>Uint8Array.from(atob(lines.join('')), ch=>ch.charCodeAt(0));
 
@@ -95,7 +95,7 @@ export const NOW = Date.UTC(2030, 0, 1);
 export function setup({ roots = [ROOT], files = {}, pointerSize = 4, at: base = 0 } = {}){
     /** @type {string[]} */
     const divergences = [];
-    const bytes = new Uint8Array(0x100000);
+    const bytes = new Uint8Array(0x400000);
     const view = new DataView(bytes.buffer);
     /** @type {number[]} */
     const errors = [];
@@ -104,12 +104,18 @@ export function setup({ roots = [ROOT], files = {}, pointerSize = 4, at: base = 
     const guest = guestOver(bytes, pointerSize, [], 0, base);
     let next = base + 0x10000;
     // Above 0x10000, where an LPCSTR is a pointer rather than a number.
-    let scratch = base + 0xa0000;
+    let scratch = base + 0x380000;
+    /** Whether LocalAlloc finds room, for a call that must fail without it. */
+    const room = { left: true };
     const fns = /** @type {Record<string, { handler: (args: number[]) => number }>} */ (
         /** @type {unknown} */ (createCrypt32Functions({
             guest,
             setLastError: code=>errors.push(code >>> 0),
             localAlloc: size=>{
+                if (!room.left)
+                {
+                    return 0;
+                }
                 const at = next;
                 next += (size + 15) & ~15;
                 guest.fill(at, 0, size);
@@ -122,7 +128,7 @@ export function setup({ roots = [ROOT], files = {}, pointerSize = 4, at: base = 
             },
             now: ()=>NOW,
             trustedRoots: ()=>roots,
-            readFile: path=>files[path] ?? null,
+            files: /** @type {any} */ (piecesVolume(files)),
             divergence: (api, detail)=>divergences.push(`${api}: ${detail}`),
         })));
     /** @param {Uint8Array | string} data */
@@ -222,5 +228,5 @@ export function setup({ roots = [ROOT], files = {}, pointerSize = 4, at: base = 
             element: guest.i32(status + 12) };
     };
     return { bytes, view, guest, u32, call, create, chain, policy, put, wide, out, errors, live,
-        divergences };
+        divergences, room };
 }

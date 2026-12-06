@@ -24,7 +24,7 @@ import {
 } from '../advapi32/registry.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import {
-    ERROR_SUCCESS, installing, readFile, removing, schedule, writeFile,
+    ERROR_SUCCESS, copyFile, installing, readFile, removing, schedule,
 } from './steps.js';
 import { removeKeyTree, squashGuid } from './registration.js';
 import { parseGuid } from '../../../system/guid.js';
@@ -451,8 +451,7 @@ async function moveFiles(engine){
                 }
                 const source = `${from}${entry.name}`;
                 const target = `${to}${single && rename ? rename : entry.name}`;
-                const bytes = await readFile(host.files, source);
-                if (bytes && writeFile(host.files, target, bytes) && move)
+                if (await copyFile(host.files, source, target) && move)
                 {
                     host.files.remove(source);
                 }

@@ -34,6 +34,7 @@ import { formatRecord } from './format.js';
 import { INSTALLSTATE, createSession, parseCommandLine } from './session.js';
 import { PID_TYPES, VT, readSummary } from './summary.js';
 import { INSTALLMESSAGE, doAction, readFile, runSequence, writeFile } from './actions.js';
+import { copyFile, fileMd5 } from './steps.js';
 import {
     ERROR_INSTALL_TRANSFORM_FAILURE, applyTransform, applyTransformList, createTransformSummary,
     generateTransform, writeSummaryStream,
@@ -1154,8 +1155,8 @@ export function createMsiFunctions(host){
      * @param {string} path @param {string} folder @param {string} extension
      */
     const keepCopy = async(path, folder, extension)=>{
-        const bytes = await readPath(path);
-        if (!bytes)
+        const full = resolvePath(path);
+        if (full === null || !host.files.stat(full))
         {
             return null;
         }
@@ -1165,7 +1166,7 @@ export function createMsiFunctions(host){
         }
         const name = `${folder.replace(/\\$/, '')}\\`
             + `${Math.floor(Math.random() * 0x100000000).toString(16)}${extension}`;
-        return writeFile(host.files, name, bytes) ? name : null;
+        return await copyFile(host.files, full, name) ? name : null;
     };
 
     /**
@@ -1746,7 +1747,10 @@ export function createMsiFunctions(host){
             registration, hive: host.hive, files: host.files, fullPath: host.fullPath, reader,
             statPath, readPath, answerString, putFixed, readU32, writeU32, get,
             guest,
-            readFile: path=>readFile(host.files, path),
+            hashPath: async path=>{
+                const full = resolvePath(path);
+                return full === null ? null : fileMd5(host.files, full);
+            },
             openPackage: async path=>{
                 const db = await loadDatabase(path);
                 return db ? { compound: db.compound } : null;

@@ -30,7 +30,8 @@ import { E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, S_OK, createKit } from './kit.j
 import { createInfos } from './info.js';
 import { wholeAddress } from '../common/pointers.js';
 import { statstgLayout } from '../common/statstg.js';
-import { keepBlock, keepBytes } from '../common/kept.js';
+import { keepBlock } from '../common/kept.js';
+import { NO_ROOM, readIntoHeap, withBytes, withFile } from '../kernel32/vfs.js';
 
 /** @typedef {import('./sources.js').Source} Source */
 /** @typedef {import('../ole32/objects.js').ComObject} ComObject */
@@ -824,10 +825,16 @@ export function createCodecs(host){
         },
     });
 
-    /** @param {Uint8Array} data @returns {StreamBody} */
-    const bytesBody = data=>({
-        size: async()=>data.length,
-        read: async(_, at, count)=>data.slice(at, at + count),
+    /**
+     * A file of the volume, held open and read where it lies a Read at a
+     * time, as a file stream reads it.
+     *
+     * @param {any} node @param {number} size @returns {StreamBody}
+     */
+    const fileBody = (node, size)=>({
+        size: async()=>size,
+        read: async(_, at, count)=>(at >= size ? new Uint8Array(0)
+            : host.files.read(node, at, Math.min(count, size - at))),
         write: async()=>{
             throw new CodecError(STG_E_ACCESSDENIED, 'a file stream opened for reading');
         },
@@ -843,11 +850,15 @@ export function createCodecs(host){
     });
 
     /**
-     * Every byte of a stream of ours or of the program's.
+     * `use` on every byte of a stream of ours or of the program's, read into
+     * a block of the program's heap, as WIC reads a stream it decodes, and
+     * freed once `use` is done. No room is E_OUTOFMEMORY.
      *
-     * @param {number} pointer @param {unknown} caller
+     * @template T
+     * @param {number} pointer @param {unknown} caller @param {(bytes: Uint8Array) => T} use
+     * @returns {Promise<T>}
      */
-    const streamBytes = async(pointer, caller)=>{
+    const withStreamBytes = async(pointer, caller, use)=>{
         const object = ours(pointer);
         if (object?.state && 'body' in object.state && !object.state.body)
         {
@@ -855,28 +866,32 @@ export function createCodecs(host){
         }
         /** @type {StreamBody} */
         const body = object?.state?.body ?? guestStreamBody(pointer);
-        /** @type {Uint8Array[]} */
-        const parts = [];
-        let total = 0;
-        for (;;)
+        const size = await body.size(caller);
+        const block = host.heap.allocate(Math.max(1, size));
+        if (block === 0)
         {
-            const part = await body.read(caller, total, READ_CHUNK);
-            parts.push(part);
-            total += part.length;
-            if (part.length < READ_CHUNK)
+            throw new CodecError(E_OUTOFMEMORY, 'no room in the heap for a stream');
+        }
+        try
+        {
+            let total = 0;
+            while (total < size)
             {
-                break;
+                const part = await body.read(caller, total, Math.min(READ_CHUNK, size - total));
+                if (part.length === 0)
+                {
+                    break;
+                }
+                guest.setBytes(block + total, part);
+                total += part.length;
             }
+            await body.rewind?.(caller);
+            return use(guest.view(block, total));
         }
-        await body.rewind?.(caller);
-        const out = new Uint8Array(total);
-        let at = 0;
-        for (const part of parts)
+        finally
         {
-            out.set(part, at);
-            at += part.length;
+            host.heap.free(block);
         }
-        return out;
     };
 
     /**
@@ -897,6 +912,15 @@ export function createCodecs(host){
         const state = { body: null, position: 0, kind: '', inner: 0 };
         /** @type {Held[]} */
         const held = [];
+        /** The file a stream over one holds open until the stream goes. @type {any} */
+        let opened = null;
+        const closeFile = ()=>{
+            if (opened)
+            {
+                host.files.close(opened);
+                opened = null;
+            }
+        };
         const live = ()=>{
             if (!state.body)
             {
@@ -1043,12 +1067,18 @@ export function createCodecs(host){
                     diverge('IWICStream::InitializeFromFilename', 'a file opened for writing');
                     return E_NOTIMPL;
                 }
-                const data = await host.readFile(guest.wstr(name, 260 * 2));
-                if (!data)
+                if (state.body)
+                {
+                    return WINCODEC.WRONGSTATE;
+                }
+                const path = guest.wstr(name, 260 * 2);
+                const entry = host.files.stat(path);
+                opened = entry && !entry.isDirectory ? host.files.open(path, { read: true }) : null;
+                if (!entry || !opened)
                 {
                     return ERROR_FILE_NOT_FOUND;
                 }
-                return start('file', bytesBody(data));
+                return start('file', fileBody(opened, entry.size));
             },
             InitializeFromMemory: (object, [buffer, size])=>{
                 if (buffer === 0)
@@ -1076,7 +1106,16 @@ export function createCodecs(host){
         }, { held,
             get body(){
                 return state.body;
-            } }, holding(held));
+            } }, (({ lastRelease, destroy })=>({
+            lastRelease: ()=>{
+                closeFile();
+                return lastRelease();
+            },
+            destroy: ()=>{
+                closeFile();
+                destroy();
+            },
+        }))(holding(held)));
     };
 
     /** @param {ComObject} object @returns {Held[]} */
@@ -1125,19 +1164,20 @@ export function createCodecs(host){
                 // A decoder asked once is spent: Initialize after answers
                 // WRONGSTATE (Wine's bmpformat test).
                 state.queried = true;
-                const bytes = await streamBytes(stream, thread());
-                let capability = 0;
-                try
-                {
-                    decode(bytes);
-                    capability = WICBitmapDecoderCapabilityCanDecodeAllImages;
-                }
-                catch (e){
-                    if (!(e instanceof CodecError))
+                const capability = await withStreamBytes(stream, thread(), bytes=>{
+                    try
                     {
-                        throw e;
+                        decode(bytes);
+                        return WICBitmapDecoderCapabilityCanDecodeAllImages;
                     }
-                }
+                    catch (e){
+                        if (!(e instanceof CodecError))
+                        {
+                            throw e;
+                        }
+                        return 0;
+                    }
+                });
                 guest.set32(out, capability);
                 return S_OK;
             },
@@ -1151,7 +1191,7 @@ export function createCodecs(host){
                     return WINCODEC.WRONGSTATE;
                 }
                 const caller = thread();
-                state.image = decode(await streamBytes(stream, caller));
+                state.image = await withStreamBytes(stream, caller, decode);
                 await hold(held, stream, caller);
                 return S_OK;
             },
@@ -1344,17 +1384,17 @@ export function createCodecs(host){
                 {
                     return E_INVALIDARG;
                 }
-                const data = await host.readFile(guest.wstr(name, 260 * 2));
-                if (!data)
+                const block = await readIntoHeap(host.files, { heap: host.heap, guest },
+                    guest.wstr(name, 260 * 2));
+                if (!block)
                 {
                     return ERROR_FILE_NOT_FOUND;
                 }
-                const at = keepBytes(guest, host.heap.allocate, data);
-                if (at === 0)
+                if (block === NO_ROOM)
                 {
                     return E_OUTOFMEMORY;
                 }
-                setProfile(at, data.length);
+                setProfile(block.at, block.size);
                 return S_OK;
             },
             InitializeFromMemory: (object, [buffer, size])=>{
@@ -1454,12 +1494,11 @@ export function createCodecs(host){
                 return E_INVALIDARG;
             }
             guest.setPtr(out, 0);
-            const data = await host.readFile(guest.wstr(name, 260 * 2));
-            if (!data)
-            {
-                return ERROR_FILE_NOT_FOUND;
-            }
-            return hand(decoderFor(data), 'IWICBitmapDecoder', out);
+            // Decoded where the file was read into the process; the decoder keeps nothing of it.
+            const decoder = await withFile(host.files, { heap: host.heap, guest },
+                guest.wstr(name, 260 * 2), decoderFor);
+            return decoder === null ? ERROR_FILE_NOT_FOUND : decoder === NO_ROOM ? E_OUTOFMEMORY
+                : hand(decoder, 'IWICBitmapDecoder', out);
         },
         CreateDecoderFromStream: async(object, [stream, vendor, options, out])=>{
             void vendor;
@@ -1470,7 +1509,7 @@ export function createCodecs(host){
             }
             guest.setPtr(out, 0);
             const caller = thread();
-            const decoder = decoderFor(await streamBytes(stream, caller));
+            const decoder = await withStreamBytes(stream, caller, decoderFor);
             await hold(decoder.state.held, stream, caller);
             return hand(decoder, 'IWICBitmapDecoder', out);
         },
@@ -1482,17 +1521,17 @@ export function createCodecs(host){
                 return E_INVALIDARG;
             }
             guest.setPtr(out, 0);
-            if (!host.readHandle)
+            if (!host.fileOf)
             {
                 diverge('IWICImagingFactory::CreateDecoderFromFileHandle', 'not provided');
                 return E_NOTIMPL;
             }
-            const data = await host.readHandle(handle);
-            if (!data)
-            {
-                return E_INVALIDARG;
-            }
-            return hand(decoderFor(data), 'IWICBitmapDecoder', out);
+            const file = host.fileOf(handle);
+            const entry = file ? host.files.stat(file.path) : null;
+            const decoder = file && entry ? await withBytes(host.files, { heap: host.heap, guest },
+                file.node, 0, entry.size, decoderFor) : null;
+            return decoder === null ? E_INVALIDARG : decoder === NO_ROOM ? E_OUTOFMEMORY
+                : hand(decoder, 'IWICBitmapDecoder', out);
         },
         CreateComponentInfo: (object, [clsid, out])=>{
             if (clsid === 0 || out === 0)

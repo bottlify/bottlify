@@ -243,6 +243,50 @@ export function withBytes(files, memory, node, offset, length, use){
  */
 
 /**
+ * The file `path` names opened for reading, or null where there is none to
+ * read (none, a directory, one that would not open).
+ *
+ * @param {NamedFiles} files @param {string} path
+ */
+const openNamed = (files, path)=>{
+    const entry = files.stat(path);
+    const node = entry && !entry.isDirectory ? files.open(path, { read: true }) : null;
+    return entry && node ? { node, size: entry.size } : null;
+};
+
+/**
+ * `read` on a file `openNamed` opened, closed once what `read` answers
+ * settles, at once where it answers at once.
+ *
+ * @template T
+ * @param {NamedFiles} files @param {string} path
+ * @param {(node: any, size: number) => T | Promise<T>} read
+ * @returns {T | Promise<T> | null}
+ */
+const readNamed = (files, path, read)=>{
+    const opened = openNamed(files, path);
+    if (!opened)
+    {
+        return null;
+    }
+    let answer;
+    try
+    {
+        answer = read(opened.node, opened.size);
+    }
+    catch (e){
+        files.close(opened.node);
+        throw e;
+    }
+    if (!(answer instanceof Promise))
+    {
+        files.close(opened.node);
+        return answer;
+    }
+    return answer.finally(()=>files.close(opened.node));
+};
+
+/**
  * `withBytes` over the whole of a file named by `path`, or its first
  * `length` bytes: `use`'s answer, NO_ROOM, a promise of either, or null
  * where there is no file there to read (none, a directory, one that would
@@ -254,27 +298,50 @@ export function withBytes(files, memory, node, offset, length, use){
  * @returns {T | typeof NO_ROOM | null | Promise<T | typeof NO_ROOM>}
  */
 export function withFile(files, memory, path, use, length = Infinity){
-    const entry = files.stat(path);
-    const node = entry && !entry.isDirectory ? files.open(path, { read: true }) : null;
-    if (!entry || !node)
-    {
-        return null;
-    }
-    let used;
-    try
-    {
-        used = withBytes(files, memory, node, 0, Math.min(length, entry.size), use);
-    }
-    catch (e){
-        files.close(node);
-        throw e;
-    }
-    if (!(used instanceof Promise))
-    {
-        files.close(node);
-        return used;
-    }
-    return used.finally(()=>files.close(node));
+    return readNamed(files, path, (node, size)=>withBytes(files, memory, node, 0,
+        Math.min(length, size), use));
+}
+
+/**
+ * `readInOrder` over the whole of a file named by `path`, as Windows reads a
+ * file it copies, digests or decodes as it goes: no copy of the file
+ * anywhere. Its size, a promise of it, or null where there is no file there
+ * to read.
+ *
+ * @param {NamedFiles} files @param {string} path @param {(bytes: Uint8Array) => void} take
+ * @returns {number | Promise<number> | null}
+ */
+export function streamFile(files, path, take){
+    return readNamed(files, path, (node, size)=>readInOrder(files, node, 0, size, take));
+}
+
+/**
+ * A file named by `path` read whole into a block of the program's heap the
+ * caller then owns and frees, as Windows keeps a file an object holds for as
+ * long as it lives (a colour profile, a font file): the block's address and
+ * the count read, NO_ROOM, or null where there is no file there to read.
+ *
+ * @param {NamedFiles} files @param {ProgramMemory} memory @param {string} path
+ * @returns {Promise<{ at: number, size: number } | typeof NO_ROOM | null>}
+ */
+export async function readIntoHeap(files, memory, path){
+    const { heap, guest } = memory;
+    return readNamed(files, path, async(node, size)=>{
+        const at = heap.allocate(Math.max(1, size));
+        if (at === 0)
+        {
+            return NO_ROOM;
+        }
+        try
+        {
+            return { at, size: await files.readInto(node, 0, size,
+                (bytes, offset)=>guest.setBytes(at + offset, bytes)) };
+        }
+        catch (e){
+            heap.free(at);
+            throw e;
+        }
+    });
 }
 
 /**
@@ -290,32 +357,18 @@ export function withFile(files, memory, path, use, length = Infinity){
  * @returns {Promise<T | typeof NO_ROOM | null>}
  */
 export async function withHeldFile(files, memory, path, use){
-    const entry = files.stat(path);
-    const node = entry && !entry.isDirectory ? files.open(path, { read: true }) : null;
-    if (!entry || !node)
+    const block = await readIntoHeap(files, memory, path);
+    if (block === null || block === NO_ROOM)
     {
-        return null;
+        return block;
     }
-    const { heap, guest } = memory;
-    const block = entry.size === 0 ? 0 : heap.allocate(entry.size);
     try
     {
-        if (entry.size > 0 && block === 0)
-        {
-            return NO_ROOM;
-        }
-        const count = await files.readInto(node, 0, entry.size,
-            (/** @type {Uint8Array} */ bytes, /** @type {number} */ at)=>
-                guest.setBytes(block + at, bytes));
-        return await use(block === 0 ? new Uint8Array(0) : guest.view(block, count));
+        return await use(memory.guest.view(block.at, block.size));
     }
     finally
     {
-        files.close(node);
-        if (block !== 0)
-        {
-            heap.free(block);
-        }
+        memory.heap.free(block.at);
     }
 }
 

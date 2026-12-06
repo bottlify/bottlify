@@ -28,6 +28,7 @@ import { FONT_STYLE, SIMULATION, familiesOf, localized, matching, readFace } fro
 import { FontFormatError, analyzeFile, tagText } from './sfnt.js';
 import { GLYPH_COUNT, SYSTEM_FAMILIES, UNITS_PER_EM, createSystemFace } from './system.js';
 import { wholeAddress } from '../common/pointers.js';
+import { NO_ROOM } from '../kernel32/vfs.js';
 
 const S_OK = 0;
 const E_NOTIMPL = 0x80004001 | 0;
@@ -155,6 +156,17 @@ export function createDwriteFunctions(host){
 
     /** Guest copies of files and tables, kept while a face or stream lives. @type {Map<Uint8Array, number>} */
     const guestCopies = new Map();
+    /**
+     * A file's bytes where they lie in the heap, known to `inGuest` by their
+     * place, so a fragment of them is handed out with no copy.
+     *
+     * @param {number} at @param {number} size
+     */
+    const inHeap = (at, size)=>{
+        const bytes = guest.view(at, size);
+        guestCopies.set(bytes, at);
+        return bytes;
+    };
     /** @param {Uint8Array} bytes */
     const inGuest = bytes=>{
         let at = guestCopies.get(bytes);
@@ -272,10 +284,15 @@ export function createDwriteFunctions(host){
             {
                 return null;
             }
-            // A copy: the stream's fragment is released, guest code running, before it is used.
-            const bytes = guest.snapshot(guest.ptr(out), size);
+            // A copy in the heap: the stream's fragment is released, guest code
+            // running, before it is used.
+            const at = host.heap.allocate(Math.max(1, size));
+            if (at !== 0)
+            {
+                guest.setBytes(at, guest.view(guest.ptr(out), size));
+            }
             await method(thread, stream, 4, [guest.ptr(out + 8)]);
-            return bytes;
+            return at === 0 ? null : inHeap(at, size);
         }
         finally
         {
@@ -306,7 +323,16 @@ export function createDwriteFunctions(host){
         }
         else if (file.loader === 0)
         {
-            file.bytes = await host.readFile(/** @type {string} */ (file.path)) ?? null;
+            // Read into the process, where a fragment of it is handed out from.
+            const block = await host.readIntoHeap(/** @type {string} */ (file.path));
+            if (block === NO_ROOM)
+            {
+                failures.set(file, E_OUTOFMEMORY);
+            }
+            else if (block)
+            {
+                file.bytes = inHeap(block.at, block.size);
+            }
         }
         else
         {
@@ -1515,7 +1541,9 @@ export function createDwriteFunctions(host){
             }
             const path = guest.wstr(pathAt, 520);
             // A file named with its last write need not exist yet.
-            if ((timeAt >>> 0) === 0 && !systemFace(path) && !(await host.readFile(path)))
+            // A file there has a last write; one not there, none.
+            if ((timeAt >>> 0) === 0 && !systemFace(path)
+                && (host.modified?.(path) ?? null) === null)
             {
                 return DWRITE_E_FILENOTFOUND;
             }

@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, readIntoPieces } from '../common/guest.fixture.js';
 import { createVersionFunctions, systemVersionResource } from './functions.js';
 import { WINDOWS_VERSIONS } from '../kernel32/versions.js';
 import { HKEY_LOCAL_MACHINE, createHive } from '../advapi32/registry.js';
@@ -446,11 +446,18 @@ function fakeFiles(){
         },
         /** @param {{ path: string }} handle @param {number} offset @param {number} length */
         read(handle, offset, length){
+            assert.ok(length <= 0x10000, `a read of ${length} bytes: the file read whole`);
             return /** @type {any} */ (nodes.get(handle.path)).slice(offset, offset + length);
         },
+        readInto: readIntoPieces((/** @type {{ path: string }} */ handle)=>
+            /** @type {Uint8Array} */ (nodes.get(handle.path))),
         /** @param {{ path: string }} handle @param {number} offset @param {Uint8Array} bytes */
         write(handle, offset, bytes){
-            nodes.set(handle.path, bytes.slice());
+            const held = /** @type {Uint8Array} */ (nodes.get(handle.path));
+            const grown = new Uint8Array(Math.max(held.length, offset + bytes.length));
+            grown.set(held);
+            grown.set(bytes, offset);
+            nodes.set(handle.path, grown);
             return bytes.length;
         },
         close(){},
@@ -615,6 +622,21 @@ test('VerInstallFileA expands a compressed source into the destination directory
     assert.equal(version.VerInstallFileA.handler([0, 0, 0, 0, 0, 0, TMP, TMPLEN]), 0x10000);
     assert.equal(version.VerInstallFileA.handler([0, 0x10, 0, 0, 0, 0, TMP, TMPLEN]), 0x10000);
     assert.equal(memory[TMP], 0, 'and no temp file was named');
+
+    // Past a mebibyte, held in pieces: expanded as it is read, written as it expands.
+    const data = Uint8Array.from({ length: (1 << 20) + 5 }, (_, at)=>at * 13 & 0xff);
+    const body = [];
+    for (let at = 0; at < data.length; at += 8)
+    {
+        body.push(0xff, ...data.subarray(at, at + 8));
+    }
+    files.nodes.set('C:\\TEMP\\large.TMP', Uint8Array.from([
+        0x53, 0x5a, 0x44, 0x44, 0x88, 0xf0, 0x27, 0x33, 0x41, 0, data.length & 0xff,
+        data.length >>> 8 & 0xff, data.length >>> 16 & 0xff, 0, ...body,
+    ]));
+    put(0x10, 'large.TMP');
+    assert.equal(version.VerInstallFileA.handler([0, 0x10, 0x30, 0x50, 0x80, 0, TMP, TMPLEN]), 0);
+    assert.deepEqual(files.nodes.get('C:\\TEMP\\isp2.TMP\\Setup.dll'), data);
 });
 
 test('VerInstallFileA keeps a newer file already in place and says so, unless forced', ()=>{

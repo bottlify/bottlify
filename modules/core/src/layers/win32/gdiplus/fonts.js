@@ -21,6 +21,7 @@ import { FACES, FF_MODERN, FF_ROMAN, designCell, faceNamed, fontFamilies }
     from '../gdi32/faces.js';
 import { bitsFloat } from '../../../system/floats.js';
 import { signed } from '../../../system/signature.js';
+import { NO_ROOM } from '../kernel32/vfs.js';
 
 /** GpStatus (gdiplustypes.h). */
 const Ok = 0;
@@ -101,7 +102,9 @@ const outlineFace = name=>{
  * @property {(bytes: number) => number} allocate  zero when none is left
  * @property {(address: number) => void} free
  * @property {(name: string, args: number[]) => number} [gdi32]
- * @property {(path: string) => Promise<Uint8Array | null> | Uint8Array | null} [readFile]
+ * @property {<T>(path: string, use: (bytes: Uint8Array) => T) =>
+ *     T | typeof NO_ROOM | null | Promise<T | typeof NO_ROOM | null>} [withFile]
+ *     `use` on a file of the volume read into the process (`vfs.js` withFile); null for none
  */
 
 /**
@@ -652,13 +655,17 @@ export function createFontFunctions({ host, handle, isGraphics }){
             /** @param {number[]} args */
             handler: async([collection, name])=>{
                 const held = collections.get(collection);
-                if (!held || held.installed || !name || !host.readFile)
+                if (!held || held.installed || !name || !host.withFile)
                 {
                     return InvalidParameter;
                 }
-                const bytes = await host.readFile(guest.wstr(name, NAME_BYTES));
-                const added = bytes ? fontFamilies(bytes) : [];
-                if (added.length === 0)
+                // The names are all the collection keeps: the file is read in place and let go.
+                const added = await host.withFile(guest.wstr(name, NAME_BYTES), fontFamilies);
+                if (added === NO_ROOM)
+                {
+                    return OutOfMemory;
+                }
+                if (!added || added.length === 0)
                 {
                     return 10;
                 }

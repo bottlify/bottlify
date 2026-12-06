@@ -4,7 +4,8 @@
  * See LICENSE for details
  */
 
-import { expand } from '../lz32/expand.js';
+import { createExpander } from '../lz32/expand.js';
+import { readInOrder } from '../kernel32/vfs.js';
 import { windowsVersion } from '../kernel32/versions.js';
 import { DIRECTX_VERSION } from '../advapi32/registry.js';
 import { encodeAnsi } from '../kernel32/locale.js';
@@ -809,39 +810,55 @@ export function createVersionFunctions(host){
                     {
                         return VIF_CANNOTREADSRC;
                     }
-                    const raw = files.read(input, 0, stat.size);
-                    files.close(input);
-                    // A temp file the installer copied in is always resident, so
-                    // a promise here would be a source on a bundle -- which
-                    // VerInstallFile is never asked to expand. Refuse rather than
-                    // guess at a partial read.
-                    if (typeof (/** @type {any} */ (raw))?.then === 'function')
-                    {
-                        return VIF_CANNOTREADSRC;
-                    }
-                    const expanded = expand(/** @type {Uint8Array} */ (raw));
-
                     const output = files.open(destination,
                         { write: true, create: true, truncate: true });
                     if (!output)
                     {
+                        files.close(input);
                         return VIF_CANNOTCREATE;
                     }
-                    files.write(output, 0, expanded);
-                    files.close(output);
-
-                    // The temp-file out-parameters name no temp file, because
-                    // none was left: an empty string and a length of zero, which
-                    // is what a caller reads when the install completed on its own.
-                    if (tmpFile !== 0)
+                    // Expanded as it is read and written as it expands, as
+                    // LZCopy does: no copy of the file whole anywhere.
+                    let written = 0;
+                    const expander = createExpander(piece=>{
+                        files.write(output, written, piece);
+                        written += piece.length;
+                    });
+                    const done = ()=>{
+                        files.close(input);
+                        files.close(output);
+                    };
+                    const installed = ()=>{
+                        expander.end();
+                        done();
+                        // The temp-file out-parameters name no temp file, because
+                        // none was left: an empty string and a length of zero, which
+                        // is what a caller reads when the install completed on its own.
+                        if (tmpFile !== 0)
+                        {
+                            guest.set8(tmpFile, 0);
+                        }
+                        if (tmpLen !== 0)
+                        {
+                            guest.set32(tmpLen, 0);
+                        }
+                        return 0;
+                    };
+                    let read;
+                    try
                     {
-                        guest.set8(tmpFile, 0);
+                        read = readInOrder(files, input, 0, stat.size,
+                            bytes=>expander.push(bytes));
                     }
-                    if (tmpLen !== 0)
-                    {
-                        guest.set32(tmpLen, 0);
+                    catch (e){
+                        done();
+                        throw e;
                     }
-                    return 0;
+                    return typeof read === 'number' ? installed()
+                        : read.then(installed, e=>{
+                            done();
+                            throw e;
+                        });
                 };
                 if (!files.stat(destination)?.exists
                     || ((flags >>> 0) & VIFF_FORCEINSTALL) !== 0)

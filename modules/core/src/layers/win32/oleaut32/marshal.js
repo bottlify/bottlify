@@ -40,6 +40,7 @@ import {
 import { STDOLE_GUID, STDOLE_TYPES, parseTypeLibrary } from './sltg.js';
 import { parsePe, rvaToFileOffset } from '../../loader/internal/pe.js';
 import { findResource } from '../../loader/internal/resources.js';
+import { NO_ROOM } from '../kernel32/vfs.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { safeArrayLayout } from '../common/safearray.js';
 import { DISPPARAMS as DISPPARAMS_LAYOUT, VARIANT as VARIANT_LAYOUT } from '../common/variant.js';
@@ -749,7 +750,10 @@ export function describeType(library, type){
  * @property {{ root: (id: number) => any, open: (key: any, path: string) => any,
  *     getValue: (key: any, name: string) => { data: Uint8Array } | null,
  *     subkeys?: (key: any) => string[] }} [hive]
- * @property {(path: string) => Uint8Array | Promise<Uint8Array> | null} readFile
+ * @property {<T>(path: string, use: (bytes: Uint8Array) => T) => T
+ *     | typeof import('../kernel32/vfs.js').NO_ROOM | null
+ *     | Promise<T | typeof import('../kernel32/vfs.js').NO_ROOM | null>} withFile
+ *     `use` on a file read into the process (`vfs.js` withFile); null for none
  * @property {4 | 8} [pointerSize]  8 in a 64-bit process, which loads a library
  *           registered for 64-bit Windows (`win64`) before one for 32-bit (`win32`).
  */
@@ -788,31 +792,31 @@ export function createInterfaceCatalog(host){
         {
             return cached;
         }
+        /**
+         * The library in a file, read into the process as LoadTypeLib maps
+         * it: a .tlb whole, or an image's TYPELIB resource `index`. The
+         * library keeps nothing of the bytes.
+         *
+         * @param {number} index @returns {(bytes: Uint8Array) => any}
+         */
+        const parsed = index=>bytes=>{
+            if (bytes[0] !== 0x4d || bytes[1] !== 0x5a)
+            {
+                return parseTypeLibrary(bytes);
+            }
+            const image = parsePe(bytes, { wide: true });
+            const found = findResource(bytes, image, 'TYPELIB', index);
+            const at = found ? rvaToFileOffset(image, found.rva) : 0;
+            return found ? parseTypeLibrary(bytes.subarray(at, at + found.size)) : null;
+        };
         const loading = (async()=>{
             const indexed = /^(.*)\\(\d+)$/.exec(file);
-            let bytes = await host.readFile(file);
-            let index = 1;
-            if (!bytes && indexed)
+            let made = await host.withFile(file, parsed(1));
+            if (made === null && indexed)
             {
-                bytes = await host.readFile(indexed[1]);
-                index = Number(indexed[2]);
+                made = await host.withFile(indexed[1], parsed(Number(indexed[2])));
             }
-            if (!bytes)
-            {
-                return null;
-            }
-            if (bytes[0] === 0x4d && bytes[1] === 0x5a)
-            {
-                const image = parsePe(bytes, { wide: true });
-                const found = findResource(bytes, image, 'TYPELIB', index);
-                if (!found)
-                {
-                    return null;
-                }
-                const at = rvaToFileOffset(image, found.rva);
-                bytes = bytes.subarray(at, at + found.size);
-            }
-            return parseTypeLibrary(bytes);
+            return made === NO_ROOM ? null : made;
         })().catch(()=>null);
         libraries.set(file.toLowerCase(), loading);
         return loading;

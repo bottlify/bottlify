@@ -19,7 +19,8 @@ import {
     SIZE,
     TEXTMETRICA,
 } from './structs.js';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, heapOver, NO_HEAP, piecesVolume } from '../common/guest.fixture.js';
+import { withHeldFile } from '../kernel32/vfs.js';
 import { argBytesOf } from '../../../system/signature.js';
 
 /** Guest addresses the fixtures use, far enough apart that nothing overlaps. */
@@ -1879,18 +1880,28 @@ test('a font file a program adds is read, drawn, counted and named', async()=>{
     const context = setup();
     /** @type {string[]} */
     const drawn = [];
-    const files = new Map([
-        ['C:\\GAME\\TITLE.TTF', fontWithNames([[3, 0x409, 'Trajan Pro']])],
-        ['C:\\WINDOWS\\FONTS\\SHARED.TTF', fontWithNames([[3, 0x409, 'Shared Sans']])],
-        ['C:\\GAME\\README.TXT', new TextEncoder().encode('not a font')],
-    ]);
+    // Past a mebibyte, so the volume holds it in pieces: read into the
+    // process's heap, held while the engine loads it, then freed.
+    const title = new Uint8Array((1 << 20) + 100);
+    title.set(fontWithNames([[3, 0x409, 'Trajan Pro']]));
+    const volume = piecesVolume({
+        'C:\\GAME\\TITLE.TTF': title,
+        'C:\\WINDOWS\\FONTS\\SHARED.TTF': fontWithNames([[3, 0x409, 'Shared Sans']]),
+        'C:\\GAME\\README.TXT': new TextEncoder().encode('not a font'),
+    });
+    const fileMemory = new Uint8Array(4 << 20);
+    const heap = heapOver(1 << 20, 4 << 20);
+    const room = { left: true };
     const fns = createGdiFunctions({
         guest: context.memory.guest,
         handles: context.handles,
         surfaces: context.surfaces,
-        readFile: async path=>files.get(path.toUpperCase()) ?? null,
+        withHeldFile: (path, use)=>withHeldFile(volume, { heap: room.left ? heap : NO_HEAP,
+            guest: guestOver(fileMemory) }, path, use),
         fullPath: path=>(/[\\:]/.test(path) ? path : `C:\\GAME\\${path}`),
-        graphics: { addFont: async family=>{
+        graphics: { addFont: async(family, bytes)=>{
+            assert.equal(bytes.buffer, fileMemory.buffer, 'the engine is handed the heap block');
+            assert.equal(heap.live.size, 1, 'held while the engine loads it');
             drawn.push(family);
             return true;
         } },
@@ -1901,9 +1912,15 @@ test('a font file a program adds is read, drawn, counted and named', async()=>{
         context.memory.putString(FACE_NAME, name);
         return FACE_NAME;
     };
+    room.left = false;
+    assert.equal(await fns.AddFontResourceExA.handler([named('C:\\game\\title.ttf'),
+        FR_PRIVATE, 0]), 0, 'no room in the heap for the file: no font');
+    room.left = true;
     assert.equal(await fns.AddFontResourceExA.handler([named('C:\\game\\title.ttf'),
         FR_PRIVATE, 0]), 1, 'one face in it');
     assert.deepEqual(drawn, ['Trajan Pro'], 'handed to the engine to draw with');
+    assert.equal(heap.live.size, 0, 'the file let go once loaded');
+    assert.equal(volume.opened.size, 0);
     assert.equal(await fns.AddFontResourceExA.handler([named('title.ttf'), FR_PRIVATE, 0]), 1,
         'the same file again, by a path the current directory completes');
     assert.deepEqual(drawn, ['Trajan Pro'], 'and not loaded twice');

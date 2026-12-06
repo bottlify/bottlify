@@ -12,7 +12,8 @@ import { crc32 } from '../../../system/hash.js';
 import { createWindowscodecs } from './functions.js';
 import { GUID, INTERFACES } from './layout.js';
 import { WINCODEC } from './frames.js';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, piecesVolume } from '../common/guest.fixture.js';
+import { encodeBmp } from '../gdiplus/codecs.js';
 
 const S_OK = 0;
 const E_INVALIDARG = 0x80070057 | 0;
@@ -24,7 +25,7 @@ const E_INVALIDARG = 0x80070057 | 0;
  * @param {4 | 8} [pointerSize] @param {number} [base]
  */
 function setup(pointerSize = 4, base = 0, /** @type {Record<string, any>} */ extra = {}){
-    const bytes = new Uint8Array(0x200000);
+    const bytes = new Uint8Array(0x800000);
     const view = new DataView(bytes.buffer);
     const guest = guestOver(bytes, pointerSize, [], 0, base);
     /** @type {Map<number, any>} */
@@ -69,13 +70,13 @@ function setup(pointerSize = 4, base = 0, /** @type {Record<string, any>} */ ext
         guest,
         callGuest: ()=>Promise.reject(new Error('no guest objects here')),
         currentThread: ()=>undefined,
-        readFile: async()=>null,
+        files: piecesVolume({}),
         divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
             said.push(`${api}: ${detail}`),
         ...extra,
     };
     const exports = createWindowscodecs(/** @type {any} */ (host));
-    let scratch = base + 0x180000;
+    let scratch = base + 0x780000;
     /** A block of the test's own. @param {number} size */
     const block = size=>{
         const at = scratch;
@@ -369,4 +370,47 @@ test('a colour context keeps the profile it is given in the heap, and lets it go
         assert.deepEqual([...t.bytes.subarray(out, out + 8)], [1, 2, 3, 4, 5, 6, 7, 8]);
         t.records.get(context).object.release();
         assert.equal(t.live.has(blocks[0][0]), false, 'gone with the context');
+    });
+
+test('a file is read into the heap to decode, held open by a stream, kept by a colour context',
+    async()=>{
+        // WIC reads a file it decodes into the process and lets it go; a
+        // stream over a file reads it where it lies; a colour context keeps
+        // its profile in the heap. No copy of the file anywhere else.
+        const width = 512;
+        const height = 700;
+        const bmp = encodeBmp({ width, height, bpp: 24, palette: [], alpha: false,
+            rows: Array.from({ length: height }, (_, y)=>new Uint8Array(width * 3).fill(y)) });
+        assert.ok(bmp.length > 1 << 20);
+        const files = piecesVolume({ 'C:\\image.bmp': bmp });
+        const t = setup(4, 0, { files });
+        const f = await t.factory();
+        const name = t.block(64);
+        t.guest.writeWide(name, 'C:\\image.bmp');
+        const fileSized = ()=>[...t.live.values()].filter(size=>size >= bmp.length).length;
+
+        const decoder = await t.made(f, 'CreateDecoderFromFilename', [name, 0, 0x80000000, 0]);
+        const frame = await t.made(decoder, 'GetFrame', [0]);
+        const size = t.block(8);
+        assert.equal(await t.call(frame, 'GetSize', [size, size + 4]), S_OK);
+        assert.deepEqual([t.u32(size), t.u32(size + 4)], [width, height]);
+        assert.equal(fileSized(), 0, 'the file let go once decoded');
+        assert.equal(files.opened.size, 0);
+
+        const stream = await t.made(f, 'CreateStream');
+        assert.equal(await t.call(stream, 'InitializeFromFilename', [name, 0x80000000]), S_OK);
+        assert.equal(files.opened.size, 1, 'the stream holds the file open');
+        const streamed = await t.made(f, 'CreateDecoderFromStream', [stream, 0, 0]);
+        assert.equal(await t.call(await t.made(streamed, 'GetFrame', [0]), 'GetSize',
+            [size, size + 4]), S_OK);
+        assert.equal(t.u32(size + 4), height);
+        assert.equal(fileSized(), 0, 'read into the heap to decode, then freed');
+
+        const context = await t.made(f, 'CreateColorContext');
+        assert.equal(await t.call(context, 'InitializeFromFilename', [name]), S_OK);
+        assert.equal(fileSized(), 1, 'the profile is the context\'s, in the heap');
+        const missing = t.block(64);
+        t.guest.writeWide(missing, 'C:\\none.icc');
+        assert.equal(await t.call(context, 'InitializeFromFilename', [missing]),
+            0x80070002 | 0);
     });

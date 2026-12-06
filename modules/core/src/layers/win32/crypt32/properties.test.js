@@ -266,7 +266,7 @@ test('a chain engine adds its stores and may trust a root store of its own', ()=
     assert.equal(call('CertControlStore', store, 0, 4, 0), 1, 'CERT_STORE_CTRL_AUTO_RESYNC');
 });
 
-test('CryptQueryObject finds a certificate in DER, in PEM and in a file', ()=>{
+test('CryptQueryObject finds a certificate in DER, in PEM and in a file', async()=>{
     const pem = new TextEncoder().encode(`-----BEGIN CERTIFICATE-----\n${
         btoa(String.fromCharCode(...LEAF)).match(/.{1,64}/g)?.join('\n')}\n-----END CERTIFICATE-----\n`);
     const { call, put, u32, errors, wide } = pokeable([], { files: { 'C:\\leaf.crt': LEAF } });
@@ -289,10 +289,33 @@ test('CryptQueryObject finds a certificate in DER, in PEM and in a file', ()=>{
     assert.equal(u32(outs + 8), 2, 'CERT_QUERY_FORMAT_BASE64_ENCODED');
     assert.equal(query(2, blob, 0x2), 0, 'binary only');
     assert.equal(errors.at(-1), CRYPT_E_NO_MATCH);
-    assert.equal(query(1, wide('C:\\leaf.crt')), 1);
-    assert.equal(query(1, wide('C:\\none.crt')), 0);
+    assert.equal(await query(1, wide('C:\\leaf.crt')), 1);
+    assert.equal(await query(1, wide('C:\\none.crt')), 0);
     void STRANGER;
 });
+
+test('CryptQueryObject reads a file past a mebibyte into the heap as far as base64 reaches',
+    async()=>{
+        // A certificate in PEM at the start of a large file: read into the
+        // process to its first mebibyte, in pieces, then freed.
+        const pem = new TextEncoder().encode(`-----BEGIN CERTIFICATE-----\n${
+            btoa(String.fromCharCode(...LEAF))}\n-----END CERTIFICATE-----\n`);
+        const large = new Uint8Array(3 << 20).fill(0x20);
+        large.set(pem);
+        const { call, put, u32, errors, wide, live, room } = pokeable([],
+            { files: { 'C:\\large.pem': large } });
+        const outs = put(new Uint8Array(24));
+        const name = wide('C:\\large.pem');
+        const query = ()=>call('CryptQueryObject', 1, name, 0x2, 0x4, 0, outs, outs + 4, outs + 8,
+            0, 0, 0);
+        room.left = false;
+        assert.equal(await query(), 0);
+        assert.equal(errors.at(-1), 8, 'ERROR_NOT_ENOUGH_MEMORY where the heap has no room');
+        room.left = true;
+        assert.equal(await query(), 1);
+        assert.deepEqual([u32(outs + 4), u32(outs + 8)], [1, 2], 'a certificate, base64');
+        assert.equal(live.size, 0, 'the file\'s block freed');
+    });
 
 test('a signature is checked against an issuer\'s certificate, key or chain element', ()=>{
     const { call, put, u32, errors } = pokeable([]);

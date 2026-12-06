@@ -20,6 +20,9 @@ import {
 } from '../advapi32/registry.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import { inView } from '../advapi32/wow64-registry.js';
+import { streamFile } from '../kernel32/vfs.js';
+import { createMd5 } from '../crypto/digest.js';
+import { windows1252 } from '../../../system/text.js';
 
 /** @typedef {import('./engine.js').Engine} Engine */
 
@@ -198,6 +201,64 @@ export async function readFile(files, path){
     {
         files.close(node);
     }
+}
+
+/**
+ * A file copied a piece at a time where the volume holds it, as Windows
+ * Installer copies one: no copy of it whole anywhere. Null where there is no
+ * source to copy, false where the target could not be made.
+ *
+ * @param {any} files @param {string} from @param {string} to
+ * @returns {Promise<boolean | null>}
+ */
+export async function copyFile(files, from, to){
+    const stat = files.stat(from);
+    if (!stat || stat.exists === false || stat.isDirectory)
+    {
+        return null;
+    }
+    const node = create(files, to);
+    if (!node)
+    {
+        return false;
+    }
+    let at = 0;
+    try
+    {
+        await streamFile(files, from, bytes=>{
+            files.write(node, at, bytes);
+            at += bytes.length;
+        });
+    }
+    finally
+    {
+        files.close(node);
+    }
+    return true;
+}
+
+/**
+ * A file's MD5, digested as it is read; null where there is no file.
+ *
+ * @param {any} files @param {string} path @returns {Promise<Uint8Array | null>}
+ */
+export async function fileMd5(files, path){
+    const md5 = createMd5();
+    return await streamFile(files, path, bytes=>md5.update(bytes)) === null ? null
+        : md5.digest();
+}
+
+/**
+ * A text file in the ANSI code page, decoded as it is read; null where there
+ * is no file.
+ *
+ * @param {any} files @param {string} path @returns {Promise<string | null>}
+ */
+export async function readText(files, path){
+    let text = '';
+    return await streamFile(files, path, bytes=>{
+        text += windows1252.decode(bytes);
+    }) === null ? null : text;
 }
 
 /**

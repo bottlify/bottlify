@@ -21,6 +21,7 @@
  */
 
 import { fontFaces } from './faces.js';
+import { NO_ROOM } from '../kernel32/vfs.js';
 
 /** AddFontResourceEx's flags: private to the process, and kept out of enumeration. */
 const FR_PRIVATE = 0x10;
@@ -31,8 +32,10 @@ const FONTS_FOLDER = 'C:\\WINDOWS\\Fonts\\';
 
 /**
  * @typedef {Object} FontResourceHost
- * @property {(path: string) => Promise<Uint8Array | null>} [readFile]
- *           The file's bytes from the volume, null where there is none.
+ * @property {<T>(path: string, use: (bytes: Uint8Array) => Promise<T>) =>
+ *     Promise<T | typeof NO_ROOM | null>} [withHeldFile]
+ *           `use` on the file read into the process and held until `use` is
+ *           done (`vfs.js` withHeldFile); null where there is none.
  * @property {(path: string) => string} [fullPath]
  *           A path as the program's current directory makes it absolute.
  * @property {(family: string, bytes: Uint8Array) => Promise<boolean> | boolean} [addFont]
@@ -97,23 +100,33 @@ export function createFontResources(host){
             known.count++;
             return known.families.length;
         }
-        let bytes = await host.readFile?.(path) ?? null;
-        if (!bytes && !/[\\/:]/.test(name))
+        /**
+         * The faces of the file at `at`, each handed to the engine while the
+         * file is held in the process, as GDI holds a font file it loads.
+         *
+         * @param {string} at
+         */
+        const load = async at=>await host.withHeldFile?.(at, async bytes=>{
+            const found = fontFaces(bytes);
+            if (host.addFont)
+            {
+                await Promise.all([...new Set(found.map(face=>face.family))]
+                    .map(family=>host.addFont?.(family, bytes)));
+            }
+            return found;
+        }) ?? null;
+        let faces = await load(path);
+        if (faces === null && !/[\\/:]/.test(name))
         {
-            bytes = await host.readFile?.(FONTS_FOLDER + name) ?? null;
+            faces = await load(FONTS_FOLDER + name);
         }
-        const faces = bytes ? fontFaces(bytes) : [];
-        if (!bytes || faces.length === 0)
+        if (faces === null || faces === NO_ROOM || faces.length === 0)
         {
             return 0;
         }
         const unique = [...new Set(faces.map(face=>face.family))];
         const cells = new Map(faces.flatMap(face=>(face.cell
             ? [[face.family.toLowerCase(), face.cell]] : [])));
-        if (host.addFont)
-        {
-            await Promise.all(unique.map(family=>host.addFont?.(family, bytes)));
-        }
         added.set(key, { path, flags: flagsOf(flags), count: 1, families: unique, cells });
         return faces.length;
     };

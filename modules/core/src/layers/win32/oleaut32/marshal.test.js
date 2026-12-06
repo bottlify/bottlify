@@ -16,7 +16,8 @@ import {
     unmarshalReply,
     unmarshalRequest, unsupportedAt,
 } from './marshal.js';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, heapOver, piecesVolume } from '../common/guest.fixture.js';
+import { withFile } from '../kernel32/vfs.js';
 
 const LIBRARY = parseTypeLib(new Uint8Array(
     readFileSync(new URL('./msft-typelib.bin', import.meta.url))));
@@ -187,7 +188,7 @@ test('[in, out] strings and variants, and an Invoke whose by-reference argument 
         assert.equal(text(caller.readMemory(now, caller.u32(now - 4))), 'after');
         assert.ok(!caller.live.has(old - 4), 'the caller\'s old string was freed');
 
-        const invoke = /** @type {any} */ ((await createInterfaceCatalog({ readFile: ()=>null })
+        const invoke = /** @type {any} */ ((await createInterfaceCatalog({ withFile: ()=>null })
             .describe(IID_IDISPATCH))?.methods[6]);
         const counter = caller.allocate(4);
         caller.put(counter, 41);
@@ -233,24 +234,32 @@ test('the catalog finds an interface through the registry and the library a file
         set(`Interface\\${IID_ISETUPMEDIA}\\TypeLib`, '', '{94636247-BC39-4B8B-A728-2D1FBEBFA76A}');
         set(`Interface\\${IID_ISETUPMEDIA}\\TypeLib`, 'Version', '1.0');
         set('TypeLib\\{94636247-BC39-4B8B-A728-2D1FBEBFA76A}\\1.0\\0\\win32', '', 'C:\\k.tlb');
-        const bytes = readFileSync(new URL('./msft-typelib.bin', import.meta.url));
+        // Past a mebibyte, so the volume holds it in pieces: read into the
+        // process's heap to parse, then freed.
+        const library = new Uint8Array((1 << 20) + 100);
+        library.set(readFileSync(new URL('./msft-typelib.bin', import.meta.url)));
+        const volume = piecesVolume({ 'C:\\k.tlb': library });
+        const memory = new Uint8Array(4 << 20);
+        const heap = heapOver(1 << 20, 4 << 20);
         /** @type {string[]} */
         const read = [];
-        const catalog = createInterfaceCatalog({ hive, readFile: path=>{
+        const catalog = createInterfaceCatalog({ hive, withFile: (path, use)=>{
             read.push(path);
-            return path === 'C:\\k.tlb' ? Promise.resolve(new Uint8Array(bytes)) : null;
+            return withFile(volume, { heap, guest: guestOver(memory) }, path, use);
         } });
         const media = await catalog.describe(IID_ISETUPMEDIA);
         assert.equal(media?.name, 'ISetupMedia');
         assert.equal(await catalog.describe(IID_ISETUPMEDIA), media, 'described once');
         assert.deepEqual(read, ['C:\\k.tlb']);
+        assert.equal(heap.live.size, 0, 'the file let go once parsed');
+        assert.equal(volume.opened.size, 0);
         assert.equal(await catalog.describe('{AA7E2069-CB55-11D2-8094-00104B1F9838}'), null,
             'an interface nobody registered has no proxy');
     });
 
 test('GetIDsOfNames: the names cross whole though their count comes after them, and the ids'
     + ' come back', async()=>{
-    const method = /** @type {any} */ ((await createInterfaceCatalog({ readFile: ()=>null })
+    const method = /** @type {any} */ ((await createInterfaceCatalog({ withFile: ()=>null })
         .describe(IID_IDISPATCH))?.methods[5]);
     const caller = side('caller');
     const callee = side('callee');
@@ -294,7 +303,7 @@ test('GetIDsOfNames: a name ending just short of the end of its memory is not re
     async()=>{
         // Past the end lies another allocation, or nothing: memory refuses a read
         // that runs into it, as the memory layer refuses one past a region's end.
-        const method = /** @type {any} */ ((await createInterfaceCatalog({ readFile: ()=>null })
+        const method = /** @type {any} */ ((await createInterfaceCatalog({ withFile: ()=>null })
             .describe(IID_IDISPATCH))?.methods[5]);
         const caller = side('caller');
         const callee = side('callee');
@@ -325,7 +334,7 @@ test('a by-reference variant at a NULL string crosses as a cell holding NULL, an
         // Invoke, the argument a BSTR* whose string is still NULL. Crossed as
         // no referent, the callee's ITypeInfo::Invoke could not read it and
         // the property put failed with DISP_E_TYPEMISMATCH.
-        const invoke = /** @type {any} */ ((await createInterfaceCatalog({ readFile: ()=>null })
+        const invoke = /** @type {any} */ ((await createInterfaceCatalog({ withFile: ()=>null })
             .describe(IID_IDISPATCH))?.methods[6]);
         /** @param {number} reference @returns {Promise<number[]>} the callee's referent, and what it holds */
         const crossed = async reference=>{
@@ -360,7 +369,7 @@ test('a by-reference variant at a NULL string crosses as a cell holding NULL, an
 
 test('IOleWindow and IOleClientSite cross apartments with no library, as ole32 marshals them',
     async()=>{
-        const catalog = createInterfaceCatalog({ readFile: ()=>null });
+        const catalog = createInterfaceCatalog({ withFile: ()=>null });
         const window = await catalog.describe('{00000114-0000-0000-C000-000000000046}');
         assert.deepEqual(window?.methods.slice(3).map(method=>method?.name),
             ['GetWindow', 'ContextSensitiveHelp']);
@@ -466,7 +475,7 @@ test('a 64-bit call crosses in quadword slots: a VARIANT by value is passed by r
     assert.equal(text(caller.readMemory(now, caller.u32(now - 4))), 'after');
     assert.ok(!caller.live.has(old - 4), 'the caller\'s old string was freed');
 
-    const invoke = /** @type {any} */ ((await createInterfaceCatalog({ readFile: ()=>null })
+    const invoke = /** @type {any} */ ((await createInterfaceCatalog({ withFile: ()=>null })
         .describe(IID_IDISPATCH))?.methods[6]);
     const counter = caller.allocate(4);
     caller.put(counter, 41);
@@ -570,9 +579,9 @@ test('a 64-bit process loads the library registered for 64-bit Windows, a 32-bit
     const readBy = async pointerSize=>{
         /** @type {string[]} */
         const read = [];
-        await createInterfaceCatalog({ hive, pointerSize, readFile: path=>{
+        await createInterfaceCatalog({ hive, pointerSize, withFile: (path, use)=>{
             read.push(path);
-            return Promise.resolve(new Uint8Array(bytes));
+            return Promise.resolve(use(new Uint8Array(bytes)));
         } }).describe(IID_ISETUPMEDIA);
         return read;
     };

@@ -46,7 +46,9 @@ import { createMonikerFunctions } from './monikers.js';
 import { createOle2Functions } from './ole2.js';
 import { createAdviseFunctions } from './advise.js';
 import { createClipboardFunctions } from './clipboard.js';
-import { parseCompoundFile } from './cfb.js';
+import { withFile } from '../kernel32/vfs.js';
+import { withSubjectFile } from '../wintrust/subject.js';
+import { CompoundError, openCompound } from '../msi/compound.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import {
     OBJREF_BYTES, OBJREF_CUSTOM, OBJREF_CUSTOM_BYTES, OBJREF_HEADER_BYTES, OBJREF_STANDARD,
@@ -873,7 +875,8 @@ export function createOleFunctions(host){
             // of the process is in the one multithreaded apartment.
             apartmentOf: (/** @type {any} */ thread)=>(
                 thread?.ole32?.model === COINIT_APARTMENTTHREADED ? thread : MTA),
-            catalog: { hive: host.hive, readFile: wholeFile },
+            catalog: { hive: host.hive, withFile: (path, use)=>(host.files
+                ? withFile(host.files, { heap: host.heap, guest }, path, use) : null) },
             proxyStub: { factory: (iid, thread)=>proxyStubs.factory(iid, thread) },
             divergence: host.divergence,
             errors: host.errors,
@@ -976,32 +979,6 @@ export function createOleFunctions(host){
         const end = value.data.indexOf(0);
         const text = decodeAnsi(end < 0 ? value.data : value.data.subarray(0, end));
         return text.length > 0 ? text : null;
-    };
-
-    /**
-     * A file off the volume whole, or null: the type library that describes
-     * an interface crossing to another process.
-     *
-     * @param {string} path
-     * @returns {Uint8Array | Promise<Uint8Array> | null}
-     */
-    const wholeFile = path=>{
-        const files = host.files;
-        const entry = files?.stat(path);
-        const node = files && entry?.exists && !entry.isDirectory
-            ? files.open(path, { read: true })
-            : null;
-        if (!files || !entry || !node)
-        {
-            return null;
-        }
-        const bytes = files.read(node, 0, entry.size);
-        if (bytes instanceof Promise)
-        {
-            return bytes.finally(()=>files.close(node));
-        }
-        files.close(node);
-        return bytes;
     };
 
     /**
@@ -2774,11 +2751,16 @@ export function createOleFunctions(host){
                 ([at])=>[stream, at, out]),
             releaseData: async stream=>(await functions.CoReleaseMarshalData.handler([stream])) | 0,
         },
-        storageClassOf: async path=>{
-            const bytes = await wholeFile(path);
-            const root = bytes ? parseCompoundFile(bytes) : null;
-            return root ? root.clsid : null;
-        },
+        // GetClassFile reads the header and the root's entry, never the file whole.
+        storageClassOf: async path=>(host.files ? withSubjectFile(host.files, path,
+            async file=>(file ? (await openCompound(file)).root.clsid : null))
+            .catch((/** @type {unknown} */ e)=>{
+                if (!(e instanceof CompoundError))
+                {
+                    throw e;
+                }
+                return null;
+            }) : null),
         fileInfo: path=>{
             const entry = host.files?.stat(path);
             if (!entry?.exists)

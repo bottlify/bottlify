@@ -27,6 +27,7 @@ import { createThreadPumps } from './pump.js';
 import { struct } from '../../../system/layout.js';
 import { wholeAddress } from '../common/pointers.js';
 import { keepBlock } from '../common/kept.js';
+import { NO_ROOM } from '../kernel32/vfs.js';
 import { signedAll } from '../../../system/signature.js';
 
 const S_OK = 0;
@@ -107,7 +108,8 @@ const DDS_HEADERS = 148;
  * @property {(call: { entry: number, args: number[], thread?: any }) => Promise<number>}
  *     [callGuest]
  * @property {() => any} [currentThread]
- * @property {(path: string) => Promise<Uint8Array | null> | Uint8Array | null} [readFile]
+ * @property {(path: string) => Promise<{ at: number, size: number } | typeof NO_ROOM | null>}
+ *     [readIntoHeap]  a file read into a heap block the caller frees (`vfs.js` readIntoHeap)
  * @property {() => Promise<number>} [compiler]
  *     Where this process's D3DCompile is (d3dcompiler_43's), or 0 for none.
  * @property {(name: string) => { run: (job: (thread: any) => Promise<void>) => void }}
@@ -381,9 +383,16 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
         {
             return { early: E_FAIL };
         }
-        const bytes = host.readFile ? await host.readFile(guest.text(at, wide,
-            wide ? 260 * 2 : 260)) : null;
-        return bytes ? { bytes } : { hr: profile.fileNotFound };
+        // Read into the process, as D3DX reads the file, and freed once the load is done.
+        const block = await host.readIntoHeap?.(guest.text(at, wide, wide ? 260 * 2 : 260))
+            ?? null;
+        if (block === NO_ROOM)
+        {
+            return { early: E_OUTOFMEMORY };
+        }
+        const heap = /** @type {NonNullable<D3dx10Host['heap']>} */ (host.heap);
+        return block ? { bytes: guest.view(block.at, block.size), release: ()=>heap.free(block.at) }
+            : { hr: profile.fileNotFound };
     };
     /**
      * A module's resource, as D3DX finds one: RT_RCDATA by name or number.
@@ -714,20 +723,18 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
         const open = async(_self, [, nameAt, , dataOut, bytesOut])=>{
             const file = guest.cstr(wholeAddress(nameAt), 260);
             const path = /^([A-Za-z]:)?\\/.test(file) ? file : `${directory}${file}`;
-            const bytes = host.readFile ? await host.readFile(path) : null;
-            if (!bytes)
-            {
-                return E_FAIL;
-            }
-            const at = heap.allocate(Math.max(1, bytes.length));
-            if (!at)
+            const block = await host.readIntoHeap?.(path) ?? null;
+            if (block === NO_ROOM)
             {
                 return E_OUTOFMEMORY;
             }
-            guest.setBytes(at, bytes);
-            held.add(at);
-            guest.setPtr(dataOut, at);
-            guest.set32(bytesOut, bytes.length);
+            if (!block)
+            {
+                return E_FAIL;
+            }
+            held.add(block.at);
+            guest.setPtr(dataOut, block.at);
+            guest.set32(bytesOut, block.size);
             return S_OK;
         };
         /**
@@ -939,30 +946,33 @@ export function createD3dx10Functions(host, version, profile = D3DX10_PROFILE){
                         guest.setPtr(errorsOut, 0);
                     }
                     const path = file === 0 ? '' : guest.text(file, wide, wide ? 260 * 2 : 260);
-                    const bytes = file === 0 || !host.readFile ? null : await host.readFile(path);
-                    if (!bytes)
+                    const heap = host.heap;
+                    const source = file === 0 || !heap ? null
+                        : await host.readIntoHeap?.(path) ?? null;
+                    if (!heap || !source)
                     {
                         return answer(hrAt, profile.fileNotFound);
                     }
-                    const heap = host.heap;
-                    const source = heap?.allocate(bytes.length + 1) ?? 0;
-                    const name = heap?.allocate(path.length * 2 + 1) ?? 0;
-                    if (!heap || source === 0 || name === 0)
+                    const name = source === NO_ROOM ? 0 : heap.allocate(path.length * 2 + 1);
+                    if (source === NO_ROOM || name === 0)
                     {
+                        if (source !== NO_ROOM)
+                        {
+                            heap.free(source.at);
+                        }
                         return answer(hrAt, E_OUTOFMEMORY);
                     }
                     const files = include === 0 ? fileInclude(path) : null;
                     try
                     {
-                        guest.setBytes(source, bytes);
                         guest.writeAnsi(name, path, path.length * 2 + 1);
-                        return await compile([source, bytes.length, name, defines,
+                        return await compile([source.at, source.size, name, defines,
                             files ? files.pointer : include, entry, target, flags1, flags2, pump,
                             shaderOut, errorsOut, hrAt]);
                     }
                     finally
                     {
-                        heap.free(source);
+                        heap.free(source.at);
                         heap.free(name);
                         files?.end();
                     }

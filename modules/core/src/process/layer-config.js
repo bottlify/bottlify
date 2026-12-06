@@ -1091,12 +1091,6 @@ export async function layerConfig(deps){
                  */
                 broughtLibrary: name=>broughtCopies().get(moduleKeyOf(name)) ?? null,
                 /**
-                 * A whole file off the volume, waited for.
-                 *
-                 * @param {string} path
-                 */
-                readFile: path=>readWholeFile(filesystem(), blocks(), path),
-                /**
                  * Whether a library is one this build synthesises, which has
                  * a version though no file.
                  *

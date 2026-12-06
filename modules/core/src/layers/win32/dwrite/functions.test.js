@@ -7,7 +7,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { IID, bitsOf, createDwriteFunctions, floatOf } from './functions.js';
-import { guestOver } from '../common/guest.fixture.js';
+import { guestOver, piecesVolume } from '../common/guest.fixture.js';
+import { readIntoHeap } from '../kernel32/vfs.js';
+import { fontWithNames } from '../gdi32/faces.test.js';
 import { argBytesOf } from '../../../system/signature.js';
 
 const S_OK = 0;
@@ -43,6 +45,7 @@ function harness(options = {}){
     /** @type {{ api: string, detail: string, kind?: string }[]} */
     const said = [];
     let result = 0;
+    const volume = piecesVolume(options.files ?? {});
     const host = {
         guest,
         heap: {
@@ -87,7 +90,9 @@ function harness(options = {}){
             return fn(call.args);
         },
         currentThread: ()=>undefined,
-        readFile: (/** @type {string} */ path)=>options.files?.[path] ?? null,
+        readIntoHeap: (/** @type {string} */ path)=>readIntoHeap(volume, { heap: host.heap, guest },
+            path),
+        modified: (/** @type {string} */ path)=>(volume.stat(path) ? 1n : null),
         fpu: { setResult: (/** @type {number} */ value)=>{
             result = value;
         } },
@@ -252,6 +257,34 @@ test('rendering parameters are checked and kept', async()=>{
     await h.call(params, 'GetGamma');
     assert.equal(h.result(), floatOf(bitsOf(0.9)));
     assert.equal(await h.call(params, 'GetRenderingMode'), 4);
+});
+
+test('a local font file is read into the heap, its fragments handed from there', async()=>{
+    // DirectWrite maps a font file into the process; past a mebibyte the
+    // volume holds it in pieces, and it is read straight into a heap block.
+    const font = new Uint8Array((1 << 20) + 100).map((_, at)=>at * 13 & 0xff);
+    font.set(fontWithNames([[3, 0x409, 'Trajan Pro']]));
+    const h = harness({ files: { 'C:\\title.ttf': font } });
+    const factory = await h.factory(1);
+    const out = h.alloc(4);
+    assert.equal(await h.call(factory, 'CreateFontFileReference', h.wide('C:\\title.ttf'), 0,
+        out), S_OK);
+    const file = h.u32(out);
+    const loader = h.alloc(4);
+    assert.equal(await h.call(file, 'GetLoader', loader), S_OK);
+    const key = h.alloc(8);
+    assert.equal(await h.call(file, 'GetReferenceKey', key, key + 4), S_OK);
+    const stream = h.alloc(4);
+    assert.equal(await h.call(h.u32(loader), 'CreateStreamFromKey', h.u32(key), h.u32(key + 4),
+        stream), S_OK);
+    const fragment = h.alloc(8);
+    assert.equal(await h.call(h.u32(stream), 'ReadFileFragment', fragment, 0x100000, 0, 64, 0,
+        fragment + 4), S_OK);
+    const start = h.u32(fragment);
+    assert.deepEqual(h.memory.subarray(start, start + 64), font.subarray(0x100000, 0x100040));
+    assert.equal(await h.call(h.u32(stream), 'ReadFileFragment', fragment, 0, 0, 64, 0,
+        fragment + 4), S_OK);
+    assert.equal(h.u32(fragment), start - 0x100000, 'one block, the file read once');
 });
 
 test('a font file the program names: a local one, or not found', async()=>{

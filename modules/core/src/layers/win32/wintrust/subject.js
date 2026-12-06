@@ -30,6 +30,7 @@ import { CompoundError, openCompound } from '../msi/compound.js';
 import { parseGuid } from '../../../system/guid.js';
 import { sameBytes } from '../crypto/x509.js';
 import { utf16 } from '../common/utf16.js';
+import { readInOrder } from '../kernel32/vfs.js';
 
 /**
  * @typedef {Object} Subject
@@ -50,6 +51,49 @@ import { utf16 } from '../common/utf16.js';
  * @property {(digest: { update: (bytes: Uint8Array) => void }, start: number, end: number)
  *   => unknown} hash  [start, end) fed to `digest` in order, a promise where it waits.
  */
+
+/**
+ * `use` on a file of the volume as a subject reads it, as Windows' SIPs
+ * read one: its headers and signature as ranges, its digest streamed in
+ * order where the volume holds it - never the file whole. Null to `use`
+ * for a file that cannot be opened; the file let go once `use` settles.
+ *
+ * @template T
+ * @param {import('../kernel32/vfs.js').NamedFiles & { read: (node: any, offset: number,
+ *     length: number) => Uint8Array | Promise<Uint8Array> }} files @param {string} path
+ * @param {(file: SubjectFile | null) => T | Promise<T>} use
+ * @returns {T | Promise<T>}
+ */
+export function withSubjectFile(files, path, use){
+    const stat = files.stat(path);
+    const node = stat && !stat.isDirectory ? files.open(path, { read: true }) : null;
+    if (!stat || !node)
+    {
+        return use(null);
+    }
+    /** @type {SubjectFile} */
+    const file = {
+        size: stat.size,
+        read: (offset, length)=>files.read(node, offset, length),
+        hash: (digest, start, end)=>readInOrder(files, node, start, end - start,
+            bytes=>digest.update(bytes)),
+    };
+    let used;
+    try
+    {
+        used = use(file);
+    }
+    catch (e){
+        files.close(node);
+        throw e;
+    }
+    if (used instanceof Promise)
+    {
+        return used.finally(()=>files.close(node));
+    }
+    files.close(node);
+    return used;
+}
 
 /** The most of a file's start its headers are looked for in. */
 const HEAD_BYTES = 64 * 1024;

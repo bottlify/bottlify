@@ -22,14 +22,14 @@ import { INSTALLSTATE, machineProperties, normalize } from './session.js';
 import { REG_SZ } from '../advapi32/registry.js';
 import { encodeAnsi } from '../kernel32/locale.js';
 import {
-    ERROR_SUCCESS, actionData, errorMessage, installing, progressed, readFile, registryRoot,
+    ERROR_SUCCESS, actionData, errorMessage, installing, progressed, readText,
+    registryRoot,
     componentWide, registryPath,
     removing, schedule, writeFile, REGISTRY_TICKS,
 } from './steps.js';
 import { editIni, undoIniAction, INI_ACTION } from './ini.js';
 import { environmentKey, environmentRow, removedValue } from './environment.js';
 import { removeKeyTree, valueText } from './registration.js';
-import { windows1252 } from '../../../system/text.js';
 
 /** @typedef {import('./engine.js').Engine} Engine */
 
@@ -328,12 +328,12 @@ async function removeRegistryValues(engine){
  */
 async function editIniFile(engine, path, section, key, value, action){
     const { files } = engine.host;
-    const bytes = await readFile(files, path);
-    if (!bytes)
+    const read = await readText(files, path);
+    if (read === null)
     {
         return;
     }
-    const text = editIni(windows1252.decode(bytes), section, key, value, action);
+    const text = editIni(read, section, key, value, action);
     if (text.trim() === '')
     {
         deleteFile(files, path);

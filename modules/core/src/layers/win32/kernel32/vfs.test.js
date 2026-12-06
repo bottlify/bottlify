@@ -18,10 +18,10 @@ import { createSessionSource } from '../../filesystem/internal/session-source.js
 import { PIECE_SIZE } from '../../filesystem/internal/memory-store.js';
 import { freshSpace } from '../../cache/testing.fixture.js';
 import {
-    createVolume, FETCHED_PIECE_BYTES, MISS_FETCHES, NO_ROOM, readInOrder, withBytes, withFile,
-    withHeldFile,
+    createVolume, FETCHED_PIECE_BYTES, MISS_FETCHES, NO_ROOM, readInOrder, readIntoHeap,
+    streamFile, withBytes, withFile, withHeldFile,
 } from './vfs.js';
-import { guestOver, heapOver, readIntoPieces } from '../common/guest.fixture.js';
+import { guestOver, heapOver, piecesVolume, readIntoPieces } from '../common/guest.fixture.js';
 import { logHost } from '../../log/testing.fixture.js';
 
 async function volume(){
@@ -878,4 +878,42 @@ test('a file held for a use that waits lies in a heap block until the use is don
     assert.equal(await withHeldFile(files, { heap: { allocate: ()=>0, free(){} },
         guest: guestOver(memory) }, 'C:\\file', ()=>1), NO_ROOM);
     assert.deepEqual(events, ['close', 'close']);
+});
+
+test('a file kept by an object lies in a heap block its owner frees', async()=>{
+    // A WIC colour context keeps its profile for as long as it lives.
+    const memory = new Uint8Array(4 << 20);
+    const heap = heapOver(1 << 20, 4 << 20);
+    const file = Uint8Array.from({ length: (1 << 20) + 5 }, (_, at)=>at * 3 & 0xff);
+    const files = piecesVolume({ 'C:\\file': file });
+    const memoryOf = { heap, guest: guestOver(memory) };
+    assert.equal(await readIntoHeap(files, memoryOf, 'C:\\none'), null);
+    const block = await readIntoHeap(files, memoryOf, 'C:\\file');
+    assert.ok(block && block !== NO_ROOM);
+    assert.equal(block.size, file.length);
+    assert.deepEqual(memory.subarray(block.at, block.at + block.size), file);
+    assert.deepEqual([...heap.live], [block.at], 'the block is the caller\'s until it frees it');
+    assert.equal(files.opened.size, 0, 'the file closed once read');
+    assert.equal(await readIntoHeap(files, { heap: { allocate: ()=>0, free(){} },
+        guest: guestOver(memory) }, 'C:\\file'), NO_ROOM);
+    assert.equal(files.opened.size, 0);
+});
+
+test('a file streamed by name is handed in order, each byte once, and closed', ()=>{
+    const file = Uint8Array.from({ length: (1 << 20) + 7 }, (_, at)=>at * 5 & 0xff);
+    const files = piecesVolume({ 'C:\\file': file });
+    let largest = 0;
+    let sum = 0;
+    let count = 0;
+    assert.equal(streamFile(files, 'C:\\file', bytes=>{
+        largest = Math.max(largest, bytes.length);
+        bytes.forEach((value, at)=>{
+            sum += value === file[count + at] ? 1 : 0;
+        });
+        count += bytes.length;
+    }), file.length);
+    assert.equal(sum, file.length);
+    assert.ok(largest <= 0x10000, 'in the volume\'s pieces, never the file whole');
+    assert.equal(streamFile(files, 'C:\\none', ()=>{}), null);
+    assert.equal(files.opened.size, 0);
 });

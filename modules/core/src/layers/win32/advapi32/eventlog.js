@@ -31,7 +31,7 @@ import { HKEY_LOCAL_MACHINE } from './registry.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16z } from '../common/utf16.js';
 import { signed } from '../../../system/signature.js';
-import { NO_ROOM, withBytes } from '../kernel32/vfs.js';
+import { readInOrder } from '../kernel32/vfs.js';
 
 const ERROR_SUCCESS = 0;
 const ERROR_FILE_NOT_FOUND = 2;
@@ -125,8 +125,6 @@ const MAX_NAME = 0x8000;
  *           are the standard three, and every source writes to Application.
  * @property {import('../ole32/storage.js').StorageFiles} [files]
  *           Where a backup is written and read. Without it a backup is refused.
- * @property {import('../kernel32/vfs.js').ProgramMemory['heap']} [heap]  Given with
- *           `files`: where a backup in pieces is read to be parsed.
  * @property {() => number} [now]  The wall clock, in seconds since 1970.
  * @property {string} [computerName]
  * @property {() => any} [currentThread]  The calling thread, whose activity id
@@ -509,35 +507,94 @@ export function createEventLogFunctions(host){
     };
 
     /**
-     * A backup file's records, or why it is not one.
+     * A backup file of `size` bytes parsed as it is read, in order, as the
+     * event log service reads a backup into its own memory, not the
+     * program's: each record's bytes gathered alone and parsed (a record
+     * copies what it keeps). `end` answers the records, or why the file is
+     * not a backup.
      *
-     * @param {Uint8Array} bytes @returns {EventRecord[] | number}
+     * @param {number} size
      */
-    const parseFile = bytes=>{
-        if (bytes.length < FILE_HEADER)
-        {
-            return bytes.length === 0 ? ERROR_NOT_ENOUGH_MEMORY : ERROR_EVENTLOG_FILE_CORRUPT;
-        }
-        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
-        if (view.getUint32(0, true) !== FILE_HEADER || view.getUint32(4, true) !== RECORD_SIGNATURE)
-        {
-            return ERROR_EVENTLOG_FILE_CORRUPT;
-        }
+    const fileParser = size=>{
+        const head = new Uint8Array(FILE_HEADER);
+        /** The file's offset of the next byte taken. */
+        let at = 0;
+        let start = 0;
+        let end = 0;
+        let error = 0;
+        /** @type {EventRecord[]} */
         const records = [];
-        const end = Math.min(view.getUint32(20, true), bytes.length);
-        for (let at = view.getUint32(16, true); at + 8 <= end;)
-        {
-            const length = view.getUint32(at, true);
-            const record = length >= RECORD_HEADER && at + length <= end
-                ? parseRecord(bytes.subarray(at, at + length)) : null;
-            if (!record)
+        /** The record being gathered, its length word first; how much of it is here. */
+        let record = new Uint8Array(4);
+        let filled = 0;
+        /** @param {Uint8Array} bytes */
+        const take = bytes=>{
+            let from = 0;
+            while (from < bytes.length && error === 0)
             {
-                return ERROR_EVENTLOG_FILE_CORRUPT;
+                const left = bytes.length - from;
+                if (at < FILE_HEADER)
+                {
+                    const count = Math.min(FILE_HEADER - at, left);
+                    head.set(bytes.subarray(from, from + count), at);
+                    at += count;
+                    from += count;
+                    if (at === FILE_HEADER)
+                    {
+                        const view = new DataView(head.buffer);
+                        error = view.getUint32(0, true) !== FILE_HEADER
+                            || view.getUint32(4, true) !== RECORD_SIGNATURE
+                            ? ERROR_EVENTLOG_FILE_CORRUPT : 0;
+                        start = view.getUint32(16, true);
+                        end = Math.min(view.getUint32(20, true), size);
+                    }
+                    continue;
+                }
+                // Before the first record, or where a record could not start: passed over.
+                if (at < start || (filled === 0 && at + 8 > end))
+                {
+                    const count = at < start ? Math.min(start - at, left) : left;
+                    at += count;
+                    from += count;
+                    continue;
+                }
+                const count = Math.min(record.length - filled, left);
+                record.set(bytes.subarray(from, from + count), filled);
+                filled += count;
+                at += count;
+                from += count;
+                if (filled < record.length)
+                {
+                    continue;
+                }
+                if (record.length === 4)
+                {
+                    const length = new DataView(record.buffer).getUint32(0, true);
+                    if (length < RECORD_HEADER || at - 4 + length > end)
+                    {
+                        error = ERROR_EVENTLOG_FILE_CORRUPT;
+                        continue;
+                    }
+                    const word = record;
+                    record = new Uint8Array(length);
+                    record.set(word);
+                    continue;
+                }
+                const parsed = parseRecord(record);
+                error = parsed ? 0 : ERROR_EVENTLOG_FILE_CORRUPT;
+                if (parsed)
+                {
+                    records.push(parsed);
+                }
+                record = new Uint8Array(4);
+                filled = 0;
             }
-            records.push(record);
-            at += length;
-        }
-        return records;
+        };
+        /** @returns {EventRecord[] | number} */
+        const done = ()=>(at < FILE_HEADER
+            ? at === 0 ? ERROR_NOT_ENOUGH_MEMORY : ERROR_EVENTLOG_FILE_CORRUPT
+            : error !== 0 ? error : filled > 0 ? ERROR_EVENTLOG_FILE_CORRUPT : records);
+        return { take, end: done };
     };
 
     /**
@@ -601,9 +658,9 @@ export function createEventLogFunctions(host){
                 return fail(RPC_S_SERVER_UNAVAILABLE);
             }
             const path = read(wholeAddress(fileName), MAX_NAME);
-            const { files, heap } = host;
+            const { files } = host;
             const found = files?.stat(path);
-            if (!files || !heap || !found?.exists || found.isDirectory)
+            if (!files || !found?.exists || found.isDirectory)
             {
                 return fail(ERROR_FILE_NOT_FOUND);
             }
@@ -612,21 +669,26 @@ export function createEventLogFunctions(host){
             {
                 return fail(ERROR_ACCESS_DENIED);
             }
-            /** @param {EventRecord[] | number | typeof NO_ROOM} records */
-            const opened = records=>{
+            const parser = fileParser(found.size);
+            const opened = ()=>{
                 files.close(node);
-                return records === NO_ROOM ? fail(ERROR_NOT_ENOUGH_MEMORY)
-                    : typeof records === 'number' ? fail(records)
-                        : host.handles.open('eventlog', { kind: 'backup', records, cursor: null });
+                const records = parser.end();
+                return typeof records === 'number' ? fail(records)
+                    : host.handles.open('eventlog', { kind: 'backup', records, cursor: null });
             };
-            // Parsed where the volume holds the file or in the heap: a record
-            // copies what it keeps.
-            const records = withBytes(files, { heap, guest: host.guest }, node, 0, found.size,
-                parseFile);
-            return records instanceof Promise ? records.then(opened, e=>{
+            let streamed;
+            try
+            {
+                streamed = readInOrder(files, node, 0, found.size, parser.take);
+            }
+            catch (e){
                 files.close(node);
                 throw e;
-            }) : opened(records);
+            }
+            return typeof streamed === 'number' ? opened() : streamed.then(opened, e=>{
+                files.close(node);
+                throw e;
+            });
         },
     });
 

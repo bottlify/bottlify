@@ -29,6 +29,7 @@ import {
     formatOfContainer, gifTiming,
 } from './codecs.js';
 import { signed } from '../../../system/signature.js';
+import { NO_ROOM } from '../kernel32/vfs.js';
 
 /** The most of a file's name read, as a path is. */
 const NAME_BYTES = 0x8000;
@@ -171,7 +172,9 @@ const defaultPalette = format=>{
  * @typedef {Object} ImageHost
  * @property {(bytes: number) => number} allocate  zero when none is left
  * @property {(address: number) => void} free
- * @property {(path: string) => Promise<Uint8Array | null> | Uint8Array | null} [readFile]
+ * @property {<T>(path: string, use: (bytes: Uint8Array) => T) =>
+ *     T | typeof NO_ROOM | null | Promise<T | typeof NO_ROOM | null>} [withFile]
+ *     `use` on a file of the volume read into the process (`vfs.js` withFile); null for none
  * @property {(path: string, bytes: Uint8Array) => boolean} [writeFile]
  * @property {(name: string, args: number[]) => number} [gdi32]
  * @property {(name: string, args: number[]) => number} [user32]
@@ -661,17 +664,23 @@ export function createImageFunctions(kit, host){
     const clsidAt = at=>guest.guid(at);
 
     /**
-     * Loads an image from a stream or file and publishes it.
+     * Loads an image from a file and publishes it, decoded where the file
+     * was read into the process: the decoder keeps nothing of its input.
      *
-     * @param {Uint8Array | null} bytes @param {number} out @param {number} missing
+     * @param {number} name @param {number} out @param {number} missing
      */
-    const load = (bytes, out, missing)=>{
+    const loadFile = async(name, out, missing)=>{
         guest.setPtr(out, 0);
-        if (!bytes)
+        const made = host.withFile ? await host.withFile(guest.wstr(name, NAME_BYTES), decode)
+            : null;
+        if (made === null)
         {
             return missing;
         }
-        const made = decode(bytes);
+        if (made === NO_ROOM)
+        {
+            return OutOfMemory;
+        }
         return typeof made === 'number' ? made : publish(made, out);
     };
 
@@ -690,9 +699,6 @@ export function createImageFunctions(kit, host){
         }
         return typeof made === 'number' ? made : publish(made, out);
     };
-    /** @param {number} name */
-    const fileBytes = async name=>(host.readFile
-        ? await host.readFile(guest.wstr(name, NAME_BYTES)) : null);
 
     /**
      * Rotates or flips the bitmap in place: RotateFlipType's rotation of
@@ -818,7 +824,7 @@ export function createImageFunctions(kit, host){
                 {
                     return InvalidParameter;
                 }
-                return load(await fileBytes(name), out, InvalidParameter);
+                return loadFile(name, out, InvalidParameter);
             })),
         /** Status GdipCreateBitmapFromFileICM(const WCHAR *filename, GpBitmap **bitmap) */
         GdipCreateBitmapFromFileICM: signed(
@@ -838,7 +844,7 @@ export function createImageFunctions(kit, host){
                 {
                     return InvalidParameter;
                 }
-                return load(await fileBytes(name), out, OutOfMemory);
+                return loadFile(name, out, OutOfMemory);
             })),
         /** Status GdipLoadImageFromFileICM(const WCHAR *filename, GpImage **image) */
         GdipLoadImageFromFileICM: signed(

@@ -73,7 +73,7 @@ import { PIPE_CLIENT, createNamedPipes, dropUnclaimed } from './kernel32/pipes.j
 import { createIoCompletionPorts } from './kernel32/iocp.js';
 import { createFileTimeFunctions, msToFileTime } from './kernel32/filetime.js';
 import { createConsoleIoFunctions } from './kernel32/consoleio.js';
-import { createVolume, withFile, withHeldFile } from './kernel32/vfs.js';
+import { createVolume, readIntoHeap, withFile, withHeldFile } from './kernel32/vfs.js';
 import { createMsvcrtFunctions } from './msvcrt/functions.js';
 import { createCrtdllFunctions } from './msvcrt/crtdll.js';
 import { createMsvcr80Functions } from './msvcrt/msvcr80.js';
@@ -2279,7 +2279,7 @@ export function createWin32Module(){
                 callerThread: ()=>bridge.callerThread(),
                 setLastError: setError,
                 // A font file the program adds: read where its path leads.
-                readFile: path=>readVolumeFile(path),
+                withHeldFile: (path, use)=>withHeldFile(volume, { heap, guest }, path, use),
                 fullPath: path=>filesystem.resolve(path).path || path,
             });
 
@@ -2950,24 +2950,6 @@ export function createWin32Module(){
 
             // MSXML's DOMDocument, which a setup engine reads its configuration
             // with and a WiX bootstrapper its manifest.
-            /** A file's whole contents, or null for none. @param {string} path */
-            const readVolumeFile = async path=>{
-                const entry = volume.stat(path);
-                const node = entry && !entry.isDirectory
-                    ? volume.open(path, { read: true }) : null;
-                if (!entry || !node)
-                {
-                    return null;
-                }
-                try
-                {
-                    return await volume.read(node, 0, entry.size);
-                }
-                finally
-                {
-                    volume.close(node);
-                }
-            };
             /**
              * `use` on a file of the volume read into the process, as Windows
              * reads a file an API parses (`vfs.js` withFile).
@@ -2990,19 +2972,15 @@ export function createWin32Module(){
                     objectAt: pointer=>bridge.interfaceObject(pointer),
                     callGuest: call=>bridge.callGuest(call),
                     currentThread: ()=>kernel.currentThread(),
-                    readFile: path=>readVolumeFile(path),
-                    readHandle: async handle=>{
-                        /** @type {{ path: string, node: any } | null} */
-                        let file;
+                    files: volume,
+                    fileOf: handle=>{
                         try
                         {
-                            file = handles.resolve(handle, 'file') ?? null;
+                            return handles.resolve(handle, 'file') ?? null;
                         }
                         catch {
                             return null;
                         }
-                        const entry = file ? volume.stat(file.path) : null;
-                        return file && entry ? volume.read(file.node, 0, entry.size) : null;
                     },
                     // FILE_MAP_WRITE | FILE_MAP_READ: the bitmap's lock writes into it.
                     mapSection: (section, offset, bytes)=>libraries['KERNEL32.dll'].MapViewOfFile
@@ -5132,26 +5110,8 @@ export function createWin32Module(){
                     now: ()=>kernel.clock.wallClock(),
                     // The system store ROOT is the machine's trusted roots, the
                     // ones WinVerifyTrust judges a signature by.
-                    // CryptQueryObject's files: what is here already; a file
-                    // still to come from a bundle reads as one not found.
-                    readFile: (/** @type {string} */ path)=>{
-                        const entry = volume.stat(path);
-                        const node = entry && !entry.isDirectory
-                            ? volume.open(path, { read: true }) : null;
-                        if (!entry || !node)
-                        {
-                            return null;
-                        }
-                        try
-                        {
-                            const bytes = volume.read(node, 0, entry.size);
-                            return bytes instanceof Uint8Array ? bytes : null;
-                        }
-                        finally
-                        {
-                            volume.close(node);
-                        }
-                    },
+                    // CryptQueryObject's files.
+                    files: volume,
                     trustedRoots: ()=>(config?.trustedRoots ?? defaultTrustedRoots()).map((
                         /** @type {Uint8Array | string} */ root)=>
                         (typeof root === 'string'
@@ -5171,7 +5131,7 @@ export function createWin32Module(){
                 'gdiplus.dll': ()=>createGdiplusFunctions({ guest,
                     allocate: bytes=>allocator.allocate(bytes),
                     free: address=>allocator.free(wholeAddress(address)),
-                    readFile: readVolumeFile,
+                    withFile: withVolumeFile,
                     writeFile: (path, bytes)=>{
                         const node = volume.open(path,
                             { read: false, write: true, create: true, truncate: true });
@@ -5434,7 +5394,7 @@ export function createWin32Module(){
                 'DSETUP.dll': ()=>createDsetupFunctions({ guest, directx: directx?.version,
                     divergence: config?.divergence, setLastError: setError,
                     brought: ()=>modules.broughtLibrary?.('DSETUP.dll') ?? null,
-                    readFile: path=>modules.readFile?.(path) ?? Promise.resolve(null) }),
+                    withFile: withVolumeFile }),
 
                 // DirectX 8.1's DirectPlay NAT helper: a version check finds
                 // DirectX 8.1 by this library being there beside d3d8.dll.
@@ -5713,6 +5673,7 @@ export function createWin32Module(){
                         // volume and modules the program does; SaveToFile writes it.
                         withHeldFile: (path, use)=>withHeldFile(volume, { heap, guest }, path,
                             use),
+                        readIntoHeap: path=>readIntoHeap(volume, { heap, guest }, path),
                         withFile: withVolumeFile,
                         writeFile: (path, bytes)=>{
                             const node = volume.open(path,
@@ -5866,7 +5827,7 @@ export function createWin32Module(){
                     vtables: comVtables, objectAt: pointer=>bridge.interfaceObject(pointer),
                     callGuest: call=>bridge.callGuest(call),
                     currentThread: ()=>kernel.currentThread(),
-                    readFile: readVolumeFile,
+                    readIntoHeap: path=>readIntoHeap(volume, { heap, guest }, path),
                     fpu: floatResults || null, divergence: config?.divergence,
                     modified: path=>{
                         const entry = volume.stat(path);
@@ -6389,7 +6350,6 @@ export function createWin32Module(){
                         // and a backup is a file of the volume.
                         hive,
                         files: volume,
-                        heap,
                         now: ()=>Math.floor(kernel.clock.wallClock() / 1000),
                         computerName: COMPUTER_NAME,
                         setRegisters,
