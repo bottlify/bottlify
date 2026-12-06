@@ -21,13 +21,13 @@
  */
 
 import { openCompound } from './compound.js';
-import { createEmptyDatabase, isKey, openDatabase } from './database.js';
+import { createEmptyDatabase, decoderFor, isKey, openDatabase } from './database.js';
 import {
     ERROR_BAD_QUERY_SYNTAX, ERROR_FUNCTION_FAILED, ERROR_NO_MORE_ITEMS, columnInfo, openView,
 } from './query.js';
 import {
-    MAX_FIELDS, MSI_NULL_INTEGER, bytesStream, clearRecord, createRecord, dataSize, getInteger,
-    fieldText, isNull, setInteger, setStream, setString,
+    MAX_FIELDS, MSI_NULL_INTEGER, clearRecord, createRecord, dataSize, getInteger,
+    fieldText, isNull, releaseStreams, setInteger, setStream, setString,
 } from './record.js';
 import { MSICONDITION } from './condition.js';
 import { formatRecord } from './format.js';
@@ -47,6 +47,7 @@ import { finishAsync } from './custom.js';
 import { createChannel, fieldsOf, recordFrom, serveCustomAction, sessionClient } from './remote.js';
 import { SYSNATIVE_DIRECTORY, WOW64_DIRECTORY } from '../programs/table.js';
 import { parsePe } from '../../loader/internal/pe.js';
+import { NO_ROOM, readIntoHeap, withFile } from '../kernel32/vfs.js';
 import { createRegistration, squashGuid, valueText } from './registration.js';
 import { installerVersion } from './version.js';
 import { encodeAnsi } from '../kernel32/locale.js';
@@ -70,6 +71,7 @@ const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_OPEN_FAILED = 110;
 const ERROR_INVALID_HANDLE = 6;
 const ERROR_INVALID_DATA = 13;
+const ERROR_OUTOFMEMORY = 14;
 const ERROR_INVALID_PARAMETER = 87;
 const ERROR_MORE_DATA = 234;
 const ERROR_DIRECTORY = 267;
@@ -252,6 +254,8 @@ export function createMsiFunctions(host){
     const registration = createRegistration(host.hive);
 
     const { guest } = host;
+    /** The process's heap and memory, where a file msi.dll reads to parse or keep is put. */
+    const memory = { heap: { allocate: host.allocate, free: host.free }, guest };
     // A DWORD's, an MSIHANDLE's (unsigned long at either width) or a size's.
     const { u32: readU32, set32: writeU32 } = guest;
     /** @param {number} address @param {number} value */
@@ -532,6 +536,7 @@ export function createMsiFunctions(host){
                 async: [],
                 host: {
                     files: host.files,
+                    memory,
                     hive: host.hive,
                     registration,
                     message: (type, record)=>deliver(type, record, session, made.thread),
@@ -554,7 +559,7 @@ export function createMsiFunctions(host){
                         source, commandLine, made.thread),
                     cachePackage,
                     runScript: script=>runScript(made, script),
-                    applyDelta: async(old, delta)=>{
+                    applyDelta: (old, delta)=>{
                         const result = applyDeltaPatch(old, delta);
                         return { code: result.code, bytes: result.bytes ?? null };
                     },
@@ -790,14 +795,17 @@ export function createMsiFunctions(host){
      * @returns {Promise<32 | 64 | null>}
      */
     const libraryBits = async path=>{
-        const bytes = await readPath(path);
-        try
-        {
-            return bytes ? parsePe(bytes, { wide: true }).bits === 64 ? 64 : 32 : null;
-        }
-        catch {
-            return null;
-        }
+        // Its headers alone, in the first page, as GetBinaryType reads them.
+        const bits = await withPath(path, head=>{
+            try
+            {
+                return parsePe(head, { wide: true }).bits === 64 ? 64 : 32;
+            }
+            catch {
+                return null;
+            }
+        }, 0x1000);
+        return bits === NO_ROOM ? null : bits;
     };
 
     /**
@@ -1226,6 +1234,20 @@ export function createMsiFunctions(host){
     const statPath = path=>{
         const full = resolvePath(path);
         return full === null ? null : host.files.stat(full);
+    };
+
+    /**
+     * `use` on the file a program's path names, or its first `length`
+     * bytes, read into the process to parse (`vfs.js` withFile): its answer,
+     * NO_ROOM, or null where there is no file.
+     *
+     * @template T
+     * @param {string} path @param {(bytes: Uint8Array) => T} use @param {number} [length]
+     * @returns {Promise<T | typeof NO_ROOM | null>}
+     */
+    const withPath = async(path, use, length)=>{
+        const full = resolvePath(path);
+        return full === null ? null : await withFile(host.files, memory, full, use, length);
     };
 
     /** The bytes of the file a program's path names, or null. @param {string} path */
@@ -1745,7 +1767,7 @@ export function createMsiFunctions(host){
     const exports = {
         ...createProductFunctions({
             registration, hive: host.hive, files: host.files, fullPath: host.fullPath, reader,
-            statPath, readPath, answerString, putFixed, readU32, writeU32, get,
+            statPath, withPath, answerString, putFixed, readU32, writeU32, get,
             guest,
             hashPath: async path=>{
                 const full = resolvePath(path);
@@ -1793,6 +1815,12 @@ export function createMsiFunctions(host){
                 {
                     void remote.client.ask('release', remote.id);
                 }
+                // A record's streams go with it: the heap blocks MsiRecordSetStream read into.
+                const record = recordOf(handle);
+                if (record)
+                {
+                    releaseStreams(record);
+                }
                 return handles.delete(handle >>> 0) ? ERROR_SUCCESS : ERROR_INVALID_HANDLE;
             },
         },
@@ -1800,6 +1828,13 @@ export function createMsiFunctions(host){
             argBytes: 0,
             handler: ()=>{
                 const count = handles.size;
+                for (const { kind, object } of handles.values())
+                {
+                    if (kind === 'record')
+                    {
+                        releaseStreams(object);
+                    }
+                }
                 handles.clear();
                 return count;
             },
@@ -1889,13 +1924,29 @@ export function createMsiFunctions(host){
                 }
                 return ERROR_INVALID_PARAMETER;
             }
-            const bytes = await readPath(name);
-            if (!bytes)
+            // The file read into a block of the process's heap the record holds,
+            // as msi.dll keeps a stream on memory it read the file into.
+            const full = resolvePath(name);
+            const block = full === null ? null : await readIntoHeap(host.files, memory, full);
+            if (block === NO_ROOM)
+            {
+                return ERROR_OUTOFMEMORY;
+            }
+            if (!block)
             {
                 return ERROR_FILE_NOT_FOUND;
             }
-            return setStream(record, field >>> 0, bytesStream(bytes)) ? ERROR_SUCCESS
-                : ERROR_INVALID_PARAMETER;
+            const { at, size } = block;
+            const stream = { size,
+                read: (/** @type {number} */ offset, /** @type {number} */ length)=>
+                    guest.view(at + offset, Math.max(0, Math.min(length, size - offset))),
+                release: ()=>host.free(at) };
+            if (!setStream(record, field >>> 0, stream))
+            {
+                stream.release();
+                return ERROR_INVALID_PARAMETER;
+            }
+            return ERROR_SUCCESS;
         }),
         MsiRecordReadStream: {
             argBytes: 16,
@@ -2937,13 +2988,20 @@ export function createMsiFunctions(host){
             }
             /** @param {string} path */
             const at = path=>host.fullPath(`${directory.replace(/[\\/]+$/, '')}\\${path}`);
-            const bytes = await readFile(host.files, at(name));
-            if (!bytes)
+            // The archive read into the process and decoded to its text; the
+            // streams it names the database keeps on the host, as it keeps its own.
+            const text = await withFile(host.files, memory, at(name),
+                bytes=>decoderFor(opened.db.codepage)(bytes));
+            if (text === NO_ROOM)
+            {
+                return ERROR_OUTOFMEMORY;
+            }
+            if (text === null)
             {
                 return ERROR_FUNCTION_FAILED;
             }
             const streams = streamFolder(name);
-            return importTable(opened.db, bytes, stream=>(streams === null ? null
+            return importTable(opened.db, text, stream=>(streams === null ? null
                 : readFile(host.files, at(`${streams}\\${stream}`))));
         }),
         ...both('MsiDatabaseMerge', 12, wide=>async([database, merge, table])=>{

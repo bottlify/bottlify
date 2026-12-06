@@ -29,6 +29,8 @@ export const MAX_FIELDS = 0xffff;
  * @typedef {Object} StreamSource
  * @property {number} size
  * @property {(offset: number, length: number) => Uint8Array | Promise<Uint8Array>} read
+ * @property {() => void} [release]  Gives back what holds it (a heap block) when its
+ *     field is given another value or its record is closed.
  */
 
 /**
@@ -123,7 +125,7 @@ export function setInteger(record, index, value){
     {
         return false;
     }
-    record.fields[index] = value === MSI_NULL_INTEGER ? null : value | 0;
+    put(record, index, value === MSI_NULL_INTEGER ? null : value | 0);
     return true;
 }
 
@@ -136,7 +138,7 @@ export function setString(record, index, value){
     {
         return false;
     }
-    record.fields[index] = value === null || value === '' ? null : value;
+    put(record, index, value === null || value === '' ? null : value);
     return true;
 }
 
@@ -149,17 +151,40 @@ export function setStream(record, index, stream){
     {
         return false;
     }
-    record.fields[index] = { stream, position: 0 };
+    put(record, index, { stream, position: 0 });
     return true;
 }
 
 /** @param {Record} record */
 export function clearRecord(record){
-    record.fields.fill(null);
+    record.fields.forEach((_, index)=>put(record, index, null));
 }
 
-/** @param {Uint8Array} bytes @returns {StreamSource} */
-export const bytesStream = bytes=>({
-    size: bytes.length,
-    read: (offset, length)=>bytes.subarray(offset, offset + length),
-});
+/**
+ * A field given a value, a stream it held given back first.
+ *
+ * @param {Record} record @param {number} index @param {Field} value
+ */
+function put(record, index, value){
+    const field = record.fields[index];
+    if (field !== null && typeof field === 'object')
+    {
+        field.stream.release?.();
+    }
+    record.fields[index] = value;
+}
+
+/**
+ * A closed record's streams given back, its other fields as they were: a
+ * record handed to a program is still its maker's once the handle goes.
+ *
+ * @param {Record} record
+ */
+export function releaseStreams(record){
+    record.fields.forEach((field, index)=>{
+        if (field !== null && typeof field === 'object' && field.stream.release)
+        {
+            put(record, index, null);
+        }
+    });
+}

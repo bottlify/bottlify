@@ -18,6 +18,7 @@ import { EXECUTE_SEQUENCE, machine, run } from './install.fixture.js';
 import { createProductFunctions, decomposeDescriptor, unpackGuid } from './products.js';
 import { descriptor, packGuid } from './system.js';
 import { readFile } from './actions.js';
+import { withFile } from '../kernel32/vfs.js';
 import { copyFile, fileMd5, writeFile } from './steps.js';
 import { createHash } from 'node:crypto';
 import { INSTALLSTATE } from './session.js';
@@ -85,7 +86,8 @@ async function installed(){
             get: ()=>null,
             hashPath: async path=>(path === '' ? null : fileMd5(host.files, path)),
             statPath: path=>(path === '' ? null : host.files.stat(path)),
-            readPath: async path=>(path === '' ? null : readFile(host.files, path)),
+            withPath: async(path, use)=>(path === '' ? null
+                : await withFile(host.files, host.memory, path, use)),
             openPackage: async()=>null,
             maintain: async(code, request)=>{
                 maintained.push(`${code} ${request}`);

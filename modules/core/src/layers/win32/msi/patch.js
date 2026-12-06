@@ -23,12 +23,14 @@ import {
     ERROR_SUCCESS, applyTransformStorage, checkTransform, describeTransform, MSITRANSFORM_ERROR,
 } from './transform.js';
 import { extractCabinet } from '../cabinet/stream.js';
+import { NO_ROOM, withFile } from '../kernel32/vfs.js';
 import {
-    ERROR_INSTALL_FAILURE, errorMessage, installing, readFile, schedule, writeFile,
+    ERROR_INSTALL_FAILURE, errorMessage, installing, schedule, writeFile,
 } from './steps.js';
 
 export const ERROR_PATCH_PACKAGE_OPEN_FAILED = 1635;
 const ERROR_PATCH_PACKAGE_INVALID = 1636;
+const ERROR_NOT_ENOUGH_MEMORY = 8;
 const ERROR_PATCH_TARGET_NOT_FOUND = 1642;
 export const ERROR_PATCH_NO_SEQUENCE = 1648;
 
@@ -217,25 +219,28 @@ export async function patchFiles(engine){
                 : String(holder[3]);
             const delta = cabinet.startsWith('#')
                 ? await entryOf(session.db, cabinet.slice(1), file.key) : null;
-            const old = await readFile(host.files, /** @type {string} */ (file.target));
-            if (!delta || !old)
-            {
-                await errorMessage(engine, 1334, [file.key, cabinet]);
-                return ERROR_INSTALL_FAILURE;
-            }
-            const result = await host.applyDelta?.(old, delta) ?? null;
-            if (!result)
+            const target = /** @type {string} */ (file.target);
+            if (!host.applyDelta)
             {
                 host.divergence?.('PatchFiles', 'no delta patch engine to apply the Patch table');
                 return ERROR_INSTALL_FAILURE;
             }
-            if (result.code !== ERROR_SUCCESS || !result.bytes)
+            const apply = host.applyDelta;
+            // The old file read into the process, as the Patch API maps the file it patches.
+            const result = delta && await withFile(host.files, host.memory, target,
+                old=>apply(old, delta));
+            if (!result)
             {
-                const target = /** @type {string} */ (file.target);
-                await errorMessage(engine, 1328, [target, String(result.code)]);
+                await errorMessage(engine, 1334, [file.key, cabinet]);
                 return ERROR_INSTALL_FAILURE;
             }
-            writeFile(host.files, /** @type {string} */ (file.target), result.bytes);
+            const code = result === NO_ROOM ? ERROR_NOT_ENOUGH_MEMORY : result.code;
+            if (result === NO_ROOM || code !== ERROR_SUCCESS || !result.bytes)
+            {
+                await errorMessage(engine, 1328, [target, String(code)]);
+                return ERROR_INSTALL_FAILURE;
+            }
+            writeFile(host.files, target, result.bytes);
         }
         return ERROR_SUCCESS;
     });

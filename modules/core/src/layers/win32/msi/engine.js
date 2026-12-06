@@ -16,6 +16,9 @@
  *
  * @typedef {Object} EngineHost
  * @property {any} files   The volume, as kernel32's file calls see it.
+ * @property {import('../kernel32/vfs.js').ProgramMemory} memory
+ *           The process's heap and memory, where a file the installer reads to parse
+ *           (`vfs.js` withFile) is put.
  * @property {import('./registration.js').Hive} hive
  * @property {ReturnType<typeof import('./registration.js').createRegistration>} registration
  * @property {(type: number, record: import('./record.js').Record)
@@ -62,8 +65,8 @@
  *     Records the patches the installation applied -- each new one kept in the machine's
  *     Installer folder -- and forgets the ones it removed.
  * @property {(old: Uint8Array, delta: Uint8Array)
- *     => Promise<{ code: number, bytes: Uint8Array | null }>} [applyDelta]
- *     The Patch API's application of a delta to the file it was made against.
+ *     => { code: number, bytes: Uint8Array | null }} [applyDelta]
+ *     The Patch API's application of a delta to the file it was made against, at once.
  * @property {(script: { language: 'jscript' | 'vbscript', text: string, entry: string | null,
  *     data: string | null, action: string }) => Promise<number>} [runScript]
  *     A script custom action run with the Session object; its answer as a library's.

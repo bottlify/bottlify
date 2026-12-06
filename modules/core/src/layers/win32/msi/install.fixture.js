@@ -25,6 +25,7 @@ import { runSequence } from './actions.js';
 import { createRegistration, valueText } from './registration.js';
 import { utf8, windows1252 } from '../../../system/text.js';
 import { logHost } from '../../log/testing.fixture.js';
+import { guestOver, heapOver } from '../common/guest.fixture.js';
 
 /** @type {import('./session.js').Machine} */
 export const MACHINE = {
@@ -105,7 +106,9 @@ export async function machine(folders = [], files = {}){
         volume.close(node);
     }
     const hive = /** @type {any} */ (createHive());
-    return { files: volume, hive, registration: createRegistration(hive) };
+    // The process's memory, room for a file past a mebibyte read into its heap.
+    const memory = { heap: heapOver(0x1000, 4 << 20), guest: guestOver(new Uint8Array(4 << 20)) };
+    return { files: volume, hive, registration: createRegistration(hive), memory };
 }
 
 /**

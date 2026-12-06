@@ -25,6 +25,7 @@
 
 import { decodeAnsi } from '../kernel32/locale.js';
 import { utf16le, utf8 } from '../../../system/text.js';
+import { NO_ROOM, withFile } from '../kernel32/vfs.js';
 
 /** The type's low bits: what the action is. */
 const TYPE_DLL = 1;
@@ -87,28 +88,6 @@ function scriptText(bytes){
         return utf8.decode(bytes.subarray(3));
     }
     return decodeAnsi(bytes);
-}
-
-/**
- * A whole file off the volume, or null.
- *
- * @param {any} files @param {string} path @returns {Promise<Uint8Array | null>}
- */
-async function readWhole(files, path){
-    const stat = files.stat(path);
-    const node = stat && !stat.isDirectory ? files.open(path, { read: true }) : null;
-    if (!node)
-    {
-        return null;
-    }
-    try
-    {
-        return await files.read(node, 0, stat.size);
-    }
-    finally
-    {
-        files.close(node);
-    }
 }
 
 /**
@@ -368,8 +347,13 @@ async function execute(engine, row, kind, flags, data){
         else if (source === SOURCE_FILE)
         {
             const path = session.files.get(row.source ?? '')?.target ?? null;
-            const bytes = path ? await readWhole(host.files, path) : null;
-            text = bytes ? scriptText(bytes) : null;
+            // The script read into the process to run, as the script engine is handed it.
+            const read = path ? await withFile(host.files, host.memory, path, scriptText) : null;
+            if (read === NO_ROOM)
+            {
+                host.divergence?.(row.action, `no room in the heap to read the script ${path}`);
+            }
+            text = read === NO_ROOM ? null : read;
         }
         else if (inline)
         {

@@ -24,10 +24,11 @@ import {
 } from '../advapi32/registry.js';
 import { decodeAnsi, encodeAnsi } from '../kernel32/locale.js';
 import {
-    ERROR_SUCCESS, copyFile, installing, readFile, removing, schedule,
+    ERROR_SUCCESS, copyFile, installing, removing, schedule,
 } from './steps.js';
 import { removeKeyTree, squashGuid } from './registration.js';
 import { parseGuid } from '../../../system/guid.js';
+import { NO_ROOM, withFile } from '../kernel32/vfs.js';
 
 /** @typedef {import('./engine.js').Engine} Engine */
 
@@ -130,8 +131,14 @@ async function fontEntry(engine, row){
     {
         return { title: String(row[1]), data };
     }
-    const bytes = await readFile(host.files, file.target);
-    const name = bytes ? fontFullName(bytes) : null;
+    // The font read into the process for its name, as AddFontResource reads it.
+    const read = await withFile(host.files, host.memory, file.target, fontFullName);
+    if (read === NO_ROOM)
+    {
+        host.divergence?.('RegisterFonts', `no room in the heap to read ${file.target} for its`
+            + ' name; it is entered by its file name');
+    }
+    const name = read === NO_ROOM ? null : read;
     return { title: name === null ? file.name : `${name} (TrueType)`, data };
 }
 
