@@ -2412,13 +2412,10 @@ export function createHeapFunctions(host){
             long: builder=>{
                 const [name, make] = longRoutines[which];
                 const placement = guestHeap.placement();
-                // The trap is the export's as the bridge must read it: its
-                // answer an address widened with zeros where the export's is, as
-                // its signature says (`shapeOf`).
+                // The trap is the export's as the bridge reads it: its shape the
+                // signature's (`shapeOf`), an address answered widened with zeros.
                 return bindLong(builder, placement === null ? null : make(placement), {
-                    argBytes: argBytesOf(table[name]),
-                    returns: shapeOf(/** @type {Record<string, any>} */ (table)[name]).returns,
-                    ...sizesOf(name),
+                    ...shapeOf(/** @type {Record<string, any>} */ (table)[name]),
                     /** @param {number[]} args */
                     handler: args=>table[name].handler(args),
                 });
