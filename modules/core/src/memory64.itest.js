@@ -89,20 +89,6 @@ test('a 64-bit process not in a space with a memorySize of 4 GiB is given its 4 
         assert.ok(pages * STEP >= 3 * GiB && pages * STEP < 4 * GiB, `${pages} blocks`);
     });
 
-for (const wide of [false, true])
-{
-    test(`a 64-bit process given more than 4 GiB is given its RAM past 4 GiB too, in a memory64${
-        wide ? ', its image past 4 GiB' : ''}`, { timeout: 300000 }, async()=>{
-        const { code, pages, high, lines, guest } = await run({ memorySize: 8 * GiB }, wide);
-        right(lines, true);
-        assert.equal(code, 0);
-        assert.equal(guest.ceiling, 8 * GiB);
-        // Below 4 GiB first, then past it: nearly the whole RAM.
-        assert.ok(high > 0 && pages - high >= 3.5 * GiB / STEP, `${pages} blocks, ${high} high`);
-        assert.ok(pages * STEP >= 7.5 * GiB, `${pages} blocks`);
-    });
-}
-
 test('a 64-bit process whose image lies past 4 GiB is given its RAM nearly whole in its space',
     { timeout: 300000 }, async()=>{
         const { code, pages, lines, guest } = await run({ memorySize: 2 * GiB }, true);
@@ -149,4 +135,20 @@ for (const wide of [false, true])
             assert.ok(!wide || guest.given <= MACHINE, JSON.stringify(guest));
         });
     }
+}
+
+// Last: a run's memory past 4 GiB is reserved whole, and a host that commits it (Windows)
+// may hold it past the test's end, before it is collected.
+for (const wide of [false, true])
+{
+    test(`a 64-bit process given more than 4 GiB is given its RAM past 4 GiB too, in a memory64${
+        wide ? ', its image past 4 GiB' : ''}`, { timeout: 300000 }, async()=>{
+        const { code, pages, high, lines, guest } = await run({ memorySize: 8 * GiB }, wide);
+        right(lines, true);
+        assert.equal(code, 0);
+        assert.equal(guest.ceiling, 8 * GiB);
+        // Below 4 GiB first, then past it: nearly the whole RAM.
+        assert.ok(high > 0 && pages - high >= 3.5 * GiB / STEP, `${pages} blocks, ${high} high`);
+        assert.ok(pages * STEP >= 7.5 * GiB, `${pages} blocks`);
+    });
 }
