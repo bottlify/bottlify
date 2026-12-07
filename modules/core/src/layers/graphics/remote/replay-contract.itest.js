@@ -239,6 +239,8 @@ async function rig(version, way, caps = {}){
         free: memory.free,
     };
     const holds = memory.holds;
+    /** What the transport said it lost. @type {string[]} */
+    const losses = [];
     /** The memory layer's hold, where memory is lent. */
     const holdPages = holds ? (/** @type {number} */ address, /** @type {number} */ length,
         /** @type {any} */ until)=>holds.hold(address, length, until) : undefined;
@@ -316,7 +318,9 @@ async function rig(version, way, caps = {}){
                 served: true,
                 later: ()=>{},
                 now: ()=>0,
-                on: { wrote: memory.guest.setBytes, adopted: ()=>{} },
+                on: { wrote: memory.guest.setBytes, adopted: ()=>{},
+                    divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
+                        void losses.push(detail) },
                 lending: over && { lending: over.lending, identity: over.run.identity,
                     ramAt: memory.ram.byteOffset, ramBytes: memory.ram.length, base: RAM_BASE },
             });
@@ -348,7 +352,9 @@ async function rig(version, way, caps = {}){
             const sender = createSender({
                 rings,
                 now: ()=>0,
-                on: { wrote: memory.guest.setBytes, adopted: ()=>{} },
+                on: { wrote: memory.guest.setBytes, adopted: ()=>{},
+                    divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
+                        void losses.push(detail) },
                 lending: over && { lending: over.lending, identity: over.run.identity,
                     ramAt: memory.ram.byteOffset, ramBytes: memory.ram.length, base: RAM_BASE },
             });
@@ -381,7 +387,8 @@ async function rig(version, way, caps = {}){
             d3d = recordedDirect3D(factory, { ...deviceRooms(), ...services, holdPages }, sender);
         }
     }
-    return { version, way, d3d, gpu, memory, settle, release, close, shipped, given, mirrored };
+    return { version, way, d3d, gpu, memory, settle, release, close, shipped, given, mirrored,
+        losses };
 }
 
 /**
@@ -2466,6 +2473,40 @@ test('the played Direct3D 9 root reads what was unlocked only through the run\'s
             {
                 await run.call('Release', ()=>object.release());
             }
+        }
+        finally
+        {
+            run.on.close();
+        }
+    }
+});
+
+test('a range that cannot be lent is said as a loss and copied into no batch', async()=>{
+    for (const way of ['held, lent', 'ring, lent'])
+    {
+        const run = runner(await rig(9, way));
+        try
+        {
+            const { device } = await device9(run);
+            // The memory layer can hold no page from here on.
+            /** @type {any} */ (run.on.memory.holds).hold = ()=>false;
+            await makeTexture(run, device, 'refused', { levels: 1, seed: 4 });
+            /** @type {{ buffer?: any }} */
+            const made = {};
+            await run.call('CreateVertexBuffer refused', ()=>device.CreateVertexBuffer(4 * STRIDE,
+                0, FVF_LIT, D3DPOOL.MANAGED, made), [made]);
+            /** @type {{ pBits?: number }} */
+            const locked = {};
+            await run.call('Lock refused', ()=>made.buffer.Lock(0, 0, locked, 0), [locked]);
+            writeVertices(run, /** @type {number} */ (locked.pBits), 3);
+            await run.call('Unlock refused', ()=>made.buffer.Unlock());
+            await run.look('frame');
+            const { lent, ...carried } = /** @type {Record<string, number>} */ (run.on.shipped());
+            void lent;
+            assert.deepEqual(Object.entries(carried).filter(([, bytes])=>bytes > 0), [],
+                `${way}: nothing copied instead`);
+            assert.ok(run.on.losses.some(detail=>/could not be lent/.test(detail)),
+                `${way}: the refusal said: ${run.on.losses.join('; ')}`);
         }
         finally
         {

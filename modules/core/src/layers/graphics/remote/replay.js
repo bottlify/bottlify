@@ -408,6 +408,8 @@ function visit(value, bind){
  * @property {import('./lending.js').Lender | null} [lender]
  *     where the played side reads guest memory in place: what an unlock let
  *     the program write is lent rather than copied
+ * @property {(detail: string) => void} [lost]  something the played side was to read
+ *     could not be lent: not copied instead, a loss said
  * @property {(figures: () => import('./draw-check.js').DrawCheckFigures) => void} [checking]
  *     with `checkDraws`, where the recording's draw check is read for a report
  */
@@ -542,8 +544,6 @@ export function createRecording(options){
      * @param {string} kind  what they are, for the transport's figures
      */
     const lendHeld = (ranges, into, kind)=>{
-        /** @type {{ address: number, bytes: Uint8Array }[]} */
-        const left = [];
         let bytes = 0;
         for (const range of ranges)
         {
@@ -556,14 +556,25 @@ export function createRecording(options){
             }
             else
             {
-                left.push(range);
+                refused(range.address, range.bytes.length, kind);
             }
         }
         if (bytes > 0)
         {
             transport.lent?.(kind, bytes);
         }
-        return left;
+        return /** @type {{ address: number, bytes: Uint8Array }[]} */ ([]);
+    };
+    /**
+     * A range that could not be lent - no slot or stash room, pages that cannot
+     * be held: the played side reads it as it is when it plays, unguarded, and
+     * that is said as a loss rather than copied.
+     *
+     * @param {number} address @param {number} length @param {string} kind
+     */
+    const refused = (address, length, kind)=>{
+        transport.lost?.(`${kind}: ${length} bytes at 0x${address.toString(16)} could not be`
+            + ' lent: the played side reads them as they are when it plays');
     };
     /**
      * A range the program's memory holds that the played side reads after no
@@ -579,9 +590,10 @@ export function createRecording(options){
         }
         /** @type {{ address: number, length: number, slot: number }[]} */
         const lent = [];
-        if (lendHeld([{ address, bytes: guest.view(address, length) }], lent, kind).length > 0)
+        lendHeld([{ address, bytes: guest.view(address, length) }], lent, kind);
+        if (lent.length === 0)
         {
-            return false;
+            return true;
         }
         writer.u8(OP.LENT);
         writer.u32(1);
@@ -1110,6 +1122,13 @@ export function createRecording(options){
                 lent.push({ address, length: extent, slot });
                 transport.lent?.('unlocked', extent);
                 checking()?.sent(address, guest.view(address, extent));
+            }
+            else if (lendsAll)
+            {
+                if (extent > 0)
+                {
+                    refused(address, extent, 'unlocked');
+                }
             }
             else
             {

@@ -678,6 +678,9 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             lentBy[of] = (lentBy[of] ?? 0) + bytes;
         },
 
+        /** @param {string} detail  what could not be lent, said as a loss */
+        lost: detail=>on.divergence?.('graphics', detail, 'loss'),
+
         /** The bytes lent rather than copied, by what they were read for, or `unlocked`. */
         lentBy: ()=>({ ...lentBy }),
 
