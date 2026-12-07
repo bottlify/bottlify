@@ -201,6 +201,10 @@ export function createTranslators(state){
         }
         if (!data.batch)
         {
+            for (const one of pending.metas ?? [])
+            {
+                inFlight.delete(keyOf(one.region.entry, one.entryTop));
+            }
             uncoverKeys(covers);
             refused[`emit: ${data.message ?? 'the worker failed'}`] = 1;
             return;

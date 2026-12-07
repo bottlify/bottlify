@@ -507,13 +507,15 @@ export function createStore(state){
     const sendBlocks = store=>{
         /** @type {Map<number, number>} */
         const ours = new Map();
+        /** @type {object[]} */
+        const sent = [];
         for (const record of regions)
         {
             if (sentBlocks.has(record))
             {
                 continue;
             }
-            sentBlocks.add(record);
+            sent.push(record);
             const owner = keyOf(record.entry, record.entryTop);
             for (const slot of record.slots)
             {
@@ -525,8 +527,19 @@ export function createStore(state){
                 }
             }
         }
-        return ours.size === 0 ? Promise.resolve()
-            : store.append(blocksKey(), StoredBlocks.fromMap(ours).bytes()).catch(()=>{});
+        // Marked sent once the store took them: a failed append sends them again next time.
+        const marked = ()=>{
+            for (const record of sent)
+            {
+                sentBlocks.add(record);
+            }
+        };
+        if (ours.size === 0)
+        {
+            marked();
+            return Promise.resolve();
+        }
+        return store.append(blocksKey(), StoredBlocks.fromMap(ours).bytes()).then(marked, ()=>{});
     };
     /** @type {ReturnType<typeof setInterval> | null} */
     let sending = null;
@@ -1105,6 +1118,8 @@ export function createStore(state){
             }
         }
         takenHere.clear();
+        // The map's read starts the interval when it ends: stopped after it, not before.
+        await blocksRead;
         if (sending !== null)
         {
             clearInterval(sending);
@@ -1114,7 +1129,6 @@ export function createStore(state){
         // a tool's runtime started before the program's appends no map it read.
         if (store !== null && typeof store.append === 'function')
         {
-            await blocksRead;
             await sendBlocks(store);
         }
         await settings.store?.flush?.();
@@ -1156,21 +1170,30 @@ export function createStore(state){
             return accepted(one, record, besideBytes === null ? null
                 : unpackRegion(besideBytes, cacheVersion));
         };
-        Promise.all(formed.map(one=>recordOf(one).catch(()=>null))).then(records=>
-            Promise.all(formed.map(async(one, at)=>{
+        Promise.all(formed.map(one=>recordOf(one).catch(()=>null))).then(records=>{
+            /** How many of the batch's records each module holds. @type {Map<string, number>} */
+            const inModule = new Map();
+            for (const record of records)
+            {
+                if (record?.moduleKey !== undefined)
+                {
+                    inModule.set(record.moduleKey, (inModule.get(record.moduleKey) ?? 0) + 1);
+                }
+            }
+            return Promise.all(formed.map(async(one, at)=>{
                 try
                 {
                     const cached = records[at];
                     const batchKey = moduleWanted(cached);
                     // Its batch's module, unless this run instantiated it already.
                     settle(one, cached, batchKey === undefined ? undefined
-                        : await moduleOf(batchKey, records.filter(record=>
-                            record?.moduleKey === batchKey).length));
+                        : await moduleOf(batchKey, inModule.get(batchKey) ?? 0));
                 }
                 catch {
                     settle(one, null);
                 }
-            }))).then(answered, answered);
+            }));
+        }).then(answered, answered);
     };
     return {
         regionKey,
