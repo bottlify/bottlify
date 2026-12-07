@@ -40,7 +40,7 @@ function watchMemories(t, ram){
     const made = [];
     WebAssembly.Memory = /** @type {any} */ (function(/** @type {any} */ descriptor){
         const memory = new Made(descriptor);
-        if ((descriptor.maximum ?? descriptor.initial) * 65536 >= ram)
+        if (Number(descriptor.maximum ?? descriptor.initial) * 65536 >= ram)
         {
             made.push(memory);
         }
@@ -242,13 +242,15 @@ test('a memory grown whole keeps the shared page past the heap\'s end, where it 
             0x50, 0xff, 0x15, ...u32(iat('ExitProcess')), //    push eax; ExitProcess
             ...failing(iat),
         ]) });
+        // The growing memory's own (`cpu.space` false): a space's memory is its RAM.
         const app = await createApp({ executable, imagePath: 'C:\\App\\whole.exe',
-            memorySize: ram });
+            memorySize: ram, cpu: { space: false } });
         t.after(()=>app.dispose());
         assert.equal(await app.run({ timeoutMs: 60_000 }), 5,
             'committed, and the shared page read where it moved: Windows XP is NT 5');
-        assert.equal(made.length, 1);
-        assert.equal(made[0].buffer.byteLength >= ram, true, 'grown to the whole RAM');
+        // The run's memory (its cache and links) first, then the process's own.
+        assert.equal(made.length, 2);
+        assert.equal(made[1].buffer.byteLength >= ram, true, 'grown to the whole RAM');
     });
 
 for (const cores of [1, 8])

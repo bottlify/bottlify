@@ -303,7 +303,7 @@ test('a child takes the memory of the child before it, zeroed where that one wro
             // A process's memory: one that may hold the whole RAM. One that holds
             // it from the start is counted too -- it should be none, every process
             // holding what it was given and growing as it is given more.
-            made += (descriptor.maximum ?? descriptor.initial) * 65536 >= memorySize ? 1 : 0;
+            made += Number(descriptor.maximum ?? descriptor.initial) * 65536 >= memorySize ? 1 : 0;
             whole += memory.buffer.byteLength >= memorySize ? 1 : 0;
             return memory;
         });
@@ -376,7 +376,7 @@ test('children that ran at once hand their memories to the ones started after th
         const Made = WebAssembly.Memory;
         let made = 0;
         WebAssembly.Memory = /** @type {any} */ (function(/** @type {any} */ descriptor){
-            made += (descriptor.maximum ?? descriptor.initial) * 65536 >= memorySize ? 1 : 0;
+            made += Number(descriptor.maximum ?? descriptor.initial) * 65536 >= memorySize ? 1 : 0;
             return new Made(descriptor);
         });
         WebAssembly.Memory.prototype = Made.prototype;
@@ -399,7 +399,8 @@ test('children that ran at once hand their memories to the ones started after th
         app.on('process-started', ()=>children++);
         assert.equal(await app.run({ timeoutMs: 60_000 }), 0);
         assert.equal(children, 4, 'four children ran');
-        assert.equal(made, 4, 'the run\'s memory, the parent\'s, the first pair\'s: not one a child');
+        assert.equal(made, 4,
+            'the run\'s memory, the parent\'s, the first pair\'s: not one a child');
     });
 
 test('a child starts from its image as it was when CreateProcess was called, gone from the disk'

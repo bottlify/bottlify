@@ -97,12 +97,12 @@ function countMemories(t){
     const grow = Made.prototype.grow;
     let bytes = 0;
     WebAssembly.Memory = /** @type {any} */ (function(/** @type {any} */ descriptor){
-        bytes += descriptor.initial * 65536;
+        bytes += Number(descriptor.initial) * 65536;
         return new Made(descriptor);
     });
     WebAssembly.Memory.prototype = Made.prototype;
     Made.prototype.grow = function(/** @type {number} */ pages){
-        bytes += pages * 65536;
+        bytes += Number(pages) * 65536;
         return grow.call(this, pages);
     };
     t.after(()=>{
