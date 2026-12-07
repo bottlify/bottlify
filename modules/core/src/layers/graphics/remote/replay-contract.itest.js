@@ -253,7 +253,7 @@ async function rig(version, way, caps = {}){
             occlusionCounted: ()=>counted(),
             createSampler,
             borrower: over ? createBorrower(over.lending,
-                address=>memory.ram.byteOffset + address - RAM_BASE) : undefined,
+                address=>memory.ram.byteOffset + address - RAM_BASE, over.borrowing) : undefined,
             writeBack: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>{
                 if (lend)
                 {

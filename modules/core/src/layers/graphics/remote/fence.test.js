@@ -37,7 +37,7 @@ import { lendingOver } from './lending.fixture.js';
  *     goes on at once, as a program's would with no lock
  */
 async function harness({ lend = true, holdsWait = true } = {}){
-    const { run, ram: bytes, lending, placed } = await lendingOver(32 << 20);
+    const { run, ram: bytes, lending, placed, borrowing } = await lendingOver(32 << 20);
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
     const gpu = createFakeDevice();
     const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
@@ -65,7 +65,7 @@ async function harness({ lend = true, holdsWait = true } = {}){
     const lender = lend ? createLender({ lending, identity: run.identity,
         ramAt: bytes.byteOffset, ramBytes: bytes.length,
         lost: ()=>{} }) : null;
-    const borrower = lend ? createBorrower(lending, placed) : null;
+    const borrower = lend ? createBorrower(lending, placed, borrowing) : null;
     /** @type {ReturnType<typeof createReceiver> | null} */
     let receiver = null;
     /** @type {ReturnType<typeof createSender> | null} */
@@ -362,7 +362,8 @@ test('a read with fewer whole pages than the least is not lent; one past it lend
 // there, and the lender lends no span whose frames lie apart.
 test('a lend is read where the frame table puts its pages, and frames apart are not lent',
     async()=>{
-        const { run, ram, lending, frames, placed } = await lendingOver(0x80000, 0x40000);
+        const { run, ram, lending, frames, placed, borrowing } = await lendingOver(0x80000,
+            0x40000);
         const table = new Int32Array(ram.buffer, frames, 0x10000);
         // Frame 1's bytes two frames up; frame 2 apart from it, at its own place.
         table[1] = 0x20000;
@@ -370,7 +371,7 @@ test('a lend is read where the frame table puts its pages, and frames apart are 
         const lender = createLender({ lending, identity: run.identity,
             ramAt: ram.byteOffset, ramBytes: ram.length, frames,
             lost: ()=>{} });
-        const borrower = createBorrower(lending, placed);
+        const borrower = createBorrower(lending, placed, borrowing);
         const locker = createLocker({ lender, pages: { hold: ()=>true } });
         const lent = locker.lend(0x10000, 0x8000);
         assert.notEqual(lent, null, 'one frame lent');

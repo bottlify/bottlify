@@ -38,11 +38,13 @@ function askingWorker(run, lending, slot, at){
     const go = new Int32Array(new SharedArrayBuffer(4));
     const worker = new Worker(`
         const { parentPort, workerData } = require('node:worker_threads');
-        Promise.all([import(workerData.space), import(workerData.lending)])
-            .then(([{ channelSpace }, { createBorrower }])=>{
+        Promise.all([import(workerData.space), import(workerData.lending),
+            import(workerData.cellar)])
+            .then(([{ channelSpace }, { createBorrower }, { openMemory }])=>{
             const owner = channelSpace(workerData.joined, { channel: workerData.channel,
                 prefix: workerData.prefix });
-            const borrower = createBorrower(workerData.lent, address=>workerData.at + address);
+            const borrower = createBorrower(workerData.lent, address=>workerData.at + address,
+                openMemory(workerData.lent.memory));
             borrower.begin(workerData.slot, 0, 4096);
             parentPort.postMessage('ready');
             Atomics.wait(workerData.go, 0, 0);
@@ -52,7 +54,8 @@ function askingWorker(run, lending, slot, at){
         });`, { eval: true, workerData: { lent: lending, slot, at, channel, prefix, go,
         joined: { shared: run.join().shared },
         space: new URL('../layers/cache/module.js', import.meta.url).href,
-        lending: new URL('../layers/graphics/remote/lending.js', import.meta.url).href } });
+        lending: new URL('../layers/graphics/remote/lending.js', import.meta.url).href,
+        cellar: import.meta.resolve('@bottlify/cellar') } });
     const said = new Promise((resolve, reject)=>{
         worker.on('message', message=>{
             if (message !== 'ready')

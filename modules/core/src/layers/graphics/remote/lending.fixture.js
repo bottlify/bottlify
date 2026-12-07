@@ -7,10 +7,11 @@
 /**
  * A run's memory for a test of lending (Cellar's `createMemory`): a RAM of
  * `ramBytes` placed in it, and a lending placed beside it, as a process in a
- * space has both (`lending.js`); room for one lending more.
+ * space has both (`lending.js`); room for one lending more. `borrowing` is a second
+ * thread's opening of it, the borrower's.
  */
 
-import { createMemory } from '@bottlify/cellar';
+import { createMemory, openMemory } from '@bottlify/cellar';
 import { STASH_BYTES, placeLending, placeOf } from './lending.js';
 
 /**
@@ -28,5 +29,6 @@ export async function lendingOver(ramBytes = 1 << 16, tableAt = -1){
         const where = placeOf(ram, frames, 0, address, length);
         return where < 0 ? -1 : at + where;
     };
-    return { run, ram, lending, frames, placed };
+    // The played side's own part of the run, as a graphics thread joined to it has.
+    return { run, ram, lending, frames, placed, borrowing: openMemory(run.memory) };
 }

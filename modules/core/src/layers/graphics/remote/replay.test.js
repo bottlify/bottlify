@@ -185,7 +185,7 @@ function toyLoop(){
 async function toyAcross(lend, least = 0){
     /** @type {any[]} */
     const sides = [];
-    const { run, ram, lending, placed } = await lendingOver();
+    const { run, ram, lending, placed, borrowing } = await lendingOver();
     let next = 0x100;
     const services = {
         backend: {},
@@ -198,7 +198,7 @@ async function toyAcross(lend, least = 0){
     };
     const played = playedDirect3D(toy(sides), { ...deviceRooms(), ...services,
         writeBack: nothingWrittenBack,
-        borrower: createBorrower(lending, placed) });
+        borrower: createBorrower(lending, placed, borrowing) });
     /** What the played side said back. @type {any[]} */
     const said = [];
     /** What each batch's read answered: the look at objects at zero it made, if it made one. */
@@ -235,7 +235,7 @@ test('a lend is read into the played memory alone: nothing of the root is reache
     // read (`lending.js`), and the keeper may be on that thread: a read that
     // reached the device - its scratches, its holds, its texels - could ask
     // the keeper for room and wait on the thread waiting on it.
-    const { run, ram, lending, placed } = await lendingOver();
+    const { run, ram, lending, placed, borrowing } = await lendingOver();
     const lender = createLender({ lending, identity: run.identity,
         ramAt: ram.byteOffset, ramBytes: ram.length,
         lost: detail=>assert.fail(detail) });
@@ -251,7 +251,7 @@ test('a lend is read into the played memory alone: nothing of the root is reache
             assert.equal(lender.settled(slot), false, 'being read');
             shipped.push([address, ...bytes.subarray(offset, offset + length)]);
         },
-        borrow: createBorrower(lending, placed).borrow });
+        borrow: createBorrower(lending, placed, borrowing).borrow });
     player.play(/** @type {any} */ ({ op: OP.LENT, lentCount: 1,
         lent: Float64Array.of(0x100, 4, slot) }));
     assert.deepEqual(shipped, [[0x100, 1, 2, 3, 4]]);

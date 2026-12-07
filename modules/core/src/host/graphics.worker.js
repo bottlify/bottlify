@@ -5,13 +5,15 @@
  */
 
 /**
- * The worker the Direct3D 8 and 9 devices draw in, on a GPU device of its
- * own; the engine's worker opens it (`graphics-worker.js`) and sends it each
- * root's calls.
+ * The worker the Direct3D and OpenGL devices draw in, on a GPU device of its
+ * own; the engine's worker opens it for a run (`graphics-worker.js`), the run
+ * joins it to its memory (Cellar's `attach`), and it is sent each root's calls.
  */
 
+import { joined } from '@bottlify/cellar';
 import { serveGraphics } from '../layers/graphics/remote/worker.js';
 import { nudgeWhenAsked } from '../layers/cpu/internal/gc-nudge.js';
 
 nudgeWhenAsked(/** @type {any} */ (globalThis));
-serveGraphics(/** @type {any} */ (globalThis), { gpu: /** @type {any} */ (navigator).gpu });
+serveGraphics(/** @type {any} */ (globalThis), { gpu: /** @type {any} */ (navigator).gpu,
+    run: joined() });

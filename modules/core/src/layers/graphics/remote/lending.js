@@ -19,7 +19,7 @@
  */
 
 import { FRAME_CHECK, IN_PLACE, LendTimedOut, createLendingMemory, deltaOf, lendingBytes,
-    openBorrower, openLender, openMemory, placeOf as placeInTable, viewReaching }
+    openBorrower, openLender, placeOf as placeInTable, viewReaching }
     from '@bottlify/cellar';
 
 /** How many lends may be outstanding at once; one more is copied as before. */
@@ -218,17 +218,23 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
  */
 
 /**
- * The reading side, on the played side's thread: it opens the lending's memory
- * for an identity of its own, parted at `close`.
+ * The played side's thread in the run's memory (Cellar's `joined`, `openMemory`).
+ *
+ * @typedef {{ identity: import('@bottlify/cellar').Identity, give: (at: number) => void }}
+ *     BorrowerRun
+ */
+
+/**
+ * The reading side, on the played side's thread.
  *
  * @param {import('@bottlify/cellar').LendingMemory} lending
  * @param {(address: number, length: number) => number} placed  where a span lies whole
  *     in the lending's memory, as the lender found it (`placeOf`): the frame table holds
  *     while it is lent
+ * @param {BorrowerRun} run  this thread's part of the run, which takes the lending back
  * @returns {Borrower}
  */
-export function createBorrower(lending, placed){
-    const run = openMemory(lending.memory);
+export function createBorrower(lending, placed, run){
     const borrower = openBorrower(lending, { base: 0 }, { identity: run.identity });
     // The memory as far as a lend reaches, taken again where another thread grew it.
     let view = new Uint8Array(0);
@@ -267,7 +273,6 @@ export function createBorrower(lending, placed){
             borrower.close();
             // The lender closed first (its rings closed after it), so nothing writes here.
             run.give(lending.at);
-            run.close();
         },
     };
 }

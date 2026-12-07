@@ -125,17 +125,22 @@ const MAP_READ = 0x01;
  * @param {{ postMessage: (message: any, transfer?: Transferable[]) => void,
  *     onmessage: ((event: { data: any }) => void) | null }} scope
  * @param {{ gpu: any, canvas?: (width: number, height: number) => any, driven?: boolean,
- *     hold?: import('../../cache/scratch.js').Hold }} deps
+ *     hold?: import('../../cache/scratch.js').Hold,
+ *     run?: Promise<import('./lending.js').BorrowerRun> }} deps
  *     `canvas` makes the canvas a frame is copied into to become a picture;
  *     `driven`, the roots' batches are played when `take` is called rather than
  *     as their bells ring: for a tool that times each batch's play on its own
  *     thread (`tools/read/graphics-replay.mjs`); `hold`, where the roots and the
  *     backend hold their memory when served on a thread that holds a cache of
- *     its own rather than by the run's names (a tool's, a test's)
+ *     its own rather than by the run's names (a tool's, a test's); `run`, this thread
+ *     joined to the run's memory (Cellar's `joined`), which a root that lends reads
  */
 export function serveGraphics(scope, deps){
     const { gpu, canvas = (width, height)=>new OffscreenCanvas(width, height),
         driven = false, hold = null } = deps;
+    // A run that never joins this thread leaves its lending roots unplayed, said by each.
+    const run = deps.run;
+    run?.catch(()=>{});
     /** @type {Promise<{ device: any, backend: any, adapter: any }> | null} */
     let opened = null;
     /** Where frames go: back to the program's thread as pictures, or nowhere. */
@@ -675,7 +680,9 @@ export function serveGraphics(scope, deps){
         // What the engine lends, read where it lies: the borrower reaches a grown memory
         // itself, so a lend's place is not bounded by the view this root was sent.
         const borrower = lending && createBorrower(lending.lending, (address, length)=>
-            placeOf(/** @type {Uint8Array} */ (memory), table, 0, address, length));
+            placeOf(/** @type {Uint8Array} */ (memory), table, 0, address, length),
+        await /** @type {Promise<import('./lending.js').BorrowerRun>} */ (run ?? Promise.reject(
+            new Error('remote: a root lends to a graphics thread no run joined'))));
         /**
          * What the played device wrote outside a call -- a read-back the
          * program waits on -- into guest memory: in place where it is shared,

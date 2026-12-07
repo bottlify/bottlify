@@ -22,7 +22,7 @@ import { createApp } from './app.js';
 import { READ_AHEAD_BYTES } from './process/bundle-mount.js';
 import { ARENA_BYTES } from './layers/audio/output/mix.js';
 import { writeBundle } from './bundle-node.js';
-import { Worker } from 'node:worker_threads';
+import { graphicsThread } from './host/graphics-thread.fixture.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 import { texturedFrames } from '../../../tools/fixtures/d3d9-program.mjs';
 import { waitingParent } from '../../../tools/fixtures/spawn-program.mjs';
@@ -206,27 +206,11 @@ test('a child in a worker of its own draws on the run\'s graphics worker, and th
         const gpu = createFakeDevice();
         Object.assign(gpu.device, { queue: gpu.queue, features: new Set(),
             createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
-        const thread = new Worker(new URL('../../../tools/fixtures/fake-graphics-worker.mjs',
-            import.meta.url));
+        const { thread, worker } = graphicsThread({ frames: 'pixels' });
         t.after(()=>thread.terminate());
-        thread.postMessage({ type: 'open', frames: 'pixels' });
         /** @type {any[]} */
         const fromWorker = [];
         thread.on('message', data=>fromWorker.push(data));
-        /** @type {Map<Function, (data: any) => void>} */
-        const listeners = new Map();
-        const worker = {
-            postMessage: (/** @type {any} */ message, /** @type {any} */ transfer)=>
-                thread.postMessage(message, transfer),
-            addEventListener: (/** @type {string} */ _type, /** @type {Function} */ listener)=>{
-                const relay = (/** @type {any} */ data)=>listener({ data });
-                listeners.set(listener, relay);
-                thread.on('message', relay);
-            },
-            removeEventListener: (/** @type {string} */ _type, /** @type {Function} */ listener)=>{
-                thread.off('message', /** @type {any} */ (listeners.get(listener)));
-            },
-        };
         const app = await createApp({
             executable: waitingParent(),
             imagePath: 'C:\\parent.exe',
@@ -301,24 +285,8 @@ test('a tool reads the frames and the memory of a program in a worker of its own
         const gpu = createFakeDevice();
         Object.assign(gpu.device, { queue: gpu.queue, features: new Set(),
             createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
-        const thread = new Worker(new URL('../../../tools/fixtures/fake-graphics-worker.mjs',
-            import.meta.url));
+        const { thread, worker } = graphicsThread({ frames: 'pixels' });
         t.after(()=>thread.terminate());
-        thread.postMessage({ type: 'open', frames: 'pixels' });
-        /** @type {Map<Function, (data: any) => void>} */
-        const listeners = new Map();
-        const worker = {
-            postMessage: (/** @type {any} */ message, /** @type {any} */ transfer)=>
-                thread.postMessage(message, transfer),
-            addEventListener: (/** @type {string} */ _type, /** @type {Function} */ listener)=>{
-                const relay = (/** @type {any} */ data)=>listener({ data });
-                listeners.set(listener, relay);
-                thread.on('message', relay);
-            },
-            removeEventListener: (/** @type {string} */ _type, /** @type {Function} */ listener)=>{
-                thread.off('message', /** @type {any} */ (listeners.get(listener)));
-            },
-        };
         const app = await createApp({
             executable: texturedFrames(400),
             imagePath: 'C:\\a.exe',

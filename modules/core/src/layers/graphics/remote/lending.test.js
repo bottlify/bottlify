@@ -20,11 +20,11 @@ const unexpected = detail=>assert.fail(`lost: ${detail}`);
  * @param {number} [ramBytes] @param {number} [tableAt]  where in the RAM a frame table lies
  */
 async function pair(ramBytes = 1 << 16, tableAt = -1){
-    const { run, ram, lending, frames, placed } = await lendingOver(ramBytes, tableAt);
+    const { run, ram, lending, frames, placed, borrowing } = await lendingOver(ramBytes, tableAt);
     const lender = createLender({ lending, identity: run.identity,
         ramAt: ram.byteOffset, ramBytes: ram.length, frames,
         lost: unexpected });
-    const borrower = createBorrower(lending, placed);
+    const borrower = createBorrower(lending, placed, borrowing);
     /** @param {number} slot @param {number} address */
     const read = (slot, address)=>{
         /** @type {number[]} */
@@ -89,12 +89,12 @@ test('a range outside the RAM, or larger than the stash, is not lent', async()=>
 });
 
 test('a RAM whose first byte is not address 0 lends and claims by guest address', async()=>{
-    const { run, ram, lending } = await lendingOver();
+    const { run, ram, lending, borrowing } = await lendingOver();
     const base = 0x40000000;
     const lender = createLender({ lending, identity: run.identity,
         ramAt: ram.byteOffset, ramBytes: ram.length, base,
         lost: unexpected });
-    const borrower = createBorrower(lending, address=>ram.byteOffset + address - base);
+    const borrower = createBorrower(lending, address=>ram.byteOffset + address - base, borrowing);
     ram.set([1, 2, 3, 4], 0x100);
     const slot = lender.lend(base + 0x100, 4);
     lender.claim(base + 0x100, 4);
@@ -142,8 +142,10 @@ test('a claim on a lend the played side is reading waits for the read to finish'
     ram.fill(5, 0, 4096);
     const thread = new Worker(`
         const { parentPort, workerData } = require('node:worker_threads');
-        import(workerData.module).then(({ createBorrower })=>{
-            const borrower = createBorrower(workerData.lending, address=>workerData.at + address);
+        Promise.all([import(workerData.module), import(workerData.cellar)])
+            .then(([{ createBorrower }, { openMemory }])=>{
+            const borrower = createBorrower(workerData.lending, address=>workerData.at + address,
+                openMemory(workerData.lending.memory));
             parentPort.once('message', ({ slot })=>{
                 borrower.borrow(slot, 0, (_, memory, offset, length)=>{
                     const bytes = memory.subarray(offset, offset + length);
@@ -156,7 +158,8 @@ test('a claim on a lend the played side is reading waits for the read to finish'
             parentPort.postMessage('ready');
         });
     `, { eval: true, workerData: { lending, at: placed(0, 1),
-        module: new URL('./lending.js', import.meta.url).href } });
+        module: new URL('./lending.js', import.meta.url).href,
+        cellar: import.meta.resolve('@bottlify/cellar') } });
     const lender = createLender({ lending, identity: run.identity,
         ramAt: ram.byteOffset, ramBytes: ram.length,
         lost: unexpected });

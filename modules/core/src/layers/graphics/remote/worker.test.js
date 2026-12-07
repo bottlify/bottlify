@@ -909,7 +909,7 @@ for (const moved of [false, true])
         const gpu = createFakeDevice({ occlusionSamples: index=>17 + index });
         Object.assign(gpu.device, { queue: gpu.queue });
         const tableAt = moved ? 0x80000 : -1;
-        const { ram: memory, lending, frames } = await lendingOver(1 << 20, tableAt);
+        const { ram: memory, lending, frames, borrowing } = await lendingOver(1 << 20, tableAt);
         const words = new Int32Array(memory.buffer, memory.byteOffset, memory.length >> 2);
         if (moved)
         {
@@ -918,7 +918,7 @@ for (const moved of [false, true])
         }
         /** @type {any} */
         const scope = { postMessage: ()=>{}, onmessage: null };
-        serveGraphics(scope, { hold: roomyHold,
+        serveGraphics(scope, { hold: roomyHold, run: Promise.resolve(borrowing),
             gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
                 requestDevice: async()=>gpu.device }) },
             canvas: (width, height)=>Object.assign(gpu.canvas, { width, height,
