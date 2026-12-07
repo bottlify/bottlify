@@ -19,7 +19,7 @@ import { MODE_64 } from '../decode/decoder.js';
 import { features as probeFeatures } from '../wasm/features.js';
 import { Body, ModuleBuilder, RANGE_IMPORT, ValType } from '../wasm/encoder.js';
 import { widthOf } from '../emit/width.js';
-import { SHARED_MAX_PAGES } from '../wasm/shared-import.js';
+import { SHARED_MAX_PAGES, SHARED_MAX_PAGES_64 } from '../wasm/shared-import.js';
 import { RUNTIME_HELPERS, routineHelper } from '../helpers.js';
 import { createEntries } from './entries.js';
 import { codeBlockPages, createPageTable, readableFrameOffset } from './pages.js';
@@ -122,21 +122,28 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
     const rangeAt = (sharedLayout ?? layout).place ?? 0;
     /** Where the range lies, handed to a region as its last parameter where its width
      * carries it there (`Width.range`): a global read at every entry cost calls 10 %. */
-    const rangeParam = widthOf(emitLayout, found).range === undefined ? undefined : rangeAt;
+    // A memory64's range is an i64, past 4 GiB as may be, and the code's addresses offsets
+    // from it (`Body.memory64`): the bases too.
+    const wide = layout.address === 'i64';
+    const rangeParam = widthOf(emitLayout, found).range === undefined ? undefined
+        : wide ? BigInt(rangeAt) : rangeAt;
     /** @param {number} at */
     const constant = at=>new WebAssembly.Global({ value: 'i32', mutable: false }, at);
     /** The globals an instance is given: where the process's range lies, and under the
      * shared layout where this executor's state and tables are. */
     const baseGlobals = {
-        ...emitLayout.placed === true ? { [RANGE_IMPORT.field]: constant(rangeAt) } : {},
+        ...emitLayout.placed === true ? { [RANGE_IMPORT.field]: wide
+            ? new WebAssembly.Global({ value: 'i64', mutable: false }, BigInt(rangeAt))
+            : constant(rangeAt) } : {},
         ...emitLayout.shared === true ? Object.fromEntries(
-            Object.entries(basesOf(layout)).map(([name, at])=>[name, constant(at)])) : {},
+            Object.entries(basesOf(layout)).map(([name, at])=>[name,
+                constant(wide && emitLayout.placed === true ? at - rangeAt : at)])) : {},
     };
     // A shared memory links only to modules whose import says so, with a
     // maximum: every module emitted here, and the helpers, declare it.
     const sharedMemory = typeof SharedArrayBuffer === 'function'
         && memory.buffer instanceof SharedArrayBuffer
-        ? { shared: true, maxPages: SHARED_MAX_PAGES }
+        ? { shared: true, maxPages: wide ? SHARED_MAX_PAGES_64 : SHARED_MAX_PAGES }
         : undefined;
     const codeShared = settings.sharedCode
         ? createSharedCode(memory, settings.sharedCode.at, settings.sharedCode.index) : null;

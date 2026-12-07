@@ -4611,18 +4611,19 @@ function shortString(e, instruction){
     // Each run lies on its pointer's page, so in its frame: each pointer placed once.
     const to = placedPointer(e, edi, 'to');
     const from = movs ? placedPointer(e, esi, 'from') : -1;
+    // Places (`placedPointer`): a memory64's are its own addresses.
     for (; at < vectors; at += 16)
     {
         b.localGet(to);
         if (movs)
         {
-            b.localGet(from).simdMem(SIMD.load, { offset: at, align: 0 });
+            b.localGet(from).simdMem(SIMD.load, { offset: at, align: 0, place: true });
         }
         else
         {
             b.localGet(e.vecTempLocal(0));
         }
-        b.simdMem(SIMD.store, { offset: at, align: 0 });
+        b.simdMem(SIMD.store, { offset: at, align: 0, place: true });
     }
     for (const [width, kind] of /** @type {const} */ ([[8, 'i64'], [4, 'i64_32'], [2, 'i64_16'],
         [1, 'i64_8']]))
@@ -4632,13 +4633,14 @@ function shortString(e, instruction){
             b.localGet(to);
             if (movs)
             {
-                b.localGet(from).load(width === 8 ? 'i64' : `${kind}u`, { offset: at });
+                b.localGet(from).load(width === 8 ? 'i64' : `${kind}u`,
+                    { offset: at, place: true });
             }
             else
             {
                 b.localGet(Local.t64);
             }
-            b.store(kind, { offset: at });
+            b.store(kind, { offset: at, place: true });
         }
     }
     for (const pointer of movs ? [edi, esi] : [edi])
@@ -4724,7 +4726,7 @@ function bulkString(e, instruction){
     {
         lowest(edi);
         lowest(esi);
-        b.localGet(Local.t1).op(0xfc, [0x0a, 0x00, 0x00]); // memory.copy
+        b.localGet(Local.t1).memoryCopy();
     }
     else
     {
@@ -4737,7 +4739,7 @@ function bulkString(e, instruction){
         b.op(I32.eq);
         e.openIf('fill', EMPTY);
         lowest(edi);
-        b.localGet(registerLocal(e, 0)).localGet(Local.t1).op(0xfc, [0x0b, 0x00]); // memory.fill
+        b.localGet(registerLocal(e, 0)).localGet(Local.t1).memoryFill();
         b.else();
         lowest(edi);
         b.localTee(Local.addr);
@@ -4873,11 +4875,11 @@ function bulkRunLong(e, instruction, step){
     if (movs)
     {
         lowest(Local.pflags);
-        b.localGet(Local.t1).op(0xfc, [0x0a, 0x00, 0x00]); // memory.copy
+        b.localGet(Local.t1).memoryCopy();
     }
     else
     {
-        b.localGet(rax).op(I64.wrap).localGet(Local.t1).op(0xfc, [0x0b, 0x00]); // memory.fill
+        b.localGet(rax).op(I64.wrap).localGet(Local.t1).memoryFill();
     }
     // The pointers move by the elements times the step.
     for (const pointer of movs ? [rdi, rsi] : [rdi])

@@ -617,3 +617,97 @@ test('a body reading the range\'s place goes only into a module that imports it 
     assert.throws(()=>m.function(type, [], new Body().i32const({ place: 4 })), /RANGE_GLOBAL/);
     assert.doesNotThrow(()=>m.function(type, [], new Body().i32const(4)), 'nor any other body');
 });
+
+/** A memory64 of 8 GiB with nothing of a body's but `memory`, and the body's scratch locals. */
+const WIDE = 2 ** 33;
+
+test('in a memory64 an address the code made is widened, from the range where it is placed',
+    ifRoom(()=>{
+        allowMemory64();
+        const memory = memory64(WIDE);
+        const view = new DataView(memory.buffer);
+        // The range past 4 GiB: [range + 8] read, [range + 16] = it + 1, a byte stored at an
+        // absolute address by a body not placed, and an atomic add there.
+        const range = 2 ** 32 + 0x30000;
+        view.setUint32(range + 8, 41, true);
+        const m = new ModuleBuilder();
+        m.importMemory('env', 'memory', { min: WIDE / 65536, index64: true });
+        m.importGlobal(RANGE_IMPORT.module, RANGE_IMPORT.field, ValType.i64, false);
+        const type = m.type({ params: [], results: [ValType.i32] });
+        const placed = new Body();
+        placed.memory64 = { ranged: true, scratch: held=>(held === ValType.i32 ? 0 : 1) };
+        placed.i32const({ place: 16 }).i32const(0).load('i32', { offset: { place: 8 } })
+            .i32const(1).op(0x6a).store('i32')
+            .i32const({ place: 24 }).i32const(5).atomic('add_i32')
+            .drop().i32const(0).load('i32', { offset: { place: 16 } });
+        m.exportFunction('placed', m.function(type, [ValType.i32, ValType.i64], placed));
+        const plain = new Body();
+        plain.memory64 = { ranged: false, scratch: ()=>0 };
+        plain.i32const(0x1000).i32const(0xab).store('i32_8', { offset: 2 ** 32 + 0x20 })
+            .i32const(0);
+        m.exportFunction('plain', m.function(type, [ValType.i32], plain));
+        const { placed: runPlaced, plain: runPlain } = /** @type {any} */ (instantiate(m, {
+            env: { memory, [RANGE_IMPORT.field]: new WebAssembly.Global({ value: 'i64',
+                mutable: false }, BigInt(range)) } }));
+        assert.equal(runPlaced(), 42);
+        assert.equal(view.getUint32(range + 24, true), 5, 'the atomic at its place');
+        runPlain();
+        assert.equal(view.getUint8(2 ** 32 + 0x1020), 0xab, 'an absolute offset past 4 GiB');
+    }));
+
+test('in a memory64 a guest access adds its frame\'s 8-byte delta, a 32-bit address and a'
+    + ' space\'s whole one alike', ifRoom(()=>{
+    allowMemory64();
+    const memory = memory64(WIDE);
+    const view = new DataView(memory.buffer);
+    const table = 0x10000;
+    // 32-bit: address 0x50008's frame at 6 GiB. Space: 4 GiB + 0x30008's at 5 GiB.
+    const low = 0x50008;
+    const whole = 2 ** 32 + 0x30008;
+    const entry = (/** @type {number} */ address, /** @type {number} */ place)=>view
+        .setBigInt64(table + Math.floor(address / 0x10000) * 8,
+            BigInt(place - address + address % 0x10000), true);
+    entry(low, 6 * 2 ** 30);
+    entry(whole, 5 * 2 ** 30);
+    view.setUint32(6 * 2 ** 30 + 8, 0x11223344, true);
+    view.setUint32(5 * 2 ** 30 + 8, 0xaabbccdd, true);
+    const m = new ModuleBuilder();
+    m.importMemory('env', 'memory', { min: WIDE / 65536, index64: true });
+    const type = m.type({ params: [ValType.i32, ValType.i64], results: [ValType.i32] });
+    for (const [name, space] of /** @type {const} */ ([['narrow', false], ['wide', true]]))
+    {
+        const body = new Body();
+        body.frames = { at: table, base: 0, address: ()=>2, scratch: ()=>3, armed: -1 };
+        body.memory64 = { ranged: false, scratch: ()=>3 };
+        body.space = space ? { whole: 1, frameMask: (2 ** 17 - 1) * 8, low: false } : null;
+        // [a] + 1 into [a + 4]; answers [a]
+        body.localGet(0).localGet(0).load('i32', { guest: true }).i32const(1).op(0x6a)
+            .store('i32', { offset: 4, guest: true })
+            .localGet(0).load('i32', { guest: true });
+        m.exportFunction(name, m.function(type, [ValType.i32, ValType.i32], body));
+    }
+    const { narrow, wide } = /** @type {any} */ (instantiate(m, { env: { memory } }));
+    assert.equal(narrow(low, 0n) >>> 0, 0x11223344);
+    assert.equal(view.getUint32(6 * 2 ** 30 + 12, true), 0x11223345, 'where its frame lies');
+    assert.equal(wide(whole % 2 ** 32, BigInt(whole)) >>> 0, 0xaabbccdd);
+    assert.equal(view.getUint32(5 * 2 ** 30 + 12, true), 0xaabbccde, 'where its frame lies');
+}));
+
+test('in a memory64 a bulk copy and fill take places and a widened length', ifRoom(()=>{
+    allowMemory64();
+    const memory = memory64(WIDE);
+    const bytes = new Uint8Array(memory.buffer);
+    const from = 5 * 2 ** 30;
+    const to = 6 * 2 ** 30 + 3;
+    bytes.set([1, 2, 3, 4], from);
+    const m = new ModuleBuilder();
+    m.importMemory('env', 'memory', { min: WIDE / 65536, index64: true });
+    const type = m.type({ params: [ValType.i64, ValType.i64], results: [] });
+    const body = new Body();
+    body.memory64 = { ranged: false, scratch: ()=>2 };
+    body.localGet(0).localGet(1).i32const(4).memoryCopy()
+        .localGet(0).i64const(4n).byte(0x7c).i32const(9).i32const(2).memoryFill();
+    m.exportFunction('f', m.function(type, [], body));
+    /** @type {any} */ (instantiate(m, { env: { memory } })).f(BigInt(to), BigInt(from));
+    assert.deepEqual([...bytes.subarray(to, to + 6)], [1, 2, 3, 4, 9, 9]);
+}));

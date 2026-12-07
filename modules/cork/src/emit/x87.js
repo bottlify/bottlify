@@ -61,7 +61,8 @@ import { Body, EMPTY, ValType } from '../wasm/encoder.js';
 import { I32, floatConditionOf } from './flags.js';
 import { Local, Exit, STATE_PARAMS } from './region.js';
 import { accessAddress, prepare, writeReg } from './integer.js';
-import { PRECISION, noteStore, placedAddress, ram, ramAt } from './memory.js';
+import { PRECISION, noPlace, noteStore, placedAddress, ram, ramAt } from './memory.js';
+import { memory64Of, scratchLocals } from './bases.js';
 import { callsOut, inlineReturns } from '../region.js';
 import { exactWrites } from '../ir-x87.js';
 import { atState } from './bases.js';
@@ -2776,8 +2777,8 @@ export function emitX87(e, instruction, flagsLive){
             {
                 b.localGet(c);
             }
-            b.i32const(0).i32const(0)
-                .call(/** @type {number} */ (e.context.x87Invalid)).drop();
+            noPlace(e);
+            b.i32const(0).call(/** @type {number} */ (e.context.x87Invalid)).drop();
         }
     };
     /**
@@ -3068,7 +3069,8 @@ export function emitX87(e, instruction, flagsLive){
             }
             if (memory === null)
             {
-                b.i32const(0).i32const(0);
+                noPlace(e);
+                b.i32const(0);
             }
             else
             {
@@ -4799,9 +4801,12 @@ function noteEvent(e, slot, first){
  */
 export function addInvalidHelper(m, layout){
     const type = m.type({
-        params: [ValType.f64, ValType.f64, ValType.i32, ValType.i32], results: [ValType.i32],
+        params: [ValType.f64, ValType.f64, placeType(layout), ValType.i32], results: [ValType.i32],
     });
     const b = new Body();
+    /** @type {number[]} */
+    const locals = [];
+    b.memory64 = memory64Of(layout, scratchLocals(locals, 4));
     const at = layout.nanFirst ?? -1;
     b.localGet(0).localGet(0).op(F64.eq).localGet(1).localGet(1).op(F64.eq).op(I32.and);
     b.if(EMPTY);
@@ -4833,22 +4838,22 @@ export function addInvalidHelper(m, layout){
     b.end();
     b.localGet(3).i32const(4).op(I32.eq);
     b.if(EMPTY);
-    b.localGet(2).load('i32').i32const(0x7fc00000).op(I32.and)
+    b.localGet(2).load('i32', { place: true }).i32const(0x7fc00000).op(I32.and)
         .i32const(0x7f800000).op(I32.eq);
-    b.localGet(2).load('i32').i32const(0x3fffff).op(I32.and)
+    b.localGet(2).load('i32', { place: true }).i32const(0x3fffff).op(I32.and)
         .i32const(0).op(I32.ne).op(I32.and);
     b.op(0x0f);
     b.end();
     b.localGet(3).i32const(8).op(I32.eq);
     b.if(EMPTY);
-    b.localGet(2).load('i64').i64const(0x7ff8000000000000n).op(I64.and)
+    b.localGet(2).load('i64', { place: true }).i64const(0x7ff8000000000000n).op(I64.and)
         .i64const(0x7ff0000000000000n).op(I64.eq);
-    b.localGet(2).load('i64').i64const(0x0007ffffffffffffn).op(I64.and)
+    b.localGet(2).load('i64', { place: true }).i64const(0x0007ffffffffffffn).op(I64.and)
         .i64const(0n).op(I64.ne).op(I32.and);
     b.op(0x0f);
     b.end();
     b.i32const(0);
-    return m.function(type, [], b);
+    return m.function(type, locals, b);
 }
 
 /**
@@ -5006,14 +5011,16 @@ export function addRoundHelper(m){
  * and go with the rounding of the conversion.
  *
  * @param {import('../wasm/encoder.js').ModuleBuilder} m
+ * @param {{ address?: 'i32' | 'i64' }} [layout]  a memory64's: its places i64
  * @returns {{ f80ToF64: number, f64ToF80: number }}
  */
-export function addF80Helpers(m){
-    const address = ValType.i32;
+export function addF80Helpers(m, layout = {}){
+    const address = placeType(layout);
     const f80ToF64 = (()=>{
         const type = m.type({ params: [address], results: [ValType.f64] });
         // locals: 0 address; 1 mantissa (i64); 2 signExponent (i32); 3 value (f64); 4 e (i32)
         const b = new Body();
+        b.memory64 = placesOnly(layout);
         b.localGet(0).load('i64', { offset: 0 }).localSet(1);
         b.localGet(0).load('i32_16u', { offset: 8 }).localSet(2);
         b.block(EMPTY);
@@ -5066,6 +5073,7 @@ export function addF80Helpers(m){
         // locals: 0 value; 1 address; 2 bits (i64); 3 fraction (i64); 4 e (i32); 5 mantissa (i64);
         // 6 signExponent (i32); 7 lz (i32)
         const b = new Body();
+        b.memory64 = placesOnly(layout);
         b.localGet(0).op(I64.reinterpretF64).localSet(2);
         b.localGet(2).i64const(0xfffffffffffffn).op(I64.and).localSet(3);
         b.localGet(2).i64const(52n).op(I64.shrU).op(I64.wrap).i32const(0x7ff).op(I32.and)
@@ -5115,13 +5123,15 @@ export function addF80Helpers(m){
  * value is already rounded by the control word by the caller.
  *
  * @param {import('../wasm/encoder.js').ModuleBuilder} m
+ * @param {{ address?: 'i32' | 'i64' }} [layout]  a memory64's: its places i64
  * @returns {number} the function index
  */
-export function addBcdHelper(m){
-    const type = m.type({ params: [ValType.f64, ValType.i32], results: [] });
+export function addBcdHelper(m, layout = {}){
+    const type = m.type({ params: [ValType.f64, placeType(layout)], results: [] });
     // locals: 0 value, 1 address, 2 bits (i64), 3 sign (i32), 4 magnitude (f64),
     // 5 rest (i64), 6 packed (i64), 7 index (i32), 8 digit (i64), 9 high (i64)
     const b = new Body();
+    b.memory64 = placesOnly(layout);
     b.localGet(0).op(I64.reinterpretF64).localSet(2);
     b.localGet(2).i64const(63n).op(I64.shrU).op(I64.wrap).i32const(1).op(I32.and)
         .localSet(3);
@@ -5165,3 +5175,16 @@ export function addBcdHelper(m){
         [ValType.i64, ValType.i32, ValType.f64, ValType.i64, ValType.i64, ValType.i32,
             ValType.i64, ValType.i64], b);
 }
+
+/** The type of a place a helper is handed: a memory64's i64. @param {{ address?: 'i32' | 'i64' }} layout */
+const placeType = layout=>(layout.address === 'i64' ? ValType.i64 : ValType.i32);
+
+/**
+ * A helper's memory64 mode where every address it takes is a place handed it (`Body.memory64`).
+ *
+ * @param {{ address?: 'i32' | 'i64' }} layout
+ */
+const placesOnly = layout=>(layout.address === 'i64'
+    ? { ranged: false, scratch: ()=>{
+        throw new Error('emit: a helper of places widens nothing');
+    }, place: true } : null);

@@ -357,6 +357,13 @@ export class BlockMemory {
         this.ramBytes = new Uint8Array(0);
         this.pageFlags = new Uint8Array(0);
         this.frames = new Uint32Array(0);
+        /**
+         * A memory64's 8-byte entries (`entryBytes`), each read whole (Cellar's frame-table),
+         * its delta of the whole address: the block's place in its space (`blockBase`, a 4
+         * GiB block of a space past 4 GiB) added to an address of the block.
+         */
+        this.wideFrames = layout.entryBytes === 8 ? new BigInt64Array(0) : null;
+        this.blockBase = /** @type {{ blockBase?: number }} */ (layout).blockBase ?? 0;
         this.bytes8 = new Uint8Array(0);
         this.words16 = new Uint16Array(0);
         this.words32 = new Uint32Array(0);
@@ -443,7 +450,14 @@ export class BlockMemory {
         // array is cheaper than a DataView call.
         this.pageFlags = new Uint8Array(buffer, pageFlagsAt(layout), Tables.PAGE_FLAGS_SIZE);
         // The frame table every access goes through (`place`).
-        this.frames = new Uint32Array(buffer, mmuAt(layout), Tables.MMU_SIZE / 4);
+        if (this.wideFrames === null)
+        {
+            this.frames = new Uint32Array(buffer, mmuAt(layout), Tables.MMU_SIZE / 4);
+        }
+        else
+        {
+            this.wideFrames = new BigInt64Array(buffer, mmuAt(layout), Tables.MMU_SIZE / 4);
+        }
         this.bytes8 = new Uint8Array(buffer);
         this.words16 = new Uint16Array(buffer, 0, Math.floor(buffer.byteLength / 2));
         this.words32 = new Uint32Array(buffer, 0, Math.floor(buffer.byteLength / 4));
@@ -469,9 +483,31 @@ export class BlockMemory {
      * @param {number} address
      */
     place(address){
+        if (this.wideFrames !== null)
+        {
+            return this.widePlace(address);
+        }
         const entry = this.frames[address >>> Tables.MMU_SHIFT];
         return (address + deltaOf((entry & (FRAME_OUT | FRAME_TRIMMED)) === 0 ? entry
             : this.faultFrameIn(address))) >>> 0;
+    }
+
+    /**
+     * `place` through a memory64's 8-byte entry, read whole: the block's address and its
+     * delta, of the whole address.
+     *
+     * @param {number} address
+     */
+    widePlace(address){
+        const frames = /** @type {BigInt64Array} */ (this.wideFrames);
+        let entry = Atomics.load(frames, address >>> Tables.MMU_SHIFT);
+        if ((Number(entry & 0xffffn) & (FRAME_OUT | FRAME_TRIMMED)) !== 0)
+        {
+            this.faultFrameIn(address);
+            entry = Atomics.load(/** @type {BigInt64Array} */ (this.wideFrames),
+                address >>> Tables.MMU_SHIFT);
+        }
+        return this.blockBase + address + Number(entry - (entry & 0xffffn));
     }
 
     /**

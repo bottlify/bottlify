@@ -194,11 +194,20 @@ export const MECHANISM_NAMES = Object.freeze(Object.keys(Mechanism));
 export const hashSlotsOf = layout=>2 ** (32 - (layout.hashShift ?? 16));
 
 /**
- * The tables' bytes under a layout, the entry hash last.
+ * The tables' bytes under a layout, the entry hash last - and past it, in a memory64
+ * (8-byte frame entries) under a 32-bit space, its frame table and the null frame's room,
+ * which the dword table's place has no room for (`wideTableAt`).
  *
- * @param {{ hashShift?: number }} layout
+ * @param {{ hashShift?: number, entryBytes?: number, space?: number }} layout
  */
-export const tablesSize = layout=>Tables.HASH + hashSlotsOf(layout) * Tables.HASH_SLOT;
+export const tablesSize = layout=>wideTableAt(layout)
+    + (layout.entryBytes === 8 && layout.space === undefined ? WIDE_TABLE_BYTES : 0);
+
+/** Where a 32-bit layout's 8-byte frame table lies past its tables' start: past the hash. @param {{ hashShift?: number }} layout */
+const wideTableAt = layout=>Tables.HASH + hashSlotsOf(layout) * Tables.HASH_SLOT;
+
+/** A 4 GiB space's 8-byte frame table and the null frame's 128 KiB of room. */
+const WIDE_TABLE_BYTES = (1 << 19) + (1 << 17);
 
 /**
  * Where a profiling run's block profile starts, from the tables' start: past them.
@@ -284,7 +293,8 @@ export const WRAP_SLACK = 2 * PAGE;
  *
  * @param {{ ramSize: number, hashSlots?: number, processors?: number,
  *     ramBase?: number, bits?: 32 | 64, tablesAt?: number, ramFloor?: number,
- *     space?: number, codeBase?: number, stateAt?: number }} options
+ *     space?: number, codeBase?: number, stateAt?: number, address?: 'i32' | 'i64',
+ *     entryBytes?: 4 | 8 }} options
  *     `hashSlots`: the entry hash's, a power of two (`Tables.HASH_SLOTS` unless given);
  *     `processors`: the process's executors, which `cpuid` says the machine has --
  *     a field only past one, so one processor's layout, and its translations, are
@@ -303,12 +313,23 @@ export const WRAP_SLACK = 2 * PAGE;
  *     the RAM the memory holds now, less one, as it grows;
  *     `space`: long mode's address space past 4 GiB, a power of two up to 64 GiB
  *     (`spaceLayout`): every access through the frame table; `codeBase`: its 4 GiB block
- *     the code lies in, 0 by default; `tablesAt` there places a second block's tables
+ *     the code lies in, 0 by default; `tablesAt` there places a second block's tables;
+ *     `address` and `entryBytes`: the memory's, as Cellar gives them (`createMemory`): a
+ *     memory64's (`i64`, 8) where it is past 4 GiB, a space's (`stateAt`) alone, every access
+ *     an i64 address and every frame entry a delta of the whole address
  * @returns {import('../../../core/src/layers/cpu/engine.js').StateLayout}
  */
 export function ownLayout({ ramSize, hashSlots = Tables.HASH_SLOTS, processors = 1,
-    ramBase = PAGE, bits = 32, tablesAt, ramFloor, space = LOW_SPACE, codeBase = 0, stateAt })
+    ramBase = PAGE, bits = 32, tablesAt, ramFloor, space = LOW_SPACE, codeBase = 0, stateAt,
+    address = 'i32', entryBytes = 4 })
 {
+    if ((address === 'i64') !== (entryBytes === 8) || (address === 'i64' && stateAt === undefined))
+    {
+        throw new Error(`cork: a memory of ${address} addresses and ${entryBytes}-byte frame`
+            + ' entries: a memory64\'s are 8 bytes, a memory32\'s 4, and only a space lies in one');
+    }
+    /** A memory64's fields, none in a memory32: its layouts and translations are what they were. */
+    const wide = address === 'i64' ? { address, entryBytes: /** @type {8} */ (8) } : {};
     if (stateAt !== undefined && (ramBase !== 0 || ramFloor !== undefined
         || stateAt % PAGE !== 0 || stateAt < 0 || (bits === 64 && space === LOW_SPACE)))
     {
@@ -348,8 +369,9 @@ export function ownLayout({ ramSize, hashSlots = Tables.HASH_SLOTS, processors =
     if (bits === 64)
     {
         return space === LOW_SPACE
-            ? longLayout(state, ramBase, ramSize, hashSlots, tablesAt, ramFloor, processors, true)
-            : spaceLayout(space, ramSize, hashSlots, codeBase, tablesAt, stateAt, processors);
+            ? longLayout(state, ramBase, ramSize, hashSlots, tablesAt, ramFloor, processors, true,
+                wide)
+            : spaceLayout(space, ramSize, hashSlots, codeBase, tablesAt, stateAt, processors, wide);
     }
     const fields = {
         bits: /** @type {32} */ (32),
@@ -388,6 +410,7 @@ export function ownLayout({ ramSize, hashSlots = Tables.HASH_SLOTS, processors =
         // Past the state block, so a thread switch does not carry it.
         nanFirst: state + 1024,
         tables: tablesAt ?? (stateAt === undefined ? ramBase + ramSize : stateAt + PAGE),
+        ...wide,
         ...ramFloor === undefined ? {} : { ramFloor, wrap: state + WRAP_WORD },
         // The entry hash's slot is the top bits of eip times the golden ratio,
         // as many as the hash has slots for.
@@ -412,7 +435,10 @@ export function ownLayout({ ramSize, hashSlots = Tables.HASH_SLOTS, processors =
                 lockWord: state + 2056, epoch: state + 2060 } : {},
         ...stateAt === undefined ? {} : { place: stateAt },
     };
-    return { ...fields, id: layoutId(fields) };
+    // A memory64's 8-byte table past the hash (`wideTableAt`).
+    const mmu = entryBytes === 8 ? { mmu: fields.tables + wideTableAt(fields) } : {};
+    const named = /** @type {Record<string, number | string>} */ ({ ...fields, ...mmu });
+    return { ...fields, ...mmu, id: layoutId(named) };
 }
 
 /**
@@ -433,7 +459,7 @@ export function ownLayout({ ramSize, hashSlots = Tables.HASH_SLOTS, processors =
  * @returns {import('../../../core/src/layers/cpu/engine.js').StateLayout}
  */
 function longLayout(state, ramBase, ramSize, hashSlots, tablesAt, ramFloor, processors = 1,
-    stackBounds = false)
+    stackBounds = false, wide = {})
 {
     // The last page of the 4 GiB window is never RAM: translated code finds a
     // store window that crosses 4 GiB by that page's INACCESSIBLE flag alone.
@@ -471,6 +497,7 @@ function longLayout(state, ramBase, ramSize, hashSlots, tablesAt, ramFloor, proc
         tables: tablesAt ?? ramBase + ramSize,
         ...ramFloor === undefined ? {} : { ramFloor, wrap: state + WRAP_WORD },
         hashShift: 32 - Math.log2(hashSlots),
+        ...wide,
         // As the 32-bit layout's: the word another executor asks through, the
         // processor this one is and the process's lock word, only where others run
         // beside it.
@@ -510,10 +537,10 @@ export const SPACES = Object.freeze([2 ** 33, 2 ** 34, 2 ** 35, 2 ** 36]);
  * @param {number} space @param {number} ramSize @param {number} hashSlots
  * @param {number} codeBase @param {number | undefined} tablesAt
  * @param {number | undefined} stateAt  a space's own range of frames, 0 where not given
- * @param {number} processors
+ * @param {number} processors @param {{ address?: 'i64', entryBytes?: 8 }} wide  a memory64's
  * @returns {import('../../../core/src/layers/cpu/engine.js').StateLayout}
  */
-function spaceLayout(space, ramSize, hashSlots, codeBase, tablesAt, stateAt, processors){
+function spaceLayout(space, ramSize, hashSlots, codeBase, tablesAt, stateAt, processors, wide){
     if (!(ramSize > 0 && ramSize <= space && ramSize % 4096 === 0))
     {
         throw new RangeError(`cork: ${ramSize} bytes of RAM in a space of ${space}`);
@@ -523,16 +550,14 @@ function spaceLayout(space, ramSize, hashSlots, codeBase, tablesAt, stateAt, pro
     const mmu = base + PAGE * 2 + pages * 3;
     /** @type {Record<string, any>} */
     const fields = { ...longLayout(stateAt ?? LOW_STATE, 0, 4096, hashSlots, undefined, undefined,
-        processors, true), ramSize, space, pageFlags: base + PAGE, codeRanges: base + PAGE + pages,
-    staleSpan: base + PAGE + pages * 3, mmu,
-    tables: tablesAt ?? mmu + space / FRAMES_PER_DWORD + PAGE, codeBase,
+        processors, true, wide), ramSize, space, pageFlags: base + PAGE,
+    codeRanges: base + PAGE + pages, staleSpan: base + PAGE + pages * 3, mmu,
+    tables: tablesAt ?? mmu + mmuBytes({ space, ...wide }) + PAGE, codeBase,
     ...stateAt === undefined ? {} : { place: stateAt } };
     delete fields.id;
     return /** @type {any} */ ({ ...fields, id: layoutId(fields) });
 }
 
-/** Bytes of a space a dword of its frame table maps: 64 KiB a frame, 4 bytes an entry. */
-const FRAMES_PER_DWORD = 2 ** 14;
 
 /**
  * The bits of a layout's space: 32 for 4 GiB, 33 to 36 past it. An access
@@ -542,8 +567,25 @@ const FRAMES_PER_DWORD = 2 ** 14;
  */
 export const spaceBits = layout=>Math.log2(layout.space ?? LOW_SPACE);
 
-/** Bytes of a layout's frame table: a dword for each 64 KiB of its space. @param {{ space?: number }} layout */
-export const mmuBytes = layout=>(layout.space ?? LOW_SPACE) / FRAMES_PER_DWORD;
+/**
+ * Bytes of a layout's frame table: an entry for each 64 KiB of its space, 4 bytes or a
+ * memory64's 8.
+ *
+ * @param {{ space?: number, entryBytes?: number }} layout
+ */
+export const mmuBytes = layout=>(layout.space ?? LOW_SPACE) / 0x10000 * (layout.entryBytes ?? 4);
+
+/**
+ * A layout's frame table as Cellar reads it (`FrameTable`): its words, or a memory64's
+ * 8-byte entries.
+ *
+ * @param {WebAssembly.Memory} memory
+ * @param {{ tables: number, mmu?: number, space?: number, entryBytes?: number }} layout
+ * @returns {Uint32Array | BigInt64Array}
+ */
+export const frameTableOf = (memory, layout)=>(layout.entryBytes === 8
+    ? new BigInt64Array(memory.buffer, mmuAt(layout), mmuBytes(layout) / 8)
+    : new Uint32Array(memory.buffer, mmuAt(layout), mmuBytes(layout) / 4));
 
 /**
  * The room each side of esp a region's stack window may take with the short
@@ -640,7 +682,8 @@ export function wrappedAddress(address, ramSize){
  * pages stay closed: a store faults, a read through the table finds them.
  *
  * @param {WebAssembly.Memory} memory
- * @param {{ tables: number, mmu?: number, ramBase: number, ramSize: number }} layout
+ * @param {{ tables: number, mmu?: number, ramBase: number, ramSize: number,
+ *     entryBytes?: number }} layout
  * @param {number} from @param {number} to
  */
 export function mapFramesThrough(memory, layout, from, to){
@@ -648,11 +691,19 @@ export function mapFramesThrough(memory, layout, from, to){
     {
         return;
     }
-    const table = new Uint32Array(memory.buffer, mmuAt(layout), Tables.MMU_SIZE / 4);
+    const table = frameTableOf(memory, layout);
     for (let frame = from >>> 16; frame <= (to - 1) >>> 16; frame++)
     {
         const address = frame * 0x10000;
-        table[frame] = (wrappedAddress(address, layout.ramSize) - address) >>> 0;
+        const delta = wrappedAddress(address, layout.ramSize) - address;
+        if (table instanceof BigInt64Array)
+        {
+            table[frame] = BigInt(delta);
+        }
+        else
+        {
+            table[frame] = delta >>> 0;
+        }
     }
     markSeams(table, (from >>> 16) - 1, (to - 1) >>> 16);
 }
@@ -675,20 +726,25 @@ export const nullFrameOf = layout=>Math.ceil((mmuAt(layout) + mmuBytes(layout) -
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  */
 export function closeFramesPastRam(memory, layout){
-    const table = new Uint32Array(memory.buffer, mmuAt(layout), mmuBytes(layout) / 4);
+    const table = frameTableOf(memory, layout);
     const nullFrame = nullFrameOf(layout);
     const first = Math.ceil(layout.ramSize / 0x10000);
     for (let frame = first; frame < table.length; frame++)
     {
-        if (table[frame] === 0)
+        const delta = nullFrame - frame * 0x10000;
+        if (table instanceof BigInt64Array)
         {
-            table[frame] = (nullFrame - frame * 0x10000 | FRAME_CHECK) >>> 0;
+            table[frame] ||= BigInt(delta) | BigInt(FRAME_CHECK);
+        }
+        else
+        {
+            table[frame] ||= (delta | FRAME_CHECK) >>> 0;
         }
     }
     // The RAM's last frame is followed by none of the RAM.
     markSeams(table, first - 1, first - 1);
     // Their pages closed: a store there faults, not into the null frame.
-    const flags = new Uint8Array(memory.buffer, pageFlagsAt(layout), mmuBytes(layout) * 4);
+    const flags = new Uint8Array(memory.buffer, pageFlagsAt(layout), table.length * 16);
     for (let page = first * 16; page < flags.length; page++)
     {
         flags[page] |= INACCESSIBLE_PAGE;
@@ -698,16 +754,24 @@ export function closeFramesPastRam(memory, layout){
 /**
  * The delta the frame table holds for the frame of guest address `address`:
  * where a host or the translator reads guest bytes in the memory, `ramBase +
- * address + delta` (mod 2^32: Cellar's 4-byte entries).
+ * address + delta` (mod 2^32 of the address's low half at 4 bytes; a memory64's
+ * 8-byte one of the whole address, signed).
  *
  * @param {Uint8Array | DataView} memory  a view of the whole memory
- * @param {{ tables: number, mmu?: number, space?: number }} layout @param {number} address
+ * @param {{ tables: number, mmu?: number, space?: number, entryBytes?: number }} layout
+ * @param {number} address
  */
 export function frameDelta(memory, layout, address){
-    const at = mmuAt(layout) + Math.floor(address / 0x10000) * 4;
+    const width = layout.entryBytes ?? 4;
+    const at = mmuAt(layout) + Math.floor(address / 0x10000) * width;
     const view = memory instanceof DataView ? memory
         : new DataView(memory.buffer, memory.byteOffset, memory.byteLength);
-    return at + 4 <= view.byteLength ? deltaOf(view.getUint32(at, true)) : 0;
+    if (at + width > view.byteLength)
+    {
+        return 0;
+    }
+    return width === 8 ? deltaOf(view.getUint32(at, true)) + view.getInt32(at + 4, true) * 2 ** 32
+        : deltaOf(view.getUint32(at, true));
 }
 
 /**

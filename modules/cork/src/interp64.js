@@ -54,7 +54,9 @@ class WindowMemory {
             const block = new BlockMemory(memory, /** @type {any} */ ({ ...layout,
                 pageFlags: pageFlagsAt(layout) + high * Tables.PAGE_FLAGS_SIZE,
                 codeRanges: codeRangesAt(layout) + high * Tables.PAGE_FLAGS_SIZE * 2,
-                mmu: mmuAt(layout) + high * Tables.MMU_SIZE }),
+                // A memory64's entries are 8 bytes, each a delta of the whole address.
+                mmu: mmuAt(layout) + high * Tables.MMU_SIZE * ((layout.entryBytes ?? 4) / 4),
+                blockBase: high * BLOCK }),
             onCodeWrite && ((address, size)=>onCodeWrite(address + high * BLOCK, size)), {
                 get faultEip(){
                     return owner.faultEip;

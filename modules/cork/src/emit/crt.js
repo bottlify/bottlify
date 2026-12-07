@@ -31,7 +31,7 @@ import { I32, I64 } from './flags.js';
 import { Exit, LIBM, Local } from './region.js';
 import { MADE, belowFourGiB } from './memory.js';
 import { registerLocal } from './width.js';
-import { atState, pageFlagsAt } from './bases.js';
+import { atState, deltaType, pageFlagsAt } from './bases.js';
 import { PageFlag, STORE_FLAGS } from '../runtime/pages.js';
 
 /** @typedef {import('./region.js').RegionEmitter} E */
@@ -113,13 +113,13 @@ function crtCall(e, instruction){
             if (operation === 'memset')
             {
                 b.localGet(Local.t1).localGet(Local.t2);
-                b.op(0xfc, [0x0b, 0]); // memory.fill
+                b.memoryFill();
             }
             else
             {
                 guestAddress(e, src);
                 b.localGet(Local.t2);
-                b.op(0xfc, [0x0a, 0, 0]); // memory.copy
+                b.memoryCopy();
             }
             b.end();
             result(e, dst);
@@ -1006,18 +1006,22 @@ function frameRun(e, pointer){
     const { b } = e;
     const at = e.lazyLocal(ValType.i32, 'runAt');
     const end = e.lazyLocal(ValType.i32, 'runEnd');
-    const delta = e.lazyLocal(ValType.i32, 'runDelta');
+    // Each entry whole, a memory64's 8 bytes (`deltaType`).
+    const wide = e.layout.entryBytes === 8;
+    const delta = e.lazyLocal(deltaType(e.layout), 'runDelta');
     b.localGet(Local.t2).i32const(0).op(I32.ne);
     b.if(EMPTY);
     b.localGet(pointer).i32const(16).op(I32.shrU).localTee(at)
-        .i32const(2).op(I32.shl).load('i32', { offset: frames.at }).localSet(delta);
+        .i32const(wide ? 3 : 2).op(I32.shl).load(wide ? 'i64' : 'i32', { offset: frames.at })
+        .localSet(delta);
     b.localGet(pointer).localGet(Local.t2).op(I32.add).i32const(1).op(I32.sub)
         .i32const(16).op(I32.shrU).localSet(end);
     b.block(EMPTY);
     b.loop(EMPTY);
     b.localGet(at).localGet(end).op(I32.geU).brIf(1);
-    b.localGet(at).i32const(1).op(I32.add).localTee(at).i32const(2).op(I32.shl)
-        .load('i32', { offset: frames.at }).localGet(delta).op(I32.ne);
+    b.localGet(at).i32const(1).op(I32.add).localTee(at).i32const(wide ? 3 : 2).op(I32.shl)
+        .load(wide ? 'i64' : 'i32', { offset: frames.at }).localGet(delta)
+        .op(wide ? I64.ne : I32.ne);
     b.if(EMPTY);
     b.i32const(-1).localSet(Local.addr);
     b.br(2);

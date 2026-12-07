@@ -22,25 +22,52 @@ import {
     flagsLeftUndefined, load, machine, nested, pool, program, run,
 } from '../testing/long-machine.js';
 
-// 8 and 64 GiB: a space's code differs by its bits alone.
-for (const [space, high] of /** @type {const} */ ([[2 ** 33, 0], [2 ** 33, 2 ** 32],
-    [2 ** 36, 2 ** 36 - 2 ** 32]]))
+// 8 and 64 GiB: a space's code differs by its bits alone. In a memory64 (Cellar's 8-byte
+// entries) everything of the machine lies past 4 GiB of the memory too.
+for (const memory64 of [false, true])
 {
-    test(`a ${space / 2 ** 30} GiB space, the data ${high / 2 ** 30} GiB past its place:`
-        + ' translated as interpreted', ()=>{
-        const { failures, exits, stats } = compare(CORPUS.cases, { budget: 7, space, high });
-        assert.deepEqual(failures.slice(0, 20), [], `${failures.length} differences`);
-        assert.ok(exits > CORPUS.cases.length * 0.9, `${exits} cases ran to their exit`);
-        assert.ok(stats.translated > stats.interpreted * 4, JSON.stringify(stats));
-    });
+    for (const [space, high] of /** @type {const} */ ([[2 ** 33, 0], [2 ** 33, 2 ** 32],
+        [2 ** 36, 2 ** 36 - 2 ** 32]]))
+    {
+        test(`a ${space / 2 ** 30} GiB space${memory64 ? ' in a memory64' : ''}, the data`
+            + ` ${high / 2 ** 30} GiB past its place: translated as interpreted`, ()=>{
+            const { failures, exits, stats } = compare(CORPUS.cases,
+                { budget: 7, space, high, memory64 });
+            assert.deepEqual(failures.slice(0, 20), [], `${failures.length} differences`);
+            assert.ok(exits > CORPUS.cases.length * 0.9, `${exits} cases ran to their exit`);
+            assert.ok(stats.translated > stats.interpreted * 4, JSON.stringify(stats));
+        });
+    }
 }
+
+test('the interpreter over a memory64 answers every case as over a memory32', ()=>{
+    const placed = { space: 2 ** 33, high: 2 ** 32, codeHigh: 2 ** 32 };
+    const narrow = machine(placed);
+    const wide = machine({ ...placed, memory64: true });
+    const differing = CORPUS.cases.filter((/** @type {any} */ one)=>{
+        load(narrow, one);
+        load(wide, one);
+        return JSON.stringify(run(narrow, false)) !== JSON.stringify(run(wide, false));
+    }).map((/** @type {any} */ one)=>one.text);
+    assert.deepEqual(differing.slice(0, 20), [], `${differing.length} differences`);
+});
+
+test('code past 4 GiB in a memory64, the tier in wasm taking what no region holds: the corpus'
+    + ' translated as interpreted', ()=>{
+    const { failures, exits, stats } = compare(CORPUS.cases, { budget: 7, space: 2 ** 33,
+        high: 2 ** 32, codeHigh: 2 ** 32, memory64: true, tiered: true });
+    assert.deepEqual(failures.slice(0, 20), [], `${failures.length} differences`);
+    assert.ok(exits > CORPUS.cases.length * 0.9, `${exits} cases ran to their exit`);
+    assert.ok(stats.tiered > 0, JSON.stringify(stats));
+});
 
 test('outside precise, as a program runs - reads untested, the stack loose - the corpus\'s cases'
     + ' that run to their end run over the space as interpreted', ()=>{
     // As long mode's own gate has it (runtime64.itest.js): a read left untested reads
     // RAM where the interpreter faults, so the cases it faults on are another answer by
     // design, and the flags a case leaves undefined the emitter's to leave as it will.
-    for (const placed of [{ high: 0 }, { high: 2 ** 32 }, { high: 2 ** 32, codeHigh: 2 ** 32 }])
+    for (const placed of [{ high: 0 }, { high: 2 ** 32 }, { high: 2 ** 32, codeHigh: 2 ** 32 },
+        { high: 2 ** 32, codeHigh: 2 ** 32, memory64: true }])
     {
         const interpreter = machine({ space: 2 ** 33, ...placed });
         const clean = CORPUS.cases.flatMap((/** @type {any} */ one)=>{

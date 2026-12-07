@@ -208,6 +208,9 @@ const EMITTED = {
     // The same code: 200 is for a space's access whose page and frame are found by its
     // whole address alone, and a planned or loose stack access by its low half.
     200: 'f3d1b640b6021d11',
+    // The same code: 201 is for a memory64's i64 accesses and 8-byte entries, and a
+    // RIP-relative window of a code block past 4 GiB taken at its place in the space.
+    201: 'f3d1b640b6021d11',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

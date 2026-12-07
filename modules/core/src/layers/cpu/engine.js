@@ -60,7 +60,11 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [wrap]       Where that mask lies: the RAM the memory holds now, less one.
  * @property {number} [space]      Long mode's address space when larger than 4 GiB: a power of
  *     two to 64 GiB, every access through the frame table, a frame's index from the whole address.
- * @property {number} [mmu]  Where the frame table lies, a dword a 64 KiB frame of the space.
+ * @property {number} [mmu]  Where the frame table lies, an entry a 64 KiB frame of the space.
+ * @property {'i32' | 'i64'} [address]  The memory's address type, Cellar's: 'i64' for a
+ *           memory64 past 4 GiB, which every access then reaches with an i64; absent for i32.
+ * @property {4 | 8} [entryBytes]  The frame table's entry bytes, Cellar's: 8 with `address`
+ *           'i64' (a delta of the whole address); absent for 4.
  * @property {number} [codeBase]  Cork's own, with `space`: the 4 GiB block the process's code
  *     lies in; the translator's instruction addresses are offsets in it.
  * @property {number} [staleSpan]  Cork's own, with `space`: the span the stores into code reached

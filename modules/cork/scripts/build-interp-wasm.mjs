@@ -8,8 +8,11 @@
  * Builds the interpreter tier in wasm: `src/interp-wasm.c` compiled by clang
  * for wasm32 into `src/interp-wasm.bytes.js`, and again with LONG defined,
  * long mode's tier, into `src/interp-wasm64.bytes.js`, and with LONG and SPACE,
- * long mode's over a space past 4 GiB, into `src/interp-wasm-space.bytes.js`: each
- * module as base64 beside the SHA-256 of the source it came from. The
+ * long mode's over a space past 4 GiB, into `src/interp-wasm-space.bytes.js`; and the 32-bit
+ * tier and the space's again with MEMORY64 for `--target=wasm64`, over a memory64 past 4 GiB
+ * (`interp-wasm-m64.bytes.js`, `interp-wasm-space-m64.bytes.js`): each module as base64
+ * beside the SHA-256 of the source it came from. A node that validates memory64 behind a flag
+ * (22) is given it: `node --experimental-wasm-memory64 ...`. The
  * generated files are committed, so a checkout runs without a C compiler;
  * `interp-wasm.test.js` fails when the source changed and this was not run
  * again.
@@ -129,7 +132,8 @@ function dylinkMemory(section){
 const source = new URL('../src/interp-wasm.c', import.meta.url);
 /**
  * The builds of the source: 32-bit code's tier, long mode's with LONG defined, and
- * long mode's over a space past 4 GiB with SPACE too.
+ * long mode's over a space past 4 GiB with SPACE too; the first and the last again for a
+ * memory64 (MEMORY64, wasm64).
  *
  * @type {{ name: string, defines: string[], target: URL, what: string }[]}
  */
@@ -142,6 +146,13 @@ const BUILDS = [
     { name: 'interp-wasm-space', defines: ['-DLONG', '-DSPACE'],
         target: new URL('../src/interp-wasm-space.bytes.js', import.meta.url),
         what: 'interp-wasm.c with LONG and SPACE defined' },
+    { name: 'interp-wasm-m64', defines: ['--target=wasm64', '-DMEMORY64'],
+        target: new URL('../src/interp-wasm-m64.bytes.js', import.meta.url),
+        what: 'interp-wasm.c with MEMORY64 defined, for wasm64' },
+    { name: 'interp-wasm-space-m64',
+        defines: ['--target=wasm64', '-DLONG', '-DSPACE', '-DMEMORY64'],
+        target: new URL('../src/interp-wasm-space-m64.bytes.js', import.meta.url),
+        what: 'interp-wasm.c with LONG, SPACE and MEMORY64 defined, for wasm64' },
 ];
 
 const dir = mkdtempSync(join(tmpdir(), 'interp-wasm-'));

@@ -81,8 +81,10 @@ export function readableFrameOffset(memory, layout, address, size){
     const view = memory instanceof DataView ? memory
         : new DataView(memory.buffer, memory.byteOffset, memory.byteLength);
     // A memory short of the table (a module's own copy of pages) is its own place.
-    const at = mmuAt(layout) + Math.floor(address / 0x10000) * 4;
-    const entry = at + 4 <= view.byteLength ? view.getUint32(at, true) : 0;
+    // A memory64's entries are 8 bytes, the delta of the whole address (`frameDelta`).
+    const width = layout.entryBytes ?? 4;
+    const at = mmuAt(layout) + Math.floor(address / 0x10000) * width;
+    const entry = at + width <= view.byteLength ? view.getUint32(at, true) : 0;
     if ((entry & FRAME_CHECK) !== 0)
     {
         const flags = pageFlagsAt(layout);
@@ -97,7 +99,9 @@ export function readableFrameOffset(memory, layout, address, size){
             }
         }
     }
-    return (address + deltaOf(entry)) >>> 0;
+    return width === 8 && at + width <= view.byteLength
+        ? address + deltaOf(entry) + view.getInt32(at + 4, true) * 2 ** 32
+        : (address + deltaOf(entry)) >>> 0;
 }
 
 /** Bytes in a guest page. */

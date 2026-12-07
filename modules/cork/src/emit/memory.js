@@ -32,7 +32,8 @@ import { FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED }
 import { I32, I64 } from './flags.js';
 import { Exit, Local } from './region.js';
 import {
-    atTables, codeRangesAt, fixedAt, intoRange, mmuAt, offsetPast, pageFlagsAt, staleSpanAt,
+    atTables, codeRangesAt, deltaType, fixedAt, intoRange, memory64Of, mmuAt, offsetPast,
+    pageFlagsAt, scratchLocals, staleSpanAt,
 } from './bases.js';
 
 /** @typedef {import('./region.js').RegionEmitter} E */
@@ -352,16 +353,16 @@ export function checkAccess(e, size, options = {}){
 function takeFrameEntry(e, size, counted, testPages, whole){
     const { b } = e;
     const frames = /** @type {NonNullable<E['frames']>} */ (e.frames);
-    const entry = e.lazyLocal(ValType.i32, 'frameEntry');
+    const entry = e.lazyLocal(deltaType(e.layout), 'frameEntry');
     frameSlot(e, whole);
-    b.load('i32', { offset: frames.at }).localTee(entry)
-        .i32const(FRAME_CHECK | FRAME_SEAM).op(I32.and);
+    loadEntry(e).localTee(entry);
+    entryLow(e).i32const(FRAME_CHECK | FRAME_SEAM).op(I32.and);
     e.openGuard('frameBits', EMPTY);
     // A frame paged out or trimmed is no place to read: the host faults it in. Both come
     // with CHECK, so a read's page test takes them in its one fault.
     if (testPages)
     {
-        b.localGet(entry).i32const(FRAME_CHECK).op(I32.and);
+        entryOf(e, entry).i32const(FRAME_CHECK).op(I32.and);
         e.openGuard('checkedFrame', EMPTY);
         pageIndex(e, 0, whole);
         loadFlags(e, pageFlagsAt(e.layout), 'i32_8u');
@@ -371,7 +372,7 @@ function takeFrameEntry(e, size, counted, testPages, whole){
             loadFlags(e, pageFlagsAt(e.layout), 'i32_8u').op(I32.or);
         }
         b.i32const(PageFlag.INACCESSIBLE).op(I32.and);
-        b.localGet(entry).i32const(FRAME_OUT | FRAME_TRIMMED).op(I32.and).op(I32.or);
+        entryOf(e, entry).i32const(FRAME_OUT | FRAME_TRIMMED).op(I32.and).op(I32.or);
         e.openGuard('closedFramePage', EMPTY);
         faultHere(e, counted);
         e.close();
@@ -379,21 +380,104 @@ function takeFrameEntry(e, size, counted, testPages, whole){
     }
     else
     {
-        b.localGet(entry).i32const(FRAME_OUT | FRAME_TRIMMED).op(I32.and);
+        entryOf(e, entry).i32const(FRAME_OUT | FRAME_TRIMMED).op(I32.and);
         e.openGuard('frameAway', EMPTY);
         faultHere(e, counted);
         e.close();
     }
     if (size > 1)
     {
-        b.localGet(entry).i32const(FRAME_SEAM).op(I32.and);
+        entryOf(e, entry).i32const(FRAME_SEAM).op(I32.and);
         e.openGuard('seamFrame', EMPTY);
         seamExit(e, size, counted, whole);
         e.close();
     }
-    b.localGet(entry).i32const(~FRAME_ENTRY_BITS).op(I32.and).localSet(entry);
+    maskEntry(e, entry);
     e.close();
+    // Either way its delta now: a memory64's, the address's high half added.
+    addHigh(e, entry, whole);
     frames.armed = entry;
+}
+
+/**
+ * The entry at the table's slot on the stack, loaded: a dword, a memory64's 8 bytes whole
+ * (Cellar's frame-table: never by halves).
+ *
+ * @param {E} e
+ */
+export function loadEntry(e){
+    return e.b.load(e.layout.entryBytes === 8 ? 'i64' : 'i32',
+        { offset: /** @type {NonNullable<E['frames']>} */ (e.frames).at });
+}
+
+/** The loaded entry on the stack made its low 32 bits, where its bits are. @param {E} e */
+function entryLow(e){
+    return e.layout.entryBytes === 8 ? e.b.op(I64.wrap) : e.b;
+}
+
+/** Pushes the low 32 bits of the entry in `local`. @param {E} e @param {number} local */
+function entryOf(e, local){
+    e.b.localGet(local);
+    return entryLow(e);
+}
+
+/**
+ * The entry in `local` less its bits: the delta an access adds to its address - a
+ * memory64's of the whole address, its high half still to add (`addHigh`).
+ *
+ * @param {E} e @param {number} local
+ */
+function maskEntry(e, local){
+    if (e.layout.entryBytes === 8)
+    {
+        e.b.localGet(local).i64const(BigInt(~FRAME_ENTRY_BITS)).op(I64.and).localSet(local);
+        return;
+    }
+    e.b.localGet(local).i32const(~FRAME_ENTRY_BITS).op(I32.and).localSet(local);
+}
+
+/**
+ * Adds a space's address's high half to the i64 on the stack: a fixed one's own, else
+ * `whole`'s (`Body.space`); none below 4 GiB, nor at 32 bits.
+ *
+ * @param {E} e @param {boolean | number} whole
+ */
+function highHalf(e, whole){
+    const { b } = e;
+    if (!hasHigh(e, whole))
+    {
+        return;
+    }
+    if (typeof whole === 'number')
+    {
+        b.i64const(BigInt(Math.floor(whole / 2 ** 32) * 2 ** 32)).op(I64.add);
+        return;
+    }
+    b.localGet(/** @type {NonNullable<E['space']>} */ (e.space).whole).i64const(-(2n ** 32n))
+        .op(I64.and).op(I64.add);
+}
+
+/**
+ * Whether a memory64's delta takes an address's high half (`highHalf`): one of a space
+ * past 4 GiB that may lie past it.
+ *
+ * @param {E} e @param {boolean | number} whole
+ */
+const hasHigh = (e, whole)=>e.layout.entryBytes === 8 && e.space !== null && !e.space.low
+    && (typeof whole !== 'number' || whole >= 2 ** 32);
+
+/**
+ * The high half added to the delta in `local` where it takes one (`hasHigh`).
+ *
+ * @param {E} e @param {number} local @param {boolean | number} whole
+ */
+function addHigh(e, local, whole){
+    if (hasHigh(e, whole))
+    {
+        e.b.localGet(local);
+        highHalf(e, whole);
+        e.b.localSet(local);
+    }
 }
 
 /**
@@ -530,6 +614,8 @@ export function addCodeHitHelper(m, layout, shared = false){
     const wide = layout.space !== undefined;
     const type = m.type({ params: [wide ? ValType.i64 : ValType.i32], results: [ValType.i32] });
     const b = new Body();
+    const locals = [ValType.i32, ValType.i32, ValType.i32];
+    b.memory64 = memory64Of(layout, scratchLocals(locals, 1));
     const flags = pageFlagsAt(layout);
     const ranges = codeRangesAt(layout);
     // local 1: the page; local 2: the granule; local 3: the page's flags
@@ -591,7 +677,7 @@ export function addCodeHitHelper(m, layout, shared = false){
         .load('i32_8u', { offset: offsetPast(ranges, 1) })
         .op(I32.ltU);
     b.op(I32.and);
-    return m.function(type, [ValType.i32, ValType.i32, ValType.i32], b);
+    return m.function(type, locals, b);
 }
 
 /**
@@ -659,6 +745,9 @@ export function addWindowHitHelper(m, layout, spanHit){
     const wide = layout.space !== undefined;
     const type = m.type({ params: [wide ? ValType.i64 : i32, i32, i32, i32], results: [i32] });
     const b = new Body();
+    /** @type {number[]} */
+    const locals = [];
+    b.memory64 = memory64Of(layout, scratchLocals(locals, 4));
     const flags = pageFlagsAt(layout);
     /** The address and `offset`, the local of one past it, added. @param {number} [offset] */
     const past = offset=>{
@@ -700,7 +789,7 @@ export function addWindowHitHelper(m, layout, spanHit){
     past(2);
     past(3);
     b.call(spanHit);
-    return m.function(type, [], b);
+    return m.function(type, locals, b);
 }
 
 /**
@@ -965,9 +1054,10 @@ export function readsOnly(ins){
  * the push.
  *
  * @param {import('../decode/decoder.js').Instruction} ins @param {4 | 8} [word]  (`accessOf`)
+ * @param {number} [codeBase]  (`placeOf`)
  * @returns {Place[]}
  */
-function groupAccessesOf(ins, word = 4){
+function groupAccessesOf(ins, word = 4, codeBase = 0){
     const { op, operands, prefixes } = ins;
     if (!ins.memory && !STACK_OPS.has(op))
     {
@@ -978,12 +1068,12 @@ function groupAccessesOf(ins, word = 4){
         && dst.size === word && !prefixes.operand && dst.addressSize !== (word === 8 ? 32 : 16)
         && dst.segment !== 4 && dst.segment !== 5)
     {
-        const read = placeOf({ operand: dst, size: word, store: false, stack: 0 });
+        const read = placeOf({ operand: dst, size: word, store: false, stack: 0 }, codeBase);
         return op === 'jmp' ? [read]
-            : [read, placeOf({ operand: null, size: word, store: true, stack: -word })];
+            : [read, placeOf({ operand: null, size: word, store: true, stack: -word }, codeBase)];
     }
     const access = accessOf(ins, word);
-    return access === null ? NO_PLACES : [placeOf(access)];
+    return access === null ? NO_PLACES : [placeOf(access, codeBase)];
 }
 
 /** The operations that reach the stack with no memory operand. */
@@ -996,16 +1086,18 @@ const NO_PLACES = [];
  *
  * @param {{ operand: import('../decode/decoder.js').Operand | null, size: number,
  *     store: boolean, stack: number }} access
+ * @param {number} codeBase  the code block's (`spaceLayout`): a RIP-relative operand's
+ *     displacement is its offset in it, its window's place in the space past it
  * @returns {Place}
  */
-function placeOf({ operand, size, store, stack }){
+function placeOf({ operand, size, store, stack }, codeBase){
     if (operand === null)
     {
         return { base: 4, index: -1, scale: 1, disp: stack, size, store };
     }
     const index = operand.index ?? -1;
     return { base: operand.base ?? -1, index, scale: index < 0 ? 1 : operand.scale ?? 1,
-        disp: operand.disp ?? 0, size, store };
+        disp: (operand.disp ?? 0) + (operand.rip ? codeBase : 0), size, store };
 }
 
 /**
@@ -1017,19 +1109,21 @@ function placeOf({ operand, size, store, stack }){
  * @param {import('../region.js').Block[]} blocks  in address order
  * @param {{ entry?: number, heads?: Set<number>,
  *     returns?: Map<number, number[]>, reach?: boolean, masked?: boolean,
- *     long?: boolean, frames?: boolean }} [options]  entry:
+ *     long?: boolean, frames?: boolean, codeBase?: number }} [options]  entry:
  *     the region's entry; heads: blocks that take none (the region's loop
  *     heads); returns: by ret block, the return
  *     addresses it jumps to (`inlineReturns`); reach: false keeps every group
  *     within its block; masked: a read is wrapped into RAM rather than tested
  *     (`checkAccess`): a group that only reads is no window, and a store is
  *     one on its own; long: long mode's sixteen registers and quadword stack slots;
- *     frames: the accesses go through a frame table, and a window of reads is one
+ *     frames: the accesses go through a frame table, and a window of reads is one;
+ *     codeBase: the code block's, a RIP-relative access's window there (`placeOf`)
  * @returns {RegionPlan}
  */
 export function planRegion(blocks, options = {}){
     const { entry = blocks[0]?.start ?? 0, heads = new Set(),
-        returns = new Map(), reach = true, masked = false, long = false, frames = false } = options;
+        returns = new Map(), reach = true, masked = false, long = false, frames = false,
+        codeBase = 0 } = options;
     const word = long ? 8 : 4;
     const regs = long ? 16 : 8;
     /** @type {{ into?: number[][] }} */
@@ -1105,7 +1199,7 @@ export function planRegion(blocks, options = {}){
         for (let i = 0; i < instructions.length; i++)
         {
             const ins = instructions[i];
-            const places = groupAccessesOf(ins, word);
+            const places = groupAccessesOf(ins, word, codeBase);
             blockPlaces.push(places);
             for (let k = 0; k < places.length; k++)
             {
@@ -1210,7 +1304,8 @@ export function planRegion(blocks, options = {}){
     const entries = blocks.map((_, s)=>{
         const covered = reached[s];
         return covered === undefined ? NO_TESTS
-            : entryTests({ blocks, children, joined, placesOf, next, word }, s, covered, dropped);
+            : entryTests({ blocks, children, joined, placesOf, next, word, codeBase }, s, covered,
+                dropped);
     });
     /** @type {(Map<number, Planned> | undefined)[]} */
     const plans = [];
@@ -1557,13 +1652,14 @@ function loopsOnto(block){
  *
  * @param {{ blocks: import('../region.js').Block[], children: (number[] | undefined)[],
  *     joined: (Joined | undefined)[], placesOf: (Place[][] | undefined)[],
- *     next: { n: number }, word: 4 | 8 }} walked
+ *     next: { n: number }, word: 4 | 8, codeBase: number }} planning
  *     the region's blocks, which take from which, the group of each access, and each
- *     instruction's accesses, and the stack's slot (`planRegion`'s `long`)
+ *     instruction's accesses, the stack's slot (`planRegion`'s `long`) and the code block
  * @param {number} s @param {Set<Access>} reached @param {Set<Access>} dropped
  * @returns {Group[]}
  */
-function entryTests({ blocks, children, joined, placesOf, next, word }, s, reached, dropped){
+function entryTests(planning, s, reached, dropped){
+    const { blocks, children, joined, placesOf, next, word, codeBase } = planning;
     const regs = word === 8 ? 16 : 8;
     const values = freshValues(next, regs);
     const first = values.sym[0];
@@ -1599,7 +1695,7 @@ function entryTests({ blocks, children, joined, placesOf, next, word }, s, reach
         for (let i = 0; i < instructions.length; i++)
         {
             const ins = instructions[i];
-            const places = placesOf[t]?.[i] ?? groupAccessesOf(ins, word);
+            const places = placesOf[t]?.[i] ?? groupAccessesOf(ins, word, codeBase);
             for (let k = 0; k < places.length; k++)
             {
                 const { base, index, scale, disp, size, store } = places[k];
@@ -2268,11 +2364,13 @@ export function emitGroupChecks(e, checks, at = -1){
         if (e.frames !== null)
         {
             const delta = e.frameDelta(group.origin ?? group);
-            const first = found.has(delta) ? e.lazyLocal(ValType.i32, 'runDelta') : delta;
+            const first = found.has(delta) ? e.lazyLocal(deltaType(e.layout), 'runDelta')
+                : delta;
             checkedWindow(e, group.width, first, true);
             if (first !== delta)
             {
-                b.localGet(first).localGet(delta).op(I32.ne).op(I32.or);
+                b.localGet(first).localGet(delta).op(e.layout.entryBytes === 8 ? I64.ne : I32.ne)
+                    .op(I32.or);
             }
             leaveIf('frames');
             found.add(delta);
@@ -2360,11 +2458,12 @@ export function emitGroupChecks(e, checks, at = -1){
  *
  * @param {import('../decode/decoder.js').Instruction[]} instructions
  * @param {boolean} [long]  long mode's: sixteen registers, quadword pointers
+ * @param {number} [codeBase]  the code block's (`placeOf`)
  * @returns {{ plan: Map<number, Planned>, streams: Stream[], turns: number,
  *     forward: boolean, ranges: Range[] } | null}  `forward`: planned for DF clear;
  *     `ranges` the values the turns must keep in [0, 2^32) (long mode's dword writes)
  */
-export function planLoop(instructions, long = false){
+export function planLoop(instructions, long = false, codeBase = 0){
     const word = long ? 8 : 4;
     // A string instruction moves its pointers by its size a turn while DF is
     // clear, and a loop that writes no DF keeps it as it was found: such a
@@ -2407,7 +2506,7 @@ export function planLoop(instructions, long = false){
     /** How many accesses each instruction makes that a stream could take. */
     const made = instructions.map(()=>0);
     instructions.forEach((ins, i)=>{
-        const accesses = loopAccessesOf(ins, forward, word);
+        const accesses = loopAccessesOf(ins, forward, word, codeBase);
         made[i] = accesses.length;
         for (const { base, index, scale, disp, size, store } of accesses)
         {
@@ -2534,7 +2633,7 @@ function rangesOf(cuts, initial, fixed, delta){
  * @param {boolean} forward @param {4 | 8} [word]  (`accessOf`)
  * @returns {Place[]}
  */
-function loopAccessesOf(ins, forward, word = 4){
+function loopAccessesOf(ins, forward, word = 4, codeBase = 0){
     const strings = STRING_ACCESSES.get(ins.op);
     if (strings !== undefined)
     {
@@ -2547,7 +2646,7 @@ function loopAccessesOf(ins, forward, word = 4){
         return strings.map(([base, store])=>({ base, index: -1, scale: 1, disp: 0,
             size: ins.size, store }));
     }
-    return groupAccessesOf(ins, word);
+    return groupAccessesOf(ins, word, codeBase);
 }
 
 /**
@@ -2844,7 +2943,7 @@ export const FRAME_REACH = 0x10000;
 
 /** @param {E} e @param {number} width @param {boolean | number} whole */
 function framesApart(e, width, whole){
-    checkedWindow(e, width, e.lazyLocal(ValType.i32, 'runDelta'), whole);
+    checkedWindow(e, width, e.lazyLocal(deltaType(e.layout), 'runDelta'), whole);
 }
 
 /**
@@ -2859,18 +2958,20 @@ function framesApart(e, width, whole){
 function checkedWindow(e, width, first, whole = false){
     const { b } = e;
     frameSlot(e, whole);
-    b.load('i32', { offset: /** @type {NonNullable<E['frames']>} */ (e.frames).at })
-        .localTee(first).i32const(FRAME_CHECK | FRAME_SEAM).op(I32.and);
+    loadEntry(e).localTee(first);
+    entryLow(e).i32const(FRAME_CHECK | FRAME_SEAM).op(I32.and);
     b.unlikely().if(ValType.i32);
-    b.localGet(first).i32const(FRAME_CHECK).op(I32.and);
+    entryOf(e, first).i32const(FRAME_CHECK).op(I32.and);
     if (width > 1)
     {
-        b.localGet(first).i32const(1).op(I32.shrU).i32const(1).op(I32.and);
+        entryOf(e, first).i32const(1).op(I32.shrU).i32const(1).op(I32.and);
         b.localGet(Local.addr).i32const(0xffff).op(I32.and).i32const(0x10000 - width)
             .op(I32.gtU).op(I32.and).op(I32.or);
     }
-    b.localGet(first).i32const(~FRAME_ENTRY_BITS).op(I32.and).localSet(first);
+    maskEntry(e, first);
     b.else().i32const(0).end();
+    // Either way its delta now, of the whole address: its high half added.
+    addHigh(e, first, whole);
 }
 
 /**
@@ -2917,6 +3018,18 @@ export function placedAddress(e){
     }
 }
 
+/** Pushes no place, for a helper handed none: 0, a memory64's i64. @param {E} e */
+export function noPlace(e){
+    if (e.layout.address === 'i64')
+    {
+        e.b.i64const(0n);
+    }
+    else
+    {
+        e.b.i32const(0);
+    }
+}
+
 /**
  * A local holding the memory's address of the guest address in `pointer`
  * (`placedAddress`), for a run of accesses on its page.
@@ -2924,7 +3037,8 @@ export function placedAddress(e){
  * @param {E} e @param {number} pointer @param {'to' | 'from'} use
  */
 export function placedPointer(e, pointer, use){
-    const local = e.lazyLocal(ValType.i32, use);
+    // A memory64's place is an i64 (`Body.memory64`).
+    const local = e.lazyLocal(e.layout.address === 'i64' ? ValType.i64 : ValType.i32, use);
     e.b.localGet(pointer);
     placedAddress(e);
     e.b.localSet(local);
@@ -3152,15 +3266,17 @@ function pageIndex(e, delta = 0, whole = false){
  * @param {E} e @param {boolean | number} whole  where the address is held (`pageIndex`)
  */
 function frameSlot(e, whole){
+    // Four bytes an entry, a memory64's eight.
+    const width = e.layout.entryBytes ?? 4;
     if (e.space !== null && typeof whole === 'number')
     {
-        e.b.i32const(Math.floor(whole / 0x10000) * 4 & e.space.frameMask);
+        e.b.i32const(Math.floor(whole / 0x10000) * width & e.space.frameMask);
         return;
     }
     if (e.space !== null && whole)
     {
-        e.b.localGet(e.space.whole).i64const(14n).op(I64.shrU).op(I64.wrap)
-            .i32const(e.space.frameMask).op(I32.and);
+        e.b.localGet(e.space.whole).i64const(BigInt(16 - Math.log2(width))).op(I64.shrU)
+            .op(I64.wrap).i32const(e.space.frameMask).op(I32.and);
         return;
     }
     e.b.localGet(Local.addr).frameSlot();
@@ -3248,6 +3364,11 @@ export function addUndoHelper(m, layout){
     {
         // A differential build's, on one executor: its ring is that one's tables.
         throw new Error('emit: the undo log is under one executor\'s layout, not the shared one');
+    }
+    if (layout.address === 'i64')
+    {
+        // A differential build's diagnostic: its ring keeps 32-bit places.
+        throw new Error('emit: the undo log is a memory32\'s');
     }
     const type = m.type({ params: [ValType.i32, ValType.i32], results: [] });
     const head = layout.tables + Tables.UNDO_HEAD;

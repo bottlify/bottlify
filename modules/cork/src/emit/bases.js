@@ -75,7 +75,7 @@ export const intoRange = (b, address)=>{
     {
         return address;
     }
-    b.rangeAt().op(I32_ADD);
+    b.addRange();
     return address.place;
 };
 
@@ -137,13 +137,15 @@ export const lockWordAt = layout=>(layout.lockWord === undefined ? undefined
  * imports or defines any other global.
  *
  * @param {import('../wasm/encoder.js').ModuleBuilder} m
- * @param {{ shared?: boolean, placed?: boolean }} layout
+ * @param {{ shared?: boolean, placed?: boolean, address?: 'i32' | 'i64' }} layout
  * @returns {Bases}
  */
 export function importBases(m, layout){
     if (layout.placed === true)
     {
-        m.importGlobal(RANGE_IMPORT.module, RANGE_IMPORT.field, ValType.i32, false);
+        // A memory64's range may lie past 4 GiB (`Body.memory64`).
+        m.importGlobal(RANGE_IMPORT.module, RANGE_IMPORT.field,
+            layout.address === 'i64' ? ValType.i64 : ValType.i32, false);
     }
     if (layout.shared !== true)
     {
@@ -179,7 +181,7 @@ export const atTables = (bases, b)=>(bases.tablesBase === undefined
  */
 export const intoTables = (bases, b)=>(bases.tablesBase !== undefined
     ? b.globalGet(bases.tablesBase).op(I32_ADD)
-    : bases.moved === true ? b.i32const(RANGE).op(I32_ADD) : b);
+    : bases.moved === true ? b.addRange() : b);
 
 /**
  * The same for an address computed from a state field's offset.
@@ -188,4 +190,40 @@ export const intoTables = (bases, b)=>(bases.tablesBase !== undefined
  */
 export const intoState = (bases, b)=>(bases.stateBase !== undefined
     ? b.globalGet(bases.stateBase).op(I32_ADD)
-    : bases.moved === true ? b.i32const(RANGE).op(I32_ADD) : b);
+    : bases.moved === true ? b.addRange() : b);
+
+/**
+ * A body's memory64 mode under `layout` (`Body.memory64`): null in a memory32, whose code
+ * is what it was. `place` for a helper whose every address is handed it as a place.
+ *
+ * @param {StateLayout} layout @param {(type: number, second?: number) => number} scratch
+ * @param {boolean} [place]
+ */
+export const memory64Of = (layout, scratch, place = false)=>(layout.address === 'i64'
+    ? { ranged: layout.placed === true, scratch, place } : null);
+
+/**
+ * Scratch locals made as a body asks (`Body.memory64`): one of each type, and a second,
+ * pushed onto the function's `locals`, the first of which is local `first`.
+ *
+ * @param {number[]} locals @param {number} first
+ * @returns {(type: number, second?: number) => number}
+ */
+export function scratchLocals(locals, first){
+    /** @type {Map<string, number>} */
+    const made = new Map();
+    return (type, second = 0)=>{
+        const key = `${type}:${second}`;
+        let local = made.get(key);
+        if (local === undefined)
+        {
+            local = first + locals.length;
+            locals.push(type);
+            made.set(key, local);
+        }
+        return local;
+    };
+}
+
+/** The type of a frame's delta a module holds: a memory64's i64. @param {StateLayout} layout */
+export const deltaType = layout=>(layout.entryBytes === 8 ? ValType.i64 : ValType.i32);

@@ -318,6 +318,19 @@ export class Body {
          *     scratch: (type: number, second?: number) => number, armed: number } | null}
          */
         this.frames = null;
+        /**
+         * A memory64's (Cellar's `address: 'i64'`, its frame entries 8 bytes), when given:
+         * every access takes an i64 address. The code's own addresses stay i32 and are
+         * widened as each access is made (`widened`) - offsets from the process's range
+         * where `ranged` (a placed layout), the range's i64 place added there - all but a
+         * guest access's place, the address widened and its frame's i64 delta added
+         * (`framed`), and one an access marks `place`. `scratch` holds a store's values
+         * meanwhile; `place` where every address the body takes is the memory's already (a
+         * helper handed places).
+         * @type {{ ranged: boolean, scratch: (type: number, second?: number) => number,
+         *     place?: boolean } | null}
+         */
+        this.memory64 = null;
     }
 
     /** Whether the body reads or writes a local. @param {number} index */
@@ -441,12 +454,81 @@ export class Body {
      * function that has one (`range`), else the module's global (`RANGE_GLOBAL`).
      */
     rangeAt(){
+        if (this.memory64?.ranged === true)
+        {
+            // The code's addresses are offsets from the range, which each access adds.
+            return this.byte(0x41).byte(0);
+        }
+        return this.rangePlace();
+    }
+
+    /** The range's place as the parameter or the global holds it: an i64 in a memory64. */
+    rangePlace(){
         if (this.range >= 0)
         {
             return this.localGet(this.range);
         }
         this.ranged = true;
         return this.globalGet(RANGE_GLOBAL);
+    }
+
+    /** The range's place added to the i32 address on the stack: in a memory64 each access adds it. */
+    addRange(){
+        return this.memory64?.ranged === true ? this : this.rangePlace().byte(0x6a);
+    }
+
+    /**
+     * The i32 address under `above` values (two of them, `twice`) made a memory64's: widened,
+     * and from the range where its addresses are offsets from it. Nothing for a `place`, an
+     * address already the memory's, or in a memory32.
+     *
+     * @param {number | undefined} above @param {boolean} [twice] @param {boolean} [place]
+     */
+    widened(above, twice = false, place = false){
+        const wide = this.memory64;
+        if (wide === null || place || wide.place === true)
+        {
+            return;
+        }
+        const top = above === undefined ? -1 : wide.scratch(above);
+        const under = twice && above !== undefined ? wide.scratch(above, 1) : -1;
+        if (top >= 0)
+        {
+            this.localSet(top);
+        }
+        if (under >= 0)
+        {
+            this.localSet(under);
+        }
+        // i64.extend_i32_u, and the range's place: i64.add
+        this.byte(0xad);
+        if (wide.ranged)
+        {
+            this.rangePlace().byte(0x7c);
+        }
+        if (under >= 0)
+        {
+            this.localGet(under);
+        }
+        if (top >= 0)
+        {
+            this.localGet(top);
+        }
+    }
+
+    /** `memory.copy` of the places and the i32 length on the stack. */
+    memoryCopy(){
+        return this.lengthWidened().byte(0xfc).u32(0x0a).byte(0).byte(0);
+    }
+
+    /** `memory.fill` of the place, the byte and the i32 length on the stack. */
+    memoryFill(){
+        return this.lengthWidened().byte(0xfc).u32(0x0b).byte(0);
+    }
+
+    /** A bulk operation's i32 length made a memory64's i64. */
+    lengthWidened(){
+        return this.memory64 === null ? this : this.byte(0xad);
     }
 
     /**
@@ -588,12 +670,14 @@ export class Body {
      *
      * @param {number} opcode
      * @param {{ align: number, offset: number, lane?: number, memory?: number,
-     *     guest?: boolean }} memarg  align as its log2; `guest` as `load`'s
+     *     guest?: boolean, place?: boolean }} memarg  align as its log2; `guest` and
+     *     `place` as `load`'s
      */
-    simdMem(opcode, { align, offset, lane, memory, guest = false }){
+    simdMem(opcode, { align, offset, lane, memory, guest = false, place = false }){
         // A lane's load or store, and a whole store, take the vector above the address.
-        memory = guest ? this.guestAddress(lane !== undefined || opcode === SIMD_STORE
-            ? ValType.v128 : undefined, memory, false, offset) : memory;
+        const above = lane !== undefined || opcode === SIMD_STORE ? ValType.v128 : undefined;
+        memory = guest ? this.guestAddress(above, memory, false, offset) : memory;
+        this.widened(above, false, guest || place);
         this.byte(0xfd).u32(opcode).memarg(align, offset, memory);
         return lane === undefined ? this : this.byte(lane);
     }
@@ -639,8 +723,16 @@ export class Body {
         }
         if (frames.armed >= 0)
         {
-            // Its group's frame, found at the group's check.
-            this.localGet(frames.armed).byte(0x6a);
+            // Its group's frame, found at the group's check: in a memory64 an i64 delta
+            // with the address's high half in it.
+            if (this.memory64 !== null)
+            {
+                this.byte(0xad).localGet(frames.armed).byte(0x7c);
+            }
+            else
+            {
+                this.localGet(frames.armed).byte(0x6a);
+            }
         }
         else
         {
@@ -665,13 +757,26 @@ export class Body {
     lookUpFrame(frames, displacement){
         const address = frames.address();
         // address + table[(address + displacement) >>> 16]
-        this.localTee(address).localGet(address);
+        this.localTee(address);
+        if (this.memory64 !== null)
+        {
+            // An 8-byte entry's delta is of the whole address: the high half added too.
+            this.byte(0xad);
+        }
+        this.localGet(address);
         if (displacement !== 0)
         {
             this.i32const(displacement).byte(0x6a);
         }
-        this.frameSlot().load('i32', { offset: frames.at }).i32const(-4).byte(0x71).byte(0x6a);
-        return this;
+        if (this.memory64 === null)
+        {
+            return this.frameSlot().load('i32', { offset: frames.at }).i32const(-4).byte(0x71)
+                .byte(0x6a);
+        }
+        // i64.and, i64.add
+        this.frameSlot().load('i64', { offset: frames.at }).i64const(-4n).byte(0x83).byte(0x7c);
+        return this.space === null || this.space.low ? this
+            : this.localGet(this.space.whole).i64const(-(2n ** 32n)).byte(0x83).byte(0x7c);
     }
 
     /**
@@ -682,12 +787,14 @@ export class Body {
      * the space finds an entry inside the table, as a 4 GiB one's does.
      */
     frameSlot(){
+        // Four bytes an entry, eight in a memory64.
+        const shift = this.memory64 === null ? 2 : 3;
         if (this.space === null || this.space.low)
         {
-            return this.i32const(16).byte(0x76).i32const(2).byte(0x74);
+            return this.i32const(16).byte(0x76).i32const(shift).byte(0x74);
         }
-        // i64.const 14, i64.shr_u, i32.wrap_i64, i32.const mask, i32.and
-        return this.widenGuest().i64const(14n).byte(0x88).byte(0xa7)
+        // i64.const 16 - shift, i64.shr_u, i32.wrap_i64, i32.const mask, i32.and
+        return this.widenGuest().i64const(BigInt(16 - shift)).byte(0x88).byte(0xa7)
             .i32const(this.space.frameMask).byte(0x71);
     }
 
@@ -847,19 +954,31 @@ export class Body {
      */
     memarg(align, offset, memory){
         const written = memory ? this.u32(align | 0x40).u32(memory) : this.u32(align);
-        return written.u32(offset);
+        return offset <= 0xffffffff ? written.u32(offset) : written.u53(offset);
+    }
+
+    /** Unsigned LEB128 of a whole number past 2^32: a memory64's offset. @param {number} value */
+    u53(value){
+        let rest = value;
+        while (rest >= 0x80)
+        {
+            this.byte(rest % 0x80 | 0x80);
+            rest = Math.floor(rest / 0x80);
+        }
+        return this.byte(rest);
     }
 
     /**
      * @param {keyof typeof LOADS} kind
      * @param {{ offset?: number | Placed, align?: number, memory?: number,
-     *     guest?: boolean }} [options]
+     *     guest?: boolean, place?: boolean }} [options]
      *     `align` as log2, natural by default; `memory` the module's memory, the first by
      *     default; `guest` for an access to the guest's RAM at an i32 address, through the
      *     frame table (`guestAddress`); a placed `offset` the address on the stack
-     *     moved to where the process's range lies first
+     *     moved to where the process's range lies first; `place` for an address that is
+     *     the memory's already (`memory64`)
      */
-    load(kind, { offset = 0, align, memory, guest = false } = {}){
+    load(kind, { offset = 0, align, memory, guest = false, place = false } = {}){
         const [opcode, natural] = LOADS[kind];
         if (typeof offset !== 'number')
         {
@@ -867,10 +986,11 @@ export class Body {
             {
                 throw new Error('encoder: a guest access at a placed offset');
             }
-            this.rangeAt().byte(0x6a);
+            this.addRange();
             offset = offset.place;
         }
         memory = guest ? this.guestAddress(undefined, memory, false, offset) : memory;
+        this.widened(undefined, false, guest || place);
         return this.byte(opcode).memarg(align ?? natural, offset, memory);
     }
 
@@ -880,11 +1000,12 @@ export class Body {
      *
      * @param {keyof typeof STORES} kind
      * @param {{ offset?: number, align?: number, memory?: number,
-     *     guest?: boolean }} [options]
+     *     guest?: boolean, place?: boolean }} [options]
      */
-    store(kind, { offset = 0, align, memory, guest = false } = {}){
+    store(kind, { offset = 0, align, memory, guest = false, place = false } = {}){
         const [opcode, natural] = STORES[kind];
         memory = guest ? this.guestAddress(valueOf(kind), memory, false, offset) : memory;
+        this.widened(valueOf(kind), false, guest || place);
         return this.byte(opcode).memarg(align ?? natural, offset, memory);
     }
 
@@ -893,18 +1014,19 @@ export class Body {
      * the address is not a multiple of its width -- the caller tests that first.
      *
      * @param {string} kind
-     * @param {{ offset?: number, memory?: number, guest?: boolean }} [options]
+     * @param {{ offset?: number, memory?: number, guest?: boolean, place?: boolean }} [options]
      */
-    atomic(kind, { offset = 0, memory, guest = false } = {}){
+    atomic(kind, { offset = 0, memory, guest = false, place = false } = {}){
         const entry = ATOMICS[/** @type {keyof typeof ATOMICS} */ (kind)];
         if (entry === undefined)
         {
             throw new Error(`encoder: no such atomic (${kind})`);
         }
         const [opcode, natural] = entry;
-        memory = guest ? this.guestAddress(kind.startsWith('load') ? undefined
-            : valueOf(kind.replace(/^[a-z]+_/, '')), memory, kind.startsWith('cmpxchg'), offset)
-            : memory;
+        const above = kind.startsWith('load') ? undefined : valueOf(kind.replace(/^[a-z]+_/, ''));
+        const twice = kind.startsWith('cmpxchg');
+        memory = guest ? this.guestAddress(above, memory, twice, offset) : memory;
+        this.widened(above, twice, guest || place);
         return this.byte(0xfe).u32(opcode).memarg(natural, offset, memory);
     }
 
@@ -914,16 +1036,18 @@ export class Body {
     }
 
     /** @param {{ offset?: number, align?: number, memory?: number,
-     *     guest?: boolean }} [options] */
-    loadV128({ offset = 0, align = 4, memory, guest = false } = {}){
+     *     guest?: boolean, place?: boolean }} [options] */
+    loadV128({ offset = 0, align = 4, memory, guest = false, place = false } = {}){
         memory = guest ? this.guestAddress(undefined, memory, false, offset) : memory;
+        this.widened(undefined, false, guest || place);
         return this.byte(0xfd).u32(SIMD_LOAD).memarg(align, offset, memory);
     }
 
     /** @param {{ offset?: number, align?: number, memory?: number,
-     *     guest?: boolean }} [options] */
-    storeV128({ offset = 0, align = 4, memory, guest = false } = {}){
+     *     guest?: boolean, place?: boolean }} [options] */
+    storeV128({ offset = 0, align = 4, memory, guest = false, place = false } = {}){
         memory = guest ? this.guestAddress(ValType.v128, memory, false, offset) : memory;
+        this.widened(ValType.v128, false, guest || place);
         return this.byte(0xfd).u32(SIMD_STORE).memarg(align, offset, memory);
     }
 
@@ -933,6 +1057,11 @@ export class Body {
         if (typeof value === 'number')
         {
             return this.byte(0x41).s32(value);
+        }
+        if (this.memory64?.ranged === true)
+        {
+            // An offset from the range, which each access adds (`widened`).
+            return this.byte(0x41).s32(value.place);
         }
         return value.place === 0 ? this.rangeAt()
             : this.rangeAt().byte(0x41).s32(value.place).byte(0x6a);

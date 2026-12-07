@@ -50,6 +50,8 @@ typedef signed char i8;
 typedef short i16;
 typedef int i32;
 typedef long long i64;
+/* A place the host hands: a pointer's width, a memory64's 8 bytes. */
+typedef __UINTPTR_TYPE__ up;
 
 /* How `run` ended; interp-wasm.js has the same numbers. */
 enum
@@ -83,7 +85,10 @@ enum
  * deltaOf: a slow-path entry carries why it has CHECK in its low half). Built
  * with SPACE (and LONG), the space reaches past 4 GiB (`spaceLayout`): an
  * address is a quadword whole, its frame's index its bits from 16 on, and the
- * entry, Cellar's 4-byte one, a delta of its low half.
+ * entry, Cellar's 4-byte one, a delta of its low half. Built with MEMORY64 (and
+ * `--target=wasm64`) the memory is a memory64 past 4 GiB: an entry is Cellar's
+ * 8-byte one, read whole, a delta of the whole address, and the host hands every
+ * place as a pointer (`up`), which may lie past 4 GiB too.
  */
 #ifdef SPACE
 typedef u64 ga;
@@ -96,9 +101,15 @@ typedef u32 ga;
 /* No address: what a store that reached no translated code leaves. */
 #define NOWHERE ((ga)~(ga)0)
 static u8 *ram;
+#ifdef MEMORY64
+static u64 *frames;
+/* Where `a` lies in the memory: its entry's delta is of the whole address. */
+static inline u8 *at(ga a) { return ram + ((u64)a + (frames[a >> 16] & ~0xffffull)); }
+#else
 static u32 *frames;
 /* Where `a` lies in the RAM. */
 static inline u8 *at(ga a) { return ram + ((u32)a + (frames[a >> 16] & ~0xffffu)); }
+#endif
 /* Whether `n` bytes from `a` run past its frame's end: they go a byte at a time. */
 #define ACROSS(a, n) (((a) & 0xffff) > 0x10000 - (n))
 static inline u32 guest8(ga a) { return *at(a); }
@@ -222,12 +233,12 @@ static u32 exitValue;
 static u32 exitSize;
 
 __attribute__((export_name("configure")))
-void configure(u32 ramBase, u32 pageFlagsAt, u32 codeRangesAt, u32 hashAt, u32 hashShiftBits,
-    u32 regsAt, u32 eipAt, u32 eflagsAt, u32 fsBaseAt, u32 area, u32 hotSlots, u32 threshold,
-    u32 port, u32 park, u32 framesAt)
+void configure(up ramBase, up pageFlagsAt, up codeRangesAt, up hashAt, u32 hashShiftBits,
+    up regsAt, up eipAt, up eflagsAt, up fsBaseAt, up area, u32 hotSlots, u32 threshold,
+    u32 port, u32 park, up framesAt)
 {
     ram = (u8 *)ramBase;
-    frames = (u32 *)framesAt;
+    frames = (void *)framesAt;
     pageFlags = (u8 *)pageFlagsAt;
     codeRanges = (u8 *)codeRangesAt;
     hash = (u8 *)hashAt;
@@ -256,15 +267,15 @@ void configure(u32 ramBase, u32 pageFlagsAt, u32 codeRangesAt, u32 hashAt, u32 h
 #ifdef LONG
 /* GS's base, which only long mode's block has. */
 __attribute__((export_name("configureLong")))
-void configureLong(u32 gsBaseAt)
+void configureLong(up gsBaseAt)
 {
     gsBaseField = (u64 *)gsBaseAt;
 }
 #endif
 
 __attribute__((export_name("configureFloat")))
-void configureFloat(u32 x87At, u32 topAt, u32 emptyAt, u32 controlAt, u32 statusAt, u32 exact,
-    u32 xmmAt, u32 mxcsrField)
+void configureFloat(up x87At, up topAt, up emptyAt, up controlAt, up statusAt, u32 exact,
+    up xmmAt, up mxcsrField)
 {
     precise = exact;
     xmmRegs = (u32 *)xmmAt;
@@ -281,12 +292,12 @@ __attribute__((export_name("relaxedReads"))) u32 getRelaxedReads(void) { return 
 __attribute__((export_name("exitValue"))) u32 getExitValue(void) { return exitValue; }
 __attribute__((export_name("exitSize"))) u32 getExitSize(void) { return exitSize; }
 __attribute__((export_name("configureEntry")))
-void configureEntry(u32 counterField)
+void configureEntry(up counterField)
 {
     counterAt = (u32 *)counterField;
 }
 __attribute__((export_name("configureExact")))
-void configureExact(u32 field)
+void configureExact(up field)
 {
     exactAt = (u8 *)field;
 }
@@ -331,7 +342,7 @@ void configureSpace(u32 spacePages, u32 codeBlock)
  * entered as the image's is, through its own hash. */
 static u8 *lowHash;
 __attribute__((export_name("configureLowHash")))
-void configureLowHash(u32 at)
+void configureLowHash(up at)
 {
     lowHash = (u8 *)at;
 }
