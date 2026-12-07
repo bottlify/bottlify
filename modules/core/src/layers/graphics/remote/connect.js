@@ -657,8 +657,8 @@ export function connectGraphicsWorker(options){
                 gapMs: BATCH_GAP_MS,
                 lending: lending && api !== 'opengl'
                     ? { lending, identity: /** @type {NonNullable<typeof run>} */ (run).identity,
-                        frames: table } : null,
-                memory: lending && memory ? ()=>sharedMemory?.() ?? memory : null,
+                        frames: table, ramAt: /** @type {Uint8Array} */ (memory).byteOffset }
+                    : null,
             });
             if (lending)
             {
@@ -682,8 +682,7 @@ export function connectGraphicsWorker(options){
                     // Closed before the rings: the worker gives the lending back once they close.
                     const lender = lending && createLender({ lending, frames: table,
                         identity: /** @type {NonNullable<typeof run>} */ (run).identity,
-                        ram: ()=>sharedMemory?.() ?? /** @type {Uint8Array} */ (memory),
-                        lost: ()=>{} });
+                        ramAt: /** @type {Uint8Array} */ (memory).byteOffset, lost: ()=>{} });
                     if (lender)
                     {
                         lenders.push(lender);

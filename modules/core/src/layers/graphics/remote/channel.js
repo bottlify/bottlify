@@ -204,26 +204,19 @@ function ownViews(value){
  * @param {number} [options.gapMs]  at least this long between batches no call waits for,
  *     with a timer sending one the turns leave behind; zero sends one every turn
  * @param {(send: () => void, ms: number) => unknown} [options.timer]
- * @param {{ lending: import('@bottlify/cellar').LendingMemory,
- *     identity: import('@bottlify/cellar').Identity, frames?: number,
- *     base?: number, least?: number } | null} [options.lending]
- *     where the played side reads guest memory in place: the lending (`lending.js`) it
- *     was sent, this thread's identity in the run, the frame table's place, and the
- *     smallest allocation it lends
- * @param {Uint8Array | (() => Uint8Array) | null} [options.memory]  the guest's RAM as it
- *     is now, where the played side reads it in place
+ * @param {Omit<Parameters<typeof createLender>[0], 'lost'> | null} [options.lending]
+ *     where the played side reads guest memory in place: the lender's options
+ *     (`lending.js`), its losses said as the sender's
  */
 export function createSender({ rings, serve = true, framesAhead = 2, later = queueMicrotask,
     on = {}, now = ()=>performance.now(), gapMs = 0, timer = (send, ms)=>setTimeout(send, ms),
-    lending = null, memory = null })
+    lending = null })
 {
     const out = openRingOut(rings.calls);
     const { writer } = out;
-    const viewNow = typeof memory === 'function' ? memory : ()=>memory;
     /** The growth `number` marked after what was sent. @param {number} number */
     const mark = number=>out.mark(number);
     const lender = lending && createLender({ ...lending,
-        ram: ()=>/** @type {Uint8Array} */ (viewNow()),
         lost: detail=>on.divergence?.('graphics', detail, 'loss') });
     /**
      * The calls the program's thread waited on the played side for, by name:

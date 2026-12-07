@@ -62,7 +62,8 @@ async function harness({ lend = true, holdsWait = true } = {}){
         },
         lost: detail=>losses.push(detail),
     });
-    const lender = lend ? createLender({ lending, identity: run.identity, ram: ()=>bytes,
+    const lender = lend ? createLender({ lending, identity: run.identity,
+        ramAt: bytes.byteOffset, ramBytes: bytes.length,
         lost: ()=>{} }) : null;
     const borrower = lend ? createBorrower(lending, placed) : null;
     /** @type {ReturnType<typeof createReceiver> | null} */
@@ -366,7 +367,8 @@ test('a lend is read where the frame table puts its pages, and frames apart are 
         // Frame 1's bytes two frames up; frame 2 apart from it, at its own place.
         table[1] = 0x20000;
         ram.fill(7, 0x30000, 0x30000 + 0x8000);
-        const lender = createLender({ lending, identity: run.identity, ram: ()=>ram, frames,
+        const lender = createLender({ lending, identity: run.identity,
+            ramAt: ram.byteOffset, ramBytes: ram.length, frames,
             lost: ()=>{} });
         const borrower = createBorrower(lending, placed);
         const locker = createLocker({ lender, pages: { hold: ()=>true } });

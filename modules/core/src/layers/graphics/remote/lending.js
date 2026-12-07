@@ -48,11 +48,16 @@ export const LEND_LEAST = 64 << 10;
  * @param {number} address @param {number} length
  */
 export function placeOf(memory, frames, base, address, length){
-    if (frames < 0)
-    {
-        return address - base;
-    }
-    const table = new Int32Array(memory.buffer, frames, 0x10000);
+    return frames < 0 ? address - base
+        : placeIn(new Int32Array(memory.buffer, frames, 0x10000), base, address, length);
+}
+
+/**
+ * `placeOf` by the frame table itself.
+ *
+ * @param {Int32Array} table @param {number} base @param {number} address @param {number} length
+ */
+function placeIn(table, base, address, length){
     const delta = deltaOf(Atomics.load(table, address >>> 16));
     for (let frame = (address >>> 16) + 1; frame <= (address + length - 1) >>> 16; frame++)
     {
@@ -98,26 +103,39 @@ export const placeLending = run=>createLendingMemory({ memory: run.memory,
  */
 
 /**
- * The lending side, on the program's thread.
+ * The lending side, on the program's thread. Each call of it is a few loads and
+ * Cellar's own: the RAM's place and the frame table are known once.
  *
  * @param {Object} options
  * @param {import('@bottlify/cellar').LendingMemory} options.lending
  * @param {import('@bottlify/cellar').Identity} options.identity  this thread's in the run
- * @param {() => Uint8Array} options.ram  the guest's RAM as it is now, a view of the
- *     lending's memory
- * @param {number} [options.base]    the guest address of its first byte
- * @param {number} [options.frames]  the frame table's place in its buffer (`placeOf`)
+ * @param {number} [options.ramAt]   where in the lending's memory guest address `base` lies
+ * @param {number} [options.ramBytes]  the RAM's length, which bounds a lend where there is
+ *     no frame table; with one, the table says where a range lies
+ * @param {number} [options.base]    the guest address of the RAM's first byte
+ * @param {number} [options.frames]  the frame table's place in the memory (`placeOf`)
  * @param {number} [options.least]   the smallest allocation lent (`LEND_LEAST`)
  * @param {(detail: string) => void} options.lost  a read that did not end in time:
  *     the program writes over bytes the played side has not read
  * @returns {Lender}
  */
-export function createLender({ lending, identity, ram, base = 0, frames = -1, least = LEND_LEAST,
-    lost })
+export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base = 0, frames = -1,
+    least = LEND_LEAST, lost })
 {
     const lender = openLender(lending, { base: 0 }, { identity });
+    // The table lies below anything the memory grows by: a view made once reaches it.
+    const table = frames < 0 ? null : new Int32Array(lending.memory.buffer, frames, 0x10000);
     let unsent = false;
     let lentBytes = 0;
+    /** A claim's wait past its limit said as a loss; anything else thrown on. @param {unknown} e */
+    const timedOut = e=>{
+        if (!(e instanceof LendTimedOut))
+        {
+            throw e;
+        }
+        lost(e.message);
+        return false;
+    };
     /** @param {number} place @param {number} length */
     const claimPlace = (place, length)=>{
         try
@@ -126,25 +144,20 @@ export function createLender({ lending, identity, ram, base = 0, frames = -1, le
             return true;
         }
         catch (e){
-            if (!(e instanceof LendTimedOut))
-            {
-                throw e;
-            }
-            lost(e.message);
-            return false;
+            return timedOut(e);
         }
     };
     return {
         least,
         lend(address, length){
-            const view = ram();
-            const at = length > 0 && length <= STASH_BYTES
-                ? placeOf(view, frames, base, address, length) : -1;
-            if (at < 0 || at + length > view.length)
+            const at = length <= 0 || length > STASH_BYTES ? -1
+                : table === null ? (address - base + length <= ramBytes ? address - base : -1)
+                    : placeIn(table, base, address, length);
+            if (at < 0)
             {
                 return -1;
             }
-            const slot = lender.lend(view.byteOffset + at, length);
+            const slot = lender.lend(ramAt + at, length);
             if (slot >= 0)
             {
                 unsent = true;
@@ -158,14 +171,19 @@ export function createLender({ lending, identity, ram, base = 0, frames = -1, le
             unsent = false;
         },
         claim(address, length){
-            const view = ram();
-            if (frames < 0)
+            if (table === null)
             {
-                return claimPlace(view.byteOffset + address - base, length);
+                try
+                {
+                    lender.claim(ramAt + address - base, length);
+                    return true;
+                }
+                catch (e){
+                    return timedOut(e);
+                }
             }
             // Each run of frames that follow one another in the memory, one claim. A
             // frame closed since the lend is claimed by its delta all the same.
-            const table = new Int32Array(view.buffer, frames, 0x10000);
             const end = address + length;
             let safe = true;
             for (let at = address; at < end;)
@@ -176,8 +194,7 @@ export function createLender({ lending, identity, ram, base = 0, frames = -1, le
                 {
                     next = Math.min(end, next + 65536);
                 }
-                safe = claimPlace(view.byteOffset + (at + delta) % 2 ** 32 - base, next - at)
-                    && safe;
+                safe = claimPlace(ramAt + (at + delta) % 2 ** 32 - base, next - at) && safe;
                 at = next;
             }
             return safe;
@@ -189,10 +206,11 @@ export function createLender({ lending, identity, ram, base = 0, frames = -1, le
 
 /**
  * @typedef {Object} Borrower
- * @property {(slot: number, address: number,
- *     use: (address: number, bytes: Uint8Array) => void) => void} borrow
- *     a lend's bytes handed to `use` with the guest address they were lent from - in
- *     place or from the stash, so `use` copies what it keeps - and the lend done after
+ * @property {(slot: number, address: number, use: (address: number, bytes: Uint8Array,
+ *     offset: number, length: number) => void) => void} borrow
+ *     a lend's bytes handed to `use` with the guest address they were lent from, as
+ *     `length` bytes at `offset` of `bytes` - in place or from the stash, so `use`
+ *     copies what it keeps - and the lend done after
  * @property {(slot: number, address: number, length: number) => Uint8Array} begin
  *     a lend's bytes where they lie, for as long as the call that reads them plays
  * @property {(slot: number) => void} done  a lend `begin` handed out, read
@@ -215,11 +233,10 @@ export function createBorrower(lending, placed){
     // The memory as far as a lend reaches, taken again where another thread grew it.
     let view = new Uint8Array(0);
     let from = 0;
-    /** @type {(address: number, bytes: Uint8Array) => void} */
+    /** @type {(address: number, bytes: Uint8Array, offset: number, length: number) => void} */
     let given = ()=>{};
     /** @param {Uint8Array} bytes @param {number} offset @param {number} length @param {number} at */
-    const piece = (bytes, offset, length, at)=>given(from + at,
-        bytes.subarray(offset, offset + length));
+    const piece = (bytes, offset, length, at)=>given(from + at, bytes, offset, length);
     return {
         borrow(slot, address, use){
             from = address;

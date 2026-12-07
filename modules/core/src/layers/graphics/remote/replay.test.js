@@ -214,7 +214,8 @@ async function toyAcross(lend, least = 0){
     };
     const reading = { ...played, read };
     const { sender, pump } = carriedTo(reading, { later: ()=>{}, held: true,
-        memory: ram, lending: lend ? { lending, identity: run.identity, least } : null,
+        lending: lend ? { lending, identity: run.identity, ramAt: ram.byteOffset,
+            ramBytes: ram.length, least } : null,
         on: { failed: message=>said.push({ type: 'failed', message }) } });
     const root = recordedDirect3D(toy(sides), { ...deviceRooms(), ...services }, sender);
     return {
@@ -235,7 +236,8 @@ test('a lend is read into the played memory alone: nothing of the root is reache
     // reached the device - its scratches, its holds, its texels - could ask
     // the keeper for room and wait on the thread waiting on it.
     const { run, ram, lending, placed } = await lendingOver();
-    const lender = createLender({ lending, identity: run.identity, ram: ()=>ram,
+    const lender = createLender({ lending, identity: run.identity,
+        ramAt: ram.byteOffset, ramBytes: ram.length,
         lost: detail=>assert.fail(detail) });
     ram.set([1, 2, 3, 4], 0x100);
     const slot = lender.lend(0x100, 4);
@@ -245,9 +247,9 @@ test('a lend is read into the played memory alone: nothing of the root is reache
     /** @type {number[][]} */
     const shipped = [];
     const player = createPlayer({ root, read: ()=>new Uint8Array(0),
-        ship: (address, bytes)=>{
+        ship: (address, bytes, offset = 0, length = bytes.length)=>{
             assert.equal(lender.settled(slot), false, 'being read');
-            shipped.push([address, ...bytes]);
+            shipped.push([address, ...bytes.subarray(offset, offset + length)]);
         },
         borrow: createBorrower(lending, placed).borrow });
     player.play(/** @type {any} */ ({ op: OP.LENT, lentCount: 1,
@@ -462,7 +464,8 @@ test('an allocation smaller than the lender\'s least is copied, not lent, and th
     // save a copy of 1.3 KB.
     const over = await lendingOver();
     assert.equal(createLender({ lending: over.lending, identity: over.run.identity,
-        ram: ()=>over.ram, lost: ()=>{} }).least, LEND_LEAST, 'the least by default');
+        ramAt: over.ram.byteOffset, ramBytes: over.ram.length, lost: ()=>{} }).least,
+    LEND_LEAST, 'the least by default');
     for (const [least, lends] of /** @type {const} */ ([[16, true], [17, false]]))
     {
         const { root, ram, sender, played, play } = await toyAcross(true, least);

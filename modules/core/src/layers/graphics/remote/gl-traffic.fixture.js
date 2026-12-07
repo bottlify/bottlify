@@ -90,7 +90,7 @@ export async function glTraffic(options = {}){
     /** @type {any} */
     let playedSide = null;
     const lender = over && createLender({ lending: over.lending, identity: over.run.identity,
-        ram: ()=>bytes, lost: detail=>assert.fail(detail) });
+        ramAt: bytes.byteOffset, ramBytes: bytes.length, lost: detail=>assert.fail(detail) });
     const borrower = over && createBorrower(over.lending, over.placed);
     // The memory layer's holds, over no processor: the program's writes below wait on them.
     const holds = createPageHolds({ close: ()=>true, open: ()=>{},

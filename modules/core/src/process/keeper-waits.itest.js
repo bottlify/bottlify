@@ -87,7 +87,7 @@ test('a write into pages a lend holds, on the keeper\'s thread, answers the work
     const pages = createPageHolds({ close: ()=>true, open: ()=>{},
         lost: detail=>lost.push(detail) });
     const lender = createLender({ lending: over.lending, identity: over.run.identity,
-        ram: ()=>over.ram, lost: detail=>lost.push(detail) });
+        ramAt: over.ram.byteOffset, ramBytes: over.ram.length, lost: detail=>lost.push(detail) });
     const lent = createLocker({ lender, pages }).lend(0x10000, 64 << 10);
     assert.ok(lent);
     const worker = askingWorker(run, over.lending, lent[0].slot, over.ram.byteOffset);
@@ -112,7 +112,7 @@ test('a lent range claimed on the keeper\'s thread while the worker reads it ans
     const run = await openRunCache({ budget: 64 << 20 });
     const over = await lendingOver(1 << 20);
     const lender = createLender({ lending: over.lending, identity: over.run.identity,
-        ram: ()=>over.ram, lost: detail=>assert.fail(detail) });
+        ramAt: over.ram.byteOffset, ramBytes: over.ram.length, lost: detail=>assert.fail(detail) });
     const slot = lender.lend(0, 64 << 10);
     assert.ok(slot >= 0);
     // The worker begins reading the lend: a claim now waits for it to finish.

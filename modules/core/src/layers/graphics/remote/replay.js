@@ -2406,9 +2406,9 @@ const viewsInto = (value, buffer)=>{
  *
  * @param {Object} options
  * @param {Record<string, any>} options.root
- * @param {(address: number, bytes: Uint8Array) => void} options.ship
- *     where the bytes a lock let the program write are put: the guest memory
- *     this side reads
+ * @param {(address: number, bytes: Uint8Array, offset?: number, length?: number) => void}
+ *     options.ship  where the bytes a lock let the program write are put: the guest
+ *     memory this side reads; a part of `bytes` where `offset` and `length` name one
  * @param {(address: number, length: number) => Uint8Array} options.read
  *     that memory read, for the copies a call describes and its caller makes
  * @param {import('./lending.js').Borrower['borrow']} [options.borrow]
@@ -3166,11 +3166,15 @@ export function createMirror({ forward } = {}){
         return out;
     };
     /**
-     * Bytes sent from the recording: the program's memory holds them already.
+     * Bytes sent from the recording: the program's memory holds them already. A
+     * part of `whole` is named by `from` and `length`, so a lend hands no view.
      *
-     * @param {number} signed @param {Uint8Array} bytes
+     * @param {number} signed @param {Uint8Array} whole
+     * @param {number} [from] @param {number} [length]
      */
-    const receive = (signed, bytes)=>{
+    const receive = (signed, whole, from = 0, length = whole.length - from)=>{
+        const bytes = from === 0 && length === whole.length ? whole
+            : whole.subarray(from, from + length);
         const address = wholeAddress(signed);
         if (bytes.length > 0)
         {

@@ -465,8 +465,9 @@ test('a sender closes its lender before its rings', async()=>{
     const rings = { calls: createRingMemory({ capacity: 1 << 16 }),
         replies: createRingMemory({ capacity: 1 << 16 }) };
     const { run, ram, lending } = await lendingOver();
-    const closing = createSender({ rings, serve: false, memory: ()=>ram,
-        lending: { lending, identity: run.identity } });
+    const closing = createSender({ rings, serve: false,
+        lending: { lending, identity: run.identity,
+            ramAt: ram.byteOffset, ramBytes: ram.length } });
     const lender = /** @type {import('./lending.js').Lender} */ (closing.lender);
     assert.ok(lender.lend(0x1000, 0x4000) >= 0);
     closing.close();

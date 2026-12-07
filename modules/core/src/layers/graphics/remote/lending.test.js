@@ -21,16 +21,17 @@ const unexpected = detail=>assert.fail(`lost: ${detail}`);
  */
 async function pair(ramBytes = 1 << 16, tableAt = -1){
     const { run, ram, lending, frames, placed } = await lendingOver(ramBytes, tableAt);
-    const lender = createLender({ lending, identity: run.identity, ram: ()=>ram, frames,
+    const lender = createLender({ lending, identity: run.identity,
+        ramAt: ram.byteOffset, ramBytes: ram.length, frames,
         lost: unexpected });
     const borrower = createBorrower(lending, placed);
     /** @param {number} slot @param {number} address */
     const read = (slot, address)=>{
         /** @type {number[]} */
         let seen = [];
-        borrower.borrow(slot, address, (at, bytes)=>{
+        borrower.borrow(slot, address, (at, bytes, offset, length)=>{
             assert.equal(at, address, 'the lend\'s address handed with its bytes');
-            seen = [...bytes];
+            seen = [...bytes.subarray(offset, offset + length)];
         });
         return seen;
     };
@@ -90,7 +91,8 @@ test('a range outside the RAM, or larger than the stash, is not lent', async()=>
 test('a RAM whose first byte is not address 0 lends and claims by guest address', async()=>{
     const { run, ram, lending } = await lendingOver();
     const base = 0x40000000;
-    const lender = createLender({ lending, identity: run.identity, ram: ()=>ram, base,
+    const lender = createLender({ lending, identity: run.identity,
+        ramAt: ram.byteOffset, ramBytes: ram.length, base,
         lost: unexpected });
     const borrower = createBorrower(lending, address=>ram.byteOffset + address - base);
     ram.set([1, 2, 3, 4], 0x100);
@@ -99,7 +101,8 @@ test('a RAM whose first byte is not address 0 lends and claims by guest address'
     ram.fill(0, 0x100, 0x104);
     /** @type {[number, number[]][]} */
     const seen = [];
-    borrower.borrow(slot, base + 0x100, (at, bytes)=>seen.push([at, [...bytes]]));
+    borrower.borrow(slot, base + 0x100, (at, bytes, offset, length)=>
+        seen.push([at, [...bytes.subarray(offset, offset + length)]]));
     assert.deepEqual(seen, [[base + 0x100, [1, 2, 3, 4]]]);
 });
 
@@ -142,7 +145,8 @@ test('a claim on a lend the played side is reading waits for the read to finish'
         import(workerData.module).then(({ createBorrower })=>{
             const borrower = createBorrower(workerData.lending, address=>workerData.at + address);
             parentPort.once('message', ({ slot })=>{
-                borrower.borrow(slot, 0, (_, bytes)=>{
+                borrower.borrow(slot, 0, (_, memory, offset, length)=>{
+                    const bytes = memory.subarray(offset, offset + length);
                     parentPort.postMessage('reading');
                     // Read slowly, as a big upload is.
                     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
@@ -153,7 +157,8 @@ test('a claim on a lend the played side is reading waits for the read to finish'
         });
     `, { eval: true, workerData: { lending, at: placed(0, 1),
         module: new URL('./lending.js', import.meta.url).href } });
-    const lender = createLender({ lending, identity: run.identity, ram: ()=>ram,
+    const lender = createLender({ lending, identity: run.identity,
+        ramAt: ram.byteOffset, ramBytes: ram.length,
         lost: unexpected });
     const slot = lender.lend(0, 4096);
     /** @type {any[]} */

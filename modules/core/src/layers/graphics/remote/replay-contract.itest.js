@@ -292,8 +292,8 @@ async function rig(version, way, caps = {}){
                 later: ()=>{},
                 now: ()=>0,
                 on: { wrote: memory.guest.setBytes, adopted: ()=>{} },
-                memory: memory.ram, lending: over
-                    && { lending: over.lending, identity: over.run.identity, base: RAM_BASE },
+                lending: over && { lending: over.lending, identity: over.run.identity,
+                    ramAt: memory.ram.byteOffset, ramBytes: memory.ram.length, base: RAM_BASE },
             });
             const { sender, receiver, pump } = carried;
             counted = ()=>receiver.counted();
@@ -324,8 +324,8 @@ async function rig(version, way, caps = {}){
                 rings,
                 now: ()=>0,
                 on: { wrote: memory.guest.setBytes, adopted: ()=>{} },
-                memory: memory.ram, lending: over
-                    && { lending: over.lending, identity: over.run.identity, base: RAM_BASE },
+                lending: over && { lending: over.lending, identity: over.run.identity,
+                    ramAt: memory.ram.byteOffset, ramBytes: memory.ram.length, base: RAM_BASE },
             });
             const receiver = createReceiver({ played, rings });
             counted = ()=>receiver.counted();
