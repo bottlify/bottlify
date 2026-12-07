@@ -119,16 +119,17 @@ const inner = async(root, name, bits, warm, iters, space)=>{
         : `${root}/modules/cork/bench/micro/images/${name}-x87.bin`);
     // As the stand's page runs it (`tools/bench/stand.js`): the guest's own clock, the
     // translation on this thread, the wasm interpreter from the first instruction.
-    // The tree's run account, which a tree from before it has none of.
+    // The run's memory its account lies in, and a space's frames are pages of; the
+    // tree's run account, which a tree from before it has none of.
+    const run = await createMemory({ memory: { hot: 2 ** 31 } });
     const account = `${root}/modules/core/src/layers/cache/account.js`;
     const budget = existsSync(account)
-        ? { memoryBudget: (await import(account)).createRunAccount() } : {};
+        ? { memoryBudget: (await import(account)).createRunAccount(run) } : {};
     const host = createCorkHost({ ...budget, engine, memorySize: 16 << 20, trapPort: 0xb077,
         entryVector: ENTRY_VECTOR, initialStack: 0x800000, stack: [0x700000, 0x810000],
         cork: { clock: 'virtual', worker: false, wasmInterpreterAfter: 0 },
         ...bits === 64 ? { bits } : {},
-        ...bits === 64 && space > 0 ? { space: space * 2 ** 30,
-            run: await createMemory({ memory: { hot: 2 ** 31 } }) } : {} });
+        ...bits === 64 && space > 0 ? { space: space * 2 ** 30, run } : {} });
     if (bits === 64 && space > 0)
     {
         // A space's frames are given as a kernel gives them: the RAM the workload has.
