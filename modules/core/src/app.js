@@ -3785,20 +3785,6 @@ function guestMemoryAsked(options){
 const RUN_THREADS = 256;
 
 /**
- * The disk's room the page file may take, as Cellar weighs it (`createMemory`'s
- * `diskRoom`): what a page's storage has left; none known under node.
- */
-async function diskRoomNow(){
-    const storage = /** @type {any} */ (globalThis).navigator?.storage;
-    if (typeof storage?.estimate !== 'function')
-    {
-        return Infinity;
-    }
-    const { quota = Infinity, usage = 0 } = await storage.estimate();
-    return quota - usage;
-}
-
-/**
  * The run's memory (`roadmap/one-machine-buffer.md`), Cellar's (`createMemory`), made
  * once by the run and opened by every thread of it: the run's accounts, its cache and
  * its links, and, where the run asks a space (`guestMemoryAsked`), every 32-bit
@@ -3815,9 +3801,7 @@ async function runMemoryOf(options){
     const budget = options.cache?.budget;
     const hot = guestMemoryAsked(options) ? ram
         : ram + (Number.isFinite(budget) ? /** @type {number} */ (budget) : RUN_CACHE_BYTES);
-    const diskRoom = await diskRoomNow();
-    const limit = hot + Math.max(0, Math.min(2 * hot, diskRoom));
-    const run = await createMemory({ memory: { hot, limit }, threads: RUN_THREADS, diskRoom });
+    const run = await createMemory({ memory: { hot }, threads: RUN_THREADS });
     markGuest(noteBuffer({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' }, run.memory));
     return run;
 }

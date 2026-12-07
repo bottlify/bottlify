@@ -68,10 +68,9 @@ const ACCESS = READ | WRITE | DELETE | IMAGE;
  */
 export function createSharingMemory(run){
     const words = HEADER + SLOTS * SLOT_WORDS;
-    // Placed before the buffer is read, which a place may grow; a range given back
-    // before holds what it held, so the table starts empty.
+    // Placed before the buffer is read, which a place may grow; a place is zeros.
     const at = run.place(words * 4);
-    return new Int32Array(run.memory.buffer, at, words).fill(0);
+    return new Int32Array(run.memory.buffer, at, words);
 }
 
 /** Signed, as the slot's Int32Array reads it back. @param {string} key @param {number} seed */

@@ -18,11 +18,10 @@
  * run attaches it (Cellar's `attach`): the run's memory, its side of the link and
  * `{ volume, memories, options, run, ... }` -- the run's volume memory
  * (`volume-link.js`), the memories of gone processes it may run in, the process as
- * `createApp` takes it, how long it may run. Its way in to the run's graphics worker
- * and the port its surfaces' pictures go out on come after, in `{ type: 'ports' }`,
- * as ports cross only by a message. It answers `{ type: 'exited', code, diagnostics,
- * memories }` (the memories it leaves, for the run's next process), or `{ type:
- * 'failed', message, diagnostics }`.
+ * `createApp` takes it, how long it may run, its way in to the run's graphics worker and
+ * the port its surfaces' pictures go out on, which cross with the attach. It answers
+ * `{ type: 'exited', code, diagnostics, memories }` (the memories it leaves, for the
+ * run's next process), or `{ type: 'failed', message, diagnostics }`.
  */
 
 import { createApp, createMacrotask } from '../app.js';
@@ -463,11 +462,11 @@ const bind = (listen, send)=>{
      * @type {Record<string, Record<string, (...args: any[]) => any>>}
      */
     const handlers = {};
-    /** The ports, which cross by a message of their own once it is attached. */
-    const ports = settledPorts();
     // Before its own listener: the run's attach is the first message (Cellar's `joined`).
-    joined({ handlers }).then(here=>ports.promise.then(({ graphics, display })=>{
+    joined({ handlers }).then(here=>{
         const data = here.extra;
+        const graphics = data.graphics ?? null;
+        const display = data.display ?? null;
         // What the process ran in and left goes back with its exit: the run's
         // next process takes it rather than a memory of its own.
         const memories = Array.isArray(data.memories) ? data.memories : [];
@@ -477,7 +476,7 @@ const bind = (listen, send)=>{
                     memories: memories.splice(0) }),
             (/** @type {any} */ e)=>send({ type: 'failed', message: errorText(e),
                 diagnostics: e?.diagnostics ?? null }));
-    }), (/** @type {any} */ e)=>send({ type: 'failed', message: errorText(e), diagnostics: null }));
+    }, (/** @type {any} */ e)=>send({ type: 'failed', message: errorText(e), diagnostics: null }));
     listen(data=>{
         // A worker of the run's translation pool, lent to this process or asked
         // back: taken by the machine, or kept until the machine is built.
@@ -486,22 +485,7 @@ const bind = (listen, send)=>{
             lendings.push(data);
             lendings.apply?.();
         }
-        else if (data?.type === 'ports')
-        {
-            ports.settle({ graphics: data.graphics ?? null, display: data.display ?? null });
-        }
     });
-};
-
-/** The ports' message, awaited: the run sends it at once after its attach. */
-const settledPorts = ()=>{
-    /** @type {(ports: { graphics: MessagePort | null, display: MessagePort | null }) => void} */
-    let settle = ()=>{};
-    /** @type {Promise<{ graphics: MessagePort | null, display: MessagePort | null }>} */
-    const promise = new Promise(resolve=>{
-        settle = resolve;
-    });
-    return { promise, settle };
 };
 
 if (typeof self !== 'undefined' && typeof (/** @type {any} */ (self)).postMessage === 'function')

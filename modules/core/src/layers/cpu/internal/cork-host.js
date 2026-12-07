@@ -29,7 +29,7 @@
 
 import { FRAME_OUT, FRAME_TRIMMED, RUN_HOLDER, deltaOf, framesBytes, isUnmapped, mapFrame,
     markFrameClosed, openAccount, openCharge, openFrames, openQuiet, quietBytes, reaches,
-    viewReaching } from '@bottlify/cellar';
+    bufferReaching } from '@bottlify/cellar';
 import { exceptionName, hostFault } from './faults.js';
 import { releasedCode, runsJavaScriptCore } from './gc-nudge.js';
 import { captureBlockContext, restoreBlockContext } from './context.js';
@@ -242,13 +242,12 @@ function sectionOf(memory, at, open){
 
 /**
  * `memory`'s buffer as far as `end` at least: a stale one another thread's grow left
- * this thread is taken again, and a place past the memory throws (Cellar's
- * `viewReaching`).
+ * this thread is taken again, and a place past the memory throws.
  *
  * @param {WebAssembly.Memory} memory @param {number} end
  */
 export const reaching = (memory, end)=>{
-    viewReaching(new Uint8Array(memory.buffer), memory, end);
+    bufferReaching(memory, end);
     return memory.buffer;
 };
 
