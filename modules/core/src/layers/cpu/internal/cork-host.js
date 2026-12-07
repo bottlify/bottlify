@@ -1110,17 +1110,8 @@ export function createCorkHost(config){
         }
         return deltaOf(ramWords[mmuWord + frame]);
     };
-    /**
-     * A 32-bit process's far space (`roadmap/mmu.md`): past its RAM, up to what is
-     * read through there (the system's shared page), each 64 KiB chunk the program
-     * commits is an arena frame its table entry sends it to; 0 for none. A growing
-     * memory's frames move with it, so it has none.
-     */
+    /** A space's memory: every frame of it given its own place in the run's memory. */
     const mapped = spaced && mmuWord >= 0;
-    const lowFarTop = !mapped && !long && mmuWord >= 0 && layout.wrap === undefined
-        && typeof engine.nullFrameOf === 'function'
-        ? Math.min(2 ** 32, ...readThrough.map(([from])=>from).filter(from=>from >= memorySize))
-        : 0;
     if (mapped && keptAt < 0)
     {
         throw new Error('cpu: a space larger than the RAM lays its state out past the RAM');
@@ -3160,13 +3151,6 @@ export function createCorkHost(config){
         interrupts: ()=>interrupts,
         runSlice,
 
-        /**
-         * Runs `work` once no other executor holds a frame's delta it loaded before
-         * now (`quiet.js`): what takes a frame from the table gives it back so.
-         *
-         * @param {() => void} work
-         */
-        afterQuiet: work=>quiet.after(work),
         /** One byte of guest memory, for the runtime's decoder. @param {number} at */
         readByte: at=>{
             const address = placed(hostAt(at));
@@ -3282,36 +3266,6 @@ export function createCorkHost(config){
         x87Top,
         /** Cork's own layout; the reserve is not carved from the guest's RAM. */
         stateLayout: ()=>layout,
-        /**
-         * The far space: where reservations past the RAM may lie and the chunk
-         * each frame stands for - a 32-bit process's past its RAM through the frame
-         * table (`mapped`: its pages carry their own flags), or a 64-bit space's past
-         * 4 GiB (`direct`), each chunk its own frame, backed as it is committed;
-         * null for a process with none.
-         */
-        farSpace(){
-            if (lowFarTop > memorySize)
-            {
-                return { base: memorySize, top: lowFarTop, chunk: 0x10000, mapped: true };
-            }
-            return long && spaced ? { base: 2 ** 32, top: space, chunk: 0x10000, direct: space }
-                : null;
-        },
-        /**
-         * Gives a 32-bit process's far chunk `address` lies in the frame `frame` of its
-         * RAM, or none (-1): its frame table entry (`mapFrame`), which every executor's
-         * code finds at its next access.
-         *
-         * @param {number} address @param {number} frame
-         */
-        mapFar(address, frame){
-            if (address < memorySize || address >= lowFarTop)
-            {
-                throw new Error(`cpu: no far chunk at 0x${address.toString(16)}`);
-            }
-            mapFrame(ramWords.subarray(mmuWord, mmuWord + 0x10000), engine.nullFrameOf(layout),
-                address >>> 16, frame < 0 ? -1 : placed(frame));
-        },
         /**
          * The processor this executor plays from its next instruction (the
          * kernel's trade), the one `cpuid` names; undefined, its own.
@@ -3637,8 +3591,7 @@ export function createCorkHost(config){
          * same instruction answering two ways for the whole run; left unset,
          * the first fault on such a page has reads tested from then on
          * (`takeFault`). Never below `closedBelow`, in the engine's own pages
-         * or past RAM, which stay closed - but for a 32-bit process's far space,
-         * whose pages are its own (`lowFarTop`). Answers whether it did.
+         * or past RAM, which stay closed. Answers whether it did.
          *
          * @param {number} address @param {number} length @param {boolean} open
          */
@@ -3649,8 +3602,7 @@ export function createCorkHost(config){
                 return false;
             }
             const start = Math.max(spaceTop > 2 ** 32 ? address : address >>> 0, closedBelow);
-            const end = Math.min(start + (length >>> 0),
-                mapped ? space : Math.max(memorySize, lowFarTop));
+            const end = Math.min(start + (length >>> 0), mapped ? space : memorySize);
             if (mapped)
             {
                 // Kept for the frames not backed yet, applied below to those that are.
@@ -3695,15 +3647,15 @@ export function createCorkHost(config){
             }
             // Past the RAM a growing memory holds the pages stay closed; what the
             // program asked is kept for when the memory grows over them (`growTo`).
-            if (lowFarTop === 0 && end > held && length > 0)
+            if (end > held && length > 0)
             {
                 closedPastHeld ??= new Uint8Array(0x100000);
                 closedPastHeld.fill(open ? 0 : 1, Math.max(start, held) >>> 12,
                     Math.ceil(end / 4096));
             }
-            // Either side of the engine's pages, inside the RAM held or the far space.
+            // Either side of the engine's pages, inside the RAM held.
             let from = start;
-            const inside = lowFarTop > 0 ? end : Math.min(end, held);
+            const inside = Math.min(end, held);
             for (const range of [...engineRanges, { from: inside, to: inside }])
             {
                 const to = Math.min(range.from, inside);

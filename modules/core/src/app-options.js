@@ -269,8 +269,8 @@
  *           past 256 MB, unless named) so that JavaScriptCore collects its young
  *           garbage before it piles up; on by default where JavaScriptCore runs and
  *           nowhere else, `false` for none.
- *           `grow`: `false` gives the process its whole `memorySize` from the start
- *           instead of a memory that grows as the program is given more.
+ *           `grow`: `false` gives a process not in a space its whole `memorySize` from the
+ *           start instead of a memory that grows as the program is given more.
  *           `executorTranslators`: the run's own, set for each process on the thread
  *           the run's translation pool is on: its other executors are lent workers
  *           of the pool, as its own is, instead of each opening a translator.
@@ -280,8 +280,8 @@
  *           given memory (`roadmap/mmu.md`, step 7.5): a 32-bit process's 2 GiB space, a
  *           64-bit one's 16 GiB (`LONG_SPACE`), its reservations past 4 GiB each 64 KiB
  *           its own frame, an image without relocations at its own base past 4 GiB.
- *           On by default for a 32-bit one whose RAM is 2 GiB at most and memory grows; a
- *           64-bit one's is asked for, its start through `createApp` not yet whole.
+ *           On by default where the RAM is 2 GiB at most, for a 64-bit process and a
+ *           32-bit one that is not large-address-aware.
  * @property {(eip: number, instructions: number) => void} [sample]
  *           Called with the guest's instruction pointer at every turn boundary.
  *           This is the only view of what a program is doing between host calls,

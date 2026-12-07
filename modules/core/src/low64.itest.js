@@ -15,10 +15,9 @@
  * the rule they stand on.
  *
  * Run twice: the image where its relocations let it be put, and with them
- * stripped, as a 64-bit game ships - at 0x140000000, over a wide window of
- * 8 GiB, where the guest's memory does reach past 4 GiB and only the image
- * is there. Direct3D 9's device, buffer and locked pointer are d3d9_64.exe's
- * own checks (`whole`), run over the wide window too.
+ * stripped, as a 64-bit game ships - at 0x140000000, in the process's space,
+ * where only the image lies past 4 GiB. Direct3D 9's device, buffer and locked
+ * pointer are d3d9_64.exe's own checks (`whole`), run there too.
  */
 
 import { test } from 'node:test';
@@ -27,19 +26,14 @@ import { readFile } from 'node:fs/promises';
 import { allowMemory64 } from '../../cork/src/testing/memory64.js';
 import { createApp } from './app.js';
 import { fixedPastFourGiB } from './fixed-base.fixture.js';
-
 import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.js';
-
-/** Why the test waits: a 64-bit space's start through `createApp` is not whole yet. */
-const SPACE_NOT_WHOLE = 'a 64-bit space through createApp: its heap\'s first block is written'
-    + ' before it is backed';
 
 /** @param {string} name */
 const fixture = name=>new URL(`../test/fixtures/${name}.exe`, import.meta.url);
 
 /**
  * @param {Uint8Array} executable @param {string} name @param {Record<string, unknown>} [more]
- * @returns {Promise<{ code: number, lines: string[], wide: boolean, app: any }>}
+ * @returns {Promise<{ code: number, lines: string[], app: any }>}
  */
 async function run(executable, name, more = {}){
     const app = await createApp({ executable, commandLine: `"C:\\${name}.exe"`, ...more });
@@ -47,9 +41,7 @@ async function run(executable, name, more = {}){
     const output = [];
     app.attachLog((/** @type {number} */ _handle, /** @type {string} */ text)=>output.push(text));
     const code = await app.run({ timeoutMs: 100000 });
-    const cpu = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'cpu');
-    return { code, lines: output.join('').split('\r\n').filter(Boolean), app,
-        wide: cpu?.metrics?.guestMemory?.window > 2 ** 32 };
+    return { code, lines: output.join('').split('\r\n').filter(Boolean), app };
 }
 
 /** A device for Direct3D 9 to draw on. */
@@ -65,11 +57,10 @@ function standInDevice(){
 
 for (const stripped of [false, true])
 {
-    const where = stripped ? 'with its image at 0x140000000, over a wide window'
+    const where = stripped ? 'with its image at 0x140000000'
         : 'with its image placed below 2 GiB';
     test(`what the system places for a 64-bit process lies below 4 GiB, ${where}`,
-        { timeout: 150000, todo: where.includes('0x140000000') ? SPACE_NOT_WHOLE : undefined },
-        async t=>{
+        { timeout: 150000 }, async t=>{
             allowMemory64();
             const bytes = new Uint8Array(await readFile(fixture('low64')));
             const { code, lines, app } = await run(stripped ? fixedPastFourGiB(bytes) : bytes,
@@ -83,8 +74,8 @@ for (const stripped of [false, true])
         });
 }
 
-test('Direct3D 9\'s device, buffer and locked pointer lie below 4 GiB over a wide window',
-    { timeout: 150000, todo: SPACE_NOT_WHOLE }, async t=>{
+test('Direct3D 9\'s device, buffer and locked pointer lie below 4 GiB with its image past it',
+    { timeout: 150000 }, async t=>{
         allowMemory64();
         const bytes = fixedPastFourGiB(new Uint8Array(await readFile(fixture('d3d9_64'))));
         const { code, lines, app } = await run(bytes, 'd3d9_64', standInDevice());

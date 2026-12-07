@@ -390,43 +390,6 @@ export function createMemoryModule(){
                  */
                 holdPages: (address, length, until)=>live() && holds.hold(address, length, until),
                 /**
-                 * Where the process may reserve past its arena, and the chunk a frame
-                 * stands for: a 64-bit space's past 4 GiB, each chunk its own frame
-                 * (`direct`), or a 32-bit process's past its RAM, each chunk the
-                 * program commits given a frame of the RAM (`mapFar`). Null where it
-                 * may not.
-                 *
-                 * @returns {{ base: number, top: number, chunk: number, direct?: number,
-                 *     mapped?: boolean } | null}
-                 */
-                farSpace: ()=>(live() ? /** @type {any} */ (cpu).farSpace() : null),
-                /**
-                 * Gives the far chunk `address` lies in the window's frame `frame`,
-                 * or takes its frame (-1).
-                 *
-                 * @param {number} address @param {number} frame
-                 */
-                mapFar: (address, frame)=>{
-                    if (live())
-                    {
-                        /** @type {any} */ (cpu).mapFar(address, frame);
-                    }
-                },
-                /**
-                 * Runs `work` once no other executor holds a frame's delta it loaded
-                 * before now (the cpu layer's `afterQuiet`); at once where nothing runs.
-                 *
-                 * @param {() => void} work
-                 */
-                afterQuiet: work=>{
-                    if (live())
-                    {
-                        /** @type {any} */ (cpu).afterQuiet(work);
-                        return;
-                    }
-                    work();
-                },
-                /**
                  * Makes the guest's memory hold [from, to), which the guest is given
                  * (the cpu layer's `back`): what gives the guest memory -- an allocator
                  * placing a block, a commit, a mapping -- asks for it first. False

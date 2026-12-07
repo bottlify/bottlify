@@ -2783,8 +2783,8 @@ Chrome collects without end once a thread holds more than its limit (4 GiB in Ch
 **A288. A 64-bit process's addresses past 4 GiB are its space's, Cellar's frames (`cpu.space`).**
 Replaces the far chunks and the wide window (2026-11-24): a 64-bit Unity player reserves 512 MiB
 at a time and commits a megabyte of each, and a memory64 window was as long as the space it
-reserved, which a browser counts against a thread's limit. Asked (`cpu.space`, a RAM of 2 GiB
-at most), a 64-bit process's space is 16 GiB (`LONG_SPACE`) over the run's memory: a frame is backed only
+reserved, which a browser counts against a thread's limit. Where its RAM is 2 GiB at most
+(`cpu.space`), a 64-bit process's space is 16 GiB (`LONG_SPACE`) over the run's memory: a frame is backed only
 where a page of it is committed, every access takes its frame by its whole address, and a frame
 table entry is Cellar's 4-byte one, a delta of the address's low half (the run's memory is a
 memory32). Below 4 GiB the process is laid out as before; a reservation of 256 MiB or more, or one

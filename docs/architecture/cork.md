@@ -20,8 +20,8 @@ kernel, and where a system call would be, a trap into the bridge fires instead (
 
 **Memory.** All of the program's memory is one shared `WebAssembly.Memory`. Its window is the program's address space (2 GiB, 4 GiB for a large-address-aware program);
 `memorySize` (1 GiB by default) is a limit on what the program is given of it, refused past it at
-the commit limit. A 32-bit process of a 2 GiB space and a RAM no larger (`cpu.space`, the
-default) runs on the run's memory (Cellar's `createMemory`): its space is Cellar's frames
+the commit limit. A process whose RAM is 2 GiB at most, a 64-bit one or a 32-bit one of a 2 GiB
+space (`cpu.space`, the default), runs on the run's memory (Cellar's `createMemory`): its space is Cellar's frames
 (`openFrames`) over the memory's pages, their head, its threads' quiet words, its state page,
 cork's tables and the other executors' pages in the process's own range (`slotAt`). Each 64 KiB
 frame the program is given is mapped to a page through the frame table; a frame it holds no longer
@@ -290,15 +290,16 @@ reads, which do not test their page, are not made to test from then on.
 ### 64-bit programs
 
 An x86-64 program (a PE32+ image) runs on the same translator and runtime at a 64-bit width: the
-sixteen 64-bit registers live in the state block. In a space (`cpu.space`, a RAM of 2 GiB at most)
-its addresses reach 16 GiB, Cellar's frames over the run's memory as a 32-bit space's are
+sixteen 64-bit registers live in the state block. In its space (`cpu.space`, by default where its
+RAM is 2 GiB at most) its addresses reach 16 GiB, Cellar's frames over the run's memory as a 32-bit space's are
 (`spaceLayout` in [`cork/src/runtime/layout.js`](../../modules/cork/src/runtime/layout.js)): every
 access takes its frame by its whole address, bits 16 and up, from a table of 4-byte entries whose
 delta is of the address's low half, and the page flags and code granules cover the whole space.
 An address past the space faults; a read left untested wraps into the space as a 4 GiB one wraps
-into its RAM. Below 4 GiB the process is laid out as a 32-bit one is; kernel32 hands out the space
-past it by reservation ([`far-space.js`](../../modules/core/src/layers/win32/kernel32/far-space.js)),
-each 64 KiB backed as a page of it is first committed. An image linked past 4 GiB with no
+into its RAM. Below 4 GiB the process is laid out as a 32-bit one is; kernel32's arena reaches on to
+the space's end, split at 4 GiB ([`heap.js`](../../modules/core/src/layers/win32/kernel32/heap.js)
+`createHeapAllocator`): past it only reservations, each 64 KiB backed as a page of it is first
+committed. An image linked past 4 GiB with no
 relocations lies at its own base, its 4 GiB block's code translated by a runtime of its own and the
 block below by another; a call, jump or return from one into the other leaves translated code
 with the whole address (a far exit), and the host goes on in the other's runtime. Accesses through
@@ -310,8 +311,6 @@ it). A 64-bit process runs on as many executors as a 32-bit one (its locked inst
 indivisible access each, as at 32 bits). A run whose first program is 64-bit, or whose
 `memorySize` is past 2 GiB, is a 64-bit Windows (`machine: 'amd64'`,
 [API](../core/api.md#what-runs)), where a 32-bit child runs under WOW64.
-A 32-bit process whose memory is its RAM (`cpu.grow: false`) reserves past the RAM the same way,
-up to the system's shared page: its frame table sends each committed chunk to its frame (`mapFrame`).
 What the Windows layer has at 64 bits is in [the limits](../core/limits/README.md#programs).
 
 Where to look in the code: [`cork/src/decode/`](../../modules/cork/src/decode/), [`cork/src/region.js`](../../modules/cork/src/region.js), [`cork/src/emit/`](../../modules/cork/src/emit/),

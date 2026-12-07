@@ -950,8 +950,12 @@ export async function layerConfig(deps){
             ramLimit,
             ...spaced && options.run ? { pageFile: options.run.limit - options.run.hot } : {},
             // In a gone process's memory, where the bytes it left end: each block
-            // zeroed below it as it is handed out (`createHeapAllocator`).
-            arena: { base: HEAP_BASE, size: HEAP_SIZE,
+            // zeroed below it as it is handed out (`createHeapAllocator`). A 64-bit space's
+            // reaches to the space's end, split where the heap ends: past it only
+            // reservations, from 4 GiB (`app.js` holds the rest below).
+            arena: { base: HEAP_BASE,
+                ...long && spaced ? { size: LONG_SPACE - HEAP_BASE, split: HEAP_BASE + HEAP_SIZE }
+                    : { size: HEAP_SIZE },
                 ...options.reusedMemory ? { dirtyTo: options.reusedMemory.guestEnd } : {} },
             modules: {
                 /**

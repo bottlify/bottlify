@@ -1535,17 +1535,16 @@ async function buildApp(options){
     // A 64-bit space's 4 GiB below is laid out as a 2 GiB one - its libraries and
     // stacks where any process has them - and its heap reaches on to 4 GiB
     // (`HEAP_SIZE`), the image's low dword span cut from it. Past 4 GiB a reservation
-    // is handed out once the space below has no room, or a large one at once
-    // (`far-space.js`), each chunk its own frame.
+    // is handed out once the space below has no room, or a large one at once (`FAR_FIRST`
+    // in kernel32's heap): the arena reaches on to the space's end.
     const ramLimit = Math.min(options.memorySize ?? DEFAULT_MEMORY_SIZE, 2 ** 32);
     const largeSpace = mainImage.largeAddressAware && options.heapSize === undefined;
     // A space larger than the RAM (`AppOptions.cpu.space`): laid out as a growing
     // memory's, its tables past the RAM rather than in it, each frame given as it is.
-    // The default where its RAM is 2 GiB at most for a 32-bit process's 2 GiB space (a
-    // large-address-aware one's 4 GiB is not laid out over frames yet, `roadmap/mmu.md`
-    // B4); a 64-bit one's `LONG_SPACE` is asked for, its process's start not yet whole there.
-    const spaced = options.cpu?.space
-        ?? (mayGrow && !long && !largeSpace && ramLimit <= 2 ** 31);
+    // The default where its RAM is 2 GiB at most, for a 64-bit process's `LONG_SPACE` and a
+    // 32-bit one's 2 GiB space (a large-address-aware one's 4 GiB is not laid out over
+    // frames yet, `roadmap/mmu.md` B4). A space has no memory of its own to grow or not.
+    const spaced = options.cpu?.space ?? ((long || !largeSpace) && ramLimit <= 2 ** 31);
     if (programLoaded.codeBase !== undefined && !spaced)
     {
         throw new Error(`image: an x86-64 program at 0x${programLoaded.imageBase.toString(16)}`
@@ -2438,14 +2437,27 @@ async function buildApp(options){
             kind: memory.RegionKind.ARENA, access: memory.Access.READ_WRITE,
         });
     }
-    // A 32-bit process's space past its RAM: the program's to read and write where
-    // kernel32 has given its chunks frames. A 64-bit space's past 4 GiB is registered
-    // by reservation, as kernel32 makes them (`far-space.js`): an image may lie there too.
-    const farSpace = memory.farSpace?.() ?? null;
-    if (farSpace !== null && farSpace.direct === undefined)
+    // A 64-bit space's arena past 4 GiB, around an image there, which it holds: what
+    // lies between the heap and 4 GiB is no one's.
+    if (long && spaced)
     {
-        memory.register({ name: 'far', base: farSpace.base, size: farSpace.top - farSpace.base,
-            kind: memory.RegionKind.ARENA, access: memory.Access.READ_WRITE });
+        const heapEnd = HEAP_BASE + HEAP_SIZE;
+        win32.heap().allocateAt(heapEnd, 2 ** 32 - heapEnd,
+            { owner: 'no one', reserving: true, held: true });
+        const image = programLoaded.codeBase === undefined ? null : programLoaded;
+        if (image !== null && !win32.heap().allocateAt(image.imageBase, image.sizeOfImage,
+            { owner: 'image', reserving: true, held: true }))
+        {
+            throw new Error(`image: 0x${image.imageBase.toString(16)}+0x`
+                + `${image.sizeOfImage.toString(16)} is not free in its space`);
+        }
+        const parts = image === null ? [[2 ** 32, LONG_SPACE]]
+            : [[2 ** 32, image.imageBase], [image.imageBase + image.sizeOfImage, LONG_SPACE]];
+        for (const [base, end] of parts.filter(([from, to])=>to > from))
+        {
+            memory.register({ name: `heap@${base.toString(16)}`, base, size: end - base,
+                kind: memory.RegionKind.ARENA, access: memory.Access.READ_WRITE });
+        }
     }
     if (cutArea)
     {
@@ -3225,6 +3237,13 @@ async function buildApp(options){
     /** @param {number} at */
     const ownsPlace = at=>memory.find(at) === undefined;
     let sharedOwn = ownsPlace(sharedAt);
+    // Inside the heap's span the page is the heap's held block, which holds no frame of a
+    // space until something is given there: the page is.
+    if (!sharedOwn && memory.back?.(sharedAt, sharedAt + KUSER.SIZE) === false)
+    {
+        throw Object.assign(new Error('kernel32: the guest\'s memory cannot hold the shared page'),
+            { code: 'MACHINE_MEMORY' });
+    }
     let sharedData = createSharedUserData({ memory, version, at: sharedAt,
         ownRegion: sharedOwn });
     const refresh = ()=>sharedData?.refresh(kernel.clock.virtualTime(),
@@ -3748,13 +3767,13 @@ const LONG_IMAGE_BASE = 0x00400000;
 
 /**
  * Whether the run's memory is the guests' (`runMemoryOf`): a space asked or not refused,
- * a growing memory, a bottle of 2 GiB at most, shared memory there to make it of.
+ * a bottle of 2 GiB at most, shared memory there to make it of.
  *
  * @param {import('./app-options.js').AppOptions} options
  */
 function guestMemoryAsked(options){
     const bottle = options.memorySize ?? DEFAULT_MEMORY_SIZE;
-    return options.cpu?.space !== false && options.cpu?.grow !== false && bottle <= 2 ** 31
+    return options.cpu?.space !== false && bottle <= 2 ** 31
         && typeof SharedArrayBuffer === 'function';
 }
 
