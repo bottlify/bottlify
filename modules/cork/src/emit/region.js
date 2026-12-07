@@ -1242,13 +1242,16 @@ export class RegionEmitter {
             (region.bytes ?? 0) * 16)))));
         /**
          * A space past 4 GiB (`Body.space`): the local holding an access's whole
-         * address, made at its first use. Null in 4 GiB.
+         * address, made at its first use, its frame table's mask, and whether the
+         * code made now takes only addresses below 4 GiB. Null in 4 GiB.
          */
         const emitter = this;
         this.space = this.layout.space === undefined ? null : {
             get whole(){
                 return emitter.lazyLocal(ValType.i64, 'whole');
             },
+            frameMask: this.layout.space / 0x10000 - 1 << 2,
+            low: false,
         };
         this.b.space = this.space;
         /**

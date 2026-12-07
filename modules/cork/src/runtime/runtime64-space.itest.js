@@ -149,6 +149,35 @@ test('a store through a pointer past 4 GiB, then the stack below it: each access
     }
 });
 
+test('a store through a pointer past 4 GiB, then a byte copy loop below 4 GiB run whole: the copy'
+    + ' takes the frames of its own addresses', ()=>{
+    /** `mov r64, imm64`. @param {number} register @param {number} value */
+    const move = (register, value)=>{
+        const bytes = Buffer.alloc(10);
+        bytes[0] = 0x48 | (register >= 8 ? 1 : 0);
+        bytes[1] = 0xb8 + (register & 7);
+        bytes.writeBigUInt64LE(BigInt(value), 2);
+        return bytes.toString('hex');
+    };
+    // mov [r9], eax, r9 in the data's area 4 GiB past its place; then gcc's memcpy loop
+    // (movzx ecx, byte [rsi+rdx]; mov [rax+rdx], cl; mov rcx, rdx; add rdx, 1;
+    // cmp rcx, rdi; jne) of 64 bytes from the code itself to the code area's end.
+    const code = move(9, CORPUS.dataAt + 2 ** 32 + 0x400) + '418901' + move(6, CORPUS.codeAt)
+        + move(0, CORPUS.codeAt + CORPUS.codeSize - 0x300) + move(2, 0) + move(7, 63)
+        + '0fb60c16880c104889d14883c2014839f975ed';
+    const cases = [{ ...CORPUS.cases[0], text: 'high store, low copy', code }];
+    for (const config of [{}, { precise: false, looseStacks: true }])
+    {
+        for (const budget of [7, 100000])
+        {
+            const { failures, exits } = compare(cases, { budget, config, space: 2 ** 33,
+                high: 2 ** 32 });
+            assert.deepEqual(failures, [], `${JSON.stringify(config)}, budget ${budget}`);
+            assert.equal(exits, cases.length);
+        }
+    }
+});
+
 test('string instructions and a pop into memory, their data past 4 GiB, as interpreted',
     ()=>{
     // movsq; movsb; stosd; lodsw; cmpsb; scasb - then mov ecx, 5; rep movsb; and

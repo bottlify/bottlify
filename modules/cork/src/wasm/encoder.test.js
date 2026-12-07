@@ -531,7 +531,8 @@ test('a guest access in a space past 4 GiB: its frame found by the whole address
     const type = m.type({ params: [ValType.i32, ValType.i64], results: [ValType.i32] });
     const body = new Body();
     body.frames = { at: table, base: 0, address: ()=>2, scratch: ()=>3, armed: -1 };
-    body.space = { whole: 1 };
+    // An 8 GiB space's 2^17 entries, as a byte offset's mask.
+    body.space = { whole: 1, frameMask: (2 ** 17 - 1) * 4, low: false };
     // [a] + 1 into [a + 4]; answers [a]
     body.localGet(0).localGet(0).load('i32', { guest: true }).i32const(1).op(0x6a)
         .store('i32', { offset: 4, guest: true })
@@ -544,7 +545,7 @@ test('a guest access in a space past 4 GiB: its frame found by the whole address
     narrow.frames = { at: table, base: 0, address: ()=>2, scratch: ()=>3, armed: -1 };
     const wide = new Body();
     wide.frames = narrow.frames;
-    wide.space = { whole: 1 };
+    wide.space = body.space;
     assert.ok(narrow.i32const(0).frameSlot().length < wide.i32const(0).frameSlot().length,
         'a 4 GiB space\'s index is its address\'s alone');
 });

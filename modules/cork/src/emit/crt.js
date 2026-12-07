@@ -29,7 +29,7 @@
 import { EMPTY, ValType } from '../wasm/encoder.js';
 import { I32, I64 } from './flags.js';
 import { Exit, LIBM, Local } from './region.js';
-import { MADE } from './memory.js';
+import { MADE, belowFourGiB } from './memory.js';
 import { registerLocal } from './width.js';
 import { atState, pageFlagsAt } from './bases.js';
 import { PageFlag, STORE_FLAGS } from '../runtime/pages.js';
@@ -60,20 +60,25 @@ const R8 = 8;
  * @returns {boolean} false where the region's build cannot take it
  */
 export function emitCrt(e, instruction){
-    const operation = instruction.crt;
     if (e.context.undo !== undefined || (e.layout.codeBase ?? 0) !== 0)
     {
         // A build that logs every store for an undo, or code past 4 GiB whose words
         // are no 32-bit address: the call is made as it was.
         return false;
     }
+    // Every address a call forms is below 4 GiB (`argument`).
+    return belowFourGiB(e, ()=>crtCall(e, instruction));
+}
+
+/**
+ * `emitCrt`'s call, made.
+ *
+ * @param {E} e @param {Instruction} instruction
+ * @returns {boolean}
+ */
+function crtCall(e, instruction){
+    const operation = instruction.crt;
     const { b } = e;
-    if (e.space !== null)
-    {
-        // Every address a call forms is below 4 GiB (`argument`): its frame's index
-        // is its low half's, which the whole address takes with a high half of 0.
-        b.i64const(0n).localSet(e.space.whole);
-    }
     if (instruction.crtSlot !== undefined)
     {
         // Through an import slot: another function written there since is called.

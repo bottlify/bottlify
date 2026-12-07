@@ -34,7 +34,7 @@ import { LocalSet } from '../wasm/local-set.js';
 import { I32, I64, Kind, MASKS, SIGN_BITS, widthCode } from './flags.js';
 import { CallStack, Exit, Local, STATE_PARAMS, keepsFlags } from './region.js';
 import {
-    checkAccess, emitStaleExit, looseStackStore, noteStore, stackAccess,
+    belowFourGiB, checkAccess, emitStaleExit, looseStackStore, noteStore, plannedDelta, stackAccess,
     stackLow, windowAddress, placedAddress, placedPointer,
     wrapsRead, ram, ramAt, registersChanged, RARE,
 } from './memory.js';
@@ -2129,9 +2129,11 @@ export function prepare(e, operand, options){
             emitAddress(e, operand, true);
             e.b.localSet(Local.addr);
         }
-        else if (windowed(e, operand, options?.store === true))
+        else
         {
-            checkAccess(e, operand.size, { ...options, window: true });
+            const held = windowed(e, operand, options?.store === true);
+            checkAccess(e, operand.size, { ...options, window: held === 'window',
+                whole: held !== 'low' });
             return;
         }
         checkAccess(e, operand.size, options);
@@ -2192,7 +2194,9 @@ function stackOffset(e, operand){
  * wrapped into RAM as a 32-bit one is, with no test of the window.
  *
  * @param {E} e @param {Operand} operand @param {boolean} store
- * @returns {boolean}  whether its `checkAccess` tests the window too (`window`)
+ * @returns {'window' | 'whole' | 'low'}  `window` where its `checkAccess` tests the window
+ *     too; `whole` where, in a space, `whole` holds the address and `addr` its low half;
+ *     `low` where `addr` alone does (`checkAccess`'s `window` and `whole`)
  */
 function windowed(e, operand, store){
     const { b } = e;
@@ -2211,39 +2215,37 @@ function windowed(e, operand, store){
         {
             // A space's: the constant whole, past 4 GiB for an image there.
             b.i64const(BigInt(disp)).localSet(e.space.whole);
+            return 'whole';
         }
-        return false;
+        return 'low';
     }
-    if (e.space !== null && e.memPlan?.access != null)
+    if (e.space !== null && plannedDelta(e, store) < 0
+        && (e.memPlan?.access != null || wrapsRead(e, store)))
     {
-        // A space's access a window test covered: its whole address, whose high
-        // half the access takes (`Body.space`) -- the high half the test left is
-        // its group's, and a block tests its groups before any access of them.
-        windowAddress(e, ()=>emitAddress64(e, operand));
-        return false;
-    }
-    if (e.space !== null && wrapsRead(e, store))
-    {
-        // A space's read left untested: its whole address, the quadword sum
-        // wrapped into the space as a 4 GiB one's 32-bit sum is into RAM, its
-        // frame found by the whole (`Body.space`).
+        // A space's access a window test covered whose group found no frame, or a read
+        // left untested: its whole address, where its frame and pages are found, any
+        // past the space inside their tables (`pageIndex`) as a 4 GiB one's 32-bit sum
+        // is inside RAM; its low half that 32-bit sum, which the host folds into the
+        // access where a cut of the whole took an instruction of its own.
         emitAddress64(e, operand);
-        b.i64const(BigInt(/** @type {number} */ (e.layout.space) - 1)).op(I64.and)
-            .localTee(e.space.whole).op(I64.wrap).localSet(Local.addr);
-        return false;
+        b.localSet(e.space.whole);
+        emitAddress(e, operand, true);
+        b.localSet(Local.addr);
+        return 'whole';
     }
     if (wrapsRead(e, store) || e.memPlan?.access != null)
     {
         // Untested, or a stream's window test covered it, the window included:
         // the low half alone, summed in i32, which the host's 32-bit `lea`
         // takes off the registers as they are where the quadword sum needed a
-        // move to cut it.
+        // move to cut it. In a space too where its group's frame delta is armed,
+        // which the low half adds (`planned`).
         emitAddress(e, operand, true);
         b.localSet(Local.addr);
-        return false;
+        return 'low';
     }
     windowAddress(e, ()=>emitAddress64(e, operand));
-    return true;
+    return 'window';
 }
 
 /**
@@ -4785,6 +4787,24 @@ function bulkString(e, instruction){
  */
 function bulkStringLong(e, instruction, step){
     const { b } = e;
+    b.localGet(registerLocal(e, 7));
+    if (instruction.op === 'movs')
+    {
+        b.localGet(registerLocal(e, 6)).op(I64.or);
+    }
+    b.i64const(32n).op(I64.shrU).op(I64.eqz);
+    e.openIf('bulk', EMPTY);
+    belowFourGiB(e, ()=>bulkRunLong(e, instruction, step));
+    e.close();
+}
+
+/**
+ * `bulkStringLong`'s run, its pointers below 4 GiB.
+ *
+ * @param {E} e @param {Instruction} instruction @param {number} step
+ */
+function bulkRunLong(e, instruction, step){
+    const { b } = e;
     const { op, size } = instruction;
     const elementShift = Math.log2(size);
     const rax = registerLocal(e, 0);
@@ -4797,18 +4817,6 @@ function bulkStringLong(e, instruction, step){
     const low = new Map([[rdi, Local.addr], [rsi, Local.pflags]]);
     const up = ()=>b.localGet(Local.t2);
     const turn = bulkTurn(e, size, up);
-    b.localGet(rdi);
-    if (movs)
-    {
-        b.localGet(rsi).op(I64.or);
-    }
-    b.i64const(32n).op(I64.shrU).op(I64.eqz);
-    e.openIf('bulk', EMPTY);
-    if (e.space !== null)
-    {
-        // The pointers lie below 4 GiB: their frames' indices are their low halves'.
-        b.i64const(0n).localSet(e.space.whole);
-    }
     for (const pointer of movs ? [rdi, rsi] : [rdi])
     {
         b.localGet(pointer).op(I64.wrap).localSet(/** @type {number} */ (low.get(pointer)));
@@ -4879,7 +4887,6 @@ function bulkStringLong(e, instruction, step){
     }
     b.localGet(rcx).localGet(Local.t0).op(I64.extendU).op(I64.sub).localSet(rcx);
     b.br(e.depthOf('again'));
-    e.close();
     e.close();
 }
 

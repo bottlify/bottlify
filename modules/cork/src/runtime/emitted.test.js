@@ -205,6 +205,9 @@ const EMITTED = {
     // The same code: 199 is for a 64-bit space past 4 GiB through the frame table, and an
     // x87 operand's NaN test read where its frame puts it.
     199: 'f3d1b640b6021d11',
+    // The same code: 200 is for a space's access whose page and frame are found by its
+    // whole address alone, and a planned or loose stack access by its low half.
+    200: 'f3d1b640b6021d11',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

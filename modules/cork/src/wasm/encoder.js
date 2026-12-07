@@ -299,8 +299,10 @@ export class Body {
         /**
          * A space past 4 GiB (cork's `spaceLayout`), when given: the local `whole`
          * holds the i64 address of the access whose i32 low half the code has,
-         * the frame's index taken from it (`frameSlot`, `widenGuest`).
-         * @type {{ whole: number } | null}
+         * the frame's index taken from it (`frameSlot`, `widenGuest`); `frameMask`
+         * the frame table's entries less one, as a byte offset; `low` where every
+         * address the code takes lies below 4 GiB, its frame found by it alone.
+         * @type {{ whole: number, frameMask: number, low: boolean } | null}
          */
         this.space = null;
         /**
@@ -675,16 +677,18 @@ export class Body {
     /**
      * The i32 guest address on the stack made the offset of its frame's entry in
      * the frame table: its bits from 16 on, four bytes an entry. A space past
-     * 4 GiB takes them from the whole address (`widenGuest`), as many as the
-     * space has, Cellar's 4-byte entries holding a delta of the low half.
+     * 4 GiB takes them from the whole address (`widenGuest`), Cellar's 4-byte
+     * entries holding a delta of the low half, and masks them: an address past
+     * the space finds an entry inside the table, as a 4 GiB one's does.
      */
     frameSlot(){
-        if (this.space === null)
+        if (this.space === null || this.space.low)
         {
             return this.i32const(16).byte(0x76).i32const(2).byte(0x74);
         }
-        // i64.const 16, i64.shr_u, i32.wrap_i64, i32.const 2, i32.shl
-        return this.widenGuest().i64const(16n).byte(0x88).byte(0xa7).i32const(2).byte(0x74);
+        // i64.const 14, i64.shr_u, i32.wrap_i64, i32.const mask, i32.and
+        return this.widenGuest().i64const(14n).byte(0x88).byte(0xa7)
+            .i32const(this.space.frameMask).byte(0x71);
     }
 
     /**
@@ -703,6 +707,10 @@ export class Body {
         if (this.space === null)
         {
             return this;
+        }
+        if (this.space.low)
+        {
+            return this.op(0xad);
         }
         const { whole } = this.space;
         return this.localGet(whole).op(0xa7).op(0x73).op(0xad).localGet(whole).op(0x85);
