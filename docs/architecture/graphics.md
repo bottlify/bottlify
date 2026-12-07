@@ -26,8 +26,9 @@ flowchart TB
 ```
 
 - **How calls travel.** Each call is written into a binary batch as it is made (`remote/wire.js`),
-  in place in the root's ring of calls in shared memory, where the graphics thread reads it
-  (`remote/ring.js`); answers come back through a second ring. A batch is published at most once
+  in place in the root's ring of calls, placed in the run's memory, where the graphics thread
+  reads it (`remote/ring.js`); answers come back through a second ring there, and the graphics
+  thread gives both back to the run when the root ends. A batch is published at most once
   a millisecond while no call waits on it (a timer sends what the turns left behind, and a long
   turn sends its own), and at once when a call waits for an answer, which parks the program's
   thread, never the engine's. A batch that outgrows the room it was built in (half the 2 MiB
@@ -37,23 +38,28 @@ flowchart TB
   run between two; the arguments of a waited call are copied first, as its answer may fill them
   later. Resource bytes ride in the same batch. For a Direct3D buffer that is what the program
   wrote between `Lock` and `Unlock`; for a texture, everything written up to the next call that
-  may read it. Where the program's memory is shared, what a Direct3D 8 or 9 texture's or
-  surface's unlock let the program write is lent rather than copied: the batch says where the
-  bytes lie, and the graphics thread copies them out of guest memory when it plays the record
-  (`remote/lending.js`). A buffer's bytes are copied. OpenGL reads the program's memory at the call
-  itself, so whatever a call read goes ahead of it - but where the memory is shared, the texels and
-  buffer data a call reads (`glTexImage*`, `glTexSubImage*`, `glCompressedTex*`, `glBufferData`,
-  `glBufferSubData`, ...; not the client arrays a draw reaches) are lent where they lie, as a
-  driver fences a source (`remote/fence.js`): the call's record carries the whole pages' address,
-  length and a fence number (the wire's `LENT` section), the memory layer holds those pages from the
-  program's writes (`holdPages`, `memory/internal/page-holds.js`), and the worker reads them in place
-  for the call - through the mirror, copying nothing into it - then publishes the number in a shared
-  word. A store of the program's into a held page, on any executor, or a host write over one, waits
-  for that number first, the page is opened, and the write goes on; a wait of more than 10 s lets it
-  through and is a loss. Such a wait, and a Direct3D lend's claim on a read under way
-  (`remote/lending.js`), answers what its thread is asked meanwhile, as every blocking Cellar wait
-  does: on the thread that holds the run cache's keeper, `process/run-cache.js` gives Cellar's
-  `whileWaiting` the keeper requests of the worker it waits for, which would otherwise wait on it. Only whole pages of at least 16 KiB of a read are lent (`LEND_PAGES_LEAST`):
+  may read it. Where the program's RAM lies in the run's memory (a process in a
+  space), what a Direct3D 8 or 9 texture's or surface's unlock let the program write is lent
+  rather than copied: the batch says where the bytes lie, and the graphics thread copies them out
+  of guest memory when it plays the record (`remote/lending.js`). The lending is Cellar's
+  (`openLender`, `openBorrower`), placed in the run's memory beside the RAM (`run.place`) and
+  given back when the root ends; before the program may write a lent range again, the lender
+  claims it, which stashes a lend the worker has not begun, waits out one it is reading, and does
+  nothing for one it has read. A buffer's bytes are copied. OpenGL reads the program's memory at
+  the call itself, so whatever a call read goes ahead of it - but where the RAM lies in the run's
+  memory, the texels and buffer data a call reads (`glTexImage*`, `glTexSubImage*`,
+  `glCompressedTex*`, `glBufferData`, `glBufferSubData`, ...; not the client arrays a draw
+  reaches) are lent the same way, as a driver fences a source (`remote/fence.js`): the call's
+  record carries the whole pages' address, length and lend slot (the wire's `LENT` section), the
+  memory layer holds those pages from the program's writes (`holdPages`,
+  `memory/internal/page-holds.js`), and the worker reads them in place for the call - through the
+  mirror, copying nothing into it - then marks the lend done. A hold is over once its lend is
+  settled (`lender.settled`, one load); a store of the program's into a held page before that, on
+  any executor, or a host write over one, claims the lend first, and a claim that waits more than
+  10 s on a read is a loss. Such a wait answers what its thread is asked meanwhile, as every
+  blocking Cellar wait does: on the thread that holds the run cache's keeper,
+  `process/run-cache.js` gives Cellar's `whileWaiting` the keeper requests of the worker it waits
+  for, which would otherwise wait on it. Only whole pages of at least 16 KiB of a read are lent (`LEND_PAGES_LEAST`):
   the bytes before the first and after the last whole page go as before, so a heap block's header or
   the stack beside a source is never held. The diagnostics count them as `lentReads`. The DirectDraw surfaces Direct3D 7 draws into
   cross by number and are described again when they change. A renderer on the engine thread reads

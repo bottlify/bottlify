@@ -32,10 +32,20 @@
  * are played in the order they were sent.
  */
 
-import { RingClosed, openRing } from '@bottlify/cellar';
+import { RingClosed, createRingMemory, openRing, ringBytes } from '@bottlify/cellar';
 import { createWriter } from './wire.js';
 
-export { createRingMemory } from '@bottlify/cellar';
+export { createRingMemory };
+
+/**
+ * A ring of `capacity` bytes placed in the run's memory (`run.place`); its place is
+ * its control block's offset, which whoever ends with it gives back (`run.give`).
+ *
+ * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number }} run
+ * @param {number} capacity
+ */
+export const placeRing = (run, capacity)=>createRingMemory({ capacity, memory: run.memory,
+    at: run.place(ringBytes({ capacity })) });
 
 /** What a record is. */
 export const KIND = Object.freeze({

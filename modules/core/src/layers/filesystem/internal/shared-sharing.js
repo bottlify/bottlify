@@ -25,7 +25,6 @@
 import { ErrorCode, fsError } from './errors.js';
 import { wake, waitFor } from '@bottlify/cellar';
 import { FNV_OFFSET, fnv1aString } from '../../../system/hash.js';
-import { ownedBuffer } from '../../../system/buffers.js';
 
 /** How many files the run may hold open at once, across every process. */
 export const SLOTS = 2048;
@@ -60,10 +59,18 @@ const IMAGE = 64;
 /** The bits that are access, as against sharing: an open with none refuses nothing. */
 const ACCESS = READ | WRITE | DELETE | IMAGE;
 
-/** The memory of a run's sharing, handed to every thread that opens files. */
-export function createSharingMemory(){
-    return /** @type {SharedArrayBuffer} */ (ownedBuffer({ layer: 'filesystem',
-        purpose: 'file sharing table' }, (HEADER + SLOTS * SLOT_WORDS) * 4, { shared: true }));
+/**
+ * The words of a run's sharing, placed in the run's memory for the run's life and
+ * handed to every thread that opens files.
+ *
+ * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number }} run
+ * @returns {Int32Array}
+ */
+export function createSharingMemory(run){
+    const words = HEADER + SLOTS * SLOT_WORDS;
+    // Placed before the buffer is read, which a place may grow; a place is zeros.
+    const at = run.place(words * 4);
+    return new Int32Array(run.memory.buffer, at, words);
 }
 
 /** Signed, as the slot's Int32Array reads it back. @param {string} key @param {number} seed */
@@ -90,13 +97,12 @@ const refuses = (mine, theirs)=>(mine & ACCESS) !== 0 && (theirs & ACCESS) !== 0
     || ((theirs & DELETE) !== 0 && (mine & SHARE_DELETE) === 0));
 
 /**
- * The run's sharing over `memory`, from any thread.
+ * The run's sharing over its words, from any thread.
  *
- * @param {SharedArrayBuffer} memory  from `createSharingMemory`
+ * @param {Int32Array} words  from `createSharingMemory`
  * @returns {import('./handles.js').Sharing}
  */
-export function openSharedSharing(memory){
-    const words = new Int32Array(memory);
+export function openSharedSharing(words){
     /** Whether this thread may sleep for the lock: never the page's own. */
     const canBlock = typeof Atomics.wait === 'function'
         && typeof globalThis.window === 'undefined';

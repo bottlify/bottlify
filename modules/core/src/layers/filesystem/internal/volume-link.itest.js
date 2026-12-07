@@ -22,6 +22,10 @@ import { createFilesystemModule } from '../module.js';
 import { decodeValue, encodeValue } from '@bottlify/cellar/advanced';
 import { createMemoryStore } from './memory-store.fixture.js';
 import { createSharingMemory, openSharedSharing } from './shared-sharing.js';
+import { createMemory } from '@bottlify/cellar';
+
+/** The run's memory the sharing tables are placed in. */
+const testRun = await createMemory({ memory: { hot: 64 << 20 } });
 import { CHUNK, remoteVolume, volumeHandlers } from './volume-link.js';
 import { logHost } from '../../log/testing.fixture.js';
 import { freshSpace } from '../../cache/testing.fixture.js';
@@ -55,7 +59,7 @@ const LENGTHS = [0, 1, 17, 512, 4096, CHUNK - 1, CHUNK, CHUNK + 3, 3 * CHUNK + 5
 async function world(seed, kept){
     const next = random(seed);
     const memory = { revisions: new Int32Array(new SharedArrayBuffer(26 * 4)),
-        sharing: createSharingMemory() };
+        sharing: createSharingMemory(testRun) };
     const run = { pageFile: await testPageFile(), drives: new Map(), volumes: new Map(),
         writables: new Map(),
         watchers: new Set(), revisions: memory.revisions,

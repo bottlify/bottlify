@@ -1700,8 +1700,8 @@ does not leave the worker idle. Measured on a node harness of a Direct3D 8 progr
 256x256 texture once a frame and runs guest code after its present, none of 50 lends needed the
 stash and the engine thread's host time fell from 41 ms to 31–38 ms for 13 MB lent; where the
 program locks the same texture again before the worker has played the last draw, the claim
-copies what the batch would have, and nothing is gained. `graphics.lendMemory: false` turns it
-off. *2026-10-04, 1.9.*
+copies what the batch would have, and nothing is gained. *2026-10-04, 1.9.* Since 2026-12-07 the lending is Cellar's, placed in the run's memory, so a
+root lends only where the RAM lies there (a process in a space); elsewhere its bytes are copied.
 
 **On an arm64 host a process on several executors keeps x86's order between plain memory
 accesses only when the page asks for it (`cork.config.ordered: true`).** x86 shows one thread's

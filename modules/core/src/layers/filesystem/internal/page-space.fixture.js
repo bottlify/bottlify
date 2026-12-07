@@ -44,6 +44,7 @@ export async function pieceSpace(cacheSpace, { budget = 64 << 20,
             drop: name=>{
                 keeper.drop(name);
             },
+            release: prefix=>keeper.release(prefix),
         } });
     // The first pack opens behind a promise, as on OPFS.
     await new Promise(resolve=>setTimeout(resolve, 0));

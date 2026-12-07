@@ -369,7 +369,8 @@ export function processesBeside(deps){
             held.display = display;
             held.shown = display ? connectGraphicsWorker({ worker: portEnd(display.port1),
                 device: options.device.device,
-                presentTo: frame=>presenter.show({ ...frame, source: request.id }) }) : null;
+                presentTo: frame=>presenter.show({ ...frame, source: request.id }),
+                run: options.run }) : null;
             // Its sound goes onto the run's table, in a span its parent lends it,
             // where the table is shared memory a worker can be handed; elsewhere
             // the run's sound is mixed on this thread, and the child has none.
@@ -464,7 +465,10 @@ export function processesBeside(deps){
             // Attached by the run's memory, the process's start its `extra`: the worker
             // joins it, opens the memory and its side of the link, and runs.
             ({ link } = await options.run.attach(worker.raw, { link: CACHE_CALLS, handlers,
-                calls: { words: cacheAcross?.words }, extra: {
+                calls: { words: cacheAcross?.words },
+                transfer: [...graphics ? [graphics.port1] : [], ...display ? [display.port2] : []],
+                extra: {
+                    graphics: graphics?.port1 ?? null, display: display?.port2 ?? null,
                     memories: handed ? [handed] : [],
                     volume: { revisions: system.volume.revisions ?? null,
                         sharing: system.volume.sharingMemory ?? null },
@@ -516,10 +520,6 @@ export function processesBeside(deps){
                 } }));
             held.attached = true;
             answering = link.serve();
-            // Ports cross by a message only.
-            worker.post({ type: 'ports', graphics: graphics?.port1 ?? null,
-                display: display?.port2 ?? null },
-            [...graphics ? [graphics.port1] : [], ...display ? [display.port2] : []]);
             // Sent: its image lies in its worker's memory from here, and the
             // file is not kept here for the process's life (decision A13).
             image = null;

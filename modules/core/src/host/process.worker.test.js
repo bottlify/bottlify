@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { plainOf, sendFrames } from './process.worker.js';
 import { connectGraphicsWorker, portEnd } from '../layers/graphics/remote/connect.js';
 import { testCache } from '../layers/cache/testing.fixture.js';
+import { createMemory } from '@bottlify/cellar';
 
 test('a report that cannot be read as data says why, rather than nothing', ()=>{
     assert.deepEqual(plainOf(()=>[{ name: 'cpu', metrics: { n: 1 } }]),
@@ -37,7 +38,7 @@ test('a process\'s frames are held in the run\'s cache, read in place by the run
         } },
     };
     const end = connectGraphicsWorker({ worker: portEnd(channel.port2), device,
-        presentTo: ()=>{} });
+        presentTo: ()=>{}, run: await createMemory({ memory: { hot: 16 << 20 } }) });
     // A cache of one 64 KiB segment: the frames fit only as their memory comes back.
     const cache = await testCache({ budget: 1 << 16, segmentBytes: 1 << 16 });
     /** @type {string[]} */

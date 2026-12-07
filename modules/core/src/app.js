@@ -3748,13 +3748,16 @@ const journalOf = tables=>tables.find(table=>table.name === 'system-log')
  * shared memory: a word per drive letter, raised by every change to the
  * drive, under which a process in a worker of its own keeps what it read of
  * the drive; and the sharing every open is settled against, which that
- * process settles its own opens in (`volume-link.js`).
+ * process settles its own opens in (`volume-link.js`). Both are placed in the run's
+ * memory for the run's life.
  *
- * @returns {{ revisions: Int32Array, sharing: any, sharingMemory: SharedArrayBuffer }}
+ * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number }} run
+ * @returns {{ revisions: Int32Array, sharing: any, sharingMemory: Int32Array }}
  */
-function volumeMemory(){
-    const sharingMemory = createSharingMemory();
-    return { revisions: new Int32Array(new SharedArrayBuffer(26 * 4)),
+function volumeMemory(run){
+    const sharingMemory = createSharingMemory(run);
+    const revisionsAt = run.place(26 * 4);
+    return { revisions: new Int32Array(run.memory.buffer, revisionsAt, 26).fill(0),
         sharing: openSharedSharing(sharingMemory), sharingMemory };
 }
 
@@ -3781,20 +3784,6 @@ function guestMemoryAsked(options){
 const RUN_THREADS = 256;
 
 /**
- * The disk's room the page file may take, as Cellar weighs it (`createMemory`'s
- * `diskRoom`): what a page's storage has left; none known under node.
- */
-async function diskRoomNow(){
-    const storage = /** @type {any} */ (globalThis).navigator?.storage;
-    if (typeof storage?.estimate !== 'function')
-    {
-        return Infinity;
-    }
-    const { quota = Infinity, usage = 0 } = await storage.estimate();
-    return quota - usage;
-}
-
-/**
  * The run's memory (`roadmap/one-machine-buffer.md`), Cellar's (`createMemory`), made
  * once by the run and opened by every thread of it: the run's accounts, its cache and
  * its links, and, where the run asks a space (`guestMemoryAsked`), every 32-bit
@@ -3811,9 +3800,7 @@ async function runMemoryOf(options){
     const budget = options.cache?.budget;
     const hot = guestMemoryAsked(options) ? ram
         : ram + (Number.isFinite(budget) ? /** @type {number} */ (budget) : RUN_CACHE_BYTES);
-    const diskRoom = await diskRoomNow();
-    const limit = hot + Math.max(0, Math.min(2 * hot, diskRoom));
-    const run = await createMemory({ memory: { hot, limit }, threads: RUN_THREADS, diskRoom });
+    const run = await createMemory({ memory: { hot }, threads: RUN_THREADS });
     markGuest(noteBuffer({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' }, run.memory));
     return run;
 }
@@ -3930,8 +3917,14 @@ export async function createApp(options){
     // is the machine, and what its processes are given is bounded by it, as
     // Windows's by its RAM. The tab's is bounded only where named.
     // The run's memory (`runMemoryOf`), which a process of the run is handed.
-    const run = options.run ?? await runMemoryOf(options);
+    const runGiven = options.run;
+    const run = runGiven ?? await runMemoryOf(options);
     options = { ...options, run };
+    // The run's graphics worker joins its memory as every worker of the run does.
+    if (!runGiven && options.device?.worker)
+    {
+        await run.attach(options.device.worker);
+    }
     if (options.memoryBudget === undefined)
     {
         // A cache in the guest's memory has no budget of its own: the bottle bounds it
@@ -4010,7 +4003,7 @@ export async function createApp(options){
      *     processTables?: Map<number, any>, ids: { thread: number, process: number },
      *     volume: { drives: Map<string, any>, volumes: Map<string, any>,
      *         writables: Map<string, any>, watchers: Set<Function>, revisions?: Int32Array,
-     *         sharing?: any, sharingMemory?: SharedArrayBuffer, pageFile?: any } }}
+     *         sharing?: any, sharingMemory?: Int32Array, pageFile?: any } }}
      */
     // A process in a worker of its own is handed the run's across a link
     // (`system-link.js`), and joins it rather than making one.
@@ -4025,7 +4018,7 @@ export async function createApp(options){
         processTables: new Map(),
         ids: { thread: 1, process: 0x2000 },
         volume: { drives: new Map(), volumes: new Map(), writables: new Map(),
-            watchers: new Set(), ...volumeMemory() } };
+            watchers: new Set(), ...volumeMemory(run) } };
     /**
      * A process id and its first thread's, from the run's, for a process no
      * parent was told of: a class's server, which COM starts.
@@ -4491,7 +4484,7 @@ export async function createApp(options){
     // on this thread, the system takes those frames to the run's presenter.
     const shownHere = rootAcross && presenter && options.device?.worker && options.device.device
         ? connectGraphicsWorker({ worker: options.device.worker, device: options.device.device,
-            presentTo: frame=>presenter.show(frame) })
+            presentTo: frame=>presenter.show(frame), run })
         : null;
     // The first process's journal is the run's: every process built after it,
     // beside it or in its place, writes there, and a reader of the facade's

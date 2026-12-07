@@ -3,8 +3,8 @@
  "files": {
   "modules/core/src/app.js": {
    "new SharedArrayBuffer": {
-    "count": 2,
-    "reason": "the page engine's nap word (4 bytes) and the volume's 26 revision words: signals, task 6"
+    "count": 1,
+    "reason": "the page engine's nap word, 4 bytes: a signal, task 6"
    }
   },
   "modules/core/src/host/frame-clock.js": {
@@ -65,12 +65,6 @@
     "reason": "the unbroken-ranges table, (1 + 4096 x 2) words, as the default of an argument: task 6"
    }
   },
-  "modules/core/src/layers/filesystem/internal/shared-sharing.js": {
-   "ownedBuffer()": {
-    "count": 1,
-    "reason": "the file-sharing table of a run, (header + slots) words: task 6"
-   }
-  },
   "modules/core/src/layers/graphics/opengl/glsl-link.js": {
    "new ArrayBuffer(n)": {
     "count": 1,
@@ -81,32 +75,6 @@
    "new ArrayBuffer(n)": {
     "count": 1,
     "reason": "the matrix pool's blocks, MATRICES_PER_BLOCK x 128 bytes, carved: driver data, task 7"
-   }
-  },
-  "modules/core/src/layers/graphics/remote/connect.js": {
-   "createRingMemory()": {
-    "count": 2,
-    "reason": "the graphics calls ring (2 MiB) and replies ring (256 KiB): tasks 6 and 7"
-   },
-   "new SharedArrayBuffer": {
-    "count": 1,
-    "reason": "the worker's shown-frame word, 4 bytes: task 6"
-   }
-  },
-  "modules/core/src/layers/graphics/remote/fence.js": {
-   "new SharedArrayBuffer": {
-    "count": 1,
-    "reason": "the fence buffer, 8 bytes: task 6"
-   }
-  },
-  "modules/core/src/layers/graphics/remote/lending.js": {
-   "new SharedArrayBuffer": {
-    "count": 1,
-    "reason": "the lending slots, 4096 x 8 + 4 bytes: task 7"
-   },
-   "ownedBuffer()": {
-    "count": 1,
-    "reason": "the lend stash, 16 MiB: task 7"
    }
   },
   "modules/core/src/layers/graphics/remote/ring.js": {

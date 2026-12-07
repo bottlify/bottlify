@@ -204,33 +204,20 @@ function ownViews(value){
  * @param {number} [options.gapMs]  at least this long between batches no call waits for,
  *     with a timer sending one the turns leave behind; zero sends one every turn
  * @param {(send: () => void, ms: number) => unknown} [options.timer]
- * @param {{ slots: SharedArrayBuffer, stash: SharedArrayBuffer,
- *     memory: Uint8Array | (() => Uint8Array),
- *     base?: number, least?: number } | null} [options.lending]
- *     where the played side reads guest memory in place, the parts of a
- *     lending (`lending.js`) it was sent, and the smallest allocation it lends
- * @param {Uint8Array | (() => Uint8Array) | null} [options.memory]  the guest's memory as it
- *     is now, where the played side reads it in place (the lending's unless named): the
- *     view sent with each growth's mark is what a lend may reach (`sentMemory`)
+ * @param {Omit<Parameters<typeof createLender>[0], 'lost'> | null} [options.lending]
+ *     where the played side reads guest memory in place: the lender's options
+ *     (`lending.js`), its losses said as the sender's
  */
 export function createSender({ rings, serve = true, framesAhead = 2, later = queueMicrotask,
     on = {}, now = ()=>performance.now(), gapMs = 0, timer = (send, ms)=>setTimeout(send, ms),
-    lending = null, memory = lending?.memory ?? null })
+    lending = null })
 {
     const out = openRingOut(rings.calls);
     const { writer } = out;
-    // The memory as the played side has been told of it: a lend reaches no further, so
-    // a growth under a call, marked only once its record is whole, lends nothing the
-    // played side cannot see yet (`grew`).
-    const viewNow = typeof memory === 'function' ? memory : ()=>memory;
-    let viewSent = viewNow();
-    /** The growth `number` marked after what was sent: the view sent with it. @param {number} number */
-    const mark = number=>{
-        out.mark(number);
-        viewSent = viewNow();
-    };
-    const lender = lending && createLender({ ...lending, now,
-        memory: ()=>/** @type {Uint8Array} */ (viewSent) });
+    /** The growth `number` marked after what was sent. @param {number} number */
+    const mark = number=>out.mark(number);
+    const lender = lending && createLender({ ...lending,
+        lost: detail=>on.divergence?.('graphics', detail, 'loss') });
     /**
      * The calls the program's thread waited on the played side for, by name:
      * how many, and the milliseconds from the call to its answer -- what turns
@@ -506,9 +493,6 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         writer,
         lender,
 
-        /** The guest's memory as the played side has been told of it (`grew`). */
-        sentMemory: ()=>viewSent,
-
         /**
          * @param {number} wait @param {string} name
          * @returns {any}
@@ -647,6 +631,8 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         /** Ends both rings: the played side ends the root, and nothing more comes back. */
         close(){
             ended = true;
+            // Before the rings: the played side gives the lending back once they close.
+            lender?.close();
             out.close();
             back.close();
         },
@@ -683,8 +669,8 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         },
 
         /**
-         * A recording lent guest bytes where they lie (`fence.js`): what the
-         * calls read for, as `readsBy` counts what was copied.
+         * A recording lent guest bytes where they lie (`lending.js`): what the
+         * calls read for, or `unlocked`, as `readsBy` counts what was copied.
          *
          * @param {string} of @param {number} bytes
          */
@@ -692,7 +678,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             lentBy[of] = (lentBy[of] ?? 0) + bytes;
         },
 
-        /** Of the bytes the calls read, those lent rather than copied, by what they were read for. */
+        /** The bytes lent rather than copied, by what they were read for, or `unlocked`. */
         lentBy: ()=>({ ...lentBy }),
 
         /** The guest bytes copied into the batches so far, by what copied them. */

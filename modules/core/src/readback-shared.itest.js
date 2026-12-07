@@ -16,7 +16,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Worker } from 'node:worker_threads';
+import { graphicsThread } from './host/graphics-thread.fixture.js';
 import { createApp } from './app.js';
 import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.js';
 import { IDIRECT3DDEVICE9_SLOTS, IDIRECT3DSURFACE9_SLOTS } from './layers/graphics/d3d9/interfaces.js';
@@ -100,22 +100,7 @@ async function run(){
     const gpuDevice = /** @type {any} */ (gpu.device);
     gpuDevice.features = new Set();
     gpuDevice.createSampler = (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor });
-    const thread = new Worker(new URL('../../../tools/fixtures/fake-graphics-worker.mjs', import.meta.url));
-    thread.postMessage({ type: 'open', frames: 'none' });
-    /** @type {Map<Function, (data: any) => void>} */
-    const listeners = new Map();
-    const worker = {
-        postMessage: (/** @type {any} */ message, /** @type {any} */ transfer)=>
-            thread.postMessage(message, transfer),
-        addEventListener: (/** @type {string} */ type, /** @type {Function} */ listener)=>{
-            const relay = (/** @type {any} */ data)=>listener({ data });
-            listeners.set(listener, relay);
-            thread.on('message', relay);
-        },
-        removeEventListener: (/** @type {string} */ type, /** @type {Function} */ listener)=>{
-            thread.off('message', /** @type {any} */ (listeners.get(listener)));
-        },
-    };
+    const { thread, worker } = graphicsThread({ frames: 'none' });
     try
     {
         const app = await createApp({

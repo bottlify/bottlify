@@ -7,10 +7,12 @@
 /**
  * A graphics worker for node: `serveGraphics` in a worker thread, over the
  * fake GPU device, for a test that plays a device's calls on another thread
- * as the browser's graphics worker does. Dev tooling; no package imports it.
+ * as the browser's graphics worker does, joined to the run's memory by its
+ * attach. Dev tooling; no package imports it.
  */
 
 import { parentPort } from 'node:worker_threads';
+import { joined } from '@bottlify/cellar';
 import { serveGraphics } from '../../modules/core/src/layers/graphics/remote/worker.js';
 import { createFakeDevice } from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.js';
 
@@ -29,6 +31,8 @@ const scope = {
     onmessage: null,
 };
 serveGraphics(/** @type {any} */ (scope), /** @type {any} */ ({
+    // The run that attaches this thread joins it to its memory, as the browser's worker.
+    run: joined(),
     gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
         requestDevice: async()=>gpu.device }) },
     canvas: (/** @type {number} */ width, /** @type {number} */ height)=>Object.assign(gpu.canvas,
