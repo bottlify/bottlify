@@ -48,7 +48,8 @@ flowchart TB
   read it. The twin reads the RAM itself (`remote/in-place.js`): a lend that goes with a call is
   read for that call; an unlock's, made ahead of the call that reads it, waits unbegun until a
   read reaches it, so a store before that stashes it, and a later lend of the same range
-  supersedes it. The lending is Cellar's (`openLender`, `openBorrower`), placed in the run's
+  supersedes it. A range that cannot be lent (no slot or stash room, pages that cannot be held)
+  is a loss, said, and copied nowhere. The lending is Cellar's (`openLender`, `openBorrower`), placed in the run's
   memory beside the RAM (`run.place`) and given back when the root ends; a claim stashes a lend
   the worker has not begun, waits out one it is reading, and does nothing for one it has read.
   OpenGL reads the program's memory at
