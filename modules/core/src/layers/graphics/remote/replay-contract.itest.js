@@ -37,7 +37,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
 import { createHash } from 'node:crypto';
-import { playedAtOnce, playedDirect3D, recordedDirect3D } from './direct3d.js';
+import { playedDirect3D, recordedDirect3D } from './direct3d.js';
 import { createReceiver, createSender } from './channel.js';
 import { carriedTo } from './ring-fixtures.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
@@ -75,32 +75,24 @@ const TEXF_LINEAR = 2;
 const FACE_NEGATIVE_X = 1;
 
 /**
- * The ways a recording reaches its twin.
+ * The ways a recording reaches its twin, every one over the run's memory: what a
+ * call hands the twin is lent where it lies (`lending.js`), its pages held, and the
+ * twin reads it there (`in-place.js`).
  *
- * - `at once`: each call played as it is made (`playedAtOnce`);
  * - `held`: batches a sender sends through a root's rings (`ring.js`), played
  *   only when the program waits on an answer or a scenario looks -- as late as
  *   the twin may play them;
  * - `ring`: the same rings read as their bells ring, as the worker reads them;
- *   `small` and `parts` with rings whose batches outgrow the room they are
- *   built in, go as parts and wait for room;
- * - `lent`: held or ring with the bytes an unlock let the program write lent in
- *   place out of shared guest memory (`lending.js`);
+ *   `small` with a ring of 32 KiB, which records of addresses never outgrow;
  * - `watched`: held, with an engine's write watch (`watchWrites`) that says
  *   every page of a range was written at every look -- the most it may say --
  *   so the recording sends pages as they are and compares nothing.
  */
-const WAYS = /** @type {const} */ (['at once', 'held', 'held, lent', 'held, watched', 'ring',
-    'ring, lent', 'ring, small', 'ring, parts']);
+const WAYS = /** @type {const} */ (['held', 'held, watched', 'ring', 'ring, small']);
 
-/**
- * The rings of the ways through them: the engine's own, and small ones whose
- * batches outgrow the room they are built in, go as parts and wait for room.
- */
+/** The rings of the ways through them: the engine's own, and a small one. */
 const RING_BYTES = { calls: CALLS_BYTES, replies: REPLIES_BYTES };
 const SMALL_RING_BYTES = { calls: 32 << 10, replies: 16 << 10 };
-/** One whose texture uploads past 256 KiB go as parts, the rest fitting without a wait. */
-const PARTS_RING_BYTES = { calls: 512 << 10, replies: 16 << 10 };
 
 /**
  * What the rings' senders did over every run of a way, summed as each run
@@ -208,7 +200,7 @@ const createSampler = descriptor=>({ kind: 'sampler', id: `sampler-${JSON.string
  */
 async function rig(version, way, caps = {}){
     const factory = version === 9 ? createDirect3D9 : createDirect3D8;
-    const lend = way.endsWith('lent');
+    const lend = way !== 'direct';
     const memory = await guestMemory(lend);
     const gpu = createFakeDevice({ occlusionSamples: index=>17 + index });
     // What each vertex and index buffer holds once a submit's writes and
@@ -297,21 +289,7 @@ async function rig(version, way, caps = {}){
             given.push(JSON.stringify(plain(call)));
             return play(call);
         };
-        if (way === 'at once')
-        {
-            toSender = message=>{
-                for (const { address, bytes } of message.writes ?? [])
-                {
-                    if (bytes)
-                    {
-                        memory.guest.setBytes(address, bytes);
-                    }
-                }
-            };
-            d3d = recordedDirect3D(factory, { ...deviceRooms(), ...services },
-                playedAtOnce(played));
-        }
-        else if (way.startsWith('held'))
+        if (way.startsWith('held'))
         {
             const carried = carriedTo(played, {
                 held: true,
@@ -346,7 +324,7 @@ async function rig(version, way, caps = {}){
         else if (way.startsWith('ring'))
         {
             const bytes = way.endsWith('small') ? SMALL_RING_BYTES
-                : way.endsWith('parts') ? PARTS_RING_BYTES : RING_BYTES;
+                : RING_BYTES;
             const rings = { calls: createRingMemory({ capacity: bytes.calls }),
                 replies: createRingMemory({ capacity: bytes.replies }) };
             const sender = createSender({
@@ -2431,7 +2409,7 @@ async function drawQuad8(run, device, label, texture, shift){
  */
 test('the played Direct3D 9 root reads what was unlocked only through the run\'s memory:'
     + ' nothing of guest memory is copied on either side', async()=>{
-    for (const way of ['held, lent', 'ring, lent'])
+    for (const way of ['held', 'ring'])
     {
         const run = runner(await rig(9, way));
         try
@@ -2482,7 +2460,7 @@ test('the played Direct3D 9 root reads what was unlocked only through the run\'s
 });
 
 test('a range that cannot be lent is said as a loss and copied into no batch', async()=>{
-    for (const way of ['held, lent', 'ring, lent'])
+    for (const way of ['held', 'ring'])
     {
         const run = runner(await rig(9, way));
         try
@@ -3625,7 +3603,7 @@ test('seeded Direct3D 9 and 8 programs whose textures and buffers come and go ov
         for (let seed = 1; seed <= 4; seed++)
         {
             const found = await divergences(version, comingAndGoing(version, seed, 60),
-                ['at once', 'held', 'held, lent', 'ring']);
+                ['held', 'ring']);
             assert.deepEqual(found, [], `Direct3D ${version}, seed ${seed}:\n${found.join('\n')}`);
         }
     }
@@ -3646,27 +3624,22 @@ test('seeded random Direct3D 9 programs give the played device the same through 
     + ' and answer the program the same', async()=>{
     for (let seed = 1; seed <= 12; seed++)
     {
-        const found = [
-            ...await divergences(9, randomProgram(seed, 40),
-                ['ring', 'ring, small', 'ring, parts'], {}, 'held', true),
-            ...await divergences(9, randomProgram(seed, 40), ['ring, lent'], {}, 'held, lent',
-                true),
-        ];
+        const found = await divergences(9, randomProgram(seed, 40),
+            ['ring', 'ring, small'], {}, 'held', true);
         assert.deepEqual(found, [], `seed ${seed}:\n${found.join('\n')}`);
     }
 });
 
-test('the rings\' ways took every path a record may: built in place, spilled out of its room,'
-    + ' sent as parts, and waiting for room', ()=>{
+test('the rings carry addresses, not bytes: every record of every scenario above was built in'
+    + ' place, none outgrew its room, not even in a ring of 32 KiB', ()=>{
     // Summed over every run of the tests above in this file: run alone, this
     // one has nothing to look at and says so.
-    const small = ringPaths.get('ring, small');
-    const parts = ringPaths.get('ring, parts');
-    assert.ok(small && parts, 'the ways through the rings ran before this');
-    for (const path of ['inPlace', 'spilled', 'parts', 'waited'])
+    for (const way of ['ring', 'ring, small'])
     {
-        assert.ok(small[path] > 0, `a small ring's records took the path ${path}`);
+        const paths = ringPaths.get(way);
+        assert.ok(paths && paths.records > 0, `${way}: the ways through the rings ran before this`);
+        assert.equal(paths.inPlace, paths.records, `${way}: every record built in place`);
+        assert.equal(paths.spilled + paths.parts + paths.waited + paths.waiting, 0,
+            `${way}: none spilled, went as parts or waited for room`);
     }
-    assert.ok(parts.parts > 0 && parts.spilled > 0, 'the seeded programs\' uploads went as parts');
-    assert.equal(small.waiting + parts.waiting, 0, 'nothing was left waiting for room');
 });
