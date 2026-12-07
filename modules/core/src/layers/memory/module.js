@@ -122,10 +122,12 @@ export function createMemoryModule(){
              * @type {{ regions: any, accessors: any,
              *          reader: DwordReader | null,
              *          writers: import('./internal/writers.js').WriterAccount | null,
+             *          holds: ReturnType<typeof createPageHolds> | null,
              *          disposed: boolean }}
              */
             const state = {
-                regions: null, accessors: null, reader: null, writers: null, disposed: false,
+                regions: null, accessors: null, reader: null, writers: null, holds: null,
+                disposed: false,
             };
             state.regions = createRegionMap();
 
@@ -162,6 +164,7 @@ export function createMemoryModule(){
                 },
             });
             machine.onHeldPage?.((/** @type {number} */ address)=>holds.faulted(address));
+            state.holds = holds;
             /**
              * Gives back the RAM under the whole frames of [from, to) (the cpu layer's
              * `unback`), once every thread reading a page of them in place is done: a
@@ -862,6 +865,9 @@ export function createMemoryModule(){
                 status: 'ready',
                 metrics: {
                     regions: mapped.length,
+                    // What the graphics worker's lends cost the program: stores that
+                    // waited on a held page, how long, and holds refused.
+                    pageHolds: instance.holds?.figures() ?? null,
                     // Worth having in a snapshot: a layout that looks wrong usually
                     // explains a fault faster than the fault itself does.
                     layout: mapped.map((/** @type {any} */ region)=>

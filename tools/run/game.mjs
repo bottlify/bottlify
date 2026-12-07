@@ -1373,13 +1373,22 @@ function describe(result, context, calls, symbols){
     {
         // A metric that is a structure prints as its own JSON rather than as
         // "[object Object]", which is what a nested one used to come out as --
-        // a line that looks like a measurement and carries none.
+        // a line that looks like a measurement and carries none. The page holds
+        // have a line of their own, below.
         const metrics = Object.entries(layer.metrics ?? {})
+            .filter(([name])=>!(layer.name === 'memory' && name === 'pageHolds'))
             .map(([name, value])=>`${name}=${
                 value !== null && typeof value === 'object' ? JSON.stringify(value) : value}`)
             .join(' ');
         say(`  ${layer.name} [${layer.status}] ${metrics}`);
     }
+    // What the graphics worker's lends cost the program (memory/internal/page-holds.js):
+    // stores that waited on a page a lend held, how long, and holds refused.
+    const holds = (result.layers ?? []).find(layer=>layer.name === 'memory')?.metrics?.pageHolds;
+    say(holds ? `  page holds: ${holds.waited} stores waited, ${holds.waitedMs.toFixed(1)} ms`
+        + ` in all, ${holds.maxWaitMs.toFixed(1)} ms at most, ${holds.timedOut} past their limit,`
+        + ` ${holds.refused} holds refused, ${(holds.held / 1048576).toFixed(1)} MB held so far,`
+        + ` ${(holds.holding / 1024).toFixed(0)} KB now` : '  page holds: not measured');
     say('');
 
     if (result.cork)

@@ -38,7 +38,12 @@ export function createPageHolds({ close, open, lost }){
     let holds = [];
     /** How many holds lie on each held page. @type {Map<number, number>} */
     const counts = new Map();
-    const figures = { held: 0, waited: 0, timedOut: 0 };
+    /**
+     * Bytes held so far; stores that waited on a held page, the milliseconds they
+     * waited in all and at most; waits past their limit; holds refused (a page that
+     * could not be closed).
+     */
+    const figures = { held: 0, waited: 0, waitedMs: 0, maxWaitMs: 0, timedOut: 0, refused: 0 };
 
     /** @param {{ first: number, last: number, until: HoldUntil }} hold */
     const letGo = hold=>{
@@ -88,7 +93,12 @@ export function createPageHolds({ close, open, lost }){
             if (!hold.until.settled())
             {
                 figures.waited++;
-                if (!hold.until.wait())
+                const started = performance.now();
+                const done = hold.until.wait();
+                const ms = performance.now() - started;
+                figures.waitedMs += ms;
+                figures.maxWaitMs = Math.max(figures.maxWaitMs, ms);
+                if (!done)
                 {
                     figures.timedOut++;
                     lost(`${what} waited for the graphics worker to read pages`
@@ -149,6 +159,7 @@ export function createPageHolds({ close, open, lost }){
                 }
                 if (!closeRun(page))
                 {
+                    figures.refused++;
                     for (const [start, end] of closed)
                     {
                         open(start * 4096, (end - start) * 4096);
@@ -201,7 +212,7 @@ export function createPageHolds({ close, open, lost }){
                 || waitOut(page, page, `the program's access at 0x${address.toString(16)}`);
         },
         sweep,
-        /** The bytes held now, and the waits so far. */
+        /** The bytes held now, and the waits and refusals so far. */
         figures: ()=>({ ...figures, holding: counts.size * 4096 }),
     };
 }
