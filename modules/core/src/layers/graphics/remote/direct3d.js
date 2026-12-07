@@ -272,7 +272,7 @@ export function createTargetReads(){
  * @param {any} services  what the factory is given, but for memory, which is the
  *     mirror's: `writeBack` is where what the played device writes outside a
  *     call goes -- a render target's pixels
- *     read back, which the program waits for; `borrow`, where guest memory is
+ *     read back, which the program waits for; `borrower`, where guest memory is
  *     shared, reads what the recording lent (`lending.js`)
  * @returns {{ root: any, play: (call: import('./wire.js').ReadCall) => any,
  *     counts: () => import('./replay.js').OcclusionCount[],
@@ -295,7 +295,7 @@ export function playedDirect3D(factory, services){
         // The ramp reaches the display through the recorded device, which
         // the program sets it on; this one only has to know whether it does.
         gamma: services.gamma && { applies: ()=>services.gamma.applies(), set: ()=>{} },
-    }), { write: services.writeBack, borrow: services.borrow,
+    }), { write: services.writeBack, borrower: services.borrower,
         pointerSize: services.pointerSize });
     const { root } = played;
     return {

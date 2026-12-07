@@ -99,7 +99,6 @@ import { createCapture } from './capture.js';
 import { SAID_STRINGS, createReceiver, sharedNow } from './channel.js';
 import { KIND, openRingOut } from './ring.js';
 import { createBorrower, placeOf } from './lending.js';
-import { createFenceReader } from './fence.js';
 import { playedDirect3D } from './direct3d.js';
 import { QUERY, storeCount as storeCountIn } from '../seam/block.js';
 import { playedOpengl } from './opengl.js';
@@ -605,10 +604,9 @@ export function serveGraphics(scope, deps){
      * @param {string} api @param {any} options
      * @param {import('./channel.js').RootRings} rings
      * @param {Uint8Array | null} given  the guest's RAM, where it is shared
-     * @param {{ slots: SharedArrayBuffer, stash: SharedArrayBuffer, frames?: number }
-     *     | { fence: SharedArrayBuffer, frames?: number } | null} lending
-     *     the parts of a lending, where the engine lends guest memory rather than copying it:
-     *     a Direct3D 8 or 9 root's slots and stash, an OpenGL root's fence (`fence.js`)
+     * @param {{ lending: import('@bottlify/cellar').LendingMemory, frames?: number } | null}
+     *     lending  where the engine lends guest memory rather than copying it: the lending
+     *     placed in the run's memory (`lending.js`) and the frame table's place in it
      * @param {number | undefined} source  the process it draws for
      * @param {number | undefined} frameLatency  the frames its presents may leave the GPU
      *     drawing; absent, Direct3D's default
@@ -674,6 +672,10 @@ export function serveGraphics(scope, deps){
             const at = placeOf(memory, table, 0, address, length);
             return at >= 0 && at + length <= memory.length ? at : -1;
         };
+        // What the engine lends, read where it lies: the borrower reaches a grown memory
+        // itself, so a lend's place is not bounded by the view this root was sent.
+        const borrower = lending && createBorrower(lending.lending, (address, length)=>
+            placeOf(/** @type {Uint8Array} */ (memory), table, 0, address, length));
         /**
          * What the played device wrote outside a call -- a read-back the
          * program waits on -- into guest memory: in place where it is shared,
@@ -784,11 +786,8 @@ export function serveGraphics(scope, deps){
                 astcTextures: options.astcTextures === true
                     && device.features?.has?.('texture-compression-astc') === true,
                 writeBack: wrote,
-                // What a call reads, lent where it lies: the fence past it once played.
-                fenced: memory && lending && 'fence' in lending
-                    ? createFenceReader({ fence: lending.fence, frames: lending.frames ?? -1,
-                        memory: ()=>/** @type {Uint8Array} */ (memory) })
-                    : undefined,
+                // What a call reads, lent where it lies until it is played.
+                borrower: borrower ?? undefined,
                 divergence: (/** @type {string} */ detail, /** @type {'loss' | undefined} */ severity)=>
                     post({ type: 'divergence', api: 'OpenGL', detail, severity }),
                 frameQueued,
@@ -804,11 +803,7 @@ export function serveGraphics(scope, deps){
                 liveDump,
                 backend,
                 createSampler: (/** @type {any} */ descriptor)=>device.createSampler(descriptor),
-                borrow: memory && lending
-                    ? createBorrower({ .../** @type {{ slots: SharedArrayBuffer,
-                        stash: SharedArrayBuffer, frames?: number }} */ (lending),
-                    memory: ()=>/** @type {Uint8Array} */ (memory) })
-                    : undefined,
+                borrower: borrower ?? undefined,
                 writeBack: wrote,
                 storeCount,
                 divergence: (/** @type {string} */ name, /** @type {string} */ detail,
@@ -881,6 +876,8 @@ export function serveGraphics(scope, deps){
             // What it still held let go of here, then every name with it.
             rooms.releaseAll();
             texelCache?.close();
+            // The engine's lender closed before the rings did: the lending goes back to the run.
+            borrower?.close();
             const left = (rootsOf.get(/** @type {number} */ (source)) ?? 1) - 1;
             if (source !== undefined && left === 0)
             {

@@ -5,10 +5,10 @@
  */
 
 /**
- * An OpenGL upload's source lent to the played side where it lies, fenced:
- * the batch carries its address, the pages are held from the program's
- * writes until the played side has read them, and a write there waits for
- * that rather than for a copy.
+ * An OpenGL upload's source lent to the played side where it lies: the batch
+ * carries its address, the pages are held from the program's writes until the
+ * played side has read them, and a write there first claims the lend, which
+ * stashes what the played side has not begun to read.
  */
 
 import { test } from 'node:test';
@@ -20,24 +20,25 @@ import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { createReceiver, createSender } from './channel.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
 import { playedOpengl, recordedOpengl } from './opengl.js';
-import { createFenceBuffer, createFenceReader, createLocker, LEND_PAGES_LEAST } from './fence.js';
+import { createLocker, LEND_PAGES_LEAST } from './fence.js';
 import { createPageHolds } from '../../memory/internal/page-holds.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
-import { placeOf } from './lending.js';
+import { createBorrower, createLender } from './lending.js';
+import { lendingOver } from './lending.fixture.js';
 
 /**
- * A program's OpenGL over a recorded root and a played one on one thread,
- * the played side's batches played when the program waits on the fence or
- * asks (`play`).
+ * A program's OpenGL over a recorded root and a played one on one thread, its
+ * memory a RAM in a run's memory, the played side's batches played when the
+ * program asks (`play`).
  *
  * @param {{ lend?: boolean, holdsWait?: boolean }} [options]  `lend` false: every byte
  *     copied into the batch, as before; `holdsWait` false: a write over a held page
  *     goes on at once, as a program's would with no lock
  */
-function harness({ lend = true, holdsWait = true } = {}){
-    const bytes = new Uint8Array(new SharedArrayBuffer(32 << 20));
-    const view = new DataView(bytes.buffer);
+async function harness({ lend = true, holdsWait = true } = {}){
+    const { run, ram: bytes, lending, placed } = await lendingOver(32 << 20);
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
     const gpu = createFakeDevice();
     const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
         presentTo: ()=>{}, now: ()=>0 });
@@ -61,7 +62,9 @@ function harness({ lend = true, holdsWait = true } = {}){
         },
         lost: detail=>losses.push(detail),
     });
-    const fence = createFenceBuffer();
+    const lender = lend ? createLender({ lending, identity: run.identity, ram: ()=>bytes,
+        lost: ()=>{} }) : null;
+    const borrower = lend ? createBorrower(lending, placed) : null;
     /** @type {ReturnType<typeof createReceiver> | null} */
     let receiver = null;
     /** @type {ReturnType<typeof createSender> | null} */
@@ -86,18 +89,11 @@ function harness({ lend = true, holdsWait = true } = {}){
                 replies: createRingMemory({ capacity: REPLIES_BYTES }) };
             const played = playedOpengl(factory, { ...services,
                 writeBack: services.guest.setBytes,
-                fenced: lend ? createFenceReader({ fence, memory: bytes }) : undefined });
+                borrower: borrower ?? undefined });
             receiver = createReceiver({ played: /** @type {any} */ (played), rings, serve: false });
             sender = createSender({ rings });
-            return recordedOpengl(factory, services, /** @type {any} */ (sender), lend ? {
-                fence,
-                pages: holdsWait ? holds : { hold: ()=>true },
-                // The played side is this thread: a wait plays what is sent.
-                waitUntil: (words, number)=>{
-                    /** @type {any} */ (receiver).take();
-                    return Atomics.load(words, 0) - number >= 0;
-                },
-            } : null);
+            return recordedOpengl(factory, services, /** @type {any} */ (sender), lender ? {
+                lender, pages: holdsWait ? holds : { hold: ()=>true } } : null);
         },
     });
     const table = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (
@@ -132,8 +128,10 @@ function harness({ lend = true, holdsWait = true } = {}){
         readsBy: ()=>/** @type {any} */ (sender).readsBy(),
         close(){
             gl('wglMakeCurrent', 0, 0);
+            lender?.close();
             /** @type {any} */ (sender).close();
             /** @type {any} */ (receiver).close();
+            borrower?.close();
         },
     };
 }
@@ -141,7 +139,7 @@ function harness({ lend = true, holdsWait = true } = {}){
 /**
  * Every texture drawn once, so each of its levels reaches the device.
  *
- * @param {ReturnType<typeof harness>} h @param {number[]} names
+ * @param {Awaited<ReturnType<typeof harness>>} h @param {number[]} names
  */
 function drawEach(h, names){
     h.gl('glEnable', GL.TEXTURE_2D);
@@ -156,20 +154,20 @@ function drawEach(h, names){
     h.gl('glDisable', GL.TEXTURE_2D);
 }
 
-/** @param {ReturnType<typeof harness>} h @param {number} count @returns {number[]} */
+/** @param {Awaited<ReturnType<typeof harness>>} h @param {number} count @returns {number[]} */
 function textures(h, count){
     h.gl('glGenTextures', count, 0x3000);
     return Array.from({ length: count }, (_, index)=>h.view.getUint32(0x3000 + index * 4, true));
 }
 
-/** What the device was handed for its textures, in order. @param {ReturnType<typeof harness>} h */
+/** What the device was handed for its textures, in order. @param {Awaited<ReturnType<typeof harness>>} h */
 const texelWrites = h=>h.gpu.of('writeTexture').map(call=>({ size: call.size,
     origin: call.destination.origin, mip: call.destination.mipLevel,
     bytes: Buffer.from(call.bytes).toString('base64') }));
 
 test('a source the program writes over right after the upload reaches the device as it was'
-    + ' handed over: the write waits for the played side to read it', ()=>{
-    const h = harness();
+    + ' handed over: the write claims it first', async()=>{
+    const h = await harness();
     try
     {
         const staging = 0x100000;
@@ -198,9 +196,9 @@ test('a source the program writes over right after the upload reaches the device
     }
 });
 
-test('without the hold the same write reaches the device in place of the upload', ()=>{
+test('without the hold the same write reaches the device in place of the upload', async()=>{
     // The same program with nothing holding the pages: the test above sees the hold.
-    const h = harness({ holdsWait: false });
+    const h = await harness({ holdsWait: false });
     try
     {
         const staging = 0x100000;
@@ -225,7 +223,7 @@ test('without the hold the same write reaches the device in place of the upload'
  * A seeded program of uploads and updates, plain and compressed, from
  * sources at any offset into pages, rewritten between calls.
  *
- * @param {ReturnType<typeof harness>} h @param {number} seed
+ * @param {Awaited<ReturnType<typeof harness>>} h @param {number} seed
  */
 function seededUploads(h, seed){
     let state = seed >>> 0;
@@ -277,14 +275,14 @@ function seededUploads(h, seed){
     h.play();
 }
 
-test('a seeded set of uploads and updates hands the device the same bytes lent as copied', ()=>{
+test('seeded uploads and updates hand the device the same bytes lent as copied', async()=>{
     for (const seed of [1, 7, 42])
     {
         /** @type {any[][]} */
         const runs = [];
         for (const lend of [false, true])
         {
-            const h = harness({ lend });
+            const h = await harness({ lend });
             try
             {
                 seededUploads(h, seed);
@@ -301,8 +299,9 @@ test('a seeded set of uploads and updates hands the device the same bytes lent a
     }
 });
 
-test('a level\'s uploads from page-aligned sources put none of their texels in the batches', ()=>{
-    const h = harness();
+test('a level\'s uploads from page-aligned sources put none of their texels in the'
+    + ' batches', async()=>{
+    const h = await harness();
     try
     {
         const names = textures(h, 8);
@@ -335,39 +334,49 @@ test('a level\'s uploads from page-aligned sources put none of their texels in t
 
 test('a read with fewer whole pages than the least is not lent; one past it lends its whole'
     + ' pages only', ()=>{
-    const fence = createFenceBuffer();
+    /** @type {[number, number][]} */
+    const lent = [];
+    const lender = /** @type {import('./lending.js').Lender} */ (/** @type {unknown} */ ({
+        lend: (/** @type {number} */ address, /** @type {number} */ length)=>
+            lent.push([address, length]) + 6,
+        settled: ()=>false, claim: ()=>true }));
     /** @type {[number, number][]} */
     const held = [];
-    const locker = createLocker({ fence, flush: ()=>{},
+    const locker = createLocker({ lender,
         pages: { hold: (address, length)=>{
             held.push([address, length]);
             return true;
         } } });
     assert.equal(locker.lend(0x1800, LEND_PAGES_LEAST), null, 'its whole pages are too few');
     assert.deepEqual(locker.lend(0x1800, LEND_PAGES_LEAST + 0x1000),
-        [{ address: 0x2000, length: LEND_PAGES_LEAST, number: 1 }]);
+        [{ address: 0x2000, length: LEND_PAGES_LEAST, slot: 7 }]);
     assert.deepEqual(held, [[0x2000, LEND_PAGES_LEAST]]);
-    const refused = createLocker({ fence, flush: ()=>{}, pages: { hold: ()=>false } });
+    assert.deepEqual(lent, held, 'lent as held');
+    const refused = createLocker({ lender, pages: { hold: ()=>false } });
     assert.equal(refused.lend(0, 1 << 20), null, 'pages that cannot be held are copied');
+    assert.equal(lent.length, 1, 'and not lent: a lend never sent would hold the stash');
 });
 
 // In a space a lend's pages lie where the frame table puts them: the reader reads them
 // there, and the lender lends no span whose frames lie apart.
-test('a lend is read where the frame table puts its pages, and frames apart are not lent', ()=>{
-    const fence = createFenceBuffer();
-    const memory = new Uint8Array(new SharedArrayBuffer(0x80000));
-    const frames = 0x40000;
-    const table = new Int32Array(memory.buffer, frames, 0x10000);
-    // Frame 1's bytes two frames up; frame 2 apart from it, at its own place.
-    table[1] = 0x20000;
-    memory.fill(7, 0x30000, 0x30000 + 0x2000);
-    const reader = createFenceReader({ fence, memory, frames });
-    assert.deepEqual([...reader.view(0x10000, 4)], [7, 7, 7, 7], 'read where it lies');
-    const locker = createLocker({ fence, flush: ()=>{}, pages: { hold: ()=>true },
-        placed: (address, length)=>placeOf(memory, frames, 0, address, length) });
-    assert.notEqual(locker.lend(0x10000, 0x8000), null, 'one frame lent');
-    assert.equal(locker.lend(0x1c000, 0x8000), null, 'two frames apart copied');
-});
+test('a lend is read where the frame table puts its pages, and frames apart are not lent',
+    async()=>{
+        const { run, ram, lending, frames, placed } = await lendingOver(0x80000, 0x40000);
+        const table = new Int32Array(ram.buffer, frames, 0x10000);
+        // Frame 1's bytes two frames up; frame 2 apart from it, at its own place.
+        table[1] = 0x20000;
+        ram.fill(7, 0x30000, 0x30000 + 0x8000);
+        const lender = createLender({ lending, identity: run.identity, ram: ()=>ram, frames,
+            lost: ()=>{} });
+        const borrower = createBorrower(lending, placed);
+        const locker = createLocker({ lender, pages: { hold: ()=>true } });
+        const lent = locker.lend(0x10000, 0x8000);
+        assert.notEqual(lent, null, 'one frame lent');
+        const [{ slot }] = /** @type {{ slot: number }[]} */ (lent);
+        assert.deepEqual([...borrower.begin(slot, 0x10000, 4)], [7, 7, 7, 7], 'read where it lies');
+        borrower.done(slot);
+        assert.equal(locker.lend(0x1c000, 0x8000), null, 'two frames apart copied');
+    });
 
 test('a write the played side never reads for is let through after the wait, said as a loss',
     ()=>{
@@ -413,17 +422,17 @@ test('an access to a page whose reader is done opens every page of every hold th
         assert.equal(holds.faulted(0x21000), false, 'opened by the first');
     });
 
-/** What the device was handed for its buffers, in order. @param {ReturnType<typeof harness>} h */
+/** What the device was handed for its buffers, in order. @param {Awaited<ReturnType<typeof harness>>} h */
 const bufferWrites = h=>h.gpu.of('writeBuffer')
     .map(call=>Buffer.from(call.bytes ?? []).toString('base64'));
 
 test('the data the program writes over right after glBufferData and glBufferSubData reaches'
-    + ' the device as it was handed over, lent as copied', ()=>{
+    + ' the device as it was handed over, lent as copied', async()=>{
     /** @type {string[][]} */
     const runs = [];
     for (const lend of [false, true])
     {
-        const h = harness({ lend });
+        const h = await harness({ lend });
         try
         {
             const staging = 0x100000;
@@ -469,12 +478,12 @@ test('the data the program writes over right after glBufferData and glBufferSubD
 });
 
 test('a texture a display list holds is the source as it was at the list\'s compile, the source'
-    + ' written over after it', ()=>{
+    + ' written over after it', async()=>{
     /** @type {string[][]} */
     const runs = [];
     for (const lend of [false, true])
     {
-        const h = harness({ lend });
+        const h = await harness({ lend });
         try
         {
             const staging = 0x100000;

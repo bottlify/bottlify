@@ -41,7 +41,8 @@ import { playedAtOnce, playedDirect3D, recordedDirect3D } from './direct3d.js';
 import { createReceiver, createSender } from './channel.js';
 import { carriedTo } from './ring-fixtures.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
-import { createBorrower, createLendingBuffers } from './lending.js';
+import { createBorrower } from './lending.js';
+import { lendingOver } from './lending.fixture.js';
 import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3DUSAGE, D3D_OK } from '../d3d9/constants.js';
 import {
     D3DCLEAR, D3DFMT_INDEX, D3DLOCK, D3DPT, D3DRS, D3DTS, D3DTSS,
@@ -116,14 +117,14 @@ const turns = async(count = 8)=>{
 };
 
 /**
- * A guest memory: one block of RAM, shared where a lending needs it, with
- * allocations handed out from its start the same way on every run.
+ * A guest memory: one block of RAM, in a run's memory beside a lending where one
+ * is lent from, with allocations handed out from its start the same way on every run.
  *
- * @param {boolean} shared
+ * @param {boolean} lend
  */
-function guestMemory(shared){
-    const ram = new Uint8Array(shared ? new SharedArrayBuffer(RAM_SIZE)
-        : new ArrayBuffer(RAM_SIZE));
+async function guestMemory(lend){
+    const over = lend ? await lendingOver(RAM_SIZE) : null;
+    const ram = over?.ram ?? new Uint8Array(RAM_SIZE);
     let next = RAM_BASE + 0x10000;
     return {
         ram,
@@ -137,8 +138,16 @@ function guestMemory(shared){
             void address;
         },
         guest: portOver(ram, {}, 4, RAM_BASE),
+        over,
     };
 }
+
+/**
+ * Where guest `address` lies in the RAM's buffer.
+ *
+ * @param {{ on: { memory: { ram: Uint8Array } } }} run @param {number} address
+ */
+const byteAt = (run, address)=>run.on.memory.ram.byteOffset + address - RAM_BASE;
 
 /** GPUBufferUsage.INDEX and VERTEX: a buffer draws read. */
 const DRAWN_FROM = 0x10 | 0x20;
@@ -180,10 +189,10 @@ const createSampler = descriptor=>({ kind: 'sampler', id: `sampler-${JSON.string
  * @param {8 | 9} version @param {string} way  'direct' or one of `WAYS`
  * @param {object} [caps]  what the root is made with besides its services
  */
-function rig(version, way, caps = {}){
+async function rig(version, way, caps = {}){
     const factory = version === 9 ? createDirect3D9 : createDirect3D8;
     const lend = way.endsWith('lent');
-    const memory = guestMemory(lend);
+    const memory = await guestMemory(lend);
     const gpu = createFakeDevice({ occlusionSamples: index=>17 + index });
     // What each vertex and index buffer holds once a submit's writes and
     // copies have landed: the bytes its draws read.
@@ -229,7 +238,7 @@ function rig(version, way, caps = {}){
     }
     else
     {
-        const buffers = lend ? createLendingBuffers() : null;
+        const over = memory.over;
         /**
          * What the twin writes outside a call -- pixels read back -- reaches
          * the guest as the worker sends it: in place where memory is shared.
@@ -243,8 +252,8 @@ function rig(version, way, caps = {}){
             backend: backendOf(gpu),
             occlusionCounted: ()=>counted(),
             createSampler,
-            borrow: buffers ? createBorrower({ ...buffers, memory: memory.ram, base: RAM_BASE })
-                : undefined,
+            borrower: over ? createBorrower(over.lending,
+                address=>memory.ram.byteOffset + address - RAM_BASE) : undefined,
             writeBack: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>{
                 if (lend)
                 {
@@ -283,7 +292,8 @@ function rig(version, way, caps = {}){
                 later: ()=>{},
                 now: ()=>0,
                 on: { wrote: memory.guest.setBytes, adopted: ()=>{} },
-                lending: buffers && { ...buffers, memory: memory.ram, base: RAM_BASE },
+                memory: memory.ram, lending: over
+                    && { lending: over.lending, identity: over.run.identity, base: RAM_BASE },
             });
             const { sender, receiver, pump } = carried;
             counted = ()=>receiver.counted();
@@ -314,7 +324,8 @@ function rig(version, way, caps = {}){
                 rings,
                 now: ()=>0,
                 on: { wrote: memory.guest.setBytes, adopted: ()=>{} },
-                lending: buffers && { ...buffers, memory: memory.ram, base: RAM_BASE },
+                memory: memory.ram, lending: over
+                    && { lending: over.lending, identity: over.run.identity, base: RAM_BASE },
             });
             const receiver = createReceiver({ played, rings });
             counted = ()=>receiver.counted();
@@ -497,7 +508,7 @@ function asked(calls){
 /**
  * One run of a scenario: the program's side of it, written down as it goes.
  *
- * @param {ReturnType<typeof rig>} on
+ * @param {Awaited<ReturnType<typeof rig>>} on
  */
 function runner(on){
     /** What the program saw, a line a call or a look. @type {string[]} */
@@ -637,7 +648,7 @@ function parting(direct, played, what){
 async function divergences(version, scenario, ways = WAYS, caps = {}, against = 'direct',
     given = false)
 {
-    const direct = runner(rig(version, against, caps));
+    const direct = runner(await rig(version, against, caps));
     try
     {
         await scenario(direct);
@@ -660,7 +671,7 @@ async function divergences(version, scenario, ways = WAYS, caps = {}, against = 
     refused('direct', direct.on);
     for (const way of ways)
     {
-        const played = runner(rig(version, way, caps));
+        const played = runner(await rig(version, way, caps));
         try
         {
             await scenario(played);
@@ -721,7 +732,7 @@ const STRIDE_RHW = 28;
  * @param {number} [count]
  */
 function writeVertices(run, address, seed, count = 4){
-    const view = new DataView(run.on.memory.ram.buffer, address - RAM_BASE, count * STRIDE);
+    const view = new DataView(run.on.memory.ram.buffer, byteAt(run, address), count * STRIDE);
     for (let corner = 0; corner < count; corner++)
     {
         view.setFloat32(corner * STRIDE, (corner & 1 ? 1 : -1) * (1 - seed / 64), true);
@@ -826,7 +837,7 @@ async function device9(run, parameters = {}){
     writeVertices(run, /** @type {number} */ (locked.pBits), 1);
     await run.call('Unlock vertices', ()=>vertices.buffer.Unlock());
     await run.call('Lock indices', ()=>indices.buffer.Lock(0, 0, locked, 0), [locked]);
-    new Uint16Array(run.on.memory.ram.buffer, /** @type {number} */ (locked.pBits) - RAM_BASE, 6)
+    new Uint16Array(run.on.memory.ram.buffer, byteAt(run, /** @type {number} */ (locked.pBits)), 6)
         .set([0, 1, 2, 2, 1, 3]);
     await run.call('Unlock indices', ()=>indices.buffer.Unlock());
     return { device, vertices: vertices.buffer, indices: indices.buffer };
@@ -963,7 +974,7 @@ test('Direct3D 9: buffers locked plain, with DISCARD and with NOOVERWRITE, drawn
                     part * 16, 16, locked, part === 0 ? D3DLOCK.DISCARD : D3DLOCK.NOOVERWRITE),
                 [locked]);
                 new Uint16Array(run.on.memory.ram.buffer,
-                    /** @type {number} */ (locked.pBits) - RAM_BASE, 4).set(part === 0
+                    byteAt(run, /** @type {number} */ (locked.pBits)), 4).set(part === 0
                     ? [0, 1, 2, 3] : [3, 2, 1, 0]);
                 await run.call(`Unlock indices ${frame}/${part}`, ()=>dynamicIndices.buffer
                     .Unlock());
@@ -2095,8 +2106,8 @@ test('Direct3D 9: shaders over a declaration of two streams, their constants set
         const locked = {};
         await run.call('Lock coordinates', ()=>coordinates.buffer.Lock(0, 0, locked, 0),
             [locked]);
-        new Float32Array(run.on.memory.ram.buffer, /** @type {number} */ (locked.pBits)
-            - RAM_BASE, 8).set([0, 0, 1, 0, 0, 1, 1, 1]);
+        new Float32Array(run.on.memory.ram.buffer, byteAt(run, /** @type {number} */ (locked.pBits)),
+            8).set([0, 0, 1, 0, 0, 1, 1, 1]);
         await run.call('Unlock coordinates', ()=>coordinates.buffer.Unlock());
         /** @type {{ declaration?: any }} */
         const declaration = {};
@@ -2317,10 +2328,10 @@ async()=>{
         /** @type {{ pBits?: number }} */
         const locked = {};
         await run.call('Lock indices', ()=>indices.Lock(0, 0, locked, 0), [locked]);
-        new Uint16Array(run.on.memory.ram.buffer, /** @type {number} */ (locked.pBits) - RAM_BASE,
+        new Uint16Array(run.on.memory.ram.buffer, byteAt(run, /** @type {number} */ (locked.pBits)),
             4).set([0, 1, 2, 3]);
         await run.call('Unlock indices', ()=>indices.Unlock());
-        new Uint16Array(run.on.memory.ram.buffer, indexBits - RAM_BASE, 4).set([3, 2, 1, 0]);
+        new Uint16Array(run.on.memory.ram.buffer, byteAt(run, indexBits), 4).set([3, 2, 1, 0]);
         await run.call('SetTexture', ()=>device.SetTexture(0, tex));
         await run.call('DrawIndexedPrimitive strip', ()=>device.DrawIndexedPrimitive(
             D3DPT.TRIANGLESTRIP, 0, 0, 4, 0, 2));
@@ -2354,7 +2365,7 @@ async function device8(run, parameters = {}){
     writeVertices(run, /** @type {number} */ (locked.pBits), 2);
     await run.call('Unlock vertices', ()=>vertices.buffer.Unlock());
     await run.call('Lock indices', ()=>indices.buffer.Lock(0, 0, locked, 0), [locked]);
-    new Uint16Array(run.on.memory.ram.buffer, /** @type {number} */ (locked.pBits) - RAM_BASE, 6)
+    new Uint16Array(run.on.memory.ram.buffer, byteAt(run, /** @type {number} */ (locked.pBits)), 6)
         .set([0, 1, 2, 2, 1, 3]);
     await run.call('Unlock indices', ()=>indices.buffer.Unlock());
     await run.call('SetVertexShader', ()=>device.SetVertexShader(FVF_LIT));
@@ -2975,7 +2986,7 @@ test('Direct3D 9: an occlusion count the GPU has given reaches the recording una
     + ' program\'s first poll after it is answered with the count, not S_FALSE', async()=>{
     for (const way of /** @type {const} */ (['held', 'ring']))
     {
-        const { d3d, settle, close } = rig(9, way);
+        const { d3d, settle, close } = await rig(9, way);
         try
         {
             /** @type {{ device?: any }} */
@@ -3009,7 +3020,7 @@ test('Direct3D 9: an occlusion count the GPU has given reaches the recording una
 
 test('Direct3D 8: a render target copied into an image surface answers the program at once, and'
     + ' a lock of the surface waits for the pixels and reads what the target holds', async()=>{
-    const { d3d, release, close } = rig(8, 'held');
+    const { d3d, release, close } = await rig(8, 'held');
     try
     {
         /** @type {{ device?: any }} */
@@ -3054,7 +3065,7 @@ test('Direct3D 9 and 8: a device let go of with its textures and buffers leaves 
     for (const [version, way] of [9, 8].flatMap(one=>['direct', 'held', 'ring']
         .map(each=>/** @type {[9 | 8, string]} */ ([one, each]))))
     {
-        const on = rig(version, way);
+        const on = await rig(version, way);
         /** Every texture the GPU made, in order. @type {any[]} */
         const textures = [];
         /** Every buffer the GPU made, in order. @type {any[]} */

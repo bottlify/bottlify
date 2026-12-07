@@ -15,7 +15,8 @@ import { answeredByRenderer, playedDirect3D, recordedDirect3D } from './direct3d
 import { createReceiver, createSender } from './channel.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
 import { carriedTo, nothingWrittenBack } from './ring-fixtures.js';
-import { LEND, LEND_LEAST, createBorrower, createLender, createLendingBuffers } from './lending.js';
+import { LEND_LEAST, createBorrower, createLender } from './lending.js';
+import { lendingOver } from './lending.fixture.js';
 import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3D_OK } from '../d3d9/constants.js';
 import { D3DCLEAR, D3DFMT_INDEX, D3DPT, D3DRS, D3DTS } from '../d3d8/constants.js';
 import { D3DQUERYTYPE, createDirect3D9 } from '../d3d9/device.js';
@@ -181,10 +182,10 @@ function toyLoop(){
  *
  * @param {boolean} lend @param {number} [least]
  */
-function toyAcross(lend, least = 0){
+async function toyAcross(lend, least = 0){
     /** @type {any[]} */
     const sides = [];
-    const ram = new Uint8Array(new SharedArrayBuffer(1 << 16));
+    const { run, ram, lending, placed } = await lendingOver();
     let next = 0x100;
     const services = {
         backend: {},
@@ -195,10 +196,9 @@ function toyAcross(lend, least = 0){
         },
         guest: portOver(ram),
     };
-    const buffers = createLendingBuffers();
     const played = playedDirect3D(toy(sides), { ...deviceRooms(), ...services,
         writeBack: nothingWrittenBack,
-        borrow: createBorrower({ ...buffers, memory: ram }) });
+        borrower: createBorrower(lending, placed) });
     /** What the played side said back. @type {any[]} */
     const said = [];
     /** What each batch's read answered: the look at objects at zero it made, if it made one. */
@@ -214,7 +214,7 @@ function toyAcross(lend, least = 0){
     };
     const reading = { ...played, read };
     const { sender, pump } = carriedTo(reading, { later: ()=>{}, held: true,
-        lending: lend ? { ...buffers, memory: ram, least } : null,
+        memory: ram, lending: lend ? { lending, identity: run.identity, least } : null,
         on: { failed: message=>said.push({ type: 'failed', message }) } });
     const root = recordedDirect3D(toy(sides), { ...deviceRooms(), ...services }, sender);
     return {
@@ -229,15 +229,14 @@ function toyAcross(lend, least = 0){
 }
 
 test('a lend is read into the played memory alone: nothing of the root is reached while the'
-    + ' program\'s thread may wait on the read', ()=>{
+    + ' program\'s thread may wait on the read', async()=>{
     // The program's thread waits on the played side only for a lend being
     // read (`lending.js`), and the keeper may be on that thread: a read that
     // reached the device - its scratches, its holds, its texels - could ask
     // the keeper for room and wait on the thread waiting on it.
-    const ram = new Uint8Array(new SharedArrayBuffer(1 << 16));
-    const buffers = createLendingBuffers();
-    const states = new Int32Array(buffers.slots);
-    const lender = createLender({ ...buffers, memory: ram });
+    const { run, ram, lending, placed } = await lendingOver();
+    const lender = createLender({ lending, identity: run.identity, ram: ()=>ram,
+        lost: detail=>assert.fail(detail) });
     ram.set([1, 2, 3, 4], 0x100);
     const slot = lender.lend(0x100, 4);
     const root = new Proxy({}, { get: (_, key)=>{
@@ -247,21 +246,21 @@ test('a lend is read into the played memory alone: nothing of the root is reache
     const shipped = [];
     const player = createPlayer({ root, read: ()=>new Uint8Array(0),
         ship: (address, bytes)=>{
-            assert.equal(Atomics.load(states, slot * 2), LEND.READING);
+            assert.equal(lender.settled(slot), false, 'being read');
             shipped.push([address, ...bytes]);
         },
-        borrow: createBorrower({ ...buffers, memory: ram }) });
+        borrow: createBorrower(lending, placed).borrow });
     player.play(/** @type {any} */ ({ op: OP.LENT, lentCount: 1,
         lent: Float64Array.of(0x100, 4, slot) }));
     assert.deepEqual(shipped, [[0x100, 1, 2, 3, 4]]);
-    assert.equal(Atomics.load(states, slot * 2), LEND.DONE);
+    assert.equal(lender.settled(slot), true);
 });
 
 test('bytes lent to the played side are what the program wrote before the unlock, though it'
-    + ' locks and writes them again before they are played', ()=>{
+    + ' locks and writes them again before they are played', async()=>{
     for (const lend of [false, true])
     {
-        const { root, ram, sender, played, play } = toyAcross(lend);
+        const { root, ram, sender, played, play } = await toyAcross(lend);
         /** @type {{ thing?: any }} */
         const out = {};
         root.CreateThing(out);
@@ -279,16 +278,18 @@ test('bytes lent to the played side are what the program wrote before the unlock
         thing.Peek();
         play();
         assert.deepEqual(played.seen, [[1, 2, 3, 4], [5, 6, 7, 8]], `lent: ${lend}`);
-        assert.deepEqual(sender.lender?.diagnostics() ?? null, lend ? { lent: 2, lentBytes: 32,
-            stashed: 1, stashedBytes: 16, waited: 0, waitedMs: 0 } : null);
+        const figures = sender.lender?.diagnostics() ?? null;
+        assert.deepEqual(figures && { lent: figures.lent, lentBytes: figures.lentBytes,
+            stashed: figures.stashed, waited: figures.waited },
+        lend ? { lent: 2, lentBytes: 32, stashed: 1, waited: 0 } : null);
     }
 });
 
 test('the bytes sent to the played side are counted by what sent them: a buffer\'s unlock, a'
-    + ' surface\'s, what the device wrote in guest memory', ()=>{
+    + ' surface\'s, what the device wrote in guest memory', async()=>{
     for (const lend of [false, true])
     {
-        const { root, ram, sender, play } = toyAcross(lend);
+        const { root, ram, sender, play } = await toyAcross(lend);
         /** @type {{ thing?: any }} */
         const out = {};
         root.CreateThing(out);
@@ -315,7 +316,7 @@ test('the bytes sent to the played side are counted by what sent them: a buffer\
 test('a played object the program no longer counts is not held by the player', async()=>{
     // A program that makes and drops buffers by the ten thousand while it
     // loads had every one held by the played side for the rest of the run.
-    const { root, played, play } = toyAcross(false);
+    const { root, played, play } = await toyAcross(false);
     for (let made = 0; made < 32; made++)
     {
         /** @type {{ thing?: any }} */
@@ -345,10 +346,10 @@ test('a played object the program no longer counts is not held by the player', a
 });
 
 test('a frame\'s look at the objects at a count of zero takes up a slice of them, the next '
-    + 'going on where it stopped', ()=>{
+    + 'going on where it stopped', async()=>{
     // A texture's levels sit at zero for as long as it lives: a program
     // holding thousands had the worker look at every one, every frame.
-    const { root, played, play } = toyAcross(false);
+    const { root, played, play } = await toyAcross(false);
     for (let made = 0; made < 3 * SWEEP_SLICE; made++)
     {
         /** @type {{ thing?: any }} */
@@ -369,7 +370,7 @@ test('a played object collected after it was destroyed is answered as unreachabl
     // The bridge asks again whether an interface it held at a count of zero
     // can still be called; asked of a slot the player had emptied, the call
     // stopped the played device.
-    const { root, played, play, said } = toyAcross(false);
+    const { root, played, play, said } = await toyAcross(false);
     /** @type {{ thing?: any }} */
     const out = {};
     root.CreateCounted(out);
@@ -388,7 +389,7 @@ test('a played object collected after it was destroyed is answered as unreachabl
 test('a played object collected after it was destroyed reports no diagnostics', async()=>{
     // A layer reports on the last device it made; a program that made one
     // only to ask what it can do and released it stopped the played device.
-    const { root, played, play, said } = toyAcross(false);
+    const { root, played, play, said } = await toyAcross(false);
     /** @type {{ thing?: any }} */
     const out = {};
     root.CreateCounted(out);
@@ -405,10 +406,10 @@ test('a played object collected after it was destroyed reports no diagnostics', 
         'stopped the played device before');
 });
 
-test('one method called on many objects of a kind defines its structures\' shapes once', ()=>{
+test('one method called on many objects of a kind defines its structures\' shapes once', async()=>{
     // Kept per object, every buffer a level made sent its Lock's shape again,
     // and both sides' tables of shapes grew with every buffer.
-    const { root, sender, play } = toyAcross(false);
+    const { root, sender, play } = await toyAcross(false);
     const make = ()=>{
         /** @type {{ thing?: any }} */
         const out = {};
@@ -432,8 +433,8 @@ test('one method called on many objects of a kind defines its structures\' shape
     assert.equal(lockCost(make()), again, 'a new object\'s lock costs what a known one\'s does');
 });
 
-test('the bytes of the batches are counted by the method whose record they are', ()=>{
-    const { root, ram, sender, play } = toyAcross(false);
+test('the bytes of the batches are counted by the method whose record they are', async()=>{
+    const { root, ram, sender, play } = await toyAcross(false);
     /** @type {{ thing?: any }} */
     const out = {};
     root.CreateThing(out);
@@ -455,15 +456,16 @@ test('the bytes of the batches are counted by the method whose record they are',
 });
 
 test('an allocation smaller than the lender\'s least is copied, not lent, and the guest\'s routines'
-    + ' are told so', ()=>{
+    + ' are told so', async()=>{
     // A level's lock is the host's while its bytes may be lent: Call of Duty
     // 4's 32x32 levels, locked every frame, crossed to the host each time to
     // save a copy of 1.3 KB.
-    assert.equal(createLender({ ...createLendingBuffers(), memory: new Uint8Array(16) }).least,
-        LEND_LEAST, 'the least by default');
+    const over = await lendingOver();
+    assert.equal(createLender({ lending: over.lending, identity: over.run.identity,
+        ram: ()=>over.ram, lost: ()=>{} }).least, LEND_LEAST, 'the least by default');
     for (const [least, lends] of /** @type {const} */ ([[16, true], [17, false]]))
     {
-        const { root, ram, sender, played, play } = toyAcross(true, least);
+        const { root, ram, sender, played, play } = await toyAcross(true, least);
         /** @type {{ thing?: any }} */
         const out = {};
         root.CreateThing(out);
@@ -481,8 +483,8 @@ test('an allocation smaller than the lender\'s least is copied, not lent, and th
     }
 });
 
-test('a lend the played side read before the program locks again is not stashed', ()=>{
-    const { root, ram, sender, played, play } = toyAcross(true);
+test('a lend the played side read before the program locks again is not stashed', async()=>{
+    const { root, ram, sender, played, play } = await toyAcross(true);
     /** @type {{ thing?: any }} */
     const out = {};
     root.CreateThing(out);
@@ -500,8 +502,8 @@ test('a lend the played side read before the program locks again is not stashed'
 });
 
 test('what the recorded device writes over lent bytes waits until the played side has them',
-    ()=>{
-        const { root, ram, sender, played, play } = toyAcross(true);
+    async()=>{
+        const { root, ram, sender, played, play } = await toyAcross(true);
         /** @type {{ thing?: any }} */
         const out = {};
         root.CreateThing(out);
@@ -1590,10 +1592,10 @@ test('a surface a read-back is still filling keeps its memory until the pixels h
         }
     });
 
-test('a batch that looks at the objects at zero says how long the look took', ()=>{
+test('a batch that looks at the objects at zero says how long the look took', async()=>{
     // The look is timed for the worker's account of its time: without a
     // present it comes every sixty-fourth batch, and only that batch answers.
-    const { root, play, swept } = toyAcross(false);
+    const { root, play, swept } = await toyAcross(false);
     for (let batch = 0; batch < 64; batch++)
     {
         /** @type {{ thing?: any }} */
