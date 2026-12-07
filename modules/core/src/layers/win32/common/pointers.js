@@ -91,7 +91,7 @@ export function pointerWidth(size = 4){
 /**
  * A pointer argument whole: its low dword, which every handler is given, and
  * the high one a 64-bit call carries beside it (the bridge's `args.high`). A
- * wide window's image and its data lie past 4 GiB (cork's `wideLayout`); in a
+ * space's image and its data lie past 4 GiB (cork's `spaceLayout`); in a
  * 32-bit process, or a 64-bit one in 4 GiB, the high half is zero and this is
  * the low dword unsigned.
  *

@@ -104,6 +104,26 @@ export const mmuAt = layout=>inRange(layout, at.mmuAt(layout));
 /** The code granules (`codeRangesAt`). @param {StateLayout} layout */
 export const codeRangesAt = layout=>inRange(layout, at.codeRangesAt(layout));
 
+/** A space's span of stores into code (`spaceLayout`), none elsewhere. @param {StateLayout} layout */
+export const staleSpanAt = layout=>(layout.staleSpan === undefined ? undefined
+    : inRange(layout, layout.staleSpan));
+
+/**
+ * The memarg offset of an access at a fixed `address`, its base pushed: 0, or under a
+ * placed layout the range's place.
+ *
+ * @param {Body} b @param {number | Placed} address
+ */
+export const fixedAt = (b, address)=>{
+    if (typeof address === 'number')
+    {
+        b.i32const(0);
+        return address;
+    }
+    b.rangeAt();
+    return address.place;
+};
+
 /** The entered bytes (`usedAt`). @param {StateLayout} layout */
 export const usedAt = layout=>inRange(layout, at.usedAt(layout));
 

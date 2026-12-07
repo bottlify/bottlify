@@ -244,9 +244,9 @@
  * @property {{ cores?: number, eager?: boolean, placement?: 'spread' | 'concentrate',
  *           gcNudge?: boolean | { everyMs?: number, bytes?: number }, grow?: boolean,
  *           executorTranslators?: { add: (index: number, reach: any) => void,
- *               remove: (index: number) => void }, hostMemory?: number,
+ *               remove: (index: number) => void },
  *               guestCharge?: 'length' | 'given', executorWorker?: string | URL,
- *           far?: boolean, space?: boolean }} [cpu]
+ *           space?: boolean }} [cpu]
  *           The machine's processor. `cores`: how many
  *           processors the program is told it has -- by every road Windows has to say
  *           it -- and the executors that run its threads at once, each a worker past
@@ -271,22 +271,17 @@
  *           nowhere else, `false` for none.
  *           `grow`: `false` gives the process its whole `memorySize` from the start
  *           instead of a memory that grows as the program is given more.
- *           `hostMemory`: the host machine's memory in bytes, when known: a 64-bit image
- *           past 4 GiB is given a 16 GiB window only where it is 32 GB or more.
  *           `executorTranslators`: the run's own, set for each process on the thread
  *           the run's translation pool is on: its other executors are lent workers
  *           of the pool, as its own is, instead of each opening a translator.
  *           `executorWorker`: the script an executor's worker runs, for a host that
  *           serves the engine's files elsewhere; the file beside the engine by default.
- *           `far`: a 64-bit process in its 4 GiB layout reserves past 4 GiB, up to
- *           64 GiB, where its reservations do not fit or are 256 MiB or more: each
- *           64 KiB it commits there is given a frame of its window's memory, which stays
- *           as long as what the program holds. Off by default: every read then tests
- *           whether it lies past 4 GiB, and an access there costs a lookup.
- *           `space`: a 32-bit process's memory is its RAM (`memorySize`), made whole,
- *           and its 2 GiB space is laid out as a growing memory's: each 64 KiB of it the
- *           program is given takes a frame of the RAM (`roadmap/mmu.md`, step 7.5).
- *           Off by default while it is brought up.
+ *           `space`: a process's memory is the run's, its frames given as the program is
+ *           given memory (`roadmap/mmu.md`, step 7.5): a 32-bit process's 2 GiB space, a
+ *           64-bit one's 16 GiB (`LONG_SPACE`), its reservations past 4 GiB each 64 KiB
+ *           its own frame, an image without relocations at its own base past 4 GiB.
+ *           On by default for a 32-bit one whose RAM is 2 GiB at most and memory grows; a
+ *           64-bit one's is asked for, its start through `createApp` not yet whole.
  * @property {(eip: number, instructions: number) => void} [sample]
  *           Called with the guest's instruction pointer at every turn boundary.
  *           This is the only view of what a program is doing between host calls,

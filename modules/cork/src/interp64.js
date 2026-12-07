@@ -16,99 +16,95 @@
  * the flags word are the state's own between `syncIn` and `syncOut`. Memory
  * is the 32-bit tier's (`BlockMemory`): the same page flags, the same faults
  * with the address an access could not reach, the same notes of a store into
- * translated code. An address at or past 4 GiB lies outside the window and
- * faults; past 8 or 16 GiB in a wide layout, whose RAM is a memory of its own
- * (`WideMemory`).
+ * translated code. An address past the space (4 GiB, or `spaceLayout`'s) faults.
  */
 
 import { MODE_64, decode } from './decode/decoder.js';
 import { BlockMemory } from './interp.js';
 import { Fault, Unsupported } from './ir.js';
 import { evaluate64, freshX87 } from './ir64.js';
-import { FAR, WINDOW } from './runtime/layout.js';
-import { WideMemory } from './wide-memory.js';
+import { LOW_SPACE, Tables, codeRangesAt, mmuAt, pageFlagsAt } from './runtime/layout.js';
+
+const BLOCK = 2 ** 32;
 
 /**
  * Long mode's view of the 32-bit tier's memory: BigInt addresses and values,
  * quadword and wider accesses as dwords, every part of one tested before any
- * is written, so a store that faults on its second page writes nothing.
+ * is written, so a store that faults on its second page writes nothing. A
+ * space past 4 GiB (`spaceLayout`) is a `BlockMemory` a 4 GiB block, each over
+ * its block's part of the space's page flags, code granules and frame table,
+ * whose 4-byte entries hold a delta of the address's low half.
  */
 class WindowMemory {
     /**
-     * @param {BlockMemory | WideMemory} memory @param {{ faultEip: number }} owner
-     * @param {number} window @param {number} [far]  the layout's table of far chunks (`FAR`),
-     *     its chunks from the window's end
-     * @param {Uint32Array} [table]  the memory the table lies in, where it is not the RAM's
+     * @param {BlockMemory} first  the block below 4 GiB
+     * @param {WebAssembly.Memory} memory
+     * @param {import('../../core/src/layers/cpu/engine.js').StateLayout} layout
+     * @param {((address: number, size: number) => void) | null} onCodeWrite
+     * @param {{ faultEip: number, frameAway: ((frame: number) => boolean) | null }} owner
      */
-    constructor(memory, owner, window, far, table){
-        this.memory = memory;
+    constructor(first, memory, layout, onCodeWrite, owner){
+        this.memory = first;
         this.owner = owner;
-        this.window = BigInt(window);
-        this.far = far ?? -1;
-        this.base = window;
-        /** Where the table of far chunks is read: the state's memory, a wide layout's too. */
-        this.table = table ?? null;
+        this.space = BigInt(layout.space ?? LOW_SPACE);
+        /** @type {BlockMemory[]} each 4 GiB block's, made as it is first reached */
+        this.blocks = [first];
+        /** @param {number} high */
+        this.makeBlock = high=>{
+            const block = new BlockMemory(memory, /** @type {any} */ ({ ...layout,
+                pageFlags: pageFlagsAt(layout) + high * Tables.PAGE_FLAGS_SIZE,
+                codeRanges: codeRangesAt(layout) + high * Tables.PAGE_FLAGS_SIZE * 2,
+                mmu: mmuAt(layout) + high * Tables.MMU_SIZE }),
+            onCodeWrite && ((address, size)=>onCodeWrite(address + high * BLOCK, size)), {
+                get faultEip(){
+                    return owner.faultEip;
+                },
+                frameAway: frame=>owner.frameAway?.(frame + high * (BLOCK >>> 16)) === true,
+            });
+            block.atomic = first.atomic;
+            block.readThrough = first.readThrough;
+            return block;
+        };
     }
 
     /**
-     * Where the access lies in the memory: its address inside the window; past
-     * it, a far chunk's frame (`FAR`), or -1 where its bytes lie in two chunks
-     * whose frames are not adjacent, each byte to be placed on its own. A far
-     * address with no frame faults as a closed page does, at the address.
+     * Where the access lies: its address as a number, or -1 where its bytes lie
+     * in two 4 GiB blocks, each byte to be placed on its own. Past the space it
+     * faults.
      *
-     * @param {bigint} address @param {number} size @param {boolean} write
+     * @param {bigint} address @param {number} size
      */
-    place(address, size, write){
-        if (address + BigInt(size) <= this.window)
-        {
-            return Number(address);
-        }
-        const at = Number(address);
-        if (this.far < 0 || address < this.window || at + size > FAR.TOP)
+    place(address, size){
+        if (address + BigInt(size) > this.space)
         {
             throw new Fault(13, this.owner.faultEip);
         }
-        const first = this.entry(at, write);
-        if (first !== this.entry(at + size - 1, write))
-        {
-            return -1;
-        }
-        return (at + first - 1) % 2 ** 32;
+        const at = Number(address);
+        return at % BLOCK + size > BLOCK ? -1 : at;
+    }
+
+    /** The memory of the block `at` lies in. @param {number} at */
+    blockOf(at){
+        const high = Math.floor(at / BLOCK);
+        return this.blocks[high] ?? (this.blocks[high] = this.makeBlock(high));
     }
 
     /**
-     * The far chunk's entry, faulting at the address where it has no frame.
+     * A fault a block raised, named at the address in the space.
      *
-     * @param {number} at @param {boolean} write
+     * @param {unknown} error @param {number} at
      */
-    entry(at, write){
-        const words = this.table ?? /** @type {BlockMemory} */ (this.memory).words32;
-        const entry = words[(this.far + Math.floor((at - this.base) / FAR.CHUNK) * 4) >>> 2];
-        if (entry === 0)
+    spaceFault(error, at){
+        if (error instanceof Fault && /** @type {any} */ (error).address !== undefined)
         {
-            throw Object.assign(new Fault(13, this.owner.faultEip), { address: at, write });
-        }
-        return entry;
-    }
-
-    /**
-     * A fault the window's memory raised at a far access's frame, named at the
-     * far address it stands for.
-     *
-     * @param {unknown} error @param {bigint} address @param {number} at
-     */
-    farFault(error, address, at){
-        if (error instanceof Fault && /** @type {any} */ (error).address !== undefined
-            && address >= this.window)
-        {
-            /** @type {any} */ (error).address += Number(address) - at;
+            /** @type {any} */ (error).address += at - at % BLOCK;
         }
         return error;
     }
 
     /** @param {bigint} address @param {number} size @returns {bigint} */
     read(address, size){
-        const at = this.place(address, size, false);
+        const at = this.place(address, size);
         if (at < 0)
         {
             let value = 0n;
@@ -118,35 +114,37 @@ class WindowMemory {
             }
             return value;
         }
+        const block = this.blockOf(at);
+        const low = at % BLOCK;
         try
         {
             if (size <= 4)
             {
-                return BigInt(this.memory.read(at, size) >>> 0);
+                return BigInt(block.read(low, size) >>> 0);
             }
             // The last dword first: a read across into a closed page faults before
             // the value is put together.
             let value = 0n;
             for (let offset = size - 4; offset >= 0; offset -= 4)
             {
-                value = value << 32n | BigInt(this.memory.read(at + offset, 4) >>> 0);
+                value = value << 32n | BigInt(block.read(low + offset, 4) >>> 0);
             }
             return value;
         }
         catch (e){
-            throw this.farFault(e, address, at);
+            throw this.spaceFault(e, at);
         }
     }
 
     /** @param {bigint} address @param {number} size @param {bigint} value */
     write(address, size, value){
-        const at = this.place(address, size, true);
+        const at = this.place(address, size);
         if (at < 0)
         {
             // Every byte placed, and so tested, before any of them lands.
             for (let offset = 0; offset < size; offset++)
             {
-                this.place(address + BigInt(offset), 1, true);
+                this.place(address + BigInt(offset), 1);
             }
             for (let offset = 0; offset < size; offset++)
             {
@@ -154,26 +152,27 @@ class WindowMemory {
             }
             return;
         }
+        const block = this.blockOf(at);
+        const low = at % BLOCK;
         try
         {
             if (size <= 4)
             {
-                this.memory.write(at, size, Number(value & 0xffffffffn));
+                block.write(low, size, Number(value & 0xffffffffn));
                 return;
             }
             // Every page the store reaches is tested before a byte of it lands.
-            if (this.memory.inaccessible(at, size))
+            if (block.inaccessible(low, size))
             {
-                throw this.memory.fault(at, size, true);
+                throw block.fault(low, size, true);
             }
             for (let offset = 0; offset < size; offset += 4)
             {
-                this.memory.write(at + offset, 4,
-                    Number(value >> BigInt(offset * 8) & 0xffffffffn));
+                block.write(low + offset, 4, Number(value >> BigInt(offset * 8) & 0xffffffffn));
             }
         }
         catch (e){
-            throw this.farFault(e, address, at);
+            throw this.spaceFault(e, at);
         }
     }
 }
@@ -198,8 +197,10 @@ class LockedAccess64 {
     constructor(memory){
         this.memory = memory;
         this.address = -1n;
-        // Where the operand lies in the memory (`place`): a far one's frame.
+        // Where the operand lies in its block (`place`), and the block.
         this.at = 0;
+        /** @type {BlockMemory | null} */
+        this.block = null;
         this.size = 0;
         this.old = 0n;
         this.value = 0n;
@@ -215,14 +216,16 @@ class LockedAccess64 {
 
     /** @param {bigint} address @param {number} size @returns {bigint} */
     read(address, size){
-        const at = this.address < 0n && size <= 8 ? this.memory.place(address, size, true) : -1;
+        const at = this.address < 0n && size <= 8 ? this.memory.place(address, size) : -1;
         if (at >= 0)
         {
-            const block = /** @type {BlockMemory} */ (this.memory.memory);
+            const block = this.memory.blockOf(at);
+            this.block = block;
             this.address = address;
-            this.at = at;
+            this.at = at % BLOCK;
             this.size = size;
-            this.old = size === 8 ? block.loadQword(at) : BigInt(block.loadLocked(at, size) >>> 0);
+            this.old = size === 8 ? block.loadQword(this.at)
+                : BigInt(block.loadLocked(this.at, size) >>> 0);
             return this.old;
         }
         return address === this.address && size === this.size ? this.old
@@ -247,7 +250,7 @@ class LockedAccess64 {
             return true;
         }
         const { at } = this;
-        const block = /** @type {BlockMemory} */ (this.memory.memory);
+        const block = /** @type {BlockMemory} */ (this.block);
         const next = this.wrote ? this.value : this.old;
         return this.size === 8
             ? block.exchangeQword(at, this.old, BigInt.asUintN(64, next)) === this.old
@@ -304,9 +307,8 @@ class BlockState64 {
      * @param {((address: number, size: number) => void) | null} onCodeWrite
      * @param {(() => number) | undefined} rdtsc
      * @param {import('./ir64.js').State64['ports']} ports
-     * @param {WebAssembly.Memory} [ram]  a wide layout's RAM (`ramMemory`)
      */
-    constructor(memory, layout, onCodeWrite, rdtsc, ports, ram){
+    constructor(memory, layout, onCodeWrite, rdtsc, ports){
         if (layout.bits !== 64)
         {
             throw new Error('cork: the long-mode interpreter runs over a 64-bit layout');
@@ -325,16 +327,8 @@ class BlockState64 {
          * @type {((frame: number) => boolean) | null}
          */
         this.frameAway = null;
-        if (layout.ramMemory !== undefined && ram === undefined)
-        {
-            throw new Error('cork: a wide layout\'s state is given its RAM\'s memory');
-        }
-        this.blockMemory = ram === undefined ? new BlockMemory(memory, layout, onCodeWrite, this)
-            : new WideMemory(memory, ram, layout, onCodeWrite, this);
-        this.window = layout.window ?? WINDOW;
-        this.memory = new WindowMemory(this.blockMemory, this, this.window, layout.far,
-            ram === undefined || layout.far === undefined ? undefined
-                : new Uint32Array(memory.buffer));
+        this.blockMemory = new BlockMemory(memory, layout, onCodeWrite, this);
+        this.memory = new WindowMemory(this.blockMemory, memory, layout, onCodeWrite, this);
         this.halted = false;
         this.retired = 0;
         /** @type {number[]} */
@@ -413,7 +407,7 @@ class BlockState64 {
         return this.view.getBigUint64(this.layout.gsBase, true);
     }
 
-    /** RIP as a number, for a host that keeps addresses as numbers (the window's). */
+    /** RIP as a number, for a host that keeps addresses as numbers. */
     get eip(){
         return Number(this.rip);
     }
@@ -438,7 +432,7 @@ class BlockState64 {
 /**
  * A long-mode state over cork's 64-bit state block (`blockState` for 64 bits).
  *
- * @param {{ memory: WebAssembly.Memory, ram?: WebAssembly.Memory,
+ * @param {{ memory: WebAssembly.Memory,
  *     layout: import('../../core/src/layers/cpu/engine.js').StateLayout,
  *     onCodeWrite?: (address: number, size: number) => void,
  *     rdtsc?: () => number, ports?: import('./ir64.js').State64['ports'],
@@ -446,13 +440,9 @@ class BlockState64 {
  *     `readThrough` and `atomic` as `blockState`'s
  */
 export function blockState64(what){
-    const { memory, ram, layout, onCodeWrite, rdtsc, ports,
-        readThrough = [], atomic = false } = what;
-    const state = new BlockState64(memory, layout, onCodeWrite ?? null, rdtsc, ports, ram);
-    if (state.blockMemory instanceof BlockMemory)
-    {
-        state.blockMemory.atomic = atomic;
-    }
+    const { memory, layout, onCodeWrite, rdtsc, ports, readThrough = [], atomic = false } = what;
+    const state = new BlockState64(memory, layout, onCodeWrite ?? null, rdtsc, ports);
+    state.blockMemory.atomic = atomic;
     state.blockMemory.readThrough = readThrough;
     return state;
 }
@@ -476,14 +466,15 @@ export function interpret64(state, budget, options = {}){
     const memory = state.blockMemory;
     // A growing memory may have grown since the last run (`fit`): a page the
     // host opened past where the memory ended is read through the views of now.
-    /** @type {any} */ (memory).fit?.();
+    memory.fit();
+    const space = Number(state.memory.space);
     /** @param {number} address */
     const fetch = address=>{
-        if (address >= state.window)
+        if (address >= space)
         {
             throw new Fault(14, Number(state.rip));
         }
-        return memory.read(address, 1);
+        return state.memory.blockOf(address).read(address % BLOCK, 1);
     };
     let jumped = false;
     let first = true;
@@ -518,8 +509,7 @@ export function interpret64(state, budget, options = {}){
             {
                 evaluateLocked(instruction, state);
             }
-            else if (instruction.op === 'cmpxchg16b' && instruction.prefixes.lock === true
-                && state.blockMemory instanceof BlockMemory)
+            else if (instruction.op === 'cmpxchg16b' && instruction.prefixes.lock === true)
             {
                 state.blockMemory.held(()=>evaluate64(instruction, state));
             }

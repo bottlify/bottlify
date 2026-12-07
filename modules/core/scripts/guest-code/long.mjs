@@ -21,12 +21,13 @@
  * For the tests: the machine is cork's own, not the engine.
  */
 
-import { ownLayout, pageFlagsAt, pagesFor, tablesSize } from '../../../cork/src/runtime/layout.js';
-import { PageFlag } from '../../../cork/src/runtime/pages.js';
+import { markSeams } from '@bottlify/cellar';
+import {
+    mmuAt, mmuBytes, ownLayout, pageFlagsAt, pagesFor, tablesSize,
+} from '../../../cork/src/runtime/layout.js';
+import { PageFlag, readableFrameOffset } from '../../../cork/src/runtime/pages.js';
 import { blockState64 } from '../../../cork/src/interp64.js';
 import { createRuntimeRunner64 } from '../../../cork/src/testing/runtime-runner64.js';
-import { allowMemory64 } from '../../../cork/src/testing/memory64.js';
-import { memory64 } from '../../../cork/src/wasm/features.js';
 
 /** Where a function's code goes: above the null range, where blocks are translated. */
 export const CODE_64 = 0x100000;
@@ -63,56 +64,61 @@ const ARGUMENT_REGISTERS = ['rcx', 'rdx', 'r8', 'r9'];
 export const argumentOf = (word, index)=>BigInt(word >>> 0)
     | BigInt((0x9e3779b9 * (index + 1)) >>> 0) << 32n;
 
-/** Where a wide machine's RAM opens again past 4 GiB (`longMachine`'s `window`). */
+/** Where a space machine's RAM opens again past 4 GiB (`longMachine`'s `space`). */
 export const HIGH_64 = 2 ** 32;
 
 /**
- * A machine with its RAM open but for the engine's pages. With `window`, a
- * wide window's bytes (8 GiB: `wideLayout`), the RAM is a memory64 memory of
- * its own and is open past 4 GiB too, as much of it from `HIGH_64` as below:
+ * A machine with its RAM open but for the engine's pages. With `space`, a
+ * space's bytes (8 GiB: cork's `spaceLayout`), its RAM open past 4 GiB too, as
+ * much of it from `HIGH_64` as below, frames of their own past the RAM below:
  * where a 64-bit process's pointer may lie.
  *
  * `config` goes to the translator's runtime (`translate: false`: the
  * interpreter alone).
  *
- * @param {{ window?: number, config?: Record<string, unknown> }} [options]
+ * @param {{ space?: number, config?: Record<string, unknown> }} [options]
  * @returns {LongMachine}
  */
-export function longMachine({ window, config } = {}){
-    if (window !== undefined)
-    {
-        allowMemory64();
-    }
-    const layout = window === undefined ? ownLayout({ ramSize: RAM, ramBase: 0, bits: 64 })
-        : ownLayout({ ramSize: window - 4096, ramBase: 0, bits: 64, window, codeBase: 0 });
+export function longMachine({ space, config } = {}){
+    // A space's state and tables past both RAMs, the process's own range.
+    const layout = space === undefined ? ownLayout({ ramSize: RAM, ramBase: 0, bits: 64 })
+        : ownLayout({ ramSize: 2 * RAM, ramBase: 0, bits: 64, space, codeBase: 0,
+            stateAt: 2 * RAM });
     const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
-    const ram = window === undefined ? undefined : memory64(window);
-    const flags = new Uint8Array(memory.buffer, pageFlagsAt(layout), (window ?? 2 ** 32) / 4096);
+    const runner = createRuntimeRunner64({ memory, layout, config });
+    // The runtime closed the space past the RAM: the RAM past 4 GiB opened after it.
+    const flags = new Uint8Array(memory.buffer, pageFlagsAt(layout), (space ?? 2 ** 32) / 4096);
     flags.fill(PageFlag.INACCESSIBLE);
     flags.fill(0, 0, RAM >>> 12);
     flags.fill(PageFlag.INACCESSIBLE, ENGINE_PAGES[0] >>> 12, ENGINE_PAGES[1] >>> 12);
-    if (window !== undefined)
+    if (space !== undefined)
     {
         flags.fill(0, HIGH_64 / 4096, (HIGH_64 + RAM) / 4096);
+        // Its frames past the RAM below, a delta of the address's low half (Cellar's
+        // 4-byte entries).
+        const table = new Uint32Array(memory.buffer, mmuAt(layout), mmuBytes(layout) / 4);
+        table.fill(RAM, HIGH_64 / 0x10000, (HIGH_64 + RAM) / 0x10000);
+        markSeams(table, HIGH_64 / 0x10000 - 1, (HIGH_64 + RAM) / 0x10000);
     }
-    const runner = createRuntimeRunner64({ memory, ram, layout, config });
-    const state = blockState64({ memory, ram, layout,
+    const state = blockState64({ memory, layout,
         onCodeWrite: (at, size)=>runner.invalidate(at, size) });
     const view = ()=>new DataView(memory.buffer);
-    const guest = ()=>new DataView((ram ?? memory).buffer);
-    const guestBytes = ()=>new Uint8Array((ram ?? memory).buffer);
+    /** Where an address lies in the memory, by its frame. @param {number} address */
+    const placeOf = address=>/** @type {number} */ (readableFrameOffset(new Uint8Array(memory.buffer),
+        layout, address, 1));
+    const guestBytes = ()=>new Uint8Array(memory.buffer);
     return {
         layout,
         bytes: guestBytes,
         write(address, bytes){
-            guestBytes().set(bytes, address);
+            guestBytes().set(bytes, placeOf(address));
         },
         read(address, length){
-            return guestBytes().slice(address, address + length);
+            return guestBytes().slice(placeOf(address), placeOf(address) + length);
         },
-        quad: address=>guest().getBigUint64(address, true),
+        quad: address=>view().getBigUint64(placeOf(address), true),
         setQuad(address, value){
-            guest().setBigUint64(address, BigInt.asUintN(64, value), true);
+            view().setBigUint64(placeOf(address), BigInt.asUintN(64, value), true);
         },
         reg: name=>view().getBigUint64(layout.regs + QUADS.indexOf(name) * 8, true),
         rip: ()=>Number(view().getBigUint64(layout.eip, true)),

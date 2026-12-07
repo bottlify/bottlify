@@ -20,12 +20,10 @@
  *
  * What the operation cannot do here it does not start: a span reaching a
  * closed page, translated code itself or past RAM, a copy of `memcpy` whose
- * source and destination overlap, an address past 4 GiB outside a wide
- * window, a size past `CRT_LIMIT`. Then the block leaves before the call with
- * nothing written, and the call is made as it was: the function's own body,
- * wherever it runs, does it, faults included. A wide window (`wideLayout`)
- * forms the copies, fills, string lengths, comparisons and searches, its
- * pointers the whole of rcx and rdx and its RAM the memory of its own.
+ * source and destination overlap, an address past 4 GiB, a size past
+ * `CRT_LIMIT`. Then the block leaves before the call with nothing written, and
+ * the call is made as it was: the function's own body, wherever it runs, does
+ * it, faults included.
  */
 
 import { EMPTY, ValType } from '../wasm/encoder.js';
@@ -63,20 +61,21 @@ const R8 = 8;
  */
 export function emitCrt(e, instruction){
     const operation = instruction.crt;
-    if (e.context.undo !== undefined || isWide(e) && !WIDE_OPERATIONS.has(String(operation)))
+    if (e.context.undo !== undefined || (e.layout.codeBase ?? 0) !== 0)
     {
-        // A build that logs every store for an undo: the call is made as it was.
+        // A build that logs every store for an undo, or code past 4 GiB whose words
+        // are no 32-bit address: the call is made as it was.
         return false;
     }
     const { b } = e;
-    // The RAM's memory: a wide window's own (`wideLayout`), else the one.
-    const ram = e.layout.ramMemory ?? 0;
+    if (e.space !== null)
+    {
+        // Every address a call forms is below 4 GiB (`argument`): its frame's index
+        // is its low half's, which the whole address takes with a high half of 0.
+        b.i64const(0n).localSet(e.space.whole);
+    }
     if (instruction.crtSlot !== undefined)
     {
-        if (isWide(e))
-        {
-            return false;
-        }
         // Through an import slot: another function written there since is called.
         b.i32const(instruction.crtSlot);
         if (isLong(e))
@@ -96,7 +95,7 @@ export function emitCrt(e, instruction){
         case 'memmove': case 'memcpy': case 'memset':
         {
             arguments3(e, operation === 'memset');
-            const [dst, src] = pointers(e);
+            const [dst, src] = [Local.t0, Local.t1];
             spans(e, operation, dst, src);
             leaveUnless(e, instruction);
             charge(e);
@@ -108,22 +107,14 @@ export function emitCrt(e, instruction){
             guestAddress(e, dst);
             if (operation === 'memset')
             {
-                if (isWide(e))
-                {
-                    b.localGet(registerLocal(e, RDX)).op(I64.wrap);
-                }
-                else
-                {
-                    b.localGet(Local.t1);
-                }
-                size(e);
-                b.op(0xfc, [0x0b, ram]); // memory.fill
+                b.localGet(Local.t1).localGet(Local.t2);
+                b.op(0xfc, [0x0b, 0]); // memory.fill
             }
             else
             {
                 guestAddress(e, src);
-                size(e);
-                b.op(0xfc, [0x0a, ram, ram]); // memory.copy
+                b.localGet(Local.t2);
+                b.op(0xfc, [0x0a, 0, 0]); // memory.copy
             }
             b.end();
             result(e, dst);
@@ -132,12 +123,8 @@ export function emitCrt(e, instruction){
         case 'strlen':
         {
             b.i32const(0).localSet(Local.addr);
-            if (!isWide(e))
-            {
-                argument(e, 0, Local.t0);
-            }
-            const [string] = pointers(e);
-            length(e, string);
+            argument(e, 0, Local.t0);
+            length(e, Local.t0);
             leaveUnless(e, instruction);
             b.localGet(Local.t1).localSet(Local.t2);
             charge(e);
@@ -332,7 +319,7 @@ function chkstk64(e, instruction){
     // The limit's address, in RAM and its quadword in an open page.
     atState(e.context, b).load('i64', { offset: /** @type {number} */ (e.layout.gsBase) })
         .i64const(0x10n).op(I64.add).localTee(Local.t64)
-        .i64const(BigInt(e.layout.ramSize - 8)).op(I64.gtU);
+        .i64const(BigInt(Math.min(e.layout.ramSize, 2 ** 32) - 8)).op(I64.gtU);
     b.if(EMPTY);
     b.i32const(-1).localSet(Local.addr);
     b.else();
@@ -349,15 +336,7 @@ function chkstk64(e, instruction){
     // rsp - rax, or 0 where rax is past rsp, below the limit: to grow.
     b.i64const(0n).localGet(rsp).localGet(rax).op(I64.sub)
         .localGet(rax).localGet(rsp).op(I64.gtU).select();
-    b.localGet(Local.t64);
-    if (isWide(e))
-    {
-        b.load('i64', { memory: e.layout.ramMemory });
-    }
-    else
-    {
-        b.op(I64.wrap).load('i64', { guest: true, offset: e.layout.ramBase });
-    }
+    b.localGet(Local.t64).op(I64.wrap).load('i64', { guest: true, offset: e.layout.ramBase });
     b.op(I64.ltU);
     b.if(EMPTY);
     b.i32const(-1).localSet(Local.addr);
@@ -368,43 +347,11 @@ function chkstk64(e, instruction){
     return true;
 }
 
-/**
- * The locals a comparison's or search's two pointers are walked in: t0 and
- * t1, or in a wide window the i64 t64 and t64b.
- * @param {E} e @returns {[number, number]}
- */
-const walkers = e=>(isWide(e) ? [Local.t64, Local.t64b] : [Local.t0, Local.t1]);
-
-/**
- * The argument `index` taken as a pointer into `local` (`walkers`): a wide
- * window's register whole.
- * @param {E} e @param {number} index @param {number} local
- */
-function pointerArgument(e, index, local){
-    if (isWide(e))
-    {
-        e.b.localGet(registerLocal(e, [RCX, RDX][index])).localSet(local);
-    }
-    else
-    {
-        argument(e, index, local);
-    }
-}
-
 /** The third argument, a size, into t2; past `CRT_LIMIT` the call is made as it was. @param {E} e */
 function sizeArgument(e){
     const { b } = e;
-    if (isWide(e))
-    {
-        const n = registerLocal(e, R8);
-        b.localGet(n).op(I64.wrap).localSet(Local.t2);
-        b.localGet(n).i64const(BigInt(CRT_LIMIT)).op(I64.gtU);
-    }
-    else
-    {
-        argument(e, 2, Local.t2);
-        b.localGet(Local.t2).i32const(CRT_LIMIT).op(I32.gtU);
-    }
+    argument(e, 2, Local.t2);
+    b.localGet(Local.t2).i32const(CRT_LIMIT).op(I32.gtU);
     b.if(EMPTY);
     b.i32const(-1).localSet(Local.addr);
     b.end();
@@ -417,16 +364,9 @@ function sizeArgument(e){
  */
 function closedAt(e, local){
     const { b } = e;
-    const ops = isWide(e) ? I64 : I32;
     b.localGet(local);
     pastRam(e, 'geU');
-    b.localGet(local);
-    constant(e, 12);
-    b.op(ops.shrU);
-    if (isWide(e))
-    {
-        b.op(I64.wrap);
-    }
+    b.localGet(local).i32const(12).op(I32.shrU);
     b.load('i32_8u', { offset: pageFlagsAt(e.layout) })
         .i32const(PageFlag.INACCESSIBLE).op(I32.and).op(I32.or);
 }
@@ -442,33 +382,18 @@ function pageStart(e, locals){
     for (const local of locals)
     {
         b.localGet(local);
-        if (isWide(e))
-        {
-            b.op(I64.wrap);
-        }
         b.i32const(0xfff).op(I32.and).op(I32.eqz).op(I32.or);
     }
 }
 
 /** The guest's byte at the address in `local` (`walkers`). @param {E} e @param {number} local */
 function byteAt(e, local){
-    e.b.localGet(local);
-    if (isWide(e))
-    {
-        e.b.load('i32_8u', { memory: e.layout.ramMemory });
-    }
-    else
-    {
-        e.b.load('i32_8u', { guest: true, offset: e.layout.ramBase });
-    }
-    return e.b;
+    return e.b.localGet(local).load('i32_8u', { guest: true, offset: e.layout.ramBase });
 }
 
 /** The pointer in `local` (`walkers`) one byte on. @param {E} e @param {number} local */
 function stepOn(e, local){
-    e.b.localGet(local);
-    constant(e, 1);
-    e.b.op(isWide(e) ? I64.add : I32.add).localSet(local);
+    e.b.localGet(local).i32const(1).op(I32.add).localSet(local);
 }
 
 /**
@@ -483,10 +408,10 @@ function stepOn(e, local){
 function compare(e, instruction, operation){
     const { b } = e;
     const strings = operation === 'strcmp';
-    const [one, two] = walkers(e);
+    const [one, two] = [Local.t0, Local.t1];
     b.i32const(0).localSet(Local.addr);
-    pointerArgument(e, 0, one);
-    pointerArgument(e, 1, two);
+    argument(e, 0, one);
+    argument(e, 1, two);
     if (strings)
     {
         b.i32const(0).localSet(Local.t2);
@@ -559,9 +484,9 @@ function compare(e, instruction, operation){
 function find(e, instruction, operation){
     const { b } = e;
     const string = operation === 'strchr';
-    const [at] = walkers(e);
+    const at = Local.t0;
     b.i32const(0).localSet(Local.addr);
-    pointerArgument(e, 0, at);
+    argument(e, 0, at);
     // The argument's low byte, whatever the high half of its register.
     if (isLong(e))
     {
@@ -619,42 +544,12 @@ function find(e, instruction, operation){
         leaveUnless(e, instruction);
         charge(e);
     }
-    b.localGet(at);
-    constant(e, 0);
-    b.localGet(Local.pflags).select().localSet(at);
+    b.localGet(at).i32const(0).localGet(Local.pflags).select().localSet(at);
     result(e, at);
 }
 
 /** Whether the region is long mode's. @param {E} e */
 const isLong = e=>e.width.bits === 64;
-
-/**
- * Whether the region is a wide window's (`wideLayout`): its pointers are the
- * whole i64 registers, the RAM a `memory64` memory of its own.
- * @param {E} e
- */
-const isWide = e=>e.layout.window !== undefined;
-
-/** What a wide window forms: the operations on its RAM, not the 32-bit helpers. */
-const WIDE_OPERATIONS = new Set(['memmove', 'memcpy', 'memset', 'strlen', 'chkstk64', 'memcmp',
-    'strcmp', 'memchr', 'strchr', 'gscookie64']);
-
-/**
- * The locals the destination and the source (or the string) are read from:
- * t0 and t1, or in a wide window rcx and rdx themselves, i64.
- * @param {E} e @returns {[number, number]}
- */
-const pointers = e=>(isWide(e) ? [registerLocal(e, RCX), registerLocal(e, RDX)]
-    : [Local.t0, Local.t1]);
-
-/** The size in t2 as the memory's addresses are: i64 in a wide window. @param {E} e */
-function size(e){
-    e.b.localGet(Local.t2);
-    if (isWide(e))
-    {
-        e.b.op(I64.extendU);
-    }
-}
 
 /**
  * An argument into an i32 local: the stack's dword `index` (32-bit code) or a
@@ -681,25 +576,14 @@ function argument(e, index, local){
 
 /**
  * The three arguments in t0, t1 and t2; `Local.addr` 0 unless one cannot be
- * taken. A wide window's pointers stay in rcx and rdx (`pointers`), its size
- * in t2 where it is within `CRT_LIMIT`. With `value`, the second is an int
- * (memset's byte), whose register's high half is no part of it.
+ * taken. With `value`, the second is an int (memset's byte), whose register's
+ * high half is no part of it.
  *
  * @param {E} e @param {boolean} [value]
  */
 function arguments3(e, value = false){
     const { b } = e;
     b.i32const(0).localSet(Local.addr);
-    if (isWide(e))
-    {
-        const n = registerLocal(e, R8);
-        b.localGet(n).op(I64.wrap).localSet(Local.t2);
-        b.localGet(n).i64const(BigInt(CRT_LIMIT)).op(I64.gtU);
-        b.if(EMPTY);
-        b.i32const(-1).localSet(Local.addr);
-        b.end();
-        return;
-    }
     argument(e, 0, Local.t0);
     if (value && isLong(e))
     {
@@ -725,7 +609,6 @@ function arguments3(e, value = false){
  */
 function spans(e, operation, dst, src){
     const { b } = e;
-    const ops = isWide(e) ? I64 : I32;
     b.localGet(Local.t2).i32const(CRT_LIMIT).op(I32.gtU);
     b.if(EMPTY);
     b.i32const(-1).localSet(Local.addr);
@@ -733,12 +616,8 @@ function spans(e, operation, dst, src){
     if (operation === 'memcpy')
     {
         // Apart: dst - src >=u n and src - dst >=u n.
-        b.localGet(dst).localGet(src).op(ops.sub);
-        size(e);
-        b.op(ops.ltU);
-        b.localGet(src).localGet(dst).op(ops.sub);
-        size(e);
-        b.op(ops.ltU);
+        b.localGet(dst).localGet(src).op(I32.sub).localGet(Local.t2).op(I32.ltU);
+        b.localGet(src).localGet(dst).op(I32.sub).localGet(Local.t2).op(I32.ltU);
         b.op(I32.or);
         b.if(EMPTY);
         b.i32const(-1).localSet(Local.addr);
@@ -757,11 +636,9 @@ function spans(e, operation, dst, src){
         .localGet(Local.pflags).i32const(STORE_FLAGS).op(I32.and).i32const(0).op(I32.ne)
         .op(I32.and);
     b.if(EMPTY);
-    b.localGet(dst).localGet(dst);
-    size(e);
-    b.op(ops.add);
-    constant(e, 1);
-    b.op(ops.sub).call(e.context.spanHit);
+    // A space's helper takes whole addresses: these lie below 4 GiB (`argument`).
+    b.localGet(dst).widenGuest().localGet(dst).localGet(Local.t2).op(I32.add).i32const(1)
+        .op(I32.sub).widenGuest().call(e.context.spanHit);
     b.if(EMPTY);
     b.i32const(-1).localSet(Local.addr);
     b.end();
@@ -772,8 +649,7 @@ function spans(e, operation, dst, src){
  * `[pointer, pointer + t2)`'s pages tested for `bits`, unless `Local.addr` is
  * already -1, which it is set to when one has any or the span leaves RAM. A
  * span of no bytes is plain: nothing is done with it. With
- * `collect`, every page's flags are or'd into `Local.pflags`. The pointer is
- * i64 in a wide window (`pointers`).
+ * `collect`, every page's flags are or'd into `Local.pflags`.
  *
  * @param {E} e @param {number} pointer @param {number} bits @param {boolean} [collect]
  */
@@ -781,23 +657,14 @@ function span(e, pointer, bits, collect = false){
     const { b } = e;
     const table = pageFlagsAt(e.layout);
     const { ramSize } = e.layout;
-    const ops = isWide(e) ? I64 : I32;
     /** The page of the pointer, or of the span's last byte. @param {boolean} last */
     const page = last=>{
         b.localGet(pointer);
         if (last)
         {
-            size(e);
-            b.op(ops.add);
-            constant(e, 1);
-            b.op(ops.sub);
+            b.localGet(Local.t2).op(I32.add).i32const(1).op(I32.sub);
         }
-        constant(e, 12);
-        b.op(ops.shrU);
-        if (isWide(e))
-        {
-            b.op(I64.wrap);
-        }
+        b.i32const(12).op(I32.shrU);
     };
     b.localGet(Local.addr).i32const(-1).op(I32.ne)
         .localGet(Local.t2).i32const(0).op(I32.ne).op(I32.and);
@@ -805,12 +672,11 @@ function span(e, pointer, bits, collect = false){
     // In RAM: pointer <=u ramSize and t2 <=u ramSize - pointer.
     b.localGet(pointer);
     pastRam(e, 'gtU');
-    size(e);
+    b.localGet(Local.t2);
     // Over the whole 4 GiB the constant is 0 and the difference the bytes left
     // above the pointer, as any other RAM's - but for a pointer of 0, whose
     // span of any length is then taken for one past RAM and left to the function.
-    constant(e, ramSize);
-    b.localGet(pointer).op(ops.sub).op(ops.gtU)
+    b.i32const(ramSize).localGet(pointer).op(I32.sub).op(I32.gtU)
         .op(I32.or);
     b.if(EMPTY);
     b.i32const(-1).localSet(Local.addr);
@@ -844,8 +710,7 @@ function span(e, pointer, bits, collect = false){
 /**
  * The length of the string at `string` into t1, its bytes read up to the
  * first zero; `Local.addr` -1 where a page it reaches is inaccessible or past
- * RAM, or it runs past `CRT_LIMIT`. A wide window's string is at an i64
- * address, its byte's address kept in t64.
+ * RAM, or it runs past `CRT_LIMIT`.
  *
  * @param {E} e @param {number} string
  */
@@ -853,40 +718,23 @@ function length(e, string){
     const { b } = e;
     const table = pageFlagsAt(e.layout);
     const { ramBase } = e.layout;
-    const wide = isWide(e);
-    const ops = wide ? I64 : I32;
-    const at = wide ? Local.t64 : Local.t2;
+    const at = Local.t2;
     b.i32const(0).localSet(Local.t1);
     b.localGet(Local.addr).i32const(-1).op(I32.ne);
     b.if(EMPTY);
     b.block(EMPTY);
     b.loop(EMPTY);
     // The byte's address, t1 past the string's.
-    b.localGet(string).localGet(Local.t1);
-    if (wide)
-    {
-        b.op(I64.extendU);
-    }
-    b.op(ops.add).localSet(at);
+    b.localGet(string).localGet(Local.t1).op(I32.add).localSet(at);
     // At the string's first byte and at each page's: the page tested.
     b.localGet(Local.t1).i32const(0).op(I32.eq)
         .localGet(at);
-    if (wide)
-    {
-        b.op(I64.wrap);
-    }
     b.i32const(0xfff).op(I32.and).i32const(0).op(I32.eq).op(I32.or);
     b.if(EMPTY);
     b.localGet(at);
     pastRam(e, 'geU');
     b.localGet(Local.t1).i32const(CRT_LIMIT).op(I32.geU).op(I32.or)
-        .localGet(at);
-    constant(e, 12);
-    b.op(ops.shrU);
-    if (wide)
-    {
-        b.op(I64.wrap);
-    }
+        .localGet(at).i32const(12).op(I32.shrU);
     b.load('i32_8u', { offset: table })
         .i32const(PageFlag.INACCESSIBLE).op(I32.and).op(I32.or);
     b.if(EMPTY);
@@ -894,15 +742,7 @@ function length(e, string){
     b.br(3);
     b.end();
     b.end();
-    b.localGet(at);
-    if (wide)
-    {
-        b.load('i32_8u', { memory: e.layout.ramMemory });
-    }
-    else
-    {
-        b.load('i32_8u', { guest: true, offset: ramBase });
-    }
+    b.localGet(at).load('i32_8u', { guest: true, offset: ramBase });
     b.op(I32.eqz).brIf(1);
     b.localGet(Local.t1).i32const(1).op(I32.add).localSet(Local.t1);
     b.br(0);
@@ -950,14 +790,7 @@ function cookie(e, instruction, address){
     b.i32const(Math.floor(address / 4096)).load('i32_8u', { offset: pageFlagsAt(e.layout) })
         .i32const(PageFlag.INACCESSIBLE).op(I32.and).op(I32.eqz);
     b.if(EMPTY);
-    if (isWide(e))
-    {
-        b.i64const(BigInt(address)).load('i64', { memory: e.layout.ramMemory });
-    }
-    else
-    {
-        b.i32const(address).load(long ? 'i64' : 'i32', { guest: true, offset: e.layout.ramBase });
-    }
+    b.i32const(address).load(long ? 'i64' : 'i32', { guest: true, offset: e.layout.ramBase });
     b.localGet(value).op(long ? I64.eq : I32.eq);
     if (long)
     {
@@ -1135,8 +968,7 @@ function leaveIf(e, instruction){
 }
 
 /**
- * The RAM's address of the guest address in `local`: a wide window's is the
- * i64 itself, in its own memory.
+ * The memory's address of the guest address in `local`, its frame's delta added.
  * @param {E} e @param {number} local
  */
 function guestAddress(e, local){
@@ -1191,7 +1023,6 @@ function frameRun(e, pointer){
     b.end();
 }
 
-/** A constant as the pointers are: i64 in a wide window. @param {E} e @param {number} value */
 /**
  * Whether the guest address on the stack is past RAM's end (`gtU`) or at it and
  * past (`geU`). A 32-bit address is never either over a RAM of the whole 4 GiB,
@@ -1201,29 +1032,12 @@ function frameRun(e, pointer){
  * @param {E} e @param {'geU' | 'gtU'} op
  */
 function pastRam(e, op){
-    const wide = isWide(e);
-    if (!wide && e.layout.ramSize >= 2 ** 32)
+    if (e.layout.ramSize >= 2 ** 32)
     {
         e.b.drop().i32const(0);
         return;
     }
-    constant(e, e.layout.ramSize);
-    e.b.op((wide ? I64 : I32)[op]);
-}
-
-/**
- * A constant of the address's width.
- * @param {E} e @param {number} value
- */
-function constant(e, value){
-    if (isWide(e))
-    {
-        e.b.i64const(BigInt(value));
-    }
-    else
-    {
-        e.b.i32const(value);
-    }
+    e.b.i32const(e.layout.ramSize).op(I32[op]);
 }
 
 /** The budget charged a unit for every 16 bytes of t2, a begun one whole. @param {E} e */
@@ -1235,13 +1049,13 @@ function charge(e){
 }
 
 /**
- * eax (rax) given the pointer in `local`: an i32, or a wide window's i64.
+ * eax (rax) given the pointer in `local`, an i32.
  * @param {E} e @param {number} local
  */
 function result(e, local){
     const { b } = e;
     b.localGet(local);
-    if (isLong(e) && !isWide(e))
+    if (isLong(e))
     {
         b.op(I64.extendU);
     }

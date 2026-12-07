@@ -261,20 +261,12 @@ export const reaching = (memory, end)=>{
  * @property {number} [ramLimit]  What the guest may be given of it in all (images,
  *     stacks, the heap's reach): its RAM, the program's limit; a gift past it is
  *     refused (`chargeGuest`). None where not given.
- * @property {number} [window]     A 64-bit process's wide window, 8 or 16 GiB (cork's
- *     `wideLayout`): the guest's RAM a memory64 memory of its own; 4 GiB in the one memory
- *     when absent.
- * @property {number} [codeBase]   With `window`: the 4 GiB block the process's code lies in.
- * @property {{ at: number, size: number }} [hostAlias]  With `window`: the image's span at
+ * @property {number} [codeBase]   A 64-bit space's (`space`) 4 GiB block the process's code
+ *     lies in.
+ * @property {{ at: number, size: number }} [hostAlias]  With `codeBase`: the image's span at
  *     its low dword, kept free below 4 GiB; a host access there is the image's (`codeBase`
  *     past it), the pointer a handler reads as `args[i] >>> 0`. The RAM is lent in place
  *     (`ramView`) to nobody then.
- * @property {number} [wideRam]  With `window`: the bytes of its RAM memory, the rest of
- *     the window closed; the window's whole length when absent.
- * @property {WebAssembly.Memory} [ram]  With `window`: the RAM's memory, made here when absent.
- * @property {boolean} [far]  Long mode's 4 GiB layout: a table of far chunks (cork's `FAR`) in
- *     the engine's range of a memory that grows, past everything in one that does not, so
- *     reservations may lie past 4 GiB, their committed chunks given frames of the window.
  * @property {number} trapPort
  * @property {number} entryVector  Linear address of the dword holding the entry point.
  * @property {number} [thunkBase]  Where the thunk table and its park loop begin.
@@ -289,11 +281,12 @@ export const reaching = (memory, end)=>{
  * @property {number} [noExecuteBelow]  Addresses below this run nothing -- an
  *     instruction fetched there is a page fault -- whatever reads and writes
  *     they answer.
- * @property {number} [space]  A 32-bit process's address space where it is larger than its
- *           RAM (`memorySize`, the bottle): no frame is its own address, and a range the
- *           guest is given takes frames of the RAM (`back`), the lowest free, and the
+ * @property {number} [space]  A process's address space where it is as large as its RAM
+ *           (`memorySize`, the bottle) or larger: no frame is its own address, and a range
+ *           the guest is given takes frames of the RAM (`back`), the lowest free, and the
  *           memory, the RAM at most, is as long as the frames given (`roadmap/mmu.md`,
- *           step 7.5). Default the RAM.
+ *           step 7.5). A 64-bit process's is past 4 GiB, a power of two to 64 GiB (cork's
+ *           `spaceLayout`). Default the RAM.
  * @property {number} [slotAt]  With `space`, for an executor past the first: where its
  *           process's own range begins (the first executor's `slotAt()`): its first
  *           executor's state page, its tables, its other executors' pages - a run of the
@@ -384,10 +377,10 @@ const TscWord = Object.freeze({ LOCK: 0, SEQUENCE: 1, GUEST_HIGH: 2, GUEST_LOW: 
 const TSC_WORDS = 6;
 const WORD = 2 ** 32;
 
-/** A bit for each 4 KiB page of the 4 GiB space (`keptShut`). */
-const KEPT_CLOSED_BYTES = 0x20000;
-/** The frames of a 32-bit process's space: 4 GiB. */
-const SPACE_FRAMES = 0x10000;
+/** The frame an address lies in, of a space past 4 GiB too. @param {number} address */
+const frameOf = address=>Math.floor(address / 0x10000);
+/** The page an address lies in, of a space past 4 GiB too. @param {number} address */
+const pageOf = address=>Math.floor(address / 4096);
 
 /** @returns {SharedArrayBuffer} a shared time-stamp counter, the guest's clock not yet published */
 export function createTsc(){
@@ -462,27 +455,6 @@ export function cacheShare(bytes, executors, executor){
     return Math.max(LEAST_CACHE, Math.floor(share));
 }
 
-/**
- * A wide window's RAM, or the refusal said plainly: a browser without 64-bit
- * WebAssembly memories (Safari, iOS) cannot run a program whose image lies
- * past 4 GiB, and what the engine answers its attempt is no sentence for the
- * person who started the program.
- *
- * @param {any} engine @param {number} window @param {boolean} shared
- * @returns {WebAssembly.Memory}
- */
-function wideMemory(engine, window, shared){
-    try
-    {
-        return markGuest(engine.memory64(window, shared));
-    }
-    catch (e){
-        throw new Error(`cpu: this program is linked past 4 GiB and needs a 64-bit WebAssembly`
-            + ` memory (memory64) of ${window / 2 ** 30} GiB, which this browser does not provide`
-            + ` (${/** @type {Error} */ (e)?.message ?? e})`, { cause: e });
-    }
-}
-
 /** The run's charge for the modules kept for its processes, by its tab's account. @type {WeakMap<object, ReturnType<typeof openCharge>>} */
 const sharedCharges = new WeakMap();
 
@@ -514,9 +486,9 @@ export function createCorkHost(config){
     const { engine, memorySize, trapPort, entryVector, initialStack, stack, cork: corkConfig,
         closedBelow = 0, readThrough = [], noExecuteBelow = 0, executors = 1,
         executor = 0, memory: given, reused, tsc, features, translationZone, bits = 32,
-        window: wideWindow, codeBase = 0, hostAlias, wideRam, memoryBudget, memoryCredit,
+        codeBase = 0, hostAlias, memoryBudget, memoryCredit,
         memoryHolder, memoryRoom = null, onMemoryRefused, guestCharge, ramLimit = Infinity,
-        far: farAsked = false, space = memorySize, slotAt, run: runMemory } = config;
+        space = memorySize, slotAt, run: runMemory } = config;
     const long = bits === 64;
     /**
      * A space larger than the RAM (`space`): the memory is the run's (`run`), grown as its
@@ -524,19 +496,16 @@ export function createCorkHost(config){
      * tables, other executors' pages - a run of those frames.
      */
     // A space as large as the RAM (a 2 GiB bottle) is one too: its frames lie anywhere.
-    const spaced = !long && config.space !== undefined && space >= memorySize
-        && config.engineArea === undefined
-        && wideWindow === undefined && typeof engine?.nullFrameOf === 'function';
+    const spaced = config.space !== undefined && space >= memorySize
+        && config.engineArea === undefined && typeof engine?.nullFrameOf === 'function';
     if (spaced && runMemory === undefined)
     {
         throw new Error('cpu: the frames of a space are pages of the run memory (`run`), and'
             + ' none was given');
     }
-    // Whether the guest's memory counts by its length, not by what it was given.
-    // A wide window is 8 GiB long whatever its program takes of it, more than
-    // any machine's memory here: counted by what was given wherever it runs; a
+    // Whether the guest's memory counts by its length, not by what it was given: a
     // space, whose memory is as long as the frames it was given, by those.
-    const byLength = guestByLength(guestCharge) && wideWindow === undefined && !spaced;
+    const byLength = guestByLength(guestCharge) && !spaced;
     const told = onMemoryRefused ?? (()=>{});
     /** Says what the guest lost; without a listener the loss throws. @param {string} detail */
     const lose = config.onLoss ?? (detail=>{
@@ -567,7 +536,7 @@ export function createCorkHost(config){
         /** @param {number} bytes @param {string} [kind] */
         give: (bytes, kind = 'guest')=>machine.give(bytes, kind),
     };
-    // A wide window's image as the host is handed it: a pointer's low dword (a handler
+    // An image past 4 GiB as the host is handed it: a pointer's low dword (a handler
     // reads `args[i] >>> 0`). The image's span below 4 GiB is kept free (`app.js`), so a
     // host access there is the image's, in the block from `codeBase`.
     const aliasFrom = hostAlias?.at ?? 0;
@@ -612,20 +581,19 @@ export function createCorkHost(config){
     // first 64 KiB, where the state page lies instead (`ownLayout`), and RAM
     // addressed from 0 is shorter code on arm64. An engine whose layout has no
     // such choice keeps its own.
-    // A wide window (`wideWindow`, 8 or 16 GiB, cork's `wideLayout`): the guest's RAM a
-    // memory64 memory of its own, the code in the 4 GiB block from `codeBase`.
     // A space (`spaced`): the state page and the tables in the process's own range of
     // frames, nothing of the engine's in the guest's space - laid out at 0 here to size
-    // the range, then where the range is taken.
+    // the range, then where the range is taken. A 64-bit one is past 4 GiB (cork's
+    // `spaceLayout`), the code in the 4 GiB block from `codeBase`.
     const layoutOptions = { ramSize: memorySize, processors: executors, ramBase: 0,
         ...(spaced ? { stateAt: 0 } : {}),
         ...(long ? { bits } : {}),
-        ...(long && wideWindow !== undefined ? { window: wideWindow, codeBase } : {}),
+        ...(long && spaced ? { space, codeBase } : {}),
         ...(corkConfig?.hashSlots ? { hashSlots: corkConfig.hashSlots } : {}) };
     // Long mode's RAM may reach the whole 4 GiB only in a memory that grows,
     // which keeps the window's last page from it (`longLayout`): the layout the
     // tables are sized by is laid out short of it until that is known.
-    const wholeWindow = long && wideWindow === undefined && memorySize > 2 ** 32 - 4096;
+    const wholeWindow = long && !spaced && memorySize > 2 ** 32 - 4096;
     let own = ownLayout(wholeWindow ? { ...layoutOptions, ramSize: 2 ** 32 - 4096 }
         : layoutOptions);
     const blockSize = long ? engine.STATE_BLOCK_SIZE_64 : STATE_BLOCK_SIZE;
@@ -664,18 +632,28 @@ export function createCorkHost(config){
         : null;
     const spacePages = spaced ? /** @type {NonNullable<typeof runMemory>} */ (runMemory).pages
         : null;
+    /** The frames of the space's frame table, and the bytes of its bits of pages kept closed. */
+    const spaceTop = long && spaced ? space : 2 ** 32;
+    const spaceFrames = spaceTop / 0x10000;
+    const keptClosedBytes = spaceFrames * 16 / 8;
     /**
      * The space's frames' head (Cellar's `openFrames`) and its threads' quiet words, the
      * last pages of the process's own range: a slot of quiet for each thread of the run.
      */
     const quietSlots = spaced ? /** @type {NonNullable<typeof runMemory>} */ (runMemory)
         .identities.count : 0;
-    const framesHead = spaced ? framesBytes(SPACE_FRAMES,
+    const framesHead = spaced ? framesBytes(spaceFrames,
         /** @type {NonNullable<typeof spacePages>} */ (spacePages).count) : 0;
     const framesPages = spaced ? Math.ceil((framesHead + quietBytes(quietSlots)) / 65536) : 0;
+    // A space whose code block lies past 4 GiB: the block below it, where the system's
+    // libraries, the heap and a JIT's pages lie, is translated by a runtime of its own
+    // (`twoBlockRuntime`), its tables past everything of the first's.
+    const lowWanted = long && spaced && codeBase !== 0 && executors === 1
+        && corkConfig?.lowBlock !== false;
+    const lowPages = lowWanted ? Math.ceil(tables / 65536) : 0;
     /** The bytes of the process's own range: its first executor's pages, the others', their record. */
-    const slotBytes = !spaced ? 0 : (pagesFor(own, past + KEPT_CLOSED_BYTES)
-        + (executors - 1) * executorPages + sharedPages + framesPages) * 65536;
+    const slotBytes = !spaced ? 0 : (pagesFor(own, past + keptClosedBytes)
+        + (executors - 1) * executorPages + sharedPages + lowPages + framesPages) * 65536;
     /**
      * Where the process's own range begins: a run of frames its first executor takes.
      *
@@ -725,22 +703,17 @@ export function createCorkHost(config){
     // committed by every process at its start. Only over shared memory, whose
     // growth leaves every view taken as it was; a RAM a power
     // of two; an engine that knows the layout (`WRAP_SLACK`). Long mode's 4 GiB
-    // layout too, not a wide window's, whose RAM is a memory of its own.
+    // layout too.
     const area = config.engineArea;
     // Where the other executors' pages lie apart from the first's (`others`), the
     // first's range holds its tables and the record they share; otherwise all
     // of them, the record last.
     const apart = area?.others;
     const othersBytes = (executors - 1) * executorPages * 65536;
-    // The table of far chunks (`far`), last in the first executor's range.
-    // A wide window's runs from the window's end (cork's `farBytes`).
-    const farBytes = !farAsked || !long ? 0 : wideWindow === undefined ? engine.FAR.BYTES
-        : (engine.FAR.TOP - wideWindow) / engine.FAR.CHUNK * 4;
-    const farOffset = Math.ceil(past / 65536) * 65536 + sharedPages * 65536
+    const areaBytes = Math.ceil(past / 65536) * 65536 + sharedPages * 65536
         + (apart ? 0 : othersBytes);
-    const areaBytes = farOffset + farBytes;
-    const growing = area !== undefined && wideWindow === undefined
-        && typeof engine.WRAP_SLACK === 'number' && (memorySize & memorySize - 1) === 0
+    const growing = area !== undefined && typeof engine.WRAP_SLACK === 'number'
+        && (memorySize & memorySize - 1) === 0
         && area.at % 0x100000 === 0 && area.at >= 0x100000 && areaBytes <= area.span
         && area.at + areaBytes <= memorySize
         && (apart === undefined || (apart.at % 0x100000 === 0 && othersBytes <= apart.span
@@ -754,8 +727,7 @@ export function createCorkHost(config){
         ? Math.max(0x100000, 2 ** Math.ceil(Math.log2(area.at + areaBytes))) : memorySize;
     if (growing)
     {
-        own = ownLayout({ ...layoutOptions, tablesAt: area.at, ramFloor,
-            ...(farBytes > 0 ? { far: area.at + farOffset } : {}) });
+        own = ownLayout({ ...layoutOptions, tablesAt: area.at, ramFloor });
     }
     else if (wholeWindow)
     {
@@ -770,7 +742,7 @@ export function createCorkHost(config){
     // Long mode's last page of the 4 GiB window, which a growing layout counts
     // as RAM (`longLayout`): kept from the guest, so a store window crossing
     // 4 GiB still faults by its flag alone.
-    const windowEnd = long && wideWindow === undefined && memorySize === 2 ** 32
+    const windowEnd = long && !spaced && memorySize === 2 ** 32
         ? { from: 2 ** 32 - 4096, to: 2 ** 32 } : { from: 0, to: 0 };
     /** Every guest range the engine holds, in address order: closed to the program. */
     const engineRanges = [enginePages, engineArea, othersArea, windowEnd]
@@ -786,24 +758,10 @@ export function createCorkHost(config){
      */
     const keptAt = stateAt === undefined ? -1 : own.tables + past;
     const firstPages = growing ? Math.ceil((own.tables + past) / 65536)
-        : pagesFor(own, past + (keptAt < 0 ? 0 : KEPT_CLOSED_BYTES));
-    // A wide window whose code block lies past 4 GiB: the block below it, where the system's
-    // libraries, the heap and a JIT's pages lie, is translated by a runtime of its own
-    // (`twoBlockRuntime`), its tables past everything of the first's (cork's `wideLayout`).
-    const lowWanted = long && wideWindow !== undefined && codeBase !== 0 && executors === 1
-        && corkConfig?.lowBlock !== false;
-    const lowPages = lowWanted ? Math.ceil(tables / 65536) : 0;
-    // A memory of its RAM whole has the table of far chunks past everything else,
-    // one for both of a wide window's blocks.
+        : pagesFor(own, past + (keptAt < 0 ? 0 : keptClosedBytes));
     const fixedPages = firstPages + (executors - 1) * executorPages + sharedPages + lowPages;
-    /** @type {{ far?: number }} */
-    const farPlace = !growing && farBytes > 0 ? { far: fixedPages * 65536 } : {};
-    if (farPlace.far !== undefined)
-    {
-        own = ownLayout({ ...layoutOptions, ...farPlace });
-    }
     const lowLayout = lowWanted
-        ? ownLayout({ ...layoutOptions, codeBase: 0, tablesAt: firstPages * 65536, ...farPlace })
+        ? ownLayout({ ...layoutOptions, stateAt, codeBase: 0, tablesAt: firstPages * 65536 })
         : null;
     /** Where an executor's state page begins. @param {number} index */
     const executorBase = index=>(index === 0 ? own.regs
@@ -836,8 +794,7 @@ export function createCorkHost(config){
             : (firstPages + (executors - 1) * executorPages) * 65536;
     // A growing memory starts with its floor and the slack past it, and may
     // grow to its whole RAM's (wasm's 4 GiB at most).
-    const pages = growing ? (ramFloor + engine.WRAP_SLACK) / 65536
-        : fixedPages + Math.ceil(farBytes / 65536);
+    const pages = growing ? (ramFloor + engine.WRAP_SLACK) / 65536 : fixedPages;
     // A growing memory's window holds the RAM where the program is given it: the
     // heap's start, the RAM past it and the engine's ranges, in a power of two
     // (the wrap mask). The RAM bounds what the guest is given in bytes
@@ -878,7 +835,6 @@ export function createCorkHost(config){
     // A growing memory takes a gone one that holds at least its floor: the same
     // ceiling, and what the other grew to is kept, closed past the floor.
     const taken = !spaced && given === undefined && reused !== undefined
-        && own.ramMemory === undefined
         && (growing ? reused.memory.buffer.byteLength >= pages * 65536
             : reused.memory.buffer.byteLength === pages * 65536)
         ? reused.memory : undefined;
@@ -896,26 +852,12 @@ export function createCorkHost(config){
     }
     // A memory handed from another thread is the same program's: the copy guard is told here too.
     const memory = markGuest(spaceMemory ?? given ?? taken ?? makeMemory());
-    /**
-     * A wide window's RAM, a memory64 memory made whole: as long as the program
-     * is given (`wideRam`), not the window, whose rest stays closed. None otherwise.
-     */
-    const ramMemory = own.ramMemory === undefined ? undefined
-        : config.ram ?? wideMemory(engine, Math.min(/** @type {number} */ (own.window),
-            Math.ceil((wideRam ?? Infinity) / 65536) * 65536), true);
-    /** Where a wide window's RAM ends, in whole far chunks; 0 without one. */
-    const wideRamTop = ramMemory === undefined ? 0
-        : Math.floor(Math.min(/** @type {number} */ (own.window), wideRam ?? Infinity)
-            / 65536) * 65536;
-    /** The buffer the guest's RAM lies in. */
-    const ramBuffer = ()=>(ramMemory ?? memory).buffer;
     // The memory past the guest's RAM, or a growing memory's engine range: the
     // engine's tables and pages for every executor, which the translator's zone
     // holds before any module of it.
     const engineBytes = spaced ? slotBytes
         : growing ? areaBytes + othersArea.to - othersArea.from
-            : ramMemory !== undefined ? memory.buffer.byteLength
-                : memory.buffer.byteLength - own.ramBase - memorySize;
+            : memory.buffer.byteLength - own.ramBase - memorySize;
     // Where the guest counts by what it was given, the first executor's tables
     // are the engine's, written as it translates (the others' as each opens).
     if (!byLength && !spaced && executor === 0
@@ -1019,11 +961,6 @@ export function createCorkHost(config){
         {
             bytes.fill(0, range.from, range.to);
         }
-        // The table of far chunks: none mapped.
-        if (own.far !== undefined)
-        {
-            bytes.fill(0, own.far, own.far + farBytes);
-        }
     }
 
     // A fixed memory (initial === maximum) never detaches its buffer, and a
@@ -1047,9 +984,7 @@ export function createCorkHost(config){
     let wholeWords = new Int32Array(stateBuffer);
     /** The RAM the memory holds now: a growing memory's, as its wrap word says. */
     const heldNow = ()=>(wrapWord >= 0 ? (Atomics.load(wholeWords, wrapWord) >>> 0) + 1
-        : spaced ? memory.buffer.byteLength
-            : ramMemory === undefined ? memorySize
-                : Math.min(memorySize, ramMemory.buffer.byteLength - own.ramBase));
+        : spaced ? memory.buffer.byteLength : memorySize);
     if (growing && executor === 0 && given === undefined)
     {
         Atomics.store(wholeWords, wrapWord, (ramFloor - 1) | 0);
@@ -1068,10 +1003,10 @@ export function createCorkHost(config){
     };
     nameProcessor(layout.processor ?? 0);
     let held = heldNow();
-    let ram = new Uint8Array(ramBuffer(), layout.ramBase, held);
-    // The RAM's words and its view: over the memory itself, or a wide window's own.
-    let ramWords = new Int32Array(ramBuffer());
-    let ramData = new DataView(ramBuffer());
+    let ram = new Uint8Array(memory.buffer, layout.ramBase, held);
+    // The RAM's words and its view.
+    let ramWords = new Int32Array(memory.buffer);
+    let ramData = new DataView(memory.buffer);
     /** @type {((held: number) => void)[]} */
     const growListeners = [];
     /**
@@ -1094,12 +1029,11 @@ export function createCorkHost(config){
             return false;
         }
         held = now;
-        const buffer = reaching(memory, ramMemory === undefined ? layout.ramBase + held : 0);
-        const rams = ramMemory === undefined ? buffer : ramMemory.buffer;
+        const buffer = reaching(memory, layout.ramBase + held);
         wholeWords = new Int32Array(buffer);
-        ramWords = new Int32Array(rams);
-        ramData = new DataView(rams);
-        ram = new Uint8Array(rams, layout.ramBase, held);
+        ramWords = new Int32Array(buffer);
+        ramData = new DataView(buffer);
+        ram = new Uint8Array(buffer, layout.ramBase, held);
         // A space's memory grew with the frames given: whoever holds views of it is told,
         // as a growing memory's grow tells them.
         if (spaced)
@@ -1155,43 +1089,12 @@ export function createCorkHost(config){
      */
     const holds = (address, length)=>address + length <= held
         || (fitRam(layout.ramBase + address + length) && address + length <= held);
-    // Far reservations (`far`): the process's table of far chunks, -1 for none.
-    const farTable = layout.far ?? -1;
-    const FAR = engine.FAR;
-    /** Where the far space's table begins: past the window (cork's `farBase`). */
-    const farStart = wideWindow ?? FAR.BASE;
-    /**
-     * The pieces of a far span the host reads or writes, each in one chunk:
-     * its offset in the span, its length and where it lies in the window -- -1
-     * for a chunk with no frame, which reads as zeros and takes no write.
-     *
-     * @param {number} at @param {number} length
-     * @returns {[number, number, number][]}
-     */
-    const farPieces = (at, length)=>{
-        /** @type {[number, number, number][]} */
-        const pieces = [];
-        for (let offset = 0; offset < length;)
-        {
-            const address = at + offset;
-            const chunkEnd = (Math.floor(address / FAR.CHUNK) + 1) * FAR.CHUNK;
-            const piece = Math.min(length - offset, chunkEnd - address);
-            const entry = address >= FAR.TOP ? 0 : wholeWords[(farTable
-                + Math.floor((address - farStart) / FAR.CHUNK) * 4) >>> 2] >>> 0;
-            pieces.push([offset, piece, entry === 0 ? -1 : (address + entry - 1) % 2 ** 32]);
-            offset += piece;
-        }
-        return pieces;
-    };
-    /** Whether the host's access is past the window in a process with far reservations. @param {number} at */
-    const isFar = at=>farTable >= 0 && at >= farStart;
     /**
      * The frame table's first word (`roadmap/mmu.md`), where the layout has one:
      * a guest address's bytes lie at the address plus its frame's entry, the
      * CHECK bit off (the regions the host writes through are committed).
      */
-    const mmuWord = layout.ramMemory === undefined && typeof engine.mmuAt === 'function'
-        ? engine.mmuAt(layout) >>> 2 : -1;
+    const mmuWord = typeof engine.mmuAt === 'function' ? engine.mmuAt(layout) >>> 2 : -1;
     /**
      * The delta of `address`'s frame, brought back first where it is paged out or
      * trimmed (`faultIn`); a frame that does not come back is the access's page fault.
@@ -1199,7 +1102,7 @@ export function createCorkHost(config){
      * @param {number} address
      */
     const entryOf = address=>{
-        const frame = address >>> 16;
+        const frame = frameOf(address);
         if ((ramWords[mmuWord + frame] & FRAME_AWAY) !== 0 && frames !== null && !faultIn(frame))
         {
             throw Object.assign(new Error(`cpu: no page at 0x${address.toString(16)}`),
@@ -1237,14 +1140,14 @@ export function createCorkHost(config){
         slots: quietSlots, identity: /** @type {NonNullable<typeof runMemory>} */ (runMemory)
             .identity })) : null;
     const frames = !mapped ? null : openFrames({ memory: framesMemory,
-        table: new Int32Array(reaching(framesMemory, mmuWord * 4 + SPACE_FRAMES * 4), mmuWord * 4,
-            SPACE_FRAMES),
+        table: new Int32Array(reaching(framesMemory, mmuWord * 4 + spaceFrames * 4), mmuWord * 4,
+            spaceFrames),
         at: framesAt, nullFrame: engine.nullFrameOf(layout),
         pages: /** @type {NonNullable<typeof spacePages>} */ (spacePages),
         quiet: /** @type {NonNullable<typeof section>} */ (section).quiet,
         pageFile: config.pageFile ?? null, prefix: `frames/${framesAt / 65536}/` });
-    const keptClosed = mapped ? new Int32Array(reaching(memory, keptAt + KEPT_CLOSED_BYTES),
-        keptAt, KEPT_CLOSED_BYTES / 4) : null;
+    const keptClosed = mapped ? new Int32Array(reaching(memory, keptAt + keptClosedBytes),
+        keptAt, keptClosedBytes / 4) : null;
     /** Whether the program closed a page of a frame not backed. @param {number} page */
     const keptShut = page=>(Atomics.load(/** @type {Int32Array} */ (keptClosed), page >>> 5)
         & (1 << (page & 31))) !== 0;
@@ -1252,7 +1155,7 @@ export function createCorkHost(config){
     /** @type {Int32Array | null} */
     let frameWords = null;
     const frameTable = ()=>(frameWords?.buffer === ramWords.buffer ? frameWords
-        : (frameWords = ramWords.subarray(mmuWord, mmuWord + 0x10000)));
+        : (frameWords = ramWords.subarray(mmuWord, mmuWord + spaceFrames)));
     /** Whether a frame of the space is backed. @param {number} frame */
     const isBacked = frame=>{
         return !isUnmapped(frameTable(), frame, engine.nullFrameOf(layout));
@@ -1272,7 +1175,8 @@ export function createCorkHost(config){
             return;
         }
         const table = frameTable();
-        for (let frame = from >>> 16; frame < Math.min(0x10000, Math.ceil(to / 0x10000)); frame++)
+        for (let frame = frameOf(from); frame < Math.min(spaceFrames, Math.ceil(to / 0x10000));
+            frame++)
         {
             let closed = false;
             for (let page = frame * 16; page < frame * 16 + 16 && !closed; page++)
@@ -1353,7 +1257,7 @@ export function createCorkHost(config){
      */
     const backRange = (from, to)=>{
         const opened = /** @type {NonNullable<typeof frames>} */ (frames);
-        const first = from >>> 16;
+        const first = frameOf(from);
         const end = Math.ceil(to / 0x10000);
         let wanted = 0;
         for (let frame = first; frame < end; frame++)
@@ -1458,7 +1362,7 @@ export function createCorkHost(config){
     const giveBackAll = ()=>{
         const opened = /** @type {NonNullable<typeof frames>} */ (frames);
         let unmapped = 0;
-        for (let frame = 0; frame < SPACE_FRAMES; frame++)
+        for (let frame = 0; frame < spaceFrames; frame++)
         {
             if (isBacked(frame) && opened.unmap(frame * 0x10000, 0x10000))
             {
@@ -1478,7 +1382,7 @@ export function createCorkHost(config){
      * @param {number} from @param {number} to
      */
     const writesBacked = (from, to)=>{
-        for (let frame = from >>> 16; frame < Math.ceil(to / 0x10000); frame++)
+        for (let frame = frameOf(from); frame < Math.ceil(to / 0x10000); frame++)
         {
             if (!isBacked(frame))
             {
@@ -1501,7 +1405,7 @@ export function createCorkHost(config){
             return false;
         }
         const first = entryOf(address);
-        for (let frame = (address >>> 16) + 1; frame <= (address + length - 1) >>> 16; frame++)
+        for (let frame = frameOf(address) + 1; frame <= frameOf(address + length - 1); frame++)
         {
             if (entryOf(frame * 0x10000) !== first)
             {
@@ -1520,35 +1424,18 @@ export function createCorkHost(config){
     function* framePieces(address, length){
         if (mmuWord < 0)
         {
-            // No table (a wide window's RAM is its own memory): one piece, the address
-            // whole, past 4 GiB as it may be.
             yield [0, length, address];
             return;
         }
         for (let offset = 0; offset < length;)
         {
-            const at = (address + offset) >>> 0;
-            const piece = Math.min(length - offset, 0x10000 - (at & 0xffff));
+            // A 64-bit space's address whole: its frame is its own past 4 GiB.
+            const at = long ? address + offset : (address + offset) >>> 0;
+            const piece = Math.min(length - offset, 0x10000 - at % 0x10000);
             yield [offset, piece, placed(at)];
             offset += piece;
         }
     }
-    /**
-     * A far span's bytes, a copy: zeros where a chunk has no frame.
-     *
-     * @param {number} at @param {number} length
-     */
-    const farRead = (at, length)=>{
-        const bytes = new Uint8Array(length);
-        for (const [offset, piece, address] of farPieces(at, length))
-        {
-            if (address >= 0 && holds(address, piece))
-            {
-                bytes.set(ram.subarray(address, address + piece), offset);
-            }
-        }
-        return bytes;
-    };
     const reach = (/** @type {number} */ end)=>{
         if (end > held && !fitRam(layout.ramBase + end) && executor === 0)
         {
@@ -1572,7 +1459,7 @@ export function createCorkHost(config){
             ram.set(bytes, address);
             return;
         }
-        // Divided rather than shifted: a wide window's addresses run past 32 bits.
+        // Divided rather than shifted: a space's places may run past 2 GiB.
         const first = ramOffset(address) / 4;
         let at = 0;
         for (; at + 4 <= length; at += 4)
@@ -1683,7 +1570,7 @@ export function createCorkHost(config){
      * @type {import('../engine.js').WasmInterpreter | null}
      */
     const wasmTier = wasmWanted
-        ? engine.createWasmInterpreter({ memory, ram: ramMemory, layout, area: wasmArea,
+        ? engine.createWasmInterpreter({ memory, layout, area: wasmArea,
             statics: stateBase + WASM_INTERPRETER_STATICS_AT,
             hotThreshold: hotThresholdOf(corkConfig), trapPort, parkBase,
             precise: corkConfig?.precise === true, atomic: corkConfig?.atomic === true,
@@ -1779,20 +1666,20 @@ export function createCorkHost(config){
         return counted / VIRTUAL_INSTRUCTIONS_PER_MS;
     } : ()=>performance.now();
 
-    // RIP in long mode, whole: a wide window's code lies past 4 GiB. There it is read as
+    // RIP in long mode, whole: a space's code may lie past 4 GiB. There it is read as
     // two dwords: the loop asks at every crossing between its code blocks, and the
     // quadword's BigInt made a crossing a third dearer (jit64's strlen loop: 46 to 27
     // machine instructions a guest one). In 4 GiB the quadword read is the cheaper
     // (calls8 0.2 % fewer machine instructions an iteration).
     const eip = !long ? ()=>blockView.getUint32(inBlock.eip, true) >>> 0
-        : wideWindow === undefined ? ()=>Number(blockView.getBigUint64(inBlock.eip, true))
+        : !spaced ? ()=>Number(blockView.getBigUint64(inBlock.eip, true))
             : ()=>blockView.getUint32(inBlock.eip, true)
                 + blockView.getUint32(inBlock.eip + 4, true) * 2 ** 32;
     /** @param {number} value */
     const setEip = value=>{
         if (long)
         {
-            // Whole: a wide window's code lies past 4 GiB.
+            // Whole: a space's code may lie past 4 GiB.
             blockView.setBigUint64(inBlock.eip, BigInt(value < 0 ? value >>> 0 : value), true);
         }
         else
@@ -1943,10 +1830,9 @@ export function createCorkHost(config){
         ? ()=>performance.now() : ()=>0;
 
     /** What every runtime of this host is made with: the image's code block's, and the
-     * one below 4 GiB of a wide window (`lowLayout`) with its own layout. */
+     * one below 4 GiB of a space (`lowLayout`) with its own layout. */
     const engineEnv = {
         memory,
-        ...ramMemory === undefined ? {} : { ram: ramMemory },
         layout,
         ...(features === undefined ? {} : { features }),
         // One translation for every executor of a process of several, its own
@@ -2027,7 +1913,7 @@ export function createCorkHost(config){
         // process's own executor sets it out, before any other. The account of the
         // frames is the memory's, zero in a memory just made: no process clears it.
         const table = frameTable();
-        for (let frame = 0; frame < memorySize >>> 16; frame++)
+        for (let frame = 0; frame < Math.min(spaceFrames, frameOf(memorySize)); frame++)
         {
             mapFrame(table, engine.nullFrameOf(layout), frame, -1);
             runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_INACCESSIBLE);
@@ -2509,7 +2395,7 @@ export function createCorkHost(config){
         }
         if (long)
         {
-            // Whole: a wide window's code lies past 4 GiB.
+            // Whole: a space's code may lie past 4 GiB.
             blockView.setBigUint64(inBlock.eip, BigInt(address), true);
         }
         else
@@ -2697,7 +2583,6 @@ export function createCorkHost(config){
     const interpretLong = (address, budget, force, once = false)=>{
         interpreter ??= engine.blockState64({
             memory,
-            ...ramMemory === undefined ? {} : { ram: ramMemory },
             layout,
             rdtsc: readTsc,
             readThrough,
@@ -2709,7 +2594,7 @@ export function createCorkHost(config){
         });
         const state = interpreter;
         state.syncIn();
-        // Whole: a wide window's code lies past 4 GiB.
+        // Whole: a space's code may lie past 4 GiB.
         state.rip = BigInt(address < 0 ? address >>> 0 : address);
         state.processor = played;
         state.halted = false;
@@ -2763,20 +2648,20 @@ export function createCorkHost(config){
      */
     const reopened = address=>{
         const flags = runtime.pages;
-        if (!flags || address < 0 || address >= 2 ** 32)
+        if (!flags || address < 0 || address >= spaceTop)
         {
             return false;
         }
-        if (frames !== null && (ramWords[mmuWord + (address >>> 16)] & FRAME_AWAY) !== 0)
+        if (frames !== null && (ramWords[mmuWord + frameOf(address)] & FRAME_AWAY) !== 0)
         {
-            return faultIn(address >>> 16);
+            return faultIn(frameOf(address));
         }
-        if ((flags.get(address >>> 12) & PAGE_HELD) !== 0)
+        if ((flags.get(pageOf(address)) & PAGE_HELD) !== 0)
         {
             heldPageHandler?.(address);
         }
         // Open, or the access faults as any other: no hold is retried for good.
-        return (flags.get(address >>> 12) & PAGE_INACCESSIBLE) === 0;
+        return (flags.get(pageOf(address)) & PAGE_INACCESSIBLE) === 0;
     };
 
     /**
@@ -3284,10 +3169,6 @@ export function createCorkHost(config){
         afterQuiet: work=>quiet.after(work),
         /** One byte of guest memory, for the runtime's decoder. @param {number} at */
         readByte: at=>{
-            if (isFar(at))
-            {
-                return farRead(at, 1)[0];
-            }
             const address = placed(hostAt(at));
             return holds(address, 1) ? ram[address] : 0;
         },
@@ -3404,43 +3285,32 @@ export function createCorkHost(config){
         /**
          * The far space: where reservations past the RAM may lie and the chunk
          * each frame stands for - a 32-bit process's past its RAM through the frame
-         * table (`mapped`: its pages carry their own flags), a 64-bit one's past
-         * 4 GiB through the table of far chunks (`far`), or below `direct`, a wide
-         * window's RAM, each chunk its own frame; null for a process with none.
+         * table (`mapped`: its pages carry their own flags), or a 64-bit space's past
+         * 4 GiB (`direct`), each chunk its own frame, backed as it is committed;
+         * null for a process with none.
          */
         farSpace(){
             if (lowFarTop > memorySize)
             {
                 return { base: memorySize, top: lowFarTop, chunk: 0x10000, mapped: true };
             }
-            // A wide window's RAM past 4 GiB, each chunk its own frame, and past the
-            // window the table's chunks where it has one.
-            return long && wideWindow !== undefined && wideRamTop > FAR.BASE
-                ? { base: FAR.BASE, top: farTable >= 0 ? FAR.TOP : wideRamTop, chunk: FAR.CHUNK,
-                    direct: wideRamTop, ...farTable >= 0 ? { table: farStart } : {} }
-                : farTable >= 0 ? { base: FAR.BASE, top: FAR.TOP, chunk: FAR.CHUNK } : null;
+            return long && spaced ? { base: 2 ** 32, top: space, chunk: 0x10000, direct: space }
+                : null;
         },
         /**
-         * Gives the far chunk `address` lies in the frame `frame` of the window,
-         * or none (-1): every executor's code finds it at its next access. A
-         * 32-bit process's is its frame table entry (`mapFrame`).
+         * Gives a 32-bit process's far chunk `address` lies in the frame `frame` of its
+         * RAM, or none (-1): its frame table entry (`mapFrame`), which every executor's
+         * code finds at its next access.
          *
          * @param {number} address @param {number} frame
          */
         mapFar(address, frame){
-            if (address >= memorySize && address < lowFarTop)
-            {
-                mapFrame(ramWords.subarray(mmuWord, mmuWord + 0x10000), engine.nullFrameOf(layout),
-                    address >>> 16, frame < 0 ? -1 : placed(frame));
-                return;
-            }
-            if (farTable < 0 || address < farStart || address >= FAR.TOP)
+            if (address < memorySize || address >= lowFarTop)
             {
                 throw new Error(`cpu: no far chunk at 0x${address.toString(16)}`);
             }
-            const chunk = Math.floor(address / FAR.CHUNK) * FAR.CHUNK;
-            Atomics.store(wholeWords, (farTable + (chunk - farStart) / FAR.CHUNK * 4) >>> 2,
-                frame < 0 ? 0 : engine.farEntry(frame, chunk) | 0);
+            mapFrame(ramWords.subarray(mmuWord, mmuWord + 0x10000), engine.nullFrameOf(layout),
+                address >>> 16, frame < 0 ? -1 : placed(frame));
         },
         /**
          * The processor this executor plays from its next instruction (the
@@ -3472,10 +3342,6 @@ export function createCorkHost(config){
 
         /** @param {number} at @param {number} length @returns {Uint8Array} */
         readPhysical: (at, length)=>{
-            if (isFar(at))
-            {
-                return farRead(at, length);
-            }
             if (framesApart(hostAt(at), length))
             {
                 // In frames apart: their pieces copied out, one after another.
@@ -3501,10 +3367,6 @@ export function createCorkHost(config){
         },
         /** @param {number} at */
         readU32: at=>{
-            if (isFar(at))
-            {
-                return new DataView(farRead(at, 4).buffer).getUint32(0, true);
-            }
             if (framesApart(hostAt(at), 4))
             {
                 return new DataView(host.readPhysical(at, 4).slice().buffer).getUint32(0, true);
@@ -3520,15 +3382,6 @@ export function createCorkHost(config){
          * @param {number} to @param {number} count @param {number[]} into @param {number} at
          */
         readU32sInto: (to, count, into, at)=>{
-            if (isFar(to))
-            {
-                const words = new DataView(farRead(to, count * 4).buffer);
-                for (let word = 0; word < count; word++)
-                {
-                    into[at + word] = words.getInt32(word * 4, true);
-                }
-                return;
-            }
             if (framesApart(hostAt(to), count * 4))
             {
                 for (let word = 0; word < count; word++)
@@ -3548,10 +3401,6 @@ export function createCorkHost(config){
         },
         /** @param {number} at */
         readF32: at=>{
-            if (isFar(at))
-            {
-                return new DataView(farRead(at, 4).buffer).getFloat32(0, true);
-            }
             if (framesApart(hostAt(at), 4))
             {
                 return new DataView(host.readPhysical(at, 4).slice().buffer).getFloat32(0, true);
@@ -3562,20 +3411,6 @@ export function createCorkHost(config){
 
         /** @param {number} at @param {Uint8Array} bytes */
         writePhysical: (at, bytes)=>{
-            if (isFar(at))
-            {
-                hostWrites++;
-                hostWrittenBytes += bytes.length;
-                for (const [offset, piece, address] of farPieces(at, bytes.length))
-                {
-                    if (address >= 0)
-                    {
-                        copyAround(address, bytes.subarray(offset, offset + piece));
-                        invalidate(address, piece);
-                    }
-                }
-                return;
-            }
             const address = hostAt(at);
             if (mapped)
             {
@@ -3592,20 +3427,6 @@ export function createCorkHost(config){
         },
         /** @param {number} at @param {Uint8Array} bytes */
         writeData: (at, bytes)=>{
-            if (isFar(at))
-            {
-                hostWrites++;
-                hostWrittenBytes += bytes.length;
-                for (const [offset, piece, address] of farPieces(at, bytes.length))
-                {
-                    if (address >= 0)
-                    {
-                        copyAround(address, bytes.subarray(offset, offset + piece));
-                        invalidate(address, piece);
-                    }
-                }
-                return;
-            }
             const address = hostAt(at);
             if (mapped)
             {
@@ -3628,11 +3449,11 @@ export function createCorkHost(config){
          * @param {number} at @param {number} value
          */
         writeU32Data: (at, value)=>{
-            if (mapped && !isFar(at))
+            if (mapped)
             {
                 writesBacked(hostAt(at), hostAt(at) + 4);
             }
-            const address = isFar(at) ? -1 : placed(hostAt(at));
+            const address = placed(hostAt(at));
             if (address < 0 || (address & 3) !== 0 || acrossEngine(address, 4))
             {
                 dword.setUint32(0, value >>> 0, true);
@@ -3654,17 +3475,6 @@ export function createCorkHost(config){
          * @param {number} at @param {number} length
          */
         wrote: (at, length)=>{
-            if (isFar(at))
-            {
-                for (const [, piece, address] of farPieces(at, length))
-                {
-                    if (address >= 0)
-                    {
-                        invalidate(address, piece);
-                    }
-                }
-                return;
-            }
             const address = hostAt(at);
             hostWrites++;
             hostWrittenBytes += length;
@@ -3672,20 +3482,6 @@ export function createCorkHost(config){
         },
         /** @param {number} at @param {number} value @param {number} length */
         fillData: (at, value, length)=>{
-            if (isFar(at))
-            {
-                hostWrites++;
-                hostWrittenBytes += length;
-                for (const [, piece, address] of farPieces(at, length))
-                {
-                    if (address >= 0)
-                    {
-                        fillAround(address, value, piece);
-                        invalidate(address, piece);
-                    }
-                }
-                return;
-            }
             const address = hostAt(at);
             if (mapped && value === 0)
             {
@@ -3694,11 +3490,11 @@ export function createCorkHost(config){
                 hostWrites++;
                 hostWrittenBytes += length;
                 const end = address + length;
-                for (let from = address; from < end; from = ((from >>> 16) + 1) * 0x10000)
+                for (let from = address; from < end; from = (frameOf(from) + 1) * 0x10000)
                 {
-                    if (isBacked(from >>> 16))
+                    if (isBacked(frameOf(from)))
                     {
-                        const next = ((from >>> 16) + 1) * 0x10000;
+                        const next = (frameOf(from) + 1) * 0x10000;
                         fillAround(placed(from), 0, Math.min(end, next) - from);
                     }
                 }
@@ -3847,20 +3643,19 @@ export function createCorkHost(config){
          * @param {number} address @param {number} length @param {boolean} open
          */
         pageAccess: (address, length, open)=>{
-            // The page flags hold the 4 GiB block: a wide window's RAM past it is
-            // never closed, not another page wrapped onto.
-            if (corkConfig?.checkReads === false || !runtime.pages || address + length > 2 ** 32)
+            // The page flags hold the space: past it, no page wrapped onto is closed.
+            if (corkConfig?.checkReads === false || !runtime.pages || address + length > spaceTop)
             {
                 return false;
             }
-            const start = Math.max(address >>> 0, closedBelow);
-            const end = Math.min((address >>> 0) + (length >>> 0),
+            const start = Math.max(spaceTop > 2 ** 32 ? address : address >>> 0, closedBelow);
+            const end = Math.min(start + (length >>> 0),
                 mapped ? space : Math.max(memorySize, lowFarTop));
             if (mapped)
             {
                 // Kept for the frames not backed yet, applied below to those that are.
                 const closed = /** @type {Int32Array} */ (keptClosed);
-                for (let page = start >>> 12; page < Math.ceil(end / 4096); page++)
+                for (let page = pageOf(start); page < Math.ceil(end / 4096); page++)
                 {
                     if (open)
                     {
@@ -3871,7 +3666,7 @@ export function createCorkHost(config){
                         Atomics.or(closed, page >>> 5, 1 << (page & 31));
                     }
                 }
-                for (let frame = start >>> 16; frame < Math.ceil(end / 0x10000); frame++)
+                for (let frame = frameOf(start); frame < Math.ceil(end / 0x10000); frame++)
                 {
                     if (!isBacked(frame))
                     {
@@ -3879,7 +3674,7 @@ export function createCorkHost(config){
                     }
                     const from = Math.max(start, frame * 0x10000);
                     const to = Math.min(end, (frame + 1) * 0x10000);
-                    for (let page = from >>> 12; page < Math.ceil(to / 4096); page++)
+                    for (let page = pageOf(from); page < Math.ceil(to / 4096); page++)
                     {
                         if (engineHolds(page * 4096))
                         {
@@ -3958,15 +3753,15 @@ export function createCorkHost(config){
          */
         holdPages: (address, length, hold)=>{
             const flags = runtime.pages;
-            const start = address >>> 0;
+            const start = spaceTop > 2 ** 32 ? address : address >>> 0;
             const end = start + (length >>> 0);
-            if (!flags || end > 2 ** 32 || start % 4096 !== 0 || end % 4096 !== 0)
+            if (!flags || end > spaceTop || start % 4096 !== 0 || end % 4096 !== 0)
             {
                 return false;
             }
             if (!hold)
             {
-                for (let page = start >>> 12; page < end / 4096; page++)
+                for (let page = pageOf(start); page < end / 4096; page++)
                 {
                     if ((flags.get(page) & PAGE_HELD) !== 0)
                     {
@@ -3982,7 +3777,7 @@ export function createCorkHost(config){
             {
                 return false;
             }
-            for (let page = start >>> 12; page < end / 4096; page++)
+            for (let page = pageOf(start); page < end / 4096; page++)
             {
                 if ((flags.get(page) & (PAGE_INACCESSIBLE | PAGE_HELD)) !== 0
                     || engineHolds(page * 4096) || (mapped && !isBacked(page >>> 4)))
@@ -3992,11 +3787,11 @@ export function createCorkHost(config){
             }
             // A held page is pinned, a pin a page: its frame stays where the reader
             // reads it, never evicted, discarded or unmapped under it.
-            for (let page = start >>> 12; page < end / 4096; page++)
+            for (let page = pageOf(start); page < end / 4096; page++)
             {
                 if (frames !== null && frames.pin(page * 4096, 4096) !== 'ok')
                 {
-                    for (let pinned = start >>> 12; pinned < page; pinned++)
+                    for (let pinned = pageOf(start); pinned < page; pinned++)
                     {
                         frames.release(pinned * 4096, 4096);
                     }
@@ -4033,7 +3828,7 @@ export function createCorkHost(config){
         /** The guest's RAM in place, byte 0 at address 0, as much of it as the memory holds. */
         ramView: ()=>{
             fitRam();
-            // Not over a wide window: a view in place would miss the image's alias.
+            // Not with an image past 4 GiB: a view in place would miss its alias.
             return hostAlias === undefined ? ram : null;
         },
         /**
@@ -4353,7 +4148,7 @@ export function createCorkHost(config){
 }
 
 /**
- * A wide window's two code blocks (cork's `wideLayout`), each translated by a
+ * A space's two code blocks (cork's `spaceLayout`), each translated by a
  * runtime of its own: the image's, from past 4 GiB, and the one below 4 GiB,
  * where the system's libraries, the heap and a JIT's pages lie. A RIP picks
  * the runtime, an entry of the second is told apart by `LOW_ENTRY`, and the
@@ -4455,9 +4250,9 @@ function twoBlockRuntime(image, low){
 }
 
 /**
- * The translator's runtime as a host that keeps RIP whole sees it: a wide
- * window's code lies in the 4 GiB block from `codeBase`, and the runtime's
- * addresses are offsets in it (cork's `wideLayout`). A RIP outside the block
+ * The translator's runtime as a host that keeps RIP whole sees it: a space's
+ * code lies in the 4 GiB block from `codeBase`, and the runtime's
+ * addresses are offsets in it (cork's `spaceLayout`). A RIP outside the block
  * has no entry and is not counted hot: the interpreter runs it.
  *
  * @template {Record<string, any>} T

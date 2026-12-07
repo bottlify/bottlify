@@ -1317,7 +1317,7 @@ function floatToQuadword(value, mode){
  * The 32-bit model's memory over long mode's (`evaluateSimd`, `evaluateX87`), and
  * the operand addresses it is given: it reckons an access's parts in 32 bits
  * (`>>> 0`), so each part is put back in the 4 GiB block of the operand's own
- * address, which a wide window's (`wideLayout`) may lie past 4 GiB.
+ * address, which a space's (`spaceLayout`) may lie past 4 GiB.
  * ponytail: a part across a 4 GiB line lands in the block below it; the model in
  * 64 bits when a program keeps a vector across one.
  *

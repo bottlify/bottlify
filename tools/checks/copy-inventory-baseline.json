@@ -86,7 +86,7 @@
    "block into block (.set)": 4
   },
   "src/layers/cpu/internal/cork-host.js": {
-   "block into block (.set)": 10,
+   "block into block (.set)": 9,
    "block into a JS array (Array.from)": 1,
    "block copied (.slice)": 1
   },

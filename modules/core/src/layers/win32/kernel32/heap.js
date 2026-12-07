@@ -392,9 +392,9 @@ const roundUp = (value, to)=>Math.ceil(value / to) * to;
 
 /**
  * A new reservation this large goes past 4 GiB where the process has far space
- * (`far-space.js`), whether or not the window has room for it: the window's
- * arena is what every heap, stack and frame comes out of, and a 64-bit Unity
- * player's dozen reservations of 512 MiB filled it with space it never used.
+ * (`far-space.js`), whether or not the arena has room for it: the arena is what
+ * every heap, stack and frame comes out of, and a 64-bit Unity player's dozen
+ * reservations of 512 MiB filled it with space it never used.
  */
 const FAR_FIRST = 256 * 2 ** 20;
 
@@ -1348,13 +1348,13 @@ const viewPageProtection = (view, page)=>{
  *           PAGE_NOACCESS, fault on any access, as on Windows. False where the
  *           processor does not fault a read, and then every page reads.
  * @property {() => ({ base: number, top: number, chunk: number, direct?: number,
- *     table?: number, mapped?: boolean } | null)} [farSpace]  Where the process may
- *           reserve past its RAM (the memory layer's `farSpace`), null where it may not;
- *           below `direct` (a wide window's RAM) each chunk is its own frame, from
- *           `table` on the table's; `mapped`, a 32-bit process's, through its frame table.
+ *     mapped?: boolean } | null)} [farSpace]  Where the process may reserve past its
+ *           arena (the memory layer's `farSpace`), null where it may not; below `direct`
+ *           (a 64-bit space's past 4 GiB) each chunk is its own frame; `mapped`, a 32-bit
+ *           process's, through its frame table.
  * @property {(base: number, size: number, held: boolean) => void} [held]  A reservation
- *           of a wide window's RAM past 4 GiB made or released, for the memory layer's map
- *           of the process's space.
+ *           of a 64-bit space past 4 GiB made or released, for the memory layer's map of
+ *           the process's space.
  * @property {(bytes: number) => boolean} [charge]  Bytes the guest is given past its
  *           arena taken from the machine's memory (the memory layer's `charge`), false
  *           where it has no room.
@@ -1414,10 +1414,9 @@ export function createHeapFunctions(host){
                 : createFarSpace({ space, allocator, mapFar: host.mapFar,
                     afterQuiet: host.afterQuiet,
                     room: (from, to)=>host.back?.(from, to) !== false,
-                    charge: host.charge, held: host.held, fill: guest.fill,
+                    held: host.held, fill: guest.fill,
                     pageAccess: host.pageAccess,
-                    // A wide window's image lies past 4 GiB too; past the window
-                    // the far space is all its own.
+                    // An image may lie past 4 GiB too.
                     inTheWay: space.direct === undefined ? undefined : (from, to)=>{
                         const region = host.regionAt?.(from) ?? host.nextRegionAfter?.(from);
                         return region && region.base < to ? region.base + region.size : 0;
@@ -2210,7 +2209,7 @@ export function createHeapFunctions(host){
         }
         if (region && region.kind === 'reserved')
         {
-            // Kept from everything (a wide window's image's low dword span): reserved,
+            // Kept from everything (an image's low dword span, past 4 GiB): reserved,
             // nothing the program may touch.
             return [page, region.base, PAGE_NOACCESS, region.base + region.size - page,
                 MEM_RESERVE, 0, MEM_PRIVATE];
@@ -2916,15 +2915,11 @@ export function createHeapFunctions(host){
         // pages up to the granule's end is within its rights, and was
         // refused here as if it had left its reservation.
         const span = roundUp(size, ALLOCATION_GRANULARITY);
-        // A large one past the window first, through the table of far chunks, where
-        // the space below 4 GiB is kept for frames; a wide window's RAM past 4 GiB
-        // only once the space below has no room, where every address the system is
-        // handed lies.
-        const tableFrom = farSpace?.space.direct === undefined ? farSpace?.space.base
-            : farSpace.space.table;
-        if (farSpace !== null && where === null && span >= FAR_FIRST && tableFrom !== undefined)
+        // A large one past the arena first, where the arena is kept for what every heap,
+        // stack and frame comes out of (`FAR_FIRST`).
+        if (farSpace !== null && where === null && span >= FAR_FIRST)
         {
-            const placedFar = farReserve(farSpace, span, kind, protection, tableFrom);
+            const placedFar = farReserve(farSpace, span, kind, protection);
             if (placedFar !== 0)
             {
                 return placedFar;

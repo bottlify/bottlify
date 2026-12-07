@@ -352,8 +352,8 @@ export class BlockMemory {
         // The views, empty until `fit` takes them over the memory.
         this.view = new DataView(new ArrayBuffer(0));
         /** Whether the memory grows with the frames given: its tables inside its RAM. */
-        this.growsWithFrames = layout.ramMemory === undefined && layout.ramFloor === undefined
-            && layout.tables < layout.ramBase + layout.ramSize;
+        this.growsWithFrames = layout.place !== undefined || (layout.ramFloor === undefined
+            && layout.tables < layout.ramBase + layout.ramSize);
         this.ramBytes = new Uint8Array(0);
         this.pageFlags = new Uint8Array(0);
         this.frames = new Uint32Array(0);
@@ -436,7 +436,9 @@ export class BlockMemory {
         // The decoder reads code a byte at a time, so the byte path skips the
         // DataView call and its bounds check; wider accesses keep the DataView.
         this.ramBytes = new Uint8Array(buffer, layout.ramBase,
-            Math.min(layout.ramSize, buffer.byteLength - layout.ramBase));
+            // A space's frames lie anywhere in its memory (`place`): all of it.
+            Math.min(layout.place !== undefined ? Infinity : layout.ramSize,
+                buffer.byteLength - layout.ramBase));
         // The page flags as bytes: every access tests one or two, and a typed
         // array is cheaper than a DataView call.
         this.pageFlags = new Uint8Array(buffer, pageFlagsAt(layout), Tables.PAGE_FLAGS_SIZE);

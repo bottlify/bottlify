@@ -546,7 +546,7 @@ export function createCpuModule(){
                 // What the guest may be given of it in all: the program's RAM,
                 // its memory growing only as it is given (`CorkHostConfig.ramLimit`).
                 ramLimit: config?.ramLimit,
-                // A space larger than the RAM (`CorkHostConfig.space`): 32-bit, each frame
+                // A space as large as the RAM or larger (`CorkHostConfig.space`), each frame
                 // of it given a frame of the RAM as the guest is given it.
                 space: config?.space,
                 // The run's memory: with `space`, its frames pages of it (`runMemoryOf`).
@@ -599,25 +599,12 @@ export function createCpuModule(){
                 // 64 for an x86-64 process (`roadmap/x64.md`): cork's long-mode
                 // state block and interpreter.
                 bits: config?.bits === 64 ? /** @type {64} */ (64) : /** @type {32} */ (32),
-                // An image past 4 GiB: the wide window it runs over and the block its code lies in.
-                ...(config?.bits === 64 && config?.window ? { window: config.window,
-                    codeBase: config.codeBase ?? 0,
-                    ...config.wideRam ? { wideRam: config.wideRam } : {},
+                // An image past 4 GiB in a 64-bit space: the block its code lies in.
+                ...(config?.bits === 64 && config?.codeBase ? { codeBase: config.codeBase,
                     ...config.hostAlias ? { hostAlias: config.hostAlias } : {} } : {}),
-                // Far reservations past long mode's 4 GiB (`CorkHostConfig.far`).
-                ...(config?.bits === 64 && config?.far === true ? { far: true } : {}),
             };
             state.memorySize = settings.memorySize;
             state.store = settings.cork?.store ?? null;
-            // A wide window's RAM is a memory64 memory of its own, which the
-            // executors' shared layout does not span yet: said, as below.
-            if (settings.executors > 1 && settings.bits === 64 && settings.window)
-            {
-                state.executorsRefused = `${settings.executors} asked, 1 run: `
-                    + 'a program past 4 GiB (the wide window) runs on one executor';
-                settings.executors = 1;
-                log.warn('cpu', `executors: ${state.executorsRefused}`);
-            }
             // The process's executor waits on the others with Atomics.wait,
             // which a page's window may not call even where it shares memory
             // (`--coi` with the engine on the page's thread): one, said so.
@@ -906,12 +893,9 @@ export function createCpuModule(){
                         memoryHolder: settings.memoryHolder,
                         guestCharge: settings.guestCharge,
                         bits: settings.bits,
-                        ...(settings.window ? { window: settings.window,
-                            codeBase: settings.codeBase ?? 0,
-                            ...settings.wideRam ? { wideRam: settings.wideRam } : {},
+                        ...(settings.codeBase ? { codeBase: settings.codeBase,
                             ...settings.hostAlias ? { hostAlias: settings.hostAlias } : {} }
                             : {}),
-                        ...settings.far ? { far: true } : {},
                     };
                     state.host = createCorkHost({ ...hostConfig, engine: engineModule,
                         reused: settings.reused,
@@ -1227,10 +1211,11 @@ export function createCpuModule(){
                 },
 
                 /**
-                 * Where the process may reserve past 4 GiB (`far`), and the chunk a
-                 * frame stands for; null where it has no table of far chunks.
+                 * Where the process may reserve past its arena, and the chunk a frame
+                 * stands for (the cork host's `farSpace`); null where it may not.
                  *
-                 * @returns {{ base: number, top: number, chunk: number } | null}
+                 * @returns {{ base: number, top: number, chunk: number, direct?: number,
+                 *     mapped?: boolean } | null}
                  */
                 farSpace: ()=>state.host?.farSpace?.() ?? null,
                 /**

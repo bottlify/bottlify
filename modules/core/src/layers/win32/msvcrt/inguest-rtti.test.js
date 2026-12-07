@@ -106,7 +106,7 @@ test('past 4 GiB a cast follows the object\'s pointers whole: the vtable, the lo
     const { types } = graph;
     const object = graph.subobject(0);
     const second = graph.subobject(8);
-    const m = longMachine({ window: 2 ** 33 });
+    const m = longMachine({ space: 2 ** 33 });
     m.write(CODE_64, /** @type {any} */ (LONG).__RTDynamicCast.code);
     m.write(HALT, [0xf4]);
     m.write(HIGH, Array.from(graph.image));

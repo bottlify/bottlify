@@ -72,26 +72,22 @@ export function markWritten(flags, page){
 
 /**
  * Physical offset of a readable range within one frame, or null if a page is closed.
- * A wide layout keeps its direct address, including the high half.
  *
  * @param {Uint8Array | DataView} memory
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  * @param {number} address @param {number} size
  */
 export function readableFrameOffset(memory, layout, address, size){
-    if (layout.ramMemory !== undefined)
-    {
-        return address;
-    }
     const view = memory instanceof DataView ? memory
         : new DataView(memory.buffer, memory.byteOffset, memory.byteLength);
     // A memory short of the table (a module's own copy of pages) is its own place.
-    const at = mmuAt(layout) + (address >>> 16) * 4;
+    const at = mmuAt(layout) + Math.floor(address / 0x10000) * 4;
     const entry = at + 4 <= view.byteLength ? view.getUint32(at, true) : 0;
     if ((entry & FRAME_CHECK) !== 0)
     {
         const flags = pageFlagsAt(layout);
-        for (let page = address >>> 12; page <= Math.floor((address + size - 1) / 4096); page++)
+        for (let page = Math.floor(address / 4096); page <= Math.floor((address + size - 1) / 4096);
+            page++)
         {
             const flag = memory instanceof DataView ? memory.getUint8(flags + page)
                 : memory[flags + page];
@@ -150,12 +146,12 @@ export function createPageTable(memory, layout, shared = null){
     let flagView = new Uint8Array(0);
     let rangePairs = new Uint16Array(0);
     let words = new DataView(new ArrayBuffer(0));
-    // A wide window's tables cover its 8 or 16 GiB (`wideLayout`).
-    const windowPages = (layout.window ?? 2 ** 32) / GUEST_PAGE;
+    // A space's tables cover it whole (`spaceLayout`).
+    const spacePages = (layout.space ?? 2 ** 32) / GUEST_PAGE;
     const fresh = ()=>{
         const buffer = memory.buffer;
-        flagView = new Uint8Array(buffer, pageFlagsAt(layout), windowPages);
-        rangePairs = new Uint16Array(buffer, codeRangesAt(layout), windowPages);
+        flagView = new Uint8Array(buffer, pageFlagsAt(layout), spacePages);
+        rangePairs = new Uint16Array(buffer, codeRangesAt(layout), spacePages);
         words = new DataView(buffer);
     };
     const flags = ()=>{
@@ -183,9 +179,9 @@ export function createPageTable(memory, layout, shared = null){
     const GRANULE = Tables.CODE_GRANULE_SHIFT;
     const ramPages = Math.ceil(layout.ramSize / GUEST_PAGE);
     flags().fill(PageFlag.INACCESSIBLE, ramPages);
-    // A wide window's addresses run past 32 bits.
+    // A space's addresses run past 32 bits.
     /** @type {(address: number) => number} */
-    const pageOf = layout.window === undefined ? address=>address >>> 12
+    const pageOf = layout.space === undefined ? address=>address >>> 12
         : address=>Math.floor(address / GUEST_PAGE);
     /** @param {number} address @param {number} length */
     const pagesOf = (address, length)=>{

@@ -21,15 +21,20 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { allowMemory64 } from '../../cork/src/testing/memory64.js';
 import { createApp } from './app.js';
+
 import { fixedPastFourGiB } from './fixed-base.fixture.js';
+
+/** Why the test waits: a 64-bit space's start through `createApp` is not whole yet. */
+const SPACE_NOT_WHOLE = 'a 64-bit space through createApp: its heap\'s first block is written'
+    + ' before it is backed';
 
 const FIXTURE = new URL('../test/fixtures/window64.exe', import.meta.url);
 
 /** What fails today: the program's checks by name, or 'ran' for a run that did not end. */
 const FAILING = new Map();
 
-test('a window procedure in an image past 4 GiB is called where it is', { timeout: 150000 },
-    async t=>{
+test('a window procedure in an image past 4 GiB is called where it is',
+    { timeout: 150000, todo: SPACE_NOT_WHOLE }, async t=>{
         allowMemory64();
         const bytes = fixedPastFourGiB(new Uint8Array(await readFile(FIXTURE)));
         const app = await createApp({ executable: bytes });

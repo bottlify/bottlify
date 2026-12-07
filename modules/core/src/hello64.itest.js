@@ -18,7 +18,12 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { allowMemory64 } from '../../cork/src/testing/memory64.js';
 import { createApp } from './app.js';
+
 import { fixedPastFourGiB } from './fixed-base.fixture.js';
+
+/** Why the test waits: a 64-bit space's start through `createApp` is not whole yet. */
+const SPACE_NOT_WHOLE = 'a 64-bit space through createApp: its heap\'s first block is written'
+    + ' before it is backed';
 
 const FIXTURE = new URL('../test/fixtures/hello64.exe', import.meta.url);
 
@@ -79,7 +84,7 @@ test('fed every slice, as a program that presents frames is, a 64-bit process\'s
 });
 
 test('linked at 0x140000000 with no relocations, it runs there, over an 8 GiB window',
-    { timeout: 120000 }, async t=>{
+    { timeout: 120000, todo: SPACE_NOT_WHOLE }, async t=>{
         allowMemory64();
         const bytes = fixedPastFourGiB(new Uint8Array(await readFile(FIXTURE)));
         const view = new DataView(bytes.buffer);

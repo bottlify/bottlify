@@ -695,12 +695,12 @@ function predictCall(e){
 
 /**
  * Whether an indirect call's target is tested against the code block after its
- * push rather than before (`nearTarget`): in a wide window, whose other block
- * it may call into, the call made (`leaveFar`).
+ * push rather than before (`nearTarget`): in a space past 4 GiB, whose other
+ * block it may call into, the call made (`leaveFar`).
  *
  * @param {E} e
  */
-const farCall = e=>isLong(e) && e.layout.window !== undefined;
+const farCall = e=>isLong(e) && e.layout.space !== undefined;
 
 /**
  * Whether a long-mode indirect call's target is tested against the window
@@ -1870,9 +1870,9 @@ const outsideBlock = e=>e.b.i64const(32n).op(I64.shrU)
 
 /**
  * Inside the guard of a target outside the code block, in the i64 local
- * `local`: in a wide window's other block, the instruction done, a far exit
+ * `local`: in a space's other block, the instruction done, a far exit
  * there (`exitFar`), which the host takes into that block's runtime; past the
- * window, or in long mode's 4 GiB, which has no other block, a leave before
+ * space, or in long mode's 4 GiB, which has no other block, a leave before
  * the instruction (`before`), what it did put back first (`undo`); `done`
  * finishes the instruction before the far exit.
  *
@@ -1881,13 +1881,13 @@ const outsideBlock = e=>e.b.i64const(32n).op(I64.shrU)
  */
 function leaveFar(e, local, before, undo, done){
     const { b } = e;
-    if (e.layout.window === undefined)
+    if (e.layout.space === undefined)
     {
         undo?.();
         before();
         return;
     }
-    b.localGet(local).i64const(BigInt(e.layout.window)).op(I64.geU);
+    b.localGet(local).i64const(BigInt(e.layout.space)).op(I64.geU);
     e.openIf('beyond');
     undo?.();
     before();
@@ -1956,8 +1956,8 @@ function returnLong(e, instruction){
     b.localGet(Local.t64b);
     outsideBlock(e);
     e.openGuard('farReturn', EMPTY);
-    // Past the window, #GP, or in a wide one the interpreter's to fault; in a
-    // wide window's other code block, the return made and a far exit there.
+    // Past the space, #GP, or in a space past 4 GiB the interpreter's to fault; in
+    // its other code block, the return made and a far exit there.
     leaveFar(e, Local.t64b, ()=>e.exitBefore(instruction.eip,
         e.layout.codeBase === undefined ? Exit.FAULT : Exit.UNTRANSLATED,
         e.layout.codeBase === undefined ? 13 : 0), undefined, ()=>addStack(e, popped));
@@ -2202,37 +2202,37 @@ function windowed(e, operand, store){
     if (!moved)
     {
         const disp = (operand.disp ?? 0) + (operand.rip ? e.layout.codeBase ?? 0 : 0);
-        if (disp < 0 || disp + size > (e.layout.window ?? 2 ** 32))
+        if (disp < 0 || disp + size > (e.layout.space ?? 2 ** 32))
         {
             e.exitBefore(e.current.eip, Exit.FAULT, 13);
         }
         b.i32const(disp | 0).localSet(Local.addr);
-        if (e.guest !== null)
+        if (e.space !== null)
         {
-            // A wide window's: the constant whole, past 4 GiB for an image there.
-            b.i64const(BigInt(disp)).localSet(e.guest.whole);
+            // A space's: the constant whole, past 4 GiB for an image there.
+            b.i64const(BigInt(disp)).localSet(e.space.whole);
         }
         return false;
     }
-    if (e.guest !== null && e.memPlan?.access != null)
+    if (e.space !== null && e.memPlan?.access != null)
     {
-        // A wide window's access a window test covered: its whole address, whose
-        // high half the access takes (`Body.guest`) -- the high half the test left
-        // is its group's, and a block tests its groups before any access of them.
+        // A space's access a window test covered: its whole address, whose high
+        // half the access takes (`Body.space`) -- the high half the test left is
+        // its group's, and a block tests its groups before any access of them.
         windowAddress(e, ()=>emitAddress64(e, operand));
         return false;
     }
-    if (e.guest !== null && wrapsRead(e, store) && e.layout.far === undefined)
+    if (e.space !== null && wrapsRead(e, store))
     {
-        // A wide window's read left untested: its whole address, the quadword sum
-        // wrapped into the window as a 4 GiB one's 32-bit sum is into RAM
-        // (`Body.guest`).
+        // A space's read left untested: its whole address, the quadword sum
+        // wrapped into the space as a 4 GiB one's 32-bit sum is into RAM, its
+        // frame found by the whole (`Body.space`).
         emitAddress64(e, operand);
-        b.i64const(BigInt(/** @type {number} */ (e.layout.window) - 1)).op(I64.and)
-            .localTee(e.guest.whole).op(I64.wrap).localSet(Local.addr);
+        b.i64const(BigInt(/** @type {number} */ (e.layout.space) - 1)).op(I64.and)
+            .localTee(e.space.whole).op(I64.wrap).localSet(Local.addr);
         return false;
     }
-    if ((wrapsRead(e, store) && e.layout.far === undefined) || e.memPlan?.access != null)
+    if (wrapsRead(e, store) || e.memPlan?.access != null)
     {
         // Untested, or a stream's window test covered it, the window included:
         // the low half alone, summed in i32, which the host's 32-bit `lea`
@@ -4804,6 +4804,11 @@ function bulkStringLong(e, instruction, step){
     }
     b.i64const(32n).op(I64.shrU).op(I64.eqz);
     e.openIf('bulk', EMPTY);
+    if (e.space !== null)
+    {
+        // The pointers lie below 4 GiB: their frames' indices are their low halves'.
+        b.i64const(0n).localSet(e.space.whole);
+    }
     for (const pointer of movs ? [rdi, rsi] : [rdi])
     {
         b.localGet(pointer).op(I64.wrap).localSet(/** @type {number} */ (low.get(pointer)));
@@ -5024,10 +5029,9 @@ function stringInstruction(e, instruction){
         }
         const bulky = !long && (op === 'movs' || op === 'stos')
             && e.context.undo === undefined && !fsSource;
-        // Long mode's, where RAM is the 4 GiB memory itself: a wide window's pointers
-        // go through its own memory, an element at a time.
+        // Long mode's: pointers below 4 GiB (`bulkStringLong`).
         const bulkyLong = long && (op === 'movs' || op === 'stos')
-            && e.context.undo === undefined && e.guest === null;
+            && e.context.undo === undefined;
         e.open('done', EMPTY);
         if (bulky)
         {
@@ -5220,7 +5224,7 @@ function casesByEntry(e){
     const table = e.region.blocks[e.blockIndex].exit.table;
     if (table === undefined || isLong(e) || !wrapsRead(e, false)
         || table.address + 4 * table.entries.length > e.layout.ramSize
-        || e.layout.window !== undefined)
+        || e.layout.space !== undefined)
     {
         return false;
     }

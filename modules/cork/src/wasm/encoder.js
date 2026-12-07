@@ -170,28 +170,6 @@ const FLOAT_VIEW = new DataView(FLOAT_BYTES.buffer);
 /** v128 memory access, as SIMD opcodes: `v128.load` and `v128.store`. */
 const SIMD_LOAD = 0;
 const SIMD_STORE = 11;
-/** `v128.and`. */
-const SIMD_AND = 78;
-/**
- * The lane and zero-extending vector accesses by opcode as a wide window
- * makes them on an engine that misreads them there (`Body.simdScalar`): the
- * scalar access, whether it stores, and the splat (with the bytes of its first
- * lane kept, `zero`) or the lane's replace or extract.
- * @type {Map<number, { kind: string, store: boolean, zero?: number, lane: number }>}
- */
-export const SIMD_SCALAR = new Map([
-    [92, { kind: 'i32', store: false, zero: 4, lane: 17 }],
-    [93, { kind: 'i64', store: false, zero: 8, lane: 18 }],
-    [84, { kind: 'i32_8u', store: false, lane: 23 }],
-    [85, { kind: 'i32_16u', store: false, lane: 26 }],
-    [86, { kind: 'i32', store: false, lane: 28 }],
-    [87, { kind: 'i64', store: false, lane: 30 }],
-    [88, { kind: 'i32_8', store: true, lane: 22 }],
-    [89, { kind: 'i32_16', store: true, lane: 25 }],
-    [90, { kind: 'i32', store: true, lane: 27 }],
-    [91, { kind: 'i64', store: true, lane: 29 }],
-]);
-
 /** A body's touched locals before it touches one: shared, never written. */
 const UNTOUCHED = new Uint8Array(0);
 /** A reserved function's body until it is written: `unreachable`. */
@@ -319,22 +297,17 @@ export class Body {
         this.must = null;
         this.mustDepth = -1;
         /**
-         * A wide window's guest accesses (cork's `wideLayout`), when given: an
-         * access marked `guest` goes to `memory`, a `memory64` one, at the i64
-         * address the local `whole` holds with the i32 it was given for its low
-         * half (`widenGuest`), the value a store writes kept meanwhile in
-         * `scratch(type)`; `lanes` where the engine reads and writes the lane and
-         * zero-extending vector accesses there as they are (`wideLanes`), else
-         * each is made its scalar access (`simdScalar`).
-         * @type {{ memory: number, whole: number, scratch: (type: number) => number,
-         *     lanes?: boolean } | null}
+         * A space past 4 GiB (cork's `spaceLayout`), when given: the local `whole`
+         * holds the i64 address of the access whose i32 low half the code has,
+         * the frame's index taken from it (`frameSlot`, `widenGuest`).
+         * @type {{ whole: number } | null}
          */
-        this.guest = null;
+        this.space = null;
         /**
-         * The frame table a 4 GiB layout's guest accesses go through (`framed`):
+         * The frame table every guest access goes through (`framed`):
          * where it lies, the local an address is held in while its frame is
          * read, and a store's values meanwhile (`scratch(type, 1)` the second
-         * of a compare-exchange's two). Null where none is (a wide window's).
+         * of a compare-exchange's two).
          * `base` is where the RAM begins in the memory: what of a memarg's offset
          * is the access's own displacement is the rest.
          * `armed`, where not -1, the local of the delta the next access adds in
@@ -616,11 +589,6 @@ export class Body {
      *     guest?: boolean }} memarg  align as its log2; `guest` as `load`'s
      */
     simdMem(opcode, { align, offset, lane, memory, guest = false }){
-        const scalar = SIMD_SCALAR.get(opcode);
-        if (guest && this.guest !== null && !this.guest.lanes && scalar !== undefined)
-        {
-            return this.simdScalar(opcode, scalar, offset, lane ?? 0);
-        }
         // A lane's load or store, and a whole store, take the vector above the address.
         memory = guest ? this.guestAddress(lane !== undefined || opcode === SIMD_STORE
             ? ValType.v128 : undefined, memory, false, offset) : memory;
@@ -629,46 +597,8 @@ export class Body {
     }
 
     /**
-     * A wide window's lane and zero-extending vector access as the scalar access
-     * and the lane operation it comes to, on an engine that misreads the access
-     * itself there (`wideLanes`, false): V8 12 (node 22.21) read a `load64_zero`,
-     * `load32_zero` or lane load from a `memory64` memory at a computed address
-     * past 4 GiB as zeros, where its scalar loads read the bytes there. Seven
-     * machine instructions more a `movss` load than the access alone.
-     *
-     * @param {number} opcode @param {{ kind: string, store: boolean, zero?: number,
-     *     lane: number }} scalar  the access, and the splat or the lane's replace or
-     *     extract @param {number} offset @param {number} lane
-     */
-    simdScalar(opcode, scalar, offset, lane){
-        const wide = /** @type {NonNullable<Body['guest']>} */ (this.guest);
-        const type = scalar.kind.startsWith('i64') ? ValType.i64 : ValType.i32;
-        if (scalar.zero !== undefined)
-        {
-            // A splat of the value, its first lane kept.
-            const mask = new Array(16).fill(0).fill(0xff, 0, scalar.zero);
-            this.load(/** @type {keyof typeof LOADS} */ (scalar.kind), { offset, guest: true });
-            return this.simd(scalar.lane).v128const(mask).simd(SIMD_AND);
-        }
-        const held = wide.scratch(ValType.v128);
-        this.localSet(held);
-        if (scalar.store)
-        {
-            this.localGet(held).simd(scalar.lane).byte(lane);
-            return this.store(/** @type {keyof typeof STORES} */ (scalar.kind),
-                { offset, guest: true });
-        }
-        const value = wide.scratch(type);
-        this.load(/** @type {keyof typeof LOADS} */ (scalar.kind), { offset, guest: true })
-            .localSet(value);
-        return this.localGet(held).localGet(value).simd(scalar.lane).byte(lane);
-    }
-
-    /**
-     * A guest access's address made the wide window's (`guest`), the i32 below
-     * the `above` value (none for a load) widened and its high half put in;
-     * answers the memory the access goes to. In 4 GiB, the address goes through the
-     * frame table where the body has one (`framed`).
+     * A guest access's address made where it lies in the memory, through the
+     * frame table (`framed`); answers the memory the access goes to.
      *
      * @param {number | undefined} above  the type of the value over the address
      * @param {number | undefined} memory
@@ -677,26 +607,11 @@ export class Body {
      * @returns {number | undefined}
      */
     guestAddress(above, memory, twice = false, offset = 0){
-        const wide = this.guest;
-        if (wide === null)
+        if (this.frames !== null)
         {
-            if (this.frames !== null)
-            {
-                this.framed(above, twice, offset - this.frames.base);
-            }
-            return memory;
+            this.framed(above, twice, offset - this.frames.base);
         }
-        const scratch = above === undefined ? -1 : wide.scratch(above);
-        if (scratch >= 0)
-        {
-            this.localSet(scratch);
-        }
-        this.widenGuest();
-        if (scratch >= 0)
-        {
-            this.localGet(scratch);
-        }
-        return wide.memory;
+        return memory;
     }
 
     /**
@@ -753,15 +668,29 @@ export class Body {
         {
             this.i32const(displacement).byte(0x6a);
         }
-        this.i32const(16).byte(0x76).i32const(2).byte(0x74)
-            .load('i32', { offset: frames.at }).i32const(-4).byte(0x71).byte(0x6a);
+        this.frameSlot().load('i32', { offset: frames.at }).i32const(-4).byte(0x71).byte(0x6a);
         return this;
     }
 
     /**
-     * The i32 guest address on the stack as a wide window's i64 one: `whole`
-     * (`guest`) with the i32 for its low half; as it is in 4 GiB. What a helper
-     * given a guest address takes in a wide window.
+     * The i32 guest address on the stack made the offset of its frame's entry in
+     * the frame table: its bits from 16 on, four bytes an entry. A space past
+     * 4 GiB takes them from the whole address (`widenGuest`), as many as the
+     * space has, Cellar's 4-byte entries holding a delta of the low half.
+     */
+    frameSlot(){
+        if (this.space === null)
+        {
+            return this.i32const(16).byte(0x76).i32const(2).byte(0x74);
+        }
+        // i64.const 16, i64.shr_u, i32.wrap_i64, i32.const 2, i32.shl
+        return this.widenGuest().i64const(16n).byte(0x88).byte(0xa7).i32const(2).byte(0x74);
+    }
+
+    /**
+     * The i32 guest address on the stack as a space's i64 one: `whole`
+     * (`space`) with the i32 for its low half; as it is in 4 GiB. What a helper
+     * given a guest address takes in a space past 4 GiB.
      *
      * Written as `whole ^ zext(wrap(whole) ^ address)`, not as the high half
      * or-ed in: where the i32 is `whole`'s own low half - an address computed
@@ -771,11 +700,11 @@ export class Body {
      * access.
      */
     widenGuest(){
-        if (this.guest === null)
+        if (this.space === null)
         {
             return this;
         }
-        const { whole } = this.guest;
+        const { whole } = this.space;
         return this.localGet(whole).op(0xa7).op(0x73).op(0xad).localGet(whole).op(0x85);
     }
 
@@ -918,8 +847,8 @@ export class Body {
      * @param {{ offset?: number | Placed, align?: number, memory?: number,
      *     guest?: boolean }} [options]
      *     `align` as log2, natural by default; `memory` the module's memory, the first by
-     *     default; `guest` for an access to the guest's RAM at an i32 address, which a wide
-     *     window makes its own (`guestAddress`); a placed `offset` the address on the stack
+     *     default; `guest` for an access to the guest's RAM at an i32 address, through the
+     *     frame table (`guestAddress`); a placed `offset` the address on the stack
      *     moved to where the process's range lies first
      */
     load(kind, { offset = 0, align, memory, guest = false } = {}){
@@ -963,11 +892,6 @@ export class Body {
         if (entry === undefined)
         {
             throw new Error(`encoder: no such atomic (${kind})`);
-        }
-        if (guest && this.guest !== null && kind.startsWith('cmpxchg'))
-        {
-            // Two values over the address: no wide window's code makes one yet.
-            throw new Error(`encoder: ${kind} into a wide window's RAM`);
         }
         const [opcode, natural] = entry;
         memory = guest ? this.guestAddress(kind.startsWith('load') ? undefined

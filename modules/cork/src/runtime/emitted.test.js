@@ -202,6 +202,9 @@ const EMITTED = {
     197: 'f3d1b640b6021d11',
     // The same code: 198 is for a process's range carried as a region's last parameter.
     198: 'f3d1b640b6021d11',
+    // The same code: 199 is for a 64-bit space past 4 GiB through the frame table, and an
+    // x87 operand's NaN test read where its frame puts it.
+    199: 'f3d1b640b6021d11',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

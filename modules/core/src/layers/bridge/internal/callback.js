@@ -262,7 +262,7 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap }){
                 return;
             }
             // A number past 4 GiB is an address whole - a thrown object a
-            // destructor is handed in a wide window - not its low dword.
+            // destructor is handed in a space past 4 GiB - not its low dword.
             memory.writeU32(at, value >>> 0);
             memory.writeU32(at + 4, value < 0 ? 0xffffffff : Math.floor(value / 2 ** 32));
         };

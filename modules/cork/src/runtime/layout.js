@@ -284,7 +284,7 @@ export const WRAP_SLACK = 2 * PAGE;
  *
  * @param {{ ramSize: number, hashSlots?: number, processors?: number,
  *     ramBase?: number, bits?: 32 | 64, tablesAt?: number, ramFloor?: number,
- *     window?: number, codeBase?: number, far?: number, stateAt?: number }} options
+ *     space?: number, codeBase?: number, stateAt?: number }} options
  *     `hashSlots`: the entry hash's, a power of two (`Tables.HASH_SLOTS` unless given);
  *     `processors`: the process's executors, which `cpuid` says the machine has --
  *     a field only past one, so one processor's layout, and its translations, are
@@ -301,40 +301,34 @@ export const WRAP_SLACK = 2 * PAGE;
  *     of two too): the RAM it always holds, and the mask an untested read is wrapped by
  *     then read from the process's word at `wrap` (`WRAP_WORD`), which the host sets to
  *     the RAM the memory holds now, less one, as it grows;
- *     `window`: long mode's address space, 4 GiB (the default), 8 or 16 GiB
- *     (`wideLayout`); `codeBase`: a wide window's 4 GiB block its code lies in
- *     (`wideLayout`), 0 by default; `tablesAt` there places a second block's tables;
- *     `far`: long mode's only, where the table of far chunks lies (`FAR`): a process whose
- *     reservations reach past its window (`farBase`)
+ *     `space`: long mode's address space past 4 GiB, a power of two up to 64 GiB
+ *     (`spaceLayout`): every access through the frame table; `codeBase`: its 4 GiB block
+ *     the code lies in, 0 by default; `tablesAt` there places a second block's tables
  * @returns {import('../../../core/src/layers/cpu/engine.js').StateLayout}
  */
 export function ownLayout({ ramSize, hashSlots = Tables.HASH_SLOTS, processors = 1,
-    ramBase = PAGE, bits = 32, tablesAt, ramFloor, window = WINDOW, codeBase = 0, far, stateAt })
+    ramBase = PAGE, bits = 32, tablesAt, ramFloor, space = LOW_SPACE, codeBase = 0, stateAt })
 {
-    if (stateAt !== undefined && (bits !== 32 || ramBase !== 0 || ramFloor !== undefined
-        || stateAt % PAGE !== 0 || stateAt < 0))
+    if (stateAt !== undefined && (ramBase !== 0 || ramFloor !== undefined
+        || stateAt % PAGE !== 0 || stateAt < 0 || (bits === 64 && space === LOW_SPACE)))
     {
-        throw new Error(`cork: a state page at ${stateAt}, not a page of a 32-bit layout whose`
-            + ' RAM is at 0 and does not grow');
+        throw new Error(`cork: a state page at ${stateAt}, not a page of a layout whose RAM is`
+            + ' at 0 and does not grow (in long mode, a space\'s)');
     }
-    if (far !== undefined && (bits !== 64 || far % 4096 !== 0 || far <= 0))
+    if (codeBase !== 0 && (space === LOW_SPACE || codeBase % LOW_SPACE !== 0 || codeBase < 0
+        || codeBase >= space))
     {
-        throw new Error(`cork: a far table at ${far}, not on a page of a long mode layout`);
+        throw new Error(`cork: code at ${codeBase}, not a 4 GiB block of a space`);
     }
-    if (codeBase !== 0 && (window === WINDOW || codeBase % WINDOW !== 0 || codeBase < 0
-        || codeBase >= window))
+    if (space !== LOW_SPACE && (bits !== 64 || !SPACES.includes(space)))
     {
-        throw new Error(`cork: code at ${codeBase}, not a 4 GiB block of a wide window`);
-    }
-    if (window !== WINDOW && (bits !== 64 || !WIDE_WINDOWS.includes(window)))
-    {
-        throw new Error(`cork: a window of ${window} bytes, not long mode's 4, 8 or 16 GiB`);
+        throw new Error(`cork: a space of ${space} bytes, not long mode's 4 GiB to 64 GiB`);
     }
     if (tablesAt !== undefined && (tablesAt % PAGE !== 0 || tablesAt < 0))
     {
         throw new Error(`cork: tables at ${tablesAt}, not a page boundary`);
     }
-    if (ramFloor !== undefined && ((bits !== 32 && window !== WINDOW) || ramBase !== 0
+    if (ramFloor !== undefined && ((bits !== 32 && space !== LOW_SPACE) || ramBase !== 0
         || (ramSize & ramSize - 1) !== 0 || (ramFloor & ramFloor - 1) !== 0
         || ramFloor > ramSize || ramFloor < 2 * PAGE))
     {
@@ -353,14 +347,9 @@ export function ownLayout({ ramSize, hashSlots = Tables.HASH_SLOTS, processors =
     const state = stateAt ?? (ramBase === 0 ? LOW_STATE : 0);
     if (bits === 64)
     {
-        if (processors > 1 && window !== WINDOW)
-        {
-            throw new Error('cork: a wide window runs on one executor so far');
-        }
-        return window === WINDOW
-            ? longLayout(state, ramBase, ramSize, hashSlots, tablesAt, ramFloor,
-                processors, far, true)
-            : wideLayout(window, ramSize, hashSlots, codeBase, tablesAt, far);
+        return space === LOW_SPACE
+            ? longLayout(state, ramBase, ramSize, hashSlots, tablesAt, ramFloor, processors, true)
+            : spaceLayout(space, ramSize, hashSlots, codeBase, tablesAt, stateAt, processors);
     }
     const fields = {
         bits: /** @type {32} */ (32),
@@ -444,7 +433,7 @@ export function ownLayout({ ramSize, hashSlots = Tables.HASH_SLOTS, processors =
  * @returns {import('../../../core/src/layers/cpu/engine.js').StateLayout}
  */
 function longLayout(state, ramBase, ramSize, hashSlots, tablesAt, ramFloor, processors = 1,
-    /** @type {number | undefined} */ far = undefined, stackBounds = false)
+    stackBounds = false)
 {
     // The last page of the 4 GiB window is never RAM: translated code finds a
     // store window that crosses 4 GiB by that page's INACCESSIBLE flag alone.
@@ -488,130 +477,73 @@ function longLayout(state, ramBase, ramSize, hashSlots, tablesAt, ramFloor, proc
         ...processors > 1
             ? { processors, processor: 0, interrupt: state + 2048, apic: state + 2052,
                 lockWord: state + 2056, epoch: state + 2060 } : {},
-        // The process's table of far chunks (`FAR`), one for every executor.
-        .../** @type {Record<string, number>} */ (far === undefined ? {} : { far }),
     };
     return { ...fields, id: layoutId(fields) };
 }
 
-/**
- * Far reservations: the space past long mode's 4 GiB window, from `BASE` to
- * `TOP`, which a process's memory does not reach. A reservation that does not
- * fit in the window is placed there, and each 64 KiB chunk of it the program
- * commits is given a frame of the window's RAM: the chunk's entry in the
- * process's table (`layout.far`, a dword a chunk) holds the frame less the
- * chunk's own low half, plus one - zero for a chunk with no frame, so a table
- * no one wrote is all unmapped. An access past 4 GiB adds its entry less one
- * to its address's low half, where it found one, and lands in the frame; the
- * frames of a commit run need not be adjacent, so an access across a chunk's
- * end is the interpreter's unless both entries are the same.
- *
- * The memory's length is what the program holds, not how far its reservations
- * reach: a browser collects without end once a thread holds a memory longer
- * than its limit (4 GiB in Chrome 157), and a 64-bit Unity player reserves
- * 512 MiB at a time, 8 GiB and more of space for megabytes of pages.
- */
-export const FAR = Object.freeze({
-    BASE: 2 ** 32,
-    TOP: 2 ** 36,
-    SHIFT: 16,
-    CHUNK: 2 ** 16,
-    ENTRIES: (2 ** 36 - 2 ** 32) / 2 ** 16,
-    BYTES: (2 ** 36 - 2 ** 32) / 2 ** 16 * 4,
-});
+/** Long mode's address space unless a layout says otherwise: 4 GiB. */
+export const LOW_SPACE = 2 ** 32;
+
+/** The larger spaces a 64-bit process may be given (`spaceLayout`): Cellar's frames reach 64 GiB. */
+export const SPACES = Object.freeze([2 ** 33, 2 ** 34, 2 ** 35, 2 ** 36]);
 
 /**
- * The entry of the far chunk `address` lies in, as the table holds it: the
- * frame less the chunk's low half, plus one, as a dword; zero for none.
+ * Long mode over a space past 4 GiB: the long layout's state block, every guest
+ * address made a place in the memory by the frame table (`mmuAt`, a dword a
+ * 64 KiB frame of the space, Cellar's 4-byte entries: a delta mod 2^32 of the
+ * address's low half), the frame's index from the whole address. The page
+ * flags, a byte per 4 KiB of the space, the pages' code granules, two bytes a
+ * page, the span the stores into code reached (`staleSpan`, quadwords) and the
+ * table lie between the state page and the tables, whose own have room for 4
+ * GiB's; the null frame past the table.
  *
- * @param {number} frame  the frame's address in the window, a multiple of `FAR.CHUNK`
- * @param {number} address  the chunk's far address
- */
-export const farEntry = (frame, address)=>((frame - (address % 2 ** 32)) + 1) >>> 0;
-
-/**
- * Where the far chunk's entry lies in the table, or -1 for an address outside
- * the far space.
- *
- * @param {{ far?: number, window?: number }} layout @param {number} address
- */
-export const farSlot = (layout, address)=>(layout.far === undefined
-    || address < farBase(layout) || address >= FAR.TOP ? -1
-    : layout.far + Math.floor((address - farBase(layout)) / FAR.CHUNK) * 4);
-
-/**
- * Where a layout's far space begins: past its window, 4 GiB in the 4 GiB layout,
- * the window's end over a wide one (whose RAM past 4 GiB is its own).
- *
- * @param {{ window?: number }} layout
- */
-export const farBase = layout=>layout.window ?? WINDOW;
-
-/**
- * The bytes of a layout's table of far chunks: a dword for each chunk from its
- * far base to `FAR.TOP`.
- *
- * @param {{ window?: number }} layout
- */
-export const farBytes = layout=>(FAR.TOP - farBase(layout)) / FAR.CHUNK * 4;
-
-/** Long mode's address space unless a layout says otherwise: 4 GiB, RAM in the one memory. */
-export const WINDOW = 2 ** 32;
-
-/** The larger windows a process may be given (`wideLayout`). */
-export const WIDE_WINDOWS = Object.freeze([2 ** 33, 2 ** 34]);
-
-/**
- * Long mode over a window of 8 or 16 GiB: the long layout's state block, with
- * the guest's RAM in a memory of its own -- a `memory64` memory, the module's
- * second (`ramMemory`), the guest's address 0 at its 0 -- and the state page
- * and tables alone in the first, which translated code keeps addressing with
- * 32 bits. The page flags, a byte per 4 KiB of the window, and the pages' code
- * granules, two bytes per page, lie between the state page and the tables,
- * whose own have room for 4 GiB's; past them, a page holding the span of
- * code the stores since the runtime last looked reached (`staleSpan`), as
- * quadwords. As in 4 GiB, the window's last page is never RAM.
- *
- * The process's code lies in one 4 GiB block of the window, from `codeBase`
+ * The process's code lies in one 4 GiB block of the space, from `codeBase`
  * (a 64-bit image without relocations at 0x140000000 is in the one from
  * 4 GiB): the translator keeps an instruction's address as its offset in the
  * block, 32 bits as in 4 GiB, and the block's start goes into RIP where an
  * address leaves the translated code -- RIP written back, a return address,
- * a RIP-relative operand -- and comes out of a target that enters it.
+ * a RIP-relative operand -- and comes out of a target that enters it. A
+ * process translates two such blocks, each with a runtime of its own, the
+ * second's tables past the first's (`tablesAt`); the page flags, code
+ * granules, stale span and frame table are the space's, one for both.
  *
- * A process translates two such blocks, each with a runtime of its own:
- * the image's, and the one below 4 GiB, where the system's libraries, the
- * heap and a JIT's pages lie (`codeBase` 0). Each keeps its own tables, the
- * second's past the first's (`tablesAt`); the page flags, code granules and
- * stale span are the window's, one for both.
- *
- * @param {number} window @param {number} ramSize @param {number} hashSlots
- * @param {number} codeBase @param {number} [tablesAt]
- * @param {number} [far]  where its table of far chunks lies, past the window (`farBase`)
+ * @param {number} space @param {number} ramSize @param {number} hashSlots
+ * @param {number} codeBase @param {number | undefined} tablesAt
+ * @param {number | undefined} stateAt  a space's own range of frames, 0 where not given
+ * @param {number} processors
  * @returns {import('../../../core/src/layers/cpu/engine.js').StateLayout}
  */
-function wideLayout(window, ramSize, hashSlots, codeBase, tablesAt, far){
-    if (!(ramSize > 0 && ramSize <= window - 4096 && ramSize % 4096 === 0))
+function spaceLayout(space, ramSize, hashSlots, codeBase, tablesAt, stateAt, processors){
+    if (!(ramSize > 0 && ramSize <= space && ramSize % 4096 === 0))
     {
-        throw new RangeError(`cork: ${ramSize} bytes of RAM in a window of ${window}`);
+        throw new RangeError(`cork: ${ramSize} bytes of RAM in a space of ${space}`);
     }
+    const base = stateAt ?? 0;
+    const pages = space / 4096;
+    const mmu = base + PAGE * 2 + pages * 3;
     /** @type {Record<string, any>} */
-    const fields = { ...longLayout(LOW_STATE, 0, 4096, hashSlots), ramSize, window,
-        ramMemory: 1, pageFlags: PAGE, codeRanges: PAGE + window / 4096,
-        staleSpan: PAGE + window / 4096 * 3,
-        tables: tablesAt ?? PAGE * 2 + window / 4096 * 3, codeBase,
-        .../** @type {Record<string, number>} */ (far === undefined ? {} : { far }) };
+    const fields = { ...longLayout(stateAt ?? LOW_STATE, 0, 4096, hashSlots, undefined, undefined,
+        processors, true), ramSize, space, pageFlags: base + PAGE, codeRanges: base + PAGE + pages,
+    staleSpan: base + PAGE + pages * 3, mmu,
+    tables: tablesAt ?? mmu + space / FRAMES_PER_DWORD + PAGE, codeBase,
+    ...stateAt === undefined ? {} : { place: stateAt } };
     delete fields.id;
     return /** @type {any} */ ({ ...fields, id: layoutId(fields) });
 }
 
+/** Bytes of a space a dword of its frame table maps: 64 KiB a frame, 4 bytes an entry. */
+const FRAMES_PER_DWORD = 2 ** 14;
+
 /**
- * The bits of a layout's window: 32 for 4 GiB, 33 or 34 for a wide one. An
- * access reaching `2 ** windowBits` faults (#GP).
+ * The bits of a layout's space: 32 for 4 GiB, 33 to 36 past it. An access
+ * reaching `2 ** spaceBits` faults (#GP).
  *
- * @param {{ window?: number }} layout
+ * @param {{ space?: number }} layout
  */
-export const windowBits = layout=>Math.log2(layout.window ?? WINDOW);
+export const spaceBits = layout=>Math.log2(layout.space ?? LOW_SPACE);
+
+/** Bytes of a layout's frame table: a dword for each 64 KiB of its space. @param {{ space?: number }} layout */
+export const mmuBytes = layout=>(layout.space ?? LOW_SPACE) / FRAMES_PER_DWORD;
 
 /**
  * The room each side of esp a region's stack window may take with the short
@@ -708,12 +640,11 @@ export function wrappedAddress(address, ramSize){
  * pages stay closed: a store faults, a read through the table finds them.
  *
  * @param {WebAssembly.Memory} memory
- * @param {{ tables: number, mmu?: number, ramBase: number, ramSize: number,
- *     ramMemory?: number }} layout
+ * @param {{ tables: number, mmu?: number, ramBase: number, ramSize: number }} layout
  * @param {number} from @param {number} to
  */
 export function mapFramesThrough(memory, layout, from, to){
-    if (layout.ramMemory !== undefined || to <= from)
+    if (to <= from)
     {
         return;
     }
@@ -730,26 +661,21 @@ export function mapFramesThrough(memory, layout, from, to){
  * Where the null frame lies, as an offset from the RAM's start (a frame's
  * place): the 64 KiB-aligned frame in the room past the frame table.
  *
- * @param {{ tables: number, mmu?: number, ramBase: number }} layout
+ * @param {{ tables: number, mmu?: number, ramBase: number, space?: number }} layout
  */
-export const nullFrameOf = layout=>Math.ceil((mmuAt(layout) + Tables.MMU_SIZE - layout.ramBase)
+export const nullFrameOf = layout=>Math.ceil((mmuAt(layout) + mmuBytes(layout) - layout.ramBase)
     / 0x10000) * 0x10000;
 
 /**
  * The frame table made whole (`roadmap/mmu.md`): a frame past the RAM that has
  * no entry yet maps to the null frame with CHECK, so an access there reaches the
- * page flags and faults, not past the memory's end. A wide window's RAM, its
- * own memory, has no table.
+ * page flags and faults, not past the memory's end.
  *
  * @param {WebAssembly.Memory} memory
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  */
 export function closeFramesPastRam(memory, layout){
-    if (layout.ramMemory !== undefined)
-    {
-        return;
-    }
-    const table = new Uint32Array(memory.buffer, mmuAt(layout), Tables.MMU_SIZE / 4);
+    const table = new Uint32Array(memory.buffer, mmuAt(layout), mmuBytes(layout) / 4);
     const nullFrame = nullFrameOf(layout);
     const first = Math.ceil(layout.ramSize / 0x10000);
     for (let frame = first; frame < table.length; frame++)
@@ -762,7 +688,7 @@ export function closeFramesPastRam(memory, layout){
     // The RAM's last frame is followed by none of the RAM.
     markSeams(table, first - 1, first - 1);
     // Their pages closed: a store there faults, not into the null frame.
-    const flags = new Uint8Array(memory.buffer, pageFlagsAt(layout), 1 << 20);
+    const flags = new Uint8Array(memory.buffer, pageFlagsAt(layout), mmuBytes(layout) * 4);
     for (let page = first * 16; page < flags.length; page++)
     {
         flags[page] |= INACCESSIBLE_PAGE;
@@ -772,17 +698,13 @@ export function closeFramesPastRam(memory, layout){
 /**
  * The delta the frame table holds for the frame of guest address `address`:
  * where a host or the translator reads guest bytes in the memory, `ramBase +
- * address + delta`. A wide window's RAM is a memory of its own, with no table.
+ * address + delta` (mod 2^32: Cellar's 4-byte entries).
  *
  * @param {Uint8Array | DataView} memory  a view of the whole memory
- * @param {{ tables: number, mmu?: number, ramMemory?: number }} layout @param {number} address
+ * @param {{ tables: number, mmu?: number, space?: number }} layout @param {number} address
  */
 export function frameDelta(memory, layout, address){
-    if (layout.ramMemory !== undefined)
-    {
-        return 0;
-    }
-    const at = mmuAt(layout) + (address >>> Tables.MMU_SHIFT) * 4;
+    const at = mmuAt(layout) + Math.floor(address / 0x10000) * 4;
     const view = memory instanceof DataView ? memory
         : new DataView(memory.buffer, memory.byteOffset, memory.byteLength);
     return at + 4 <= view.byteLength ? deltaOf(view.getUint32(at, true)) : 0;
@@ -913,7 +835,7 @@ export function executorLayout(layout, base, index = 1){
  * @returns {import('../../../core/src/layers/cpu/engine.js').StateLayout}
  */
 export function sharedLayout(layout){
-    if (layout.pageFlags !== undefined && layout.window === undefined)
+    if (layout.pageFlags !== undefined && layout.space === undefined)
     {
         throw new Error('layout: the shared layout is made from the first executor\'s');
     }
@@ -941,8 +863,8 @@ export function sharedLayout(layout){
 }
 
 /** The fields an executor's layout names in its process's range, past the state fields. */
-const RANGE_FIELDS = Object.freeze(['tables', 'wrap', 'lockWord', 'far', 'pageFlags',
-    'codeRanges', 'used', 'mmu']);
+const RANGE_FIELDS = Object.freeze(['tables', 'wrap', 'lockWord', 'pageFlags', 'codeRanges',
+    'staleSpan', 'used', 'mmu']);
 
 /**
  * The layout a process's translations are made for: `layout` with its process's range
@@ -1017,10 +939,6 @@ export function layoutId(fields){
  * @param {number} bytes  the tables' and what lies past them
  */
 export function pagesFor(layout, bytes){
-    if (layout.ramMemory !== undefined)
-    {
-        return Math.ceil((layout.tables + bytes) / PAGE);
-    }
     // A growing memory starts holding its floor's RAM and the slack past it.
     const floor = layout.ramFloor === undefined ? 0 : layout.ramFloor + WRAP_SLACK;
     return Math.ceil(Math.max(layout.tables + bytes, floor) / PAGE);

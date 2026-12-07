@@ -58,12 +58,12 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [ramFloor]   A growing memory's (cork's `ownLayout`): the RAM it always
  *     holds; translated code wraps an untested read by the mask in its `wrap` word.
  * @property {number} [wrap]       Where that mask lies: the RAM the memory holds now, less one.
- * @property {number} [window]     Long mode's address space when larger than 4 GiB: 8 or 16 GiB.
- * @property {number} [ramMemory]  Cork's own, with `window`: the module's memory that holds guest
- *     RAM, a `memory64` one (1), its address 0 the guest's; the state and tables stay in memory 0.
- * @property {number} [codeBase]  Cork's own, with `window`: the 4 GiB block the process's code
+ * @property {number} [space]      Long mode's address space when larger than 4 GiB: a power of
+ *     two to 64 GiB, every access through the frame table, a frame's index from the whole address.
+ * @property {number} [mmu]  Where the frame table lies, a dword a 64 KiB frame of the space.
+ * @property {number} [codeBase]  Cork's own, with `space`: the 4 GiB block the process's code
  *     lies in; the translator's instruction addresses are offsets in it.
- * @property {number} [staleSpan]  Cork's own, with `window`: the span the stores into code reached
+ * @property {number} [staleSpan]  Cork's own, with `space`: the span the stores into code reached
  *     since the runtime last looked, as two quadwords (the first byte complemented, one past the
  *     last), in place of the tables' 32-bit one.
  * @property {number} [hashShift]  The entry hash's slot is `(eip * 0x9e3779b1) >>> hashShift`
@@ -120,8 +120,6 @@ export function engineContractProblem(engineModule, url){
  *     access no host atomic spans (across two aligned quadwords, `cmpxchg16b`).
  * @property {number} [epoch]  Cork's own, beside `lockWord`, each executor's: an i32 its host
  *     counts up as a slice begins and as it ends, odd inside one (`quiet.js`).
- * @property {number} [far]  Cork's own, long mode's 4 GiB layout only: where the process's table
- *     of far chunks lies (cork's `FAR`), a dword for each 64 KiB chunk past 4 GiB.
  * @property {boolean} [shared]  Cork's own: the process's shared layout (`sharedLayout`), whose
  *     state fields and tables are offsets from bases each instance is given.
  * @property {number} [place]  Cork's own: where the process's own range begins (`ownLayout`'s
@@ -137,8 +135,6 @@ export function engineContractProblem(engineModule, url){
  *
  * @typedef {Object} EngineEnv
  * @property {WebAssembly.Memory} memory  The layer's memory.
- * @property {WebAssembly.Memory} [ram]  Cork's own: a wide window's RAM, its own `memory64` memory
- *     (`StateLayout.ramMemory`).
  * @property {StateLayout} layout
  * @property {StateLayout} [sharedLayout]  Cork's own: the process's shared layout
  *     (`sharedLayout`), translations are made for where it has several executors -- the same
@@ -394,7 +390,7 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [yieldChunk]  `createMachine` alone (cork's machine for its tests): the
  *     instructions translated code runs at a time. Default 2^24.
  * @property {number} [sliceMs]  How long a slice that has interpreted may take. Default 8.
- * @property {boolean} [lowBlock]  The core's host over a wide window whose code block lies
+ * @property {boolean} [lowBlock]  The core's host over a space whose code block lies
  *     past 4 GiB: the block below it translated by a runtime of its own; false leaves its code
  *     to the interpreter tier. Default true.
  * @property {'host' | 'virtual'} [clock]  The clock the cork host and its translator take
@@ -531,7 +527,7 @@ export function engineContractProblem(engineModule, url){
  * @property {number} vector   For `fault`: 0 (#DE), 6 (#UD), 3 (int 3), 13 (page flag);
  *                             `int n` reports n.
  * @property {number} [staleAt]   The span of code the run's stores reached, in the window,
- * @property {number} [staleSize] its size 0 for none: a wide window's other code block's
+ * @property {number} [staleSize] its size 0 for none: a space's other code block's
  *                             runtime is told of it (cork-host's `twoBlockRuntime`).
  */
 

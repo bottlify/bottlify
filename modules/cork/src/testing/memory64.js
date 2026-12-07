@@ -5,7 +5,7 @@
  */
 
 /**
- * Test support: memory64 in node, for the tests of the wide windows. An
+ * Test support: memory64 in node, for the tests of big memories. An
  * engine that validates a module declaring a 64-bit memory is left as it is
  * (node 22.22 already, any V8 from 13 on); one that does not is given
  * `--experimental-wasm-memory64`, the flag an earlier V8 kept it behind and
@@ -27,7 +27,7 @@ export function allowMemory64(){
 }
 
 /**
- * A test that makes a big memory - a wide window's memory64, long mode's 4 GiB
+ * A test that makes a big memory - a memory64, long mode's 4 GiB
  * (`testing/long-machine.js`) - run as node:test's function: where the machine
  * gives no memory for it (another job holding the address space, a limit on
  * virtual memory), it is skipped saying it measured nothing, instead of failing

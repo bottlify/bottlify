@@ -16,7 +16,7 @@
 
 import { TIER_SLOT } from '../emit/region.js';
 import { MODE_64 } from '../decode/decoder.js';
-import { features as probeFeatures, wideLanes } from '../wasm/features.js';
+import { features as probeFeatures } from '../wasm/features.js';
 import { Body, ModuleBuilder, RANGE_IMPORT, ValType } from '../wasm/encoder.js';
 import { widthOf } from '../emit/width.js';
 import { SHARED_MAX_PAGES } from '../wasm/shared-import.js';
@@ -57,17 +57,12 @@ function noTierEntry(){
  *
  * @param {EngineEnv & { features?: ReturnType<typeof probeFeatures> }} env
  */
-export function baseState({ memory, ram, layout, sharedLayout = undefined, config = {},
+export function baseState({ memory, layout, sharedLayout = undefined, config = {},
     read, readBytes, imports, features, now: nowMs = ()=>performance.now() })
 {
-    // The memory holding guest RAM: a wide window's own (`ramMemory`), else the one memory.
-    if ((layout.ramMemory !== undefined) !== (ram !== undefined))
-    {
-        throw new Error('cork: a wide window\'s RAM is its own memory, given with it');
-    }
-    const ramOf = ram ?? memory;
+    const ramOf = memory;
     // A code block's (`codeBase`): the translator's addresses are offsets in it, the host's,
-    // its bytes' and the page table's the window's.
+    // its bytes' and the page table's the space's.
     const codeBase = layout.codeBase ?? 0;
     if (codeBase !== 0)
     {
@@ -90,8 +85,8 @@ export function baseState({ memory, ram, layout, sharedLayout = undefined, confi
         coldReach: settings.coldReach,
         // Long mode's code formed as long mode's, the shared emitter's own cuts in it.
         ...layout.bits === 64 ? { mode: MODE_64 } : {},
-        // A wide window's import slots are not checked as a call through one runs.
-        ...layout.window !== undefined ? { slotHelpers: false } : {},
+        // A space's import slots past 4 GiB are not checked as a call through one runs.
+        ...layout.space !== undefined ? { slotHelpers: false } : {},
         // The dictionary's functions formed as what they do (`emit/crt.js`), or
         // none; a list of entries in place of the dictionary is a test's.
         ...settings.helpers === true || settings.helpers === undefined
@@ -110,10 +105,7 @@ export function baseState({ memory, ram, layout, sharedLayout = undefined, confi
             + ` at ${layout.tables} + ${tablesSize(layout)}`);
     }
     closeFramesPastRam(memory, layout);
-    // A wide window's lane accesses as they are where the engine reads them past 4 GiB.
-    const given = features ?? probeFeatures();
-    const probed = ram === undefined || given.wideLanes !== undefined ? given
-        : { ...given, wideLanes: wideLanes(ram) };
+    const probed = features ?? probeFeatures();
     // An arm64 host is known by its default NaN, whatever NaN the emitter makes for it.
     const found = probed.defaultNaNNegative || settings.exactNaN === true ? probed
         : { ...probed, defaultNaNNegative: true, armHost: true };
@@ -198,8 +190,8 @@ export function baseState({ memory, ram, layout, sharedLayout = undefined, confi
         if (typeof layout.ramSize !== 'number' || address < 0
             || codeBase + end > layout.ramSize
             // Past a frame's end the next frame may lie anywhere: `read` answers it.
-            || (codeBase + address) >>> Tables.MMU_SHIFT
-                !== (codeBase + end - 1) >>> Tables.MMU_SHIFT)
+            || Math.floor((codeBase + address) / 0x10000)
+                !== Math.floor((codeBase + end - 1) / 0x10000))
         {
             return null;
         }
@@ -229,7 +221,7 @@ export function baseState({ memory, ram, layout, sharedLayout = undefined, confi
      * the other runtimes of its thread handed it, or null where none would take
      * them (`sharedStoreOf`). */
     const sharesStore = sharedStoreOf(settings.store ?? null);
-    return { memory, ram, layout, sharedLayout, config, imports, features, nowMs, ramOf, codeBase,
+    return { memory, layout, sharedLayout, config, imports, features, nowMs, ramOf, codeBase,
         read, readBytes, settings, cacheVersion, clock, formOptions, formHere, leaveOut, found,
         emitLayout, rangeParam, baseGlobals, sharedMemory, codeShared, pages, codePages,
         table, resumable, entries, view, guestBytes, counterWord, profiling, transfersCounted,

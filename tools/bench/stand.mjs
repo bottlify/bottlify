@@ -10,9 +10,11 @@
  * to `expected.json` and their time per arm.
  *
  *     node tools/bench/stand.mjs [--roots A,B] [--bits 32|64|both] [--only a,b]
- *         [--warm N] [--rounds N] [--window MS] [--work] [--write] [--json]
+ *         [--warm N] [--rounds N] [--window MS] [--space GIB] [--work] [--write] [--json]
  *
  *   --roots   checkouts to compare (default this one); the first is the base
+ *   --space   the last checkout's 64-bit workloads in a space of so many GiB (cork's
+ *             `spaceLayout`), its frames Cellar's over one run's memory
  *   --work    the work alone, no time: what a gate runs (exit 1 on a difference)
  *   --write   record the last arm's work (the newest checkout) as `expected.json`, once
  *             for each translator settings a browser asks (none, an iPhone's)
@@ -22,6 +24,7 @@
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createMemory } from '@bottlify/cellar';
 import { geomean, recordFor, runStand } from './stand.js';
 import { withoutFaultingTailCalls } from '../../modules/core/src/tail-calls.js';
 
@@ -42,9 +45,12 @@ async function armOf(root){
         join(root, 'modules/core/src/layers/cpu/internal/cork-host.js')).href);
     const engine = await import(pathToFileURL(join(root, 'modules/cork/src/index.js')).href);
     const account = join(root, 'modules/core/src/layers/cache/account.js');
-    const createRunAccount = existsSync(account)
+    const made = existsSync(account)
         ? (await import(pathToFileURL(account).href)).createRunAccount : undefined;
-    return { createCorkHost, createRunAccount, engine, label: root };
+    // The run's memory its accounts lie in, and a space's frames are pages of.
+    const run = await createMemory({ memory: { hot: 2 ** 31 } });
+    return { createCorkHost, createRunAccount: made && (()=>made(run)), engine, label: root,
+        run };
 }
 
 /** The workloads of the first checkout, by width. @param {string} root */
@@ -63,7 +69,13 @@ const warm = Number(option('warm', String(recorded.warm)));
 const SETTINGS = [{}, withoutFaultingTailCalls({ cork: { config: {} } }, true).cork.config];
 /** What a run asks of the translator: nothing of the page's (`withoutFaultingTailCalls` only where asked). */
 const cork = {};
+const space = Number(option('space', '0'));
 const arms = (await Promise.all(roots.map(armOf))).map(arm=>({ ...arm, cork }));
+if (space > 0)
+{
+    // Every host of the arm takes its frames and tables from its run's memory.
+    arms[arms.length - 1].space = space;
+}
 const workloads = workloadsOf(roots[0]);
 
 /** @param {any} row */

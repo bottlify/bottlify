@@ -516,7 +516,7 @@ export function createWriter({ place = null, unplaced = ()=>{}, strings: most = 
         u32: emit32,
         /**
          * A guest address, whole as two dwords: a 64-bit process's memory,
-         * shared memory in a wide window too, lies past 4 GiB.
+         * shared memory in a space too, lies past 4 GiB.
          *
          * @param {number} address
          */

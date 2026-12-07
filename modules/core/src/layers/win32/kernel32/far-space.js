@@ -5,29 +5,22 @@
  */
 
 /**
- * Reservations past 4 GiB in a 64-bit process whose memory is the 4 GiB
- * window (the memory layer's `farSpace`): VirtualAlloc's reservations that the
- * window should not hold, or cannot, and their commits, decommits, releases,
- * protections and queries.
+ * Reservations past what a process's arena holds (the memory layer's `farSpace`):
+ * VirtualAlloc's reservations there, and their commits, decommits, releases,
+ * protections and queries, whose addresses the arena's 32-bit bookkeeping does
+ * not take.
  *
- * A 64-bit Unity player reserves 512 MiB at a time and commits a megabyte of
- * each: 8 GiB and more of space for megabytes of pages. A memory that long is
- * collected without end by a browser that counts it against a thread's limit,
- * so the space is the far one, which no memory holds: each 64 KiB chunk of it
- * with a page committed is given a frame of the window's arena, and the
- * process's table of far chunks (the cpu layer's) sends an access there.
- * Everything else about a reservation - which pages are committed, their
- * protections - is kept here by page, and the pages of a frame are opened and
- * closed as the far pages they stand for are.
+ * A 64-bit space's past 4 GiB (`direct`): each 64 KiB chunk its own frame of the
+ * space, backed as a page of it is first committed. A 64-bit Unity player
+ * reserves 512 MiB at a time and commits a megabyte of each: 8 GiB and more of
+ * space for megabytes of pages, which the space holds as frames only where they
+ * are committed.
  *
- * A wide window's RAM past 4 GiB is a far space too, whose chunks below its
- * `direct` line are their own frames: no table, the memory holds them where
- * they are. What a 64-bit program needs past what 4 GiB holds is placed there,
- * found, committed, protected and queried by the same code.
- *
- * So is a 32-bit process's space past its RAM (`mapped`): the frame table sends
- * each chunk to its frame, and the page flags are the space's own pages', the
- * frame's staying closed while the chunk has it.
+ * A 32-bit process's space past its RAM (`mapped`): each chunk with a page
+ * committed is given a frame of the arena, the frame table sending the chunk
+ * there, the page flags the space's own pages', the frame's staying closed while
+ * the chunk has it. Everything else about a reservation - which pages are
+ * committed, their protections - is kept here by page.
  */
 
 /** Allocation states and types, as MEMORY_BASIC_INFORMATION has them. */
@@ -52,25 +45,22 @@ const FAR_FRAME = 'far frame';
 
 /**
  * @param {{ space: { base: number, top: number, chunk: number, direct?: number,
- *         table?: number, mapped?: boolean },
+ *         mapped?: boolean },
  *     allocator: { allocate: (bytes: number, options?: { alignment?: number, owner?: any })
  *         => number, free: (address: number) => void },
  *     mapFar: (address: number, frame: number) => void,
  *     afterQuiet?: (work: () => void) => void,
  *     room: (from: number, to: number) => boolean,
- *     charge?: (bytes: number) => boolean,
  *     inTheWay?: (from: number, to: number) => number,
  *     held?: (base: number, span: number, held: boolean) => void,
  *     fill: (address: number, value: number, length: number) => void,
  *     pageAccess?: (address: number, length: number, open: boolean) => boolean }} host
- *     `table`: where the table's chunks begin past a wide window, its last 64 KiB from
- *     `direct` on no one's; `mapped`: the space's pages carry their own flags;
- *     `room` makes the guest's memory hold a frame and charges it, false where
- *     the machine has no room; `charge` takes a chunk of its own frame (below `direct`)
- *     from the machine's memory, false where it has no room; `inTheWay` is the end of
- *     what else the process has in [from, to) (an image), or 0; `held` says a
- *     reservation of the direct part made or released, for the process's map of its space;
- *     `afterQuiet` runs work once no executor holds a delta of a frame taken from the table
+ *     `direct`: below it each chunk is its own frame; `mapped`: the space's pages carry
+ *     their own flags; `room` makes the guest's memory hold a frame and charges it,
+ *     false where the machine has no room; `inTheWay` is the end of what else the
+ *     process has in [from, to) (an image), or 0; `held` says a reservation of the
+ *     direct part made or released, for the process's map of its space; `afterQuiet`
+ *     runs work once no executor holds a delta of a frame taken from the table
  */
 export function createFarSpace(host){
     const { space, allocator } = host;
@@ -78,15 +68,13 @@ export function createFarSpace(host){
     const direct = space.direct ?? space.base;
     /**
      * The end of what lies in [from, to) that is no reservation's: what the
-     * process has in its direct part itself (an image), or the space between a
-     * wide window's RAM and the table's first chunk; 0 for none. Past the window
-     * the far space is all its own.
+     * process has in its direct part itself (an image); 0 for none.
      *
      * @param {number} from @param {number} to
      */
-    const inTheWay = (from, to)=>(space.table !== undefined && direct < to && space.table > from
-        ? space.table : from < direct ? host.inTheWay?.(from, Math.min(to, direct)) ?? 0 : 0);
-    /** Chunks of their own frames ever charged: given once, the tab's for good. @type {Set<number>} */
+    const inTheWay = (from, to)=>(from < direct ? host.inTheWay?.(from, Math.min(to, direct)) ?? 0
+        : 0);
+    /** Chunks of their own frames ever backed: kept backed until the space ends. @type {Set<number>} */
     const charged = new Set();
     // Nothing of the direct part reads as committed before it is.
     if (direct > space.base)
@@ -196,7 +184,7 @@ export function createFarSpace(host){
                 }
                 at = Math.max(at, Math.ceil((other.base + other.span) / GRANULE) * GRANULE);
             }
-            // Past what the process has there of its own (a wide window's image),
+            // Past what the process has there of its own (an image),
             // and past any reservation that then lies in the way.
             for (let end = inTheWay(at, at + span); end > 0; end = inTheWay(at, at + span))
             {
@@ -254,11 +242,11 @@ export function createFarSpace(host){
                 const address = reservation.base + index * chunk;
                 if (address < direct)
                 {
-                    if (!charged.has(address) && host.charge?.(chunk) === false)
+                    if (!charged.has(address) && !host.room(address, address + chunk))
                     {
                         return false;
                     }
-                    // Fresh RAM reads as zero already; one given before is zeroed.
+                    // A frame just backed reads as zero already; one given before is zeroed.
                     if (charged.has(address))
                     {
                         host.fill(address, 0, chunk);

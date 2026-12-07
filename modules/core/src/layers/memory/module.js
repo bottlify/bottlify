@@ -63,7 +63,7 @@ const pointerWide = bytes=>{
 
 /**
  * Whether `bytes` at `address` lie inside a shared view of the RAM: an address
- * past it - a wide window's past 4 GiB, where the view may not reach - goes by
+ * past it - a space's past 4 GiB, where the view may not reach - goes by
  * the accessors, never by an index that `>>>` wrapped onto another word.
  *
  * @param {Int32Array | BigInt64Array} view @param {number} address @param {number} bytes
@@ -390,13 +390,14 @@ export function createMemoryModule(){
                  */
                 holdPages: (address, length, until)=>live() && holds.hold(address, length, until),
                 /**
-                 * Where the process may reserve past its RAM (the cpu layer's far
-                 * chunks; a 32-bit process's through its frame table), and the chunk
-                 * a frame stands for: each chunk there the program commits is given
-                 * a frame of the window (`mapFar`). Null where it may not.
+                 * Where the process may reserve past its arena, and the chunk a frame
+                 * stands for: a 64-bit space's past 4 GiB, each chunk its own frame
+                 * (`direct`), or a 32-bit process's past its RAM, each chunk the
+                 * program commits given a frame of the RAM (`mapFar`). Null where it
+                 * may not.
                  *
                  * @returns {{ base: number, top: number, chunk: number, direct?: number,
-                 *     table?: number, mapped?: boolean } | null}
+                 *     mapped?: boolean } | null}
                  */
                 farSpace: ()=>(live() ? /** @type {any} */ (cpu).farSpace() : null),
                 /**

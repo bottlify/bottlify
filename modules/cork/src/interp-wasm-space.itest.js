@@ -5,15 +5,15 @@
  */
 
 /**
- * The interpreter tier in wasm over a wide window (`interp-wasm.c` built with
- * LONG and WIDE, the guest's RAM its second memory), judged by `interp64.js`
- * over the same window: the hardware corpus, calls and switches, seeded
+ * The interpreter tier in wasm over a space past 4 GiB (`interp-wasm.c` built
+ * with LONG and SPACE, every address through the space's frame table), judged
+ * by `interp64.js` over the same space: the hardware corpus, calls and switches, seeded
  * programs and loops, strings and stacks, run on the tier alone -- no
  * translator, `interp64.js` taking only the instructions the tier leaves --
  * with the data and the code where a 4 GiB layout has them, with the data
  * past 4 GiB, and with both there, in the code block from 4 GiB. Everything a
  * program can see is compared (`long-machine.js`'s `compare`). And directed
- * cases for what the window changes in how a run ends: an address is a
+ * cases for what the space changes in how a run ends: an address is a
  * quadword whole, and the hash, the hot counts and the ring know code by its
  * offset in the code block.
  */
@@ -24,16 +24,15 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { interpret64 } from './interp64.js';
 import { HOT_SLOTS, WasmExit } from './interp-wasm.js';
-import { SOURCE_SHA256 } from './interp-wasm-wide.bytes.js';
-import { Tables } from './runtime/layout.js';
-import { createPageTable } from './runtime/pages.js';
+import { SOURCE_SHA256 } from './interp-wasm-space.bytes.js';
+import { Tables, codeRangesAt, pageFlagsAt } from './runtime/layout.js';
+import { PageFlag, createPageTable } from './runtime/pages.js';
 import {
     CALLS, CORPUS, FAR_SWITCH, HOISTED_SWITCHES, MASKED_SWITCHES, SWITCHES, compare, load,
     loopCases, machine, nested, pool, program,
 } from './testing/long-machine.js';
-import { ifRoom } from './testing/memory64.js';
 
-const WINDOW = 2 ** 33;
+const SPACE = 2 ** 33;
 /** Where the areas lie: as in 4 GiB, the data past it, and both there (an image at
  * 0x140000000). */
 const PLACES = [{ high: 0, codeHigh: 0 }, { high: 2 ** 32, codeHigh: 0 },
@@ -84,7 +83,7 @@ const tierAlone = (memory, layout, tier)=>{
  */
 function judged(cases, budget, place){
     const { failures, exits, stats } = compare(cases, { budget, tiered: true,
-        makeRunner: tierAlone, window: WINDOW, ...place });
+        makeRunner: tierAlone, space: SPACE, ...place });
     assert.deepEqual(failures.slice(0, 20), [],
         `${JSON.stringify(place)}, budget ${budget}: ${failures.length} differences`);
     return { exits, stats: /** @type {{ tier: number, handed: number }} */ (stats) };
@@ -101,7 +100,7 @@ for (const place of PLACES)
 {
     const where = `data ${place.high / 2 ** 30} GiB and code ${place.codeHigh / 2 ** 30} GiB`
         + ' past their places';
-    test(`the corpus on the tier over a wide window as on interp64.js: ${where}`, ifRoom(()=>{
+    test(`the corpus on the tier over a space as on interp64.js: ${where}`, ()=>{
         for (const budget of [7, 100000])
         {
             const { exits, stats } = judged(CORPUS.cases, budget, place);
@@ -111,9 +110,9 @@ for (const place of PLACES)
             assert.ok(stats.tier > CORPUS.cases.length * 3 && stats.handed * 100 < stats.tier,
                 JSON.stringify(stats));
         }
-    }));
+    });
 
-    test(`calls, switches, loops and seeded programs on the tier: ${where}`, ifRoom(()=>{
+    test(`calls, switches, loops and seeded programs on the tier: ${where}`, ()=>{
         const instructions = pool();
         const programs = [
             ...[...Object.entries(CALLS), ['switches', SWITCHES], ['hoisted', HOISTED_SWITCHES],
@@ -131,11 +130,11 @@ for (const place of PLACES)
             const { stats } = judged(programs, budget, place);
             assert.ok(stats.tier > stats.handed * 4, JSON.stringify(stats));
         }
-    }));
+    });
 }
 
-test('strings, a pop into memory and a stack across a 4 GiB line of the window on the tier',
-    ifRoom(()=>{
+test('strings, a pop into memory and a stack across a 4 GiB line of the space on the tier',
+    ()=>{
         // movsq; movsb; stosd; lodsw; cmpsb; scasb - mov ecx, 5; rep movsb - a page's
         // rep stosq and rep movsb done at once - push rax; pop [rdi].
         const strings = ['48a5a4ab66ada6ae', 'b905000000f3a4', 'b900010000f348ab',
@@ -162,7 +161,7 @@ test('strings, a pop into memory and a stack across a 4 GiB line of the window o
             assert.equal(exits, stacks.length);
             assert.equal(stats.handed, 0);
         }
-    }));
+    });
 
 /**
  * A machine with `code` in the code area, 4 GiB past its place, the data there
@@ -171,7 +170,7 @@ test('strings, a pop into memory and a stack across a 4 GiB line of the window o
  * @param {number[]} code @param {Record<number, bigint>} [regs]
  */
 function directed(code, regs = {}){
-    const m = machine({ window: WINDOW, high: 2 ** 32, codeHigh: 2 ** 32, tiered: true,
+    const m = machine({ space: SPACE, high: 2 ** 32, codeHigh: 2 ** 32, tiered: true,
         makeRunner: tierAlone });
     const registers = Array.from({ length: 16 }, (_, i)=>(regs[i] ?? 0n).toString(16));
     registers[4] = (CORPUS.dataAt + 0x1f00).toString(16);
@@ -186,11 +185,10 @@ function directed(code, regs = {}){
 const CODE = CORPUS.codeAt + 2 ** 32;
 const DATA = CORPUS.dataAt + 2 ** 32;
 
-test('an address is a quadword whole: what 4 GiB wraps or faults is read where it is', ifRoom(()=>{
+test('an address is a quadword whole: what 4 GiB wraps or faults is read where it is', ()=>{
     // mov rcx, [rax]; hlt -- rax in the data past 4 GiB; its low half alone is closed.
     const m = directed([0x48, 0x8b, 0x08, 0xf4], { 0: BigInt(DATA + 0x100) });
-    const ram = new DataView(/** @type {WebAssembly.Memory} */ (m.ram).buffer);
-    ram.setBigUint64(DATA + 0x100, 0x1122334455667788n, true);
+    m.view.setBigUint64(/** @type {number} */ (m.place(DATA + 0x100)), 0x1122334455667788n, true);
     assert.equal(m.tier.run(100), WasmExit.HALT);
     assert.equal(m.reg(1), 0x1122334455667788n);
     assert.equal(m.rip(), CODE + 4);
@@ -200,29 +198,32 @@ test('an address is a quadword whole: what 4 GiB wraps or faults is read where i
     assert.equal(low.tier.run(100), WasmExit.FAULT);
     assert.equal(low.tier.exitValue(), 13);
     assert.equal(low.rip(), CODE);
-    // A quadword that crosses the window's end, and code past it.
-    const crossing = directed([0x48, 0x8b, 0x08, 0xf4], { 0: BigInt(WINDOW - 4) });
+    // A quadword that crosses the space's end, and code past it.
+    const crossing = directed([0x48, 0x8b, 0x08, 0xf4], { 0: BigInt(SPACE - 4) });
     assert.equal(crossing.tier.run(100), WasmExit.FAULT);
-    const jump = directed([0xff, 0xe0], { 0: BigInt(WINDOW + CORPUS.codeAt) });
+    const jump = directed([0xff, 0xe0], { 0: BigInt(SPACE + CORPUS.codeAt) });
     assert.equal(jump.tier.run(100), WasmExit.UNSUPPORTED);
-    assert.equal(jump.rip(), WINDOW + CORPUS.codeAt);
+    assert.equal(jump.rip(), SPACE + CORPUS.codeAt);
     // add qword [rip + 1], 1; hlt; then the quadword: RIP-relative from the whole RIP.
     const add = directed([0x48, 0x83, 0x05, 1, 0, 0, 0, 0x01, 0xf4, 41, 0, 0, 0, 0, 0, 0, 0]);
     assert.equal(add.tier.run(100), WasmExit.HALT);
-    assert.equal(new DataView(/** @type {WebAssembly.Memory} */ (add.ram).buffer)
-        .getBigUint64(CODE + 9, true), 42n);
+    assert.equal(add.view.getBigUint64(/** @type {number} */ (add.place(CODE + 9)), true), 42n);
     // movss xmm0, [rip + 1]; hlt; then the dword: the same in a helper, which takes
     // the instruction's place from where its bytes were fetched.
     const movss = directed([0xf3, 0x0f, 0x10, 0x05, 1, 0, 0, 0, 0xf4, 0x78, 0x56, 0x34, 0x12]);
     assert.equal(movss.tier.run(100), WasmExit.HALT);
     assert.equal(movss.view.getUint32(movss.layout.xmm, true), 0x12345678);
-}));
+});
 
-test('a store into translated code past 4 GiB names the whole address it landed at', ifRoom(()=>{
+test('a store into translated code past 4 GiB names the whole address it landed at', ()=>{
     // mov [rbx+8], rax; mov [rbx+0x40], rax; hlt -- the page's code is at 0x40..0x5f.
     const m = directed([0x48, 0x89, 0x43, 0x08, 0x48, 0x89, 0x43, 0x40, 0xf4],
         { 3: BigInt(DATA) });
-    createPageTable(m.memory, m.layout).markCode(DATA + 0x40, 0x20);
+    // Marked as a runtime marks it (`PageTable.markCode`): a second page table would close
+    // the pages past the RAM the machine opened.
+    const page = DATA / 4096;
+    m.view.setUint8(pageFlagsAt(m.layout) + page, PageFlag.HAS_CODE);
+    m.view.setUint16(codeRangesAt(m.layout) + page * 2, 0x0302, true);
     assert.equal(m.tier.run(100), WasmExit.CODE_WRITE);
     assert.equal(m.tier.retired(), 2);
     assert.equal(m.tier.exitValue(), DATA + 0x40);
@@ -231,9 +232,9 @@ test('a store into translated code past 4 GiB names the whole address it landed 
     // What the next run leaves by is its own: a halt's value has no high half.
     assert.equal(m.tier.run(100), WasmExit.HALT);
     assert.ok(m.tier.exitValue() < 2 ** 32);
-}));
+});
 
-test('a jump\'s target in the code block is counted and found by its offset there', ifRoom(()=>{
+test('a jump\'s target in the code block is counted and found by its offset there', ()=>{
     // mov ecx, 40; L: dec rcx; jnz L; hlt
     const m = directed([0xb9, 40, 0, 0, 0, 0x48, 0xff, 0xc9, 0x75, 0xfb, 0xf4]);
     /** @type {number[]} */
@@ -269,7 +270,7 @@ test('a jump\'s target in the code block is counted and found by its offset ther
     assert.equal(entry.tier.run(100), WasmExit.ENTRY);
     assert.equal(entry.rip(), CODE + 4);
     // The entry translated code calls: the same from the start, the jump retired; a
-    // start past the window is no tier's.
+    // start past the space is no tier's.
     const enter = entry.tier.entry();
     entry.view.setBigUint64(entry.layout.eip, BigInt(CODE), true);
     lukewarm();
@@ -277,13 +278,14 @@ test('a jump\'s target in the code block is counted and found by its offset ther
     assert.equal(enter(1000), WasmExit.ENTRY | 1 << 8);
     assert.equal(entry.rip(), CODE + 4);
     assert.equal(entry.view.getUint32(entry.layout.counter, true), 101);
-    entry.view.setBigUint64(entry.layout.eip, BigInt(WINDOW + CORPUS.codeAt), true);
+    entry.view.setBigUint64(entry.layout.eip, BigInt(SPACE + CORPUS.codeAt), true);
     assert.equal(enter(1000), 0);
     // The same code 4 GiB below the block is not the block's: no entry is found for
     // it, nor is it counted.
     const below = directed([0xeb, 0x02, 0x90, 0x90, 0xb8, 3, 0, 0, 0, 0xf4]);
-    const lowCode = new Uint8Array(/** @type {WebAssembly.Memory} */ (below.ram).buffer);
-    lowCode.copyWithin(CORPUS.dataAt, CODE, CODE + 16);
+    const lowCode = new Uint8Array(below.memory.buffer);
+    const codePlace = /** @type {number} */ (below.place(CODE));
+    lowCode.copyWithin(CORPUS.dataAt, codePlace, codePlace + 16);
     below.view.setUint32(below.layout.tables + Tables.HASH
         + (Math.imul(CORPUS.dataAt + 4, 0x9e3779b1) >>> (below.layout.hashShift ?? 16))
         * Tables.HASH_SLOT, CORPUS.dataAt + 4, true);
@@ -293,4 +295,4 @@ test('a jump\'s target in the code block is counted and found by its offset ther
     assert.equal(below.tier.run(100), WasmExit.HALT);
     assert.equal(below.reg(0), 3n);
     assert.ok(below.tier.hotCounts.every(count=>count === 0));
-}));
+});

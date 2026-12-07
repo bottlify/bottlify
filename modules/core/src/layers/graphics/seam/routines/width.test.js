@@ -84,8 +84,8 @@ test('the i386 width keeps a 32-bit routine as it was', ()=>{
 });
 
 test('GetRenderState at 64 bits writes through a pointer past 4 GiB, not its low half', ifRoom(()=>{
-    // On the interpreter: the translator's wide window has its own gate.
-    const m = world({ window: 2 ** 33, config: { translate: false } });
+    // On the interpreter: the translator's space past 4 GiB has its own gate.
+    const m = world({ space: 2 ** 33, config: { translate: false } });
     run(m, [BigInt(THIS), argumentOf(7, 1), BigInt(HIGH_64 + OUT)]);
     assert.equal(m.rip(), RETURN + 1);
     assert.deepEqual([...m.read(HIGH_64 + OUT, 4)], [0x34, 0x12, 0, 0]);
