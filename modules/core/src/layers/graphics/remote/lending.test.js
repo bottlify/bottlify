@@ -64,7 +64,6 @@ test('a lend claimed before the played side reads it is read as it was at the le
     ram.set([9, 9, 9, 9], 0x100);
     assert.deepEqual(read(slot, 0x100), [1, 2, 3, 4]);
     assert.equal(lender.diagnostics().stashed, 1);
-    assert.equal(lender.diagnostics().lentBytes, 4);
 });
 
 test('a claim leaves the lends it does not overlap to be read in place', async()=>{

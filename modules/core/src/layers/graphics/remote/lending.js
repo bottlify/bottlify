@@ -98,8 +98,8 @@ export const placeLending = run=>createLendingMemory({ memory: run.memory,
  *     overlaps made safe to write over; false where a read under way did not end
  *     in time (`lost` said)
  * @property {() => void} close  lends not begun withdrawn, those being read waited out
- * @property {() => Record<string, number>} diagnostics  the lending's figures, and
- *     the bytes lent
+ * @property {() => Record<string, number>} diagnostics  the lending's figures (the bytes
+ *     lent are the transport's, `lent`)
  */
 
 /**
@@ -126,7 +126,6 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
     // The table lies below anything the memory grows by: a view made once reaches it.
     const table = frames < 0 ? null : new Int32Array(lending.memory.buffer, frames, 0x10000);
     let unsent = false;
-    let lentBytes = 0;
     /** A claim's wait past its limit said as a loss; anything else thrown on. @param {unknown} e */
     const timedOut = e=>{
         if (!(e instanceof LendTimedOut))
@@ -158,11 +157,7 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
                 return -1;
             }
             const slot = lender.lend(ramAt + at, length);
-            if (slot >= 0)
-            {
-                unsent = true;
-                lentBytes += length;
-            }
+            unsent = true;
             return slot;
         },
         settled: slot=>lender.settled(slot),
@@ -173,14 +168,7 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         claim(address, length){
             if (table === null)
             {
-                try
-                {
-                    lender.claim(ramAt + address - base, length);
-                    return true;
-                }
-                catch (e){
-                    return timedOut(e);
-                }
+                return claimPlace(ramAt + address - base, length);
             }
             // Each run of frames that follow one another in the memory, one claim. A
             // frame closed since the lend is claimed by its delta all the same.
@@ -200,7 +188,7 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             return safe;
         },
         close: ()=>lender.close(),
-        diagnostics: ()=>({ ...lender.figures(), lentBytes }),
+        diagnostics: ()=>lender.figures(),
     };
 }
 

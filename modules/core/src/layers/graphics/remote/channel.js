@@ -669,8 +669,8 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         },
 
         /**
-         * A recording lent guest bytes where they lie (`fence.js`): what the
-         * calls read for, as `readsBy` counts what was copied.
+         * A recording lent guest bytes where they lie (`lending.js`): what the
+         * calls read for, or `unlocked`, as `readsBy` counts what was copied.
          *
          * @param {string} of @param {number} bytes
          */
@@ -678,7 +678,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             lentBy[of] = (lentBy[of] ?? 0) + bytes;
         },
 
-        /** Of the bytes the calls read, those lent rather than copied, by what they were read for. */
+        /** The bytes lent rather than copied, by what they were read for, or `unlocked`. */
         lentBy: ()=>({ ...lentBy }),
 
         /** The guest bytes copied into the batches so far, by what copied them. */

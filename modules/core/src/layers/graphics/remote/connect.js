@@ -131,19 +131,24 @@ function plainOf(services){
  */
 
 /**
- * What every root's lender lent, summed.
+ * What every root's lender lent, summed, and the bytes the roots lent.
  *
- * @param {{ lender: import('./lending.js').Lender | null }[]} senders
+ * @param {{ lender: import('./lending.js').Lender | null,
+ *     lentBy: () => Record<string, number> }[]} senders
  * @returns {Record<string, number>}
  */
 const lentOf = senders=>{
     /** @type {Record<string, number>} */
-    const sum = {};
-    for (const { lender } of senders)
+    const sum = { lentBytes: 0 };
+    for (const sender of senders)
     {
-        for (const [key, value] of Object.entries(lender?.diagnostics() ?? {}))
+        for (const [key, value] of Object.entries(sender.lender?.diagnostics() ?? {}))
         {
             sum[key] = (sum[key] ?? 0) + value;
+        }
+        for (const bytes of Object.values(sender.lentBy()))
+        {
+            sum.lentBytes += bytes;
         }
     }
     return sum;

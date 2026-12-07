@@ -311,7 +311,7 @@ async function rig(version, way, caps = {}){
             };
             close = carried.close;
             shipped = ()=>({ ...sender.shippedBytes(),
-                lent: sender.lender?.diagnostics().lentBytes ?? 0 });
+                lent: sender.lentBy().unlocked ?? 0 });
             d3d = recordedDirect3D(factory, { ...deviceRooms(), ...services }, sender);
         }
         else if (way.startsWith('ring'))
@@ -352,7 +352,7 @@ async function rig(version, way, caps = {}){
                 receiver.close();
             };
             shipped = ()=>({ ...sender.shippedBytes(),
-                lent: sender.lender?.diagnostics().lentBytes ?? 0 });
+                lent: sender.lentBy().unlocked ?? 0 });
             d3d = recordedDirect3D(factory, { ...deviceRooms(), ...services }, sender);
         }
     }

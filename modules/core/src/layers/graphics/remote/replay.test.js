@@ -281,7 +281,7 @@ test('bytes lent to the played side are what the program wrote before the unlock
         play();
         assert.deepEqual(played.seen, [[1, 2, 3, 4], [5, 6, 7, 8]], `lent: ${lend}`);
         const figures = sender.lender?.diagnostics() ?? null;
-        assert.deepEqual(figures && { lent: figures.lent, lentBytes: figures.lentBytes,
+        assert.deepEqual(figures && { lent: figures.lent, lentBytes: sender.lentBy().unlocked,
             stashed: figures.stashed, waited: figures.waited },
         lend ? { lent: 2, lentBytes: 32, stashed: 1, waited: 0 } : null);
     }

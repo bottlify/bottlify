@@ -1017,6 +1017,7 @@ export function createRecording(options){
             if (slot >= 0)
             {
                 lent.push({ address, length: extent, slot });
+                transport.lent?.('unlocked', extent);
                 checking()?.sent(address, guest.view(address, extent));
             }
             else
