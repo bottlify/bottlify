@@ -161,7 +161,6 @@ export function recordedDirect3D(factory, services, transport){
         guest: memory,
         locker: lender && services.holdPages
             ? createLocker({ lender, pages: { hold: services.holdPages } }) : null,
-        lendsAll: true,
         watchWrites: services.watchWrites,
         checkDraws: services.checkDraws,
         transport,

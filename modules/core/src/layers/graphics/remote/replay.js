@@ -471,10 +471,6 @@ const sharedNow = ()=>performance.timeOrigin + performance.now();
  * @param {import('./fence.js').Locker | null} [options.locker]  where the program's
  *     memory is shared with the played side: what a call reads is lent where it lies,
  *     its pages held from the program's writes until the played side has read it
- * @param {(name: string) => boolean} [options.lends]  the calls whose reads are lent
- * @param {boolean} [options.lendsAll]  everything a call hands the played side is lent where
- *     it lies, its pages held (`locker`), never copied into the batch: the played side reads
- *     the program's memory in place (`in-place.js`)
  * @returns {{ root: any, allocated: (address: number, bytes: number) => void,
  *     freed: (address: number) => void,
  *     writing: (address: number, length: number) => void,
@@ -506,9 +502,11 @@ const sharedNow = ()=>performance.timeOrigin + performance.now();
  */
 export function createRecording(options){
     const { root, guest, transport, answered = ()=>false, answers = new Set(),
-        observe = null, applyMoves = null, watchWrites = null, readsAs = null, locker = null,
-        lends = ()=>false } = options;
-    const lendsAll = options.lendsAll === true && locker !== null;
+        observe = null, applyMoves = null, watchWrites = null, readsAs = null, locker = null } =
+        options;
+    // Everything a call hands the played side is lent where it lies, its pages held, and
+    // never copied into the batch: the played side reads the program's memory in place.
+    const lendsAll = locker !== null;
     /** What each range a call hands over is, where it is counted once lending has had it. @type {WeakMap<object, ShippedKind>} */
     const kindOf = new WeakMap();
     /**
@@ -1836,42 +1834,12 @@ export function createRecording(options){
                 {
                     /** @type {{ address: number, bytes: Uint8Array }[]} */
                     const read = [];
-                    const lending = locker !== null && !failed && lends(name);
                     for (let at = 0; at < readRanges.length; at += 2)
                     {
-                        const address = readRanges[at];
-                        const length = readRanges[at + 1];
-                        const held = lending ? /** @type {import('./fence.js').Locker} */ (locker)
-                            .lend(address, length) : null;
-                        if (held === null)
-                        {
-                            read.push({ address, bytes: guest.view(address, length) });
-                            continue;
-                        }
-                        // The whole pages lent, what lies before and after them sent.
-                        let from = address;
-                        for (const one of held)
-                        {
-                            if (one.address > from)
-                            {
-                                read.push({ address: from,
-                                    bytes: guest.view(from, one.address - from) });
-                            }
-                            from = one.address + one.length;
-                        }
-                        if (address + length > from)
-                        {
-                            read.push({ address: from,
-                                bytes: guest.view(from, address + length - from) });
-                        }
-                        (lent ??= []).push(...held);
+                        read.push({ address: readRanges[at],
+                            bytes: guest.view(readRanges[at], readRanges[at + 1]) });
                     }
                     counted('reads', read, readsAs?.(name));
-                    if (lent)
-                    {
-                        transport.lent?.(readsAs?.(name) ?? 'other',
-                            lent.reduce((sum, one)=>sum + one.length, 0));
-                    }
                     shipped = shipped ? [...shipped, ...read] : read;
                 }
                 if (drew)

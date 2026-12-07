@@ -20,7 +20,7 @@ import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { createReceiver, createSender } from './channel.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
 import { playedOpengl, recordedOpengl } from './opengl.js';
-import { createLocker, LEND_PAGES_LEAST } from './fence.js';
+import { createLocker } from './fence.js';
 import { createPageHolds } from '../../memory/internal/page-holds.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
@@ -333,8 +333,8 @@ test('a level\'s uploads from page-aligned sources put none of their texels in t
     }
 });
 
-test('a read with fewer whole pages than the least is not lent; one past it lends its whole'
-    + ' pages only', ()=>{
+test('a range is lent as it is, the pages it lies on held; pages that cannot be held lend'
+    + ' nothing', ()=>{
     /** @type {[number, number][]} */
     const lent = [];
     const lender = /** @type {import('./lending.js').Lender} */ (/** @type {unknown} */ ({
@@ -348,14 +348,15 @@ test('a read with fewer whole pages than the least is not lent; one past it lend
             held.push([address, length]);
             return true;
         } } });
-    assert.equal(locker.lend(0x1800, LEND_PAGES_LEAST), null, 'its whole pages are too few');
-    assert.deepEqual(locker.lend(0x1800, LEND_PAGES_LEAST + 0x1000),
-        [{ address: 0x2000, length: LEND_PAGES_LEAST, slot: 7 }]);
-    assert.deepEqual(held, [[0x2000, LEND_PAGES_LEAST]]);
-    assert.deepEqual(lent, held, 'lent as held');
+    assert.deepEqual(locker.lendWhole(0x1800, 0x10), { address: 0x1800, length: 0x10, slot: 7 });
+    assert.deepEqual(held, [[0x1000, 0x1000]], 'the one page it lies on');
+    assert.deepEqual(locker.lendWhole(0x1ff0, 0x20), { address: 0x1ff0, length: 0x20, slot: 8 });
+    assert.deepEqual(held[1], [0x1000, 0x2000], 'both pages it lies across');
+    assert.deepEqual(lent, [[0x1800, 0x10], [0x1ff0, 0x20]], 'lent as it is');
+    assert.equal(locker.lendWhole(0x1800, 0), null, 'nothing to lend');
     const refused = createLocker({ lender, pages: { hold: ()=>false } });
-    assert.equal(refused.lend(0, 1 << 20), null, 'pages that cannot be held are copied');
-    assert.equal(lent.length, 1, 'and not lent: a lend never sent would hold the stash');
+    assert.equal(refused.lendWhole(0, 1 << 20), null, 'pages that cannot be held are copied');
+    assert.equal(lent.length, 2, 'and not lent: a lend never sent would hold the stash');
 });
 
 // In a space a lend's pages lie where the frame table puts them: the reader reads them
@@ -373,12 +374,12 @@ test('a lend is read where the frame table puts its pages, and frames apart are 
             lost: ()=>{} });
         const borrower = createBorrower(lending, placed, borrowing);
         const locker = createLocker({ lender, pages: { hold: ()=>true } });
-        const lent = locker.lend(0x10000, 0x8000);
+        const lent = locker.lendWhole(0x10000, 0x8000);
         assert.notEqual(lent, null, 'one frame lent');
-        const [{ slot }] = /** @type {{ slot: number }[]} */ (lent);
+        const { slot } = /** @type {{ slot: number }} */ (lent);
         assert.deepEqual([...borrower.begin(slot, 0x10000, 4)], [7, 7, 7, 7], 'read where it lies');
         borrower.done(slot);
-        assert.equal(locker.lend(0x1c000, 0x8000), null, 'two frames apart copied');
+        assert.equal(locker.lendWhole(0x1c000, 0x8000), null, 'two frames apart copied');
     });
 
 test('a write the played side never reads for is let through after the wait, said as a loss',

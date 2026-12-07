@@ -51,22 +51,18 @@ flowchart TB
   memory beside the RAM (`run.place`) and given back when the root ends; a claim stashes a lend
   the worker has not begun, waits out one it is reading, and does nothing for one it has read.
   OpenGL reads the program's memory at
-  the call itself, so whatever a call read goes ahead of it - but where the RAM lies in the run's
-  memory, the texels and buffer data a call reads (`glTexImage*`, `glTexSubImage*`,
-  `glCompressedTex*`, `glBufferData`, `glBufferSubData`, ...; not the client arrays a draw
-  reaches) are lent the same way, as a driver fences a source (`remote/fence.js`): the call's
-  record carries the whole pages' address, length and lend slot (the wire's `LENT` section), the
-  memory layer holds those pages from the program's writes (`holdPages`,
-  `memory/internal/page-holds.js`), and the worker reads them in place for the call - through the
-  mirror, copying nothing into it - then marks the lend done. A hold is over once its lend is
-  settled (`lender.settled`, one load); a store of the program's into a held page before that, on
-  any executor, or a host write over one, claims the lend first, and a claim that waits more than
-  10 s on a read is a loss. Such a wait answers what its thread is asked meanwhile, as every
-  blocking Cellar wait does: on the thread that holds the run cache's keeper,
-  `process/run-cache.js` gives Cellar's `whileWaiting` the keeper requests of the worker it waits
-  for, which would otherwise wait on it. Only whole pages of at least 16 KiB of a read are lent (`LEND_PAGES_LEAST`):
-  the bytes before the first and after the last whole page go as before, so a heap block's header or
-  the stack beside a source is never held. The diagnostics count them as `lentReads`. The DirectDraw surfaces Direct3D 7 draws into
+  the call itself, so whatever a call read goes ahead of it - lent the same way where the RAM
+  lies in the run's memory: texels, buffer data and the client arrays a draw reaches, each range
+  as it is, the call's record carrying its address, length and lend slot (the wire's `LENT`
+  section), read by the worker in place for the call and then marked done. A hold
+  (`holdPages`, `memory/internal/page-holds.js`) is over once its lend is settled
+  (`lender.settled`, one load); a store of the program's into a held page before that - its own
+  data beside the range included - on any executor, or a host write over one, claims the lend
+  first, and a claim that waits more than 10 s on a read is a loss. Such a wait answers what its
+  thread is asked meanwhile, as every blocking Cellar wait does: on the thread that holds the run
+  cache's keeper, `process/run-cache.js` gives Cellar's `whileWaiting` the keeper requests of the
+  worker it waits for, which would otherwise wait on it. The diagnostics count what was lent as
+  `lentReads`. The DirectDraw surfaces Direct3D 7 draws into
   cross by number and are described again when they change. A renderer on the engine thread reads
   the bytes at those same moments, so the picture comes out the same wherever Direct3D draws.
 - **What the graphics thread keeps of the program's memory.** A twin that reads the RAM in place
