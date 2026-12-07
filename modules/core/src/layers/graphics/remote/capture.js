@@ -7,16 +7,10 @@
 /**
  * What the graphics worker was sent, written down to be played again in node
  * (`tools/read/graphics-replay.mjs`): every root as it was made and every batch of
- * calls in the order it came. What a frame costs the played side is its calls
- * and how many bytes of guest memory they move, not what those bytes hold --
- * the renderer finds what a program wrote by the pages it was sent, and a
- * draw is told the vertices it reaches -- while a run sends gigabytes of
- * vertices and texels. So the guest memory a batch carries is kept as zeros,
- * which compress to nothing, and everything else whole: the calls' own
- * arguments are what the played side parses -- a ring of commands, a
- * shader's tokens, a frame's constants -- and a small piece of memory may be
- * a structure it reads. The capture of a whole run, its load included, is
- * its calls.
+ * calls in the order it came. A batch carries no guest memory - what a call
+ * reads of it is lent where it lies, the batch saying only where - so the
+ * capture of a whole run, its load included, is its calls; the guest memory
+ * they name is not in it.
  *
  * It begins with the worker, since a frame names objects made at any time
  * before it, and ends a number of presents after it is told to (`mark`):
@@ -32,34 +26,8 @@ import { WAIT, createReader } from './wire.js';
 
 export const CAPTURE = Object.freeze({ OPEN: 1, ROOT: 2, CALLS: 3, CLOSE: 4, MARK: 5 });
 
-/**
- * Pieces of guest memory this large are zeroed: a buffer's vertices and
- * indices, a surface's texels. Smaller ones are few and stay whole.
- */
-export const ZEROED_FROM = 4 << 10;
-
 /** The record header's size: kind, root and length. */
 const HEAD = 9;
-
-/**
- * Zeroes, in place, the pieces of guest memory large enough: a view the
- * reader made is a view of the batch's own bytes.
- *
- * @param {{ bytes: Uint8Array }[] | undefined} parts
- * @returns {number}  how many bytes it zeroed
- */
-const zeroMemory = parts=>{
-    let zeroed = 0;
-    for (const part of parts ?? [])
-    {
-        if (part.bytes.byteLength >= ZEROED_FROM)
-        {
-            part.bytes.fill(0);
-            zeroed += part.bytes.byteLength;
-        }
-    }
-    return zeroed;
-};
 
 /** @param {unknown} value @returns {Uint8Array} */
 const jsonBytes = value=>new TextEncoder().encode(JSON.stringify(value ?? null,
@@ -100,7 +68,7 @@ export function createCapture(deps = {}){
     let stopped = false;
     /** Why it stopped before its end, when something could not be written down. */
     let failed = '';
-    const counts = { batches: 0, presents: 0, sent: 0, kept: 0, zeroed: 0 };
+    const counts = { batches: 0, presents: 0, sent: 0, kept: 0 };
 
     /** @param {number} kind @param {number} root @param {Uint8Array[]} parts */
     const put = (kind, root, parts)=>{
@@ -167,7 +135,6 @@ export function createCapture(deps = {}){
                 .slice().buffer;
             let presents = 0;
             reader.read(copy, call=>{
-                counts.zeroed += zeroMemory(call.ship) + zeroMemory(call.wrote);
                 if (call.wait === WAIT.PACED)
                 {
                     presents++;
@@ -252,9 +219,8 @@ export function createCapture(deps = {}){
 }
 
 /**
- * The records of a capture, read as its bytes come: a capture keeps the
- * zeroed bytes' places, so a run's is gigabytes once decompressed, and only
- * a record at a time is held. A record is yielded once all of it has come.
+ * The records of a capture, read as its bytes come: only a record at a time
+ * is held. A record is yielded once all of it has come.
  *
  * @param {AsyncIterable<Uint8Array> | Iterable<Uint8Array>} chunks
  *     the capture after gunzip, in pieces of any size

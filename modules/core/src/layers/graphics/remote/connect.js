@@ -100,13 +100,12 @@ function plainOf(services){
  *     sent: { batches: number, bytes: number, ms: number, made: number, grown: number,
  *         copied: number, spilled: number, inPlace: number, copiedIn: number, parts: number,
  *         waited: number, waiting: number },
- *     received: Record<string, number>, shipped: Record<string, number>,
+ *     received: Record<string, number>,
  *     occlusion: { counted: number, ms: number, maxMs: number, polls: number, asks: number,
  *         beside: number, sentAfterMs: number, tripMs: number, under: number[], trace: any[] },
  *     calls: string, answers: string,
  *     phases: import('./channel.js').WorkerPhases | null,
  *     latency: import('./channel.js').FrameLatencyState | null,
- *     mirrored: number | null,
  *     buffers: import('../../../system/buffers.js').ListedBuffer[] | null,
  *     handoff: { frames: number, waitedMs: number, worstWaitedMs: number, thereMs: number,
  *         worstThereMs: number, showMs: number, worstShowMs: number,
@@ -123,12 +122,10 @@ function plainOf(services){
  *     `readBack`: the bytes the worker wrote into guest memory, sent here to be written or
  *     written in shared memory in place; `lent`: the unlocked bytes lent to the worker rather
  *     than copied, those taken into the stash first, and the claims that waited; `sent`: the
- *     batches of calls sent to the worker, their bytes, copied guest memory included, the
+ *     batches of calls sent to the worker, their bytes (no guest memory: that is lent), the
  *     milliseconds publishing them cost this thread, and the paths their records took
  *     through the ring (built in place, spilled, copied in, as parts, waiting for room);
- *     `shipped`: that guest memory by what copied it -- buffers' unlocks, surfaces' (lent ones
- *     aside), what calls read out of guest memory and what they wrote into it, and the bytes
- *     of dynamic buffers draws compared to find what to send (`compared`); `calls`: the
+ *     `calls`: the
  *     methods whose records fill the batches, the heaviest first
  * @property {() => Promise<void>} answered
  *     settles once every root's played device has answered the diagnostics asked of it so
@@ -766,12 +763,6 @@ export function connectGraphicsWorker(options){
                 latency: latencyOf(senders),
                 // One device serves the worker's roots: the first that said.
                 gpuMemory: senders.map(sender=>sender.gpuMemory()).find(held=>held) ?? null,
-                // Each root's mirror of the program's memory, as each said it
-                // last; null while one has not said.
-                mirrored: senders.reduce((/** @type {number | null} */ sum, sender)=>{
-                    const held = sender.mirrored();
-                    return sum === null || held === null ? null : sum + held;
-                }, 0),
                 // The worker's buffers, one thread's: the first root that listed them.
                 buffers: senders.map(sender=>sender.buffers()).find(listed=>listed) ?? null,
                 answers: senders.map(sender=>sender.answers()).join(' '),
@@ -818,33 +809,15 @@ export function connectGraphicsWorker(options){
                     return /** @type {typeof sum} */ (out);
                 }, { batches: 0, bytes: 0, ms: 0, made: 0, grown: 0, copied: 0, spilled: 0,
                     inPlace: 0, copiedIn: 0, parts: 0, waited: 0, waiting: 0 }),
-                // The guest bytes copied into those batches, by what copied
-                // them: what lending buffers would have left in place.
                 // A diagnostic's (`checkDraws`): draws whose bytes the played
                 // side had otherwise, with the first of them.
                 ...(senders.some(sender=>(sender.drawChecks?.() ?? []).length > 0)
                     ? { drawChecks: senders.flatMap(sender=>sender.drawChecks?.() ?? []) }
                     : {}),
-                shipped: senders.reduce((sum, sender)=>{
-                    for (const [kind, bytes] of Object.entries(sender.shippedBytes()))
-                    {
-                        sum[kind] = (sum[kind] ?? 0) + bytes;
-                    }
-                    return sum;
-                }, /** @type {Record<string, number>} */ ({})),
                 // What the calls read that was lent where it lies, not copied,
                 // by what they read it for (`fence.js`).
                 lentReads: senders.reduce((sum, sender)=>{
                     for (const [kind, bytes] of Object.entries(sender.lentBy()))
-                    {
-                        sum[kind] = (sum[kind] ?? 0) + bytes;
-                    }
-                    return sum;
-                }, /** @type {Record<string, number>} */ ({})),
-                // Of `shipped.reads`, what the calls read the bytes for:
-                // texels, buffer data, mapped buffers, the client arrays draws reach.
-                shippedReads: senders.reduce((sum, sender)=>{
-                    for (const [kind, bytes] of Object.entries(sender.readsBy()))
                     {
                         sum[kind] = (sum[kind] ?? 0) + bytes;
                     }

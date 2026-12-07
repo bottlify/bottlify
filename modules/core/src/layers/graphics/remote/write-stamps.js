@@ -27,8 +27,6 @@ const LATEST = 256;
 export function createWriteStamps(){
     /** @type {Map<number, Uint32Array>} */
     const stamps = new Map();
-    /** How many 64 KiB pages were ever written. */
-    let reached = 0;
     let stamp = 0;
     return {
         /**
@@ -59,19 +57,10 @@ export function createWriteStamps(){
                 own.fill(stamp, low, high + 1);
                 for (let large = low >>> 4; large <= high >>> 4; large++)
                 {
-                    reached += own[LATEST + large] === 0 ? 1 : 0;
                     own[LATEST + large] = stamp;
                 }
             }
         },
-        /** The latest write to a 64 KiB page, 0 for none. @param {number} page */
-        latestOf: page=>stamps.get(Math.floor(page / 16))?.[LATEST + page % 16] ?? 0,
-        /** The stamp of the last write. */
-        now: ()=>stamp,
-        /** The bytes of every 64 KiB page ever written. */
-        reached: ()=>reached * 0x10000,
-        /** What the stamps take of the heap. */
-        bytes: ()=>stamps.size * (LATEST + 16) * 4,
         /**
          * A watch over a range: its `take` answers the pages written since its
          * own last look at them, every page ever written at its first.

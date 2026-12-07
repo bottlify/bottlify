@@ -41,7 +41,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import {
-    D3D9, HWND, SOFTWARE_VERTEXPROCESSING, machine, random,
+    D3D9, HWND, SOFTWARE_VERTEXPROCESSING, machine, random, workerRun,
 } from './guest-machine.itest.js';
 
 /** @typedef {import('./guest-machine.itest.js').Version} Version */
@@ -1064,8 +1064,8 @@ export async function play(version, guestCode, steps, worker = false, bits = 32)
     const calls = callsOf(version);
     // Clip planes, which a Direct3D 9 device has none of until it is told it
     // has: its guest code takes a plane only below the count.
-    const m = machine(version, guestCode, { gpu: true, worker, caps: { maxUserClipPlanes: 6 },
-        bits });
+    const m = machine(version, guestCode, { gpu: true, worker: worker ? await workerRun() : null,
+        caps: { maxUserClipPlanes: 6 }, bits });
     /** Where a D3DLOCKED_RECT's or D3DLOCKED_BOX's pBits is: past the pitch, a pointer's width. */
     const BITS = OUT + m.word;
     const gpu = gpuReads(m.gpu);

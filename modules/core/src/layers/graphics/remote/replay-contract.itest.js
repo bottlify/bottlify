@@ -41,8 +41,7 @@ import { playedDirect3D, recordedDirect3D } from './direct3d.js';
 import { createReceiver, createSender } from './channel.js';
 import { carriedTo } from './ring-fixtures.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
-import { createBorrower } from './lending.js';
-import { lendingOver } from './lending.fixture.js';
+import { sharedGuest } from './lending.fixture.js';
 import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3DUSAGE, D3D_OK } from '../d3d9/constants.js';
 import {
     D3DCLEAR, D3DFMT_INDEX, D3DLOCK, D3DPT, D3DRS, D3DTS, D3DTSS,
@@ -57,8 +56,6 @@ import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 import { portOver } from '../../memory/pointers.fixture.js';
-import { createPageHolds } from '../../memory/internal/page-holds.js';
-import { createPort, observed } from '../../../system/port.js';
 
 const RAM_BASE = 0x40000000;
 const RAM_SIZE = 16 << 20;
@@ -117,19 +114,17 @@ const turns = async(count = 8)=>{
  * @param {boolean} lend
  */
 async function guestMemory(lend){
-    const over = lend ? await lendingOver(RAM_SIZE) : null;
-    const ram = over?.ram ?? new Uint8Array(RAM_SIZE);
-    let next = RAM_BASE + 0x10000;
-    // The memory layer's holds, over no processor: where memory is lent the program's
-    // stores and the host's writes wait on the pages a lend holds (`fence.js`).
-    const holds = lend ? createPageHolds({ close: ()=>true, open: ()=>{},
+    const shared = lend ? await sharedGuest({ ramBytes: RAM_SIZE, base: RAM_BASE,
         lost: detail=>assert.fail(detail) }) : null;
-    const raw = portOver(ram, {}, 4, RAM_BASE);
+    const ram = shared?.ram ?? new Uint8Array(RAM_SIZE);
+    let next = RAM_BASE + 0x10000;
+    const raw = shared?.raw ?? portOver(ram, {}, 4, RAM_BASE);
     return {
         ram,
-        holds,
+        holds: shared?.holds ?? null,
         /** The program's store of `length` bytes at `address`, after the holds over it. @param {number} address @param {number} length */
-        writing: (address, length)=>holds?.writing(address, length),
+        writing: (address, length)=>shared?.writing(address, length),
+        watchWrites: shared?.watchWrites,
         /** @param {number} bytes */
         allocate: bytes=>{
             const at = next;
@@ -139,9 +134,9 @@ async function guestMemory(lend){
         free: (/** @type {number} */ address)=>{
             void address;
         },
-        guest: holds ? createPort(observed(raw, { writing: holds.writing }), 4) : raw,
+        guest: shared?.guest ?? raw,
         raw,
-        over,
+        over: shared,
     };
 }
 
@@ -225,7 +220,8 @@ async function rig(version, way, caps = {}){
     };
     const services = {
         ...caps,
-        ...(way.endsWith('watched') ? { watchWrites: everyPage } : {}),
+        ...(way.endsWith('watched') ? { watchWrites: everyPage }
+            : memory.watchWrites ? { watchWrites: memory.watchWrites } : {}),
         guest: memory.guest,
         allocate: memory.allocate,
         free: memory.free,
@@ -243,11 +239,8 @@ async function rig(version, way, caps = {}){
     let close = ()=>{};
     /** The calls the played device was given, as text, since the last look. @type {string[]} */
     const given = [];
-    /** The guest bytes the batches carried, by what copied them; null where nothing is batched. @type {() => Record<string, number> | null} */
-    let shipped = ()=>null;
-    /** What the twin's mirror copied of guest memory; absent where there is no twin. */
-    /** @type {(() => { reached: number }) | undefined} */
-    let mirrored;
+    /** The guest bytes the batches lent, by what for; null where nothing is batched. @type {() => Record<string, number> | null} */
+    let lent = ()=>null;
     /** @type {any} */
     let d3d;
     if (way === 'direct')
@@ -270,8 +263,7 @@ async function rig(version, way, caps = {}){
             backend: backendOf(gpu),
             occlusionCounted: ()=>counted(),
             createSampler,
-            borrower: over ? createBorrower(over.lending,
-                address=>memory.ram.byteOffset + address - RAM_BASE, over.borrowing) : undefined,
+            borrower: over?.borrower,
             writeBack: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>{
                 if (lend)
                 {
@@ -282,7 +274,6 @@ async function rig(version, way, caps = {}){
                 toSender({ type: 'wrote', writes: [{ address, bytes: bytes.slice() }] });
             },
         });
-        mirrored = played.mirrored;
         // Every call the played device is given, as it is given it.
         const play = played.play;
         played.play = (/** @type {any} */ call)=>{
@@ -299,8 +290,7 @@ async function rig(version, way, caps = {}){
                 on: { wrote: memory.guest.setBytes, adopted: ()=>{},
                     divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
                         void losses.push(detail) },
-                lending: over && { lending: over.lending, identity: over.run.identity,
-                    ramAt: memory.ram.byteOffset, ramBytes: memory.ram.length, base: RAM_BASE },
+                lending: over?.lent,
             });
             const { sender, receiver, pump } = carried;
             counted = ()=>receiver.counted();
@@ -317,8 +307,7 @@ async function rig(version, way, caps = {}){
                 }
             };
             close = carried.close;
-            shipped = ()=>({ ...sender.shippedBytes(),
-                lent: sender.lentBy().unlocked ?? 0 });
+            lent = ()=>sender.lentBy();
             d3d = recordedDirect3D(factory, { ...deviceRooms(), ...services, holdPages }, sender);
         }
         else if (way.startsWith('ring'))
@@ -333,8 +322,7 @@ async function rig(version, way, caps = {}){
                 on: { wrote: memory.guest.setBytes, adopted: ()=>{},
                     divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
                         void losses.push(detail) },
-                lending: over && { lending: over.lending, identity: over.run.identity,
-                    ramAt: memory.ram.byteOffset, ramBytes: memory.ram.length, base: RAM_BASE },
+                lending: over?.lent,
             });
             const receiver = createReceiver({ played, rings });
             counted = ()=>receiver.counted();
@@ -360,13 +348,11 @@ async function rig(version, way, caps = {}){
                 sender.close();
                 receiver.close();
             };
-            shipped = ()=>({ ...sender.shippedBytes(),
-                lent: sender.lentBy().unlocked ?? 0 });
+            lent = ()=>sender.lentBy();
             d3d = recordedDirect3D(factory, { ...deviceRooms(), ...services, holdPages }, sender);
         }
     }
-    return { version, way, d3d, gpu, memory, settle, release, close, shipped, given, mirrored,
-        losses };
+    return { version, way, d3d, gpu, memory, settle, release, close, lent, given, losses };
 }
 
 /**
@@ -1043,6 +1029,8 @@ const writtenAfterUnlock = version=>async(/** @type {ReturnType<typeof runner>} 
     await run.call('SetRenderState LIGHTING', ()=>device.SetRenderState(D3DRS.LIGHTING, 0));
     /** @type {number[]} */
     const carried = [];
+    /** The pages each frame's writes touched. @type {number[]} */
+    const touched = [];
     for (let frame = 0; frame < 4; frame++)
     {
         await run.call('BeginScene', ()=>device.BeginScene());
@@ -1057,6 +1045,8 @@ const writtenAfterUnlock = version=>async(/** @type {ReturnType<typeof runner>} 
         // Quads spread over the buffer, a different place each frame.
         const quads = [0, 1, 2, 3].map(quad=>(quad * 200 + frame * 12) * 4);
         quads.forEach((first, quad)=>writeVertices(run, at + first * STRIDE, 4 * frame + quad + 3));
+        touched.push(new Set(quads.flatMap(first=>[at + first * STRIDE,
+            at + (first + 4) * STRIDE - 1].map(byte=>Math.floor(byte / 4096)))).size);
         await run.call(`DrawPrimitive ${frame}`, ()=>device.DrawPrimitive(D3DPT.TRIANGLESTRIP,
             quads[0], 2));
         if (version === 9)
@@ -1091,20 +1081,20 @@ const writtenAfterUnlock = version=>async(/** @type {ReturnType<typeof runner>} 
         await run.look(`frame ${frame}`);
         // A watch that says every page was written sends every page: what it
         // carries is the most, which the watch's own gate bounds instead.
-        const bytes = run.on.way.endsWith('watched') ? null : run.on.shipped();
+        const bytes = run.on.way.endsWith('watched') ? null : run.on.lent();
         if (bytes)
         {
-            carried.push(bytes.buffers + bytes.dynamic);
+            carried.push((bytes.unlocked ?? 0) + (bytes.dynamic ?? 0));
         }
     }
-    // The first frame sends the buffer once, at its unlock and at its first
-    // draw; after it, a frame sends what it wrote -- five quads, each within
-    // a word and a span's gap of its own bytes.
+    // The first frame lends the buffer once, at its unlock and at its first
+    // draw; after it, a frame lends what the watch says it wrote: the pages its
+    // quads lie on, each page once, no more.
     for (let frame = 1; frame < carried.length; frame++)
     {
         const sent = carried[frame] - carried[frame - 1];
-        assert.ok(sent <= 5 * (4 * STRIDE + 8), `frame ${frame} carried ${sent} bytes of the`
-            + ` buffer, ${length} long`);
+        assert.ok(sent <= touched[frame] * 4096, `frame ${frame} lent ${sent} bytes of the`
+            + ` buffer, ${length} long, its writes on ${touched[frame]} pages`);
     }
     await run.call('Release dynamic', ()=>dynamic.buffer.release());
     await run.call('Release device', ()=>device.release());
@@ -1202,7 +1192,7 @@ const systemMemoryUpdates = version=>async(/** @type {ReturnType<typeof runner>}
         await run.call('Present', ()=>device.Present(null, null, 0, null));
         await run.call('idle', ()=>device.idle());
         await run.look(`frame ${frame}`);
-        const bytes = run.on.shipped();
+        const bytes = run.on.lent();
         if (bytes)
         {
             carried.push(Object.values(bytes).reduce((sum, value)=>sum + value, 0));
@@ -2438,15 +2428,9 @@ test('the played Direct3D 9 root reads what was unlocked only through the run\'s
             await run.call('EndScene', ()=>device.EndScene());
             await run.call('Present', ()=>device.Present());
             await run.look('frame');
-            const copied = run.on.mirrored?.().reached;
-            assert.equal(typeof copied, 'number', `${way}: a twin was played`);
-            assert.equal(copied, 0, `${way}: the played side copied ${copied} bytes of guest`
-                + ' memory');
-            // The batches carried where the bytes lie, none of the bytes.
-            const { lent, ...carried } = /** @type {Record<string, number>} */ (run.on.shipped());
-            assert.ok(lent > 0, `${way}: what was unlocked was lent`);
-            assert.deepEqual(Object.entries(carried).filter(([, bytes])=>bytes > 0), [],
-                `${way}: the batches carried guest bytes`);
+            // The batches carry where the bytes lie (the wire has no way to carry them).
+            const lent = /** @type {Record<string, number>} */ (run.on.lent());
+            assert.ok((lent.unlocked ?? 0) >= 256 << 10, `${way}: what was unlocked was lent`);
             for (const object of [tex, large.buffer, vertices, indices, device])
             {
                 await run.call('Release', ()=>object.release());
@@ -2459,7 +2443,7 @@ test('the played Direct3D 9 root reads what was unlocked only through the run\'s
     }
 });
 
-test('a range that cannot be lent is said as a loss and copied into no batch', async()=>{
+test('a range that cannot be lent is said as a loss', async()=>{
     for (const way of ['held', 'ring'])
     {
         const run = runner(await rig(9, way));
@@ -2479,10 +2463,6 @@ test('a range that cannot be lent is said as a loss and copied into no batch', a
             writeVertices(run, /** @type {number} */ (locked.pBits), 3);
             await run.call('Unlock refused', ()=>made.buffer.Unlock());
             await run.look('frame');
-            const { lent, ...carried } = /** @type {Record<string, number>} */ (run.on.shipped());
-            void lent;
-            assert.deepEqual(Object.entries(carried).filter(([, bytes])=>bytes > 0), [],
-                `${way}: nothing copied instead`);
             assert.ok(run.on.losses.some(detail=>/could not be lent/.test(detail)),
                 `${way}: the refusal said: ${run.on.losses.join('; ')}`);
         }

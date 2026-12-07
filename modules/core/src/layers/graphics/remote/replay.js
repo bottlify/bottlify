@@ -24,14 +24,12 @@
  */
 
 import { OP, SECTION, SERVICE_REF, WAIT, createReader, createSite } from './wire.js';
-import { changedSpans, createCompared, pageMarksOf, writtenSpans }
+import { createCompared, pageMarksOf, writtenSpans }
     from '../webgpu/internal/changed.js';
 import { createDrawCheck } from './draw-check.js';
-import { createWriteStamps } from './write-stamps.js';
 import { createInPlace } from './in-place.js';
 import { createLocker } from './fence.js';
-import { createPort, writeMade } from '../../../system/port.js';
-import { wholeAddress } from '../../../system/address.js';
+import { createPort } from '../../../system/port.js';
 import { buffersListed, watchingBuffers } from '../../../system/buffers.js';
 
 /**
@@ -147,14 +145,13 @@ function partOf(args){
  */
 
 /**
- * What was last sent of a dynamic buffer a draw read, or of a buffer an
- * unlock sent whole: its address then and its length, the watch over its
- * writes since, null where the engine has none, the pages written that have
- * not been sent whole since, and -- only without a watch, to compare against
- * -- its bytes as sent.
+ * What was last lent of a dynamic buffer a draw read, or of a buffer an
+ * unlock lent whole, where the engine's write watch says what changes: its
+ * address then and its length, the watch over its writes since, and the pages
+ * written that have not been lent whole since.
  *
- * @typedef {{ base: number, length: number, bytes: Uint8Array | null,
- *     watch: { take: (address: number, length: number) => number[] } | null,
+ * @typedef {{ base: number, length: number,
+ *     watch: { take: (address: number, length: number) => number[] },
  *     dirty: import('../webgpu/internal/changed.js').PageMarks }} Sent
  */
 
@@ -382,9 +379,6 @@ function visit(value, bind){
  *     writes: what it gives back is a waited call's `PlayedAnswer` (or a
  *     promise of one), and for a paced call a promise when the caller is held
  * @property {() => void} recorded  a record that is not a call was written
- * @property {(kind: ShippedKind, bytes: number, of?: string) => void} [shipped]
- *     bytes of guest memory just copied into the record, by what copied them;
- *     for `reads`, what the call read them for (`options.readsAs`)
  * @property {() => void} [flush]  what is recorded handed to the played side now
  * @property {(of: string, bytes: number) => void} [lent]  bytes of guest memory a call
  *     reads lent where they lie rather than copied (`fence.js`), by what it read them for
@@ -406,21 +400,12 @@ function visit(value, bind){
  *     a call's record is begun - written before the call, finished after it, ended
  *     by `called` - and nothing may send the batch before it ends
  * @property {import('./lending.js').Lender | null} [lender]
- *     where the played side reads guest memory in place: what an unlock let
- *     the program write is lent rather than copied
+ *     what lends where the played side reads guest memory in place: everything a
+ *     call hands over (`createRecording` refuses a transport without one)
  * @property {(detail: string) => void} [lost]  something the played side was to read
  *     could not be lent: not copied instead, a loss said
  * @property {(figures: () => import('./draw-check.js').DrawCheckFigures) => void} [checking]
  *     with `checkDraws`, where the recording's draw check is read for a report
- */
-
-/**
- * What copied guest bytes into a record: a buffer's unlock, a texture's or a
- * surface's (a lent one is the lender's to count), what a call read out of
- * the program's memory, what one wrote into it here, or what a draw reads of
- * a dynamic buffer that the program wrote after its unlock.
- *
- * @typedef {'buffers' | 'surfaces' | 'reads' | 'writes' | 'dynamic' | 'compared'} ShippedKind
  */
 
 /**
@@ -508,36 +493,15 @@ export function createRecording(options){
     const { root, guest, transport, answered = ()=>false, answers = new Set(),
         observe = null, applyMoves = null, watchWrites = null, readsAs = null,
         holdPages = null } = options;
-    const locker = transport.lender && holdPages
-        ? createLocker({ lender: transport.lender, pages: { hold: holdPages } }) : null;
-    // Everything a call hands the played side is lent where it lies, its pages held, and
-    // never copied into the batch: the played side reads the program's memory in place.
-    const lendsAll = locker !== null;
-    /** What each range a call hands over is, where it is counted once lending has had it. @type {WeakMap<object, ShippedKind>} */
-    const kindOf = new WeakMap();
+    if (!transport.lender || !holdPages)
+    {
+        throw new Error('remote: a recording lends what its calls hand over where it lies:'
+            + ' it needs a transport that lends and the hold of pages of the memory layer');
+    }
+    const locker = createLocker({ lender: transport.lender, pages: { hold: holdPages } });
     /**
-     * Ranges a call hands over, counted as sent bytes now - or, where everything
-     * is lent, once lending has had them, only those it could not take.
-     *
-     * @template {{ address: number, bytes: Uint8Array }} T
-     * @param {ShippedKind} kind @param {T[]} ranges @param {string} [of]
-     * @returns {T[]}
-     */
-    const counted = (kind, ranges, of)=>{
-        if (!lendsAll)
-        {
-            shippedAs(kind, ranges, of);
-            return ranges;
-        }
-        for (const range of ranges)
-        {
-            kindOf.set(range, kind);
-        }
-        return ranges;
-    };
-    /**
-     * Ranges a call hands the played side, lent and held where they lie; the
-     * ones that cannot be are answered, sent as bytes.
+     * Ranges a call hands the played side, lent and held where they lie; one
+     * that cannot be is a loss (`refused`).
      *
      * @param {{ address: number, bytes: Uint8Array }[]} ranges
      * @param {{ address: number, length: number, slot: number }[]} into
@@ -547,12 +511,12 @@ export function createRecording(options){
         let bytes = 0;
         for (const range of ranges)
         {
-            const one = /** @type {import('./fence.js').Locker} */ (locker)
-                .lendWhole(range.address, range.bytes.length);
+            const one = locker.lendWhole(range.address, range.bytes.length);
             if (one)
             {
                 into.push(one);
                 bytes += one.length;
+                checking()?.sent(range.address, range.bytes);
             }
             else
             {
@@ -563,7 +527,6 @@ export function createRecording(options){
         {
             transport.lent?.(kind, bytes);
         }
-        return /** @type {{ address: number, bytes: Uint8Array }[]} */ ([]);
     };
     /**
      * A range that could not be lent - no slot or stash room, pages that cannot
@@ -579,21 +542,17 @@ export function createRecording(options){
     /**
      * A range the program's memory holds that the played side reads after no
      * call of its own - a host's write, a read outside any call - lent ahead of
-     * the call that reads it; true where it was.
+     * the call that reads it.
      *
      * @param {number} address @param {number} length @param {string} kind
      */
     const lentAhead = (address, length, kind)=>{
-        if (!lendsAll)
-        {
-            return false;
-        }
         /** @type {{ address: number, length: number, slot: number }[]} */
         const lent = [];
         lendHeld([{ address, bytes: guest.view(address, length) }], lent, kind);
         if (lent.length === 0)
         {
-            return true;
+            return;
         }
         writer.u8(OP.LENT);
         writer.u32(1);
@@ -601,7 +560,6 @@ export function createRecording(options){
         writer.u32(lent[0].length);
         writer.u32(lent[0].slot);
         transport.recorded();
-        return true;
     };
     // On from the start, or switched on and off as the program runs: the
     // switch says how many times it was turned on (0 while off), and a check
@@ -625,7 +583,7 @@ export function createRecording(options){
         return check;
     };
     const { writer } = transport;
-    const lender = transport.lender ?? null;
+    const lender = transport.lender;
     /**
      * The answers asked for and not yet come: the played side writes what it
      * read back into guest memory ahead of each, at addresses the recorded
@@ -644,17 +602,6 @@ export function createRecording(options){
             reply.then(done, done);
         }
         return reply;
-    };
-    /**
-     * @param {ShippedKind} kind @param {{ bytes: Uint8Array }[]} ranges
-     * @param {string} [of]  for reads, what the call read them for
-     */
-    const shippedAs = (kind, ranges, of)=>{
-        if (transport.shipped && ranges.length > 0)
-        {
-            transport.shipped(kind, ranges.reduce((sum, range)=>sum + range.bytes.length, 0),
-                of);
-        }
     };
     /** Writes the played call makes the same in its own memory: none is sent while above 0. */
     let twinned = 0;
@@ -767,35 +714,12 @@ export function createRecording(options){
      */
     let still = 0;
     /**
-     * Where a buffer's bytes in guest memory differ from what was sent of
-     * them, made what is sent: four bytes at a time against the copy on this
-     * side, since it runs for every draw from such a buffer. Only where the
-     * engine has no write watch to say what was written.
-     *
-     * @param {{ base: number, bytes: Uint8Array }} sent
-     * @param {number} from @param {number} to  in the buffer
-     * @param {{ address: number, bytes: Uint8Array }[]} into
-     */
-    const changedSince = (sent, from, to, into)=>{
-        const now = guest.view(sent.base + from, to - from);
-        const spans = changedSpans(now, sent.bytes.subarray(from, to));
-        for (let index = 0; index < spans.length; index += 2)
-        {
-            const start = from + spans[index];
-            const end = from + spans[index + 1];
-            sent.bytes.set(now.subarray(spans[index], spans[index + 1]), start);
-            into.push({ address: sent.base + start, bytes: sent.bytes.subarray(start, end) });
-        }
-        return into;
-    };
-
-    /**
      * What of `[from, to)` the played side may not have: with the engine's
      * write watch, the pages written since they were last sent, as they are
      * -- a write the watch saw is all a comparison could find, and comparing
      * them against a copy of the buffer kept here was most of a skinning
      * game's draws on the engine thread, and the played side compared them
-     * again; without one, `changedSince` over the range.
+     * again.
      *
      * @param {Sent} sent
      * @param {number} from @param {number} to  in the buffer
@@ -803,12 +727,6 @@ export function createRecording(options){
      * @returns {number} the bytes compared
      */
     const changedIn = (sent, from, to, into)=>{
-        if (sent.watch === null)
-        {
-            changedSince(/** @type {{ base: number, bytes: Uint8Array }} */ (sent), from, to,
-                into);
-            return to - from;
-        }
         const spans = writtenSpans(/** @type {any} */ (sent), sent.base, sent.length, from, to);
         for (let index = 0; index < spans.length; index += 2)
         {
@@ -1092,8 +1010,6 @@ export function createRecording(options){
     const shipPending = (textures = null, except = null)=>{
         /** @type {{ address: number, length: number, slot: number }[]} */
         const lent = [];
-        /** @type {{ address: number, bytes: Uint8Array }[]} */
-        const taken = [];
         const owners = textures === null ? [...pending.byOwner.keys()]
             : [...pending.surfaces, ...textures];
         /** @type {[number, number | null][]} */
@@ -1112,27 +1028,20 @@ export function createRecording(options){
         {
             pending.owners.delete(address);
             const extent = extentOf(address, length);
-            const whole = lendsAll && extent > 0
-                ? /** @type {import('./fence.js').Locker} */ (locker).lendWhole(address, extent)
-                : null;
-            const slot = whole ? whole.slot : extent > 0 && !lendsAll && lendable(address)
-                ? /** @type {any} */ (lender).lend(address, extent) : -1;
-            if (slot >= 0)
+            if (extent <= 0)
             {
-                lent.push({ address, length: extent, slot });
+                continue;
+            }
+            const one = locker.lendWhole(address, extent);
+            if (one)
+            {
+                lent.push(one);
                 transport.lent?.('unlocked', extent);
                 checking()?.sent(address, guest.view(address, extent));
             }
-            else if (lendsAll)
-            {
-                if (extent > 0)
-                {
-                    refused(address, extent, 'unlocked');
-                }
-            }
             else
             {
-                taken.push(...rangeFrom({ address, length }, guest.view));
+                refused(address, extent, 'unlocked');
             }
         }
         if (lent.length > 0)
@@ -1146,13 +1055,7 @@ export function createRecording(options){
                 writer.u32(slot);
             }
         }
-        if (taken.length > 0)
-        {
-            writer.u8(OP.WROTE);
-            writeMemory(taken);
-            shippedAs('surfaces', taken);
-        }
-        if (lent.length > 0 || taken.length > 0)
+        if (lent.length > 0)
         {
             transport.recorded();
         }
@@ -1165,13 +1068,10 @@ export function createRecording(options){
      * @param {number} address @param {number | null} length  null to its block's end
      */
     const claim = (address, length)=>{
-        if (lender)
+        const extent = extentOf(address, length);
+        if (extent > 0)
         {
-            const extent = extentOf(address, length);
-            if (extent > 0)
-            {
-                lender.claim(address, extent);
-            }
+            lender.claim(address, extent);
         }
     };
 
@@ -1216,24 +1116,6 @@ export function createRecording(options){
     };
 
     /**
-     * Whether what is unlocked at an address may be lent rather than copied:
-     * an allocation as large as the lender's least. The seam's guest routines
-     * ask the same (`lendsAt`), and leave a lock of what may be lent to the
-     * host, which claims the lend back first; one that is copied they lock
-     * themselves.
-     *
-     * @param {number} address
-     */
-    const lendable = address=>{
-        if (lender === null)
-        {
-            return false;
-        }
-        const found = blockAt(address);
-        return found >= 0 && blocks.ends[found] - blocks.starts[found] >= lender.least;
-    };
-
-    /**
      * Where an address's block lies among those held: its index, or -1.
      *
      * @param {number} address
@@ -1263,12 +1145,11 @@ export function createRecording(options){
      * address to the end of the allocation it lies in, and never past that.
      *
      * @param {Locked} locked
-     * @param {(address: number, length: number) => Uint8Array} [read]
      * @returns {{ address: number, bytes: Uint8Array }[]}
      */
-    const rangeFrom = ({ address, length }, read = guest.snapshot)=>{
+    const rangeFrom = ({ address, length })=>{
         const extent = extentOf(address, length);
-        return extent > 0 ? [{ address, bytes: read(address, extent) }] : [];
+        return extent > 0 ? [{ address, bytes: guest.view(address, extent) }] : [];
     };
 
     /**
@@ -1293,7 +1174,7 @@ export function createRecording(options){
             const watch = watchWrites(base, length);
             if (watch)
             {
-                sentOf.set(storageOf(target), { base, length, bytes: null, watch,
+                sentOf.set(storageOf(target), { base, length, watch,
                     dirty: pageMarksOf(base, length) });
             }
         }
@@ -1510,16 +1391,6 @@ export function createRecording(options){
         return copy;
     };
 
-    /** @param {{ address: number, bytes: Uint8Array }[]} list */
-    const writeMemory = list=>{
-        writer.u32(list.length);
-        for (let index = 0; index < list.length; index++)
-        {
-            writer.memory(list[index].address, list[index].bytes);
-            checking()?.sent(list[index].address, list[index].bytes);
-        }
-    };
-
     /** The number `refsTo` has in the writer's table, once it has one. */
     let refsToId = -1;
     const countSite = createSite();
@@ -1722,22 +1593,6 @@ export function createRecording(options){
             {
                 shipPending(readBy(target, name, args), source);
             }
-            else if (pending.byOwner.size > 0 && !lendsAll && !unlocking
-                && !name.startsWith('AddDirty')
-                && !(locking && inSystemMemory(keyOf(target)))
-                && pending.byOwner.has(keyOf(target)))
-            {
-                // A lock of a resource the played side reads -- a texture its
-                // draws sample, a target its renderer answers for -- has what
-                // was unlocked there first. One in system memory it never
-                // reads: a copy out of it carries the rows it moves, and the
-                // bytes sent ahead of the lock were stashed again by the lock.
-                // A dirty region marked reads nothing: whatever reads it later
-                // has the bytes sent first. Where the played side reads in place
-                // they stay pending: the next call that reads them lends them as
-                // they are then, as the device that draws itself reads them.
-                shipPending();
-            }
             number ??= /** @type {number} */ (numbers.get(target));
             if (counting && typeof (/** @type {any} */ (target)).refCount === 'number')
             {
@@ -1770,8 +1625,8 @@ export function createRecording(options){
                 }
                 applied = unwrapInto(applied, args, index);
             }
-            /** @type {{ address: number, bytes: Uint8Array }[] | null} */
-            let shipped = null;
+            /** What an unlock let the program write, lent with the call. @type {{ address: number, bytes: Uint8Array }[] | null} */
+            let handed = null;
             if (unlocking)
             {
                 // What a lock taken to read let the program see is the device's
@@ -1820,7 +1675,7 @@ export function createRecording(options){
                             return into;
                         })
                         : sentWhole(target, ranges);
-                    shipped = [...shipped ?? [], ...counted('buffers', unlocked)];
+                    handed = [...handed ?? [], ...unlocked];
                 }
             }
             allocs = null;
@@ -1862,34 +1717,27 @@ export function createRecording(options){
                         read.push({ address: readRanges[at],
                             bytes: guest.view(readRanges[at], readRanges[at + 1]) });
                     }
-                    counted('reads', read, readsAs?.(name));
-                    shipped = shipped ? [...shipped, ...read] : read;
+                    lendHeld(read, lent ??= [], readsAs?.(name) ?? 'other');
                 }
-                if (drew)
+                if (!failed)
                 {
-                    counted('dynamic', drew);
-                    shipped = shipped ? [...shipped, ...drew] : drew;
-                }
-                /** What the call wrote, where it is still sent as bytes. */
-                let wroteLeft = wrote;
-                if (lendsAll && !failed && (shipped?.length || wrote?.length))
-                {
-                    lent ??= [];
-                    shipped = shipped && lendHeld(shipped, lent, readsAs?.(name) ?? 'unlocked');
-                    wroteLeft = wrote && lendHeld(wrote, lent, 'writes');
-                    lent = lent.length > 0 ? lent : null;
-                    // What could not be lent goes as bytes, counted by what it is.
-                    for (const range of shipped ?? [])
+                    if (handed)
                     {
-                        shippedAs(kindOf.get(range) ?? 'buffers', [range],
-                            kindOf.get(range) === 'reads' ? readsAs?.(name) : undefined);
+                        lendHeld(handed, lent ??= [], 'unlocked');
+                    }
+                    if (drew)
+                    {
+                        lendHeld(drew, lent ??= [], 'dynamic');
+                    }
+                    if (wrote)
+                    {
+                        lendHeld(wrote, lent ??= [], 'writes');
                     }
                 }
+                lent = lent && lent.length > 0 ? lent : null;
                 // Whatever the call did, the record is finished, so the next
                 // one starts where it should.
-                const shipping = shipped !== null && shipped.length > 0;
                 writer.u8((made ? SECTION.ALLOCS : 0) | (replies ? SECTION.REPLIES : 0)
-                    | (shipping ? SECTION.SHIP : 0) | (wroteLeft?.length ? SECTION.WROTE : 0)
                     | (lent ? SECTION.LENT : 0));
                 if (made)
                 {
@@ -1906,15 +1754,6 @@ export function createRecording(options){
                     {
                         writer.value(replies[index], refOf, 1);
                     }
-                }
-                if (shipping)
-                {
-                    writeMemory(/** @type {{ address: number, bytes: Uint8Array }[]} */ (shipped));
-                }
-                if (wroteLeft?.length)
-                {
-                    writeMemory(wroteLeft);
-                    shippedAs('writes', wroteLeft);
                 }
                 if (lent)
                 {
@@ -2012,10 +1851,7 @@ export function createRecording(options){
                     }
                 }
             }
-            if (lender)
-            {
-                claimWritten(target, name, args);
-            }
+            claimWritten(target, name, args);
             if (!failed)
             {
                 observe?.(target, name, applied);
@@ -2197,18 +2033,6 @@ export function createRecording(options){
         const made = new Map();
         return {
             get(target, key){
-                if (key === 'lendsMemory')
-                {
-                    // Asked by the seam's guest routines (`seam/shadow.js`):
-                    // what is unlocked is read later, and a lock in the
-                    // guest must come here to claim it first - unless its
-                    // pages are held, which stop the program's stores themselves.
-                    return lender !== null && !lendsAll;
-                }
-                if (key === 'lendsAt')
-                {
-                    return lendable;
-                }
                 const value = Reflect.get(target, key);
                 if (typeof value === 'function' && typeof key === 'string')
                 {
@@ -2369,17 +2193,8 @@ export function createRecording(options){
                 (writes ??= []).push({ address, bytes: guest.view(address, length) });
                 return;
             }
-            if (lentAhead(address, length, 'writes'))
-            {
-                return;
-            }
-            const bytes = guest.view(address, length);
-            writer.u8(OP.WROTE);
-            writer.u32(1);
-            writer.memory(address, bytes);
-            checking()?.sent(address, bytes);
-            shippedAs('writes', [{ bytes }]);
-            transport.recorded();
+            lentAhead(address, length, 'writes');
+            checking()?.sent(address, guest.view(address, length));
         },
         adopt(object){
             ADOPTED.add(object);
@@ -2396,34 +2211,31 @@ export function createRecording(options){
             if (!sent || sent.base !== base)
             {
                 // What the played side holds of the buffer is not known until
-                // something is sent of all of it: once, at its first draw,
-                // watched from before the read.
+                // all of it is lent: once, at its first draw, watched from
+                // before. With no watch to say what changed, each draw lends
+                // what it reads.
                 const watch = watchWrites?.(base, buffer.length) ?? null;
-                // Read where they lie where a watch says what changes after:
-                // the call's record copies them when it is finished, before
-                // the program runs again. Kept, and so copied, only to compare
-                // against where there is no watch to say.
-                const bytes = (watch ? guest.view : guest.snapshot)(base, buffer.length);
-                sentOf.set(key, { base, length: buffer.length, bytes: watch ? null : bytes,
-                    watch, dirty: pageMarksOf(base, buffer.length) });
-                compared.take(key, 0, buffer.length);
-                (drawn ??= []).push({ address: base, bytes });
+                const whole = watch !== null;
+                const bytes = whole ? guest.view(base, buffer.length)
+                    : guest.view(base + from, Math.min(to, buffer.length) - from);
+                if (watch)
+                {
+                    sentOf.set(key, { base, length: buffer.length, watch,
+                        dirty: pageMarksOf(base, buffer.length) });
+                    compared.take(key, 0, buffer.length);
+                }
+                (drawn ??= []).push({ address: whole ? base : base + from, bytes });
                 const now = checking();
-                now?.sent(base, bytes);
+                now?.sent(whole ? base : base + from, bytes);
                 now?.drew(base + from, to - from, { buffer: buffer.length, from, to,
                     first: true });
                 return;
             }
             const open = compared.take(key, from, to);
-            let length = 0;
             const before = drawn?.length ?? 0;
             for (let part = 0; part < open.length; part += 2)
             {
-                length += changedIn(sent, open[part], open[part + 1], drawn ??= []);
-            }
-            if (length > 0)
-            {
-                transport.shipped?.('compared', length);
+                changedIn(sent, open[part], open[part + 1], drawn ??= []);
             }
             const now = checking();
             if (now)
@@ -2438,7 +2250,7 @@ export function createRecording(options){
                 now.drew(base + from, to - from, { buffer: buffer.length, from, to,
                     compared: open.length === 0 ? 'before' : open.length === 2
                         && open[0] === from && open[1] === to ? 'now' : 'part',
-                    watched: sent.watch !== null, still, dirty: sent.dirty.size });
+                    watched: true, still, dirty: sent.dirty.size });
             }
         },
         read(address, length){
@@ -2461,17 +2273,8 @@ export function createRecording(options){
                 (reads ??= []).push(address, length);
                 return;
             }
-            if (lentAhead(address, length, readsAs ? 'outside' : 'reads'))
-            {
-                return;
-            }
-            const bytes = guest.view(address, length);
-            writer.u8(OP.WROTE);
-            writer.u32(1);
-            writer.memory(address, bytes);
-            checking()?.sent(address, bytes);
-            shippedAs('reads', [{ bytes }], readsAs ? 'outside' : undefined);
-            transport.recorded();
+            lentAhead(address, length, readsAs ? 'outside' : 'reads');
+            checking()?.sent(address, guest.view(address, length));
         },
     };
 }
@@ -2505,7 +2308,7 @@ const viewsInto = (value, buffer)=>{
  * @property {(slot: number, address: number, length: number) => void} take  read through
  *     for the call
  * @property {(slot: number) => void} done  the call played: the lend given back
- * @property {(slot: number, address: number, length: number) => void} [ahead]  a lend made
+ * @property {(slot: number, address: number, length: number) => void} ahead  a lend made
  *     ahead of the call that reads it, whichever that is: read where the memory is read
  */
 
@@ -2515,18 +2318,10 @@ const viewsInto = (value, buffer)=>{
  *
  * @param {Object} options
  * @param {Record<string, any>} options.root
- * @param {(address: number, bytes: Uint8Array, offset?: number, length?: number) => void}
- *     options.ship  where the bytes a lock let the program write are put: the guest
- *     memory this side reads; a part of `bytes` where `offset` and `length` name one
- * @param {(address: number, length: number) => Uint8Array} options.read
- *     that memory read, for the copies a call describes and its caller makes
- * @param {import('./lending.js').Borrower['borrow']} [options.borrow]
- *     the guest memory a recording lent, read in place
- * @param {PlayedLend} [options.lend]  the guest memory a call reads where it lies
- *     (`fence.js`): taken for the call, and given back once it is played
- * @param {boolean} [options.inPlace]  this side reads the program's memory where it lies:
- *     what an unlock lent ahead of a call is taken for that call rather than borrowed,
- *     and the copies a call describes are the caller's, made there already
+ * @param {PlayedLend} options.lend  the guest memory a call reads where it lies
+ *     (`fence.js`): taken for the call, and given back once it is played; one made
+ *     ahead of the call that reads it, read where the memory is read. The copies a
+ *     call describes are the caller's, made in the program's memory already
  * @returns {{ play: (call: import('./wire.js').ReadCall) => any, allocate: () => number,
  *     object: (number: number) => any, counts: () => OcclusionCount[],
  *     read: (buffer: ArrayBufferLike, each: (call: import('./wire.js').ReadCall) => boolean | void,
@@ -2542,7 +2337,7 @@ const viewsInto = (value, buffer)=>{
  *     at the objects at a count of zero took when the batch made one;
  *     `spent` gives a read batch's buffer back once nothing played from it needs it
  */
-export function createPlayer({ root, ship, read, borrow, lend, inPlace = false }){
+export function createPlayer({ root, lend }){
     /**
      * The played objects by the number the recording gave each. One is held
      * here until it says it is destroyed, and weakly after: an object at a
@@ -2681,8 +2476,6 @@ export function createPlayer({ root, ship, read, borrow, lend, inPlace = false }
         get: (_, key)=>(typeof key === 'string' ? ()=>replies[replied++] : undefined),
     });
     const reader = createReader({ ref: objectAt, service: ()=>standIn });
-    /** What a call carries none of: guest memory sent. */
-    const NO_MEMORY = /** @type {readonly { address: number, bytes: Uint8Array }[]} */ (NOTHING);
 
     /** @param {object} object */
     const bind = object=>{
@@ -2714,35 +2507,6 @@ export function createPlayer({ root, ship, read, borrow, lend, inPlace = false }
         settled.then(done, done);
     };
 
-    /**
-     * The copies a call described in a structure it was given, made in the
-     * memory this side reads as the caller makes them in the guest's.
-     *
-     * @param {any[]} args
-     */
-    const move = args=>{
-        if (inPlace)
-        {
-            return;
-        }
-        for (const arg of args)
-        {
-            const moves = arg?.moves;
-            if (!Array.isArray(moves))
-            {
-                continue;
-            }
-            for (const one of moves)
-            {
-                for (let row = 0; row < one.rows; row++)
-                {
-                    ship(one.to + row * one.toPitch,
-                        read(one.from + row * one.fromPitch, one.rowBytes));
-                }
-            }
-        }
-    };
-
     return {
         play(call){
             const target = /** @type {any} */ (objectAt(call.t));
@@ -2767,37 +2531,17 @@ export function createPlayer({ root, ship, read, borrow, lend, inPlace = false }
             }
             if (call.op === OP.LENT)
             {
-                if (!borrow)
-                {
-                    throw new Error('remote: guest memory lent to a side that cannot read it');
-                }
                 // Three numbers a lend, in the reader's array: no object a lend.
                 const lent = /** @type {Float64Array} */ (call.lent);
                 for (let at = 0; at < call.lentCount * 3; at += 3)
                 {
-                    if (inPlace)
-                    {
-                        /** @type {NonNullable<typeof lend>} */ (lend).ahead?.(lent[at + 2],
-                            lent[at], lent[at + 1]);
-                    }
-                    else
-                    {
-                        borrow(lent[at + 2], lent[at], ship);
-                    }
+                    lend.ahead(lent[at + 2], lent[at], lent[at + 1]);
                 }
                 return undefined;
             }
             if (call.op !== OP.CALL)
             {
-                for (const { address, bytes } of call.wrote ?? NO_MEMORY)
-                {
-                    ship(address, bytes);
-                }
                 return undefined;
-            }
-            for (const { address, bytes } of call.ship ?? NO_MEMORY)
-            {
-                ship(address, bytes);
             }
             allocs = call.allocs ?? NOTHING;
             allocated = 0;
@@ -2880,19 +2624,9 @@ export function createPlayer({ root, ship, read, borrow, lend, inPlace = false }
                     + ` answered ${said}, ${allocs.length - allocated} of the recording's objects`
                     + ' not made');
             }
-            const later = answer instanceof Promise;
-            if (!later)
-            {
-                move(args);
-            }
-            for (const { address, bytes } of call.wrote ?? NO_MEMORY)
-            {
-                ship(address, bytes);
-            }
-            if (later)
+            if (answer instanceof Promise)
             {
                 const settled = answer.then((/** @type {any} */ value)=>{
-                    move(args);
                     return beside ? { answer: value, outs: args, counts: heldCounts(asked) }
                         : { answer: value, outs: args };
                 });
@@ -3000,466 +2734,91 @@ export function createPlayer({ root, ship, read, borrow, lend, inPlace = false }
 }
 
 /**
- * A played root's answer, with what its mirror holds of the program's memory
- * where the call asked for its diagnostics: only this side can say it.
+ * A played root's answer, with this thread's buffers where the call asked for
+ * its diagnostics (`system/buffers.js`): only this side can say them.
  *
  * @param {{ m?: string }} call @param {any} answer
- * @param {{ figures: () => object }} mirror
  */
-export const withMirrored = (call, answer, mirror)=>(call.m === 'diagnostics' && answer
-    ? { ...answer, mirrored: mirror.figures(),
-        // This thread's buffers, where they are listed (`system/buffers.js`).
-        ...watchingBuffers() ? { buffers: buffersListed() } : {} } : answer);
+const withBuffers = (call, answer)=>(call.m === 'diagnostics' && answer && watchingBuffers()
+    ? { ...answer, buffers: buffersListed() } : answer);
 
 /**
- * The guest memory a played device is given: the mirror's, through which it
- * reads, watches, writes, and holds what it allocates (`createMirror`).
+ * The guest memory a played device is given: the program's, where it lies in the
+ * run's memory (`in-place.js`), through which it reads, watches and writes.
  *
  * @typedef {Object} PlayedMemory
- * @property {import('../../../system/port.js').Port} guest  the mirror through the
- *     guest memory port, at the process's width
- * @property {(address: number, length: number) => Uint8Array} read
- * @property {(address: number, length: number) => Uint8Array} window
+ * @property {import('../../../system/port.js').Port} guest  the guest memory port, at
+ *     the process's width
  * @property {(address: number, length: number) => { take: (from: number, bytes: number)
  *     => number[] }} watch
- * @property {(address: number, bytes: Uint8Array) => void} write  what the device
- *     writes: outside a call, the caller's too (pixels read back)
- * @property {(bytes: number) => number} allocate  the address the recorded device got,
- *     held until it is given back
+ * @property {(bytes: number) => number} allocate  the address the recorded device got
  * @property {(address: number) => void} free
- * @property {(address: number, length: number) => void} hold  memory the device reads
- *     later that it did not allocate: a surface it was described
- * @property {(address: number, length: number) => void} release
  */
 
 /**
- * A played root over a mirror of the program's memory: the device `make`
- * builds on that memory, the player of its calls, and the mirror let go of
- * what nothing holds between batches. Every played root is made so, and so
- * is bounded by the same rule.
+ * A played root over the program's memory, read where it lies: the device `make`
+ * builds on it and the player of its calls. Every played root is made so.
  *
  * @template {Record<string, any>} R
  * @param {(memory: PlayedMemory) => R} make
  * @param {{ write: (address: number, bytes: Uint8Array) => void,
  *     borrower?: import('./lending.js').Borrower, pointerSize?: 4 | 8 }} options
  *     `write`, where what the device writes outside a call goes (pixels read back,
- *     which the program waits for): required, so none is dropped; `borrower`, where
- *     guest memory is shared, reads what the recording lent, and what a call reads in
- *     place while it plays; `pointerSize`, the program's process's
+ *     which the program waits for); `borrower`, the lending's reading side, which
+ *     reads the run's memory: both required, so nothing is dropped or copied;
+ *     `pointerSize`, the program's process's
  * @returns {{ root: R, play: (call: import('./wire.js').ReadCall) => any,
  *     read: (buffer: ArrayBufferLike, each: (call: import('./wire.js').ReadCall) => boolean | void,
  *         length?: number, start?: number) => number | undefined,
  *     spent: (buffer: ArrayBufferLike, give: () => void) => void,
- *     counts: () => OcclusionCount[], mirrored: () => MirrorFigures }}
- *     `mirrored`, what the mirror copied of guest memory (`createMirror`'s figures)
+ *     counts: () => OcclusionCount[] }}
  */
-export function playedOverMirror(make, { write, borrower, pointerSize = 4 }){
+export function playedInPlace(make, { write, borrower, pointerSize = 4 }){
     if (typeof write !== 'function')
     {
         throw new Error('remote: a played root needs where what it writes outside a call goes');
     }
-    /** Whether a call is being played: what it writes, the recorded one wrote too. */
-    let playing = false;
-    // Where guest memory is shared the device reads it where it lies (`in-place.js`).
-    const inPlace = borrower ? createInPlace({ spanAt: borrower.at, forward: write,
-        begin: borrower.begin, done: borrower.done }) : null;
-    const mirror = inPlace ?? createMirror({ forward: (address, bytes)=>{
-        if (!playing)
-        {
-            write(address, bytes);
-        }
-    } });
-    /** The bytes of each allocation the device holds, by its address. @type {Map<number, number>} */
-    const allocations = new Map();
+    if (!borrower)
+    {
+        throw new Error('remote: a played root reads the program\'s memory where it lies:'
+            + ' it needs the lending of a run whose memory holds that');
+    }
+    const memory = createInPlace({ spanAt: borrower.at, forward: write,
+        begin: borrower.begin, done: borrower.done });
     /** @type {ReturnType<typeof createPlayer> | null} */
     let player = null;
     const root = make({
-        guest: createPort(mirror, pointerSize),
-        read: mirror.readBytes,
-        window: mirror.window,
-        // Only what is sent or the device writes is in the mirror, so it says
-        // what was written: the renderer uploads that, and compares nothing.
-        watch: mirror.watch,
-        write: mirror.writeBytes,
-        allocate: bytes=>{
-            const address = /** @type {ReturnType<typeof createPlayer>} */ (player).allocate();
-            if (address !== 0)
-            {
-                allocations.set(address, Math.max(bytes, 1));
-                mirror.hold(address, Math.max(bytes, 1));
-            }
-            return address;
-        },
-        free: address=>{
-            const bytes = allocations.get(address);
-            if (bytes !== undefined)
-            {
-                allocations.delete(address);
-                mirror.release(address, bytes);
-            }
-        },
-        hold: mirror.hold,
-        release: mirror.release,
+        guest: createPort(memory, pointerSize),
+        watch: memory.watch,
+        allocate: ()=>/** @type {ReturnType<typeof createPlayer>} */ (player).allocate(),
+        free: ()=>{},
     });
-    const live = createPlayer({ root,
-        // In place, bytes a batch carried are read for the call they came with.
-        ship: inPlace ? inPlace.lend : /** @type {any} */ (mirror).receive,
-        read: mirror.readBytes,
-        borrow: borrower?.borrow,
-        lend: borrower && {
-            ahead: inPlace?.ahead,
-            take: (slot, address, length)=>mirror.lend(address,
-                borrower.begin(slot, address, length)),
-            done: slot=>{
-                if (!inPlace)
-                {
-                    mirror.unlend();
-                }
-                borrower.done(slot);
-            },
-        },
-        inPlace: inPlace !== null });
+    const live = createPlayer({ root, lend: {
+        ahead: memory.ahead,
+        take: (slot, address, length)=>memory.lend(address,
+            borrower.begin(slot, address, length)),
+        done: slot=>borrower.done(slot),
+    } });
     player = live;
     return {
         root,
         play: call=>{
-            playing = true;
-            inPlace?.playing(true);
+            memory.playing(true);
             try
             {
-                return withMirrored(call, live.play(call), mirror);
+                return withBuffers(call, live.play(call));
             }
             finally
             {
-                playing = false;
-                inPlace?.playing(false);
+                memory.playing(false);
                 if (call.op === OP.CALL)
                 {
-                    inPlace?.unlend();
+                    memory.unlend();
                 }
             }
         },
-        read: (buffer, each, length, start)=>{
-            try
-            {
-                return live.read(buffer, each, length, start);
-            }
-            finally
-            {
-                mirror.settle();
-            }
-        },
+        read: live.read,
         spent: live.spent,
         counts: live.counts,
-        mirrored: mirror.figures,
-    };
-}
-
-/**
- * What a mirror holds of the heap (`createMirror`'s `figures`).
- *
- * @typedef {{ held: number, pages: number, spare: number, stampBytes: number,
- *     reached: number }} MirrorFigures
- */
-
-/**
- * A guest memory of only the bytes sent to it, in 64 KiB pages made as they
- * are written: what a renderer behind a played device reads. It is written
- * only by what is sent, so it says which 4 KiB pages were written since a
- * reader last looked (`watch`), as the engine's write watch does for guest
- * memory: a dynamic buffer's upload is those pages, not a comparison.
- *
- * What it keeps is what its device may still read, by one rule: a page some
- * memory the device holds lies on (`hold`: a resource's storage, a surface it
- * was described), or one a write reached since the settle before the last.
- * Every other page is let go at `settle`, between batches. A device reads
- * what it holds at a later batch than the one that sent it - a buffer
- * unlocked at load and drawn from a level later, a target's pixels the
- * program wrote, uploaded at its next draw - and everything else with the
- * call it was sent with: a draw's vertices out of the program's memory, an
- * OpenGL call's pixels. Were every page kept, every page a program handed
- * its bytes from would stay, and every resource it let go of at an address it
- * never uses again. A page let go is made again, zeroed, from the few kept
- * for it.
- *
- * It is guest memory to the port (`system/port.js` PortMemory): a byte not
- * sent, or let go of, reads as zero. Its writes are of two kinds: the bytes
- * sent from the recording (`receive`), which the program's memory holds
- * already, and the played device's own (`writeBytes` and the rest), which
- * are also handed to `forward`, bytes the mirror reuses once it returns.
- *
- * @param {{ forward?: (address: number, bytes: Uint8Array) => void }} [options]
- */
-export function createMirror({ forward } = {}){
-    const SIZE = 0x10000;
-    /** Pages let go, kept to be made again rather than allocated: at most this many. */
-    const SPARE = 64;
-    /**
-     * The pages by number, an address over `SIZE` whole: a 64-bit process's
-     * memory lies past 4 GiB as well as below it.
-     *
-     * @type {Map<number, Uint8Array>}
-     */
-    const pages = new Map();
-    /** @type {Uint8Array[]} */
-    const spare = [];
-    /** How many holds lie on each 64 KiB page that has any. @type {Map<number, number>} */
-    const holds = new Map();
-    /** @param {number} address @param {number} length @param {number} by */
-    const holdOver = (address, length, by)=>{
-        const last = Math.floor((address + Math.max(length, 1) - 1) / SIZE);
-        for (let page = Math.floor(address / SIZE); page <= last; page++)
-        {
-            const count = (holds.get(page) ?? 0) + by;
-            if (count > 0)
-            {
-                holds.set(page, count);
-            }
-            else
-            {
-                holds.delete(page);
-            }
-        }
-    };
-    /** The write count at the last two settles, the older first. */
-    const settled = [0, 0];
-    /** Which 4 KiB pages were written, and when (`write-stamps.js`). */
-    const stamps = createWriteStamps();
-    /** The latest write to a 64 KiB page, 0 for none. @param {number} page */
-    const latestOf = page=>stamps.latestOf(page);
-    /** @param {number} page */
-    const pageOf = page=>{
-        let bytes = pages.get(page);
-        if (!bytes)
-        {
-            bytes = spare.pop()?.fill(0) ?? new Uint8Array(SIZE);
-            pages.set(page, bytes);
-        }
-        return bytes;
-    };
-    /**
-     * A byte where it lies: 0 on a page never sent or let go of.
-     *
-     * @param {number} address
-     */
-    const byteAt = address=>{
-        const at = wholeAddress(address);
-        if (lent.length > 0)
-        {
-            const one = lentOver(at, 1);
-            if (one)
-            {
-                return one.bytes[at - one.address];
-            }
-        }
-        const offset = at % SIZE;
-        return pages.get((at - offset) / SIZE)?.[offset] ?? 0;
-    };
-    /**
-     * The program's memory the call being played reads where it lies (`lend`):
-     * read through, never copied into a page, for the call alone.
-     *
-     * @type {{ address: number, bytes: Uint8Array }[]}
-     */
-    let lent = [];
-    /** The lend that holds the whole range, if one does. @param {number} address @param {number} length */
-    const lentOver = (address, length)=>lent.find(one=>address >= one.address
-        && address + length <= one.address + one.bytes.length);
-    /**
-     * The bytes copied out, zeros where no page holds them.
-     *
-     * @param {number} signed @param {number} length @returns {Uint8Array}
-     */
-    const copyOf = (signed, length)=>{
-        const address = wholeAddress(signed);
-        const out = new Uint8Array(length);
-        let done = 0;
-        while (done < length)
-        {
-            const at = address + done;
-            const offset = at % SIZE;
-            const take = Math.min(SIZE - offset, length - done);
-            const page = pages.get((at - offset) / SIZE);
-            if (page)
-            {
-                out.set(page.subarray(offset, offset + take), done);
-            }
-            done += take;
-        }
-        // A lend over any part of it: its bytes where they lie.
-        for (const one of lent)
-        {
-            const from = Math.max(address, one.address);
-            const to = Math.min(address + length, one.address + one.bytes.length);
-            if (from < to)
-            {
-                out.set(one.bytes.subarray(from - one.address, to - one.address), from - address);
-            }
-        }
-        return out;
-    };
-    /**
-     * Bytes sent from the recording: the program's memory holds them already. A
-     * part of `whole` is named by `from` and `length`, so a lend hands no view.
-     *
-     * @param {number} signed @param {Uint8Array} whole
-     * @param {number} [from] @param {number} [length]
-     */
-    const receive = (signed, whole, from = 0, length = whole.length - from)=>{
-        const bytes = from === 0 && length === whole.length ? whole
-            : whole.subarray(from, from + length);
-        const address = wholeAddress(signed);
-        stamps.mark(address, bytes.length);
-        let done = 0;
-        while (done < bytes.length)
-        {
-            const at = address + done;
-            const offset = at % SIZE;
-            const take = Math.min(SIZE - offset, bytes.length - done);
-            // Most writes lie in one page: set whole, no view of a part.
-            pageOf((at - offset) / SIZE).set(take === bytes.length ? bytes
-                : bytes.subarray(done, done + take), offset);
-            done += take;
-        }
-    };
-    /** A scalar's bytes on their way to `ownWrite`, by its length. */
-    const scalar = new Uint8Array(4);
-    const scalars = [scalar, scalar.subarray(0, 1), scalar.subarray(0, 2), scalar, scalar];
-    /** The device's own bytes, handed on. @param {number} signed @param {Uint8Array} bytes */
-    const ownWrite = (signed, bytes)=>{
-        const address = wholeAddress(signed);
-        receive(address, bytes);
-        forward?.(address, bytes);
-    };
-    /** @param {number} address @param {number} value @param {1 | 2 | 4} length */
-    const writeScalar = (address, value, length)=>{
-        for (let at = 0; at < length; at++)
-        {
-            scalar[at] = value >>> at * 8;
-        }
-        ownWrite(address, scalars[length]);
-    };
-    return {
-        receive,
-        readU8: byteAt,
-        /**
-         * The program's memory, where it lies, read through for the call about
-         * to be played: given back (`unlend`) once it is played.
-         *
-         * @param {number} address @param {Uint8Array} bytes
-         */
-        lend(address, bytes){
-            lent.push({ address: wholeAddress(address), bytes });
-        },
-        unlend(){
-            lent = [];
-        },
-        /** @param {number} signed */
-        readU16: signed=>{
-            const address = wholeAddress(signed);
-            const offset = address % SIZE;
-            const page = offset < SIZE - 1 && lent.length === 0
-                ? pages.get((address - offset) / SIZE) : undefined;
-            return page ? page[offset] | page[offset + 1] << 8
-                : byteAt(address) | byteAt(address + 1) << 8;
-        },
-        /** @param {number} signed */
-        readU32: signed=>{
-            const address = wholeAddress(signed);
-            const offset = address % SIZE;
-            const page = offset < SIZE - 3 && lent.length === 0
-                ? pages.get((address - offset) / SIZE) : undefined;
-            return (page ? page[offset] | page[offset + 1] << 8 | page[offset + 2] << 16
-                | page[offset + 3] << 24 : byteAt(address) | byteAt(address + 1) << 8
-                | byteAt(address + 2) << 16 | byteAt(address + 3) << 24) >>> 0;
-        },
-        readBytes: copyOf,
-        writeBytes: ownWrite,
-        /** @param {number} address @param {number} value */
-        writeU8: (address, value)=>writeScalar(address, value, 1),
-        /** @param {number} address @param {number} value */
-        writeU16: (address, value)=>writeScalar(address, value, 2),
-        /** @param {number} address @param {number} value */
-        writeU32: (address, value)=>writeScalar(address, value, 4),
-        /** @param {number} address @param {number} value @param {number} length */
-        fillBytes: (address, value, length)=>writeMade(ownWrite, wholeAddress(address), length,
-            chunk=>void chunk.fill(value)),
-        /** A watch over a range, as the engine's (`watchWrites`). */
-        watch: stamps.watch,
-        /**
-         * Keeps the pages of a range the device holds, however long ago they
-         * were written, until it is let go of as often (`release`).
-         *
-         * @param {number} address @param {number} length
-         */
-        hold(address, length){
-            holdOver(wholeAddress(address), length, 1);
-        },
-        /** @param {number} address @param {number} length  a range held */
-        release(address, length){
-            holdOver(wholeAddress(address), length, -1);
-        },
-        /**
-         * Lets go of the pages no hold lies on and no write reached since the
-         * settle before the last: called between batches, so the bytes a call
-         * was sent are never let go before it is played, however a batch was
-         * cut.
-         */
-        settle(){
-            const before = settled[0];
-            for (const [page, bytes] of pages)
-            {
-                if (latestOf(page) <= before && !holds.has(page))
-                {
-                    pages.delete(page);
-                    if (spare.length < SPARE)
-                    {
-                        spare.push(bytes);
-                    }
-                }
-            }
-            settled[0] = settled[1];
-            settled[1] = stamps.now();
-        },
-        /** The bytes of the 64 KiB pages held. */
-        bytes: ()=>pages.size * SIZE,
-        /**
-         * What the mirror holds of the heap, for the memory report: its pages,
-         * the pages kept to be made again, and the stamps; `held` is all of it.
-         */
-        figures: ()=>{
-            const stampBytes = stamps.bytes();
-            return { held: (pages.size + spare.length) * SIZE + stampBytes,
-                pages: pages.size, spare: spare.length, stampBytes, reached: stamps.reached() };
-        },
-        /** The bytes of every 64 KiB page ever written: what it would hold if it let go of none. */
-        reached: ()=>stamps.reached(),
-        /**
-         * The bytes in place when they lie in one page that holds them, a
-         * copy otherwise: a window, which its reader copies from before the
-         * next call writes the mirror again.
-         *
-         * @param {number} signed @param {number} length @returns {Uint8Array}
-         */
-        window: (signed, length)=>{
-            const address = wholeAddress(signed);
-            const offset = address % SIZE;
-            if (lent.length > 0)
-            {
-                const one = lentOver(address, length);
-                if (one)
-                {
-                    return one.bytes.subarray(address - one.address,
-                        address - one.address + length);
-                }
-                if (lent.some(other=>address < other.address + other.bytes.length
-                    && address + length > other.address))
-                {
-                    return copyOf(address, length);
-                }
-            }
-            const page = offset + length <= SIZE ? pages.get((address - offset) / SIZE) : undefined;
-            return page ? page.subarray(offset, offset + length) : copyOf(address, length);
-        },
     };
 }

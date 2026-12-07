@@ -625,6 +625,12 @@ export function serveGraphics(scope, deps){
     const root = async(api, options, rings, given, lending, source, frameLatency, ends,
         control, places)=>
     {
+        // A played device reads the program's memory where it lies, never a copy of it.
+        if (!lending || !given)
+        {
+            throw new Error(`remote: a ${api} root came without the run's memory to read the`
+                + ' program memory in: refused');
+        }
         // The guest's memory, taken again when it grows (a `memory` message).
         let memory = given;
         /** The views of it taken so far, and the mark the reading waits at for the next. */
@@ -682,7 +688,7 @@ export function serveGraphics(scope, deps){
         };
         // What the engine lends, read where it lies: the borrower reaches a grown memory
         // itself, so a lend's place is not bounded by the view this root was sent.
-        const borrower = lending && createBorrower(lending.lending, (address, length)=>
+        const borrower = createBorrower(lending.lending, (address, length)=>
             placeOf(/** @type {Uint8Array} */ (memory), table, 0, address, length),
         await /** @type {Promise<import('./lending.js').BorrowerRun>} */ (run ?? Promise.reject(
             new Error('remote: a root lends to a graphics thread no run joined'))));
@@ -754,7 +760,7 @@ export function serveGraphics(scope, deps){
                 backend,
                 createSampler: (/** @type {any} */ descriptor)=>device.createSampler(descriptor),
                 writeBack: wrote,
-                borrower: borrower ?? undefined,
+                borrower,
                 frameQueued,
             });
         }
@@ -774,7 +780,7 @@ export function serveGraphics(scope, deps){
                 depthClipControl: options.depthClipControl === true
                     && device.features?.has?.('depth-clip-control') === true,
                 writeBack: wrote,
-                borrower: borrower ?? undefined,
+                borrower,
                 divergence: (/** @type {string} */ name, /** @type {string} */ detail,
                     /** @type {'loss' | undefined} */ severity)=>
                     post({ type: 'divergence', api: name, detail, severity }),
@@ -799,7 +805,7 @@ export function serveGraphics(scope, deps){
                     && device.features?.has?.('texture-compression-astc') === true,
                 writeBack: wrote,
                 // What a call reads, lent where it lies until it is played.
-                borrower: borrower ?? undefined,
+                borrower,
                 divergence: (/** @type {string} */ detail, /** @type {'loss' | undefined} */ severity)=>
                     post({ type: 'divergence', api: 'OpenGL', detail, severity }),
                 frameQueued,
@@ -815,7 +821,7 @@ export function serveGraphics(scope, deps){
                 liveDump,
                 backend,
                 createSampler: (/** @type {any} */ descriptor)=>device.createSampler(descriptor),
-                borrower: borrower ?? undefined,
+                borrower,
                 writeBack: wrote,
                 storeCount,
                 divergence: (/** @type {string} */ name, /** @type {string} */ detail,
@@ -889,7 +895,7 @@ export function serveGraphics(scope, deps){
             rooms.releaseAll();
             texelCache?.close();
             // The engine's lender closed before the rings did: the lending goes back to the run.
-            borrower?.close();
+            borrower.close();
             // Nothing reads or writes the rings now: their ranges are the run's again.
             if (places.length > 0)
             {

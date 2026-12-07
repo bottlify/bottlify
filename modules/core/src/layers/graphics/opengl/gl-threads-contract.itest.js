@@ -49,6 +49,8 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { createCorkHost } from '../../cpu/internal/cork-host.js';
+import { createMemory } from '@bottlify/cellar';
+import { spaceLending } from '../remote/lending.fixture.js';
 import * as cork from '../../../../../cork/src/index.js';
 import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
 import { commandCode } from '../seam/routines/command.js';
@@ -138,11 +140,19 @@ const random = seed=>{
  * and two threads on it: each its program, stack and TEB, and the registers
  * of one stopped inside a routine kept while the other runs.
  */
-const machine = ()=>{
+const machine = (/** @type {Awaited<ReturnType<typeof createMemory>> | null} */ space = null)=>{
+    // Drawn by a graphics worker, the process lies in a space over a run's memory, as a
+    // process does: what the contexts hand their twin is lent there and read in place.
     const host = createCorkHost({ memoryBudget: testAccount(),
         memorySize: 16 * 1024 * 1024, trapPort: 0xb077, entryVector: ENTRY,
-        initialStack: STACKS[0], engine: cork, cork: { sliceMs: Infinity },
+        initialStack: STACKS[0], engine: cork,
+        ...space ? { space: 2 ** 31, run: space, cork: { sliceMs: Infinity, hashSlots: 1 << 16 } }
+            : { cork: { sliceMs: Infinity } },
     });
+    if (space)
+    {
+        assert.equal(host.back(0, 0x1000000), true, 'the RAM the program uses, backed');
+    }
     host.writePhysical(TRAP, new Uint8Array([0xf4]));
     host.writePhysical(ENTRY, new Uint8Array(u32(PROGRAMS[0])));
     host.writePhysical(PROGRAMS[0], new Uint8Array([0xf4]));
@@ -221,6 +231,7 @@ const machine = ()=>{
 
     return {
         host,
+        space,
         stops,
         /** @param {number} thread */
         flying: thread=>flights[thread] !== null,
@@ -455,10 +466,13 @@ const pair = (processor, mode)=>{
                     id: `sampler-${JSON.stringify(descriptor)}`, descriptor }),
             } : {}),
             ...(mode === 'worker' ? {
-                remote: (/** @type {any} */ factory, /** @type {any} */ services)=>
-                    recordedOpengl(factory, services, playedAtOnce(/** @type {any} */ (
-                        playedOpengl(factory,
-                            { ...services, writeBack: services.guest.setBytes })))),
+                remote: (/** @type {any} */ factory, /** @type {any} */ services)=>{
+                    const lent = spaceLending(/** @type {any} */ (processor.space),
+                        host.framesAt(), (address, bytes)=>host.writePhysical(address, bytes));
+                    return recordedOpengl(factory, services, playedAtOnce(/** @type {any} */ (
+                        playedOpengl(factory, { ...services, borrower: lent.borrower,
+                            writeBack: lent.raw.setBytes })), lent.lent), lent.holdPages);
+                },
             } : {}),
         });
         const table = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (
@@ -1176,7 +1190,8 @@ function generate(seed, length, shared){
  * @param {Step[]} steps @param {boolean} shared @param {Mode} mode
  */
 async function play(steps, shared, mode){
-    const processor = machine();
+    const processor = machine(mode === 'worker'
+        ? await createMemory({ memory: { hot: 128 << 20 } }) : null);
     const { direct, ring, calling } = pair(processor, mode);
     const sides = [direct, ring];
     /** @type {Map<string, number>[]} */

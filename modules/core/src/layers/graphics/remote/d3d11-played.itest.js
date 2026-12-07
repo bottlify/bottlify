@@ -48,7 +48,7 @@ async function run(seed, steps, recorded){
     const backend = createBackend({ scratches: testScratch,
         device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
         now: ()=>0 });
-    const guest = guestMemory();
+    const guest = await guestMemory();
     /** @type {string[]} */
     const divergences = [];
     const drawing = {
@@ -59,9 +59,11 @@ async function run(seed, steps, recorded){
             divergences.push(`${api}: ${detail}`),
     };
     const root = recorded
-        ? recordedDirect3D10(createDirect3D10, { ...deviceRooms(), guest: guest.storage },
-            playedAtOnce(playedDirect3D10(createDirect3D10, { ...deviceRooms(), ...drawing,
-                writeBack: guest.store })))
+        ? recordedDirect3D10(createDirect3D10, { ...deviceRooms(), guest: guest.storage,
+            holdPages: guest.shared.holdPages },
+        playedAtOnce(playedDirect3D10(createDirect3D10, { ...deviceRooms(), ...drawing,
+            borrower: guest.shared.borrower, writeBack: guest.shared.raw.setBytes }),
+        guest.shared.lent))
         : createDirect3D10({ ...deviceRooms(), ...drawing, guest: guest.storage });
     const pick = random(seed);
     /** @type {any[]} */

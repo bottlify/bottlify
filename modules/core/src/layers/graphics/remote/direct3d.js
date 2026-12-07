@@ -10,9 +10,10 @@
  * and the played root that draws, wherever its calls are carried to.
  */
 
-import { createRecording, playedOverMirror } from './replay.js';
+import { createRecording, playedInPlace } from './replay.js';
 import { WAIT, createWriter } from './wire.js';
 import { createPort, observed } from '../../../system/port.js';
+import { createLender } from './lending.js';
 
 /** D3DQUERYTYPE_EVENT. */
 const D3DQUERYTYPE_EVENT = 8;
@@ -272,28 +273,26 @@ export function createTargetReads(){
 }
 
 /**
- * The root that draws, over a guest memory of only the bytes it was sent.
+ * The root that draws, over the program's memory read where it lies.
  *
  * @param {(services: any) => any} factory
- * @param {any} services  what the factory is given, but for memory, which is the
- *     mirror's: `writeBack` is where what the played device writes outside a
- *     call goes -- a render target's pixels
- *     read back, which the program waits for; `borrower`, where guest memory is
- *     shared, reads what the recording lent (`lending.js`)
+ * @param {any} services  what the factory is given but for memory: `writeBack` is where
+ *     what the played device writes outside a call goes - a render target's pixels read
+ *     back, which the program waits for; `borrower`, the lending's reading side
+ *     (`lending.js`)
  * @returns {{ root: any, play: (call: import('./wire.js').ReadCall) => any,
  *     counts: () => import('./replay.js').OcclusionCount[],
  *     read: (buffer: ArrayBufferLike, each: (call: import('./wire.js').ReadCall) => boolean | void,
  *         length?: number, start?: number)
  *         => number | undefined,
  *     spent: (buffer: ArrayBufferLike, give: () => void) => void,
- *     mirrored: () => import('./replay.js').MirrorFigures,
  *     figures: () => import('../figures.js').FrameFigures | null }}
  *     `read` reads a batch of calls for `play`, and answers how long the look
  *     at its objects at a count of zero took when the batch made one; `figures`
  *     is the device made last's (`figures.js`), sent with every present
  */
 export function playedDirect3D(factory, services){
-    const played = playedOverMirror(memory=>factory({
+    const played = playedInPlace(memory=>factory({
         ...services,
         guest: memory.guest,
         watchWrites: memory.watch,
@@ -314,12 +313,17 @@ export function playedDirect3D(factory, services){
 
 /**
  * A carrier that plays each call where it is made: the recorded and the
- * played root in one thread.
+ * played root in one thread, over a RAM in a run's memory both read.
  *
  * @param {Pick<ReturnType<typeof playedDirect3D>, 'read' | 'play' | 'spent'>} played
+ * @param {Omit<Parameters<typeof createLender>[0], 'lost'>} lending  what lends to the
+ *     played side (`lending.js`); a lend that fails in time throws
  * @returns {import('./replay.js').Transport}
  */
-export function playedAtOnce(played){
+export function playedAtOnce(played, lending){
+    const lender = createLender({ ...lending, lost: detail=>{
+        throw new Error(`remote: ${detail}`);
+    } });
     const writer = createWriter();
     /** @param {number} [wait] @returns {any} */
     const playAll = wait=>{
@@ -345,6 +349,7 @@ export function playedAtOnce(played){
     };
     return {
         writer,
+        lender,
         called: wait=>playAll(wait),
         recorded: ()=>{
             playAll();

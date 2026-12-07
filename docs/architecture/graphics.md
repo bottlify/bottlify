@@ -67,26 +67,18 @@ flowchart TB
   `lentReads`. The DirectDraw surfaces Direct3D 7 draws into
   cross by number and are described again when they change. A renderer on the engine thread reads
   the bytes at those same moments, so the picture comes out the same wherever Direct3D draws.
-- **What the graphics thread keeps of the program's memory.** A twin that reads the RAM in place
-  (above) keeps nothing of it but which pages it was handed, for its write watch
-  (`remote/write-stamps.js`); what it writes itself during a call goes nowhere, as the recorded
-  device wrote it and answered the program. Any other twin reads the bytes it was
-  sent out of a mirror of guest memory in 64 KiB pages (`remote/replay.js` `createMirror`),
-  addressed whole as the wire sends an address (a 64-bit process's memory past 4 GiB is its
-  own, not the low dword's page) and read by the twin through the guest memory port at the
-  process's width; what the twin writes there itself is handed on to the program outside a call
-  (pixels read back) by the root's `writeBack`, which every played root is made with, so none is
-  dropped; what the recording sent is not. On the program's side the recorded device reads and
-  writes the program's memory through the same port, observed (`system/port.js` `observed`): the
-  recording is told each address and length, and takes the bytes only where it sends them. It keeps a page only while memory the twin
-  holds lies on it - a resource's storage it allocated, a DirectDraw surface Direct3D 7 described
-  to it - or while a write reached it in the last two batches; every other page is let go between
-  batches. A resource's bytes are read at a later batch than the one that sent them (a buffer
-  unlocked at load and drawn from later, a target the program wrote, uploaded at its next draw);
-  everything else is read with the call it came with. So what the mirror holds is the twin's live
-  resources, not everything the program ever sent: a resource let go of, or a surface DirectDraw
-  gave back, takes its pages with it. Every twin is made over the mirror the same way
-  (`playedOverMirror`), and the memory report counts it as `heaps.mirror`.
+- **What the graphics thread keeps of the program's memory.** Nothing: every played root reads
+  the program's RAM in place (`remote/in-place.js`, made by `playedInPlace`), addressed whole as
+  the wire sends an address (a 64-bit process's memory past 4 GiB is its own, not the low
+  dword's) and read through the guest memory port at the process's width. It keeps only which
+  pages it was handed, for its write watch (`remote/write-stamps.js`). What it writes during a
+  call goes nowhere, as the recorded device wrote it and answered the program; what it writes
+  outside one (pixels read back) is written in place by the root's `writeBack`. A root made
+  without the run's memory to read from - no shared RAM, no frame table, no `holdPages` - is
+  refused, said, on both sides: a recording needs a transport that lends, and the worker a
+  lending. On the program's side the recorded device reads and writes the program's memory
+  through the same port, observed (`system/port.js` `observed`): the recording is told each
+  address and length, and lends it.
 - **Texels a device keeps.** Every device keeps the texels it holds past the call that made them
   in one texel store (`internal/texel-store.js`): a body handed over is readable at once, in
   place, and moves into the run's cache (Cellar) under the root's own names once the cache grants

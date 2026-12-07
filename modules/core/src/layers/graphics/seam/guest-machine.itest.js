@@ -52,6 +52,8 @@ import { createDirect3D8 } from '../d3d8/device.js';
 import { commandObjects as commandObjects9 } from '../d3d9/commands.js';
 import { D3D8_COMMANDS } from '../d3d8/commands.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
+import { createMemory } from '@bottlify/cellar';
+import { spaceLending } from '../remote/lending.fixture.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 
@@ -297,18 +299,23 @@ export const D3D8 = {
  *     traps: string[] }} Answer
  */
 
+/** The run's memory a process drawn by a graphics worker lies in (`machine`'s `worker`). */
+export const workerRun = ()=>createMemory({ memory: { hot: 192 << 20 } });
+
 /**
  * The processor with the seam over it, the bridge's tables laid out in its
  * memory and its traps answered by the seam's own handlers.
  *
  * @param {Version} version
  * @param {boolean} guestCode
- * @param {{ onDevice?: (device: any) => void, gpu?: boolean, worker?: boolean,
+ * @param {{ onDevice?: (device: any) => void, gpu?: boolean,
+ *     worker?: Awaited<ReturnType<typeof createMemory>> | null,
  *     caps?: object, traps?: string[], bits?: 32 | 64 }} [options]
  *     `onDevice` is told of each device made; `gpu` has the devices draw
  *     through a backend over a recording GPU, the machine's `gpu`; `worker`
  *     has them record what they are asked, as in a graphics worker, for a
- *     twin that plays each call at once to draw; `caps` is what the root is
+ *     twin that plays each call at once to draw: the run's memory the process
+ *     then lies in, in a space over it (`workerRun`); `caps` is what the root is
  *     told its devices can do, past what every device of the version can;
  *     `traps` the parts of the guest code kept as traps (`guestTraps`); `bits`
  *     64 for a 64-bit process: long mode, method tables of eight-byte slots,
@@ -317,17 +324,26 @@ export const D3D8 = {
  *     pointer apart
  */
 export function machine(version, guestCode, options = {}){
+    // Drawn by a graphics worker, the process lies in a space over a run's memory, as a
+    // process does: what the device hands its twin is lent there and read in place.
     /** @type {(device: any) => void} */
     const onDevice = options.onDevice ?? (()=>{});
     const gpu = options.gpu ? createFakeDevice() : null;
     const long = options.bits === 64;
     /** A pointer's bytes: out-parameters and an interface's block word are that far apart. */
     const word = long ? 8 : 4;
+    const space = options.worker ?? null;
     const host = createCorkHost({ memoryBudget: testAccount(),
         memorySize: 64 * 1024 * 1024, trapPort: 0xb077, entryVector: 0x7000,
-        initialStack: STACK, engine: cork, cork: { sliceMs: Infinity },
+        initialStack: STACK, engine: cork,
+        ...space ? { space: 2 ** 31, run: space, cork: { sliceMs: Infinity, hashSlots: 1 << 16 } }
+            : { cork: { sliceMs: Infinity } },
         ...long ? { bits: /** @type {64} */ (64) } : {},
     });
+    if (space)
+    {
+        assert.equal(host.back(0, 0x4000000), true, 'the RAM the program uses, backed');
+    }
     host.writePhysical(0x7000, new Uint8Array(u32(PROGRAM)));
     /** @param {number} at @param {number} length */
     const readBytes = (at, length)=>host.readPhysical(at >>> 0, length).slice();
@@ -430,10 +446,12 @@ export function machine(version, guestCode, options = {}){
                 } : {};
                 // In a graphics worker the program's device records, and a
                 // twin plays what it recorded and draws.
-                const root = options.worker
-                    ? recordedDirect3D(version.root, services, playedAtOnce(playedDirect3D(
-                        version.root, { ...deviceRooms(), ...options.caps, ...drawing,
-                            writeBack: writeBytes })))
+                const lent = space && spaceLending(space, host.framesAt(), writeBytes);
+                const root = lent
+                    ? recordedDirect3D(version.root, { ...services, holdPages: lent.holdPages },
+                        playedAtOnce(playedDirect3D(version.root, { ...deviceRooms(),
+                            ...options.caps, ...drawing, writeBack: writeBytes,
+                            borrower: lent.borrower }), lent.lent))
                     : version.root({ ...services, ...drawing });
                 const make = root.CreateDevice;
                 root.CreateDevice = (/** @type {any[]} */ ...args)=>{

@@ -19,15 +19,15 @@
  *
  * A call is its object's number, its method, its arguments, and after them
  * what making it gave: the guest addresses its allocations got, what the
- * caller's services answered, the bytes to put in place before it is played
- * and after, and whether -- and as which -- the caller waits for its answer.
+ * caller's services answered, where the program's memory it reads lies (never
+ * its bytes), and whether -- and as which -- the caller waits for its answer.
  */
 
 import { textOf } from '@bottlify/cellar/advanced';
 import { wholeAddress } from '../../../system/address.js';
 
 /** What a record is. */
-export const OP = { CALL: 1, GET: 2, SET: 3, WROTE: 4, LENT: 5 };
+export const OP = { CALL: 1, GET: 2, SET: 3, LENT: 5 };
 
 /** A string's number when it is sent for the first time, its text following. */
 const NEW_STRING = 0xffffffff;
@@ -74,7 +74,7 @@ const KINDS = new Map(ARRAYS.map((type, kind)=>[type, kind]));
  * the fence sequence the played side publishes once the call has read it
  * (`fence.js`) -- rather than its bytes.
  */
-export const SECTION = { ALLOCS: 1, REPLIES: 2, SHIP: 4, WROTE: 8, LENT: 16 };
+export const SECTION = { ALLOCS: 1, REPLIES: 2, LENT: 16 };
 
 /** How the caller waits for a call: not at all, for its answer, or when the played side holds it. */
 export const WAIT = { NONE: 0, ANSWER: 1, PACED: 2 };
@@ -541,15 +541,6 @@ export function createWriter({ place = null, unplaced = ()=>{}, strings: most = 
             bytes[at + 9] = count;
             at += 10;
         },
-        /**
-         * Guest memory: its address (`address`) and its bytes.
-         *
-         * @param {number} address @param {Uint8Array} data
-         */
-        memory(address, data){
-            writer.address(address);
-            typed(data);
-        },
         /** Whether anything has been written since the last `give` or `published`. */
         empty: ()=>at === 0,
         /**
@@ -620,8 +611,6 @@ export function createWriter({ place = null, unplaced = ()=>{}, strings: most = 
  * @property {any} [v]             the value set
  * @property {number[]} [allocs]
  * @property {any[]} [replies]
- * @property {{ address: number, bytes: Uint8Array }[]} [ship]
- * @property {{ address: number, bytes: Uint8Array }[]} [wrote]
  * @property {Float64Array} [lent]  guest memory the played side reads in place, by its
  *     lend's slot (`lending.js`) in a LENT record, by its fence sequence (`fence.js`) in a
  *     call's LENT section: three numbers a lend - address, length, slot or sequence - in
@@ -846,25 +835,13 @@ export function createReader({ ref, service, owned = false }){
                 throw new Error(`remote: a value of tag ${tag} on the wire`);
         }
     };
-    /** @returns {{ address: number, bytes: Uint8Array }[]} */
-    const memories = ()=>{
-        const count = emit32();
-        const out = new Array(count);
-        for (let index = 0; index < count; index++)
-        {
-            const address = addressOf();
-            at++;
-            out[index] = { address, bytes: /** @type {Uint8Array} */ (typed()) };
-        }
-        return out;
-    };
     /** The lends of the record read, three words each, grown to the most a record held. */
     let lends = new Float64Array(48);
     /** Readings under way, one inside another's `each`. */
     let reading = 0;
     /** @returns {ReadCall} */
     const freshCall = ()=>({ op: 0, t: 0, m: undefined, a: undefined, v: undefined,
-        allocs: undefined, replies: undefined, ship: undefined, wrote: undefined, lent: undefined,
+        allocs: undefined, replies: undefined, lent: undefined,
         lentCount: 0, wait: undefined, serial: undefined });
     /** A count, then three numbers a lend, into the reader's own array. @param {ReadCall} call */
     const readLends = call=>{
@@ -898,8 +875,6 @@ export function createReader({ ref, service, owned = false }){
         call.v = undefined;
         call.allocs = undefined;
         call.replies = undefined;
-        call.ship = undefined;
-        call.wrote = undefined;
         call.lent = undefined;
         call.lentCount = 0;
         call.wait = undefined;
@@ -907,11 +882,6 @@ export function createReader({ ref, service, owned = false }){
         if (op === OP.LENT)
         {
             readLends(call);
-            return call;
-        }
-        if (op === OP.WROTE)
-        {
-            call.wrote = memories();
             return call;
         }
         call.t = view.getUint32(at, true);
@@ -965,14 +935,6 @@ export function createReader({ ref, service, owned = false }){
             {
                 replies[index] = value();
             }
-        }
-        if (sections & SECTION.SHIP)
-        {
-            call.ship = memories();
-        }
-        if (sections & SECTION.WROTE)
-        {
-            call.wrote = memories();
         }
         if (sections & SECTION.LENT)
         {

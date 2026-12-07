@@ -81,8 +81,8 @@ Each layer says what it holds in its diagnostics as `bytesHeld`, by zone and poo
 measures says `not measured`. The last table of a run's diagnostics, `zones`, is both accounts
 (`limit` and `account`, the machine's; `tabLimit` and `tab`, the tab's: what each holds, by kind,
 its peak, the takes refused and the room asked and made) and, by name, what no account counts
-(`notAccounted`: the pools of the engine's other heaps - a bundle's index of its blocks, mirrors
-of guest memory behind a played device, kept texels, the translation store's index - and a layer
+(`notAccounted`: the pools of the engine's other heaps - a bundle's index of its blocks, kept
+texels, the translation store's index - and a layer
 that says nothing, `not measured`), with `total` the sum of all three. The guest's pools are
 listed beside the machine's guest kind, the translator's beside the tab's translation kind, which
 hold them (`zones`). The device's buffers and textures are apart (`outside.device`), held by the

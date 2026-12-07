@@ -15,7 +15,7 @@ import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
 import { playedAtOnce } from './direct3d.js';
 import { playedOpengl, recordedOpengl } from './opengl.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
-import { portOver } from '../../memory/pointers.fixture.js';
+import { sharedGuest } from './lending.fixture.js';
 
 /** The dword a guest pushes for a GLfloat. @param {number} value */
 function floatBits(value){
@@ -79,20 +79,22 @@ function plain(value, depth = 0){
  * arrays the program rewrites between frames, client indices, and a
  * primitive in immediate mode.
  *
- * @param {(factory: any, services: any) => any} [remote]
+ * @param {(shared: Awaited<ReturnType<typeof sharedGuest>>) =>
+ *     ((factory: any, services: any) => any)} [remote]
  */
 async function framesThrough(remote){
     const gpu = createFakeDevice();
     const backend = createBackend({ scratches: testScratch,
         device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
         now: ()=>0 });
-    const bytes = new Uint8Array(0x40000);
-    const view = new DataView(bytes.buffer);
+    const shared = await sharedGuest({ ramBytes: 0x40000 });
+    const bytes = shared.ram;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
     let next = 0x20000;
     /** Every swap's replay, as the renderer queued it. @type {PromiseLike<unknown>[]} */
     const queued = [];
     const opengl = createOpengl({
-        guest: portOver(bytes),
+        guest: shared.guest,
         holds: roomy.api.hold,
         scratch: { allocate: size=>{
             const at = next;
@@ -112,7 +114,7 @@ async function framesThrough(remote){
             }
             return null;
         },
-        remote,
+        remote: remote && remote(shared),
     });
     const table = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (
         opengl.table);
@@ -142,6 +144,7 @@ async function framesThrough(remote){
     };
     ortho(16);
 
+    shared.writing(0x1000, 64);
     for (let i = 0; i < 64; i++)
     {
         bytes[0x1000 + i] = i * 4;
@@ -152,6 +155,7 @@ async function framesThrough(remote){
     gl('glTexParameteri', GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
     gl('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 4, 4, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0x1000);
 
+    shared.writing(0x1100, 32);
     [0, 0, 8, 0, 0, 8, 8, 8].forEach((value, i)=>view.setFloat32(0x1100 + i * 4, value, true));
     gl('glGenBuffersARB', 2, 0x3000);
     const vertices = view.getUint32(0x3000, true);
@@ -162,9 +166,11 @@ async function framesThrough(remote){
     gl('glBufferDataARB', GL.ARRAY_BUFFER, 16, 0, GL.DYNAMIC_DRAW);
     const mapped = gl('glMapBufferARB', GL.ARRAY_BUFFER, GL.WRITE_ONLY);
     assert.notEqual(mapped, 0);
+    shared.writing(mapped, 16);
     bytes.set([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255], mapped);
     assert.equal(gl('glUnmapBufferARB', GL.ARRAY_BUFFER), 1);
     gl('glBindBufferARB', GL.ARRAY_BUFFER, 0);
+    shared.writing(0x1200, 24);
     [0, 1, 2, 2, 1, 3].forEach((index, i)=>view.setUint32(0x1200 + i * 4, index, true));
 
     /** @type {string[]} */
@@ -181,6 +187,7 @@ async function framesThrough(remote){
         gl('glClear', GL.COLOR_BUFFER_BIT | GL.DEPTH_BUFFER_BIT);
 
         // Client arrays the program rewrote since the last frame.
+        shared.writing(0x1400, 0x200);
         [0, 0, 4 + frame, 0, 0, 4 + frame].forEach((value, i)=>
             view.setFloat32(0x1400 + i * 4, value, true));
         [0, 0, 1, 0, 0, 1].forEach((value, i)=>view.setFloat32(0x1500 + i * 4, value, true));
@@ -222,6 +229,7 @@ async function framesThrough(remote){
         frames.push(JSON.stringify(plain(gpu.calls)));
         gpu.reset();
 
+        shared.writing(0x1000, 0x10);
         bytes.fill(0xc0 + frame, 0x1000, 0x1010);
         gl('glBindTexture', GL.TEXTURE_2D, texture);
         gl('glTexSubImage2D', GL.TEXTURE_2D, 0, 0, 0, 2, 2, GL.RGBA, GL.UNSIGNED_BYTE, 0x1000);
@@ -231,13 +239,15 @@ async function framesThrough(remote){
 }
 
 /**
- * A recorded OpenGL root whose every call is played at once on its twin.
+ * A recorded OpenGL root whose every call is played at once on its twin, both over the
+ * program's memory in a run's memory.
  *
- * @param {any} factory @param {any} services
+ * @param {Awaited<ReturnType<typeof sharedGuest>>} shared
  */
-const loopback = (factory, services)=>recordedOpengl(factory, services,
-    playedAtOnce(/** @type {any} */ (playedOpengl(factory,
-        { ...services, writeBack: services.guest.setBytes }))));
+const loopback = shared=>(/** @type {any} */ factory, /** @type {any} */ services)=>
+    recordedOpengl(factory, services, playedAtOnce(/** @type {any} */ (playedOpengl(factory,
+        { ...services, borrower: shared.borrower, writeBack: shared.raw.setBytes })),
+    shared.lent), shared.holdPages);
 
 test('OpenGL frames played from a record ask of the GPU what the contexts themselves asked',
     async()=>{
@@ -264,7 +274,8 @@ test('a recorded context answers the program as a context on a device does', asy
  * filled on the fake device (its top row blue, the rest red, BGRA), a 2x2
  * read across its top edge, and what lands in the program's memory.
  *
- * @param {(factory: any, services: any) => any} [remote]
+ * @param {(shared: Awaited<ReturnType<typeof sharedGuest>>) =>
+ *     ((factory: any, services: any) => any)} [remote]
  * @returns {Promise<number[]>}
  */
 async function readThrough(remote){
@@ -272,9 +283,10 @@ async function readThrough(remote){
     const backend = createBackend({ scratches: testScratch,
         device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
         now: ()=>0 });
-    const bytes = new Uint8Array(0x10000);
+    const shared = await sharedGuest({ ramBytes: 0x10000 });
+    const bytes = shared.ram;
     const opengl = createOpengl({
-        guest: portOver(bytes),
+        guest: shared.guest,
         holds: roomy.api.hold,
         scratch: { allocate: ()=>0x8000 },
         screen: ()=>({ width: 16, height: 16 }),
@@ -283,7 +295,7 @@ async function readThrough(remote){
         backend: ()=>backend,
         createSampler: descriptor=>({ kind: 'sampler', descriptor }),
         frameQueued: ()=>null,
-        remote,
+        remote: remote && remote(shared),
     });
     const table = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (
         opengl.table);
@@ -319,7 +331,8 @@ async function readThrough(remote){
  * An occlusion query around one triangle through OPENGL32's exports on a
  * device that counts no samples, and the result the program reads.
  *
- * @param {(factory: any, services: any) => any} [remote]
+ * @param {(shared: Awaited<ReturnType<typeof sharedGuest>>) =>
+ *     ((factory: any, services: any) => any)} [remote]
  * @returns {Promise<number>}
  */
 async function queryThrough(remote){
@@ -327,9 +340,10 @@ async function queryThrough(remote){
     const backend = createBackend({ scratches: testScratch,
         device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
         now: ()=>0 });
-    const bytes = new Uint8Array(0x10000);
+    const shared = await sharedGuest({ ramBytes: 0x10000 });
+    const bytes = shared.ram;
     const opengl = createOpengl({
-        guest: portOver(bytes),
+        guest: shared.guest,
         holds: roomy.api.hold,
         scratch: { allocate: ()=>0x8000 },
         screen: ()=>({ width: 16, height: 16 }),
@@ -338,7 +352,7 @@ async function queryThrough(remote){
         backend: ()=>backend,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         frameQueued: ()=>null,
-        remote,
+        remote: remote && remote(shared),
     });
     const table = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (
         opengl.table);
@@ -347,7 +361,7 @@ async function queryThrough(remote){
     assert.equal(gl('wglSetPixelFormat', 0x900d, 1, 0), 1);
     assert.equal(gl('wglMakeCurrent', 0x900d, gl('wglCreateContext', 0x900d)), 1);
     gl('glGenQueries', 1, 0x4000);
-    const name = new DataView(bytes.buffer).getUint32(0x4000, true);
+    const name = new DataView(bytes.buffer, bytes.byteOffset).getUint32(0x4000, true);
     gl('glBeginQuery', GL.SAMPLES_PASSED, name);
     gl('glBegin', GL.TRIANGLES);
     gl('glVertex2f', floatBits(0), floatBits(0));
@@ -356,7 +370,7 @@ async function queryThrough(remote){
     gl('glEnd');
     gl('glEndQuery', GL.SAMPLES_PASSED);
     await gl('glGetQueryObjectuiv', name, 0x8866, 0x4010);
-    return new DataView(bytes.buffer).getUint32(0x4010, true);
+    return new DataView(bytes.buffer, bytes.byteOffset).getUint32(0x4010, true);
 }
 
 test('an occlusion query answers what the device counted, wherever the device is', async()=>{
@@ -398,7 +412,8 @@ test('glReadPixels on a device writes what was drawn, wherever the device is', a
  * it on the device: uploaded, drawn with, the window swapped, then
  * glGetTexImage into the program's memory.
  *
- * @param {(factory: any, services: any) => any} [remote]
+ * @param {(shared: Awaited<ReturnType<typeof sharedGuest>>) =>
+ *     ((factory: any, services: any) => any)} [remote]
  * @returns {Promise<number[]>}
  */
 async function texelsThrough(remote){
@@ -406,9 +421,10 @@ async function texelsThrough(remote){
     const backend = createBackend({ scratches: testScratch,
         device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
         now: ()=>0 });
-    const bytes = new Uint8Array(0x10000);
+    const shared = await sharedGuest({ ramBytes: 0x10000 });
+    const bytes = shared.ram;
     const opengl = createOpengl({
-        guest: portOver(bytes),
+        guest: shared.guest,
         holds: roomy.api.hold,
         scratch: { allocate: ()=>0x8000 },
         screen: ()=>({ width: 16, height: 16 }),
@@ -417,7 +433,7 @@ async function texelsThrough(remote){
         backend: ()=>backend,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         frameQueued: ()=>null,
-        remote,
+        remote: remote && remote(shared),
     });
     const table = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (
         opengl.table);
@@ -426,9 +442,10 @@ async function texelsThrough(remote){
     assert.equal(gl('wglSetPixelFormat', 0x900d, 1, 0), 1);
     assert.equal(gl('wglMakeCurrent', 0x900d, gl('wglCreateContext', 0x900d)), 1);
     gl('glGenTextures', 1, 0x4000);
-    const name = new DataView(bytes.buffer).getUint32(0x4000, true);
+    const name = new DataView(bytes.buffer, bytes.byteOffset).getUint32(0x4000, true);
     gl('glBindTexture', GL.TEXTURE_2D, name);
     gl('glTexParameteri', GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+    shared.writing(0x6000, 64);
     bytes.set(Uint8Array.from({ length: 64 }, (_, at)=>(at * 7 + 3) & 0xff), 0x6000);
     gl('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 4, 4, 0, GL.RGBA, GL.UNSIGNED_BYTE, 0x6000);
     gl('glEnable', GL.TEXTURE_2D);
@@ -466,19 +483,20 @@ test('a level read back answers what was uploaded, wherever the device is', asyn
  * A recorded OpenGL root whose calls cross a root's rings to their played
  * twin, as they cross to the graphics worker, each side read as its bell rings.
  *
- * @param {any} factory @param {any} services
+ * @param {Awaited<ReturnType<typeof sharedGuest>>} shared
  */
-const acrossRings = (factory, services)=>{
+const acrossRings = shared=>(/** @type {any} */ factory, /** @type {any} */ services)=>{
     const rings = { calls: createRingMemory({ capacity: CALLS_BYTES }),
         replies: createRingMemory({ capacity: REPLIES_BYTES }) };
-    const played = playedOpengl(factory, { ...services, writeBack: services.guest.setBytes });
+    const played = playedOpengl(factory, { ...services, borrower: shared.borrower,
+        writeBack: shared.raw.setBytes });
     const receiver = createReceiver({ played: /** @type {any} */ (played), rings });
-    const sender = createSender({ rings });
+    const sender = createSender({ rings, lending: shared.lent });
     ends.push(()=>{
         sender.close();
         receiver.close();
     });
-    return recordedOpengl(factory, services, sender);
+    return recordedOpengl(factory, services, sender, shared.holdPages);
 };
 /** @type {(() => void)[]} */
 const ends = [];
@@ -489,8 +507,16 @@ test('OpenGL frames whose calls cross a root\'s rings draw as the contexts thems
     {
         const direct = await framesThrough();
         const played = await framesThrough(acrossRings);
-        played.frames.forEach((frame, index)=>assert.ok(frame === direct.frames[index],
-            `frame ${index} asked the same`));
+        // The same calls; where among them a pipeline built in a promise lands, and so
+        // the numbers the GPU's objects get, is the rings' turns, which lending moves
+        // (a batch with a lend goes sooner).
+        const asked = (/** @type {string} */ frame)=>JSON.parse(frame)
+            .map((/** @type {any} */ call)=>JSON.stringify(call)
+                .replace(/(createBuffer|createRenderPipeline|createBindGroup|shaderModule|pass)-\d+/g,
+                    '$1'))
+            .sort();
+        played.frames.forEach((frame, index)=>assert.deepEqual(asked(frame),
+            asked(direct.frames[index]), `frame ${index} asked the same`));
         // The account is the one the played renderer gave when last asked:
         // it comes back once the question has crossed the ring and the answer
         // crossed back, however long a loaded machine takes to carry them.

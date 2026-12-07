@@ -32,11 +32,11 @@ import { lendingOver } from './lending.fixture.js';
  * memory a RAM in a run's memory, the played side's batches played when the
  * program asks (`play`).
  *
- * @param {{ lend?: boolean, holdsWait?: boolean }} [options]  `lend` false: every byte
- *     copied into the batch, as before; `holdsWait` false: a write over a held page
- *     goes on at once, as a program's would with no lock
+ * @param {{ remote?: boolean, holdsWait?: boolean }} [options]  `remote` false: the
+ *     contexts draw themselves, no played side, the reference; `holdsWait` false: a
+ *     write over a held page goes on at once, as a program's would with no lock
  */
-async function harness({ lend = true, holdsWait = true } = {}){
+async function harness({ remote = true, holdsWait = true } = {}){
     const { run, ram: bytes, lending, placed, borrowing } = await lendingOver(32 << 20);
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
     const gpu = createFakeDevice();
@@ -62,9 +62,9 @@ async function harness({ lend = true, holdsWait = true } = {}){
         },
         lost: detail=>losses.push(detail),
     });
-    const lent = lend ? { lending, identity: run.identity, ramAt: bytes.byteOffset,
-        ramBytes: bytes.length } : null;
-    const borrower = lend ? createBorrower(lending, placed, borrowing) : null;
+    const lent = { lending, identity: run.identity, ramAt: bytes.byteOffset,
+        ramBytes: bytes.length };
+    const borrower = remote ? createBorrower(lending, placed, borrowing) : null;
     /** @type {ReturnType<typeof createReceiver> | null} */
     let receiver = null;
     /** @type {ReturnType<typeof createSender> | null} */
@@ -84,17 +84,17 @@ async function harness({ lend = true, holdsWait = true } = {}){
         backend: ()=>backend,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         frameQueued: ()=>null,
-        remote: (/** @type {any} */ factory, /** @type {any} */ services)=>{
+        remote: remote ? (/** @type {any} */ factory, /** @type {any} */ services)=>{
             const rings = { calls: createRingMemory({ capacity: CALLS_BYTES }),
                 replies: createRingMemory({ capacity: REPLIES_BYTES }) };
             const played = playedOpengl(factory, { ...services,
                 writeBack: services.guest.setBytes,
-                borrower: borrower ?? undefined });
+                borrower: /** @type {import('./lending.js').Borrower} */ (borrower) });
             receiver = createReceiver({ played: /** @type {any} */ (played), rings, serve: false });
             sender = createSender({ rings, lending: lent });
             return recordedOpengl(factory, services, /** @type {any} */ (sender),
-                lent ? (holdsWait ? holds.hold : ()=>true) : undefined);
-        },
+                holdsWait ? holds.hold : ()=>true);
+        } : undefined,
     });
     const table = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (
         opengl.table);
@@ -121,15 +121,14 @@ async function harness({ lend = true, holdsWait = true } = {}){
         },
         /** Everything recorded played. */
         play(){
-            /** @type {any} */ (sender).flush();
-            /** @type {any} */ (receiver).take();
+            sender?.flush();
+            receiver?.take();
         },
         lentBy: ()=>/** @type {any} */ (sender).lentBy(),
-        readsBy: ()=>/** @type {any} */ (sender).readsBy(),
         close(){
             gl('wglMakeCurrent', 0, 0);
-            /** @type {any} */ (sender).close();
-            /** @type {any} */ (receiver).close();
+            sender?.close();
+            receiver?.close();
             borrower?.close();
         },
     };
@@ -177,7 +176,7 @@ test('a source the program writes over right after the upload reaches the device
         h.gl('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 256, 256, 0, GL.RGBA, GL.UNSIGNED_BYTE,
             staging);
         assert.ok(h.closed.has(staging / 4096), 'the source\'s pages are held');
-        assert.equal(h.readsBy().texels ?? 0, 0, 'none of its bytes went into the batch');
+        assert.equal(h.lentBy().texels, 256 * 256 * 4, 'lent where it lies');
         // The program fills the staging buffer for its next upload at once.
         h.write(staging, 256 * 256 * 4, 0x22);
         assert.equal(h.closed.size, 0, 'the write let the hold go');
@@ -274,14 +273,15 @@ function seededUploads(h, seed){
     h.play();
 }
 
-test('seeded uploads and updates hand the device the same bytes lent as copied', async()=>{
+test('seeded uploads and updates hand the device, lent, the bytes the contexts that draw'
+    + ' themselves hand it', async()=>{
     for (const seed of [1, 7, 42])
     {
         /** @type {any[][]} */
         const runs = [];
-        for (const lend of [false, true])
+        for (const remote of [false, true])
         {
-            const h = await harness({ lend });
+            const h = await harness({ remote });
             try
             {
                 seededUploads(h, seed);
@@ -322,7 +322,6 @@ test('a level\'s uploads from page-aligned sources put none of their texels in t
             }
         });
         h.play();
-        assert.equal(h.readsBy().texels ?? 0, 0);
         assert.equal(h.lentBy().texels, handed, 'every byte lent');
     }
     finally
@@ -429,12 +428,13 @@ const bufferWrites = h=>h.gpu.of('writeBuffer')
     .map(call=>Buffer.from(call.bytes ?? []).toString('base64'));
 
 test('the data the program writes over right after glBufferData and glBufferSubData reaches'
-    + ' the device as it was handed over, lent as copied', async()=>{
+    + ' the device as it was handed over, lent as the contexts that draw themselves take it',
+async()=>{
     /** @type {string[][]} */
     const runs = [];
-    for (const lend of [false, true])
+    for (const remote of [false, true])
     {
-        const h = await harness({ lend });
+        const h = await harness({ remote });
         try
         {
             const staging = 0x100000;
@@ -443,7 +443,7 @@ test('the data the program writes over right after glBufferData and glBufferSubD
             h.write(staging, 1 << 16, 0x31);
             h.gl('glBindBufferARB', GL.ARRAY_BUFFER, one);
             h.gl('glBufferDataARB', GL.ARRAY_BUFFER, 1 << 16, staging, GL.STATIC_DRAW);
-            assert.equal(h.closed.size > 0, lend, 'held only where lent');
+            assert.equal(h.closed.size > 0, remote, 'held only where lent');
             h.write(staging, 1 << 16, 0x32);
             h.gl('glBindBufferARB', GL.ARRAY_BUFFER, two);
             h.gl('glBufferDataARB', GL.ARRAY_BUFFER, 1 << 17, 0, GL.DYNAMIC_DRAW);
@@ -457,9 +457,8 @@ test('the data the program writes over right after glBufferData and glBufferSubD
                 h.gl('glDrawArrays', GL.TRIANGLES, 0, 3);
             }
             h.play();
-            if (lend)
+            if (remote)
             {
-                assert.equal(h.readsBy().buffers ?? 0, 0, 'no buffer data in the batches');
                 assert.equal(h.lentBy().buffers, 2 << 16);
             }
             runs.push(bufferWrites(h));
@@ -483,9 +482,9 @@ test('a texture a display list holds is the source as it was at the list\'s comp
     + ' written over after it', async()=>{
     /** @type {string[][]} */
     const runs = [];
-    for (const lend of [false, true])
+    for (const remote of [false, true])
     {
-        const h = await harness({ lend });
+        const h = await harness({ remote });
         try
         {
             const staging = 0x100000;

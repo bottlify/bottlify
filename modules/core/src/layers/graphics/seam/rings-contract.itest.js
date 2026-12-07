@@ -22,7 +22,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { D3D9, HWND, OUT, SOFTWARE_VERTEXPROCESSING, machine, random }
+import { D3D9, HWND, OUT, SOFTWARE_VERTEXPROCESSING, machine, random, workerRun }
     from './guest-machine.itest.js';
 import { gpuReads, idle } from './frames-contract.itest.js';
 
@@ -284,7 +284,8 @@ export function rings(seed, frames, options = {}){
  * @param {string[]} [traps]  the parts of the guest code kept as traps (`guestTraps`)
  */
 export async function play(guestCode, steps, worker = true, traps = []){
-    const m = machine(D3D9, guestCode, { gpu: true, worker, traps });
+    const m = machine(D3D9, guestCode, { gpu: true, worker: worker ? await workerRun() : null,
+        traps });
     const gpu = gpuReads(/** @type {any} */ (m.gpu));
     /** @param {string} method @param {any[]} [args] @returns {Call} */
     const device = (method, args = [])=>({ on: DEVICE, kind: 'device', method, args });

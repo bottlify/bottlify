@@ -15,7 +15,7 @@
  * and the played one reads the same bytes at the same call.
  */
 
-import { createRecording, playedOverMirror } from './replay.js';
+import { createRecording, playedInPlace } from './replay.js';
 import { createPort, observed } from '../../../system/port.js';
 
 /** The calls whose answers only the renderer has: what it says of itself, and the pixels it drew. */
@@ -99,16 +99,15 @@ export function recordedOpengl(factory, services, transport, holdPages){
 }
 
 /**
- * The root that draws, over a guest memory of only the bytes it was sent.
+ * The root that draws, over the program's memory read where it lies.
  *
  * @param {(services: import('../opengl/root.js').OpenglRootServices) => any} factory
  * @param {import('../opengl/root.js').OpenglRootServices & { pointerSize?: 4 | 8,
  *     writeBack: (address: number, bytes: Uint8Array) => void,
  *     borrower?: import('./lending.js').Borrower }} services
- *     what the factory is given but for memory, which is the mirror's: `writeBack` is where
- *     what the played contexts write outside a call goes, and nothing does today;
- *     `pointerSize`, the process's (`connect.js`); `borrower`, the program's memory where
- *     the recorded side lends what a call reads (`fence.js`)
+ *     what the factory is given but for memory: `writeBack` is where what the played
+ *     contexts write outside a call goes, and nothing does today; `pointerSize`, the
+ *     process's (`connect.js`); `borrower`, the lending's reading side (`fence.js`)
  * @returns {{ root: any, play: (call: import('./wire.js').ReadCall) => any,
  *     read: (buffer: ArrayBufferLike, each: (call: import('./wire.js').ReadCall) => boolean | void,
  *         length?: number, start?: number)
@@ -116,7 +115,7 @@ export function recordedOpengl(factory, services, transport, holdPages){
  *     spent: (buffer: ArrayBufferLike, give: () => void) => void }}
  */
 export function playedOpengl(factory, services){
-    return playedOverMirror(memory=>factory({
+    return playedInPlace(memory=>factory({
         ...services,
         model: false,
         guest: memory.guest,

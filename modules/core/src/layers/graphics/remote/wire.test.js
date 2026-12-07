@@ -91,11 +91,13 @@ test('a call\'s sections and its wait come back with it', ()=>{
     writer.u32(3);
     writer.string('UnlockRect');
     writer.u8(0);
-    writer.u8(SECTION.ALLOCS | SECTION.SHIP);
+    writer.u8(SECTION.ALLOCS | SECTION.LENT);
     writer.u32(1);
     writer.address(0x1000);
     writer.u32(1);
-    writer.memory(0x2000, new Uint8Array([9, 8, 7]));
+    writer.address(0x2000);
+    writer.u32(3);
+    writer.u32(5);
     writer.u8(WAIT.ANSWER);
     writer.u32(42);
     /** @type {any[]} */
@@ -108,8 +110,8 @@ test('a call\'s sections and its wait come back with it', ()=>{
     assert.equal(calls[0].t, 3);
     assert.equal(calls[0].m, 'UnlockRect');
     assert.deepEqual(calls[0].allocs, [0x1000]);
-    assert.equal(calls[0].ship[0].address, 0x2000);
-    assert.deepEqual([...calls[0].ship[0].bytes], [9, 8, 7]);
+    assert.equal(calls[0].lentCount, 1);
+    assert.deepEqual([...calls[0].lent.subarray(0, 3)], [0x2000, 3, 5]);
     assert.equal(calls[0].wait, WAIT.ANSWER);
     assert.equal(calls[0].serial, 42);
 });
@@ -139,24 +141,6 @@ test('a lend and an allocation past 4 GiB go at their whole addresses', ()=>{
             ? [.../** @type {Float64Array} */ (call.lent).subarray(0, 3)] : call.allocs);
     }, length);
     assert.deepEqual(calls, [[2 ** 33 + 0x4000, 64, 3], [2 ** 32 + 0x10000]]);
-});
-
-test('guest memory past 4 GiB goes at its whole address', ()=>{
-    // A 64-bit process's buffer at 2^32 + x was sent at x, and played over
-    // whatever lay there.
-    const writer = createWriter();
-    writer.u8(OP.WROTE);
-    writer.u32(2);
-    writer.memory(2 ** 32 + 0x2000, new Uint8Array([1]));
-    writer.memory(0x7fff_ffff_f000, new Uint8Array([2]));
-    /** @type {any[]} */
-    const calls = [];
-    const { buffer, length } = writer.give();
-    createReader({ ref: number=>number, service: ()=>null }).read(buffer, call=>{
-        calls.push(call);
-    }, length);
-    assert.deepEqual(calls[0].wrote.map((/** @type {any} */ one)=>one.address),
-        [2 ** 32 + 0x2000, 0x7fff_ffff_f000]);
 });
 
 test('a structure from one place goes by its shape, flat while it holds numbers only', ()=>{
@@ -279,9 +263,6 @@ function seededBatches(seed){
                 count: pick(9) };
         }
     };
-    /** @param {number} length */
-    const memory = length=>({ address: pick(1 << 24) * 4,
-        bytes: new Uint8Array(length).fill(pick(256)) });
     /** @type {{ buffer: ArrayBuffer, length: number }[]} */
     const batches = [];
     /** @type {any[][]} */
@@ -294,19 +275,7 @@ function seededBatches(seed){
         for (let index = 0; index < records; index++)
         {
             const kind = pick(10);
-            if (kind === 0)
-            {
-                const wrote = Array.from({ length: pick(3) }, ()=>memory(pick(30)));
-                writer.u8(OP.WROTE);
-                writer.u32(wrote.length);
-                for (const one of wrote)
-                {
-                    writer.memory(one.address, one.bytes);
-                }
-                calls.push({ op: OP.WROTE, t: 0, wrote });
-                continue;
-            }
-            if (kind === 1)
+            if (kind <= 1)
             {
                 const lent = Array.from({ length: pick(4) },
                     ()=>({ address: pick(1 << 24), length: pick(1 << 16), slot: pick(8) }));
@@ -348,7 +317,7 @@ function seededBatches(seed){
             a.forEach((one, place)=>writer.value(one, refOf, 0, sites[which][place]));
             /** @type {any} */
             const call = { op: OP.CALL, t, m, a: a.map(asRead) };
-            const sections = pick(16);
+            const sections = pick(4) | (pick(2) === 0 ? SECTION.LENT : 0);
             writer.u8(sections);
             if (sections & SECTION.ALLOCS)
             {
@@ -369,17 +338,16 @@ function seededBatches(seed){
                 }
                 call.replies = replies.map(asRead);
             }
-            for (const [section, key] of /** @type {const} */ (
-                [[SECTION.SHIP, 'ship'], [SECTION.WROTE, 'wrote']]))
+            if (sections & SECTION.LENT)
             {
-                if (sections & section)
+                call.lent = Array.from({ length: 1 + pick(3) },
+                    ()=>({ address: pick(1 << 24), length: pick(1 << 16), slot: pick(8) }));
+                writer.u32(call.lent.length);
+                for (const one of call.lent)
                 {
-                    call[key] = Array.from({ length: pick(3) }, ()=>memory(pick(20)));
-                    writer.u32(call[key].length);
-                    for (const one of call[key])
-                    {
-                        writer.memory(one.address, one.bytes);
-                    }
+                    writer.address(one.address);
+                    writer.u32(one.length);
+                    writer.u32(one.slot);
                 }
             }
             call.wait = pick(3);
@@ -451,9 +419,11 @@ test('a batch read while another is being read leaves the outer one where it was
     // What the inner batch holds names no string or shape, which the outer
     // one's table would then not match.
     const writer = createWriter();
-    writer.u8(OP.WROTE);
+    writer.u8(OP.LENT);
     writer.u32(1);
-    writer.memory(0x4000, new Uint8Array([1, 2, 3, 4, 5]));
+    writer.address(0x4000);
+    writer.u32(5);
+    writer.u32(1);
     writer.u8(OP.LENT);
     writer.u32(1);
     writer.address(0x8000);
@@ -480,8 +450,7 @@ test('a batch read while another is being read leaves the outer one where it was
     inner.length = 2;
     assert.deepEqual(outer, plain(expected[1]));
     assert.deepEqual(inner, [
-        { op: OP.WROTE, t: 0, wrote: [{ address: 0x4000,
-            bytes: { kind: 'Uint8Array', elements: [1, 2, 3, 4, 5] } }] },
+        { op: OP.LENT, t: 0, lent: [{ address: 0x4000, length: 5, slot: 1 }] },
         { op: OP.LENT, t: 0, lent: [{ address: 0x8000, length: 64, slot: 2 }] },
     ]);
 });

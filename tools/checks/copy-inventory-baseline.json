@@ -272,8 +272,7 @@
    "block into block (.set)": 1
   },
   "src/layers/graphics/remote/replay.js": {
-   "block into block (.set)": 4,
-   "block into a JS array ([...])": 5
+   "block into a JS array ([...])": 1
   },
   "src/layers/graphics/seam/routines/assemble.js": {
    "block into a JS array ([...])": 1
@@ -2256,8 +2255,7 @@
    "block into block (.set)": 1
   },
   "src/layers/graphics/remote/played-fixtures.js": {
-   "block into block (.set)": 1,
-   "block copied (.slice)": 1
+   "block into block (.set)": 1
   },
   "src/layers/graphics/vulkan/fixture.js": {
    "host -> guest (writeMemory)": 1

@@ -756,7 +756,7 @@ export function createDirect3D9Seam(
      * memory is never lent, since the recording makes an update's copy out of
      * it itself (`remote/replay.js`).
      */
-    const levelLocks = createLevelLocks({ shadowOf, twinCopies: false });
+    const levelLocks = createLevelLocks({ shadowOf });
     /**
      * A lock or unlock of a level the host made, told to the level's block
      * when it was answered D3D_OK.

@@ -19,12 +19,33 @@ import { COUNT_STATE, QUERY } from '../seam/block.js';
 import { D3DCLEAR, D3DFMT, D3DPT, D3DSWAPEFFECT, D3D_OK } from '../d3d8/constants.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { lendingOver } from './lending.fixture.js';
+import { placeLending } from './lending.js';
+import { createLendingMemory, lendingBytes } from '@bottlify/cellar';
 import { portOver } from '../../memory/pointers.fixture.js';
 
-/** A program's memory of its own, for a root that records. */
-const programMemory = ()=>portOver(new Uint8Array(1 << 16));
-/** What a recorded root is given: the rooms and the program's memory. */
-const recording = ()=>({ ...deviceRooms(), guest: programMemory() });
+/**
+ * The run's memory the roots here lend from, the program's RAM in it: a guest
+ * address is a place of the run's memory, as through a frame table of no moves.
+ */
+const lent = await lendingOver(1 << 20, -1, 3);
+/** The run's memory as a root is handed it, from its first byte. */
+const runBytes = new Uint8Array(lent.run.memory.buffer);
+/** The program's memory, a guest address the place of the run's memory it names. */
+const programMemory = ()=>portOver(runBytes);
+let heap = lent.ram.byteOffset;
+/** What a recorded root is given: the rooms, the program's memory in the run and its holds. */
+const recording = ()=>({ ...deviceRooms(), guest: programMemory(), holdPages: ()=>true,
+    allocate: (/** @type {number} */ bytes)=>{
+        const at = heap;
+        heap += (bytes + 0xff) & ~0xff;
+        return at;
+    } });
+/** The run's part this thread joined, for the worker's borrowers. */
+const joined = Promise.resolve(lent.borrowing);
+/** A small lending of a root's own in the run (`placeLending`'s, with less stash). */
+const rootLending = ()=>createLendingMemory({ memory: lent.run.memory,
+    at: lent.run.place(lendingBytes({ slots: 256, stash: 1 << 20 })), slots: 256,
+    stash: 1 << 20 });
 
 /** The roots made here, numbered as the program's thread numbers them. */
 let rootsMade = 0;
@@ -39,8 +60,14 @@ function rootOn(send, data){
     const rings = { calls: createRingMemory({ capacity: CALLS_BYTES }),
         replies: createRingMemory({ capacity: REPLIES_BYTES }) };
     const id = ++rootsMade;
-    send({ ...data, type: 'root', id, rings });
-    return Object.assign(createSender({ rings, framesAhead: 100 }), { id });
+    // Every root lends what it hands over: from the run here, unless the test names its own.
+    const lending = data.lending ?? { lending: rootLending(), frames: -1 };
+    const memory = data.memory ?? runBytes;
+    send({ ...data, type: 'root', id, rings, memory, lending });
+    return Object.assign(createSender({ rings, framesAhead: 100,
+        lending: { lending: lending.lending, identity: lent.run.identity,
+            ramAt: data.lending ? memory.byteOffset : 0, ramBytes: memory.length,
+            frames: lending.frames } }), { id });
 }
 
 /** A worker over the fake GPU, opened, with every message it posted kept. */
@@ -52,7 +79,7 @@ async function openedWorker(){
     /** @type {any} */
     const scope = { postMessage: (/** @type {any} */ message)=>posted.push(message),
         onmessage: null };
-    const served = serveGraphics(scope, { hold: roomyHold,
+    const served = serveGraphics(scope, { hold: roomyHold, run: joined,
         gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
             requestDevice: async()=>gpu.device }) },
         canvas: (width, height)=>Object.assign(gpu.canvas, { width, height,
@@ -108,7 +135,9 @@ test('a root whose rings were placed in the run\'s memory gives them back when i
     const before = used();
     const rings = { calls: placeRing(run, CALLS_BYTES), replies: placeRing(run, REPLIES_BYTES) };
     scope.onmessage({ data: { type: 'root', id: ++rootsMade, api: 'd3d9', options: {}, rings,
-        places: [rings.calls.control.byteOffset, rings.replies.control.byteOffset] } });
+        places: [rings.calls.control.byteOffset, rings.replies.control.byteOffset],
+        memory: new Uint8Array(run.memory.buffer),
+        lending: { lending: placeLending(run), frames: -1 } } });
     await settle();
     assert.ok(used() > before);
     createSender({ rings }).close();
@@ -126,7 +155,7 @@ test('the worker sends one frame at a time, the newest, and counts those replace
         /** @type {any} */
         const scope = { postMessage: (/** @type {any} */ message)=>posted.push(message),
             onmessage: null };
-        serveGraphics(scope, { hold: roomyHold,
+        serveGraphics(scope, { hold: roomyHold, run: joined,
             gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
                 requestDevice: async()=>gpu.device }) },
             canvas: (width, height)=>Object.assign(gpu.canvas, { width, height,
@@ -189,7 +218,7 @@ async function presentingWorker(){
     /** @type {any} */
     const scope = { postMessage: (/** @type {any} */ message)=>posted.push(message),
         onmessage: null };
-    serveGraphics(scope, { hold: roomyHold,
+    serveGraphics(scope, { hold: roomyHold, run: joined,
         gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
             requestDevice: async()=>gpu.device }) },
         canvas: (width, height)=>Object.assign(gpu.canvas, { width, height,
@@ -345,7 +374,7 @@ test('counting, the worker says every frame presented, without its picture', asy
     /** @type {any} */
     const scope = { postMessage: (/** @type {any} */ message)=>posted.push(message),
         onmessage: null };
-    serveGraphics(scope, { hold: roomyHold,
+    serveGraphics(scope, { hold: roomyHold, run: joined,
         gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
             requestDevice: async()=>gpu.device }) },
         canvas: ()=>{
@@ -433,7 +462,7 @@ test('on SwiftShader the worker sends its frames as bytes, asked for pictures or
         const scope = { postMessage: (/** @type {any} */ message)=>posted.push(message),
             onmessage: null };
         let canvases = 0;
-        serveGraphics(scope, { hold: roomyHold,
+        serveGraphics(scope, { hold: roomyHold, run: joined,
             gpu: { requestAdapter: async()=>({ features: new Set(),
                 info: { vendor: 'google', architecture: 'swiftshader',
                     description: 'SwiftShader Device (Subzero)' },
@@ -483,7 +512,7 @@ test('told to, the worker sends its frames as bytes from then on', async()=>{
     /** @type {any} */
     const scope = { postMessage: (/** @type {any} */ message)=>posted.push(message),
         onmessage: null };
-    serveGraphics(scope, { hold: roomyHold,
+    serveGraphics(scope, { hold: roomyHold, run: joined,
         gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
             requestDevice: async()=>gpu.device }) },
         canvas: (width, height)=>Object.assign(gpu.canvas, { width, height,
@@ -544,7 +573,7 @@ test('asked for its diagnostics, the played device answers, and the asker can wa
         Object.assign(gpu.device, { queue: gpu.queue });
         /** @type {any} */
         const scope = { postMessage: ()=>{}, onmessage: null };
-        serveGraphics(scope, { hold: roomyHold,
+        serveGraphics(scope, { hold: roomyHold, run: joined,
             gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
                 requestDevice: async()=>gpu.device }) },
             canvas: (width, height)=>Object.assign(gpu.canvas, { width, height,
@@ -590,7 +619,7 @@ async function presentedPastTheGpu(frameLatency){
     Object.assign(gpu.device, { queue: gpu.queue });
     /** @type {any} */
     const scope = { postMessage: ()=>{}, onmessage: null };
-    serveGraphics(scope, { hold: roomyHold,
+    serveGraphics(scope, { hold: roomyHold, run: joined,
         gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
             requestDevice: async()=>gpu.device }) },
         canvas: (width, height)=>Object.assign(gpu.canvas, { width, height,
@@ -675,7 +704,7 @@ test('a client port takes roots as the worker does, and is told when the GPU goe
         /** @type {any} */
         const scope = { postMessage: (/** @type {any} */ message)=>posted.push(message),
             onmessage: null };
-        serveGraphics(scope, { hold: roomyHold,
+        serveGraphics(scope, { hold: roomyHold, run: joined,
             gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
                 requestDevice: async()=>gpu.device }) },
             canvas: (width, height)=>Object.assign(gpu.canvas, { width, height,
@@ -731,7 +760,7 @@ test('each process\'s frames keep a slot of their own, say whose they are, and a
         /** @type {any} */
         const scope = { postMessage: (/** @type {any} */ message)=>posted.push(message),
             onmessage: null };
-        serveGraphics(scope, { hold: roomyHold,
+        serveGraphics(scope, { hold: roomyHold, run: joined,
             gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
                 requestDevice: async()=>gpu.device }) },
             canvas: (width, height)=>Object.assign(gpu.canvas, { width, height,
@@ -807,7 +836,7 @@ test('a validation error of the worker\'s GPU is sent on, once and then every 25
     /** @type {any} */
     const scope = { postMessage: (/** @type {any} */ message)=>posted.push(message),
         onmessage: null };
-    serveGraphics(scope, { hold: roomyHold,
+    serveGraphics(scope, { hold: roomyHold, run: joined,
         gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
             requestDevice: async()=>gpu.device }) },
         canvas: ()=>gpu.canvas,
@@ -835,7 +864,7 @@ test('frozen on a shown frame, the worker sends what a message can carry', async
     /** @type {any} */
     const scope = { postMessage: (/** @type {any} */ message)=>posted.push(structuredClone(message)),
         onmessage: null };
-    serveGraphics(scope, { hold: roomyHold,
+    serveGraphics(scope, { hold: roomyHold, run: joined,
         gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
             requestDevice: async()=>gpu.device }) },
         canvas: (width, height)=>Object.assign(gpu.canvas, { width, height,
@@ -879,7 +908,7 @@ test('a client\'s process gone however it went takes every root made through it 
         /** @type {any} */
         const scope = { postMessage: (/** @type {any} */ message)=>posted.push(message),
             onmessage: null };
-        const served = serveGraphics(scope, { hold: roomyHold,
+        const served = serveGraphics(scope, { hold: roomyHold, run: joined,
             gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
                 requestDevice: async()=>gpu.device }) },
             canvas: (width, height)=>Object.assign(gpu.canvas, { width, height,

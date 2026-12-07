@@ -73,10 +73,6 @@ export function createInPlace({ spanAt, forward, begin, done }){
     let lent = [];
     /** Whether a call is being played: what it writes, the recorded one wrote too. */
     let playing = false;
-    /** Reads that met frames not one after another, or a lend in part: made of pieces. */
-    let pieced = 0;
-    /** Reads and writes outside the RAM: a loss each, said by the caller's port. */
-    let missed = 0;
 
 
     /**
@@ -146,7 +142,6 @@ export function createInPlace({ spanAt, forward, begin, done }){
         }
         if (!found)
         {
-            missed++;
             return null;
         }
         return out;
@@ -160,7 +155,6 @@ export function createInPlace({ spanAt, forward, begin, done }){
         {
             return bytes;
         }
-        pieced++;
         return copyOf(address, length);
     };
 
@@ -266,12 +260,5 @@ export function createInPlace({ spanAt, forward, begin, done }){
         fillBytes: (address, value, length)=>writeMade(ownWrite, wholeAddress(address), length,
             chunk=>void chunk.fill(value)),
         watch: stamps.watch,
-        /** What the device holds lies in the RAM: nothing to keep. */
-        hold: ()=>{},
-        release: ()=>{},
-        settle: ()=>{},
-        /** Nothing of the program's memory is held here: only the stamps. */
-        figures: ()=>({ held: stamps.bytes(), pages: 0, spare: 0, stampBytes: stamps.bytes(),
-            reached: 0, pieced, missed }),
     };
 }

@@ -569,7 +569,7 @@ export function createDirect3D8Seam(
      * device copies an update out of its source as it was sent, so a level
      * in system memory is lent too.
      */
-    const levelLocks = createLevelLocks({ shadowOf, twinCopies: true });
+    const levelLocks = createLevelLocks({ shadowOf });
     /**
      * A lock or unlock of a level the host made, told to the level's block
      * when it was answered D3D_OK.

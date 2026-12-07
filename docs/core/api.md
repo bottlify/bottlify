@@ -173,13 +173,13 @@ times the frames the worker sends to be shown, one at a time: how long each wait
 one before (`waitedMs`), its way to the thread that shows it (`thereMs`), showing it (`showMs`),
 and the answer's way back (`back`), each a sum with its worst. Together they bound the frames shown
 a second, whatever the worker draws; `graphics.worker.dropped` counts those a newer one replaced.
-`graphics.worker.sent.bytes` counts the batches of calls sent to the worker, and
-`graphics.worker.shipped` the guest bytes copied into them, by what copied them (`reads`: what a
-call read of the program's memory). `graphics.worker.shippedReads` splits OpenGL's `reads` by
-what the call read them for: `texels` (images given to textures, glDrawPixels, glBitmap),
-`buffers` (glBufferData and glBufferSubData), `mapped` (a mapped buffer's bytes at its flush or
-unmap), `arrays` (the client arrays and indices a draw reaches), `programs` (shader and program
-text), `other`, and `outside` (read between calls).
+`graphics.worker.sent.bytes` counts the batches of calls sent to the worker; they carry no
+guest memory, which is lent where it lies. `graphics.worker.lentReads` counts the guest bytes lent,
+by what for: an unlock's (`unlocked`), a draw's dynamic pages (`dynamic`), what the recorded
+device wrote (`writes`), and for OpenGL what the call read them for: `texels` (images given to
+textures, glDrawPixels, glBitmap), `buffers` (glBufferData and glBufferSubData), `mapped` (a
+mapped buffer's bytes at its flush or unmap), `arrays` (the client arrays and indices a draw
+reaches), `programs` (shader and program text), `other`, and `outside` (read between calls).
 Where the two threads share memory, the thread that shows the frames also writes the number of each
 one it shows into a word the worker reads at every present: a frame then goes as soon as the one
 before it was shown, not once the answer has come through the worker's queue, and `back.early`

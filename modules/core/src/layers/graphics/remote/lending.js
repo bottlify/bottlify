@@ -29,16 +29,6 @@ export const LEND_SLOTS = 4096;
 export const STASH_BYTES = 16 << 20;
 
 /**
- * The smallest allocation whose bytes are lent; a smaller one's are copied
- * into the batch. A lent level's lock is the host's, since only the host's
- * lock claims the lend back before the program writes over it: Call of Duty
- * 4 locks every level of a 32x32 texture every frame, 151 thousand locks in
- * eight minutes on the process's executor, each a whole sync of the device's
- * ring and a wait of the thread that draws, to save copying 1.3 KB.
- */
-export const LEND_LEAST = 64 << 10;
-
-/**
  * Where `length` bytes from guest `address` lie in `memory` - the RAM, byte 0 at
  * `base` - by the frame table at byte `frames` of its buffer (Cellar's format,
  * `roadmap/mmu.md`): their frames one after another, or -1. A frame with
@@ -92,12 +82,11 @@ export const placeLending = run=>createLendingMemory({ memory: run.memory,
  *     whether anything was lent since the last `sent`: the sooner the played
  *     side has it, the likelier it is read before a claim
  * @property {() => void} sent  what was lent went to the played side
- * @property {number} least  the smallest allocation lent (`LEND_LEAST`)
  * @property {(address: number, length: number) => boolean} claim
  *     before anything on this side lets the range be written: every lend it
  *     overlaps made safe to write over; false where a read under way did not end
  *     in time (`lost` said)
- * @property {() => void} close  lends not begun withdrawn, those being read waited out
+ * @property {() => void} close  lends not begun withdrawn, those being read waited out; once
  * @property {() => Record<string, number>} diagnostics  the lending's figures (the bytes
  *     lent are the transport's, `lent`)
  */
@@ -114,18 +103,18 @@ export const placeLending = run=>createLendingMemory({ memory: run.memory,
  *     no frame table; with one, the table says where a range lies
  * @param {number} [options.base]    the guest address of the RAM's first byte
  * @param {number} [options.frames]  the frame table's place in the memory (`placeOf`)
- * @param {number} [options.least]   the smallest allocation lent (`LEND_LEAST`)
  * @param {(detail: string) => void} options.lost  a read that did not end in time:
  *     the program writes over bytes the played side has not read
  * @returns {Lender}
  */
 export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base = 0, frames = -1,
-    least = LEND_LEAST, lost })
+    lost })
 {
     const lender = openLender(lending, { base: 0 }, { identity });
     // The table lies below anything the memory grows by: a view made once reaches it.
     const table = frames < 0 ? null : new Int32Array(lending.memory.buffer, frames, 0x10000);
     let unsent = false;
+    let closed = false;
     /** A claim's wait past its limit said as a loss; anything else thrown on. @param {unknown} e */
     const timedOut = e=>{
         if (!(e instanceof LendTimedOut))
@@ -147,7 +136,6 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         }
     };
     return {
-        least,
         lend(address, length){
             const at = length <= 0 || length > STASH_BYTES ? -1
                 : table === null ? (address - base + length <= ramBytes ? address - base : -1)
@@ -187,7 +175,14 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             }
             return safe;
         },
-        close: ()=>lender.close(),
+        close(){
+            // Once: a sender ended twice (its root and then its process) ends its side once.
+            if (!closed)
+            {
+                closed = true;
+                lender.close();
+            }
+        },
         diagnostics: ()=>lender.figures(),
     };
 }

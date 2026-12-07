@@ -317,22 +317,8 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
     /** What the receiver said back, by type. */
     /** @type {Record<string, number>} */
     const received = {};
-    /**
-     * Of those bytes, the guest memory copied into them, by what copied it --
-     * what a lend of buffers, or of anything else, would have left in place --
-     * and `compared`, the bytes of dynamic buffers draws compared to find what
-     * to copy, which cost this thread a read of each whether or not it sent any.
-     */
-    const shipped = { buffers: 0, surfaces: 0, reads: 0, writes: 0, dynamic: 0, compared: 0 };
-    /** @type {Record<string, number>} */
+    /** The guest bytes the recordings lent, by what they were lent for. @type {Record<string, number>} */
     const lentBy = {};
-    /**
-     * Of `reads`, the bytes by what the call read them for, where the recording
-     * says (`readsAs`): which of an API's calls carry the program's memory.
-     *
-     * @type {Record<string, number>}
-     */
-    const readsBy = {};
     /** The draw checks of the recordings over this channel (`checkDraws`). @type {(() => import('./draw-check.js').DrawCheckFigures)[]} */
     const drawChecks = [];
     /**
@@ -655,22 +641,8 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         received: ()=>({ ...received }),
 
         /**
-         * A recording copied guest bytes into the batch.
-         *
-         * @param {import('./replay.js').ShippedKind} kind @param {number} bytes
-         * @param {string} [of]  for reads, what the call read them for
-         */
-        shipped(kind, bytes, of){
-            shipped[kind] += bytes;
-            if (kind === 'reads' && of !== undefined)
-            {
-                readsBy[of] = (readsBy[of] ?? 0) + bytes;
-            }
-        },
-
-        /**
          * A recording lent guest bytes where they lie (`lending.js`): what the
-         * calls read for, or `unlocked`, as `readsBy` counts what was copied.
+         * calls read for, or what the call handed over (`unlocked`, `dynamic`, `writes`).
          *
          * @param {string} of @param {number} bytes
          */
@@ -681,14 +653,8 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         /** @param {string} detail  what could not be lent, said as a loss */
         lost: detail=>on.divergence?.('graphics', detail, 'loss'),
 
-        /** The bytes lent rather than copied, by what they were read for, or `unlocked`. */
+        /** The bytes lent, by what they were lent for. */
         lentBy: ()=>({ ...lentBy }),
-
-        /** The guest bytes copied into the batches so far, by what copied them. */
-        shippedBytes: ()=>({ ...shipped }),
-
-        /** Of the bytes the calls read (`shippedBytes().reads`), what they were read for. */
-        readsBy: ()=>({ ...readsBy }),
 
         /**
          * A recording's draw check (`checkDraws`), read for a report.
@@ -796,14 +762,6 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
 
         /** What the worker's device held with its last diagnostics, or null. */
         gpuMemory: ()=>gpuMemory,
-
-        /**
-         * The bytes the played root's mirror of the program's memory held
-         * with its last diagnostics (`createMirror`'s figures), or null
-         * before it answered one.
-         */
-        mirrored: ()=>(typeof diagnostics?.mirrored?.held === 'number'
-            ? diagnostics.mirrored.held : null),
 
         /**
          * The graphics worker's buffers of a megabyte or more as its last

@@ -35,6 +35,7 @@ import { playedDirect3D10, recordedDirect3D10 } from '../remote/d3d10.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
+import { sharedGuest } from '../remote/lending.fixture.js';
 
 /** @param {[string, number][]} slots @param {string} name */
 const slot = (slots, name)=>{
@@ -52,12 +53,14 @@ const RELEASE = 2;
  * A flat address space, the bridge's publisher, and the seam over a recording
  * GPU: the device drawn here, or recorded and played elsewhere.
  *
- * @param {{ elsewhere?: boolean, pointerSize?: 4 | 8, long?: boolean, ring?: boolean,
+ * @param {{ elsewhere?: Awaited<ReturnType<typeof sharedGuest>>, pointerSize?: 4 | 8,
+ *     long?: boolean, ring?: boolean,
  *     window?: boolean, sharedHandles?: { open: (key: number) => number,
  *     resolve: (handle: number) => number | null } }} [options]
  */
 function seamed(options = {}){
-    const bytes = new Uint8Array(4 << 20);
+    // Drawn elsewhere, the program's memory lies in a run's memory both sides read.
+    const bytes = options.elsewhere?.ram ?? new Uint8Array(4 << 20);
     let next = 0x100;
     /** @param {number} size */
     const allocate = size=>{
@@ -73,10 +76,10 @@ function seamed(options = {}){
             bytes.set(value, address);
         },
         /** @param {number} address */
-        readU32: address=>new DataView(bytes.buffer).getUint32(address, true),
+        readU32: address=>new DataView(bytes.buffer, bytes.byteOffset).getUint32(address, true),
         /** @param {number} address @param {number} value */
         writeU32: (address, value)=>{
-            new DataView(bytes.buffer).setUint32(address, value >>> 0, true);
+            new DataView(bytes.buffer, bytes.byteOffset).setUint32(address, value >>> 0, true);
         },
     }, options.pointerSize ?? 4);
     /** @type {Map<number, any>} */
@@ -128,10 +131,14 @@ function seamed(options = {}){
                     divergences.push(`${api}: ${detail}`),
             };
             const guest = { allocate, free: ()=>{}, memory: memory.guest };
-            return options.elsewhere
-                ? recordedDirect3D10(createDirect3D10, { ...deviceRooms(), factoryOptions, guest },
-                    playedAtOnce(playedDirect3D10(createDirect3D10, { ...deviceRooms(), ...drawing,
-                        writeBack: memory.writeBytes })))
+            const shared = options.elsewhere;
+            // A lending of its own for every root, as each root has.
+            const own = shared?.another();
+            return shared && own
+                ? recordedDirect3D10(createDirect3D10, { ...deviceRooms(), factoryOptions, guest,
+                    holdPages: shared.holdPages },
+                playedAtOnce(playedDirect3D10(createDirect3D10, { ...deviceRooms(), ...drawing,
+                    borrower: own.borrower, writeBack: memory.writeBytes }), own.lent))
                 : createDirect3D10({ ...deviceRooms(), ...drawing, guest });
         },
         divergence: (api, detail)=>divergences.push(`${api}: ${detail}`),
@@ -150,7 +157,7 @@ function seamed(options = {}){
     const placeGuid = guid=>{
         const hex = guid.replace(/[{}-]/g, '');
         const at = allocate(16);
-        const view = new DataView(bytes.buffer);
+        const view = new DataView(bytes.buffer, bytes.byteOffset);
         view.setUint32(at, parseInt(hex.slice(0, 8), 16), true);
         view.setUint16(at + 4, parseInt(hex.slice(8, 12), 16), true);
         view.setUint16(at + 6, parseInt(hex.slice(12, 16), 16), true);
@@ -354,7 +361,8 @@ for (const elsewhere of [false, true])
 {
     test(`a staging texture copied from a cleared target maps to the cleared colour, drawn`
         + ` ${elsewhere ? 'elsewhere' : 'here'}`, async()=>{
-        const s = seamed({ elsewhere });
+        const s = seamed({ elsewhere: elsewhere ? await sharedGuest({ ramBytes: 4 << 20, more: 4 })
+            : undefined });
         const { device, context } = s.create();
         const textureAt = s.place([0]);
         // D3D11_TEXTURE2D_DESC: 4 by 4, one level, one slice, RGBA8, one sample.
@@ -515,10 +523,11 @@ test('a buffer mapped on a deferred context is written where its command list pl
  *
  * @param {boolean} elsewhere
  */
-function sharedThrough(elsewhere){
+async function sharedThrough(elsewhere){
     /** @type {Map<number, number>} */
     const kernel = new Map();
-    const s = seamed({ elsewhere, sharedHandles: {
+    const s = seamed({ elsewhere: elsewhere ? await sharedGuest({ ramBytes: 4 << 20, more: 4 })
+        : undefined, sharedHandles: {
         /** @param {number} key */
         open: key=>{
             const handle = 0x200 + kernel.size * 4;
@@ -594,19 +603,20 @@ function sharedThrough(elsewhere){
 }
 
 test('a texture made shared is opened by another device through its handle: a legacy one, or'
-    + ' an NT handle the kernel keeps (test_shared_resource, test_keyed_mutex)', ()=>{
-    sharedThrough(false);
+    + ' an NT handle the kernel keeps (test_shared_resource, test_keyed_mutex)', async()=>{
+    await sharedThrough(false);
 });
 
-test('a shared texture is opened alike on a device recorded and played elsewhere', ()=>{
-    sharedThrough(true);
+test('a shared texture is opened alike on a device recorded and played elsewhere', async()=>{
+    await sharedThrough(true);
 });
 
 for (const elsewhere of [false, true])
 {
     test(`a window's swap chain from the factory its device's adapter belongs to${
-        elsewhere ? ', the device drawn elsewhere' : ''}`, ()=>{
-        const s = seamed({ elsewhere, pointerSize: 8 });
+        elsewhere ? ', the device drawn elsewhere' : ''}`, async()=>{
+        const s = seamed({ elsewhere: elsewhere ? await sharedGuest({ ramBytes: 4 << 20,
+            pointerSize: 8, more: 4 }) : undefined, pointerSize: 8 });
         const { device } = s.create();
         // As an engine finds the factory: the DXGI device, its adapter, the adapter's parent.
         const adapterAt = s.place([0, 0]);
@@ -632,7 +642,7 @@ test('a 64-bit process places the immediate context\'s ring routines as x86-64; 
     + ' in XMM3 stays the trap', ()=>{
     const s = seamed({ pointerSize: 8, long: true, ring: true });
     const { context } = s.create();
-    const view = new DataView(s.bytes.buffer);
+    const view = new DataView(s.bytes.buffer, s.bytes.byteOffset);
     const table = view.getUint32(context, true);
     /** @param {string} name */
     const target = name=>view.getUint32(table + slot(ID3D11DEVICECONTEXT_SLOTS, name) * 8, true);
