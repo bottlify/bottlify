@@ -290,7 +290,17 @@ export async function openRunCache(opened = {}){
      * @param {number} bytes
      */
     const makeRoom = bytes=>keeper.makeRoom(bytes);
-    const remote = { reserve, raise: keeper.raise, drop: keeper.drop, makeRoom };
+    const remote = { reserve, raise: keeper.raise, drop: keeper.drop, makeRoom,
+        evict: keeper.evict, restore: keeper.restore };
+    /**
+     * Where a space's cold frames go and come back from: the keeper's own bodies,
+     * put out from the guest memory and read back into it. None where the keeper's
+     * memory is not the guest's.
+     *
+     * @type {import('@bottlify/cellar').PageFile | null}
+     */
+    const pageFile = memory ? { evict: (name, view)=>keeper.evict(name, view),
+        restore: (name, view)=>keeper.restore(name, view), drop: name=>keeper.drop(name) } : null;
     /** @param {import('../layers/cache/module.js').OwnerTail} tail */
     const tailed = tail=>{
         tails.owners++;
@@ -428,6 +438,7 @@ export async function openRunCache(opened = {}){
 
     return {
         reader,
+        pageFile,
 
         /**
          * A process in a worker of its own, as the keeper serves it: the
@@ -447,15 +458,17 @@ export async function openRunCache(opened = {}){
             // What the process reserves and does not commit, taken back as it ends.
             const writer = keeper.newWriter();
             return {
-                words: keeperWords(answerKeeper({ keeper: remote, writer, owners: {
-                    own: kind=>{
-                        const { prefix } = own(kind);
-                        mine.add(prefix);
-                        return prefix;
-                    },
-                    release: (prefix, held)=>(mine.delete(prefix)
-                        ? releaseOut(prefix, held) : null),
-                } })),
+                words: keeperWords(answerKeeper({ keeper: remote, writer,
+                    // Its frames go out and come back by where they lie in the guest memory.
+                    ...memory ? { pages: keeper.shared.memory } : {}, owners: {
+                        own: kind=>{
+                            const { prefix } = own(kind);
+                            mine.add(prefix);
+                            return prefix;
+                        },
+                        release: (prefix, held)=>(mine.delete(prefix)
+                            ? releaseOut(prefix, held) : null),
+                    } })),
                 /**
                  * The channel of an owner of its own: served from now on. One
                  * that is not its, or comes after it went, is closed unserved,
@@ -809,6 +822,12 @@ export function remoteCache(joined, link, post){
         reader: createReader({ shared: joined.shared, keeper: client.keeper }),
         /** Room in the run's account, made by its keeper across the link. */
         room: client.room,
+        /** @type {import('@bottlify/cellar').PageFile} The run's page file, across the link. */
+        pageFile: {
+            evict: (name, view)=>client.evict(name, view.byteOffset, view.length),
+            restore: (name, view)=>client.restore(name, view.byteOffset, view.length),
+            drop: name=>client.keeper.drop(name),
+        },
         /** @type {import('../layers/cache/module.js').Own} */
         own: name=>{
             const prefix = prefixOf(name);

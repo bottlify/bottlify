@@ -745,10 +745,11 @@ test('an executor whose worker goes after it is ready ends the slice out on it, 
  * so nothing here waits on the worker between them.
  *
  * @param {import('../../cache/account.js').RunAccounts} memoryBudget
- * @param {{ room: ((bytes: number) => boolean) | null, refused: (refusal: any) => void }} account
+ * @param {{ room: ((bytes: number) => boolean) | null, refused: (refusal: any) => void }} given
  * @param {() => void} fill  takes the rest of an account, once the executor is open
  */
-async function runFull(memoryBudget, account, fill){
+async function runFull(memoryBudget, given, fill){
+    const account = { ...given, lost: testAccountCalls.lost };
     const config = { ...CONFIG, memoryBudget, executors: 2 };
     const process = createCorkHost({ ...config, engine });
     handle(process);

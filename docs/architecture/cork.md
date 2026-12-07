@@ -21,12 +21,15 @@ kernel, and where a system call would be, a trap into the bridge fires instead (
 **Memory.** All of the program's memory is one shared `WebAssembly.Memory`. Its window is the program's address space (2 GiB, 4 GiB for a large-address-aware program);
 `memorySize` (1 GiB by default) is a limit on what the program is given of it, refused past it at
 the commit limit. A 32-bit process of a 2 GiB space and a RAM no larger (`cpu.space`, the
-default) has a memory of its RAM, made whole, and past it the run's account of the RAM's frames
-(`ramHeader`) and the process's own range (`slotAt`: its state page, cork's tables, the other
-executors' pages): each 64 KiB frame of the space the program is given takes a frame of the RAM
-from that account through the frame table, a frame it holds no longer goes back once no other
-executor is inside the slice it was in, and a process gone gives back every frame it held and its
-own range, to the account and to the machine's memory. Otherwise (`cpu.space:
+default) runs on the run's memory (Cellar's `createMemory`): its space is Cellar's frames
+(`openFrames`) over the memory's pages, their head, its threads' quiet words, its state page,
+cork's tables and the other executors' pages in the process's own range (`slotAt`). Each 64 KiB
+frame the program is given is mapped to a page through the frame table; a frame it holds no longer
+goes back once no executor is inside the slice it was in (an executor enters Cellar's quiet for a
+slice); a frame cold when room is wanted goes to the run's page file and an access brings it back
+(a translated or interpreted access faults on it, the host calls `fault`, and the access is made
+again; one that cannot come back is a `loss` and the program's page fault); a process gone ends
+its space, giving back its pages and its range to the account and to the machine's memory. Otherwise (`cpu.space:
 false`, a large-address-aware program) the memory holds only the RAM the program has been
 given and grows as it is given more, by powers of two (256 MiB at the start); cork's tables and the other executors' pages then lie in a range of the program's own
 space the process keeps from it (at the top of the libraries' space under the thread stacks, or at

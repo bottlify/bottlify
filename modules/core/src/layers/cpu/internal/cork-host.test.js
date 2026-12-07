@@ -490,8 +490,8 @@ test('a space keeps the engine\'s state in a run of the RAM\'s frames, none of i
     assert.throws(()=>h.writePhysical(0x1000, Uint8Array.of(1)), /no region holds/,
         'the guest\'s first frame is no one\'s until it is given');
     assert.equal(h.back(0, 0x10000), true);
-    assert.equal(h.placed(0x1000), length + 0x1000, 'the lowest free frame, past the tables');
-    assert.equal(h.wasmMemory().buffer.byteLength, length + 0x10000, 'grown by it');
+    assert.ok(h.placed(0x1000) >= length + 0x1000, 'a page past the tables');
+    assert.ok(h.wasmMemory().buffer.byteLength >= h.placed(0x1000) + 0xf000, 'grown to it');
     // mov eax, 7; hlt - on the state past the RAM.
     assert.equal(h.back(0x20000, 0x30000), true);
     load(h, 0x20000, [0xb8, 7, 0, 0, 0, 0xf4]);
@@ -511,14 +511,16 @@ test('a space\'s frame given below closedBelow keeps that range closed', async()
     assert.equal(h.fault()?.address, 0x28);
 });
 
-// A frame the guest holds no longer goes back to the RAM's frames: unmapped at once,
-// given again only zeroed, and counted off what the guest was given.
+// A frame the guest holds no longer goes back to the run's pages: unmapped at once, its
+// page given back once quiet, given again only zeroed, and counted off what the guest was
+// given.
 test('a space larger than the RAM gives a frame back, and backs it again zeroed', async()=>{
     const h = spaceHost({ run: await spaceRun() });
     assert.equal(h.back(0x40000000, 0x40010000), true);
     const frame = h.placed(0x40000000) >>> 16;
     h.writePhysical(0x40000100, Uint8Array.of(7));
     const given = h.ramGiven().given;
+    const free = h.framesFree();
     // Only whole frames: a range short of one at either end gives nothing.
     h.unback(0x40000001, 0x40010000);
     h.unback(0x40000000, 0x4000ffff);
@@ -526,10 +528,66 @@ test('a space larger than the RAM gives a frame back, and backs it again zeroed'
     h.unback(0x40000000, 0x40010000);
     assert.equal(h.ramGiven().given, given - 0x10000);
     assert.throws(()=>h.writePhysical(0x40000100, Uint8Array.of(1)), /no region holds/);
+    h.frames().settle();
+    assert.equal(h.framesFree(), free + 1, 'its page given back');
     assert.equal(h.back(0x50000000, 0x50010000), true);
-    assert.equal(h.placed(0x50000000) >>> 16, frame, 'the frame given back, the lowest free');
     assert.deepEqual([...h.readPhysical(0x50000100, 1)], [0], 'zeroed as it was given again');
 });
+
+/**
+ * A page file for a test: each frame put out as a copy by name, the run cache's keeper's
+ * stand-in.
+ */
+function testPageFile(){
+    /** @type {Map<string, Uint8Array>} */
+    const out = new Map();
+    return {
+        out,
+        evict: (/** @type {string} */ name, /** @type {Uint8Array} */ view)=>{
+            out.set(name, view.slice());
+            return true;
+        },
+        restore: (/** @type {string} */ name, /** @type {Uint8Array} */ view)=>{
+            const kept = out.get(name);
+            kept && view.set(kept);
+            return kept !== undefined;
+        },
+        drop: (/** @type {string} */ name)=>out.delete(name),
+    };
+}
+
+// The space's frames are Cellar's: a frame put out to the page file comes back on its
+// next access, the host's or the program's, on every tier, its bytes as they were.
+for (const tier of ['JavaScript', 'wasm', 'translated'])
+{
+    test(`a frame paged out comes back on its next access, on the ${tier} tier`, async()=>{
+        const pageFile = testPageFile();
+        const h = spaceHost({ pageFile, run: await spaceRun(), cork: {
+            wasmInterpreter: tier !== 'JavaScript', wasmInterpreterAfter: 0,
+            hotThreshold: tier === 'translated' ? 1 : 1e9 } });
+        assert.equal(h.back(0x20000, 0x30000), true, 'the code frame');
+        assert.equal(h.back(0x40000000, 0x40010000), true);
+        h.writePhysical(0x40000008, Uint8Array.of(0x5a));
+        const frames = h.frames();
+        frames.evictNow(0x40000000, 0x10000);
+        frames.settle();
+        assert.equal(pageFile.out.size, 1, 'put out');
+        // mov eax, [0x40000008]; L: dec ecx; jnz L; hlt - the read, then a loop to get hot.
+        h.writePhysical(0x20000, Uint8Array.of(0xa1, 0x08, 0, 0, 0x40, 0xb9, 0x40, 0, 0, 0,
+            0x49, 0x75, 0xfd, 0xf4));
+        h.writeReg32('eip', 0x20000);
+        for (let turns = 0; turns < 100 && !h.halted(); turns++)
+        {
+            h.runSlice(1000);
+            await h.cork().translatePending();
+        }
+        assert.equal(h.fault(), null, 'no fault reached the program');
+        assert.equal(h.readReg32('eax') & 0xff, 0x5a, 'the program read it back');
+        frames.evictNow(0x40000000, 0x10000);
+        frames.settle();
+        assert.deepEqual([...h.readPhysical(0x40000008, 1)], [0x5a], 'and the host');
+    });
+}
 
 // One RAM for several processes: each its own range past the RAM (`slotAt`), the RAM's
 // frames taken from one account in the run's header (`ramHeader`). A frame is never
@@ -556,15 +614,17 @@ test('processes in one memory take the RAM\'s frames from one account, never one
     const ofA = [...framesOf(a, 0x40000000), ...framesOf(a, 0x50000000)];
     const ofB = framesOf(b, 0x40000000);
     assert.equal(new Set([...ofA, ...ofB]).size, 24, 'no frame given twice');
-    assert.equal(free - a.framesFree(), 24, 'the one account counts them all');
+    // Each 256 MiB chunk of a space a frame is backed in has a state page (Cellar's): a's
+    // two, b's one.
+    assert.equal(free - a.framesFree(), 24 + 3, 'the one account counts them all');
     for (const at of [0x40000000, 0x50000000])
     {
         a.writePhysical(at + 8, Uint8Array.of(0xa5));
     }
     b.writePhysical(0x40000008, Uint8Array.of(0x5b));
     assert.equal(b.giveBackAll(), 8);
-    assert.equal(b.framesFree(), beforeB - 16, 'every frame of the one gone given back, its'
-        + ' own range too');
+    assert.equal(b.framesFree(), beforeB - 16 - 2, 'every frame of the one gone given back,'
+        + ' its own range too: the frames of the first and their state pages are what is held');
     assert.deepEqual([...a.readPhysical(0x40000008, 1), ...a.readPhysical(0x50000008, 1)],
         [0xa5, 0xa5], 'the other\'s as they were');
     // Its own range is free again too: a frame apart at a time, the lowest free each,
@@ -648,10 +708,10 @@ test('a frame given back is not given again before the other executors leave the
         assert.equal(takenInside.length, 1, 'the trap ran');
         assert.notEqual(takenInside[0], frame, 'not given while the other executor was inside');
         // The other executor has left its slice: the frame goes back at this one's next.
+        const free = first.framesFree();
         first.writeReg32('eip', 0x20100);
         first.runSlice(100);
-        assert.equal(first.back(0x60000000, 0x60010000), true);
-        assert.equal(first.placed(0x60000000) >>> 16, frame, 'given back after it left');
+        assert.equal(first.framesFree(), free + 1, 'given back after it left');
     });
 
 test('a call into code left untranslated runs on the wasm tier in place, not through the host',

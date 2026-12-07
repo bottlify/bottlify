@@ -4291,7 +4291,7 @@ export async function createApp(options){
         ...runCache === null ? {}
             : { cache: { reader: runCache.reader, figures: runCache.figures,
                 join: runCache.join, serve: runCache.serve, own: runCache.own,
-                room: runCache.room, home: runCache } },
+                room: runCache.room, pageFile: runCache.pageFile, home: runCache } },
         cork: { ...options.cork, config: { ...options.cork?.config, store: translationStore,
             ...lentConfig } },
         events,

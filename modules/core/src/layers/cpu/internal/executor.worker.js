@@ -156,6 +156,17 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         onMemoryRefused: (/** @type {any} */ refusal)=>{
             across('refused', [refusal]);
         },
+        // Its frames go out and come back through the process's page file.
+        pageFile: {
+            evict: (/** @type {string} */ name, /** @type {Uint8Array} */ view)=>
+                across('evict', [name, view.byteOffset, view.length]) === true,
+            restore: (/** @type {string} */ name, /** @type {Uint8Array} */ view)=>
+                across('restore', [name, view.byteOffset, view.length]) === true,
+            drop: (/** @type {string} */ name)=>across('drop', [name]),
+        },
+        onLoss: (/** @type {string} */ detail)=>{
+            across('lost', [detail]);
+        },
         cork: { ...config.cork,
             ...store === true && storeRelay !== null ? { store: storeRelay.store } : {},
             ...kept === null ? {} : { kept } } });

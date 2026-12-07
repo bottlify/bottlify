@@ -29,12 +29,15 @@ export const testAccount = (sizes = {})=>{
 /**
  * What an executor a test opens asks of the account across its link
  * (`createRemoteExecutor`'s `account`): no cache to make room, and a refusal
- * the test did not expect fails it.
+ * or a loss the test did not expect fails it.
  */
 export const testAccountCalls = Object.freeze({
     room: null,
     refused: (/** @type {any} */ refusal)=>{
         throw new Error(`cpu: the test's account refused ${JSON.stringify(refusal)}`);
+    },
+    lost: (/** @type {string} */ detail)=>{
+        throw new Error(`cpu: the test lost ${detail}`);
     },
 });
 

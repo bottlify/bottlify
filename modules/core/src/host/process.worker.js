@@ -338,7 +338,7 @@ export async function serveProcess(start, here, handlers){
             // the batch is taken at the next turn rather than at the next timed
             // yield, as the engine's thread takes its own.
             cache: { reader: cacheReader, join: ()=>cache, own: cacheOwners.own,
-                serve: cacheOwners.serve, room: cacheOwners.room },
+                serve: cacheOwners.serve, room: cacheOwners.room, pageFile: cacheOwners.pageFile },
             cork: { ...options.cork, config: { ...options.cork?.config,
                 // The run's store, kept by the system's thread.
                 store: options.cork?.config?.store === 'run'

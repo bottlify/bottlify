@@ -189,7 +189,9 @@ export function createBell(){
  *     cache?: { join: import('../../cache/module.js').Join,
  *         space: import('../../cache/module.js').CacheSpace } | null,
  *     account: { room: ((bytes: number) => boolean) | null,
- *         refused: (refusal: any) => void },
+ *         refused: (refusal: any) => void,
+ *         pageFile?: import('@bottlify/cellar').PageFile | null,
+ *         lost: (detail: string) => void },
  *     storeFailed: (detail: string) => void }} options
  *     host: the process's cork host, made for `config.executors`; run: the run's memory as
  *     the process's thread opened it, which attaches the executor's worker; config: the
@@ -199,9 +201,9 @@ export function createBell(){
  *     cache: the run's cache as this process reaches it (`join`, and its `STORE_SPACE`
  *     space), where a record of the store the executor asks for is put once and read in place;
  *     account: what the executor's takes of the run's account ask across its link, as the
- *     process's own host does here (`memoryRoom`, `onMemoryRefused`): functions cross no
- *     worker, the link's calls do; storeFailed: a record of the store it asked for that was
- *     not written or read, said as a loss
+ *     process's own host does here (`memoryRoom`, `onMemoryRefused`, `pageFile`, `onLoss`):
+ *     functions cross no worker, the link's calls do; storeFailed: a record of the store it
+ *     asked for that was not written or read, said as a loss
  */
 export async function createRemoteExecutor({ host, index, engineUrl, config, run,
     workerUrl = new URL('./executor.worker.js', import.meta.url), bell = createBell(),
@@ -409,6 +411,8 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         host.raiseTrap(trapped);
         return 0;
     };
+    /** A frame's bytes where they lie in the memory. @param {number} at @param {number} length */
+    const frameView = (at, length)=>new Uint8Array(reaching(memory, at + length), at, length);
     // Two words a call each way: a slice's budget, answered with what it retired
     // and how it ended; a trap's value, answered with what the answer did to it.
     /** @type {import('@bottlify/cellar').Link} */
@@ -431,6 +435,19 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                 held: (/** @type {number} */ address)=>(host.offerHeldPage?.(address)
                     ? Said.CLAIMED : 0),
                 room: (/** @type {number} */ bytes)=>account.room?.(bytes) ?? false,
+                // Its frames' page file is the process's, a frame named by where it lies.
+                evict: (/** @type {string} */ name, /** @type {number} */ at,
+                    /** @type {number} */ length)=>account.pageFile?.evict(name,
+                    frameView(at, length)) ?? false,
+                restore: (/** @type {string} */ name, /** @type {number} */ at,
+                    /** @type {number} */ length)=>account.pageFile?.restore(name,
+                    frameView(at, length)) ?? false,
+                drop: (/** @type {string} */ name)=>{
+                    account.pageFile?.drop(name);
+                },
+                lost: (/** @type {string} */ detail)=>{
+                    account.lost(detail);
+                },
                 refused: (/** @type {any} */ refusal)=>{
                     account.refused(refusal);
                 },

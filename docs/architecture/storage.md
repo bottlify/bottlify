@@ -12,7 +12,9 @@ account a 32-bit process's frames are taken from, the memory growing with what i
 `hot` is the bottle's RAM rounded up to a power of two, and the cache's budget beside it where the
 run asks no space (`cpu.space: false`, or a bottle past 2 GiB); its `limit`, the commit limit,
 is that and a page file twice as large, within what the disk has room for. The run's accounts lie in it too,
-and every worker the run attaches opens it.
+and every worker the run attaches opens it. A 32-bit process's space is Cellar's frames over those pages
+(`openFrames`, in `cork-host.js`): a frame cold when room is wanted goes to the keeper as a body
+under `frames/<n>/`, the run cache disk its page file, and comes back on its next access.
 
 | Store | Where | What it holds | How it works |
 | --- | --- | --- | --- |

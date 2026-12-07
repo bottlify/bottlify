@@ -919,7 +919,9 @@ export function createCpuModule(){
                         // Cold bodies of the run's cache let go for a take that
                         // does not fit; one refused even so is a loss. An
                         // executor asks both across its link (`createRemoteExecutor`).
-                        memoryRoom: cache.room, onMemoryRefused: memoryRefused });
+                        memoryRoom: cache.room, onMemoryRefused: memoryRefused,
+                        // A space's cold frames go to the run's cache (`pageFile`).
+                        pageFile: cache.pageFile, onLoss: loss });
                     for (const listener of growListeners)
                     {
                         state.host.onGrow?.(listener);
@@ -963,7 +965,8 @@ export function createCpuModule(){
                             unbroken: state.unbroken.buffer,
                             store: hostConfig.cork?.store ?? null,
                             cache: { join: cache.join, space: cache.space(STORE_SPACE) },
-                            account: { room: cache.room, refused: memoryRefused },
+                            account: { room: cache.room, refused: memoryRefused,
+                                pageFile: cache.pageFile, lost: loss },
                             storeFailed: loss,
                             config: { ...hostConfig, cork } }).then(remote=>{
                             if (lending === null)

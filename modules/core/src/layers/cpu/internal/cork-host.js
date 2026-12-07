@@ -27,8 +27,9 @@
  * and page arithmetic) is handed in by `module.js`, which loaded it by URL.
  */
 
-import { FRAME_CLOSED, RUN_HOLDER, deltaOf, isUnmapped, mapFrame, markFrameClosed, openAccount,
-    openCharge, reaches, viewReaching } from '@bottlify/cellar';
+import { FRAME_OUT, FRAME_TRIMMED, RUN_HOLDER, deltaOf, framesBytes, isUnmapped, mapFrame,
+    markFrameClosed, openAccount, openCharge, openFrames, openQuiet, quietBytes, reaches,
+    viewReaching } from '@bottlify/cellar';
 import { exceptionName, hostFault } from './faults.js';
 import { releasedCode, runsJavaScriptCore } from './gc-nudge.js';
 import { captureBlockContext, restoreBlockContext } from './context.js';
@@ -116,6 +117,8 @@ const FLAT_CS = 0x08;
 const INVALID_OPCODE = 6;
 /** #PF. */
 const PAGE_FAULT = 14;
+/** A Cellar frame no access may read through its entry: paged out or trimmed. */
+const FRAME_AWAY = FRAME_OUT | FRAME_TRIMMED;
 const GENERAL_PROTECTION = 13;
 /** How many of those the diagnostics name. */
 const UNTIERED_KEPT = 16;
@@ -152,6 +155,90 @@ const ENGINE_EXPORTS = Object.freeze([
  * @param {number} [width]
  */
 const hex = (value, width = 8)=>(value >>> 0).toString(16).padStart(width, '0');
+
+/** How long a space waits for room another space gives (`waitRoom`) before it asks again. */
+const WAIT_ROOM_MS = 50;
+
+/**
+ * A thread's section of a space's quiet (Cellar's): inside it the thread may keep a
+ * frame's delta it read, and no frame it may hold is written out or given back.
+ * Entered and left in pairs at any depth; `outside` runs a wait with none held, as a
+ * thread that waits must not hold back every other thread's evictions. One a thread
+ * and quiet, its executors' hosts sharing it: a slot is the thread's identity's.
+ *
+ * @typedef {{ quiet: import('@bottlify/cellar').Quiet, enter: () => void,
+ *     leave: () => void, outside: <T>(work: () => T) => T, close: () => void }} Section
+ */
+
+/** This thread's sections, by quiet's memory and place. @type {WeakMap<object, Map<number, Section & { users: number }>>} */
+const sections = new WeakMap();
+
+/**
+ * This thread's section of the quiet at `at` of `memory`, opened at its first use.
+ *
+ * @param {WebAssembly.Memory} memory @param {number} at
+ * @param {(at: number) => import('@bottlify/cellar').Quiet} open
+ * @returns {Section}
+ */
+function sectionOf(memory, at, open){
+    const byAt = sections.get(memory) ?? new Map();
+    sections.set(memory, byAt);
+    const known = byAt.get(at);
+    if (known !== undefined)
+    {
+        known.users++;
+        return known;
+    }
+    const quiet = open(at);
+    const slot = quiet.join();
+    let depth = 0;
+    /** @type {Section & { users: number }} */
+    const section = {
+        quiet,
+        users: 1,
+        enter: ()=>{
+            if (depth++ === 0)
+            {
+                quiet.enter(slot);
+            }
+        },
+        leave: ()=>{
+            if (--depth === 0)
+            {
+                quiet.leave(slot);
+            }
+        },
+        outside: work=>{
+            const held = depth;
+            if (held > 0)
+            {
+                depth = 0;
+                quiet.leave(slot);
+            }
+            try
+            {
+                return work();
+            }
+            finally
+            {
+                if (held > 0)
+                {
+                    quiet.enter(slot);
+                    depth = held;
+                }
+            }
+        },
+        close: ()=>{
+            if (--section.users === 0)
+            {
+                byAt.delete(at);
+                quiet.close();
+            }
+        },
+    };
+    byAt.set(at, section);
+    return section;
+}
 
 /**
  * `memory`'s buffer as far as `end` at least: a stale one another thread's grow left
@@ -250,6 +337,11 @@ export const reaching = (memory, end)=>{
  * @property {(refusal: { kind: string, bytes: number, used: number, limit: number | null,
  *     past?: boolean }) => void} [onMemoryRefused]  a take the account refused once room was
  *     asked for, or the translator's taken past it (`past`)
+ * @property {import('@bottlify/cellar').PageFile | null} [pageFile]  Where a space's cold
+ *     frames go and come back from (the run's cache's keeper, here or across its link);
+ *     none: no frame of this thread's goes out or comes back
+ * @property {(detail: string) => void} [onLoss]  Says what the guest lost (a frame that
+ *     could not come back); without it the loss throws
  * @property {'length' | 'given'} [guestCharge]  How the guest's memory is counted
  *     against the machine's (`guestByLength`): its length, or what it was given.
  * @property {number} [memoryHolder]  The holder of the run's account this process
@@ -294,6 +386,8 @@ const WORD = 2 ** 32;
 
 /** A bit for each 4 KiB page of the 4 GiB space (`keptShut`). */
 const KEPT_CLOSED_BYTES = 0x20000;
+/** The frames of a 32-bit process's space: 4 GiB. */
+const SPACE_FRAMES = 0x10000;
 
 /** @returns {SharedArrayBuffer} a shared time-stamp counter, the guest's clock not yet published */
 export function createTsc(){
@@ -444,6 +538,10 @@ export function createCorkHost(config){
     // space, whose memory is as long as the frames it was given, by those.
     const byLength = guestByLength(guestCharge) && wideWindow === undefined && !spaced;
     const told = onMemoryRefused ?? (()=>{});
+    /** Says what the guest lost; without a listener the loss throws. @param {string} detail */
+    const lose = config.onLoss ?? (detail=>{
+        throw new Error(`cpu: ${detail}`);
+    });
     /** The machine's memory this process's grows are taken from. */
     const machine = openAccount(memoryBudget.machine, { holder: memoryHolder, room: memoryRoom,
         onRefused: told });
@@ -566,9 +664,18 @@ export function createCorkHost(config){
         : null;
     const spacePages = spaced ? /** @type {NonNullable<typeof runMemory>} */ (runMemory).pages
         : null;
+    /**
+     * The space's frames' head (Cellar's `openFrames`) and its threads' quiet words, the
+     * last pages of the process's own range: a slot of quiet for each thread of the run.
+     */
+    const quietSlots = spaced ? /** @type {NonNullable<typeof runMemory>} */ (runMemory)
+        .identities.count : 0;
+    const framesHead = spaced ? framesBytes(SPACE_FRAMES,
+        /** @type {NonNullable<typeof spacePages>} */ (spacePages).count) : 0;
+    const framesPages = spaced ? Math.ceil((framesHead + quietBytes(quietSlots)) / 65536) : 0;
     /** The bytes of the process's own range: its first executor's pages, the others', their record. */
     const slotBytes = !spaced ? 0 : (pagesFor(own, past + KEPT_CLOSED_BYTES)
-        + (executors - 1) * executorPages + sharedPages) * 65536;
+        + (executors - 1) * executorPages + sharedPages + framesPages) * 65536;
     /**
      * Where the process's own range begins: a run of frames its first executor takes.
      *
@@ -590,6 +697,8 @@ export function createCorkHost(config){
                     + ` process's tables (${slotBytes} bytes)`), { code: 'MACHINE_MEMORY' });
             }
             stateAt = run.page * 65536;
+            // Placed: the frames keep their head in it, and never take it for a frame.
+            spacePages.placed(run.page, slotBytes / 65536);
             // Frames another held once: the tables are zero as a runtime starts on them.
             if (run.given.length > 0)
             {
@@ -1083,8 +1192,21 @@ export function createCorkHost(config){
      */
     const mmuWord = layout.ramMemory === undefined && typeof engine.mmuAt === 'function'
         ? engine.mmuAt(layout) >>> 2 : -1;
-    /** @param {number} address */
-    const entryOf = address=>deltaOf(ramWords[mmuWord + (address >>> 16)]);
+    /**
+     * The delta of `address`'s frame, brought back first where it is paged out or
+     * trimmed (`faultIn`); a frame that does not come back is the access's page fault.
+     *
+     * @param {number} address
+     */
+    const entryOf = address=>{
+        const frame = address >>> 16;
+        if ((ramWords[mmuWord + frame] & FRAME_AWAY) !== 0 && frames !== null && !faultIn(frame))
+        {
+            throw Object.assign(new Error(`cpu: no page at 0x${address.toString(16)}`),
+                { vector: PAGE_FAULT, address });
+        }
+        return deltaOf(ramWords[mmuWord + frame]);
+    };
     /**
      * A 32-bit process's far space (`roadmap/mmu.md`): past its RAM, up to what is
      * read through there (the system's shared page), each 64 KiB chunk the program
@@ -1101,12 +1223,26 @@ export function createCorkHost(config){
         throw new Error('cpu: a space larger than the RAM lays its state out past the RAM');
     }
     /**
-     * A space (`spaced`): the account of the RAM's frames, Cellar's of the run memory's
-     * pages, which every executor and every process
-     * whose RAM the memory is shares, a frame a page. A frame of the space is backed
-     * where its entry has no CHECK.
+     * A space's (`spaced`) frames, Cellar's over the run memory's pages: every executor of
+     * the process opens them over one head in its own range, a frame backed where its
+     * entry has no CHECK, and a frame cold enough goes to the run's page file
+     * (`pageFile`) and comes back on its next access. Null elsewhere.
      */
-    const physical = mapped ? spacePages : null;
+    const framesAt = mapped ? /** @type {number} */ (stateAt) + slotBytes - framesPages * 65536
+        : -1;
+    // Over the memory the pages' account is in: this thread's own views of it are its own.
+    const framesMemory = spacePages?.memory ?? memory;
+    const section = mapped ? sectionOf(framesMemory, framesAt + framesHead, at=>openQuiet({
+        memory: framesMemory, at,
+        slots: quietSlots, identity: /** @type {NonNullable<typeof runMemory>} */ (runMemory)
+            .identity })) : null;
+    const frames = !mapped ? null : openFrames({ memory: framesMemory,
+        table: new Int32Array(reaching(framesMemory, mmuWord * 4 + SPACE_FRAMES * 4), mmuWord * 4,
+            SPACE_FRAMES),
+        at: framesAt, nullFrame: engine.nullFrameOf(layout),
+        pages: /** @type {NonNullable<typeof spacePages>} */ (spacePages),
+        quiet: /** @type {NonNullable<typeof section>} */ (section).quiet,
+        pageFile: config.pageFile ?? null, prefix: `frames/${framesAt / 65536}/` });
     const keptClosed = mapped ? new Int32Array(reaching(memory, keptAt + KEPT_CLOSED_BYTES),
         keptAt, KEPT_CLOSED_BYTES / 4) : null;
     /** Whether the program closed a page of a frame not backed. @param {number} page */
@@ -1148,138 +1284,117 @@ export function createCorkHost(config){
         }
     };
     /**
-     * Runs `work` holding the process's lock word, where other executors run beside
-     * this one: two backing one frame take it once.
+     * Brings frame `frame` back where its entry says it is paged out or trimmed: true
+     * once its entry maps it, false for the access's fault. `later` is settled outside
+     * this thread's section and asked again (the room is on its way); `failed` is a loss
+     * the program then faults on.
      *
-     * @template T @param {() => T} work @returns {T}
+     * @param {number} frame
      */
-    const holdingLock = work=>{
-        const word = layout.lockWord === undefined ? -1 : layout.lockWord >>> 2;
-        // Held around one locked access or one frame's backing: a few instructions.
-        for (let locked = word < 0; !locked;)
+    const faultIn = frame=>{
+        const opened = /** @type {NonNullable<typeof frames>} */ (frames);
+        for (;;)
         {
-            locked = Atomics.compareExchange(wholeWords, word, 0, 1) === 0;
-        }
-        try
-        {
-            return work();
-        }
-        finally
-        {
-            if (word >= 0)
+            const answer = opened.fault(frame);
+            if (answer === 'ok')
             {
-                Atomics.store(wholeWords, word, 0);
+                fitRam();
+                return true;
             }
+            if (answer !== 'later')
+            {
+                if (answer === 'failed')
+                {
+                    lose(`frame 0x${frame.toString(16)} of the space could not be brought back`);
+                }
+                return false;
+            }
+            /** @type {NonNullable<typeof section>} */ (section).outside(()=>{
+                opened.settle();
+                opened.waitRoom?.(WAIT_ROOM_MS);
+            });
         }
     };
     /**
-     * Maps the space's frame `frame` to the RAM's frame `page`, given now: zeroed where
-     * it was given before, its pages open but those the program closed, the engine
-     * holds or that lie below `closedBelow` (the null pointer's), the entry last - CHECK
-     * where a page stays closed.
+     * Opens the pages of the space's frames of [first, end) just backed, but those the
+     * program closed, the engine holds or that lie below `closedBelow` (the null
+     * pointer's), and marks a frame with one closed (`FRAME_CLOSED`).
      *
-     * @param {number} frame @param {number} page @param {boolean} dirty
+     * @param {number} first @param {number} end  frames
      */
-    const placeFrame = (frame, page, dirty)=>{
-        const at = page * 0x10000;
-        if (dirty)
+    const openBacked = (first, end)=>{
+        const opened = /** @type {NonNullable<typeof frames>} */ (frames);
+        for (let frame = first; frame < end; frame++)
         {
-            ram.fill(0, at, at + 0x10000);
-        }
-        let closed = false;
-        for (let small = frame * 16; small < frame * 16 + 16; small++)
-        {
-            if (!keptShut(small) && !engineHolds(small * 4096) && small * 4096 >= closedBelow)
+            let closed = false;
+            for (let small = frame * 16; small < frame * 16 + 16; small++)
             {
-                runtime.pages?.clearRange(small * 4096, 4096, PAGE_INACCESSIBLE);
+                if (!keptShut(small) && !engineHolds(small * 4096) && small * 4096 >= closedBelow)
+                {
+                    runtime.pages?.clearRange(small * 4096, 4096, PAGE_INACCESSIBLE);
+                }
+                else
+                {
+                    closed = true;
+                }
             }
-            else
-            {
-                closed = true;
-            }
+            opened.locked(()=>markFrameClosed(frameTable(), engine.nullFrameOf(layout), frame,
+                closed));
         }
-        mapFrame(frameTable(), engine.nullFrameOf(layout), frame, at, closed ? FRAME_CLOSED : 0);
     };
     /**
-     * Gives the space's frames of [from, to) frames of the RAM where they have none,
-     * the lowest free. A range none of whose frames is backed takes a run of frames
-     * that follow one another, so a region read across its frames' edges (a thread's
-     * stack, decisions.md B13) lies in the RAM as it lies in the space. False where
-     * the RAM has no frame left.
+     * Backs the space's frames of [from, to) with zeroed pages where they have none, a
+     * range one run of the RAM where it can be, so a region read across its frames'
+     * edges (a thread's stack, decisions.md B13) lies in the RAM as in the opened. A
+     * `later` is settled and asked again; false where the RAM or the commit limit has
+     * no room.
      *
      * @param {number} from @param {number} to
      */
-    const backRange = (from, to)=>holdingLock(()=>{
-        const frames = /** @type {NonNullable<typeof physical>} */ (physical);
+    const backRange = (from, to)=>{
+        const opened = /** @type {NonNullable<typeof frames>} */ (frames);
         const first = from >>> 16;
         const end = Math.ceil(to / 0x10000);
-        /** @type {number[]} */
-        const wanted = [];
+        let wanted = 0;
         for (let frame = first; frame < end; frame++)
         {
-            if (!isBacked(frame))
-            {
-                wanted.push(frame);
-            }
+            wanted += isBacked(frame) ? 0 : 1;
         }
-        if (wanted.length === 0)
+        if (wanted === 0)
         {
             return true;
         }
-        if (!chargeRam(wanted.length * 0x10000))
+        if (!chargeRam(wanted * 0x10000))
         {
             return false;
         }
-        // Each run of frames wanted one run of the RAM where it can be: after the RAM's
-        // frame of the one below it, then any run, frame by frame last - a span over a
-        // range that grew is then one run, read in place.
-        for (let at = 0; at < wanted.length;)
+        let answer = opened.map(first * 0x10000, (end - first) * 0x10000);
+        while (answer === 'later')
         {
-            let length = 1;
-            while (at + length < wanted.length && wanted[at + length] === wanted[at] + length)
-            {
-                length++;
-            }
-            const low = wanted[at];
-            const below = low > 0 && isBacked(low - 1) ? placed((low - 1) * 0x10000) >>> 16 : -1;
-            const run = (below >= 0 ? frames.takeAt(below + 1, length) : null)
-                ?? (length > 1 ? frames.takeRun(length) : null);
-            // The memory may have grown to the frames given: this thread's views with it.
-            fitRam();
-            if (run !== null)
-            {
-                for (let k = 0; k < length; k++)
-                {
-                    placeFrame(low + k, run.page + k, run.given.includes(run.page + k));
-                }
-                at += length;
-                continue;
-            }
-            for (let k = 0; k < length; k++, at++)
-            {
-                const chosen = frames.take();
-                fitRam();
-                if (chosen === null)
-                {
-                    // What was placed stays the guest's; what was not is no charge.
-                    giveGuestRam((wanted.length - at) * 0x10000);
-                    return false;
-                }
-                placeFrame(wanted[at], chosen.page, chosen.given);
-            }
+            /** @type {NonNullable<typeof section>} */ (section).outside(()=>{
+                opened.settle();
+                opened.waitRoom?.(WAIT_ROOM_MS);
+            });
+            answer = opened.map(first * 0x10000, (end - first) * 0x10000);
         }
+        if (answer !== 'ok')
+        {
+            giveGuestRam(wanted * 0x10000);
+            return false;
+        }
+        fitRam();
+        openBacked(first, end);
         return true;
-    });
+    };
     /**
-     * Takes the RAM's frames from the space's whole frames in [from, to): each
-     * unmapped at once, its pages closed, and its frame of the RAM given back
-     * only once no other executor holds the delta it loaded (`afterQuiet`), so a
-     * region running on writes a frame nobody has been given yet.
+     * Unmaps the space's whole frames in [from, to): each at once, its pages closed, its
+     * page given back once no thread holds the delta it loaded (Cellar's quiet). A frame
+     * pinned stays mapped, and that is said.
      *
      * @param {number} from @param {number} to
      */
-    const unbackRange = (from, to)=>holdingLock(()=>{
-        const frames = /** @type {NonNullable<typeof physical>} */ (physical);
+    const unbackRange = (from, to)=>{
+        const opened = /** @type {NonNullable<typeof frames>} */ (frames);
         const closed = /** @type {Int32Array} */ (keptClosed);
         for (let frame = Math.ceil(from / 0x10000); frame < Math.floor(to / 0x10000); frame++)
         {
@@ -1287,62 +1402,58 @@ export function createCorkHost(config){
             {
                 continue;
             }
-            const entry = Atomics.load(ramWords, mmuWord + frame);
-            const physicalFrame = ((frame * 0x10000 + deltaOf(entry)) >>> 0) >>> 16;
-            mapFrame(frameTable(), engine.nullFrameOf(layout), frame, -1);
+            if (!opened.unmap(frame * 0x10000, 0x10000))
+            {
+                lose(`frame 0x${frame.toString(16)} was freed while pinned: it stays`);
+                continue;
+            }
             runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_INACCESSIBLE);
             // The next owner sets its pages' access itself: none is kept closed.
             Atomics.and(closed, (frame * 16) >>> 5, ~(0xffff << ((frame * 16) & 31)));
-            quiet.after(()=>{
-                frames.give(physicalFrame);
-                giveGuestRam(0x10000);
-            });
+            giveGuestRam(0x10000);
         }
-    });
+    };
     /**
-     * Gives the process's own range back - its pages to the run's frames, its bytes to the
-     * machine - where its first executor took one; once, its executors gone.
+     * Gives the process's own range back - its pages to the run, its bytes to the
+     * machine - where its first executor took one; once, its executors gone. The space
+     * ends first: its frames' pages, and the pages under its head, go back with it.
      */
     const giveSlotBack = ()=>{
         if (executor !== 0 || stateAt === undefined || spacePages === null)
         {
             return;
         }
+        frames?.close({ end: true });
+        section?.close();
         for (let page = stateAt / 65536; page < (stateAt + slotBytes) / 65536; page++)
         {
-            spacePages.give(page);
+            if (spacePages.taken(page))
+            {
+                spacePages.give(page);
+            }
         }
         machineBudget.give(slotBytes);
         stateAt = undefined;
     };
     /**
-     * Gives every frame of the RAM the process holds back to the run's account, its
-     * executors gone so no one holds a delta: what a process gone leaves. A frame two
-     * of its frames are mapped to (a far chunk's, `mapFar`) is given once. Answers how
-     * many were given.
+     * Unmaps every frame of the space the process holds, its executors gone so no one
+     * holds a delta: what a process gone leaves. Answers how many were unmapped.
      */
-    const giveBackAll = ()=>holdingLock(()=>{
-        const frames = /** @type {NonNullable<typeof physical>} */ (physical);
-        /** @type {Set<number>} */
-        const owned = new Set();
-        for (let frame = 0; frame < 0x10000; frame++)
+    const giveBackAll = ()=>{
+        const opened = /** @type {NonNullable<typeof frames>} */ (frames);
+        let unmapped = 0;
+        for (let frame = 0; frame < SPACE_FRAMES; frame++)
         {
-            if (!isBacked(frame))
+            if (isBacked(frame) && opened.unmap(frame * 0x10000, 0x10000))
             {
-                continue;
+                unmapped++;
             }
-            const entry = Atomics.load(ramWords, mmuWord + frame);
-            owned.add(((frame * 0x10000 + deltaOf(entry)) >>> 0) >>> 16);
-            mapFrame(frameTable(), engine.nullFrameOf(layout), frame, -1);
         }
-        for (const frame of owned)
-        {
-            frames.give(frame);
-        }
+        opened.settle();
         // The system page's frame was taken, not charged.
-        giveGuestRam(Math.min(ramGiven, owned.size * 0x10000));
-        return owned.size;
-    });
+        giveGuestRam(Math.min(ramGiven, unmapped * 0x10000));
+        return unmapped;
+    };
     /**
      * Refuses a host write into a frame of the space not backed: every region is
      * declared, and backed, before the host writes into it (`memory.register`, an
@@ -2517,6 +2628,8 @@ export function createCorkHost(config){
             },
         });
         const state = interpreter;
+        // A frame paged out or trimmed is brought back before the interpreter reads it.
+        state.frameAway = frames === null ? null : faultIn;
         state.syncIn();
         state.eip = address;
         state.processor = played;
@@ -2638,6 +2751,10 @@ export function createCorkHost(config){
         {
             return false;
         }
+        if (frames !== null && (ramWords[mmuWord + (address >>> 16)] & FRAME_AWAY) !== 0)
+        {
+            return faultIn(address >>> 16);
+        }
         if ((flags.get(address >>> 12) & PAGE_HELD) !== 0)
         {
             heldPageHandler?.(address);
@@ -2733,13 +2850,17 @@ export function createCorkHost(config){
      */
     const runSlice = (/** @type {number} */ maxInstructions)=>{
         quiet.settle();
+        // Between slices this thread holds no frame's delta: what waited on it is done.
+        frames?.settle();
         nextEpoch();
+        section?.enter();
         try
         {
             return runSliceInside(maxInstructions);
         }
         finally
         {
+            section?.leave();
             nextEpoch();
         }
     };
@@ -3925,14 +4046,16 @@ export function createCorkHost(config){
          * the RAM; 0 where the memory is no space.
          */
         giveBackAll: ()=>{
-            const frames = mapped ? giveBackAll() : 0;
+            const unmapped = mapped ? giveBackAll() : 0;
             giveSlotBack();
-            return frames;
+            return unmapped;
         },
         /** Where a space's process's own range begins, for its other executors; -1 elsewhere. */
         slotAt: ()=>stateAt ?? -1,
         /** The run's free frames of the RAM, where the memory is a space; null elsewhere. */
-        framesFree: ()=>physical?.free() ?? null,
+        framesFree: ()=>spacePages?.free() ?? null,
+        /** The space's frames (Cellar's), where the memory is a space; null elsewhere. */
+        frames: ()=>frames,
         /**
          * Called with the RAM held each time the memory grows.
          *
@@ -4107,6 +4230,28 @@ export function createCorkHost(config){
         restoreBlockContext(host, context);
         entered = true;
     };
+    // A host access holds this thread's section while it reads the frame table and the
+    // bytes: no frame it reads is written out or given back under it.
+    if (section !== null)
+    {
+        const inside = section;
+        for (const name of /** @type {const} */ (['readPhysical', 'readU32', 'readU32sInto',
+            'readF32', 'writePhysical', 'writeData', 'writeU32Data', 'fillData']))
+        {
+            const access = /** @type {(...args: any[]) => any} */ (host[name]);
+            /** @type {any} */ (host)[name] = (/** @type {any[]} */ ...args)=>{
+                inside.enter();
+                try
+                {
+                    return access(...args);
+                }
+                finally
+                {
+                    inside.leave();
+                }
+            };
+        }
+    }
     return host;
 }
 
