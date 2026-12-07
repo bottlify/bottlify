@@ -20,7 +20,9 @@
  */
 
 import { MODE_64, decode } from './decode/decoder.js';
-import { BlockMemory } from './interp.js';
+import { blockMemoryOf } from './interp.js';
+
+/** @typedef {import('./interp.js').BlockMemory} BlockMemory */
 import { Fault, Unsupported } from './ir.js';
 import { evaluate64, freshX87 } from './ir64.js';
 import { LOW_SPACE, Tables, codeRangesAt, mmuAt, pageFlagsAt } from './runtime/layout.js';
@@ -51,7 +53,7 @@ class WindowMemory {
         this.blocks = [first];
         /** @param {number} high */
         this.makeBlock = high=>{
-            const block = new BlockMemory(memory, /** @type {any} */ ({ ...layout,
+            const block = blockMemoryOf(memory, /** @type {any} */ ({ ...layout,
                 pageFlags: pageFlagsAt(layout) + high * Tables.PAGE_FLAGS_SIZE,
                 codeRanges: codeRangesAt(layout) + high * Tables.PAGE_FLAGS_SIZE * 2,
                 // A memory64's entries are 8 bytes, each a delta of the whole address.
@@ -329,7 +331,7 @@ class BlockState64 {
          * @type {((frame: number) => boolean) | null}
          */
         this.frameAway = null;
-        this.blockMemory = new BlockMemory(memory, layout, onCodeWrite, this);
+        this.blockMemory = blockMemoryOf(memory, layout, onCodeWrite, this);
         this.memory = new WindowMemory(this.blockMemory, memory, layout, onCodeWrite, this);
         this.halted = false;
         this.retired = 0;

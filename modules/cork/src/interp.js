@@ -335,6 +335,19 @@ function pageRoom(address, size, down){
         : offset > 0x1000 - size ? 0 : (offset / size | 0) + 1;
 }
 
+/**
+ * The memory a block of `layout` reads through: a memory64's places by its 8-byte entries.
+ *
+ * @param {WebAssembly.Memory} memory
+ * @param {import('../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @param {((address: number, size: number) => void) | null} onCodeWrite
+ * @param {{ faultEip: number, frameAway?: ((frame: number) => boolean) | null }} owner
+ * @returns {BlockMemory}
+ */
+export const blockMemoryOf = (memory, layout, onCodeWrite, owner)=>(layout.entryBytes === 8
+    ? new WideBlockMemory(memory, layout, onCodeWrite, owner)
+    : new BlockMemory(memory, layout, onCodeWrite, owner));
+
 export class BlockMemory {
     /**
      * @param {WebAssembly.Memory} memory
@@ -483,10 +496,6 @@ export class BlockMemory {
      * @param {number} address
      */
     place(address){
-        if (this.wideFrames !== null)
-        {
-            return this.widePlace(address);
-        }
         const entry = this.frames[address >>> Tables.MMU_SHIFT];
         return (address + deltaOf((entry & (FRAME_OUT | FRAME_TRIMMED)) === 0 ? entry
             : this.faultFrameIn(address))) >>> 0;
@@ -494,7 +503,8 @@ export class BlockMemory {
 
     /**
      * `place` through a memory64's 8-byte entry, read whole: the block's address and its
-     * delta, of the whole address.
+     * delta, of the whole address. A memory64's block takes it as its `place`
+     * (`blockMemoryOf`), so a memory32's place takes no test for it.
      *
      * @param {number} address
      */
@@ -1011,6 +1021,14 @@ export class BlockMemory {
     }
 }
 
+/** A memory64's block: its places by 8-byte entries (`widePlace`). */
+class WideBlockMemory extends BlockMemory {
+    /** @param {number} address */
+    place(address){
+        return this.widePlace(address);
+    }
+}
+
 /**
  * An `EvalState` over cork's own state block (`blockState`). A class, so the
  * states of every machine in a process share one prototype and one layout of
@@ -1041,7 +1059,7 @@ class BlockState {
         // and a field is cheaper than an accessor over the block.
         this.eip = view.getUint32(layout.eip, true);
         this.eflags = view.getUint32(layout.eflags, true);
-        this.memory = new BlockMemory(memory, layout, onCodeWrite, this);
+        this.memory = blockMemoryOf(memory, layout, onCodeWrite, this);
         this.x87Exact = 0;
         this.x87Shadow = new BigInt64Array(8);
         this.halted = false;
