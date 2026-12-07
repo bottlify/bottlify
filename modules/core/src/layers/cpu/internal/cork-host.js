@@ -4057,6 +4057,49 @@ export function createCorkHost(config){
         /** The space's frames (Cellar's), where the memory is a space; null elsewhere. */
         frames: ()=>frames,
         /**
+         * A program's word about its memory (Windows' MEM_RESET, DiscardVirtualMemory,
+         * OfferVirtualMemory and ReclaimVirtualMemory, PrefetchVirtualMemory), said to the
+         * space's frames: `discard` lets the contents of the whole frames of [from, to) go
+         * now, `offer` lets them go when room is wanted, `reclaim` takes them back and
+         * answers false where some went (they read zeros), `pageIn` reads back the frames
+         * the range touches. Whole frames only, but `pageIn`: a frame's other pages keep
+         * their contents. True where the memory is no space, which keeps everything.
+         *
+         * @param {'discard' | 'offer' | 'reclaim' | 'pageIn'} kind
+         * @param {number} from @param {number} to
+         */
+        hint: (kind, from, to)=>{
+            if (frames === null)
+            {
+                return true;
+            }
+            const first = kind === 'pageIn' ? Math.floor(from / 0x10000) : Math.ceil(from / 0x10000);
+            const end = kind === 'pageIn' ? Math.ceil(to / 0x10000) : Math.floor(to / 0x10000);
+            if (end <= first)
+            {
+                return true;
+            }
+            const at = first * 0x10000;
+            const length = (end - first) * 0x10000;
+            if (kind === 'discard')
+            {
+                frames.discard(at, length);
+            }
+            else if (kind === 'offer')
+            {
+                frames.offer(at, length);
+            }
+            else if (kind === 'reclaim')
+            {
+                return frames.reclaim(at, length);
+            }
+            else
+            {
+                frames.pageIn(at, length);
+            }
+            return true;
+        },
+        /**
          * Called with the RAM held each time the memory grows.
          *
          * @param {(held: number) => void} listener

@@ -1612,17 +1612,6 @@ export function createProcessFunctions(host){
         },
 
         /**
-         * A hint that the ranges will be read soon. Every page of a process is
-         * in memory here already, so there is nothing to bring in: TRUE.
-         */
-        PrefetchVirtualMemory: {
-            sig: 'BOOL PrefetchVirtualMemory(HANDLE hProcess, '
-                + 'ULONG_PTR NumberOfEntries, '
-                + 'PWIN32_MEMORY_RANGE_ENTRY VirtualAddresses, ULONG Flags)',
-            handler: ()=>1,
-        },
-
-        /**
          * The system clock here moves a millisecond at a time and nothing
          * adjusts it: an increment of 10 000 hundreds of nanoseconds, the
          * same added at each, and adjustment disabled.

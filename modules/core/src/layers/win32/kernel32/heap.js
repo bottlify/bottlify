@@ -155,6 +155,8 @@ const ERROR_INSUFFICIENT_BUFFER = 122;
 const ERROR_NOACCESS = 998;
 /** What VirtualAlloc reports for an address outside anything it reserved. */
 const ERROR_INVALID_ADDRESS = 487;
+/** ReclaimVirtualMemory: reclaimed, but the contents were let go of meanwhile. */
+const ERROR_BUSY = 170;
 const ERROR_NO_MORE_ITEMS = 259;
 const ERROR_NOT_ENOUGH_MEMORY = 8;
 /** A commit the machine has no memory for. */
@@ -1296,6 +1298,9 @@ const viewPageProtection = (view, page)=>{
  *           [from, to) (`createHeapAllocator`'s); false where it cannot.
  * @property {(from: number, to: number) => void} [unback]  Gives back what holds the whole
  *           frames of [from, to), which the guest holds no longer (`createHeapAllocator`'s).
+ * @property {(kind: 'discard' | 'offer' | 'reclaim' | 'pageIn', from: number, to: number)
+ *     => boolean} [hint]  The program's word about [from, to) said to the memory's frames
+ *           (the memory layer's `hint`): false only where a reclaim found contents gone.
  * @property {number} [pointerSize]  8 in a 64-bit process, whose
  *           MEMORY_BASIC_INFORMATION and MEM_ADDRESS_REQUIREMENTS are wider.
  * @property {any} [allocator]  An allocator over that arena, when one is shared.
@@ -2230,6 +2235,23 @@ export function createHeapFunctions(host){
         }
         return [page, page, PAGE_NOACCESS, limit - page, MEM_RESERVE, 0, MEM_PRIVATE];
     };
+    /** Whether a range is not whole pages. @param {number} address @param {number} size */
+    const pageOffset = (address, size)=>((address >>> 0) | (size >>> 0)) % PAGE_SIZE !== 0;
+    /**
+     * The program's word about a committed range said to the memory (`hint`): its
+     * DWORD answer, ERROR_INVALID_PARAMETER where the range is empty or not committed,
+     * ERROR_BUSY where a reclaim found contents gone.
+     *
+     * @param {'discard' | 'offer' | 'reclaim'} kind @param {number} address @param {number} size
+     */
+    const hinted = (kind, address, size)=>{
+        const at = wholeAddress(address);
+        if ((size >>> 0) === 0 || at >= spaceTop() || regionAnswer(at)[4] !== MEM_COMMIT)
+        {
+            return ERROR_INVALID_PARAMETER;
+        }
+        return host.hint?.(kind, at, at + (size >>> 0)) === false ? ERROR_BUSY : ERROR_SUCCESS;
+    };
 
     /**
      * The block at `address`, but only if it belongs to `heap`. Windows leaves
@@ -2851,10 +2873,9 @@ export function createHeapFunctions(host){
             }
             if (acting === MEM_RESET)
             {
-                // The pages keep whatever they hold: MEM_RESET lets the
-                // system throw the contents away instead of paging them
-                // out, and says they are undefined afterwards, not
-                // zero. With no paging there is nothing to spare.
+                // The contents are undefined from now on: the whole frames under
+                // the pages let them go with nothing written, the rest keep theirs.
+                host.hint?.('discard', page, page + needed);
                 return page;
             }
             // Committing inside a reservation writes nothing.
@@ -4365,21 +4386,64 @@ export function createHeapFunctions(host){
         },
 
         /**
-         * A promise not to need the contents again, kept by keeping them: a
-         * committed range answers ERROR_SUCCESS, anything else
+         * A promise not to need the contents again: the frames under a committed
+         * range let them go now (`hint`), ERROR_SUCCESS; anything else
          * ERROR_INVALID_PARAMETER.
          */
         DiscardVirtualMemory: {
             sig: 'DWORD DiscardVirtualMemory(PVOID VirtualAddress, SIZE_T Size)',
             /** @param {number[]} args */
-            handler: ([address, size])=>{
-                const at = wholeAddress(address);
-                if ((size >>> 0) === 0 || at >= spaceTop()
-                    || regionAnswer(at)[4] !== MEM_COMMIT)
+            handler: ([address, size])=>hinted('discard', address, size),
+        },
+
+        /**
+         * Contents the program may lose until it reclaims them: let go of when room
+         * is wanted. A committed range of whole pages and a priority Windows names
+         * (VMOfferPriorityVeryLow to Normal) answer ERROR_SUCCESS.
+         */
+        OfferVirtualMemory: {
+            sig: 'DWORD OfferVirtualMemory(PVOID VirtualAddress, SIZE_T Size, DWORD Priority)',
+            /** @param {number[]} args */
+            handler: ([address, size, priority])=>((priority >>> 0) < 1 || (priority >>> 0) > 4
+                || pageOffset(address, size) ? ERROR_INVALID_PARAMETER
+                : hinted('offer', address, size)),
+        },
+
+        /**
+         * An offer taken back: ERROR_SUCCESS where the contents are as they were,
+         * ERROR_BUSY where they went meanwhile (the pages read zeros).
+         */
+        ReclaimVirtualMemory: {
+            sig: 'DWORD ReclaimVirtualMemory(PVOID VirtualAddress, SIZE_T Size)',
+            /** @param {number[]} args */
+            handler: ([address, size])=>(pageOffset(address, size) ? ERROR_INVALID_PARAMETER
+                : hinted('reclaim', address, size)),
+        },
+
+        /**
+         * A hint that the ranges will be read soon: their frames read back now
+         * (`hint`). TRUE for this process; another's ranges are its own to bring in.
+         */
+        PrefetchVirtualMemory: {
+            sig: 'BOOL PrefetchVirtualMemory(HANDLE hProcess, '
+                + 'ULONG_PTR NumberOfEntries, '
+                + 'PWIN32_MEMORY_RANGE_ENTRY VirtualAddresses, ULONG Flags)',
+            /** @param {number[]} args */
+            handler: ([process, count, entries])=>{
+                if ((process >>> 0) !== CURRENT_PROCESS)
                 {
-                    return ERROR_INVALID_PARAMETER;
+                    return 1;
                 }
-                return 0;
+                const width = host.pointerSize ?? 4;
+                /** @param {number} at */
+                const word = at=>guest.u32(at) + (width === 8 ? guest.u32(at + 4) * 2 ** 32 : 0);
+                for (let k = 0; k < (count >>> 0); k++)
+                {
+                    const at = wholeAddress(entries) + k * 2 * width;
+                    const from = word(at);
+                    host.hint?.('pageIn', from, from + word(at + width));
+                }
+                return 1;
             },
         },
 

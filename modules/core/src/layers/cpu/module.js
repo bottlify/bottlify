@@ -1312,6 +1312,14 @@ export function createCpuModule(){
                  */
                 unback: (from, to)=>state.host?.unback?.(from, to),
                 /**
+                 * The program's word about its memory's whole frames of [from, to)
+                 * (`CorkHost.hint`): false only where a reclaim found contents gone.
+                 *
+                 * @param {'discard' | 'offer' | 'reclaim' | 'pageIn'} kind
+                 * @param {number} from @param {number} to
+                 */
+                hint: (kind, from, to)=>state.host?.hint?.(kind, from, to) ?? true,
+                /**
                  * Bytes the guest was given -- a heap's reach, a commit, an image, a
                  * stack -- taken from the machine's memory (`machineMemory`); false
                  * where it has no room, and the allocation that asked fails.

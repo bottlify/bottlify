@@ -442,7 +442,7 @@ test('GetSystemTimeAsFileTime writes 100ns units since 1601', ()=>{
     assert.equal(u64(filetime), FILETIME_AT_UNIX_EPOCH + 10_000_000n);
 });
 
-test('GetSystemTimePreciseAsFileTime is the same clock below the millisecond; a prefetch is a hint',
+test('GetSystemTimePreciseAsFileTime is the same clock below the millisecond',
     ()=>{
         // Wine's time.c test_GetSystemTimePreciseAsFileTime: spinning until
         // it changes, it changes by less than a millisecond.
@@ -452,7 +452,6 @@ test('GetSystemTimePreciseAsFileTime is the same clock below the millisecond; a 
         assert.equal(u64(0x500), FILETIME_AT_UNIX_EPOCH + 25_002_500n);
         fns.GetSystemTimeAsFileTime.handler([0x508]);
         assert.equal(u64(0x508), FILETIME_AT_UNIX_EPOCH + 25_000_000n, 'the coarse one: whole ms');
-        assert.equal(fns.PrefetchVirtualMemory.handler([-1, 1, 0x600, 0]), 1);
     });
 
 test('GetSystemTimeAdjustment reports a millisecond clock nothing adjusts, a DWORD each', ()=>{

@@ -3994,6 +3994,9 @@ export function createWin32Module(){
                         pointerSize,
                         arena, physicalMemory, pageFile, allocator,
                         viewAt, back: arenaBack, unback: arenaUnback,
+                        hint: (/** @type {'discard' | 'offer' | 'reclaim' | 'pageIn'} */ kind,
+                            /** @type {number} */ from, /** @type {number} */ to)=>
+                            memory.hint(kind, from, to),
                         guestHeap,
                         // A child's memory, reached where the child runs.
                         processTarget,

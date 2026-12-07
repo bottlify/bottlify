@@ -14,7 +14,11 @@ run asks no space (`cpu.space: false`, or a bottle past 2 GiB); its `limit`, the
 is that and a page file twice as large, within what the disk has room for. The run's accounts lie in it too,
 and every worker the run attaches opens it. A 32-bit process's space is Cellar's frames over those pages
 (`openFrames`, in `cork-host.js`): a frame cold when room is wanted goes to the keeper as a body
-under `frames/<n>/`, the run cache disk its page file, and comes back on its next access.
+under `frames/<n>/`, the run cache disk its page file, and comes back on its next access. What
+the program says of its memory goes to those frames, whole frames only: `MEM_RESET` and
+`DiscardVirtualMemory` let the contents go with nothing written (zeros after),
+`OfferVirtualMemory` lets them go when room is wanted and `ReclaimVirtualMemory` takes them back
+(`ERROR_BUSY` where they went), `PrefetchVirtualMemory` reads them back now.
 
 | Store | Where | What it holds | How it works |
 | --- | --- | --- | --- |

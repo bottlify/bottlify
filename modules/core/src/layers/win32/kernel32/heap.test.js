@@ -901,6 +901,47 @@ test('MEM_RESET keeps the pages and what is in them, inside a reservation only',
     assert.deepEqual(errors, [ERROR_INVALID_ADDRESS]);
 });
 
+// A program's word about its memory reaches the memory's frames (Cellar's discard,
+// offer, reclaim and pageIn), with the answer Windows gives for it.
+test('MEM_RESET, DiscardVirtualMemory, Offer/ReclaimVirtualMemory and PrefetchVirtualMemory'
+    + ' are said to the memory, with what Windows answers', ()=>{
+    /** @type {[string, number, number][]} */
+    const said = [];
+    let lost = false;
+    const { host } = recording();
+    /** @param {string} kind @param {number} from @param {number} to */
+    const hint = (kind, from, to)=>{
+        said.push([kind, from, to]);
+        return !(kind === 'reclaim' && lost);
+    };
+    const fns = createHeapFunctions({ ...host, hint });
+    const at = fns.VirtualAlloc.handler([0, GRANULARITY, MEM_RESERVE | MEM_COMMIT, 0x04]);
+    assert.equal(fns.VirtualAlloc.handler([at + 0x10, PAGE_SIZE, MEM_RESET, 0x04]), at);
+    assert.equal(fns.DiscardVirtualMemory.handler([at, 2 * PAGE_SIZE]), 0);
+    assert.equal(fns.OfferVirtualMemory.handler([at, PAGE_SIZE, 4]), 0);
+    assert.equal(fns.ReclaimVirtualMemory.handler([at, PAGE_SIZE]), 0, 'kept');
+    lost = true;
+    assert.equal(fns.ReclaimVirtualMemory.handler([at, PAGE_SIZE]), 170, 'ERROR_BUSY: gone');
+    const discard = ['discard', at, at + 2 * PAGE_SIZE];
+    assert.deepEqual(said, [discard, discard,
+        ['offer', at, at + PAGE_SIZE], ['reclaim', at, at + PAGE_SIZE],
+        ['reclaim', at, at + PAGE_SIZE]], 'a reset rounds out to whole pages');
+    said.length = 0;
+    assert.equal(fns.OfferVirtualMemory.handler([at, PAGE_SIZE, 0]), 87, 'no such priority');
+    assert.equal(fns.OfferVirtualMemory.handler([at + 1, PAGE_SIZE, 4]), 87, 'not a page');
+    assert.equal(fns.ReclaimVirtualMemory.handler([at, 100]), 87, 'not whole pages');
+    assert.equal(fns.DiscardVirtualMemory.handler([at + 2 * GRANULARITY, PAGE_SIZE]), 87,
+        'nothing committed there');
+    assert.deepEqual(said, [], 'nothing refused reached the memory');
+    // One WIN32_MEMORY_RANGE_ENTRY: its address and its size.
+    host.guest.set32(at + 0x100, at);
+    host.guest.set32(at + 0x104, 3 * PAGE_SIZE);
+    assert.equal(fns.PrefetchVirtualMemory.handler([0xffffffff, 1, at + 0x100, 0]), 1);
+    assert.equal(fns.PrefetchVirtualMemory.handler([0x44, 1, at + 0x100, 0]), 1,
+        'the ranges of another process are its own');
+    assert.deepEqual(said, [['pageIn', at, at + 3 * PAGE_SIZE]]);
+});
+
 test('VirtualFree says why it failed', ()=>{
     const { fns, errors } = recording();
     const reserved = fns.VirtualAlloc.handler([0, GRANULARITY, MEM_RESERVE, 0x04]);

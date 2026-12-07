@@ -589,6 +589,26 @@ for (const tier of ['JavaScript', 'wasm', 'translated'])
     });
 }
 
+// A program's word about its memory goes to the space's frames, whole frames only: a
+// discard reads zeros after, an offer taken back keeps its bytes, a frame's other pages
+// keep theirs.
+test('the hints to a space: discard zeros whole frames, offer and reclaim keep what was not taken',
+    async()=>{
+        const h = spaceHost({ run: await spaceRun() });
+        assert.equal(h.back(0x40000000, 0x40030000), true);
+        for (const at of [0x40000008, 0x40010008, 0x40020008])
+        {
+            h.writePhysical(at, Uint8Array.of(0x5a));
+        }
+        assert.equal(h.hint('discard', 0x40000000, 0x40018000), true);
+        assert.deepEqual([...h.readPhysical(0x40000008, 1), ...h.readPhysical(0x40010008, 1)],
+            [0, 0x5a], 'the whole frame let go, the part of the next kept');
+        h.hint('offer', 0x40020000, 0x40030000);
+        assert.equal(h.hint('reclaim', 0x40020000, 0x40030000), true, 'nothing took it');
+        assert.deepEqual([...h.readPhysical(0x40020008, 1)], [0x5a]);
+        assert.equal(h.hint('pageIn', 0x40000000, 0x40030000), true);
+    });
+
 // One RAM for several processes: each its own range past the RAM (`slotAt`), the RAM's
 // frames taken from one account in the run's header (`ramHeader`). A frame is never
 // given twice, whichever process or executor asks, and a process gone gives back every

@@ -449,6 +449,28 @@ export function createMemoryModule(){
                     }
                 },
                 /**
+                 * The program's word about its memory (the cpu layer's `hint`): `discard`
+                 * and `offer` let the contents of the whole frames of [from, to) go, now
+                 * or when room is wanted, a page of them lent in place read out first;
+                 * `reclaim` takes an offer back, false where contents went; `pageIn`
+                 * brings them in.
+                 *
+                 * @param {'discard' | 'offer' | 'reclaim' | 'pageIn'} kind
+                 * @param {number} from @param {number} to
+                 * @returns {boolean}
+                 */
+                hint: (kind, from, to)=>{
+                    if (!live() || to <= from)
+                    {
+                        return true;
+                    }
+                    if (kind === 'discard' || kind === 'offer')
+                    {
+                        holds.writing(from, to - from, `a ${kind} of ${to - from} bytes`);
+                    }
+                    return /** @type {any} */ (cpu).hint?.(kind, from, to) !== false;
+                },
+                /**
                  * Bytes the guest is given -- a heap's reach past its highest, a
                  * commit, a stack -- taken from the machine's memory (the cpu
                  * layer's `chargeGuest`); false where it has no room, and what asked
