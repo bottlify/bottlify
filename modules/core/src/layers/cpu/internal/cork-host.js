@@ -1306,21 +1306,50 @@ export function createCorkHost(config){
                 stackPins.delete(low);
             }
         }
-        for (let frame = Math.ceil(from / 0x10000); frame < Math.floor(to / 0x10000); frame++)
-        {
-            if (!isBacked(frame))
-            {
-                continue;
-            }
-            if (!opened.unmap(frame * 0x10000, 0x10000))
-            {
-                lose(`frame 0x${frame.toString(16)} was freed while pinned: it stays`);
-                continue;
-            }
+        unmapBacked(Math.ceil(from / 0x10000), Math.floor(to / 0x10000), frame=>{
             runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_INACCESSIBLE);
             // The next owner sets its pages' access itself: none is kept closed.
             Atomics.and(closed, (frame * 16) >>> 5, ~(0xffff << ((frame * 16) & 31)));
             giveGuestRam(0x10000);
+        }, frame=>lose(`frame 0x${frame.toString(16)} was freed while pinned: it stays`));
+    };
+    /**
+     * Unmaps the backed frames of [first, end), a run of them a call: Cellar's unmap walks
+     * the RAM's pages once a call, and a frame a call was 64 Ki walks of a 4 GiB RAM's 64 Ki
+     * pages to give it back. `done` is told each frame unmapped; `pinned` each one a pin
+     * kept, which refuses its run, the run's others then unmapped on their own.
+     *
+     * @param {number} first @param {number} end
+     * @param {(frame: number) => void} done @param {(frame: number) => void} pinned
+     */
+    const unmapBacked = (first, end, done, pinned)=>{
+        const opened = /** @type {NonNullable<typeof frames>} */ (frames);
+        let run = -1;
+        for (let frame = first; frame <= end; frame++)
+        {
+            const backed = frame < end && isBacked(frame);
+            if (backed && run < 0)
+            {
+                run = frame;
+                continue;
+            }
+            if (backed || run < 0)
+            {
+                continue;
+            }
+            const whole = opened.unmap(run * 0x10000, (frame - run) * 0x10000);
+            for (let one = run; one < frame; one++)
+            {
+                if (whole || opened.unmap(one * 0x10000, 0x10000))
+                {
+                    done(one);
+                }
+                else
+                {
+                    pinned(one);
+                }
+            }
+            run = -1;
         }
     };
     /**
@@ -1352,13 +1381,9 @@ export function createCorkHost(config){
     const giveBackAll = ()=>{
         const opened = /** @type {NonNullable<typeof frames>} */ (frames);
         let unmapped = 0;
-        for (let frame = 0; frame < spaceFrames; frame++)
-        {
-            if (isBacked(frame) && opened.unmap(frame * 0x10000, 0x10000))
-            {
-                unmapped++;
-            }
-        }
+        unmapBacked(0, spaceFrames, ()=>{
+            unmapped++;
+        }, ()=>{});
         opened.settle();
         // The system page's frame was taken, not charged.
         giveGuestRam(Math.min(ramGiven, unmapped * 0x10000));
