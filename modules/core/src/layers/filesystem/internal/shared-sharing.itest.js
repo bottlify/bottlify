@@ -16,6 +16,23 @@ import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
 import { createSharing, removal } from './handles.js';
 import { SLOTS, createSharingMemory, openSharedSharing } from './shared-sharing.js';
+import { createMemory } from '@bottlify/cellar';
+
+/** The run's memory the sharing tables are placed in. */
+const testRun = await createMemory({ memory: { hot: 32 << 20 } });
+
+test('the sharing is a range of the run\'s memory, empty though the range held something',
+    ()=>{
+        const words = createSharingMemory(testRun);
+        const at = words.byteOffset;
+        openSharedSharing(words).admit({ key: 'c::a', path: 'a',
+            access: { read: true, write: true }, share: { read: false, write: false } });
+        testRun.give(at);
+        const again = createSharingMemory(testRun);
+        assert.equal(again.byteOffset, at, 'the same range, placed again');
+        assert.equal(openSharedSharing(again).isOpen('c::a'), false);
+        testRun.give(at);
+    });
 
 /** @param {number} seed */
 const random = seed=>{
@@ -50,7 +67,7 @@ for (const seed of [1, 2, 3, 4, 5, 6, 7, 8])
         const next = random(seed);
         const pick = (/** @type {any[]} */ from)=>from[Math.floor(next() * from.length)];
         const kept = createSharing();
-        const shared = openSharedSharing(createSharingMemory());
+        const shared = openSharedSharing(createSharingMemory(testRun));
         /** Each open held: its token in each. @type {{ kept: number, shared: number }[]} */
         const held = [];
         let refused = 0;
@@ -108,7 +125,7 @@ for (const seed of [1, 2, 3, 4, 5, 6, 7, 8])
 }
 
 test('a run holds as many opens at once as it has slots, and says so past that', ()=>{
-    const shared = openSharedSharing(createSharingMemory());
+    const shared = openSharedSharing(createSharingMemory(testRun));
     const terms = { key: 'c::a', path: 'a', access: { read: true, write: false },
         share: { read: true, write: true } };
     const tokens = Array.from({ length: SLOTS }, ()=>shared.admit(terms));
@@ -123,7 +140,7 @@ test('a run holds as many opens at once as it has slots, and says so past that',
 
 test('threads racing for a file on terms that share nothing: one holds it at a time',
     { timeout: 60000 }, async()=>{
-        const memory = createSharingMemory();
+        const memory = createSharingMemory(testRun);
         const holders = new Int32Array(new SharedArrayBuffer(8));
         const url = new URL('./shared-sharing.js', import.meta.url).href;
         const results = await Promise.all([0, 1, 2, 3].map(()=>new Promise((resolve, reject)=>{

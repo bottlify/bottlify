@@ -3,8 +3,8 @@
  "files": {
   "modules/core/src/app.js": {
    "new SharedArrayBuffer": {
-    "count": 2,
-    "reason": "the page engine's nap word (4 bytes) and the volume's 26 revision words: signals, task 6"
+    "count": 1,
+    "reason": "the page engine's nap word, 4 bytes: a signal, task 6"
    }
   },
   "modules/core/src/host/frame-clock.js": {
@@ -63,12 +63,6 @@
    "new SharedArrayBuffer": {
     "count": 1,
     "reason": "the unbroken-ranges table, (1 + 4096 x 2) words, as the default of an argument: task 6"
-   }
-  },
-  "modules/core/src/layers/filesystem/internal/shared-sharing.js": {
-   "ownedBuffer()": {
-    "count": 1,
-    "reason": "the file-sharing table of a run, (header + slots) words: task 6"
    }
   },
   "modules/core/src/layers/graphics/opengl/glsl-link.js": {

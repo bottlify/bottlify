@@ -247,7 +247,7 @@ function keptDrive(ask, words, index, space){
  * sharing every open is settled against (`shared-sharing.js`); and, the
  * thread's own, the space of the run's cache the chunks it reads are kept in.
  *
- * @typedef {{ revisions?: Int32Array | null, sharing?: SharedArrayBuffer | null,
+ * @typedef {{ revisions?: Int32Array | null, sharing?: Int32Array | null,
  *     chunks?: import('./page-file.js').PieceSpace | null }} VolumeMemory
  */
 

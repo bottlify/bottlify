@@ -187,12 +187,12 @@ gone process again. The translation workers lent to it and the graphics thread l
 kept for it (the port each served it, its graphics roots, their rings closed, and their view of
 its memory), whether it said goodbye or failed.
 
-A process thread seldom asks the volume: every change to a drive moves that drive's word in shared
-memory (one word per drive letter), and the process thread keeps what it read of a drive (sizes,
+A process thread seldom asks the volume: every change to a drive moves that drive's word in the
+run's memory (one word per drive letter), and the process thread keeps what it read of a drive (sizes,
 entries, listings) until that word moves; the 64 KB pieces of files it read are bodies of the run's
 cache, named by the drive's word, which every process standing on the drive reads in place; the
 process that put a piece lets it go when the word moves or when it ends. The sharing every open is
-settled against is a table in shared memory under a lock, and a process thread settles its own
+settled against is a table in the run's memory under a lock, and a process thread settles its own
 opens against it ([`core/src/layers/filesystem/internal/volume-link.js`](../../modules/core/src/layers/filesystem/internal/volume-link.js), `shared-sharing.js`).
 
 A process's Direct3D devices draw on the graphics thread through a port of their own, its

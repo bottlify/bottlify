@@ -3738,13 +3738,16 @@ const journalOf = tables=>tables.find(table=>table.name === 'system-log')
  * shared memory: a word per drive letter, raised by every change to the
  * drive, under which a process in a worker of its own keeps what it read of
  * the drive; and the sharing every open is settled against, which that
- * process settles its own opens in (`volume-link.js`).
+ * process settles its own opens in (`volume-link.js`). Both are placed in the run's
+ * memory for the run's life.
  *
- * @returns {{ revisions: Int32Array, sharing: any, sharingMemory: SharedArrayBuffer }}
+ * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number }} run
+ * @returns {{ revisions: Int32Array, sharing: any, sharingMemory: Int32Array }}
  */
-function volumeMemory(){
-    const sharingMemory = createSharingMemory();
-    return { revisions: new Int32Array(new SharedArrayBuffer(26 * 4)),
+function volumeMemory(run){
+    const sharingMemory = createSharingMemory(run);
+    const revisionsAt = run.place(26 * 4);
+    return { revisions: new Int32Array(run.memory.buffer, revisionsAt, 26).fill(0),
         sharing: openSharedSharing(sharingMemory), sharingMemory };
 }
 
@@ -4052,7 +4055,7 @@ export async function createApp(options){
      *     processTables?: Map<number, any>, ids: { thread: number, process: number },
      *     volume: { drives: Map<string, any>, volumes: Map<string, any>,
      *         writables: Map<string, any>, watchers: Set<Function>, revisions?: Int32Array,
-     *         sharing?: any, sharingMemory?: SharedArrayBuffer, pageFile?: any } }}
+     *         sharing?: any, sharingMemory?: Int32Array, pageFile?: any } }}
      */
     // A process in a worker of its own is handed the run's across a link
     // (`system-link.js`), and joins it rather than making one.
@@ -4067,7 +4070,7 @@ export async function createApp(options){
         processTables: new Map(),
         ids: { thread: 1, process: 0x2000 },
         volume: { drives: new Map(), volumes: new Map(), writables: new Map(),
-            watchers: new Set(), ...volumeMemory() } };
+            watchers: new Set(), ...volumeMemory(run) } };
     /**
      * A process id and its first thread's, from the run's, for a process no
      * parent was told of: a class's server, which COM starts.
