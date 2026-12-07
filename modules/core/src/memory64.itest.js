@@ -8,14 +8,11 @@
  * How much memory a 64-bit process is given, through `createApp`
  * (`test/fixtures/src/big64.c` commits 64 MiB at a time until it is refused and
  * says how many it had): a `memorySize` of 4 GiB gives a program its 4 GiB
- * layout nearly whole, every block below 4 GiB; one of 8 GiB a wide window whose RAM is
- * the window, its space below 4 GiB given first and then its RAM past it, nearly
- * the whole window, around an image linked there. Under a machine's memory
+ * layout nearly whole, every block below 4 GiB; one of 2 GiB its space, its RAM
+ * nearly whole around an image linked past 4 GiB. Under a machine's memory
  * (`machineMemory`, the run's account) a commit past it is refused, a null and
  * not a fault, the run never holding more than the machine has - in the 4 GiB
- * layout and over a wide window alike. A wide window is 8 GiB long whatever the
- * program takes of it: it is counted by what the program was given even where a
- * guest's memory counts by its length.
+ * layout and in a space alike.
  */
 
 import { test } from 'node:test';
@@ -23,15 +20,13 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { allowMemory64 } from '../../cork/src/testing/memory64.js';
 import { createApp } from './app.js';
-
 import { fixedPastFourGiB } from './fixed-base.fixture.js';
 
-/** Why the test waits: it fails on this branch and was not looked into. */
-const NOT_LOOKED = 'fails on the space64 branch, not looked into';
+/** Why the test waits: it fails on mmu 871b1e717 too, a #GP at 0x4010bc of big64.exe. */
+const GP_IN_4GIB = 'a #GP at 0x4010bc in the 4 GiB layout, on mmu 871b1e717 too';
 
-/** Why the test waits: the wide window is gone, a RAM past 4 GiB needs 8-byte entries. */
-const NO_WIDE_RAM = 'the wide window is gone: a 64-bit RAM past 4 GiB waits for 8-byte frame'
-    + ' entries in cork';
+/** Why the test waits: a RAM past 4 GiB is a memory64 run's, read through 8-byte entries. */
+const NO_WIDE_RAM = 'a 64-bit RAM past 4 GiB waits for 8-byte frame entries in cork';
 
 const MiB = 2 ** 20;
 const GiB = 2 ** 30;
@@ -78,7 +73,7 @@ const right = (lines, high = false)=>assert.deepEqual(
     lines.join('\n'));
 
 test('a 64-bit process with a memorySize of 4 GiB is given its 4 GiB layout',
-    { timeout: 300000, todo: NOT_LOOKED }, async()=>{
+    { timeout: 300000, todo: GP_IN_4GIB }, async()=>{
         const { code, pages, high, lines, guest } = await run({ memorySize: 4 * GiB });
         right(lines);
         assert.equal(code, 0);
@@ -89,28 +84,27 @@ test('a 64-bit process with a memorySize of 4 GiB is given its 4 GiB layout',
         assert.ok(pages * STEP >= 3 * GiB && pages * STEP < 4 * GiB, `${pages} blocks`);
     });
 
-test('a relocatable 64-bit process given more than 4 GiB runs over a wide window whose RAM is'
-    + ' the window, its last 64 KiB apart', { timeout: 300000, todo: NO_WIDE_RAM }, async()=>{
-    const { code, pages, high, lines, guest } = await run({ memorySize: 8 * GiB });
-    right(lines, true);
-    assert.equal(code, 0);
-    assert.equal(guest.ceiling, 8 * GiB - 4096, 'the window');
-    assert.equal(guest.held, 8 * GiB - 65536);
-    // Below 4 GiB first, then the window's RAM past it: nearly the whole window.
-    assert.ok(high > 0 && pages - high >= 3.5 * GiB / STEP, `${pages} blocks, ${high} high`);
-    assert.ok(pages * STEP >= 7.5 * GiB, `${pages} blocks`);
-});
+test('a relocatable 64-bit process given more than 4 GiB is given its RAM past 4 GiB too',
+    { timeout: 300000, todo: NO_WIDE_RAM }, async()=>{
+        const { code, pages, high, lines, guest } = await run({ memorySize: 8 * GiB });
+        right(lines, true);
+        assert.equal(code, 0);
+        assert.equal(guest.ceiling, 8 * GiB - 4096, 'the window');
+        assert.equal(guest.held, 8 * GiB - 65536);
+        // Below 4 GiB first, then the window's RAM past it: nearly the whole window.
+        assert.ok(high > 0 && pages - high >= 3.5 * GiB / STEP, `${pages} blocks, ${high} high`);
+        assert.ok(pages * STEP >= 7.5 * GiB, `${pages} blocks`);
+    });
 
-test('a 64-bit process whose image lies past 4 GiB is given its wide window nearly whole,'
-    + ' around its image', { timeout: 300000, todo: NO_WIDE_RAM }, async()=>{
-    const { code, pages, high, lines } = await run({ memorySize: 8 * GiB }, true);
-    right(lines, true);
-    assert.equal(code, 0);
-    // All but the libraries, the stacks, the image's low dword span, the
-    // image and the top the system keeps.
-    assert.ok(high > 0 && pages - high >= 3.5 * GiB / STEP, `${pages} blocks, ${high} high`);
-    assert.ok(pages * STEP >= 7.25 * GiB, `${pages} blocks`);
-});
+test('a 64-bit process whose image lies past 4 GiB is given its RAM nearly whole in its space',
+    { timeout: 300000 }, async()=>{
+        const { code, pages, lines, guest } = await run({ memorySize: 2 * GiB }, true);
+        right(lines);
+        assert.equal(code, 0);
+        assert.equal(guest.ceiling, 2 * GiB);
+        // All but the images, the stacks and the process's tables.
+        assert.ok(pages * STEP >= 1.75 * GiB, `${pages} blocks`);
+    });
 
 /** A machine with room for less than the program asks: 1.5 GiB. */
 const MACHINE = 1536 * MiB;
@@ -119,10 +113,11 @@ for (const wide of [false, true])
     for (const guestCharge of /** @type {const} */ (['given', 'length']))
     {
         test(`a commit past the machine's memory is refused, not a fault, ${wide
-            ? 'over a wide window' : 'in the 4 GiB layout'} (guests counted by ${guestCharge})`,
-        { timeout: 300000, todo: wide ? NO_WIDE_RAM : undefined }, async()=>{
+            ? 'in a space, its image past 4 GiB' : 'in the 4 GiB layout'} (guests counted by`
+            + ` ${guestCharge})`, { timeout: 300000 }, async()=>{
             const { code, pages, heap, lines, machine, guest } = await run({
-                memorySize: 4 * GiB, machineMemory: MACHINE, cpu: { guestCharge } }, wide);
+                memorySize: (wide ? 2 : 4) * GiB, machineMemory: MACHINE, cpu: { guestCharge } },
+            wide);
             right(lines);
             assert.equal(code, 0);
             assert.ok(machine && machine.limit === MACHINE, JSON.stringify(machine));
@@ -131,12 +126,9 @@ for (const wide of [false, true])
             assert.ok((pages + heap) * STEP < MACHINE, `${pages} + ${heap} blocks`);
             // The program had most of the machine: nothing refused it early.
             assert.ok(pages * STEP >= MACHINE / 2, `${pages} blocks`);
-            if (wide)
-            {
-                // The window's length is no charge: what the program took is.
-                assert.ok(guest.held > MACHINE, JSON.stringify(guest));
-                assert.ok(machine.kinds.guest.bytes >= pages * STEP, JSON.stringify(machine));
-            }
+            // What the program took is charged, its frames no more than the machine has.
+            assert.ok(machine.kinds.guest.bytes >= pages * STEP, JSON.stringify(machine));
+            assert.ok(!wide || guest.held <= MACHINE, JSON.stringify(guest));
         });
     }
 }
