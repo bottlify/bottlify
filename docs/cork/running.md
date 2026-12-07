@@ -1,7 +1,7 @@
 # Running cork
 <!-- covers: modules/cork/bin -->
 
-From a terminal, with Node 22 or later (`npm ci` once at the repository's root):
+From a terminal, with Node 24 or later (`npm ci` once at the repository's root):
 
 ```sh
 node modules/cork/bin/cork.mjs run program.elf --linux

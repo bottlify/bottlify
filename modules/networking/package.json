@@ -22,7 +22,7 @@
     "browser"
   ],
   "engines": {
-    "node": ">=22"
+    "node": ">=24"
   },
   "exports": {
     ".": "./src/client/index.js",

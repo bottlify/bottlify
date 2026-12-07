@@ -113,7 +113,7 @@ session secret and each side resends what the other missed, so the program sees 
 loss. Datagrams sent while the link is down are dropped, as a network drops them. A link silent for
 three heartbeats is taken for dead and comes back the same way. Past the window, or when the relay
 will not resume, the loss is reported through `lost`: a fresh join would mean a new address and an
-empty room. Node 22 and later has `WebSocket` built in, so the
+empty room. Node 24 and later has `WebSocket` built in, so the
 client runs there too.
 
 ## The wire

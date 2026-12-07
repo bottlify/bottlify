@@ -22,7 +22,7 @@
     "jit"
   ],
   "engines": {
-    "node": ">=22"
+    "node": ">=24"
   },
   "bin": {
     "cork": "./bin/cork.mjs"

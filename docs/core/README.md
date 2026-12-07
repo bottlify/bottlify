@@ -44,7 +44,7 @@ page needs:
 
 ## Play a game in three commands
 
-From a checkout of this repository, with Node 22 or later:
+From a checkout of this repository, with Node 24 or later:
 
 ```sh
 npm ci && npm run build                                   # builds modules/core/dist
