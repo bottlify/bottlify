@@ -1096,7 +1096,9 @@ export function createCorkHost(config){
      * a guest address's bytes lie at the address plus its frame's entry, the
      * CHECK bit off (the regions the host writes through are committed).
      */
-    const mmuWord = typeof engine.mmuAt === 'function' ? engine.mmuAt(layout) / 4 : -1;
+    const mmuAt = typeof engine.mmuAt === 'function' ? engine.mmuAt(layout) : -1;
+    // A shift below 4 GiB keeps it a small integer to the engine; a memory64's may lie past.
+    const mmuWord = mmuAt < 0 ? -1 : mmuAt < 2 ** 32 ? mmuAt >>> 2 : mmuAt / 4;
     /** The words an entry takes: a memory64's are two, the low one first (Cellar's frame-table). */
     const entryWords = (layout.entryBytes ?? 4) / 4;
     /** Where frame `frame`'s entry, or its low half, is in the words. @param {number} frame */
@@ -1109,7 +1111,8 @@ export function createCorkHost(config){
      */
     const entryOf = address=>{
         const frame = frameOf(address);
-        if ((ramWords[entryWord(frame)] & FRAME_AWAY) !== 0 && frames !== null && !faultIn(frame))
+        if ((ramWords[mmuWord + frame * entryWords] & FRAME_AWAY) !== 0 && frames !== null
+            && !faultIn(frame))
         {
             throw Object.assign(new Error(`cpu: no page at 0x${address.toString(16)}`),
                 { vector: PAGE_FAULT, address });

@@ -478,15 +478,11 @@ export function interpret64(state, budget, options = {}){
         {
             throw new Fault(14, Number(state.rip));
         }
-        try
-        {
-            return state.memory.blockOf(address).read(address % BLOCK, 1);
-        }
-        catch (e){
-            // Named at its whole address, as a data access's fault is.
-            throw state.memory.spaceFault(e, address);
-        }
+        fetched = address;
+        return state.memory.blockOf(address).read(address % BLOCK, 1);
     };
+    /** The address the last byte was fetched from, whose block a fetch's fault is named in. */
+    let fetched = 0;
     let jumped = false;
     let first = true;
     let runStart = true;
@@ -505,7 +501,16 @@ export function interpret64(state, budget, options = {}){
             }
             first = false;
             state.faultEip = at;
-            const instruction = decode(fetch, at, MODE_64);
+            /** @type {ReturnType<typeof decode>} */
+            let instruction;
+            try
+            {
+                instruction = decode(fetch, at, MODE_64);
+            }
+            catch (e){
+                // Named at its whole address, as a data access's fault is.
+                throw state.memory.spaceFault(e, fetched);
+            }
             if ('refused' in instruction)
             {
                 if (instruction.invalid)
