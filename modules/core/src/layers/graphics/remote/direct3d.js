@@ -280,6 +280,7 @@ export function createTargetReads(){
  *         length?: number, start?: number)
  *         => number | undefined,
  *     spent: (buffer: ArrayBufferLike, give: () => void) => void,
+ *     mirrored: () => import('./replay.js').MirrorFigures,
  *     figures: () => import('../figures.js').FrameFigures | null }}
  *     `read` reads a batch of calls for `play`, and answers how long the look
  *     at its objects at a count of zero took when the batch made one; `figures`

@@ -2927,7 +2927,8 @@ export const withMirrored = (call, answer, mirror)=>(call.m === 'diagnostics' &&
  *     read: (buffer: ArrayBufferLike, each: (call: import('./wire.js').ReadCall) => boolean | void,
  *         length?: number, start?: number) => number | undefined,
  *     spent: (buffer: ArrayBufferLike, give: () => void) => void,
- *     counts: () => OcclusionCount[] }}
+ *     counts: () => OcclusionCount[], mirrored: () => MirrorFigures }}
+ *     `mirrored`, what the mirror copied of guest memory (`createMirror`'s figures)
  */
 export function playedOverMirror(make, { write, borrower, pointerSize = 4 }){
     if (typeof write !== 'function')
@@ -3010,8 +3011,16 @@ export function playedOverMirror(make, { write, borrower, pointerSize = 4 }){
         },
         spent: live.spent,
         counts: live.counts,
+        mirrored: mirror.figures,
     };
 }
+
+/**
+ * What a mirror holds of the heap (`createMirror`'s `figures`).
+ *
+ * @typedef {{ held: number, pages: number, spare: number, stampBytes: number,
+ *     reached: number }} MirrorFigures
+ */
 
 /**
  * A guest memory of only the bytes sent to it, in 64 KiB pages made as they

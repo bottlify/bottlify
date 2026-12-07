@@ -230,6 +230,9 @@ async function rig(version, way, caps = {}){
     const given = [];
     /** The guest bytes the batches carried, by what copied them; null where nothing is batched. @type {() => Record<string, number> | null} */
     let shipped = ()=>null;
+    /** What the twin's mirror copied of guest memory; absent where there is no twin. */
+    /** @type {(() => { reached: number }) | undefined} */
+    let mirrored;
     /** @type {any} */
     let d3d;
     if (way === 'direct')
@@ -264,6 +267,7 @@ async function rig(version, way, caps = {}){
                 toSender({ type: 'wrote', writes: [{ address, bytes: bytes.slice() }] });
             },
         });
+        mirrored = played.mirrored;
         // Every call the played device is given, as it is given it.
         const play = played.play;
         played.play = (/** @type {any} */ call)=>{
@@ -356,7 +360,7 @@ async function rig(version, way, caps = {}){
             d3d = recordedDirect3D(factory, { ...deviceRooms(), ...services }, sender);
         }
     }
-    return { version, way, d3d, gpu, memory, settle, release, close, shipped, given };
+    return { version, way, d3d, gpu, memory, settle, release, close, shipped, given, mirrored };
 }
 
 /**
@@ -2385,6 +2389,62 @@ async function drawQuad8(run, device, label, texture, shift){
     await run.call(`DrawIndexedPrimitive ${label}`, ()=>device.DrawIndexedPrimitive(
         D3DPT.TRIANGLELIST, 0, 4, 0, 2));
 }
+
+// --- the program's memory read where it lies, never copied on the played side ---
+
+/**
+ * The owner's rule (07.12): program data reaches the GPU with one copy, the upload.
+ * The twin reads the run's memory in place, so its mirror of guest memory holds
+ * nothing however much the program unlocked and drew. Todo until the mirror goes
+ * (`createMirror` in replay.js): today every unlock's bytes are copied into it.
+ */
+test('the played Direct3D 9 root reads what was unlocked only through the run\'s memory:'
+    + ' nothing of guest memory is copied on its side', { todo: 'the mirror still copies' },
+async()=>{
+    for (const way of ['held, lent', 'ring, lent'])
+    {
+        const run = runner(await rig(9, way));
+        try
+        {
+            const { device, vertices, indices } = await device9(run);
+            /** @type {{ buffer?: any }} */
+            const large = {};
+            await run.call('CreateVertexBuffer large', ()=>device.CreateVertexBuffer(256 << 10, 0,
+                FVF_LIT, D3DPOOL.MANAGED, large), [large]);
+            /** @type {{ pBits?: number }} */
+            const locked = {};
+            await run.call('Lock large', ()=>large.buffer.Lock(0, 0, locked, 0), [locked]);
+            writeVertices(run, /** @type {number} */ (locked.pBits), 7);
+            await run.call('Unlock large', ()=>large.buffer.Unlock());
+            const tex = await makeTexture(run, device, 'tex', { size: 128, levels: 1, seed: 9 });
+            await run.call('SetFVF', ()=>device.SetFVF(FVF_LIT));
+            await run.call('SetIndices', ()=>device.SetIndices(indices));
+            await run.call('BeginScene', ()=>device.BeginScene());
+            for (const [label, buffer] of /** @type {[string, any][]} */ ([['small', vertices],
+                ['large', large.buffer]]))
+            {
+                await run.call(`SetStreamSource ${label}`, ()=>device.SetStreamSource(0, buffer, 0,
+                    STRIDE));
+                await drawQuad9(run, device, label, tex, 0);
+            }
+            await run.call('EndScene', ()=>device.EndScene());
+            await run.call('Present', ()=>device.Present());
+            await run.look('frame');
+            const copied = run.on.mirrored?.().reached;
+            assert.equal(typeof copied, 'number', `${way}: a twin was played`);
+            assert.equal(copied, 0, `${way}: the played side copied ${copied} bytes of guest`
+                + ' memory');
+            for (const object of [tex, large.buffer, vertices, indices, device])
+            {
+                await run.call('Release', ()=>object.release());
+            }
+        }
+        finally
+        {
+            run.on.close();
+        }
+    }
+});
 
 test('Direct3D 8: buffers and textures locked every way, drawn, play what the device drew'
     + ' itself', async()=>{
