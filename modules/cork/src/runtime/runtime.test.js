@@ -1803,6 +1803,137 @@ test('every runtime of a run appends its new blocks to the store\'s map while it
     await third.runtime.flush();
 });
 
+test('a flush made while the map of blocks is still read leaves no interval sending after it',
+    async t=>{
+        const { memoryTranslationStore } = await import('./cache.js');
+        const inner = memoryTranslationStore();
+        /** @type {() => void} */
+        let release = ()=>{};
+        const read = new Promise(resolve=>{
+            release = ()=>resolve(undefined);
+        });
+        const store = { ...inner,
+            get: async(/** @type {string} */ key)=>{
+                if (key.endsWith('/blocks'))
+                {
+                    await read;
+                }
+                return inner.get(key);
+            } };
+        // The intervals made and not stopped since the machine was made.
+        const live = new Set();
+        const { setInterval: made, clearInterval: stopped } = globalThis;
+        globalThis.setInterval = /** @type {any} */ ((/** @type {any[]} */ ...args)=>{
+            const id = /** @type {any} */ (made)(...args);
+            live.add(id);
+            return id;
+        });
+        globalThis.clearInterval = /** @type {any} */ ((/** @type {any} */ id)=>{
+            live.delete(id);
+            stopped(id);
+        });
+        t.after(()=>{
+            globalThis.setInterval = made;
+            globalThis.clearInterval = stopped;
+            for (const id of live)
+            {
+                stopped(id);
+            }
+        });
+        const m = machine({ store, bundleId: 'test' });
+        const flushed = m.runtime.flush();
+        release();
+        await flushed;
+        assert.equal(live.size, 0, 'no interval left running past the flush');
+    });
+
+test('blocks whose append failed are appended again on the next round', async t=>{
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const { memoryTranslationStore } = await import('./cache.js');
+    const settle = ()=>new Promise(resolve=>setImmediate(resolve));
+    const inner = memoryTranslationStore();
+    let failing = true;
+    let taken = 0;
+    const store = { ...inner,
+        append: async(/** @type {string} */ key, /** @type {Uint8Array} */ bytes)=>{
+            if (failing)
+            {
+                throw new Error('no room');
+            }
+            taken++;
+            return inner.append(key, bytes);
+        } };
+    const m = machine({ store, bundleId: 'test' });
+    m.write(CODE, COUNTDOWN);
+    await settle();
+    m.runtime.noteHot(CODE);
+    await m.runtime.translatePending();
+    await settle();
+    assert.ok(m.runtime.entryOf(CODE + 5) >= 0);
+    t.mock.timers.tick(3000);
+    await settle();
+    assert.equal(taken, 0, 'the first append failed');
+    failing = false;
+    t.mock.timers.tick(3000);
+    await settle();
+    assert.equal(taken, 1, 'the same blocks went on the next round');
+    await m.runtime.flush();
+});
+
+test('a flush whose store fails still ends the translation workers', async()=>{
+    const { memoryTranslationStore } = await import('./cache.js');
+    const store = { ...memoryTranslationStore(),
+        flush: async()=>{
+            throw new Error('the disk went');
+        } };
+    const m = machine({ store, bundleId: 'test', worker: true });
+    m.write(CODE, COUNTDOWN);
+    m.runtime.noteHot(CODE, 0, 2);
+    while (/** @type {any} */ (m.runtime.diagnostics()).translatorsReady === 0)
+    {
+        await m.runtime.translatePending();
+        await new Promise(resolve=>setTimeout(resolve, 10));
+    }
+    await assert.rejects(m.runtime.flush(), /the disk went/);
+    assert.equal(/** @type {any} */ (m.runtime.diagnostics()).translators, 0,
+        'no worker left running');
+});
+
+test('a batch the worker could not emit is out of flight: its entry may be sent again at once',
+    async t=>{
+        const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+        const { tmpdir } = await import('node:os');
+        const { join } = await import('node:path');
+        const { pathToFileURL } = await import('node:url');
+        const dir = mkdtempSync(join(tmpdir(), 'cork-worker-'));
+        t.after(()=>rmSync(dir, { recursive: true, force: true }));
+        // A worker that answers every batch with a failure.
+        const file = join(dir, 'failing.worker.mjs');
+        writeFileSync(file, [`import { parentPort } from 'node:worker_threads';`,
+            `parentPort.on('message', data=>parentPort.postMessage(data?.ready === true`,
+            '    ? { ready: true }',
+            `    : { id: data?.id, batch: null, message: 'cannot' }));`].join('\n'));
+        const m = machine({ worker: true, workerUrl: pathToFileURL(file).href });
+        m.write(CODE, COUNTDOWN);
+        // Hot once the worker is there: before, the batch is emitted here.
+        while (/** @type {any} */ (m.runtime.diagnostics()).translatorsReady === 0)
+        {
+            await m.runtime.translatePending();
+            await new Promise(resolve=>setTimeout(resolve, 10));
+        }
+        m.runtime.noteHot(CODE, 0, 2);
+        const failed = ()=>m.runtime.diagnostics().refused?.['emit: cannot'] !== undefined;
+        for (let turn = 0; turn < 200 && !failed(); turn++)
+        {
+            await m.runtime.translatePending();
+            await new Promise(resolve=>setTimeout(resolve, 10));
+        }
+        assert.equal(m.runtime.diagnostics().refused?.['emit: cannot'], 1, 'the batch failed');
+        m.runtime.noteHot(CODE, 0, 2);
+        assert.equal(m.runtime.diagnostics().queued, 1, 'queued again, not held as in flight');
+        await m.runtime.flush();
+    });
+
 test('an entry that moved to another precision control is taken from the store as it moved',
     async()=>{
         const { memoryTranslationStore } = await import('./cache.js');
