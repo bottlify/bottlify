@@ -5,20 +5,26 @@
  */
 
 /**
- * The run's accounts as a test makes them: the run's own (`createRunAccount`),
- * placed in one run memory the test file's every account shares, of no limit
- * unless the test names the machine's or the tab's, so a host a test builds
- * takes and gives back as every host of a run does.
+ * The run's accounts as a test makes them: the run's shapes (`runAccountShapes`), of no
+ * limit unless the test names the machine's or the tab's, so a host a test builds takes
+ * and gives back as every host of a run does. Each in a buffer of its own, as a test
+ * makes thousands and a run's memory would keep every one placed.
  */
 
-import { createMemory } from '@bottlify/cellar';
-import { createRunAccount } from '../cache/account.js';
+import { createAccountMemory, createMemory } from '@bottlify/cellar';
+import { runAccountShapes } from '../cache/account.js';
 
-/** The test file's run memory: Cellar's head and the small ranges accounts are placed in. */
+/** The test file's run memory, which attaches the workers its tests start. */
 export const testRun = await createMemory({ memory: { hot: 16 << 20 } });
 
-/** @param {{ machineMemory?: number, tabMemory?: number, cacheBytes?: number }} [sizes] */
-export const testAccount = (sizes = {})=>createRunAccount(testRun, sizes);
+/**
+ * @param {{ machineMemory?: number, tabMemory?: number, cacheBytes?: number }} [sizes]
+ * @returns {import('../cache/account.js').RunAccounts}
+ */
+export const testAccount = (sizes = {})=>{
+    const { machine, tab } = runAccountShapes(sizes);
+    return { machine: createAccountMemory(machine), tab: createAccountMemory(tab) };
+};
 
 /**
  * What an executor a test opens asks of the account across its link
