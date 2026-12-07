@@ -35,7 +35,8 @@
  *                                    `api` 'd3d7', 'd3d8', 'd3d9', 'd3d10' or 'opengl',
  *                                    `options` the plain part of what the root was
  *                                    made with; `rings` its calls' and its replies'
- *                                    (`RootRings`), a close of which ends it;
+ *                                    (`RootRings`), a close of which ends it, and
+ *                                    `places` where they lie in the run's memory;
  *                                    `memory` the guest's RAM where it is shared, and
  *                                    `lending` the slots and stash a Direct3D 8 or 9
  *                                    root lends guest memory through (`lending.js`),
@@ -618,9 +619,11 @@ export function serveGraphics(scope, deps){
      * @param {Set<() => void>} ends  where the way in it came through keeps its end
      * @param {(control: RootControl) => void} control  where it is told what a ring
      *     cannot carry
+     * @param {number[]} places  where its rings lie in the run's memory, given back as it
+     *     ends; none for rings of their own (a tool's, a test's)
      */
     const root = async(api, options, rings, given, lending, source, frameLatency, ends,
-        control)=>
+        control, places)=>
     {
         // The guest's memory, taken again when it grows (a `memory` message).
         let memory = given;
@@ -885,6 +888,12 @@ export function serveGraphics(scope, deps){
             texelCache?.close();
             // The engine's lender closed before the rings did: the lending goes back to the run.
             borrower?.close();
+            // Nothing reads or writes the rings now: their ranges are the run's again.
+            if (places.length > 0)
+            {
+                /** @type {Promise<import('./lending.js').BorrowerRun>} */ (run).then(here=>
+                    places.forEach(at=>here.give(at)));
+            }
             const left = (rootsOf.get(/** @type {number} */ (source)) ?? 1) - 1;
             if (source !== undefined && left === 0)
             {
@@ -949,7 +958,7 @@ export function serveGraphics(scope, deps){
                 {
                     control.memory(early.memory, early.number);
                 }
-            }).catch(e=>{
+            }, Array.isArray(data.places) ? data.places : []).catch(e=>{
             // Said on its ring back, which then closes: the root is no more.
             const said = openRingOut(data.rings.replies, { strings: SAID_STRINGS });
             said.writer.value({ type: 'failed', message: String(e?.message ?? e) }, ()=>undefined);

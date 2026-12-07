@@ -4533,7 +4533,7 @@ export async function createApp(options){
     // on this thread, the system takes those frames to the run's presenter.
     const shownHere = rootAcross && presenter && options.device?.worker && options.device.device
         ? connectGraphicsWorker({ worker: options.device.worker, device: options.device.device,
-            presentTo: frame=>presenter.show(frame) })
+            presentTo: frame=>presenter.show(frame), run })
         : null;
     // The first process's journal is the run's: every process built after it,
     // beside it or in its place, writes there, and a reader of the facade's

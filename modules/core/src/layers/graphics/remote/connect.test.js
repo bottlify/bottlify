@@ -14,6 +14,17 @@ import { openGraphicsWorker } from '../../../host/graphics-worker.js';
 import { openRunCache } from '../../../process/run-cache.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { lendingOver } from './lending.fixture.js';
+import { createMemory } from '@bottlify/cellar';
+
+/** The run's memory every root's rings are placed in. */
+const testRun = await createMemory({ memory: { hot: 64 << 20 } });
+
+/**
+ * A connection whose roots place their rings in `testRun`.
+ *
+ * @param {Omit<Parameters<typeof connectGraphicsWorker>[0], 'run'>} options
+ */
+const connectIn = options=>connectGraphicsWorker({ run: testRun, ...options });
 
 /** A program's memory of its own, for a root that records. */
 const programMemory = ()=>portOver(new Uint8Array(1 << 16));
@@ -90,7 +101,7 @@ test('a frame the worker found no room for in the run\'s cache is a loss here', 
     const worker = fakeWorker();
     /** @type {any[][]} */
     const said = [];
-    const end = connectGraphicsWorker({ worker, device: fakeDevice(), presentTo: ()=>{},
+    const end = connectIn({ worker, device: fakeDevice(), presentTo: ()=>{},
         divergence: (...seen)=>said.push(seen) });
     end.root('d3d9', ()=>({}), { guest: programMemory() });
     worker.answer({ type: 'unshown', message: 'a frame of 64 bytes found no room' });
@@ -103,7 +114,7 @@ test('a frame the worker sends back is presented as one drawn here, its texture 
     const device = fakeDevice();
     /** @type {any[]} */
     const shown = [];
-    const end = connectGraphicsWorker({ worker, device, presentTo: frame=>shown.push(frame) });
+    const end = connectIn({ worker, device, presentTo: frame=>shown.push(frame) });
     const pixels = new Uint8Array(256 * 2);
     worker.answer({ type: 'frame', pixels, bytesPerRow: 256, width: 2, height: 2, frameIndex: 4,
         format: 'bgra8unorm' });
@@ -123,7 +134,7 @@ test('a frame the worker sends back is presented as one drawn here, its texture 
 test('a frame\'s way from the worker is timed: waiting there, coming here, shown, answered',
     ()=>{
         const worker = fakeWorker();
-        const end = connectGraphicsWorker({ worker, device: fakeDevice(), presentTo: ()=>{} });
+        const end = connectIn({ worker, device: fakeDevice(), presentTo: ()=>{} });
         /** @param {Record<string, any>} times */
         const frame = times=>worker.answer({ type: 'frame', pixels: new Uint8Array(256 * 2),
             bytesPerRow: 256, width: 2, height: 2, frameIndex: 1, format: 'bgra8unorm', ...times });
@@ -148,7 +159,7 @@ test('a frame shown is written into the word the worker reads, before its answer
     // The answer waits on a busy worker behind the batches it has yet to
     // play; the word is read at its next present.
     const worker = fakeWorker();
-    const end = connectGraphicsWorker({ worker, device: fakeDevice(), presentTo: ()=>{} });
+    const end = connectIn({ worker, device: fakeDevice(), presentTo: ()=>{} });
     try
     {
         const given = worker.posted.filter(message=>message.type === 'showing');
@@ -169,7 +180,7 @@ test('a frame shown is written into the word the worker reads, before its answer
             width: 2, height: 2, frameIndex: 4, format: 'bgra8unorm', serial: 7 });
         assert.deepEqual(read, [7], 'the word says it before the answer goes');
         assert.equal(worker.posted.at(-1).serial, 7, 'and the answer names the frame');
-        const second = connectGraphicsWorker({ worker, device: fakeDevice(), presentTo: ()=>{} });
+        const second = connectIn({ worker, device: fakeDevice(), presentTo: ()=>{} });
         assert.equal(worker.posted.filter(message=>message.type === 'showing').length, 1,
             'a second process on the worker shares the word, as it shares the picture');
         second.dispose();
@@ -185,7 +196,7 @@ test('a frame the worker counted is presented with no picture, and nothing is dr
     const device = fakeDevice();
     /** @type {any[]} */
     const shown = [];
-    const end = connectGraphicsWorker({ worker, device, presentTo: frame=>shown.push(frame),
+    const end = connectIn({ worker, device, presentTo: frame=>shown.push(frame),
         source: 3 });
     worker.answer({ type: 'frame', frameIndex: 9, source: 3 });
     assert.deepEqual(shown, [{ surface: null, frameIndex: 9, source: 3 }]);
@@ -206,7 +217,7 @@ test('a picture this thread\'s device refuses has the worker send bytes from the
         };
         /** @type {any[]} */
         const shown = [];
-        const end = connectGraphicsWorker({ worker, device, presentTo: frame=>shown.push(frame) });
+        const end = connectIn({ worker, device, presentTo: frame=>shown.push(frame) });
         let closed = false;
         const bitmap = { width: 2, height: 2, close: ()=>{
             closed = true;
@@ -231,7 +242,7 @@ test('two processes on one graphics worker show its frame once, and say so once'
     const shown = [];
     let lost = 0;
     /** @param {string} who */
-    const connect = who=>connectGraphicsWorker({ worker, device: fakeDevice(),
+    const connect = who=>connectIn({ worker, device: fakeDevice(),
         presentTo: ()=>shown.push(who), lost: ()=>lost++ });
     const parent = connect('parent');
     const child = connect('child');
@@ -258,7 +269,7 @@ test('a process that drew on the worker shows its frames over one that did not',
     /** @type {string[]} */
     const shown = [];
     /** @param {string} who */
-    const connect = who=>connectGraphicsWorker({ worker, device: fakeDevice(),
+    const connect = who=>connectIn({ worker, device: fakeDevice(),
         presentTo: ()=>shown.push(who) });
     const game = connect('game');
     game.root('d3d9', ()=>({}), { guest: programMemory() });
@@ -279,7 +290,7 @@ test('a process that drew on the worker shows its frames over one that did not',
 test('the worker\'s GPU going away is told, and a root is made over two rings of its own', ()=>{
     const worker = fakeWorker();
     let lost = 0;
-    const end = connectGraphicsWorker({ worker, lost: ()=>lost++ });
+    const end = connectIn({ worker, lost: ()=>lost++ });
     worker.answer({ type: 'lost', reason: 'unknown' });
     assert.equal(lost, 1);
     const root = end.root('d3d9', (/** @type {any} */ services)=>({
@@ -341,7 +352,7 @@ test('a frame the worker\'s GPU refused is said, with how often it was', ()=>{
     const worker = fakeWorker();
     /** @type {string[]} */
     const said = [];
-    const end = connectGraphicsWorker({ worker,
+    const end = connectIn({ worker,
         divergence: (api, detail)=>said.push(`${api}: ${detail}`) });
     worker.answer({ type: 'refused', message: 'Invalid CommandBuffer', seen: 1 });
     worker.answer({ type: 'refused', message: 'Invalid CommandBuffer', seen: 256 });
@@ -353,7 +364,7 @@ test('a frame the worker\'s GPU refused is said, with how often it was', ()=>{
 test('what each root\'s mirror holds of the program\'s memory is summed, and not measured while'
     + ' one has not said', async t=>{
     const worker = fakeWorker();
-    const end = connectGraphicsWorker({ worker });
+    const end = connectIn({ worker });
     const services = { guest: portOver(new Uint8Array(0x10000)),
         gamma: { applies: ()=>true, set(){} } };
     const factory = (/** @type {any} */ given)=>({ given });
@@ -373,7 +384,7 @@ test('what each root\'s mirror holds of the program\'s memory is summed, and not
 
 test('the worker\'s phase totals are summed over the roots that said them', async()=>{
     const worker = fakeWorker();
-    const end = connectGraphicsWorker({ worker });
+    const end = connectIn({ worker });
     const services = { guest: portOver(new Uint8Array(0x10000)),
         gamma: { applies: ()=>true, set(){} } };
     const factory = (/** @type {any} */ given)=>({ given });
@@ -401,7 +412,7 @@ test('the worker\'s phase totals are summed over the roots that said them', asyn
 
 test('each root goes with the run\'s frame bound, and the roots\' holds are summed', async()=>{
     const worker = fakeWorker();
-    const end = connectGraphicsWorker({ worker, maxFrameLatency: 6 });
+    const end = connectIn({ worker, maxFrameLatency: 6 });
     const services = { guest: portOver(new Uint8Array(0x10000)),
         gamma: { applies: ()=>true, set(){} } };
     const factory = (/** @type {any} */ given)=>({ given });
@@ -434,7 +445,7 @@ test('each root goes with the run\'s frame bound, and the roots\' holds are summ
 
 test('a root goes without a frame bound where the run named none', ()=>{
     const worker = fakeWorker();
-    const end = connectGraphicsWorker({ worker });
+    const end = connectIn({ worker });
     end.root('d3d9', (/** @type {any} */ given)=>({ given }),
         { guest: portOver(new Uint8Array(0x10000)), gamma: { applies: ()=>true, set(){} } });
     const [root] = worker.posted.filter(posted=>posted.type === 'root');
@@ -467,12 +478,46 @@ test('the guest\'s RAM goes only to a root that lends from it', async()=>{
     end.dispose();
 });
 
+test('a root\'s rings and the worker\'s shown-frame word lie in the run\'s memory, the rings\''
+    + ' places sent for the worker to give back', async()=>{
+    const worker = fakeWorker();
+    const { run } = await lendingOver();
+    const used = ()=>run.figures().places.small.used + run.figures().places.runBytes;
+    const before = used();
+    const end = connectGraphicsWorker({ worker, run });
+    end.root('d3d9', ()=>({}), { vertexShaderVersion: { major: 2, minor: 0 },
+        guest: portOver(new Uint8Array(0x10000)), gamma: { applies: ()=>true, set(){} } });
+    const [root] = worker.posted.filter(posted=>posted.type === 'root');
+    const [showing] = worker.posted.filter(posted=>posted.type === 'showing');
+    try
+    {
+        // One memory: a store through a view is seen at its place in the run's.
+        const inRun = (/** @type {ArrayBufferView} */ view)=>{
+            const byte = new Uint8Array(view.buffer, view.byteOffset, 1);
+            byte[0] ^= 0xa5;
+            const seen = new Uint8Array(run.memory.buffer)[view.byteOffset] === byte[0];
+            byte[0] ^= 0xa5;
+            return seen;
+        };
+        assert.ok(inRun(root.rings.calls.data) && inRun(root.rings.replies.data),
+            'a ring is a range of the run\'s');
+        assert.deepEqual(root.places, [root.rings.calls.control.byteOffset,
+            root.rings.replies.control.byteOffset]);
+        assert.ok(inRun(showing.word), 'and so is the word');
+        assert.ok(used() > before);
+    }
+    finally
+    {
+        end.dispose();
+    }
+});
+
 test('a lost device is said as a loss with WebGPU\'s reason and message', ()=>{
     const worker = fakeWorker();
     /** @type {string[]} */
     const said = [];
     let lost = 0;
-    const end = connectGraphicsWorker({ worker, device: fakeDevice(), presentTo: ()=>{},
+    const end = connectIn({ worker, device: fakeDevice(), presentTo: ()=>{},
         lost: ()=>lost++,
         divergence: (api, detail, severity)=>said.push(`${api} ${severity}: ${detail}`) });
     worker.answer({ type: 'lost', reason: 'unknown', message: 'D3D12 device removed' });
@@ -486,7 +531,7 @@ test('a root that keeps something in the run\'s cache owns names of its own ther
     + 'its join with its process; each root its own', async()=>{
     const run = await openRunCache();
     const worker = fakeWorker();
-    const end = connectGraphicsWorker({ worker });
+    const end = connectIn({ worker });
     try
     {
         const services = { guest: portOver(new Uint8Array(0x10000)),

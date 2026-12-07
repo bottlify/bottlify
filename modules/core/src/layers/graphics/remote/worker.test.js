@@ -12,7 +12,7 @@ import { deviceRooms, roomy } from '../../cache/testing.fixture.js';
 const roomyHold = roomy.api.space('worker-rooms').hold;
 import { serveGraphics } from './worker.js';
 import { createSender, sharedNow } from './channel.js';
-import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
+import { CALLS_BYTES, REPLIES_BYTES, createRingMemory, placeRing } from './ring.js';
 import { recordedDirect3D } from './direct3d.js';
 import { D3DISSUE, D3DQUERYTYPE, createDirect3D9 } from '../d3d9/device.js';
 import { COUNT_STATE, QUERY } from '../seam/block.js';
@@ -94,6 +94,27 @@ const settle = async(turns = 20)=>{
         await new Promise(resolve=>setImmediate(resolve));
     }
 };
+
+test('a root whose rings were placed in the run\'s memory gives them back when it ends', async()=>{
+    const { run, borrowing } = await lendingOver();
+    /** @type {any} */
+    const scope = { postMessage: ()=>{}, onmessage: null };
+    serveGraphics(scope, { hold: roomyHold, run: Promise.resolve(borrowing),
+        gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
+            requestDevice: async()=>createFakeDevice().device }) } });
+    scope.onmessage({ data: { type: 'open', frames: 'none' } });
+    await settle();
+    const used = ()=>run.figures().places.small.used + run.figures().places.runBytes;
+    const before = used();
+    const rings = { calls: placeRing(run, CALLS_BYTES), replies: placeRing(run, REPLIES_BYTES) };
+    scope.onmessage({ data: { type: 'root', id: ++rootsMade, api: 'd3d9', options: {}, rings,
+        places: [rings.calls.control.byteOffset, rings.replies.control.byteOffset] } });
+    await settle();
+    assert.ok(used() > before);
+    createSender({ rings }).close();
+    await settle();
+    assert.equal(used(), before, 'both ranges are the run\'s again');
+});
 
 test('the worker sends one frame at a time, the newest, and counts those replaced unsent',
     async()=>{

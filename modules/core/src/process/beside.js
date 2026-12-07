@@ -369,7 +369,8 @@ export function processesBeside(deps){
             held.display = display;
             held.shown = display ? connectGraphicsWorker({ worker: portEnd(display.port1),
                 device: options.device.device,
-                presentTo: frame=>presenter.show({ ...frame, source: request.id }) }) : null;
+                presentTo: frame=>presenter.show({ ...frame, source: request.id }),
+                run: options.run }) : null;
             // Its sound goes onto the run's table, in a span its parent lends it,
             // where the table is shared memory a worker can be handed; elsewhere
             // the run's sound is mixed on this thread, and the child has none.

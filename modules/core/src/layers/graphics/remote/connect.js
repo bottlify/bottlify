@@ -14,15 +14,21 @@
  */
 
 import { createSender, sharedNow } from './channel.js';
-import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
+import { CALLS_BYTES, REPLIES_BYTES, placeRing } from './ring.js';
 import { mayWait } from '@bottlify/cellar';
 import { createLender, placeLending } from './lending.js';
 import { recordedDirect3D } from './direct3d.js';
 import { recordedDirect3D7 } from './d3d7.js';
 import { recordedOpengl } from './opengl.js';
 import { recordedDirect3D10 } from './d3d10.js';
-import { noteBuffer } from '../../../system/buffers.js';
 import { uploadable } from '../webgpu/internal/uploadable.js';
+
+/**
+ * The run's memory as this thread opened it (Cellar's `createMemory` or `openMemory`).
+ *
+ * @typedef {{ memory: WebAssembly.Memory, identity: import('@bottlify/cellar').Identity,
+ *     place: (bytes: number) => number, give: (at: number) => void }} RunMemory
+ */
 
 /** GPUTextureUsage, here without the browser's global. */
 /**
@@ -303,20 +309,24 @@ const showing = connections=>{
 };
 
 /**
- * The word a graphics worker reads to know that a frame it sent was shown,
- * given to it over memory this thread shares with it; none where the worker
- * cannot be told (it then waits for each answer).
+ * The word a graphics worker reads to know that a frame it sent was shown, a
+ * place of the run's memory; none where the worker cannot be told (it then
+ * waits for each answer). Held for this thread's life: the worker may read it
+ * until it is told another, so it goes back with the thread's close.
  *
  * @param {{ postMessage: (message: any) => void }} worker
+ * @param {RunMemory} run
  * @returns {Int32Array | null}
  */
-const shownWordFor = worker=>{
-    const word = new Int32Array(new SharedArrayBuffer(4));
+const shownWordFor = (worker, run)=>{
+    const at = run.place(4);
+    const word = new Int32Array(run.memory.buffer, at, 1);
     try
     {
         worker.postMessage({ type: 'showing', word });
     }
     catch {
+        run.give(at);
         return null;
     }
     return word;
@@ -328,15 +338,16 @@ const shownWordFor = worker=>{
  *     removeEventListener: (type: 'message', listener: (event: { data: any }) => void) => void }}
  *     worker
  * @param {Connection} connection
+ * @param {RunMemory} run
  * @returns {() => void}  leaves
  */
-function join(worker, connection){
+function join(worker, connection, run){
     let shared = onWorker.get(worker);
     if (!shared)
     {
         /** @type {Connection[]} */
         const connections = [];
-        const word = shownWordFor(worker);
+        const word = shownWordFor(worker, run);
         /** @param {{ data: any }} event */
         const listener = ({ data })=>{
             switch (data?.type)
@@ -417,10 +428,10 @@ function join(worker, connection){
  * @param {() => Uint8Array | null} [options.sharedMemory]  the guest's RAM over a
  *     SharedArrayBuffer, which the worker then writes such pixels into itself; asked
  *     when a root is made, once the machine has memory
- * @param {{ memory: WebAssembly.Memory, identity: import('@bottlify/cellar').Identity,
- *     place: (bytes: number) => number } | null} [options.run]  the run's memory (`runMemoryOf`)
- *     where the RAM lies in it, as a process in a space has it: a Direct3D 8 or 9 or an
- *     OpenGL root lends from it, its lending placed there (`lending.js`)
+ * @param {RunMemory} options.run  the run's memory (`runMemoryOf`): every root's rings and
+ *     the worker's shown-frame word are placed there; where the RAM lies in it, as a
+ *     process in a space has it, a Direct3D 8 or 9 or an OpenGL root lends from it, its
+ *     lending placed there too (`lending.js`)
  * @param {(listener: () => void) => void} [options.memoryGrown]  told each time the
  *     guest's memory grows (the memory layer's `onGrow`): a root that lends from it is
  *     sent the longer view, ahead of any batch that may lend from what it gained
@@ -438,14 +449,14 @@ function join(worker, connection){
  * @returns {GraphicsWorkerEnd}
  */
 export function connectGraphicsWorker(options){
-    const { worker, device, presentTo, framePlayed, guest, sharedMemory, framesAt, run = null,
+    const { worker, device, presentTo, framePlayed, guest, sharedMemory, framesAt, run,
         memoryGrown, adoptMemory, holdPages, divergence, lost,
         failed, source, maxFrameLatency, pointerSize = 4 } = options;
     /**
      * A root's lending placed in the run's memory; null, said, where it has no room: the
      * root's bytes are then copied.
      *
-     * @param {NonNullable<typeof run>} into
+     * @param {RunMemory} into
      */
     const lendingIn = into=>{
         try
@@ -601,7 +612,7 @@ export function connectGraphicsWorker(options){
         refused: (message, seen)=>divergence?.('graphics', `the GPU refused a frame: ${message}`
             + (seen > 1 ? ` (x${seen})` : ''), 'loss'),
     };
-    const leave = join(worker, connection);
+    const leave = join(worker, connection, run);
 
     return {
         /**
@@ -617,10 +628,9 @@ export function connectGraphicsWorker(options){
             // its messages name the root.
             const id = ++rootsMade;
             roots++;
-            const rings = { calls: createRingMemory({ capacity: CALLS_BYTES }),
-                replies: createRingMemory({ capacity: REPLIES_BYTES }) };
-            noteBuffer({ layer: 'graphics', purpose: 'call ring' }, rings.calls.data.buffer);
-            noteBuffer({ layer: 'graphics', purpose: 'reply ring' }, rings.replies.data.buffer);
+            // In the run's memory; the worker gives them back as the root ends there.
+            const rings = { calls: placeRing(run, CALLS_BYTES),
+                replies: placeRing(run, REPLIES_BYTES) };
             // Joined to the run's cache, its one memory handed on by message. The
             // root is the owner of its names, let go of when it goes.
             const served = api in OWNS_NAMES ? cache?.serve(OWNS_NAMES[api]) ?? null : null;
@@ -629,11 +639,12 @@ export function connectGraphicsWorker(options){
             const table = framesAt?.() ?? -1;
             // What a Direct3D 8 or 9 unlock or an OpenGL read lets the worker read, lent
             // where it lies, placed in the run's memory beside the RAM it lends from.
-            const lending = memory && run && table >= 0 && (api === 'd3d8' || api === 'd3d9'
+            const lending = memory && table >= 0 && (api === 'd3d8' || api === 'd3d9'
                 || api === 'opengl' && holdPages) && (mayBlock ??= mayWait())
                 ? lendingIn(run) : null;
             const plain = { ...plainOf(services), pointerSize };
             worker.postMessage({ type: 'root', id, api, options: plain, rings,
+                places: [rings.calls.control.byteOffset, rings.replies.control.byteOffset],
                 memory: lending ? memory : null, lending: lending && { lending, frames: table },
                 source, frameLatency: maxFrameLatency,
                 cache: joined && served
@@ -661,7 +672,7 @@ export function connectGraphicsWorker(options){
                 },
                 gapMs: BATCH_GAP_MS,
                 lending: lending && api !== 'opengl'
-                    ? { lending, identity: /** @type {NonNullable<typeof run>} */ (run).identity,
+                    ? { lending, identity: run.identity,
                         frames: table, ramAt: /** @type {Uint8Array} */ (memory).byteOffset }
                     : null,
             });
@@ -686,7 +697,7 @@ export function connectGraphicsWorker(options){
                 {
                     // Closed before the rings: the worker gives the lending back once they close.
                     const lender = lending && createLender({ lending, frames: table,
-                        identity: /** @type {NonNullable<typeof run>} */ (run).identity,
+                        identity: run.identity,
                         ramAt: /** @type {Uint8Array} */ (memory).byteOffset, lost: ()=>{} });
                     if (lender)
                     {

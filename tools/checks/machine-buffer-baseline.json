@@ -83,16 +83,6 @@
     "reason": "the matrix pool's blocks, MATRICES_PER_BLOCK x 128 bytes, carved: driver data, task 7"
    }
   },
-  "modules/core/src/layers/graphics/remote/connect.js": {
-   "createRingMemory()": {
-    "count": 2,
-    "reason": "the graphics calls ring (2 MiB) and replies ring (256 KiB): tasks 6 and 7"
-   },
-   "new SharedArrayBuffer": {
-    "count": 1,
-    "reason": "the worker's shown-frame word, 4 bytes: task 6"
-   }
-  },
   "modules/core/src/layers/graphics/remote/ring.js": {
    "new ArrayBuffer(n)": {
     "count": 1,

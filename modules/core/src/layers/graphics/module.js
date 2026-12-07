@@ -664,7 +664,7 @@ export function createGraphicsModule(){
                     // back in place, and says only where.
                     sharedMemory: ()=>memory.shared() ?? null,
                     framesAt: ()=>memory.framesAt(),
-                    run: config?.run ?? null,
+                    run: config?.run,
                     memoryGrown: listener=>memory.onGrow(listener),
                     adoptMemory: (address, length)=>memory.adopt(address, length),
                     // Pages an OpenGL root lends where they lie, held from the
