@@ -57,6 +57,8 @@ import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { createPageHolds } from '../../memory/internal/page-holds.js';
+import { createPort, observed } from '../../../system/port.js';
 
 const RAM_BASE = 0x40000000;
 const RAM_SIZE = 16 << 20;
@@ -126,8 +128,16 @@ async function guestMemory(lend){
     const over = lend ? await lendingOver(RAM_SIZE) : null;
     const ram = over?.ram ?? new Uint8Array(RAM_SIZE);
     let next = RAM_BASE + 0x10000;
+    // The memory layer's holds, over no processor: where memory is lent the program's
+    // stores and the host's writes wait on the pages a lend holds (`fence.js`).
+    const holds = lend ? createPageHolds({ close: ()=>true, open: ()=>{},
+        lost: detail=>assert.fail(detail) }) : null;
+    const raw = portOver(ram, {}, 4, RAM_BASE);
     return {
         ram,
+        holds,
+        /** The program's store of `length` bytes at `address`, after the holds over it. @param {number} address @param {number} length */
+        writing: (address, length)=>holds?.writing(address, length),
         /** @param {number} bytes */
         allocate: bytes=>{
             const at = next;
@@ -137,17 +147,24 @@ async function guestMemory(lend){
         free: (/** @type {number} */ address)=>{
             void address;
         },
-        guest: portOver(ram, {}, 4, RAM_BASE),
+        guest: holds ? createPort(observed(raw, { writing: holds.writing }), 4) : raw,
+        raw,
         over,
     };
 }
 
 /**
- * Where guest `address` lies in the RAM's buffer.
+ * Where guest `address` lies in the RAM's buffer, for the program to store `length`
+ * bytes there: after the holds over them.
  *
- * @param {{ on: { memory: { ram: Uint8Array } } }} run @param {number} address
+ * @param {{ on: { memory: { ram: Uint8Array,
+ *     writing: (address: number, length: number) => void } } }} run
+ * @param {number} address @param {number} length
  */
-const byteAt = (run, address)=>run.on.memory.ram.byteOffset + address - RAM_BASE;
+const byteAt = (run, address, length)=>{
+    run.on.memory.writing(address, length);
+    return run.on.memory.ram.byteOffset + address - RAM_BASE;
+};
 
 /** GPUBufferUsage.INDEX and VERTEX: a buffer draws read. */
 const DRAWN_FROM = 0x10 | 0x20;
@@ -221,6 +238,10 @@ async function rig(version, way, caps = {}){
         allocate: memory.allocate,
         free: memory.free,
     };
+    const holds = memory.holds;
+    /** The memory layer's hold, where memory is lent. */
+    const holdPages = holds ? (/** @type {number} */ address, /** @type {number} */ length,
+        /** @type {any} */ until)=>holds.hold(address, length, until) : undefined;
     /** Sends what was recorded and has the twin play it, as far as the way allows. */
     let settle = async()=>{};
     /** Plays what is held, for an answer the program waits on. */
@@ -260,7 +281,7 @@ async function rig(version, way, caps = {}){
             writeBack: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>{
                 if (lend)
                 {
-                    memory.guest.setBytes(address, bytes);
+                    memory.raw.setBytes(address, bytes);
                     toSender({ type: 'wrote', writes: [{ address, length: bytes.length }] });
                     return;
                 }
@@ -316,7 +337,7 @@ async function rig(version, way, caps = {}){
             close = carried.close;
             shipped = ()=>({ ...sender.shippedBytes(),
                 lent: sender.lentBy().unlocked ?? 0 });
-            d3d = recordedDirect3D(factory, { ...deviceRooms(), ...services }, sender);
+            d3d = recordedDirect3D(factory, { ...deviceRooms(), ...services, holdPages }, sender);
         }
         else if (way.startsWith('ring'))
         {
@@ -357,7 +378,7 @@ async function rig(version, way, caps = {}){
             };
             shipped = ()=>({ ...sender.shippedBytes(),
                 lent: sender.lentBy().unlocked ?? 0 });
-            d3d = recordedDirect3D(factory, { ...deviceRooms(), ...services }, sender);
+            d3d = recordedDirect3D(factory, { ...deviceRooms(), ...services, holdPages }, sender);
         }
     }
     return { version, way, d3d, gpu, memory, settle, release, close, shipped, given, mirrored };
@@ -736,7 +757,8 @@ const STRIDE_RHW = 28;
  * @param {number} [count]
  */
 function writeVertices(run, address, seed, count = 4){
-    const view = new DataView(run.on.memory.ram.buffer, byteAt(run, address), count * STRIDE);
+    const view = new DataView(run.on.memory.ram.buffer, byteAt(run, address, count * STRIDE),
+        count * STRIDE);
     for (let corner = 0; corner < count; corner++)
     {
         view.setFloat32(corner * STRIDE, (corner & 1 ? 1 : -1) * (1 - seed / 64), true);
@@ -779,6 +801,7 @@ function fillRows(run, address, pitch, rows, rowBytes, seed){
     for (let row = 0; row < rows; row++)
     {
         const at = address - RAM_BASE + row * pitch;
+        run.on.memory.writing(address + row * pitch, rowBytes);
         for (let index = 0; index < rowBytes; index++)
         {
             run.on.memory.ram[at + index] = (seed * 31 + row * 7 + index) & 0xff;
@@ -841,7 +864,7 @@ async function device9(run, parameters = {}){
     writeVertices(run, /** @type {number} */ (locked.pBits), 1);
     await run.call('Unlock vertices', ()=>vertices.buffer.Unlock());
     await run.call('Lock indices', ()=>indices.buffer.Lock(0, 0, locked, 0), [locked]);
-    new Uint16Array(run.on.memory.ram.buffer, byteAt(run, /** @type {number} */ (locked.pBits)), 6)
+    new Uint16Array(run.on.memory.ram.buffer, byteAt(run, /** @type {number} */ (locked.pBits), 12), 6)
         .set([0, 1, 2, 2, 1, 3]);
     await run.call('Unlock indices', ()=>indices.buffer.Unlock());
     return { device, vertices: vertices.buffer, indices: indices.buffer };
@@ -978,7 +1001,7 @@ test('Direct3D 9: buffers locked plain, with DISCARD and with NOOVERWRITE, drawn
                     part * 16, 16, locked, part === 0 ? D3DLOCK.DISCARD : D3DLOCK.NOOVERWRITE),
                 [locked]);
                 new Uint16Array(run.on.memory.ram.buffer,
-                    byteAt(run, /** @type {number} */ (locked.pBits)), 4).set(part === 0
+                    byteAt(run, /** @type {number} */ (locked.pBits), 8), 4).set(part === 0
                     ? [0, 1, 2, 3] : [3, 2, 1, 0]);
                 await run.call(`Unlock indices ${frame}/${part}`, ()=>dynamicIndices.buffer
                     .Unlock());
@@ -1846,6 +1869,7 @@ test('Direct3D 9: a texture locked and written again before the twin has played 
         await drawQuad9(run, device, 'brief', brief, 0.75);
         await run.call('SetTexture none', ()=>device.SetTexture(0, null));
         await run.call('Release brief', ()=>brief.release());
+        run.on.memory.writing(/** @type {number} */ (where.pBits), 8 * 8 * 4);
         run.on.memory.ram.fill(0xcd, /** @type {number} */ (where.pBits) - RAM_BASE,
             /** @type {number} */ (where.pBits) - RAM_BASE + 8 * 8 * 4);
         await run.call('EndScene', ()=>device.EndScene());
@@ -2110,7 +2134,7 @@ test('Direct3D 9: shaders over a declaration of two streams, their constants set
         const locked = {};
         await run.call('Lock coordinates', ()=>coordinates.buffer.Lock(0, 0, locked, 0),
             [locked]);
-        new Float32Array(run.on.memory.ram.buffer, byteAt(run, /** @type {number} */ (locked.pBits)),
+        new Float32Array(run.on.memory.ram.buffer, byteAt(run, /** @type {number} */ (locked.pBits), 32),
             8).set([0, 0, 1, 0, 0, 1, 1, 1]);
         await run.call('Unlock coordinates', ()=>coordinates.buffer.Unlock());
         /** @type {{ declaration?: any }} */
@@ -2332,10 +2356,10 @@ async()=>{
         /** @type {{ pBits?: number }} */
         const locked = {};
         await run.call('Lock indices', ()=>indices.Lock(0, 0, locked, 0), [locked]);
-        new Uint16Array(run.on.memory.ram.buffer, byteAt(run, /** @type {number} */ (locked.pBits)),
+        new Uint16Array(run.on.memory.ram.buffer, byteAt(run, /** @type {number} */ (locked.pBits), 8),
             4).set([0, 1, 2, 3]);
         await run.call('Unlock indices', ()=>indices.Unlock());
-        new Uint16Array(run.on.memory.ram.buffer, byteAt(run, indexBits), 4).set([3, 2, 1, 0]);
+        new Uint16Array(run.on.memory.ram.buffer, byteAt(run, indexBits, 8), 4).set([3, 2, 1, 0]);
         await run.call('SetTexture', ()=>device.SetTexture(0, tex));
         await run.call('DrawIndexedPrimitive strip', ()=>device.DrawIndexedPrimitive(
             D3DPT.TRIANGLESTRIP, 0, 0, 4, 0, 2));
@@ -2369,7 +2393,7 @@ async function device8(run, parameters = {}){
     writeVertices(run, /** @type {number} */ (locked.pBits), 2);
     await run.call('Unlock vertices', ()=>vertices.buffer.Unlock());
     await run.call('Lock indices', ()=>indices.buffer.Lock(0, 0, locked, 0), [locked]);
-    new Uint16Array(run.on.memory.ram.buffer, byteAt(run, /** @type {number} */ (locked.pBits)), 6)
+    new Uint16Array(run.on.memory.ram.buffer, byteAt(run, /** @type {number} */ (locked.pBits), 12), 6)
         .set([0, 1, 2, 2, 1, 3]);
     await run.call('Unlock indices', ()=>indices.buffer.Unlock());
     await run.call('SetVertexShader', ()=>device.SetVertexShader(FVF_LIT));
@@ -2394,13 +2418,12 @@ async function drawQuad8(run, device, label, texture, shift){
 
 /**
  * The owner's rule (07.12): program data reaches the GPU with one copy, the upload.
- * The twin reads the run's memory in place, so its mirror of guest memory holds
- * nothing however much the program unlocked and drew. Todo until the mirror goes
- * (`createMirror` in replay.js): today every unlock's bytes are copied into it.
+ * The twin reads the run's memory in place (`in-place.js`) and the batches carry
+ * where the bytes lie, so nothing of guest memory is copied on either side
+ * however much the program unlocked and drew.
  */
 test('the played Direct3D 9 root reads what was unlocked only through the run\'s memory:'
-    + ' nothing of guest memory is copied on its side', { todo: 'the mirror still copies' },
-async()=>{
+    + ' nothing of guest memory is copied on either side', async()=>{
     for (const way of ['held, lent', 'ring, lent'])
     {
         const run = runner(await rig(9, way));
@@ -2434,6 +2457,11 @@ async()=>{
             assert.equal(typeof copied, 'number', `${way}: a twin was played`);
             assert.equal(copied, 0, `${way}: the played side copied ${copied} bytes of guest`
                 + ' memory');
+            // The batches carried where the bytes lie, none of the bytes.
+            const { lent, ...carried } = /** @type {Record<string, number>} */ (run.on.shipped());
+            assert.ok(lent > 0, `${way}: what was unlocked was lent`);
+            assert.deepEqual(Object.entries(carried).filter(([, bytes])=>bytes > 0), [],
+                `${way}: the batches carried guest bytes`);
             for (const object of [tex, large.buffer, vertices, indices, device])
             {
                 await run.call('Release', ()=>object.release());

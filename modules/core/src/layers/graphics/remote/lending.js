@@ -202,6 +202,8 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
  * @property {(slot: number, address: number, length: number) => Uint8Array} begin
  *     a lend's bytes where they lie, for as long as the call that reads them plays
  * @property {(slot: number) => void} done  a lend `begin` handed out, read
+ * @property {(address: number, length: number) => Uint8Array | null} at  guest memory where
+ *     it lies whole in the run's memory, lent or not, or null
  * @property {() => void} close  the side ended and the lending given back to the run
  */
 
@@ -257,6 +259,15 @@ export function createBorrower(lending, placed, run){
             return view.subarray(where, where + length);
         },
         done: slot=>borrower.done(slot),
+        at(address, length){
+            const where = placed(address, length);
+            if (where < 0)
+            {
+                return null;
+            }
+            view = viewReaching(view, lending.memory, where + length);
+            return view.subarray(where, where + length);
+        },
         close(){
             borrower.close();
             // The lender closed first (its rings closed after it), so nothing writes here.

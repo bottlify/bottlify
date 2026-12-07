@@ -639,8 +639,9 @@ export function connectGraphicsWorker(options){
             const table = framesAt?.() ?? -1;
             // What a Direct3D 8 or 9 unlock or an OpenGL read lets the worker read, lent
             // where it lies, placed in the run's memory beside the RAM it lends from.
-            const lending = memory && table >= 0 && (api === 'd3d8' || api === 'd3d9'
-                || api === 'opengl' && holdPages) && (mayBlock ??= mayWait())
+            const lending = memory && table >= 0 && holdPages
+                && (api === 'd3d8' || api === 'd3d9' || api === 'opengl')
+                && (mayBlock ??= mayWait())
                 ? lendingIn(run) : null;
             const plain = { ...plainOf(services), pointerSize };
             worker.postMessage({ type: 'root', id, api, options: plain, rings,
@@ -715,7 +716,8 @@ export function connectGraphicsWorker(options){
                     // Where the worker shares the guest's memory it writes the
                     // occlusion counts into the query blocks itself.
                     return recordedDirect3D(factory,
-                        { ...services, countsInGuest: Boolean(lending) }, sender);
+                        { ...services, countsInGuest: Boolean(lending),
+                            holdPages: lending ? holdPages : undefined }, sender);
             }
         },
         answered: ()=>Promise.all(senders.map(sender=>sender.answered())).then(()=>{}),

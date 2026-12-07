@@ -53,9 +53,43 @@ export const LEND_PAGES_LEAST = 16 << 10;
  *     the whole pages of the range, lent and held; null when they are fewer than
  *     the least or cannot be lent or held, and the range's bytes go as before. The
  *     parts of the range outside them are the caller's to send
+ * @property {(address: number, length: number) => { address: number, length: number,
+ *     slot: number } | null} lendWhole
+ *     the range lent as it is, the pages it lies on held: the program's stores
+ *     beside it on those pages wait for the read too. Null where it cannot be lent
+ *     or held
  */
 export function createLocker({ lender, pages, least = LEND_PAGES_LEAST }){
+    /**
+     * `[first, end)` held until the lend of `[address, address + length)` is read.
+     *
+     * @param {number} first @param {number} end @param {number} address @param {number} length
+     */
+    const held = (first, end, address, length)=>{
+        let slot = -1;
+        /** @type {HoldUntil} */
+        const until = {
+            settled: ()=>slot < 0 || lender.settled(slot),
+            wait: ()=>slot < 0 || lender.claim(address, length),
+        };
+        // Held first: a lend is never left unsent, which would hold the stash after it.
+        if (!pages.hold(first, end - first, until))
+        {
+            return -1;
+        }
+        slot = lender.lend(address, length);
+        return slot;
+    };
     return {
+        lendWhole(address, length){
+            if (length <= 0)
+            {
+                return null;
+            }
+            const slot = held(Math.floor(address / 4096) * 4096,
+                Math.ceil((address + length) / 4096) * 4096, address, length);
+            return slot < 0 ? null : { address, length, slot };
+        },
         lend(address, length){
             const first = Math.ceil(address / 4096) * 4096;
             const end = Math.floor((address + length) / 4096) * 4096;
@@ -63,23 +97,8 @@ export function createLocker({ lender, pages, least = LEND_PAGES_LEAST }){
             {
                 return null;
             }
-            let slot = -1;
-            /** @type {HoldUntil} */
-            const until = {
-                settled: ()=>slot < 0 || lender.settled(slot),
-                wait: ()=>slot < 0 || lender.claim(first, end - first),
-            };
-            // Held first: a lend is never left unsent, which would hold the stash after it.
-            if (!pages.hold(first, end - first, until))
-            {
-                return null;
-            }
-            slot = lender.lend(first, end - first);
-            if (slot < 0)
-            {
-                return null;
-            }
-            return [{ address: first, length: end - first, slot }];
+            const slot = held(first, end, first, end - first);
+            return slot < 0 ? null : [{ address: first, length: end - first, slot }];
         },
     };
 }

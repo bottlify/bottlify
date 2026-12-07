@@ -7,7 +7,7 @@
 /**
  * A run's memory for a test of lending (Cellar's `createMemory`): a RAM of
  * `ramBytes` placed in it, and a lending placed beside it, as a process in a
- * space has both (`lending.js`); room for one lending more. `borrowing` is a second
+ * space has both (`lending.js`); room for `more` lendings more. `borrowing` is a second
  * thread's opening of it, the borrower's.
  */
 
@@ -17,9 +17,11 @@ import { STASH_BYTES, placeLending, placeOf } from './lending.js';
 /**
  * @param {number} [ramBytes]
  * @param {number} [tableAt]  where in the RAM a frame table lies, -1 for none
+ * @param {number} [more]  the lendings it has room for beside its own
  */
-export async function lendingOver(ramBytes = 1 << 16, tableAt = -1){
-    const run = await createMemory({ memory: { hot: ramBytes + 2 * STASH_BYTES + (8 << 20) } });
+export async function lendingOver(ramBytes = 1 << 16, tableAt = -1, more = 1){
+    const run = await createMemory({ memory: { hot: ramBytes + (1 + more) * STASH_BYTES
+        + (8 << 20) } });
     const at = run.place(ramBytes);
     const lending = placeLending(run);
     const ram = new Uint8Array(run.memory.buffer, at, ramBytes);

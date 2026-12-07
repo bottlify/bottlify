@@ -39,13 +39,18 @@ flowchart TB
   later. Resource bytes ride in the same batch. For a Direct3D buffer that is what the program
   wrote between `Lock` and `Unlock`; for a texture, everything written up to the next call that
   may read it. Where the program's RAM lies in the run's memory (a process in a
-  space), what a Direct3D 8 or 9 texture's or surface's unlock let the program write is lent
-  rather than copied: the batch says where the bytes lie, and the graphics thread copies them out
-  of guest memory when it plays the record (`remote/lending.js`). The lending is Cellar's
-  (`openLender`, `openBorrower`), placed in the run's memory beside the RAM (`run.place`) and
-  given back when the root ends; before the program may write a lent range again, the lender
-  claims it, which stashes a lend the worker has not begun, waits out one it is reading, and does
-  nothing for one it has read. A buffer's bytes are copied. OpenGL reads the program's memory at
+  space) and the memory layer holds pages, Direct3D 8 and 9 copy none of it: everything a call
+  hands the graphics thread - an unlock's bytes, a dynamic buffer's pages a draw reads, a draw's
+  vertices out of the program's memory, what the recorded device wrote - is lent where it lies
+  (`remote/lending.js`, `remote/fence.js` `lendWhole`), the batch carrying its address, length
+  and slot, and the pages it lies on held from the program's stores until the graphics thread has
+  read it. The twin reads the RAM itself (`remote/in-place.js`): a lend that goes with a call is
+  read for that call; an unlock's, made ahead of the call that reads it, waits unbegun until a
+  read reaches it, so a store before that stashes it, and a later lend of the same range
+  supersedes it. The lending is Cellar's (`openLender`, `openBorrower`), placed in the run's
+  memory beside the RAM (`run.place`) and given back when the root ends; a claim stashes a lend
+  the worker has not begun, waits out one it is reading, and does nothing for one it has read.
+  OpenGL reads the program's memory at
   the call itself, so whatever a call read goes ahead of it - but where the RAM lies in the run's
   memory, the texels and buffer data a call reads (`glTexImage*`, `glTexSubImage*`,
   `glCompressedTex*`, `glBufferData`, `glBufferSubData`, ...; not the client arrays a draw
@@ -64,7 +69,10 @@ flowchart TB
   the stack beside a source is never held. The diagnostics count them as `lentReads`. The DirectDraw surfaces Direct3D 7 draws into
   cross by number and are described again when they change. A renderer on the engine thread reads
   the bytes at those same moments, so the picture comes out the same wherever Direct3D draws.
-- **What the graphics thread keeps of the program's memory.** Each twin reads the bytes it was
+- **What the graphics thread keeps of the program's memory.** A twin that reads the RAM in place
+  (above) keeps nothing of it but which pages it was handed, for its write watch
+  (`remote/write-stamps.js`); what it writes itself during a call goes nowhere, as the recorded
+  device wrote it and answered the program. Any other twin reads the bytes it was
   sent out of a mirror of guest memory in 64 KiB pages (`remote/replay.js` `createMirror`),
   addressed whole as the wire sends an address (a 64-bit process's memory past 4 GiB is its
   own, not the low dword's page) and read by the twin through the guest memory port at the

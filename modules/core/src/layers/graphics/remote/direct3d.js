@@ -13,6 +13,7 @@
 import { createRecording, playedOverMirror } from './replay.js';
 import { WAIT, createWriter } from './wire.js';
 import { createPort, observed } from '../../../system/port.js';
+import { createLocker } from './fence.js';
 
 /** D3DQUERYTYPE_EVENT. */
 const D3DQUERYTYPE_EVENT = 8;
@@ -75,7 +76,10 @@ export function answeredByRenderer(target, name, args){
  * made on a device with no renderer, and sent.
  *
  * @param {(services: any) => any} factory  `createDirect3D9` or `createDirect3D8`
- * @param {any} services  what the factory would be given; its backend is not used
+ * @param {any} services  what the factory would be given; its backend is not used.
+ *     `holdPages`, where the transport lends (`lending.js`): the memory layer's hold of
+ *     pages from the program's stores, so what a call hands the played side is lent
+ *     where it lies and never copied
  * @param {import('./replay.js').Transport} transport
  * @returns {any}
  */
@@ -106,6 +110,7 @@ export function recordedDirect3D(factory, services, transport){
         // does not take lands in its caps, and a function there makes the caps
         // an object to number, which the played side's never are.
         checkDraws: undefined,
+        holdPages: undefined,
         renderedElsewhere: true,
         allocate: (/** @type {number} */ bytes)=>{
             const address = guest(Math.max(bytes, 1));
@@ -149,9 +154,14 @@ export function recordedDirect3D(factory, services, transport){
         },
     });
     const targets = createTargetReads();
+    const lender = transport.lender ?? null;
+
     recording = createRecording({
         root: recorded,
         guest: memory,
+        locker: lender && services.holdPages
+            ? createLocker({ lender, pages: { hold: services.holdPages } }) : null,
+        lendsAll: true,
         watchWrites: services.watchWrites,
         checkDraws: services.checkDraws,
         transport,
