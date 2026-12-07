@@ -27,7 +27,8 @@
  * and page arithmetic) is handed in by `module.js`, which loaded it by URL.
  */
 
-import { FRAME_OUT, FRAME_TRIMMED, RUN_HOLDER, deltaOf, framesBytes, isUnmapped, mapFrame,
+import { FRAME_OUT, FRAME_TRIMMED, RUN_HOLDER, deltaOf, frameDelta, framesBytes, isUnmapped,
+    mapFrame,
     markFrameClosed, openAccount, openCharge, openFrames, openQuiet, quietBytes, reaches,
     bufferReaching } from '@bottlify/cellar';
 import { exceptionName, hostFault } from './faults.js';
@@ -585,7 +586,9 @@ export function createCorkHost(config){
     // the range, then where the range is taken. A 64-bit one is past 4 GiB (cork's
     // `spaceLayout`), the code in the 4 GiB block from `codeBase`.
     const layoutOptions = { ramSize: memorySize, processors: executors, ramBase: 0,
-        ...(spaced ? { stateAt: 0 } : {}),
+        // A run's memory past 4 GiB is a memory64, its entries 8 bytes: cork reads them so.
+        ...(spaced ? { stateAt: 0, address: /** @type {NonNullable<typeof runMemory>} */ (
+            runMemory).address, entryBytes: runMemory?.entryBytes } : {}),
         ...(long ? { bits } : {}),
         ...(long && spaced ? { space, codeBase } : {}),
         ...(corkConfig?.hashSlots ? { hashSlots: corkConfig.hashSlots } : {}) };
@@ -1093,7 +1096,11 @@ export function createCorkHost(config){
      * a guest address's bytes lie at the address plus its frame's entry, the
      * CHECK bit off (the regions the host writes through are committed).
      */
-    const mmuWord = typeof engine.mmuAt === 'function' ? engine.mmuAt(layout) >>> 2 : -1;
+    const mmuWord = typeof engine.mmuAt === 'function' ? engine.mmuAt(layout) / 4 : -1;
+    /** The words an entry takes: a memory64's are two, the low one first (Cellar's frame-table). */
+    const entryWords = (layout.entryBytes ?? 4) / 4;
+    /** Where frame `frame`'s entry, or its low half, is in the words. @param {number} frame */
+    const entryWord = frame=>mmuWord + frame * entryWords;
     /**
      * The delta of `address`'s frame, brought back first where it is paged out or
      * trimmed (`faultIn`); a frame that does not come back is the access's page fault.
@@ -1102,12 +1109,14 @@ export function createCorkHost(config){
      */
     const entryOf = address=>{
         const frame = frameOf(address);
-        if ((ramWords[mmuWord + frame] & FRAME_AWAY) !== 0 && frames !== null && !faultIn(frame))
+        if ((ramWords[entryWord(frame)] & FRAME_AWAY) !== 0 && frames !== null && !faultIn(frame))
         {
             throw Object.assign(new Error(`cpu: no page at 0x${address.toString(16)}`),
                 { vector: PAGE_FAULT, address });
         }
-        return deltaOf(ramWords[mmuWord + frame]);
+        // An 8-byte entry read whole, its delta of the whole address.
+        return entryWords === 2 ? frameDelta(frameTable(), frame)
+            : deltaOf(ramWords[mmuWord + frame]);
     };
     /** A space's memory: every frame of it given its own place in the run's memory. */
     const mapped = spaced && mmuWord >= 0;
@@ -1130,8 +1139,11 @@ export function createCorkHost(config){
         slots: quietSlots, identity: /** @type {NonNullable<typeof runMemory>} */ (runMemory)
             .identity })) : null;
     const frames = !mapped ? null : openFrames({ memory: framesMemory,
-        table: new Int32Array(reaching(framesMemory, mmuWord * 4 + spaceFrames * 4), mmuWord * 4,
-            spaceFrames),
+        table: entryWords === 2
+            ? new BigInt64Array(reaching(framesMemory, mmuWord * 4 + spaceFrames * 8), mmuWord * 4,
+                spaceFrames)
+            : new Int32Array(reaching(framesMemory, mmuWord * 4 + spaceFrames * 4), mmuWord * 4,
+                spaceFrames),
         at: framesAt, nullFrame: engine.nullFrameOf(layout),
         pages: /** @type {NonNullable<typeof spacePages>} */ (spacePages),
         quiet: /** @type {NonNullable<typeof section>} */ (section).quiet,
@@ -1142,10 +1154,12 @@ export function createCorkHost(config){
     const keptShut = page=>(Atomics.load(/** @type {Int32Array} */ (keptClosed), page >>> 5)
         & (1 << (page & 31))) !== 0;
     /** The frame table as words (`mapFrame`, `isUnmapped`), made again only as the RAM's views are. */
-    /** @type {Int32Array | null} */
+    /** @type {Int32Array | BigInt64Array | null} */
     let frameWords = null;
     const frameTable = ()=>(frameWords?.buffer === ramWords.buffer ? frameWords
-        : (frameWords = ramWords.subarray(mmuWord, mmuWord + spaceFrames)));
+        : (frameWords = entryWords === 2
+            ? new BigInt64Array(ramWords.buffer, mmuWord * 4, spaceFrames)
+            : ramWords.subarray(mmuWord, mmuWord + spaceFrames)));
     /** Whether a frame of the space is backed. @param {number} frame */
     const isBacked = frame=>{
         return !isUnmapped(frameTable(), frame, engine.nullFrameOf(layout));
@@ -1407,7 +1421,8 @@ export function createCorkHost(config){
         }
     };
     /** Where the bytes of `address` lie in the RAM. @param {number} address */
-    const placed = address=>(mmuWord < 0 ? address : (address + entryOf(address)) >>> 0);
+    const placed = address=>(mmuWord < 0 ? address : entryWords === 2
+        ? address + entryOf(address) : (address + entryOf(address)) >>> 0);
     /**
      * Whether `[address, address + length)` lies in frames apart in the RAM: one
      * of its frames' entries is not the first's (one entry is one run of the RAM).
@@ -2667,7 +2682,7 @@ export function createCorkHost(config){
         {
             return false;
         }
-        if (frames !== null && (ramWords[mmuWord + frameOf(address)] & FRAME_AWAY) !== 0)
+        if (frames !== null && (ramWords[entryWord(frameOf(address))] & FRAME_AWAY) !== 0)
         {
             return faultIn(frameOf(address));
         }

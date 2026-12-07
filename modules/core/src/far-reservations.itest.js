@@ -18,7 +18,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { allowMemory64 } from '../../cork/src/testing/memory64.js';
+import { allowMemory64, ifRoom } from '../../cork/src/testing/memory64.js';
+import { createMemory } from '@bottlify/cellar';
 import { createApp } from './app.js';
 
 const GiB = 2 ** 30;
@@ -103,4 +104,44 @@ for (const [name, options] of /** @type {[string, Record<string, unknown>][]} */
         assert.equal(code, 0);
         assert.ok(guest.held <= 256 * MiB, `${guest.held} bytes held`);
     });
+}
+
+/**
+ * A run's memory past 4 GiB, a memory64, its first 4 GiB of pages taken: the frames a process
+ * is given lie past 4 GiB of it, where only an 8-byte entry reaches. Half a GiB past them: a
+ * host that commits a memory's pages (Windows) commits all of it.
+ */
+async function highRun(){
+    const memory = await createMemory({ memory: { hot: 4.5 * GiB } });
+    const taken = memory.pages.takeRun(2 ** 16);
+    if (taken === null)
+    {
+        // The memory would not grow to them: the host has no room (`ifRoom`).
+        throw new RangeError('could not allocate the low 4 GiB of the run memory');
+    }
+    assert.ok(taken.page < 2 ** 16, 'the low 4 GiB taken');
+    return memory;
+}
+
+// A run's memory past 4 GiB is a memory64, its frame entries 8 bytes: every process of the run
+// lives in it, a 32-bit one as a 64-bit one, its frames anywhere in its 8 GiB.
+for (const name of /** @type {const} */ (['far64', 'far32']))
+{
+    for (const [how, options] of /** @type {[string, Record<string, unknown>][]} */ ([
+        ['translated', {}],
+        ['interpreted', { cork: { config: { translate: false } } }],
+        ['on three executors', { cpu: { cores: 3 } }],
+    ]))
+    {
+        test(`a ${name === 'far64' ? 64 : 32}-bit process in a memory64, its frames past 4 GiB of`
+            + ` it, reserves past its RAM and uses what it commits there, ${how}`,
+        { timeout: 300000 }, ifRoom(async()=>{
+            const { code, lines } = await run({ memorySize: 8 * GiB, run: await highRun(),
+                ...options }, name);
+            assert.deepEqual(failed(lines), [], lines.join('\n'));
+            assert.ok(lines.includes(name === 'far64' ? 'reserved 16' : 'reserved 3'),
+                lines.join('\n'));
+            assert.equal(code, 0);
+        }));
+    }
 }

@@ -645,7 +645,8 @@ export function connectGraphicsWorker(options){
             const plain = { ...plainOf(services), pointerSize };
             worker.postMessage({ type: 'root', id, api, options: plain, rings,
                 places: [rings.calls.control.byteOffset, rings.replies.control.byteOffset],
-                memory: lending ? memory : null, lending: lending && { lending, frames: table },
+                memory: lending ? memory : null,
+                lending: lending && { lending, frames: table, entryBytes: run.entryBytes },
                 source, frameLatency: maxFrameLatency,
                 cache: joined && served
                     ? { shared: joined.shared, ...served } : null });
@@ -672,8 +673,8 @@ export function connectGraphicsWorker(options){
                 },
                 gapMs: BATCH_GAP_MS,
                 lending: lending && api !== 'opengl'
-                    ? { lending, identity: run.identity,
-                        frames: table, ramAt: /** @type {Uint8Array} */ (memory).byteOffset }
+                    ? { lending, identity: run.identity, frames: table, entryBytes: run.entryBytes,
+                        ramAt: /** @type {Uint8Array} */ (memory).byteOffset }
                     : null,
             });
             if (lending)
@@ -697,7 +698,7 @@ export function connectGraphicsWorker(options){
                 {
                     // Closed before the rings: the worker gives the lending back once they close.
                     const lender = lending && createLender({ lending, frames: table,
-                        identity: run.identity,
+                        entryBytes: run.entryBytes, identity: run.identity,
                         ramAt: /** @type {Uint8Array} */ (memory).byteOffset, lost: ()=>{} });
                     if (lender)
                     {

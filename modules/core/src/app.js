@@ -1537,16 +1537,18 @@ async function buildApp(options){
     // (`HEAP_SIZE`), the image's low dword span cut from it. Past 4 GiB a reservation
     // is handed out once the space below has no room, or a large one at once (`FAR_FIRST`
     // in kernel32's heap): the arena reaches on to the space's end.
-    const ramLimit = Math.min(options.memorySize ?? DEFAULT_MEMORY_SIZE, 2 ** 32);
     const largeSpace = mainImage.largeAddressAware && options.heapSize === undefined;
     // A space larger than the RAM (`AppOptions.cpu.space`): laid out as a growing
     // memory's, its tables past the RAM rather than in it, each frame given as it is.
-    // The default for a 64-bit process's `LONG_SPACE` wherever the run's memory holds its
-    // RAM (`guestMemoryAsked`), and for a 32-bit one's 2 GiB space where its RAM is 2 GiB
-    // at most (a large-address-aware one's 4 GiB is not laid out over frames yet,
-    // `roadmap/mmu.md` B4). A space has no memory of its own to grow or not.
-    const spaced = options.cpu?.space ?? (long ? guestMemoryAsked(options)
-        : !largeSpace && ramLimit <= 2 ** 31);
+    // The default wherever the run's memory holds the guests (`guestMemoryAsked`): a 64-bit
+    // process's `LONG_SPACE`, and a 32-bit one's 2 GiB space (a large-address-aware one's
+    // 4 GiB is not laid out over frames yet, `roadmap/mmu.md` B4). A space has no memory of
+    // its own to grow or not.
+    const spaced = options.cpu?.space ?? (guestMemoryAsked(options) && (long || !largeSpace));
+    // The RAM: the bottle, a 32-bit space's 2 GiB at most, a memory of the process's own
+    // 4 GiB at most.
+    const ramLimit = Math.min(options.memorySize ?? DEFAULT_MEMORY_SIZE,
+        spaced ? long ? SPACE_RAM_MOST : 2 ** 31 : 2 ** 32);
     if (programLoaded.codeBase !== undefined && !spaced)
     {
         throw new Error(`image: an x86-64 program at 0x${programLoaded.imageBase.toString(16)}`
@@ -3771,8 +3773,11 @@ function volumeMemory(run){
  */
 const LONG_IMAGE_BASE = 0x00400000;
 
-/** The most RAM the run's memory holds as the guests' (`guestMemoryAsked`): a memory32's. */
-const SPACE_RAM_MOST = 2 ** 32;
+/**
+ * The most RAM the run's memory holds as the guests' (`guestMemoryAsked`): a memory64's
+ * 16 GiB, past 4 GiB its frame entries 8 bytes (Cellar's `createMemory`).
+ */
+const SPACE_RAM_MOST = 2 ** 34;
 
 /**
  * Whether the run's memory is the guests' (`runMemoryOf`): a space asked or not refused,

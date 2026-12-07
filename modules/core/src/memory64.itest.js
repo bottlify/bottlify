@@ -22,9 +22,6 @@ import { allowMemory64 } from '../../cork/src/testing/memory64.js';
 import { createApp } from './app.js';
 import { fixedPastFourGiB } from './fixed-base.fixture.js';
 
-/** Why the test waits: a RAM past 4 GiB is a memory64 run's, read through 8-byte entries. */
-const NO_WIDE_RAM = 'a 64-bit RAM past 4 GiB waits for 8-byte frame entries in cork';
-
 const MiB = 2 ** 20;
 const GiB = 2 ** 30;
 /** What big64.c commits at a time. */
@@ -92,17 +89,19 @@ test('a 64-bit process not in a space with a memorySize of 4 GiB is given its 4 
         assert.ok(pages * STEP >= 3 * GiB && pages * STEP < 4 * GiB, `${pages} blocks`);
     });
 
-test('a relocatable 64-bit process given more than 4 GiB is given its RAM past 4 GiB too',
-    { timeout: 300000, todo: NO_WIDE_RAM }, async()=>{
-        const { code, pages, high, lines, guest } = await run({ memorySize: 8 * GiB });
+for (const wide of [false, true])
+{
+    test(`a 64-bit process given more than 4 GiB is given its RAM past 4 GiB too, in a memory64${
+        wide ? ', its image past 4 GiB' : ''}`, { timeout: 300000 }, async()=>{
+        const { code, pages, high, lines, guest } = await run({ memorySize: 8 * GiB }, wide);
         right(lines, true);
         assert.equal(code, 0);
-        assert.equal(guest.ceiling, 8 * GiB - 4096, 'the window');
-        assert.equal(guest.held, 8 * GiB - 65536);
-        // Below 4 GiB first, then the window's RAM past it: nearly the whole window.
+        assert.equal(guest.ceiling, 8 * GiB);
+        // Below 4 GiB first, then past it: nearly the whole RAM.
         assert.ok(high > 0 && pages - high >= 3.5 * GiB / STEP, `${pages} blocks, ${high} high`);
         assert.ok(pages * STEP >= 7.5 * GiB, `${pages} blocks`);
     });
+}
 
 test('a 64-bit process whose image lies past 4 GiB is given its RAM nearly whole in its space',
     { timeout: 300000 }, async()=>{

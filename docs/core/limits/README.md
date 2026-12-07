@@ -16,11 +16,11 @@ event, an error. Neither stops the program.
   `Ndr` entry points are not exported, so such a DLL fails to load). A message's WPARAM and LPARAM keep 32 bits there. A run whose
   first program is 64-bit is on a 64-bit Windows, where a 32-bit child runs under WOW64 without
   the file system's and the registry's redirection.
-  A 64-bit process in a space (`cpu.space: true`, a RAM of 4 GiB at most) has 16 GiB of addresses,
+  A 64-bit process in a space (`cpu.space: true`, a RAM of 16 GiB at most, past 4 GiB a memory64)
+  has 16 GiB of addresses,
   the space past 4 GiB handed out by reservation; an image linked past 4 GiB with no
-  relocations lies at its own base there, and without a space it is refused. A 64-bit process
-  whose RAM is past 4 GiB runs in the 4 GiB layout: its RAM past 4 GiB would need the run's
-  memory to be a memory64, which the translator does not read through yet.
+  relocations lies at its own base there, and without a space it is refused. A RAM past 16 GiB
+  is the most a memory64 holds on the engines measured (Cellar's `createMemory`).
   A structured exception there passes no `_set_se_translator` translator. The exports that are
   i386 code alone (`_chkesp`, the __fastcall `Rtl*` calls) are not in a 64-bit process's modules,
   `RtlActivateActivationContextUnsafeFast` among them. A 16-bit (NE) image is
