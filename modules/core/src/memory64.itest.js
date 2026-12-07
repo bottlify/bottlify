@@ -22,9 +22,6 @@ import { allowMemory64 } from '../../cork/src/testing/memory64.js';
 import { createApp } from './app.js';
 import { fixedPastFourGiB } from './fixed-base.fixture.js';
 
-/** Why the test waits: it fails on mmu 871b1e717 too, a #GP at 0x4010bc of big64.exe. */
-const GP_IN_4GIB = 'a #GP at 0x4010bc in the 4 GiB layout, on mmu 871b1e717 too';
-
 /** Why the test waits: a RAM past 4 GiB is a memory64 run's, read through 8-byte entries. */
 const NO_WIDE_RAM = 'a 64-bit RAM past 4 GiB waits for 8-byte frame entries in cork';
 
@@ -73,7 +70,7 @@ const right = (lines, high = false)=>assert.deepEqual(
     lines.join('\n'));
 
 test('a 64-bit process with a memorySize of 4 GiB is given its 4 GiB layout',
-    { timeout: 300000, todo: GP_IN_4GIB }, async()=>{
+    { timeout: 300000 }, async()=>{
         const { code, pages, high, lines, guest } = await run({ memorySize: 4 * GiB });
         right(lines);
         assert.equal(code, 0);
