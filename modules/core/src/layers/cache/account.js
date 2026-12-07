@@ -31,6 +31,19 @@ export const RUN_CACHE_BYTES = 224 * MIB;
 const limitOf = bytes=>(bytes !== undefined && bytes > 0 ? bytes : Infinity);
 
 /**
+ * The run's accounts' shapes: the machine's - the guests' memories, the run's cache's
+ * segments and its keeper's own records - and the tab's - the engine's own parts and
+ * the translator's modules.
+ *
+ * @param {{ machineMemory?: number, tabMemory?: number, cacheBytes?: number }} sizes
+ */
+export const runAccountShapes = ({ machineMemory, tabMemory, cacheBytes = RUN_CACHE_BYTES })=>({
+    machine: { limit: limitOf(machineMemory),
+        kinds: { cache: cacheBytes, guest: Infinity, keeper: Infinity } },
+    tab: { limit: limitOf(tabMemory), kinds: { engine: Infinity, translation: Infinity } },
+});
+
+/**
  * The run's two accounts, neither taking room from the other (the owner's
  * ruling, 2026-12-03), placed in the run's memory (`run`, Cellar's `createMemory`)
  * as every primitive of the run is. The machine's: `machineMemory` bytes (none: no
@@ -44,16 +57,11 @@ const limitOf = bytes=>(bytes !== undefined && bytes > 0 ? bytes : Infinity);
  * @returns {RunAccounts}
  */
 export function createRunAccount(run, sizes = {}){
-    const { machineMemory, tabMemory, cacheBytes = RUN_CACHE_BYTES } = sizes;
-    /** @param {number} limit @param {Record<string, number>} kinds */
-    const placed = (limit, kinds)=>createAccountMemory({ limit, kinds, memory: run.memory,
+    const { machine, tab } = runAccountShapes(sizes);
+    /** @param {{ limit: number, kinds: Record<string, number> }} shape */
+    const placed = shape=>createAccountMemory({ ...shape, memory: run.memory,
         at: run.place(accountBytes()) });
-    return {
-        // The guests' memories, the run's cache's segments and its keeper's own records.
-        machine: placed(limitOf(machineMemory), { cache: cacheBytes, guest: Infinity,
-            keeper: Infinity }),
-        tab: placed(limitOf(tabMemory), { engine: Infinity, translation: Infinity }),
-    };
+    return { machine: placed(machine), tab: placed(tab) };
 }
 
 /**
