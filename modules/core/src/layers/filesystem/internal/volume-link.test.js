@@ -190,34 +190,43 @@ test('the chunks a process reads from afar are the run cache\'s: another process
     assert.equal(chunks.look(`${key}0`), null, 'what was kept before the change is let go');
 });
 
-// A chunk's name carries its drive's word: once the word moves no process asks for it again,
-// so one whose process went before it saw the move would hold the run's room until evicted.
-test('the chunks a process put go with it: none is left under a word that moves after it',
-    async()=>{
-        const run = { pageFile: await testPageFile(), drives: new Map(), volumes: new Map(),
-            writables: new Map(),
-            watchers: new Set(), revisions: new Int32Array(new SharedArrayBuffer(26 * 4)) };
-        const here_ = await createFilesystemModule().create({ pageFile: await testPageFile(),
-            volume: run }, await logHost());
-        const file = here_.open('C:\\data.bin', { write: true,
-            disposition: here_.Disposition.CREATE_NEW });
-        here_.write(file, new Uint8Array(65536 + 5).fill(3));
-        here_.close(file);
-        const handlers = volumeHandlers(run).volume;
-        const chunks = freshSpace('volume');
-        const volume = remoteVolume((method, args)=>/** @type {any} */ (handlers)[method](...args),
-            { revisions: run.revisions, chunks });
-        const there = await createFilesystemModule().create({ volume }, await logHost());
+// A chunk's name carries its drive's word: once the word moves no process asks for it again.
+// A process that goes leaves what it read for the others; the first to see the word move drops
+// every chunk under the word it saw, whoever put it, so none is left holding the run's room.
+test('the chunks a process put outlive it for the others, and go with their word', async()=>{
+    const run = { pageFile: await testPageFile(), drives: new Map(), volumes: new Map(),
+        writables: new Map(),
+        watchers: new Set(), revisions: new Int32Array(new SharedArrayBuffer(26 * 4)) };
+    const here_ = await createFilesystemModule().create({ pageFile: await testPageFile(),
+        volume: run }, await logHost());
+    const file = here_.open('C:\\data.bin', { write: true,
+        disposition: here_.Disposition.CREATE_NEW });
+    here_.write(file, new Uint8Array(65536 + 5).fill(3));
+    here_.close(file);
+    const handlers = volumeHandlers(run).volume;
+    const chunks = freshSpace('volume');
+    const process_ = async()=>createFilesystemModule().create({
+        volume: remoteVolume((method, args)=>/** @type {any} */ (handlers)[method](...args),
+            { revisions: run.revisions, chunks }) }, await logHost());
+    /** @param {any} there */
+    const readAll = there=>{
         const opened = there.open('C:\\data.bin', { read: true, shareWrite: true });
-        assert.equal(there.read(opened, 65536 + 5).length, 65536 + 5);
+        const length = there.read(opened, 65536 + 5).length;
         there.close(opened);
-        const key = `2.${Atomics.load(run.revisions, 2)}\0data.bin\0`;
-        assert.equal(chunks.look(`${key}0`), 'hot');
-        assert.equal(chunks.look(`${key}1`), 'hot');
-        /** @type {any} */ (volume).close?.();
-        assert.equal(chunks.look(`${key}0`), null, 'gone with the process');
-        assert.equal(chunks.look(`${key}1`), null);
-    });
+        return length;
+    };
+    const gone = await process_();
+    assert.equal(readAll(gone), 65536 + 5);
+    const key = `2.${Atomics.load(run.revisions, 2)}\0data.bin\0`;
+    assert.equal(chunks.look(`${key}0`), 'hot', 'kept for the others after it went');
+    assert.equal(chunks.look(`${key}1`), 'hot');
+    const writing = here_.open('C:\\data.bin', { write: true, shareRead: true });
+    here_.write(writing, new Uint8Array([7]));
+    here_.close(writing);
+    assert.equal(readAll(await process_()), 65536 + 5);
+    assert.equal(chunks.look(`${key}0`), null, 'dropped by the first to see the word move');
+    assert.equal(chunks.look(`${key}1`), null);
+});
 
 test('a process on the run\'s volume from afar links a file as one standing on it does: one file'
     + ' under both names, for both of them', async()=>{

@@ -108,8 +108,8 @@ const LONG_READ = 1 << 20;
  * A file's chunks are bodies of the run's cache, named by the drive and its
  * word: read in place, by every process standing on the drive at that word,
  * and let go of for room under the run's one budget. A chunk lives no longer
- * than its word or the process that put it (`close`): no other process knows
- * its name once that word has moved, so one left would only take room.
+ * than its word: the first process to see the word move drops every chunk
+ * under the word it saw, whoever put it, since no process asks for one again.
  *
  * @param {(operation: string, args: any[]) => any} ask
  * @param {Int32Array} words @param {number} index
@@ -120,27 +120,18 @@ function keptDrive(ask, words, index, space){
     let revision = Atomics.load(words, index) - 1;
     /** Answers to `stat`, `list` and `size`, by what was asked. @type {Map<string, any>} */
     const answers = new Map();
-    /** The chunks this process put under the word, let go of when it moves. @type {Set<string>} */
-    const placed = new Set();
     const counts = { hits: 0, misses: 0, dropped: 0 };
-    const letGo = ()=>{
-        for (const key of placed)
-        {
-            space?.drop(key);
-        }
-        placed.clear();
-    };
     /** The word now; what was kept under another is dropped. */
     const current = ()=>{
         const now = Atomics.load(words, index);
         if (now !== revision)
         {
-            if (answers.size > 0 || placed.size > 0)
+            if (answers.size > 0)
             {
                 counts.dropped++;
             }
             answers.clear();
-            letGo();
+            space?.dropPrefix(`${index}.${revision}\0`);
             revision = now;
         }
         return now;
@@ -213,9 +204,9 @@ function keptDrive(ask, words, index, space){
                     counts.misses++;
                     const bytes = /** @type {Uint8Array} */ (
                         ask('read', [components, chunk * CHUNK, CHUNK]));
-                    if (Atomics.load(words, index) === asked && space.put(key, bytes))
+                    if (Atomics.load(words, index) === asked)
                     {
-                        placed.add(key);
+                        space.put(key, bytes);
                     }
                     got = hand(bytes);
                 }
@@ -245,9 +236,7 @@ function keptDrive(ask, words, index, space){
             return out.subarray(0, kept.readInto(components, offset, length,
                 (bytes, at)=>out.set(bytes, at)));
         },
-        diagnostics: ()=>({ ...counts, keptChunks: placed.size }),
-        /** The process goes: the chunks it put go with it. */
-        close: letGo,
+        diagnostics: ()=>({ ...counts }),
     };
     return kept;
 }
@@ -282,8 +271,6 @@ export function remoteVolume(ask, memory = null, tell = null){
     const drives = new Map();
     /** @type {Map<string, any>} */
     const volumes = new Map();
-    /** What each drive keeps, let go of when the process goes. @type {(() => void)[]} */
-    const closes = [];
     for (const { letter, readOnly, volume } of ask('drives', []))
     {
         /** @param {string} operation @param {any[]} args */
@@ -303,7 +290,6 @@ export function remoteVolume(ask, memory = null, tell = null){
         }
         if (kept)
         {
-            closes.push(kept.close);
             for (const operation of READS)
             {
                 drive[operation] = (/** @type {any[]} */ ...args)=>kept.answer(operation, args);
@@ -342,13 +328,6 @@ export function remoteVolume(ask, memory = null, tell = null){
             // an event set -- is asked of the system behind it, in order.
             release: token=>(tell ? tell('release', [token]) : ask('release', [token])),
             isOpen: key=>ask('isOpen', [key]),
-        },
-        /** The process goes: what it kept of the drives goes with it, while the link stands. */
-        close: ()=>{
-            for (const close of closes)
-            {
-                close();
-            }
         },
     };
 }

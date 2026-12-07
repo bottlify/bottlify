@@ -248,6 +248,7 @@ export async function openRunCache(opened = {}){
             drop: name=>{
                 keeper.drop(name);
             },
+            release: prefix=>keeper.release(prefix),
         },
     });
     /**
@@ -290,7 +291,9 @@ export async function openRunCache(opened = {}){
      * @param {number} bytes
      */
     const makeRoom = bytes=>keeper.makeRoom(bytes);
-    const remote = { reserve, raise: keeper.raise, drop: keeper.drop, makeRoom };
+    // What another thread asks: `release` drops a prefix's bodies, whoever put them.
+    const remote = { reserve, raise: keeper.raise, drop: keeper.drop, makeRoom,
+        release: (/** @type {string} */ prefix)=>keeper.release(prefix) };
     /** @param {import('../layers/cache/module.js').OwnerTail} tail */
     const tailed = tail=>{
         tails.owners++;
