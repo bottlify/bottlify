@@ -7,9 +7,9 @@
 /**
  * How much memory a 64-bit process is given, through `createApp`
  * (`test/fixtures/src/big64.c` commits 64 MiB at a time until it is refused and
- * says how many it had): a `memorySize` of 4 GiB gives a program its 4 GiB
- * layout nearly whole, every block below 4 GiB; one of 2 GiB its space, its RAM
- * nearly whole around an image linked past 4 GiB. Under a machine's memory
+ * says how many it had): its RAM nearly whole in its space, around an image linked
+ * past 4 GiB too; outside a space (`cpu.space` false) a `memorySize` of 4 GiB gives
+ * its 4 GiB layout nearly whole, every block below 4 GiB. Under a machine's memory
  * (`machineMemory`, the run's account) a commit past it is refused, a null and
  * not a fault, the run never holding more than the machine has - in the 4 GiB
  * layout and in a space alike.
@@ -69,9 +69,20 @@ const right = (lines, high = false)=>assert.deepEqual(
     [...high ? ['ok   a line written from past 4 GiB'] : [], 'ok   every byte read back'],
     lines.join('\n'));
 
-test('a 64-bit process with a memorySize of 4 GiB is given its 4 GiB layout',
+test('a 64-bit process with a memorySize of 4 GiB is given its RAM in its space',
     { timeout: 300000 }, async()=>{
-        const { code, pages, high, lines, guest } = await run({ memorySize: 4 * GiB });
+        const { code, pages, lines, guest } = await run({ memorySize: 4 * GiB });
+        right(lines, true);
+        assert.equal(code, 0);
+        assert.equal(guest.ceiling, 4 * GiB);
+        // All but the images, the stacks and the process's tables.
+        assert.ok(pages * STEP >= 3.5 * GiB, `${pages} blocks`);
+    });
+
+test('a 64-bit process not in a space with a memorySize of 4 GiB is given its 4 GiB layout',
+    { timeout: 300000 }, async()=>{
+        const { code, pages, high, lines, guest } = await run({ memorySize: 4 * GiB,
+            cpu: { space: false } });
         right(lines);
         assert.equal(code, 0);
         assert.equal(high, 0, 'every block below 4 GiB');
@@ -103,6 +114,15 @@ test('a 64-bit process whose image lies past 4 GiB is given its RAM nearly whole
         assert.ok(pages * STEP >= 1.75 * GiB, `${pages} blocks`);
     });
 
+test('a 64-bit process whose image lies past 4 GiB is given a RAM of 4 GiB in its space',
+    { timeout: 300000 }, async()=>{
+        const { code, pages, lines, guest } = await run({ memorySize: 4 * GiB }, true);
+        right(lines, true);
+        assert.equal(code, 0);
+        assert.equal(guest.ceiling, 4 * GiB);
+        assert.ok(pages * STEP >= 3.5 * GiB, `${pages} blocks`);
+    });
+
 /** A machine with room for less than the program asks: 1.5 GiB. */
 const MACHINE = 1536 * MiB;
 for (const wide of [false, true])
@@ -113,7 +133,8 @@ for (const wide of [false, true])
             ? 'in a space, its image past 4 GiB' : 'in the 4 GiB layout'} (guests counted by`
             + ` ${guestCharge})`, { timeout: 300000 }, async()=>{
             const { code, pages, heap, lines, machine, guest } = await run({
-                memorySize: (wide ? 2 : 4) * GiB, machineMemory: MACHINE, cpu: { guestCharge } },
+                memorySize: (wide ? 2 : 4) * GiB, machineMemory: MACHINE,
+                cpu: { guestCharge, ...wide ? {} : { space: false } } },
             wide);
             right(lines);
             assert.equal(code, 0);
@@ -123,9 +144,10 @@ for (const wide of [false, true])
             assert.ok((pages + heap) * STEP < MACHINE, `${pages} + ${heap} blocks`);
             // The program had most of the machine: nothing refused it early.
             assert.ok(pages * STEP >= MACHINE / 2, `${pages} blocks`);
-            // What the program took is charged, its frames no more than the machine has.
+            // What the program took is charged, its frames no more than the machine has
+            // (`given`: what the run's memory holds is the run's, its cache's and rings too).
             assert.ok(machine.kinds.guest.bytes >= pages * STEP, JSON.stringify(machine));
-            assert.ok(!wide || guest.held <= MACHINE, JSON.stringify(guest));
+            assert.ok(!wide || guest.given <= MACHINE, JSON.stringify(guest));
         });
     }
 }

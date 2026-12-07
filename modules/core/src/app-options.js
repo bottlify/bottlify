@@ -280,8 +280,8 @@
  *           given memory (`roadmap/mmu.md`, step 7.5): a 32-bit process's 2 GiB space, a
  *           64-bit one's 16 GiB (`LONG_SPACE`), its reservations past 4 GiB each 64 KiB
  *           its own frame, an image without relocations at its own base past 4 GiB.
- *           On by default where the RAM is 2 GiB at most, for a 64-bit process and a
- *           32-bit one that is not large-address-aware.
+ *           On by default for a 64-bit process where the RAM is 4 GiB at most, and for a
+ *           32-bit one that is not large-address-aware where it is 2 GiB at most.
  * @property {(eip: number, instructions: number) => void} [sample]
  *           Called with the guest's instruction pointer at every turn boundary.
  *           This is the only view of what a program is doing between host calls,

@@ -20,7 +20,7 @@ kernel, and where a system call would be, a trap into the bridge fires instead (
 
 **Memory.** All of the program's memory is one shared `WebAssembly.Memory`. Its window is the program's address space (2 GiB, 4 GiB for a large-address-aware program);
 `memorySize` (1 GiB by default) is a limit on what the program is given of it, refused past it at
-the commit limit. A process whose RAM is 2 GiB at most, a 64-bit one or a 32-bit one of a 2 GiB
+the commit limit. A 64-bit process whose RAM is 4 GiB at most, or a 32-bit one of a 2 GiB
 space (`cpu.space`, the default), runs on the run's memory (Cellar's `createMemory`): its space is Cellar's frames
 (`openFrames`) over the memory's pages, their head, its threads' quiet words, its state page,
 cork's tables and the other executors' pages in the process's own range (`slotAt`). Each 64 KiB
@@ -291,7 +291,7 @@ reads, which do not test their page, are not made to test from then on.
 
 An x86-64 program (a PE32+ image) runs on the same translator and runtime at a 64-bit width: the
 sixteen 64-bit registers live in the state block. In its space (`cpu.space`, by default where its
-RAM is 2 GiB at most) its addresses reach 16 GiB, Cellar's frames over the run's memory as a 32-bit space's are
+RAM is 4 GiB at most) its addresses reach 16 GiB, Cellar's frames over the run's memory as a 32-bit space's are
 (`spaceLayout` in [`cork/src/runtime/layout.js`](../../modules/cork/src/runtime/layout.js)): every
 access takes its frame by its whole address, bits 16 and up, from a table of 4-byte entries whose
 delta is of the address's low half, and the page flags and code granules cover the whole space.

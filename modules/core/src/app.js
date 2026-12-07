@@ -1541,14 +1541,17 @@ async function buildApp(options){
     const largeSpace = mainImage.largeAddressAware && options.heapSize === undefined;
     // A space larger than the RAM (`AppOptions.cpu.space`): laid out as a growing
     // memory's, its tables past the RAM rather than in it, each frame given as it is.
-    // The default where its RAM is 2 GiB at most, for a 64-bit process's `LONG_SPACE` and a
-    // 32-bit one's 2 GiB space (a large-address-aware one's 4 GiB is not laid out over
-    // frames yet, `roadmap/mmu.md` B4). A space has no memory of its own to grow or not.
-    const spaced = options.cpu?.space ?? ((long || !largeSpace) && ramLimit <= 2 ** 31);
+    // The default for a 64-bit process's `LONG_SPACE` wherever the run's memory holds its
+    // RAM (`guestMemoryAsked`), and for a 32-bit one's 2 GiB space where its RAM is 2 GiB
+    // at most (a large-address-aware one's 4 GiB is not laid out over frames yet,
+    // `roadmap/mmu.md` B4). A space has no memory of its own to grow or not.
+    const spaced = options.cpu?.space ?? (long ? guestMemoryAsked(options)
+        : !largeSpace && ramLimit <= 2 ** 31);
     if (programLoaded.codeBase !== undefined && !spaced)
     {
         throw new Error(`image: an x86-64 program at 0x${programLoaded.imageBase.toString(16)}`
-            + ' that carries no relocations runs in a space (`cpu.space`), its RAM 2 GiB at most');
+            + ` that carries no relocations runs in a space (\`cpu.space\`), its RAM`
+            + ` ${SPACE_RAM_MOST / 2 ** 30} GiB at most`);
     }
     const askedMemory = spaced ? 2 ** 31
         : !mayGrow ? ramLimit
@@ -3768,15 +3771,18 @@ function volumeMemory(run){
  */
 const LONG_IMAGE_BASE = 0x00400000;
 
+/** The most RAM the run's memory holds as the guests' (`guestMemoryAsked`): a memory32's. */
+const SPACE_RAM_MOST = 2 ** 32;
+
 /**
  * Whether the run's memory is the guests' (`runMemoryOf`): a space asked or not refused,
- * a bottle of 2 GiB at most, shared memory there to make it of.
+ * a bottle the memory holds (`SPACE_RAM_MOST`), shared memory there to make it of.
  *
  * @param {import('./app-options.js').AppOptions} options
  */
 function guestMemoryAsked(options){
     const bottle = options.memorySize ?? DEFAULT_MEMORY_SIZE;
-    return options.cpu?.space !== false && bottle <= 2 ** 31
+    return options.cpu?.space !== false && bottle <= SPACE_RAM_MOST
         && typeof SharedArrayBuffer === 'function';
 }
 

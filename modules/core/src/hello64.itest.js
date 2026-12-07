@@ -48,7 +48,7 @@ test('an x86-64 console program prints its line and exits with 0', { timeout: 12
 test('given 4 GiB, a 64-bit process\'s memory reaches 4 GiB and grows to it as a 32-bit'
     + ' one\'s does, rather than being cut to 2 GiB', { timeout: 120000 }, async t=>{
     const app = await createApp({ executable: new Uint8Array(await readFile(FIXTURE)),
-        memorySize: 2 ** 32 });
+        memorySize: 2 ** 32, cpu: { space: false } });
     t.after(()=>app.dispose());
     /** @type {string[]} */
     const output = [];

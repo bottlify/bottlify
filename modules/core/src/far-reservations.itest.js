@@ -58,7 +58,7 @@ const failed = lines=>lines.filter(line=>line.startsWith('FAIL'));
 
 test('a 64-bit process\'s 4 GiB layout holds fewer than sixteen of 512 MiB',
     { timeout: 300000 }, async()=>{
-        const { code, lines } = await run({ memorySize: 4 * GiB });
+        const { code, lines } = await run({ memorySize: 4 * GiB, cpu: { space: false } });
         assert.ok(failed(lines).includes('FAIL every reservation made'), lines.join('\n'));
         assert.notEqual(code, 0);
     });
