@@ -5,41 +5,25 @@
  */
 
 /**
- * Guest memory lent to the played side rather than copied into a batch: where
- * the guest's memory is shared, what an unlock let the program write is sent
- * as where it lies, and the played side copies it out of guest memory when it
- * plays the record.
+ * Guest memory lent to the played side rather than copied into a batch: what
+ * a call reads is sent as where it lies, and the played side reads it there
+ * when it plays the record. Cellar's lending does the work (`lend`, `claim`,
+ * `settled`, `begin`, `done`): everything on this side that lets the program
+ * write the range again claims it first, which stashes a lend not yet read,
+ * waits out one being read, and costs nothing for one read. The lending is
+ * placed in the run's memory (`run.place`), where the RAM it lends from lies.
  *
- * Until then the bytes must stay as they were at the record. The program
- * writes them again only after something on this side lets it -- a lock, a
- * copy the device makes, a block given back -- and each of those claims the
- * range first. A claim on a lend the played side has not begun copies the
- * bytes into a stash both sides see and points the lend there; one it is
- * reading waits the copy out; one it has read is done. So neither side waits
- * on the other for longer than a copy, and never for a record still unsent:
- * a lend's room in the stash is taken when it is lent -- in the order the
- * played side reads them, so the stash is a ring -- and a range with no room
- * left is copied into the batch as before.
- *
- * Each lend is a slot of two words: its state, and where in the stash its
- * bytes are when they are there. The state moves LENT -> READING -> DONE on
- * the played side, or LENT -> STASHED -> DONE when this side claims first; a
- * compare-exchange on each side decides which. A claim that waits for a read
- * sleeps on the slot's state (Cellar's bell), counted in the word after the
- * slots, and the played side notifies only when one sleeps.
+ * What is ours is where a guest address lies: through the frame table
+ * (`placeOf`), made once at this boundary into a place of the memory, which is
+ * what the lending is told.
  */
 
-import { deadlineOf, wake, waitFor } from '@bottlify/cellar';
-import { ownedBuffer } from '../../../system/buffers.js';
-import { waitAnswering } from '../../../system/answering-waits.js';
-
-export const LEND = Object.freeze({ FREE: 0, LENT: 1, READING: 2, DONE: 3, STASHED: 4 });
+import { FRAME_CHECK, IN_PLACE, LendTimedOut, createLendingMemory, deltaOf, lendingBytes,
+    openBorrower, openLender, placeOf as placeInTable, viewReaching }
+    from '@bottlify/cellar';
 
 /** How many lends may be outstanding at once; one more is copied as before. */
 export const LEND_SLOTS = 4096;
-
-/** The word after the slots: the claims asleep on a read. */
-const SLEEPS = LEND_SLOTS * 2;
 
 /** The bytes the stash holds: the most the lends outstanding at once may cover. */
 export const STASH_BYTES = 16 << 20;
@@ -54,321 +38,229 @@ export const STASH_BYTES = 16 << 20;
  */
 export const LEND_LEAST = 64 << 10;
 
-/** How long a claim waits on a read the played side began before it gives the bytes up. */
-const WAIT_LIMIT_MS = 10000;
-
-/**
- * The shared parts of a lending: the slots and the stash, made on the side
- * that lends and sent once to the side that reads.
- *
- * @param {number} [frames]  where the frame table lies in the RAM's buffer, -1 where
- *     there is none (`placeOf`)
- * @returns {{ slots: SharedArrayBuffer, stash: SharedArrayBuffer, frames: number }}
- */
-export function createLendingBuffers(frames = -1){
-    return { slots: new SharedArrayBuffer(LEND_SLOTS * 8 + 4),
-        stash: /** @type {SharedArrayBuffer} */ (ownedBuffer({ layer: 'graphics',
-            purpose: 'lend stash' }, STASH_BYTES, { shared: true })), frames };
-}
-
 /**
  * Where `length` bytes from guest `address` lie in `memory` - the RAM, byte 0 at
- * `base` - by the frame table at byte `frames` of its buffer (`roadmap/mmu.md`):
- * their frames one after another, or -1. Both sides ask it, so a lend's bytes
- * are found where the lender found them.
+ * `base` - by the frame table at byte `frames` of its buffer (Cellar's format,
+ * `roadmap/mmu.md`): their frames one after another, or -1. A frame with
+ * FRAME_CHECK - not mapped, closed, out, trimmed - is never an address to hand on.
  *
  * @param {Uint8Array} memory @param {number} frames @param {number} base
  * @param {number} address @param {number} length
  */
 export function placeOf(memory, frames, base, address, length){
-    if (frames < 0)
-    {
-        return address - base;
-    }
-    const table = new Int32Array(memory.buffer, frames, 0x10000);
-    const first = Atomics.load(table, address >>> 16);
-    const delta = first & ~3;
-    // CHECK (bit 0): not mapped, or a page in it closed - never an address to hand on.
-    if ((first & 1) !== 0)
-    {
-        return -1;
-    }
+    return frames < 0 ? address - base
+        : placeIn(new Int32Array(memory.buffer, frames, 0x10000), base, address, length);
+}
+
+/**
+ * `placeOf` by the frame table itself.
+ *
+ * @param {Int32Array} table @param {number} base @param {number} address @param {number} length
+ */
+function placeIn(table, base, address, length){
+    const delta = deltaOf(Atomics.load(table, address >>> 16));
     for (let frame = (address >>> 16) + 1; frame <= (address + length - 1) >>> 16; frame++)
     {
         const entry = Atomics.load(table, frame);
-        if ((entry & 1) !== 0 || (entry & ~3) !== delta)
+        if ((entry & FRAME_CHECK) !== 0 || deltaOf(entry) !== delta)
         {
             return -1;
         }
     }
-    return address + delta - base;
+    const at = placeInTable(table, address);
+    return at < 0 ? -1 : at - base;
 }
+
+/**
+ * A lending placed in the run's memory; the played side gives it back at its close.
+ *
+ * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number }} run
+ * @returns {import('@bottlify/cellar').LendingMemory}
+ */
+export const placeLending = run=>createLendingMemory({ memory: run.memory,
+    at: run.place(lendingBytes({ slots: LEND_SLOTS, stash: STASH_BYTES })),
+    slots: LEND_SLOTS, stash: STASH_BYTES });
 
 /**
  * @typedef {Object} Lender
  * @property {(address: number, length: number) => number} lend
  *     a slot for the range, or -1 when no slot or no room in the stash is
- *     free or the range is not in the memory the played side sees: then the
- *     bytes go as before
+ *     free or the range is not whole in the memory: then the bytes go as before
+ * @property {(slot: number) => boolean} settled  whether the played side is done
+ *     with a lend: one load, nothing claimed
  * @property {() => boolean} unsent
  *     whether anything was lent since the last `sent`: the sooner the played
  *     side has it, the likelier it is read before a claim
  * @property {() => void} sent  what was lent went to the played side
  * @property {number} least  the smallest allocation lent (`LEND_LEAST`)
- * @property {(address: number, length: number) => void} claim
+ * @property {(address: number, length: number) => boolean} claim
  *     before anything on this side lets the range be written: every lend it
- *     overlaps is made safe to write over
- * @property {() => { lent: number, lentBytes: number, stashed: number, stashedBytes: number,
- *     waited: number, waitedMs: number }} diagnostics
+ *     overlaps made safe to write over; false where a read under way did not end
+ *     in time (`lost` said)
+ * @property {() => void} close  lends not begun withdrawn, those being read waited out
+ * @property {() => Record<string, number>} diagnostics  the lending's figures (the bytes
+ *     lent are the transport's, `lent`)
  */
 
 /**
- * The lending side.
+ * The lending side, on the program's thread. Each call of it is a few loads and
+ * Cellar's own: the RAM's place and the frame table are known once.
  *
  * @param {Object} options
- * @param {SharedArrayBuffer} options.slots
- * @param {SharedArrayBuffer} options.stash
- * @param {Uint8Array | (() => Uint8Array)} options.memory  the guest's memory as the played
- *     side sees it, or what answers it as it is now: a memory that grows is a longer view
- *     after it grew, which the played side is sent before what is lent there
- * @param {number} [options.base]       the guest address of `memory`'s first byte
- * @param {number} [options.frames]     the frame table's place in its buffer (`placeOf`)
- * @param {() => number} [options.now]
- * @param {number} [options.least]     the smallest allocation lent (`LEND_LEAST`)
+ * @param {import('@bottlify/cellar').LendingMemory} options.lending
+ * @param {import('@bottlify/cellar').Identity} options.identity  this thread's in the run
+ * @param {number} [options.ramAt]   where in the lending's memory guest address `base` lies
+ * @param {number} [options.ramBytes]  the RAM's length, which bounds a lend where there is
+ *     no frame table; with one, the table says where a range lies
+ * @param {number} [options.base]    the guest address of the RAM's first byte
+ * @param {number} [options.frames]  the frame table's place in the memory (`placeOf`)
+ * @param {number} [options.least]   the smallest allocation lent (`LEND_LEAST`)
+ * @param {(detail: string) => void} options.lost  a read that did not end in time:
+ *     the program writes over bytes the played side has not read
  * @returns {Lender}
  */
-export function createLender(options){
-    const { slots, stash, memory, base = 0, now = ()=>performance.now(),
-        least = LEND_LEAST, frames = -1 } = options;
-    const view = typeof memory === 'function' ? memory : ()=>memory;
-    const states = new Int32Array(slots);
-    const stashBytes = new Uint8Array(stash);
-    /** @type {number[]} */
-    const free = [];
-    for (let slot = LEND_SLOTS - 1; slot >= 0; slot--)
-    {
-        free.push(slot);
-    }
-    /**
-     * Every slot in use, in the order lent: the range, its room in the stash,
-     * and whether it was claimed (then it is no longer the range's).
-     *
-     * @type {{ slot: number, address: number, end: number, at: number, claimed: boolean,
-     *     stash: { start: number, end: number, gone: boolean } }[]}
-     */
-    let out = [];
-    /**
-     * The stash's rooms, oldest first; a room is given back when its lend is
-     * done, and the ring's tail moves on past what is given back.
-     *
-     * @type {{ start: number, end: number, gone: boolean }[]}
-     */
-    const parts = [];
-    let head = 0;
-    const counts = { lent: 0, lentBytes: 0, stashed: 0, stashedBytes: 0, waited: 0,
-        waitedMs: 0 };
+export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base = 0, frames = -1,
+    least = LEND_LEAST, lost })
+{
+    const lender = openLender(lending, { base: 0 }, { identity });
+    // The table lies below anything the memory grows by: a view made once reaches it.
+    const table = frames < 0 ? null : new Int32Array(lending.memory.buffer, frames, 0x10000);
     let unsent = false;
-
-    /** @param {number} length @returns {{ start: number, end: number, gone: boolean } | null} */
-    const take = length=>{
-        if (length > STASH_BYTES)
+    /** A claim's wait past its limit said as a loss; anything else thrown on. @param {unknown} e */
+    const timedOut = e=>{
+        if (!(e instanceof LendTimedOut))
         {
-            return null;
+            throw e;
         }
-        let start = -1;
-        if (parts.length === 0)
-        {
-            start = 0;
-        }
-        else
-        {
-            const tail = parts[0].start;
-            if (head > tail)
-            {
-                if (head + length <= STASH_BYTES)
-                {
-                    start = head;
-                }
-                else if (length <= tail)
-                {
-                    start = 0;
-                }
-            }
-            else if (head + length <= tail)
-            {
-                start = head;
-            }
-        }
-        if (start < 0)
-        {
-            return null;
-        }
-        const part = { start, end: start + length, gone: false };
-        parts.push(part);
-        head = part.end;
-        return part;
+        lost(e.message);
+        return false;
     };
-
-    /** The slots the played side is done with, freed; their stash given back. */
-    const prune = ()=>{
-        out = out.filter(entry=>{
-            if (Atomics.load(states, entry.slot * 2) !== LEND.DONE)
-            {
-                return true;
-            }
-            entry.stash.gone = true;
-            free.push(entry.slot);
-            return false;
-        });
-        while (parts.length > 0 && parts[0].gone)
+    /** @param {number} place @param {number} length */
+    const claimPlace = (place, length)=>{
+        try
         {
-            parts.shift();
-        }
-        if (parts.length === 0)
-        {
-            head = 0;
-        }
-    };
-
-    /** @param {number} slot */
-    const waitDone = slot=>{
-        if (Atomics.load(states, slot * 2) === LEND.DONE)
-        {
-            return;
-        }
-        const started = now();
-        counts.waited++;
-        // What this thread answers is answered meanwhile: the played side may
-        // be waiting on the keeper here before it finishes the read.
-        waitAnswering(until=>{
-            for (let state = Atomics.load(states, slot * 2); state !== LEND.DONE;
-                state = Atomics.load(states, slot * 2))
-            {
-                if (waitFor(states, slot * 2, state, SLEEPS, until) === 'timed-out')
-                {
-                    return Atomics.load(states, slot * 2) === LEND.DONE;
-                }
-            }
+            lender.claim(place, length);
             return true;
-        }, deadlineOf(WAIT_LIMIT_MS));
-        counts.waitedMs += now() - started;
+        }
+        catch (e){
+            return timedOut(e);
+        }
     };
-
     return {
         least,
         lend(address, length){
-            const seen = view();
-            const at = length > 0 ? placeOf(seen, frames, base, address, length) : -1;
-            if (length <= 0 || at < 0 || at + length > seen.length)
+            const at = length <= 0 || length > STASH_BYTES ? -1
+                : table === null ? (address - base + length <= ramBytes ? address - base : -1)
+                    : placeIn(table, base, address, length);
+            if (at < 0)
             {
                 return -1;
             }
-            let room = free.length > 0 ? take(length) : null;
-            if (!room)
-            {
-                prune();
-                room = free.length > 0 ? take(length) : null;
-                if (!room)
-                {
-                    return -1;
-                }
-            }
-            const slot = /** @type {number} */ (free.pop());
-            Atomics.store(states, slot * 2, LEND.LENT);
-            out.push({ slot, address, end: address + length, at, claimed: false, stash: room });
+            const slot = lender.lend(ramAt + at, length);
             unsent = true;
-            counts.lent++;
-            counts.lentBytes += length;
             return slot;
         },
+        settled: slot=>lender.settled(slot),
         unsent: ()=>unsent,
         sent(){
             unsent = false;
         },
         claim(address, length){
+            if (table === null)
+            {
+                return claimPlace(ramAt + address - base, length);
+            }
+            // Each run of frames that follow one another in the memory, one claim. A
+            // frame closed since the lend is claimed by its delta all the same.
             const end = address + length;
-            let any = false;
-            for (const entry of out)
+            let safe = true;
+            for (let at = address; at < end;)
             {
-                if (entry.claimed || entry.end <= address || entry.address >= end)
+                const delta = deltaOf(Atomics.load(table, at >>> 16));
+                let next = Math.min(end, ((at >>> 16) + 1) * 65536);
+                while (next < end && deltaOf(Atomics.load(table, next >>> 16)) === delta)
                 {
-                    continue;
+                    next = Math.min(end, next + 65536);
                 }
-                any = true;
-                entry.claimed = true;
-                const slot = entry.slot;
-                if (Atomics.load(states, slot * 2) === LEND.DONE)
-                {
-                    continue;
-                }
-                if (Atomics.load(states, slot * 2) === LEND.LENT)
-                {
-                    stashBytes.set(view().subarray(entry.at, entry.at + entry.end - entry.address),
-                        entry.stash.start);
-                    Atomics.store(states, slot * 2 + 1, entry.stash.start);
-                    if (Atomics.compareExchange(states, slot * 2, LEND.LENT, LEND.STASHED)
-                        === LEND.LENT)
-                    {
-                        counts.stashed++;
-                        counts.stashedBytes += entry.end - entry.address;
-                        continue;
-                    }
-                }
-                waitDone(slot);
+                safe = claimPlace(ramAt + (at + delta) % 2 ** 32 - base, next - at) && safe;
+                at = next;
             }
-            if (any)
-            {
-                prune();
-            }
+            return safe;
         },
-        diagnostics: ()=>({ ...counts }),
+        close: ()=>lender.close(),
+        diagnostics: ()=>lender.figures(),
     };
 }
 
 /**
- * The reading side.
- *
- * @param {Object} options
- * @param {SharedArrayBuffer} options.slots
- * @param {SharedArrayBuffer} options.stash
- * @param {Uint8Array | (() => Uint8Array)} options.memory  the guest's memory, or what
- *     answers it as it is now: a memory that grows is a longer view after it grew
- * @param {number} [options.base]      the guest address of `memory`'s first byte
- * @param {number} [options.frames]    the frame table's place in its buffer (`placeOf`)
- * @returns {(slot: number, address: number, length: number,
- *     use: (address: number, bytes: Uint8Array) => void) => void}
- *     a lend's bytes, given to `use` with its address -- in place, so it copies what
- *     it keeps -- and the slot done after: one `use` takes every lend, made once
+ * @typedef {Object} Borrower
+ * @property {(slot: number, address: number, use: (address: number, bytes: Uint8Array,
+ *     offset: number, length: number) => void) => void} borrow
+ *     a lend's bytes handed to `use` with the guest address they were lent from, as
+ *     `length` bytes at `offset` of `bytes` - in place or from the stash, so `use`
+ *     copies what it keeps - and the lend done after
+ * @property {(slot: number, address: number, length: number) => Uint8Array} begin
+ *     a lend's bytes where they lie, for as long as the call that reads them plays
+ * @property {(slot: number) => void} done  a lend `begin` handed out, read
+ * @property {() => void} close  the side ended and the lending given back to the run
  */
-export function createBorrower({ slots, stash, memory, base = 0, frames = -1 }){
-    const view = typeof memory === 'function' ? memory : ()=>memory;
-    const states = new Int32Array(slots);
-    const stashBytes = new Uint8Array(stash);
-    return (slot, address, length, use)=>{
-        const was = Atomics.compareExchange(states, slot * 2, LEND.LENT, LEND.READING);
-        try
-        {
-            if (was === LEND.LENT)
+
+/**
+ * The played side's thread in the run's memory (Cellar's `joined`, `openMemory`).
+ *
+ * @typedef {{ identity: import('@bottlify/cellar').Identity, give: (at: number) => void }}
+ *     BorrowerRun
+ */
+
+/**
+ * The reading side, on the played side's thread.
+ *
+ * @param {import('@bottlify/cellar').LendingMemory} lending
+ * @param {(address: number, length: number) => number} placed  where a span lies whole
+ *     in the lending's memory, as the lender found it (`placeOf`): the frame table holds
+ *     while it is lent
+ * @param {BorrowerRun} run  this thread's part of the run, which takes the lending back
+ * @returns {Borrower}
+ */
+export function createBorrower(lending, placed, run){
+    const borrower = openBorrower(lending, { base: 0 }, { identity: run.identity });
+    // The memory as far as a lend reaches, taken again where another thread grew it.
+    let view = new Uint8Array(0);
+    let from = 0;
+    /** @type {(address: number, bytes: Uint8Array, offset: number, length: number) => void} */
+    let given = ()=>{};
+    /** @param {Uint8Array} bytes @param {number} offset @param {number} length @param {number} at */
+    const piece = (bytes, offset, length, at)=>given(from + at, bytes, offset, length);
+    return {
+        borrow(slot, address, use){
+            from = address;
+            given = use;
+            if (!borrower.borrow(slot, piece))
             {
-                // Where the lender found it (`placeOf`): the table holds while it is lent.
-                const at = placeOf(view(), frames, base, address, length);
-                use(address, view().subarray(at, at + length));
+                throw new Error(`remote: a lend at 0x${address.toString(16)} not lent`
+                    + ` (slot ${slot})`);
             }
-            else if (was === LEND.STASHED)
+        },
+        begin(slot, address, length){
+            const begun = borrower.begin(slot);
+            const where = begun === IN_PLACE ? placed(address, length) : begun;
+            if (where < 0)
             {
-                const start = Atomics.load(states, slot * 2 + 1);
-                use(address, stashBytes.subarray(start, start + length));
-            }
-            else
-            {
+                if (begun === IN_PLACE)
+                {
+                    borrower.done(slot);
+                }
                 throw new Error(`remote: a lend of ${length} bytes at 0x${address.toString(16)}`
-                    + ` found in state ${was}`);
+                    + ` not lent (slot ${slot})`);
             }
-        }
-        finally
-        {
-            Atomics.store(states, slot * 2, LEND.DONE);
-            wake(states, slot * 2, SLEEPS);
-        }
+            view = viewReaching(view, lending.memory, where + length);
+            return view.subarray(where, where + length);
+        },
+        done: slot=>borrower.done(slot),
+        close(){
+            borrower.close();
+            // The lender closed first (its rings closed after it), so nothing writes here.
+            run.give(lending.at);
+        },
     };
 }

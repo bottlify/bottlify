@@ -29,6 +29,7 @@ export async function testCache(made = {}){
             drop: name=>{
                 keeper.drop(name);
             },
+            release: prefix=>keeper.release(prefix),
         } });
     return {
         keeper, clock, reader: opened,

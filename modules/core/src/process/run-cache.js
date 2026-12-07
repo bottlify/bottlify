@@ -248,6 +248,7 @@ export async function openRunCache(opened = {}){
             drop: name=>{
                 keeper.drop(name);
             },
+            release: prefix=>keeper.release(prefix),
         },
     });
     /**
@@ -290,8 +291,10 @@ export async function openRunCache(opened = {}){
      * @param {number} bytes
      */
     const makeRoom = bytes=>keeper.makeRoom(bytes);
+    // What another thread asks: `release` drops a prefix's bodies, whoever put them.
     const remote = { reserve, raise: keeper.raise, drop: keeper.drop, makeRoom,
-        evict: keeper.evict, restore: keeper.restore };
+        evict: keeper.evict, restore: keeper.restore,
+        release: (/** @type {string} */ prefix)=>keeper.release(prefix) };
     /**
      * Where a space's cold frames go and come back from: the keeper's own bodies,
      * put out from the guest memory and read back into it. None where the keeper's

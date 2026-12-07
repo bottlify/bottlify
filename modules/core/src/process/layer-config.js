@@ -475,6 +475,9 @@ export async function layerConfig(deps){
                 },
             } : {},
             choice: options.graphicsApi,
+            // The run's memory where the RAM lies in it (as the cpu's above): a root lends
+            // from it, its lending placed there.
+            ...spaced && options.run ? { run: options.run } : {},
             // Whose frames this machine's devices present: the run's screen
             // is composed of every process's picture by its windows.
             processId: options.processId ?? FIRST_PROCESS_ID,

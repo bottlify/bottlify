@@ -13,6 +13,7 @@ import { WAIT } from './wire.js';
 import { openGraphicsWorker } from '../../../host/graphics-worker.js';
 import { openRunCache } from '../../../process/run-cache.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { lendingOver } from './lending.fixture.js';
 
 /** A program's memory of its own, for a root that records. */
 const programMemory = ()=>portOver(new Uint8Array(1 << 16));
@@ -447,10 +448,11 @@ test('a root goes without a frame bound where the run named none', ()=>{
     }
 });
 
-test('the guest\'s RAM goes only to a root that lends from it', ()=>{
+test('the guest\'s RAM goes only to a root that lends from it', async()=>{
     const worker = fakeWorker();
-    const ram = new Uint8Array(new SharedArrayBuffer(1 << 16));
-    const end = connectGraphicsWorker({ worker, sharedMemory: ()=>ram });
+    const { run, ram, frames } = await lendingOver(0x50000, 0x10000);
+    const end = connectGraphicsWorker({ worker, sharedMemory: ()=>ram, run,
+        framesAt: ()=>frames });
     const services = { vertexShaderVersion: { major: 2, minor: 0 },
         guest: portOver(new Uint8Array(0x10000)), gamma: { applies: ()=>true, set(){} } };
     end.root('opengl', ()=>({}), services);
@@ -512,13 +514,14 @@ test('a root that keeps something in the run\'s cache owns names of its own ther
 });
 
 test('a lending root is told of the guest\'s memory grown by message and marked among its batches;'
-    + ' the process gone, every root\'s rings are closed', t=>{
+    + ' the process gone, every root\'s rings are closed', async t=>{
     const worker = fakeWorker();
-    let ram = new Uint8Array(new SharedArrayBuffer(1 << 16));
+    const over = await lendingOver(0x50000, 0x10000);
+    let ram = over.ram;
     /** @type {(() => void)[]} */
     const growth = [];
-    const end = connectGraphicsWorker({ worker, sharedMemory: ()=>ram,
-        memoryGrown: listener=>growth.push(listener) });
+    const end = connectGraphicsWorker({ worker, sharedMemory: ()=>ram, run: over.run,
+        framesAt: ()=>over.frames, memoryGrown: listener=>growth.push(listener) });
     // Open rings would hold the test's thread, whatever an assertion leaves.
     t.after(()=>worker.posted.filter(posted=>posted.type === 'root').forEach(root=>{
         openRingOut(root.rings.calls).close();
@@ -530,7 +533,7 @@ test('a lending root is told of the guest\'s memory grown by message and marked 
     end.root('opengl', ()=>({}), services);
     const roots = worker.posted.filter(posted=>posted.type === 'root');
     assert.notEqual(roots[0].id, roots[1].id, 'each root its own number');
-    ram = new Uint8Array(new SharedArrayBuffer(1 << 17));
+    ram = ram.subarray(0);
     for (const grew of growth)
     {
         grew();

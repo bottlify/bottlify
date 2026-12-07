@@ -53,13 +53,10 @@ export const glReadsAs = name=>(
  *     `createOpenglRoot`
  * @param {import('../opengl/root.js').OpenglRootServices} services
  * @param {import('./replay.js').Transport} transport
- * @param {{ fence: SharedArrayBuffer, pages: import('./fence.js').PageHold,
- *     waitUntil?: (fence: Int32Array, number: number, deadline: number) => boolean,
- *     placed?: (address: number, length: number) => number } | null}
- *     [lending]  where the played side reads the program's memory in place: the fence it
- *     publishes, the memory layer's hold of pages from the program's writes, and where a
- *     span lies whole in the memory the played side reads (`placeOf`). The
- *     texels a call reads are then lent rather than copied into the batch
+ * @param {{ lender: import('./lending.js').Lender, pages: import('./fence.js').PageHold }
+ *     | null} [lending]  where the played side reads the program's memory in place: the
+ *     lender, and the memory layer's hold of pages from the program's writes. The texels
+ *     a call reads are then lent rather than copied into the batch
  * @returns {any}
  */
 export function recordedOpengl(factory, services, transport, lending = null){
@@ -100,8 +97,7 @@ export function recordedOpengl(factory, services, transport, lending = null){
         answered: (_, name)=>ANSWERED.has(name),
         answers: ANSWERED,
         readsAs: glReadsAs,
-        locker: lending && createLocker({ fence: lending.fence, pages: lending.pages,
-            flush: flushOf(transport), waitUntil: lending.waitUntil, placed: lending.placed }),
+        locker: lending && createLocker(lending),
         // Texels and buffer data: what a program hands over once and rarely
         // writes again before the next frame. Not the client arrays a draw
         // reaches, which it writes every frame and would wait on each time.
@@ -111,30 +107,15 @@ export function recordedOpengl(factory, services, transport, lending = null){
 }
 
 /**
- * How a lender hands what is recorded over now, before it waits on the fence:
- * a transport that cannot is no transport to lend over.
- *
- * @param {import('./replay.js').Transport} transport @returns {() => void}
- */
-const flushOf = transport=>{
-    const { flush } = transport;
-    if (typeof flush !== 'function')
-    {
-        throw new Error('remote: an OpenGL root lends over a transport it cannot flush');
-    }
-    return ()=>flush.call(transport);
-};
-
-/**
  * The root that draws, over a guest memory of only the bytes it was sent.
  *
  * @param {(services: import('../opengl/root.js').OpenglRootServices) => any} factory
  * @param {import('../opengl/root.js').OpenglRootServices & { pointerSize?: 4 | 8,
  *     writeBack: (address: number, bytes: Uint8Array) => void,
- *     fenced?: ReturnType<typeof import('./fence.js').createFenceReader> }} services
+ *     borrower?: import('./lending.js').Borrower }} services
  *     what the factory is given but for memory, which is the mirror's: `writeBack` is where
  *     what the played contexts write outside a call goes, and nothing does today;
- *     `pointerSize`, the process's (`connect.js`); `fenced`, the program's memory where
+ *     `pointerSize`, the process's (`connect.js`); `borrower`, the program's memory where
  *     the recorded side lends what a call reads (`fence.js`)
  * @returns {{ root: any, play: (call: import('./wire.js').ReadCall) => any,
  *     read: (buffer: ArrayBufferLike, each: (call: import('./wire.js').ReadCall) => boolean | void,
@@ -149,5 +130,6 @@ export function playedOpengl(factory, services){
         guest: memory.guest,
         allocate: memory.allocate,
         free: memory.free,
-    }), { write: services.writeBack, pointerSize: services.pointerSize, fenced: services.fenced });
+    }), { write: services.writeBack, pointerSize: services.pointerSize,
+        borrower: services.borrower });
 }

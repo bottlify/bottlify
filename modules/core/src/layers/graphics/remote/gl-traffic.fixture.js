@@ -21,7 +21,8 @@ import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { createReceiver, createSender } from './channel.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
 import { playedOpengl, recordedOpengl } from './opengl.js';
-import { createFenceBuffer, createFenceReader } from './fence.js';
+import { createBorrower, createLender } from './lending.js';
+import { lendingOver } from './lending.fixture.js';
 import { createPageHolds } from '../../memory/internal/page-holds.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
@@ -62,7 +63,7 @@ const floatBits = value=>{
  * @param {() => void | Promise<void>} [options.drawn]  told when the last frame is played,
  *     both sides still open
  * @param {boolean} [options.lend]  texels and buffer data lent where they lie (`fence.js`),
- *     the program's writes waiting on the fence: a shared memory's
+ *     the program's writes claiming the lends first: a RAM in a run's memory
  * @returns {Promise<Traffic>}
  */
 export async function glTraffic(options = {}){
@@ -70,8 +71,11 @@ export async function glTraffic(options = {}){
         loaded = undefined, drawn = undefined, texelCache = null, idleSwaps = 0,
         lend = false } = options;
     const size = 64 << 20;
-    const bytes = new Uint8Array(shared ? new SharedArrayBuffer(size) : new ArrayBuffer(size));
-    const view = new DataView(bytes.buffer);
+    // Lent, the RAM lies in a run's memory beside the lending, as a process's in a space.
+    const over = lend ? await lendingOver(size) : null;
+    const bytes = over?.ram
+        ?? new Uint8Array(shared ? new SharedArrayBuffer(size) : new ArrayBuffer(size));
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
     let next = 48 << 20;
     // Quiet: the device keeps one copy of what it is handed, as a GPU does, and no log.
     const gpu = createFakeDevice({ quiet: true });
@@ -85,9 +89,9 @@ export async function glTraffic(options = {}){
     const queued = [];
     /** @type {any} */
     let playedSide = null;
-    /** @type {ReturnType<typeof createReceiver> | null} */
-    let receiving = null;
-    const fence = lend ? createFenceBuffer() : null;
+    const lender = over && createLender({ lending: over.lending, identity: over.run.identity,
+        ramAt: bytes.byteOffset, ramBytes: bytes.length, lost: detail=>assert.fail(detail) });
+    const borrower = over && createBorrower(over.lending, over.placed, over.borrowing);
     // The memory layer's holds, over no processor: the program's writes below wait on them.
     const holds = createPageHolds({ close: ()=>true, open: ()=>{},
         lost: detail=>assert.fail(detail) });
@@ -124,21 +128,18 @@ export async function glTraffic(options = {}){
                 return playedSide;
             }, { ...services, texelCache,
                 writeBack: services.guest.setBytes,
-                fenced: fence ? createFenceReader({ fence, memory: bytes }) : undefined });
+                borrower: borrower ?? undefined });
             const receiver = createReceiver({ played: /** @type {any} */ (played), rings });
-            receiving = receiver;
             const made = createSender({ rings });
             sender = made;
             ends.push(()=>{
+                lender?.close();
                 made.close();
                 receiver.close();
+                borrower?.close();
             });
-            return recordedOpengl(factory, services, made, fence ? { fence, pages: holds,
-                // The played side is this thread: a wait plays what is sent.
-                waitUntil: (words, number)=>{
-                    /** @type {any} */ (receiving).take();
-                    return Atomics.load(words, 0) - number >= 0;
-                } } : null);
+            return recordedOpengl(factory, services, made, lender ? { lender, pages: holds }
+                : null);
         } : undefined,
     });
     const table = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (

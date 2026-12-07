@@ -41,6 +41,8 @@ import { createScratches } from './scratch.js';
  *     a body of `length` bytes kept as `write` lays them into the room it is given, read by
  *     no one until it returns: false where there was no room
  * @property {(key: string) => void} drop
+ * @property {(prefix: string) => void} dropPrefix  every body of the space under `prefix`,
+ *     whoever put it; one read now goes when its last reader leaves
  * @property {(key: string, length: number) => { bytes: Uint8Array, release: () => void } | null}
  *     hold  memory of `length` bytes this thread writes and reads in place for as long as it
  *     holds it, counted in the run's budget under the space; null where there is no room
@@ -150,6 +152,9 @@ export function cacheSpace(reader, name, { onlyCopy = false, disk = 'never', idl
             return reader.commit(whole);
         },
         drop: key=>reader.drop(named(key)),
+        dropPrefix: prefix=>{
+            reader.dropPrefix(`${name}/${prefix}`);
+        },
         hold: (key, length)=>{
             const whole = `${name}/${key}`;
             const bytes = reader.hold(whole, length);
@@ -180,7 +185,8 @@ export function joinedSpace(joined, name){
     });
     const space = cacheSpace(reader, name);
     return {
-        space: { ...space, put: ()=>false, fill: ()=>false, drop: ()=>{}, hold: ()=>null },
+        space: { ...space, put: ()=>false, fill: ()=>false, drop: ()=>{}, dropPrefix: ()=>{},
+            hold: ()=>null },
     };
 }
 
@@ -425,6 +431,7 @@ function ownerNames(reader, prefix, out){
         space: {
             look: names.look,
             with: names.with,
+            dropPrefix: names.dropPrefix,
             hold: (key, length)=>{
                 const got = out() ? names.hold(key, length) : null;
                 if (got === null)

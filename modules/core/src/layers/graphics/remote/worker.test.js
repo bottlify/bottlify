@@ -18,7 +18,7 @@ import { D3DISSUE, D3DQUERYTYPE, createDirect3D9 } from '../d3d9/device.js';
 import { COUNT_STATE, QUERY } from '../seam/block.js';
 import { D3DCLEAR, D3DFMT, D3DPT, D3DSWAPEFFECT, D3D_OK } from '../d3d8/constants.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
-import { createLendingBuffers } from './lending.js';
+import { lendingOver } from './lending.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 
 /** A program's memory of its own, for a root that records. */
@@ -908,17 +908,17 @@ for (const moved of [false, true])
     async()=>{
         const gpu = createFakeDevice({ occlusionSamples: index=>17 + index });
         Object.assign(gpu.device, { queue: gpu.queue });
-        const memory = new Uint8Array(new SharedArrayBuffer(1 << 20));
-        const words = new Int32Array(memory.buffer);
-        const frames = moved ? 0x80000 : -1;
+        const tableAt = moved ? 0x80000 : -1;
+        const { ram: memory, lending, frames, borrowing } = await lendingOver(1 << 20, tableAt);
+        const words = new Int32Array(memory.buffer, memory.byteOffset, memory.length >> 2);
         if (moved)
         {
         // Frame 0's bytes two frames up.
-            words[frames >> 2] = 0x20000;
+            words[tableAt >> 2] = 0x20000;
         }
         /** @type {any} */
         const scope = { postMessage: ()=>{}, onmessage: null };
-        serveGraphics(scope, { hold: roomyHold,
+        serveGraphics(scope, { hold: roomyHold, run: Promise.resolve(borrowing),
             gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
                 requestDevice: async()=>gpu.device }) },
             canvas: (width, height)=>Object.assign(gpu.canvas, { width, height,
@@ -927,7 +927,7 @@ for (const moved of [false, true])
         scope.onmessage({ data: { type: 'open', frames: 'bitmap' } });
         await settle();
         const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {},
-            memory, lending: createLendingBuffers(frames) });
+            memory, lending: { lending, frames } });
         /** @type {any[]} */
         const told = [];
         sender.hearCounts(counts=>told.push(counts));

@@ -43,6 +43,7 @@ import { PIECE_SIZE, SMALLEST_PIECE, zeroes } from './memory-store.js';
  *     options?: { wait?: boolean }) => T | undefined} with
  * @property {(key: string, bytes: Uint8Array) => boolean} put
  * @property {(key: string) => void} drop
+ * @property {(prefix: string) => void} dropPrefix  every body under `prefix`
  * @property {(key: string) => 'hot' | 'cold' | null} look
  * @property {(key: string, length: number)
  *     => { bytes: Uint8Array, release: () => void } | null} hold

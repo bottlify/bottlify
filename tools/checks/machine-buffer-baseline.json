@@ -93,22 +93,6 @@
     "reason": "the worker's shown-frame word, 4 bytes: task 6"
    }
   },
-  "modules/core/src/layers/graphics/remote/fence.js": {
-   "new SharedArrayBuffer": {
-    "count": 1,
-    "reason": "the fence buffer, 8 bytes: task 6"
-   }
-  },
-  "modules/core/src/layers/graphics/remote/lending.js": {
-   "new SharedArrayBuffer": {
-    "count": 1,
-    "reason": "the lending slots, 4096 x 8 + 4 bytes: task 7"
-   },
-   "ownedBuffer()": {
-    "count": 1,
-    "reason": "the lend stash, 16 MiB: task 7"
-   }
-  },
   "modules/core/src/layers/graphics/remote/ring.js": {
    "new ArrayBuffer(n)": {
     "count": 1,

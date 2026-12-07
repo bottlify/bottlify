@@ -434,12 +434,12 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
     /** The GPU device of the running program. @type {any} */
     let device = null;
     /**
-     * The worker Direct3D draws in, and how its frames come back. Kept across
-     * programs, as the canvas is: its GPU device outlives the process.
+     * The run's graphics worker: made for each run, joined to its memory by the
+     * run (`attach`), and ended with it.
      *
-     * @type {{ worker: any, frames: string } | null}
+     * @type {any}
      */
-    let graphics = null;
+    let drawing = null;
 
     /**
      * Each distinct refusal of the device and how often it has been made. A
@@ -577,12 +577,10 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             void word;
             const { graphicsWorker = true, ...deviceKnobs } = knobs ?? {};
             const returned = graphicsWorker === 'pixels' ? 'pixels' : 'bitmap';
-            if (graphics && (graphicsWorker === false || graphics.frames !== returned))
-            {
-                graphics.worker.terminate();
-                graphics = null;
-            }
-            if (opened && graphicsWorker !== false && !graphics)
+            // One a start that failed left behind goes before the run's own.
+            drawing?.terminate();
+            drawing = null;
+            if (opened && graphicsWorker !== false)
             {
                 // A worker that opens no device is no worker to draw in: the
                 // devices then draw here, and the journal says why.
@@ -593,7 +591,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                         rest.memorySize ?? DEFAULT_MEMORY_SIZE) });
                 if (answer.worker)
                 {
-                    graphics = { worker: answer.worker, frames: returned };
+                    drawing = answer.worker;
                 }
                 else
                 {
@@ -685,7 +683,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                 device: opened
                     ? {
                         ...deviceKnobs,
-                        worker: graphics?.worker,
+                        worker: drawing ?? undefined,
                         device,
                         queue: device.queue,
                         adapter,
@@ -811,6 +809,8 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             app = null;
             started = null;
             await ending?.dispose();
+            drawing?.terminate();
+            drawing = null;
             transport?.dispose?.();
             transport = null;
             device?.destroy?.();

@@ -3966,8 +3966,14 @@ export async function createApp(options){
     // is the machine, and what its processes are given is bounded by it, as
     // Windows's by its RAM. The tab's is bounded only where named.
     // The run's memory (`runMemoryOf`), which a process of the run is handed.
-    const run = options.run ?? await runMemoryOf(options);
+    const runGiven = options.run;
+    const run = runGiven ?? await runMemoryOf(options);
     options = { ...options, run };
+    // The run's graphics worker joins its memory as every worker of the run does.
+    if (!runGiven && options.device?.worker)
+    {
+        await run.attach(options.device.worker);
+    }
     if (options.memoryBudget === undefined)
     {
         // A cache in the guest's memory has no budget of its own: the bottle bounds it
