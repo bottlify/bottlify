@@ -474,7 +474,14 @@ export function interpret64(state, budget, options = {}){
         {
             throw new Fault(14, Number(state.rip));
         }
-        return state.memory.blockOf(address).read(address % BLOCK, 1);
+        try
+        {
+            return state.memory.blockOf(address).read(address % BLOCK, 1);
+        }
+        catch (e){
+            // Named at its whole address, as a data access's fault is.
+            throw state.memory.spaceFault(e, address);
+        }
     };
     let jumped = false;
     let first = true;

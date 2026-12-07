@@ -168,6 +168,14 @@ for (const space of [2 ** 33, 2 ** 36])
             assert.equal(view.getBigUint64(layout.regs + 9 * 8, true), sum, 'pushed and popped');
             assert.equal(view.getBigUint64(place(data), true), sum, 'RIP-relative');
             assert.equal(view.getBigUint64(place(stack - 8), true), sum, 'the stack');
+            // An instruction fetched from a page closed past 4 GiB: the fault names the whole
+            // address, where the host looks the page up again (`reopened`).
+            flags[code / 4096] = 1;
+            view.setBigUint64(layout.eip, BigInt(code), true);
+            state.syncIn();
+            assert.throws(()=>interpret64(state, 10), error=>error instanceof Fault
+                && /** @type {any} */ (error).address === code, 'the whole address of the fetch');
+            flags[code / 4096] = 0;
             for (const [at, why] of /** @type {[number, string][]} */ ([
                 [stack + 8, 'a frame not backed, its pages closed'], [space - 4, 'across its end'],
                 [space, 'past the space']]))
