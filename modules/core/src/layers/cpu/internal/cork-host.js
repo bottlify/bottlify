@@ -1387,6 +1387,14 @@ export function createCorkHost(config){
         return true;
     };
     /**
+     * The threads' stacks pinned (`pinStack`), by their low end: the high one. A
+     * region adds a stack's delta checking its bounds alone (decisions.md B13), so
+     * no frame of a stack is trimmed, put out or moved while it is one.
+     *
+     * @type {Map<number, number>}
+     */
+    const stackPins = new Map();
+    /**
      * Unmaps the space's whole frames in [from, to): each at once, its pages closed, its
      * page given back once no thread holds the delta it loaded (Cellar's quiet). A frame
      * pinned stays mapped, and that is said.
@@ -1396,6 +1404,14 @@ export function createCorkHost(config){
     const unbackRange = (from, to)=>{
         const opened = /** @type {NonNullable<typeof frames>} */ (frames);
         const closed = /** @type {Int32Array} */ (keptClosed);
+        for (const [low, high] of stackPins)
+        {
+            if (low < to && high > from)
+            {
+                opened.release(low, high - low);
+                stackPins.delete(low);
+            }
+        }
         for (let frame = Math.ceil(from / 0x10000); frame < Math.floor(to / 0x10000); frame++)
         {
             if (!isBacked(frame))
@@ -3955,19 +3971,35 @@ export function createCorkHost(config){
                     if ((flags.get(page) & PAGE_HELD) !== 0)
                     {
                         flags.clearRange(page * 4096, 4096, PAGE_HELD | PAGE_INACCESSIBLE);
+                        frames?.release(page * 4096, 4096);
                     }
                 }
                 return true;
             }
-            if (start < closedBelow || end > held)
+            // In a space the range is the program's where its frames are backed;
+            // elsewhere where the memory holds it.
+            if (start < closedBelow || (!mapped && end > held))
             {
                 return false;
             }
             for (let page = start >>> 12; page < end / 4096; page++)
             {
                 if ((flags.get(page) & (PAGE_INACCESSIBLE | PAGE_HELD)) !== 0
-                    || engineHolds(page * 4096))
+                    || engineHolds(page * 4096) || (mapped && !isBacked(page >>> 4)))
                 {
+                    return false;
+                }
+            }
+            // A held page is pinned, a pin a page: its frame stays where the reader
+            // reads it, never evicted, discarded or unmapped under it.
+            for (let page = start >>> 12; page < end / 4096; page++)
+            {
+                if (frames !== null && frames.pin(page * 4096, 4096) !== 'ok')
+                {
+                    for (let pinned = start >>> 12; pinned < page; pinned++)
+                    {
+                        frames.release(pinned * 4096, 4096);
+                    }
                     return false;
                 }
             }
@@ -4056,6 +4088,28 @@ export function createCorkHost(config){
         framesFree: ()=>spacePages?.free() ?? null,
         /** The space's frames (Cellar's), where the memory is a space; null elsewhere. */
         frames: ()=>frames,
+        /**
+         * Pins a thread's stack, [low, high), once, until its frames are unbacked
+         * (`stackPins`); nothing where the memory is no space. False where the frames
+         * could not be pinned, said as a loss.
+         *
+         * @param {number} low @param {number} high
+         */
+        pinStack: (low, high)=>{
+            if (frames === null || stackPins.has(low) || high <= low)
+            {
+                return true;
+            }
+            const answer = frames.pin(low, high - low);
+            if (answer !== 'ok')
+            {
+                lose(`the stack at 0x${low.toString(16)} could not be pinned (${answer}): a region`
+                    + ' reading it through its delta may read another frame');
+                return false;
+            }
+            stackPins.set(low, high);
+            return true;
+        },
         /**
          * A program's word about its memory (Windows' MEM_RESET, DiscardVirtualMemory,
          * OfferVirtualMemory and ReclaimVirtualMemory, PrefetchVirtualMemory), said to the

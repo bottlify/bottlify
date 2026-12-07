@@ -609,6 +609,42 @@ test('the hints to a space: discard zeros whole frames, offer and reclaim keep w
         assert.equal(h.hint('pageIn', 0x40000000, 0x40030000), true);
     });
 
+// A page held for another thread's read is pinned: its frame is not put out under the
+// reader, and goes out again once the hold is let go of.
+test('a held page pins its frame until the hold is let go of', async()=>{
+    const pageFile = testPageFile();
+    const h = spaceHost({ pageFile, run: await spaceRun() });
+    assert.equal(h.back(0x40000000, 0x40010000), true);
+    assert.equal(h.holdPages(0x40001000, 0x2000, true), true);
+    const frames = h.frames();
+    frames.evictNow(0x40000000, 0x10000);
+    frames.settle();
+    assert.equal(pageFile.out.size, 0, 'kept where the reader reads it');
+    h.holdPages(0x40001000, 0x2000, false);
+    assert.equal(frames.figures().pinsNow, 0, 'a release a pin');
+    frames.evictNow(0x40000000, 0x10000);
+    frames.settle();
+    assert.equal(pageFile.out.size, 1, 'put out once let go of');
+});
+
+// A region adds a stack's delta checking its bounds alone (decisions.md B13): a thread's
+// stack is pinned while it is one, and let go of as its frames are given back.
+test('the stack of a thread is pinned until its frames are given back', async()=>{
+    const pageFile = testPageFile();
+    const h = spaceHost({ pageFile, run: await spaceRun() });
+    assert.equal(h.back(0x40000000, 0x40020000), true);
+    assert.equal(h.pinStack(0x40000000, 0x40020000), true);
+    assert.equal(h.pinStack(0x40000000, 0x40020000), true, 'named again: pinned once');
+    const frames = h.frames();
+    frames.trim(1 << 20);
+    frames.evictNow(0x40000000, 0x20000);
+    frames.settle();
+    assert.equal(pageFile.out.size, 0, 'neither trimmed nor put out');
+    h.unback(0x40000000, 0x40020000);
+    assert.equal(frames.figures().pinsNow, 0, 'let go of with its frames');
+    assert.throws(()=>h.writePhysical(0x40000000, Uint8Array.of(1)), /no region holds/);
+});
+
 // One RAM for several processes: each its own range past the RAM (`slotAt`), the RAM's
 // frames taken from one account in the run's header (`ramHeader`). A frame is never
 // given twice, whichever process or executor asks, and a process gone gives back every

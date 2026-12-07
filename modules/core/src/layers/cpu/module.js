@@ -1894,6 +1894,7 @@ export function createCpuModule(){
                     state.engine.writeStackBounds?.(
                         new DataView(block.buffer, block.byteOffset, block.byteLength),
                         layout, low, high);
+                    state.host?.pinStack?.(low, high);
                 },
 
                 /**
