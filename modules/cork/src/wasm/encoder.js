@@ -170,6 +170,8 @@ const FLOAT_VIEW = new DataView(FLOAT_BYTES.buffer);
 /** v128 memory access, as SIMD opcodes: `v128.load` and `v128.store`. */
 const SIMD_LOAD = 0;
 const SIMD_STORE = 11;
+/** An i64's high half, as a mask. */
+const HIGH_HALF = -(2n ** 32n);
 /** A body's touched locals before it touches one: shared, never written. */
 const UNTOUCHED = new Uint8Array(0);
 /** A reserved function's body until it is written: `unreachable`. */
@@ -776,7 +778,7 @@ export class Body {
         // i64.and, i64.add
         this.frameSlot().load('i64', { offset: frames.at }).i64const(-4n).byte(0x83).byte(0x7c);
         return this.space === null || this.space.low ? this
-            : this.localGet(this.space.whole).i64const(-(2n ** 32n)).byte(0x83).byte(0x7c);
+            : this.localGet(this.space.whole).i64const(HIGH_HALF).byte(0x83).byte(0x7c);
     }
 
     /**
@@ -794,7 +796,7 @@ export class Body {
             return this.i32const(16).byte(0x76).i32const(shift).byte(0x74);
         }
         // i64.const 16 - shift, i64.shr_u, i32.wrap_i64, i32.const mask, i32.and
-        return this.widenGuest().i64const(BigInt(16 - shift)).byte(0x88).byte(0xa7)
+        return this.widenGuest().i64const(shift === 2 ? 14n : 13n).byte(0x88).byte(0xa7)
             .i32const(this.space.frameMask).byte(0x71);
     }
 

@@ -421,6 +421,11 @@ function entryOf(e, local){
     return entryLow(e);
 }
 
+/** An 8-byte entry's delta: the entry less its bits. */
+const DELTA_MASK = BigInt(~FRAME_ENTRY_BITS);
+/** An i64's high half, as a mask. */
+const HIGH_HALF = -(1n << 32n);
+
 /**
  * The entry in `local` less its bits: the delta an access adds to its address - a
  * memory64's of the whole address, its high half still to add (`addHigh`).
@@ -430,7 +435,7 @@ function entryOf(e, local){
 function maskEntry(e, local){
     if (e.layout.entryBytes === 8)
     {
-        e.b.localGet(local).i64const(BigInt(~FRAME_ENTRY_BITS)).op(I64.and).localSet(local);
+        e.b.localGet(local).i64const(DELTA_MASK).op(I64.and).localSet(local);
         return;
     }
     e.b.localGet(local).i32const(~FRAME_ENTRY_BITS).op(I32.and).localSet(local);
@@ -453,7 +458,7 @@ function highHalf(e, whole){
         b.i64const(BigInt(Math.floor(whole / 2 ** 32) * 2 ** 32)).op(I64.add);
         return;
     }
-    b.localGet(/** @type {NonNullable<E['space']>} */ (e.space).whole).i64const(-(2n ** 32n))
+    b.localGet(/** @type {NonNullable<E['space']>} */ (e.space).whole).i64const(HIGH_HALF)
         .op(I64.and).op(I64.add);
 }
 
@@ -3275,7 +3280,7 @@ function frameSlot(e, whole){
     }
     if (e.space !== null && whole)
     {
-        e.b.localGet(e.space.whole).i64const(BigInt(16 - Math.log2(width))).op(I64.shrU)
+        e.b.localGet(e.space.whole).i64const(width === 8 ? 13n : 14n).op(I64.shrU)
             .op(I64.wrap).i32const(e.space.frameMask).op(I32.and);
         return;
     }
