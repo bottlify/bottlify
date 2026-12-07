@@ -39,7 +39,8 @@ flowchart TB
   later. Resource bytes ride in the same batch. For a Direct3D buffer that is what the program
   wrote between `Lock` and `Unlock`; for a texture, everything written up to the next call that
   may read it. Where the program's RAM lies in the run's memory (a process in a
-  space) and the memory layer holds pages, Direct3D 8 and 9 copy none of it: everything a call
+  space) and the memory layer holds pages, no root copies any of it (Direct3D 7 to 11, OpenGL):
+  the lending is made in the recording (`holdPages`), everything a call
   hands the graphics thread - an unlock's bytes, a dynamic buffer's pages a draw reads, a draw's
   vertices out of the program's memory, what the recorded device wrote - is lent where it lies
   (`remote/lending.js`, `remote/fence.js` `lendWhole`), the batch carrying its address, length

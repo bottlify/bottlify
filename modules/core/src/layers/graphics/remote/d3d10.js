@@ -73,8 +73,10 @@ export function answeredByRenderer10(target, name, args){
  *
  * @param {(options: import('../d3d10/device.js').DeviceOptions) => any} factory
  *     `createDirect3D10`
- * @param {import('../d3d10/device.js').DeviceOptions} options  what the factory would be
- *     given; its backend is not used
+ * @param {import('../d3d10/device.js').DeviceOptions & {
+ *     holdPages?: import('./fence.js').PageHold['hold'] }} options  what the factory would
+ *     be given; its backend is not used. `holdPages`, where the transport lends
+ *     (`createRecording`)
  * @param {import('./replay.js').Transport} transport
  * @returns {any}
  */
@@ -82,8 +84,9 @@ export function recordedDirect3D10(factory, options, transport){
     /** @type {ReturnType<typeof createRecording> | null} */
     let recording = null;
     const guest = options.guest;
+    const { holdPages, ...given } = options;
     const root = factory({
-        ...options,
+        ...given,
         backend: undefined,
         createSampler: undefined,
         createTexture: undefined,
@@ -120,6 +123,7 @@ export function recordedDirect3D10(factory, options, transport){
         // A device given no guest memory maps nothing there and reads none.
         guest: /** @type {import('../../../system/port.js').Port} */ (guest?.memory),
         watchWrites: guest?.watchWrites,
+        holdPages,
         transport,
         answered: answeredByRenderer10,
         answers: ANSWERS,
@@ -132,7 +136,8 @@ export function recordedDirect3D10(factory, options, transport){
  *
  * @param {(options: import('../d3d10/device.js').DeviceOptions) => any} factory
  * @param {import('../d3d10/device.js').DeviceOptions & { writeBack: (address: number,
- *     bytes: Uint8Array) => void, pointerSize?: 4 | 8 }} options  what the factory is given
+ *     bytes: Uint8Array) => void, pointerSize?: 4 | 8,
+ *     borrower?: import('./lending.js').Borrower }} options  what the factory is given
  *     but for guest memory, which is the mirror's: `writeBack` is where what the played
  *     device writes outside a call goes -- a staging resource read back, which the program
  *     waits for; `pointerSize`, the process's (`connect.js`)
@@ -162,5 +167,6 @@ export function playedDirect3D10(factory, options){
             memory: memory.guest,
             watchWrites: memory.watch,
         },
-    }), { write: options.writeBack, pointerSize: options.pointerSize });
+    }), { write: options.writeBack, pointerSize: options.pointerSize,
+        borrower: options.borrower });
 }

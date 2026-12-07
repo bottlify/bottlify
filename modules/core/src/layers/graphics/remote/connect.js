@@ -16,7 +16,7 @@
 import { createSender, sharedNow } from './channel.js';
 import { CALLS_BYTES, REPLIES_BYTES, placeRing } from './ring.js';
 import { mayWait } from '@bottlify/cellar';
-import { createLender, placeLending } from './lending.js';
+import { placeLending } from './lending.js';
 import { recordedDirect3D } from './direct3d.js';
 import { recordedDirect3D7 } from './d3d7.js';
 import { recordedOpengl } from './opengl.js';
@@ -472,8 +472,6 @@ export function connectGraphicsWorker(options){
             return null;
         }
     };
-    /** The OpenGL roots' lenders, closed with the connection. @type {{ close: () => void }[]} */
-    const lenders = [];
     /** Whether this thread may wait on the worker, which a lend's claim may have to. */
     let mayBlock = /** @type {boolean | null} */ (null);
     /** @type {{ texture: any, view: any, width: number, height: number, format: string } | null} */
@@ -639,9 +637,7 @@ export function connectGraphicsWorker(options){
             const table = framesAt?.() ?? -1;
             // What a Direct3D 8 or 9 unlock or an OpenGL read lets the worker read, lent
             // where it lies, placed in the run's memory beside the RAM it lends from.
-            const lending = memory && table >= 0 && holdPages
-                && (api === 'd3d8' || api === 'd3d9' || api === 'opengl')
-                && (mayBlock ??= mayWait())
+            const lending = memory && table >= 0 && holdPages && (mayBlock ??= mayWait())
                 ? lendingIn(run) : null;
             const plain = { ...plainOf(services), pointerSize };
             worker.postMessage({ type: 'root', id, api, options: plain, rings,
@@ -672,7 +668,7 @@ export function connectGraphicsWorker(options){
                     divergence, lost, failed,
                 },
                 gapMs: BATCH_GAP_MS,
-                lending: lending && api !== 'opengl'
+                lending: lending
                     ? { lending, identity: run.identity,
                         frames: table, ramAt: /** @type {Uint8Array} */ (memory).byteOffset }
                     : null,
@@ -695,23 +691,14 @@ export function connectGraphicsWorker(options){
             switch (api)
             {
                 case 'opengl':
-                {
-                    // Closed before the rings: the worker gives the lending back once they close.
-                    const lender = lending && createLender({ lending, frames: table,
-                        identity: run.identity,
-                        ramAt: /** @type {Uint8Array} */ (memory).byteOffset, lost: ()=>{} });
-                    if (lender)
-                    {
-                        lenders.push(lender);
-                    }
-                    // The page holds say a read not ended in time (`page-holds.js`).
-                    return recordedOpengl(factory, services, sender, lender && holdPages
-                        ? { lender, pages: { hold: holdPages } } : null);
-                }
+                    return recordedOpengl(factory, services, sender,
+                        lending ? holdPages : undefined);
                 case 'd3d7':
-                    return recordedDirect3D7(services.ddraw, services, sender);
+                    return recordedDirect3D7(services.ddraw,
+                        { ...services, holdPages: lending ? holdPages : undefined }, sender);
                 case 'd3d10':
-                    return recordedDirect3D10(factory, services, sender);
+                    return recordedDirect3D10(factory,
+                        { ...services, holdPages: lending ? holdPages : undefined }, sender);
                 default:
                     // Where the worker shares the guest's memory it writes the
                     // occlusion counts into the query blocks itself.
@@ -889,10 +876,6 @@ export function connectGraphicsWorker(options){
         },
         dispose(){
             leave();
-            for (const lender of lenders.splice(0))
-            {
-                lender.close();
-            }
             // Their rings closed, the worker's side of each root ends.
             for (const sender of senders)
             {

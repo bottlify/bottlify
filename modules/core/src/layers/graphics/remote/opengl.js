@@ -16,7 +16,6 @@
  */
 
 import { createRecording, playedOverMirror } from './replay.js';
-import { createLocker } from './fence.js';
 import { createPort, observed } from '../../../system/port.js';
 
 /** The calls whose answers only the renderer has: what it says of itself, and the pixels it drew. */
@@ -50,13 +49,11 @@ export const glReadsAs = name=>(
  *     `createOpenglRoot`
  * @param {import('../opengl/root.js').OpenglRootServices} services
  * @param {import('./replay.js').Transport} transport
- * @param {{ lender: import('./lending.js').Lender, pages: import('./fence.js').PageHold }
- *     | null} [lending]  where the played side reads the program's memory in place: the
- *     lender, and the memory layer's hold of pages from the program's writes. The texels
- *     a call reads are then lent rather than copied into the batch
+ * @param {import('./fence.js').PageHold['hold']} [holdPages]  where the transport lends:
+ *     what a call reads is lent where it lies (`createRecording`)
  * @returns {any}
  */
-export function recordedOpengl(factory, services, transport, lending = null){
+export function recordedOpengl(factory, services, transport, holdPages){
     /** @type {ReturnType<typeof createRecording> | null} */
     let recording = null;
     const { guest, allocate } = services;
@@ -96,7 +93,7 @@ export function recordedOpengl(factory, services, transport, lending = null){
         readsAs: glReadsAs,
         // Everything a call reads is lent and held, client arrays too: a store of the
         // program's into them before the worker read them waits for it, or stashes them.
-        locker: lending && createLocker(lending),
+        holdPages,
     });
     return recording.root;
 }

@@ -29,6 +29,7 @@ import { changedSpans, createCompared, pageMarksOf, writtenSpans }
 import { createDrawCheck } from './draw-check.js';
 import { createWriteStamps } from './write-stamps.js';
 import { createInPlace } from './in-place.js';
+import { createLocker } from './fence.js';
 import { createPort, writeMade } from '../../../system/port.js';
 import { wholeAddress } from '../../../system/address.js';
 import { buffersListed, watchingBuffers } from '../../../system/buffers.js';
@@ -468,9 +469,10 @@ const sharedNow = ()=>performance.timeOrigin + performance.now();
  * @param {(target: any, name: string, args: any[]) => void} [options.observe]
  *     told every call the recorded device has made, with its own objects, before
  *     `answered` is asked: what the call changed, for a question asked later
- * @param {import('./fence.js').Locker | null} [options.locker]  where the program's
- *     memory is shared with the played side: what a call reads is lent where it lies,
- *     its pages held from the program's writes until the played side has read it
+ * @param {import('./fence.js').PageHold['hold']} [options.holdPages]  where the transport
+ *     lends (`Transport.lender`): the memory layer's hold of pages from the program's
+ *     stores. Everything a call hands the played side is then lent where it lies and held
+ *     until the played side has read it
  * @returns {{ root: any, allocated: (address: number, bytes: number) => void,
  *     freed: (address: number) => void,
  *     writing: (address: number, length: number) => void,
@@ -502,8 +504,10 @@ const sharedNow = ()=>performance.timeOrigin + performance.now();
  */
 export function createRecording(options){
     const { root, guest, transport, answered = ()=>false, answers = new Set(),
-        observe = null, applyMoves = null, watchWrites = null, readsAs = null, locker = null } =
-        options;
+        observe = null, applyMoves = null, watchWrites = null, readsAs = null,
+        holdPages = null } = options;
+    const locker = transport.lender && holdPages
+        ? createLocker({ lender: transport.lender, pages: { hold: holdPages } }) : null;
     // Everything a call hands the played side is lent where it lies, its pages held, and
     // never copied into the batch: the played side reads the program's memory in place.
     const lendsAll = locker !== null;

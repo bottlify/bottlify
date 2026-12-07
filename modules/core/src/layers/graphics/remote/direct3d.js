@@ -13,7 +13,6 @@
 import { createRecording, playedOverMirror } from './replay.js';
 import { WAIT, createWriter } from './wire.js';
 import { createPort, observed } from '../../../system/port.js';
-import { createLocker } from './fence.js';
 
 /** D3DQUERYTYPE_EVENT. */
 const D3DQUERYTYPE_EVENT = 8;
@@ -154,13 +153,11 @@ export function recordedDirect3D(factory, services, transport){
         },
     });
     const targets = createTargetReads();
-    const lender = transport.lender ?? null;
 
     recording = createRecording({
         root: recorded,
         guest: memory,
-        locker: lender && services.holdPages
-            ? createLocker({ lender, pages: { hold: services.holdPages } }) : null,
+        holdPages: services.holdPages,
         watchWrites: services.watchWrites,
         checkDraws: services.checkDraws,
         transport,

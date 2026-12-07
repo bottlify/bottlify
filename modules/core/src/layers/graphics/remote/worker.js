@@ -754,6 +754,7 @@ export function serveGraphics(scope, deps){
                 backend,
                 createSampler: (/** @type {any} */ descriptor)=>device.createSampler(descriptor),
                 writeBack: wrote,
+                borrower: borrower ?? undefined,
                 frameQueued,
             });
         }
@@ -773,6 +774,7 @@ export function serveGraphics(scope, deps){
                 depthClipControl: options.depthClipControl === true
                     && device.features?.has?.('depth-clip-control') === true,
                 writeBack: wrote,
+                borrower: borrower ?? undefined,
                 divergence: (/** @type {string} */ name, /** @type {string} */ detail,
                     /** @type {'loss' | undefined} */ severity)=>
                     post({ type: 'divergence', api: name, detail, severity }),

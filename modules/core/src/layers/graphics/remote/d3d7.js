@@ -234,9 +234,10 @@ export function createStandIns(memory){
  *
  * @param {any} ddraw  the DirectDraw model root
  * @param {import('../d3d7/device.js').RenderServices & { guest:
- *     import('../../../system/port.js').Port }} services  what the device would be given;
- *     its backend is not used, and its presenter is told the addresses the
- *     played side draws into
+ *     import('../../../system/port.js').Port,
+ *     holdPages?: import('./fence.js').PageHold['hold'] }} services  what the device would
+ *     be given; its backend is not used, and its presenter is told the addresses the
+ *     played side draws into. `holdPages`, where the transport lends (`createRecording`)
  * @param {import('./replay.js').Transport} transport
  * @returns {any}
  */
@@ -256,6 +257,7 @@ export function recordedDirect3D7(ddraw, services, transport){
     recording = createRecording({
         root,
         guest,
+        holdPages: services.holdPages,
         transport,
         answered: (_, name)=>ANSWERED.has(name),
         answers: ANSWERED,
@@ -592,7 +594,8 @@ export function recordedDirect3D7(ddraw, services, transport){
  * and a guest memory of only the bytes it was sent.
  *
  * @param {import('../d3d7/device.js').RenderServices & { pointerSize?: 4 | 8,
- *     writeBack: (address: number, bytes: Uint8Array) => void }} services
+ *     writeBack: (address: number, bytes: Uint8Array) => void,
+ *     borrower?: import('./lending.js').Borrower }} services
  *     what the device is given but for memory, which is the mirror's: `writeBack` is where
  *     pixels read back go;
  *     `pointerSize`, the process's (`connect.js`)
@@ -615,5 +618,6 @@ export function playedDirect3D7(services){
         guest: memory.guest,
         watchWrites: memory.watch,
         presenter: undefined,
-    }, createStandIns(memory)), { write: services.writeBack, pointerSize: services.pointerSize });
+    }, createStandIns(memory)), { write: services.writeBack, pointerSize: services.pointerSize,
+        borrower: services.borrower });
 }

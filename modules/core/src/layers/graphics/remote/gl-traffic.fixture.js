@@ -21,7 +21,7 @@ import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { createReceiver, createSender } from './channel.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
 import { playedOpengl, recordedOpengl } from './opengl.js';
-import { createBorrower, createLender } from './lending.js';
+import { createBorrower } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
 import { createPageHolds } from '../../memory/internal/page-holds.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
@@ -89,8 +89,8 @@ export async function glTraffic(options = {}){
     const queued = [];
     /** @type {any} */
     let playedSide = null;
-    const lender = over && createLender({ lending: over.lending, identity: over.run.identity,
-        ramAt: bytes.byteOffset, ramBytes: bytes.length, lost: detail=>assert.fail(detail) });
+    const lent = over && { lending: over.lending, identity: over.run.identity,
+        ramAt: bytes.byteOffset, ramBytes: bytes.length };
     const borrower = over && createBorrower(over.lending, over.placed, over.borrowing);
     // The memory layer's holds, over no processor: the program's writes below wait on them.
     const holds = createPageHolds({ close: ()=>true, open: ()=>{},
@@ -130,16 +130,15 @@ export async function glTraffic(options = {}){
                 writeBack: services.guest.setBytes,
                 borrower: borrower ?? undefined });
             const receiver = createReceiver({ played: /** @type {any} */ (played), rings });
-            const made = createSender({ rings });
+            const made = createSender({ rings, lending: lent,
+                on: { divergence: (_, detail)=>assert.fail(detail) } });
             sender = made;
             ends.push(()=>{
-                lender?.close();
                 made.close();
                 receiver.close();
                 borrower?.close();
             });
-            return recordedOpengl(factory, services, made, lender ? { lender, pages: holds }
-                : null);
+            return recordedOpengl(factory, services, made, lent ? holds.hold : undefined);
         } : undefined,
     });
     const table = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (

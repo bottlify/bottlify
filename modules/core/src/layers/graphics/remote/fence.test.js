@@ -62,9 +62,8 @@ async function harness({ lend = true, holdsWait = true } = {}){
         },
         lost: detail=>losses.push(detail),
     });
-    const lender = lend ? createLender({ lending, identity: run.identity,
-        ramAt: bytes.byteOffset, ramBytes: bytes.length,
-        lost: ()=>{} }) : null;
+    const lent = lend ? { lending, identity: run.identity, ramAt: bytes.byteOffset,
+        ramBytes: bytes.length } : null;
     const borrower = lend ? createBorrower(lending, placed, borrowing) : null;
     /** @type {ReturnType<typeof createReceiver> | null} */
     let receiver = null;
@@ -92,9 +91,9 @@ async function harness({ lend = true, holdsWait = true } = {}){
                 writeBack: services.guest.setBytes,
                 borrower: borrower ?? undefined });
             receiver = createReceiver({ played: /** @type {any} */ (played), rings, serve: false });
-            sender = createSender({ rings });
-            return recordedOpengl(factory, services, /** @type {any} */ (sender), lender ? {
-                lender, pages: holdsWait ? holds : { hold: ()=>true } } : null);
+            sender = createSender({ rings, lending: lent });
+            return recordedOpengl(factory, services, /** @type {any} */ (sender),
+                lent ? (holdsWait ? holds.hold : ()=>true) : undefined);
         },
     });
     const table = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (
@@ -129,7 +128,6 @@ async function harness({ lend = true, holdsWait = true } = {}){
         readsBy: ()=>/** @type {any} */ (sender).readsBy(),
         close(){
             gl('wglMakeCurrent', 0, 0);
-            lender?.close();
             /** @type {any} */ (sender).close();
             /** @type {any} */ (receiver).close();
             borrower?.close();
