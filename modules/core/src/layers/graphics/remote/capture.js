@@ -29,6 +29,7 @@
  */
 
 import { WAIT, createReader } from './wire.js';
+import { utf8 } from '../../../system/text.js';
 
 export const CAPTURE = Object.freeze({ OPEN: 1, ROOT: 2, CALLS: 3, CLOSE: 4, MARK: 5 });
 
@@ -62,7 +63,7 @@ const zeroMemory = parts=>{
 };
 
 /** @param {unknown} value @returns {Uint8Array} */
-const jsonBytes = value=>new TextEncoder().encode(JSON.stringify(value ?? null,
+const jsonBytes = value=>utf8.encode(JSON.stringify(value ?? null,
     (_, one)=>(typeof one === 'function' || typeof one === 'bigint' ? undefined : one)));
 
 /**

@@ -298,11 +298,6 @@
     "repeating": 1,
     "reason": "per JSON record replayed from a capture stream"
    },
-   "new TextEncoder": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per capture record written: encoder made each time"
-   },
    "new TextDecoder": {
     "count": 1,
     "repeating": 0,
@@ -349,18 +344,6 @@
     "count": 1,
     "repeating": 0,
     "reason": "once per SPIR-V module parse"
-   }
-  },
-  "core/src/layers/graphics/vulkan/structs.js": {
-   "new TextEncoder": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per writeFixedString: Vulkan enumerate and query calls"
-   },
-   "new TextDecoder": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per readString: Vulkan calls that take names"
    }
   },
   "core/src/layers/graphics/webgpu/internal/profiler.js": {
@@ -543,20 +526,6 @@
     "count": 1,
     "repeating": 0,
     "reason": "once per code page, then cached"
-   }
-  },
-  "core/src/layers/win32/msvcrt/msvcp60-streams.js": {
-   "new TextEncoder": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per locale::name call: encoder made each call"
-   }
-  },
-  "core/src/layers/win32/msvcrt/msvcp60.js": {
-   "new TextEncoder": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "raising a C++ std exception (an error path)"
    }
   },
   "core/src/layers/win32/ole32/functions.js": {

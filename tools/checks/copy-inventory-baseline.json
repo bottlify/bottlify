@@ -421,8 +421,7 @@
   },
   "src/layers/graphics/d3d10/effect-object.js": {
    "block into block (.set)": 4,
-   "block copied (.slice)": 2,
-   "cloned (structuredClone)": 1
+   "block copied (.slice)": 2
   },
   "src/layers/graphics/seam/d3d10-effect.js": {
    "host -> guest (writeMemory)": 3,
@@ -828,12 +827,6 @@
    "guest -> host (readMemory)": 1,
    "host -> guest (writeMemory)": 2
   },
-  "src/layers/win32/gdiplus/brush.js": {
-   "cloned (structuredClone)": 2
-  },
-  "src/layers/win32/gdiplus/pen.js": {
-   "cloned (structuredClone)": 2
-  },
   "src/layers/win32/gdiplus/pathiterator.js": {
    "host -> guest (writeMemory)": 2
   },
@@ -1220,9 +1213,6 @@
    "guest -> host (readMemory)": 1,
    "block copied (.slice)": 1,
    "guest -> host, then copied again": 1
-  },
-  "src/layers/win32/libcef/command-line.js": {
-   "cloned (structuredClone)": 1
   },
   "src/layers/win32/libcef/functions.js": {
    "host -> guest (writeMemory)": 1

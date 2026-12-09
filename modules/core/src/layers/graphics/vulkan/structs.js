@@ -33,6 +33,7 @@
 import { layoutOf, struct, union } from '../../../system/layout.js';
 import { readToTerminator } from '../../win32/common/scan-windows.js';
 import { wholeAddress } from '../../../system/address.js';
+import { utf8 } from '../../../system/text.js';
 
 /** @typedef {import('../../../system/layout.js').Declared} Declared */
 
@@ -433,7 +434,7 @@ export function utf8Name(guest, address, max = 256){
     {
         return '';
     }
-    return new TextDecoder().decode(readToTerminator(guest, address, 1, max).bytes);
+    return utf8.decode(readToTerminator(guest, address, 1, max).bytes);
 }
 
 /**
@@ -445,7 +446,7 @@ export function utf8Name(guest, address, max = 256){
  */
 export function writeFixedString(guest, address, value, width){
     const field = new Uint8Array(width);
-    field.set(new TextEncoder().encode(value).subarray(0, width - 1));
+    field.set(utf8.encode(value).subarray(0, width - 1));
     guest.setBytes(wholeAddress(address), field);
 }
 

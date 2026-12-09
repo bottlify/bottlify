@@ -39,6 +39,7 @@
  */
 
 import { createStreams } from './msvcp60-streams.js';
+import { utf8 } from '../../../system/text.js';
 
 /** No string can be longer: max_size(), the allocator's count less the two extra elements. */
 const npos = 0xffffffff;
@@ -195,7 +196,7 @@ export function createMsvcp60Functions(crt, host){
     const raise = (name, message)=>{
         const members = narrowOf();
         const object = allocate(ERROR_SIZE);
-        const text = new TextEncoder().encode(message);
+        const text = utf8.encode(message);
         const scratch = allocate(STRING_SIZE);
         members.tidy(scratch);
         members.assignElements(scratch, text);
