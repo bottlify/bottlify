@@ -5,7 +5,7 @@
  */
 
 import { bufferPort } from '../../../system/port.js';
-import { parsePe, readImports, relocateImage, spaceOf } from './pe.js';
+import { DIR_BASERELOC, parsePe, readImports, relocateImage, spaceOf } from './pe.js';
 
 /**
  * Turning a parsed PE into a laid-out image, where it is mapped: zeroed,
@@ -265,6 +265,177 @@ function layOut(file, base, { wide = false, bits, place = hostBytes } = {}){
         at,
         size,
     };
+}
+
+/**
+ * A file read by offset: `read` fills `into` with its bytes at `offset`, zeros
+ * past its end.
+ *
+ * @typedef {{ length: number, read: (offset: number, into: Uint8Array) => void }} FileReader
+ */
+
+/** A file in bytes of the host's own, read by offset. @param {Uint8Array} file @returns {FileReader} */
+export const bytesReader = file=>({
+    length: file.length,
+    read: (offset, into)=>{
+        const piece = file.subarray(Math.min(offset, file.length), offset + into.length);
+        into.set(piece);
+        into.fill(0, piece.length);
+    },
+});
+
+/**
+ * Any range of an image as `layOut` maps it at `base`, read from its file by
+ * offset: what a frame backed by the file is filled with (Cellar's
+ * `FrameSource.fill`). Each range is made alone, in any order, with the
+ * fixups that touch it applied - one that crosses the range's edge reads the
+ * rest of its value from the file - as Windows relocates an image page by page
+ * when it is read in. The relocation blocks are indexed once, here; nothing
+ * else of the file is kept.
+ *
+ * @param {FileReader} file @param {import('./pe.js').PeImage} image @param {number} base
+ * @returns {(rva: number, out: Uint8Array) => void}
+ */
+export function imageRanges(file, image, base){
+    refuseMalformed(image);
+    const size = image.sizeOfImage;
+    const flat = image.sectionAlignment < PAGE;
+    /** [rva, file offset, length] of each run of file bytes, in the order `layOut` writes them. */
+    const runs = [[0, 0, Math.min(flat ? size : image.sizeOfHeaders, file.length)]];
+    for (const section of image.sections)
+    {
+        if (section.rawSize === 0 || section.rawOffset === 0)
+        {
+            continue;
+        }
+        const stored = Math.max(0, Math.min(section.rawSize, file.length - section.rawOffset));
+        const extent = align(section.virtualSize || section.rawSize,
+            image.sectionAlignment || PAGE);
+        runs.push([section.virtualAddress, section.rawOffset,
+            Math.max(0, Math.min(stored, extent, size - section.virtualAddress))]);
+    }
+    /** @param {number} rva @param {Uint8Array} out */
+    const unrelocated = (rva, out)=>{
+        out.fill(0);
+        for (const [at, offset, length] of runs)
+        {
+            const from = Math.max(rva, at);
+            const to = Math.min(rva + out.length, at + length, size);
+            if (from < to)
+            {
+                file.read(offset + from - at, out.subarray(from - rva, to - rva));
+            }
+        }
+    };
+    const delta = base - image.imageBase;
+    const blocks = delta === 0 ? [] : relocationBlocks(image, unrelocated);
+    return (rva, out)=>{
+        unrelocated(rva, out);
+        if (delta === 0)
+        {
+            return;
+        }
+        const end = rva + out.length;
+        /** @param {number} at @param {number} width @param {(value: bigint) => bigint} change */
+        const fix = (at, width, change)=>{
+            if (at >= end || at + width <= rva)
+            {
+                return;
+            }
+            const value = new Uint8Array(8);
+            unrelocated(at, value.subarray(0, width));
+            for (let k = Math.max(at, rva); k < Math.min(at + width, end); k++)
+            {
+                value[k - at] = out[k - rva];
+            }
+            const view = new DataView(value.buffer);
+            view.setBigUint64(0, change(view.getBigUint64(0, true)), true);
+            for (let k = Math.max(at, rva); k < Math.min(at + width, end); k++)
+            {
+                out[k - rva] = value[k - at];
+            }
+        };
+        const step = BigInt(delta);
+        for (const [pageRva, entries] of blocks)
+        {
+            if (pageRva >= end || pageRva + PAGE + 8 <= rva)
+            {
+                continue;
+            }
+            const read = new Uint8Array(entries[1]);
+            unrelocated(entries[0], read);
+            for (let k = 0; k + 1 < read.length; k += 2)
+            {
+                const entry = read[k] | read[k + 1] << 8;
+                const type = entry >> 12;
+                const at = pageRva + (entry & 0x0fff);
+                if (type === 3)
+                {
+                    fix(at, 4, value=>BigInt.asUintN(32, value + step));
+                }
+                else if (type === 10)
+                {
+                    fix(at, 8, value=>BigInt.asUintN(64, value + step));
+                }
+            }
+        }
+        // The header's ImageBase made `base`, as `relocateImage` leaves a moved image.
+        const head = new Uint8Array(4);
+        unrelocated(0x3c, head);
+        const optional = new DataView(head.buffer).getUint32(0, true) + 24;
+        if (size >= 0x40 && optional + 32 <= size)
+        {
+            fix(optional + (image.bits === 64 ? 24 : 28), image.bits === 64 ? 8 : 4,
+                ()=>BigInt(base));
+        }
+    };
+}
+
+/**
+ * The relocation blocks of an image to be moved, each [page RVA, [entries' RVA,
+ * their length]], checked whole as `applyRelocations` checks them.
+ *
+ * @param {import('./pe.js').PeImage} image
+ * @param {(rva: number, out: Uint8Array) => void} read  the image unrelocated
+ * @returns {[number, [number, number]][]}
+ */
+function relocationBlocks(image, read){
+    const directory = image.directories[DIR_BASERELOC];
+    if (!directory || directory.size === 0)
+    {
+        if (image.relocatable || image.relocsStripped === false)
+        {
+            return [];
+        }
+        throw new Error('image has no relocation directory and cannot be loaded away from its'
+            + ' ImageBase');
+    }
+    /** @type {[number, [number, number]][]} */
+    const blocks = [];
+    const head = new Uint8Array(8);
+    const view = new DataView(head.buffer);
+    for (let block = directory.address; block < directory.address + directory.size;)
+    {
+        read(block, head);
+        const [pageRva, blockSize] = [view.getUint32(0, true), view.getUint32(4, true)];
+        if (blockSize === 0)
+        {
+            break;
+        }
+        const entries = new Uint8Array(Math.max(0, blockSize - 8));
+        read(block + 8, entries);
+        for (let k = 0; k + 1 < entries.length; k += 2)
+        {
+            const type = entries[k + 1] >> 4;
+            if (type !== 0 && type !== 3 && type !== 10)
+            {
+                throw new Error(`unsupported relocation type ${type}`);
+            }
+        }
+        blocks.push([pageRva, [block + 8, entries.length]]);
+        block += blockSize;
+    }
+    return blocks;
 }
 
 /**
