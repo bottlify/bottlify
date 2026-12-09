@@ -5,22 +5,11 @@
  */
 
 /**
- * The program's memory as a played device reads it where guest memory is
- * shared: the RAM itself, through the frame table, never a copy. What a call
- * was lent (`lending.js`) it reads where the lend says - in place, or in the
- * stash where the program claimed it first - until the call is played; the
- * recording held its pages from the program's stores meanwhile
- * (`fence.js`), so the RAM under a lend is as it was at the lend.
- *
- * What an unlock lent ahead of the call that reads it waits, not begun, until a
- * read reaches it: begun then, read for that call, and done once it is played. A
- * claim before finds it not begun and stashes it; a lend of the same range after
- * it supersedes it, which is done unread.
- *
- * Its watch answers the pages a call was lent or the device wrote
- * (`write-stamps.js`): what a dynamic buffer's upload takes, no comparison.
- *
- * It is guest memory to the port (`system/port.js` PortMemory).
+ * The program's memory as a played device reads it: the RAM in place, through the
+ * frame table, never a copy. A lend (`lending.js`) is read where it says - in place,
+ * or in the stash where the program claimed it first - begun when a read reaches it,
+ * done once its call is played; the pages stay held meanwhile (`fence.js`). Its
+ * watch answers the pages lent or written (`write-stamps.js`). A PortMemory.
  */
 
 import { wholeAddress } from '../../../system/address.js';

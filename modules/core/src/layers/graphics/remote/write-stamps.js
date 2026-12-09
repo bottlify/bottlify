@@ -5,18 +5,11 @@
  */
 
 /**
- * Which 4 KiB pages of the program's memory a played device was handed as
- * written, and when: what its watch (`watchWrites`) answers, as the engine's
- * write watch does for guest memory, so a dynamic buffer's upload is those
- * pages, not a comparison. Counts only, no bytes.
- *
- * Kept by MiB: each of its 4 KiB pages' last write, numbered from 1, and from
- * `LATEST` on each of its 64 KiB pages' latest, so a watch looks at a 64 KiB
- * page's sixteen only when that has moved since it last looked at all of
- * them. A draw reaches hundreds of a buffer's pages, nearly always none of
- * them written since the draw before. By MiB rather than one array over the
- * address space, which a 64-bit process's memory past 4 GiB would make most
- * of it.
+ * Which 4 KiB pages of the program's memory a played device was handed as written,
+ * and when (`watchWrites`), so a dynamic buffer uploads those pages, not a diff.
+ * Kept by MiB: each 4 KiB page's last write and each 64 KiB page's latest, so a
+ * watch skips sixteen pages unwritten since it last looked; by MiB, as one array
+ * over a 64-bit space would be mostly empty.
  */
 
 import { wholeAddress } from '../../../system/address.js';
