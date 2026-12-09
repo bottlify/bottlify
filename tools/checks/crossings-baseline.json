@@ -292,20 +292,6 @@
     "reason": "once per program compile: binding slot key"
    }
   },
-  "core/src/layers/graphics/opengl/context-lighting.js": {
-   "structuredClone": {
-    "count": 3,
-    "repeating": 3,
-    "reason": "per glPushAttrib: lighting, materials, clip planes saved"
-   }
-  },
-  "core/src/layers/graphics/opengl/context-textures.js": {
-   "structuredClone": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per glPushAttrib/glPushClientAttrib: texture units' env saved"
-   }
-  },
   "core/src/layers/graphics/opengl/glsl-preprocess.js": {
    "JSON.stringify": {
     "count": 2,
@@ -439,6 +425,11 @@
     "count": 1,
     "repeating": 0,
     "reason": "registry hive loaded from a file"
+   },
+   "new TextDecoder": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "one streaming decoder per registry hive loaded (RegLoadKey)"
    }
   },
   "core/src/layers/win32/d3dx9/compile-cache.js": {
@@ -746,11 +737,6 @@
     "count": 1,
     "repeating": 0,
     "reason": "once per region packed for the cache"
-   },
-   "new TextDecoder": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "once per region unpacked from the cache"
    }
   },
   "cork/src/runtime/emit-built.js": {
@@ -775,18 +761,25 @@
     "count": 1,
     "repeating": 0,
     "reason": "module top level, made once"
-   },
-   "new TextDecoder": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "module top level, made once"
    }
   },
   "cork/src/runtime/publish.js": {
    "JSON.stringify": {
-    "count": 2,
+    "count": 3,
     "repeating": 0,
-    "reason": "region labels once per compile published, compared on relink"
+    "reason": "a region's labels and plan summary once per compile published, its labels compared on relink"
+   },
+   "JSON.parse": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "a relinked region's plan summary read back once per relink"
+   }
+  },
+  "cork/src/runtime/text.js": {
+   "new TextDecoder": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "the one decoder of the translator, made at load"
    }
   },
   "cork/src/runtime/translator.js": {
