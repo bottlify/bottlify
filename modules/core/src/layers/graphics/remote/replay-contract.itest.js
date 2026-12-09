@@ -42,6 +42,7 @@ import { createReceiver, createSender } from './channel.js';
 import { carriedTo } from './ring-fixtures.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
 import { sharedGuest } from './lending.fixture.js';
+import { whileWaiting } from '@bottlify/cellar';
 import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3DUSAGE, D3D_OK } from '../d3d9/constants.js';
 import {
     D3DCLEAR, D3DFMT_INDEX, D3DLOCK, D3DPT, D3DRS, D3DTS, D3DTSS,
@@ -236,6 +237,8 @@ async function rig(version, way, caps = {}){
     let settle = async()=>{};
     /** Plays what is held, for an answer the program waits on. */
     let release = ()=>{};
+    /** Plays what was sent, on this thread: what a fence waits on (`whileWaiting`). */
+    let meanwhile = ()=>{};
     let close = ()=>{};
     /** The calls the played device was given, as text, since the last look. @type {string[]} */
     const given = [];
@@ -293,6 +296,7 @@ async function rig(version, way, caps = {}){
                 lending: over?.lent,
             });
             const { sender, receiver, pump } = carried;
+            meanwhile = pump;
             counted = ()=>receiver.counted();
             toSender = message=>receiver.post(message);
             release = ()=>{
@@ -325,6 +329,9 @@ async function rig(version, way, caps = {}){
                 lending: over?.lent,
             });
             const receiver = createReceiver({ played, rings });
+            meanwhile = ()=>{
+                receiver.take();
+            };
             counted = ()=>receiver.counted();
             toSender = message=>receiver.post(message);
             // A small ring's records wait for room a turn at a time.
@@ -352,7 +359,8 @@ async function rig(version, way, caps = {}){
             d3d = recordedDirect3D(factory, { ...deviceRooms(), ...services, holdPages }, sender);
         }
     }
-    return { version, way, d3d, gpu, memory, settle, release, close, lent, given, losses };
+    return { version, way, d3d, gpu, memory, settle, release, meanwhile, close, lent, given,
+        losses };
 }
 
 /**
@@ -2443,34 +2451,52 @@ test('the played Direct3D 9 root reads what was unlocked only through the run\'s
     }
 });
 
-test('a range that cannot be lent is said as a loss', async()=>{
-    for (const way of ['held', 'ring'])
-    {
-        const run = runner(await rig(9, way));
+test('a range that cannot be lent is read before the call that reads it returns: the'
+    + ' program\'s next write over it is not what the played side draws', async()=>{
+    await same(9, async run=>{
+        const { device, indices } = await device9(run);
+        // The memory layer can hold no page from here on, so nothing is lent.
+        if (run.on.memory.holds)
+        {
+            /** @type {any} */ (run.on.memory.holds).hold = ()=>false;
+        }
+        // The played side plays while the program's thread waits, as its own thread would.
+        whileWaiting(run.on.meanwhile);
         try
         {
-            const { device } = await device9(run);
-            // The memory layer can hold no page from here on.
-            /** @type {any} */ (run.on.memory.holds).hold = ()=>false;
-            await makeTexture(run, device, 'refused', { levels: 1, seed: 4 });
+            const tex = await makeTexture(run, device, 'refused', { levels: 1, seed: 4 });
             /** @type {{ buffer?: any }} */
             const made = {};
             await run.call('CreateVertexBuffer refused', ()=>device.CreateVertexBuffer(4 * STRIDE,
                 0, FVF_LIT, D3DPOOL.MANAGED, made), [made]);
             /** @type {{ pBits?: number }} */
             const locked = {};
-            await run.call('Lock refused', ()=>made.buffer.Lock(0, 0, locked, 0), [locked]);
-            writeVertices(run, /** @type {number} */ (locked.pBits), 3);
-            await run.call('Unlock refused', ()=>made.buffer.Unlock());
+            await run.call('SetFVF', ()=>device.SetFVF(FVF_LIT));
+            await run.call('SetRenderState LIGHTING', ()=>device.SetRenderState(D3DRS.LIGHTING, 0));
+            await run.call('SetIndices', ()=>device.SetIndices(indices));
+            await run.call('SetStreamSource', ()=>device.SetStreamSource(0, made.buffer, 0,
+                STRIDE));
+            await run.call('BeginScene', ()=>device.BeginScene());
+            await run.call('Clear', ()=>device.Clear(0, null, D3DCLEAR.TARGET | D3DCLEAR.ZBUFFER,
+                0xff000010, 1, 0));
+            for (const seed of [3, 9])
+            {
+                await run.call(`Lock ${seed}`, ()=>made.buffer.Lock(0, 0, locked, 0), [locked]);
+                writeVertices(run, /** @type {number} */ (locked.pBits), seed);
+                await run.call(`Unlock ${seed}`, ()=>made.buffer.Unlock());
+                await drawQuad9(run, device, `${seed}`, tex, seed);
+            }
+            await run.call('EndScene', ()=>device.EndScene());
+            await run.call('Present', ()=>device.Present());
+            await run.call('idle', ()=>device.idle());
             await run.look('frame');
-            assert.ok(run.on.losses.some(detail=>/could not be lent/.test(detail)),
-                `${way}: the refusal said: ${run.on.losses.join('; ')}`);
+            assert.deepEqual(run.on.losses, [], `${run.on.way}: nothing lost`);
         }
         finally
         {
-            run.on.close();
+            whileWaiting(null);
         }
-    }
+    }, ['held', 'ring']);
 });
 
 test('Direct3D 8: buffers and textures locked every way, drawn, play what the device drew'

@@ -24,6 +24,7 @@
  *                      waits for before it reads on
  * Receiver to sender, each a value (`KIND.VALUE`):
  *                      { type: 'answer', serial, answer, outs, counts? }
+ *                      { type: 'fenced', serial }      every record before a FENCE played
  *                      { type: 'presented', count, times?, phases?, figures? }
  *                                                      a present played: the frames' times
  *                                                      (`WorkerFrameTimes`), where the thread's
@@ -43,7 +44,7 @@
  *                      { type: 'failed', message }     a call could not be played
  */
 
-import { WAIT, createReader, createSite } from './wire.js';
+import { OP, WAIT, createReader, createSite } from './wire.js';
 import { createLender } from './lending.js';
 import { KIND, openRingIn, openRingOut } from './ring.js';
 
@@ -75,6 +76,9 @@ const OCCLUSION_TRACED = 64;
 
 /** The least time between batches sent early for what they lend. */
 const LENT_GAP_MS = 0.25;
+
+/** How long a fence waits for the played side: a claim's limit (`openLender`). */
+const FENCE_MS = 10_000;
 
 /**
  * Where the played side's thread spent its time, cumulative since it started:
@@ -262,6 +266,9 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         }
     };
     let serial = 0;
+    /** The fences sent, and the last the played side reached. */
+    let fences = 0;
+    let fenced = 0;
     /** @type {Map<number, (reply: any, parts?: { queued?: number, held?: number, back?: number }) => void>} */
     const waiting = new Map();
     let presents = 0;
@@ -409,6 +416,9 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                     back: typeof message.at === 'number' ? shared() - message.at : undefined });
                 break;
             }
+            case 'fenced':
+                fenced = Math.max(fenced, message.serial);
+                break;
             case 'diagnostics':
                 diagnostics = message.diagnostics;
                 phases = message.phases ?? null;
@@ -559,6 +569,36 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
 
         recorded: soon,
 
+        /**
+         * Returns once the played side has played everything recorded so far, so
+         * what a call could not lend it has read: the batch sent, its answer waited
+         * for on this thread, a loss said past `FENCE_MS`. Never inside a record.
+         */
+        fence(){
+            const number = ++fences;
+            writer.u8(OP.FENCE);
+            writer.u32(number);
+            flush();
+            const deadline = now() + FENCE_MS;
+            for (;;)
+            {
+                const seen = back.seen();
+                back.drain();
+                if (fenced >= number || failure || ended)
+                {
+                    return;
+                }
+                const left = deadline - now();
+                if (left <= 0 || back.wait(seen, left) === 'closed')
+                {
+                    on.divergence?.('graphics', 'a call waited for the graphics worker to read'
+                        + ' what it could not lend, and it did not: the program goes on over'
+                        + ' bytes it may not have read', 'loss');
+                    return;
+                }
+            }
+        },
+
         /** @param {(counts: import('./replay.js').OcclusionCount[]) => void} listener */
         hearCounts(listener){
             countListeners.push(listener);
@@ -649,9 +689,6 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         lent(of, bytes){
             lentBy[of] = (lentBy[of] ?? 0) + bytes;
         },
-
-        /** @param {string} detail  what could not be lent, said as a loss */
-        lost: detail=>on.divergence?.('graphics', detail, 'loss'),
 
         /** The bytes lent, by what they were lent for. */
         lentBy: ()=>({ ...lentBy }),
@@ -910,6 +947,11 @@ export function createReceiver({ played, rings, serve = true, seen = ()=>{}, mar
         try
         {
             const swept = played.read(buffer, call=>{
+                if (call.op === OP.FENCE)
+                {
+                    post({ type: 'fenced', serial: call.serial });
+                    return;
+                }
                 // A call the caller waits for may be answered later, filling
                 // its arguments then: they must outlive the batch's bytes.
                 if (call.wait !== WAIT.NONE && call.a && buffer === rings.calls.data.buffer)

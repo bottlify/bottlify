@@ -49,7 +49,8 @@ flowchart TB
   read for that call; an unlock's, made ahead of the call that reads it, waits unbegun until a
   read reaches it, so a store before that stashes it, and a later lend of the same range
   supersedes it. A range that cannot be lent (no slot or stash room, pages that cannot be held)
-  is a loss, said, and copied nowhere. The lending is Cellar's (`openLender`, `openBorrower`), placed in the run's
+  is copied nowhere: the call that reads it is fenced - its batch sent, and the program's thread
+  waits until the worker has played it (`fence`, a `FENCE` record answered `fenced`). The lending is Cellar's (`openLender`, `openBorrower`), placed in the run's
   memory beside the RAM (`run.place`) and given back when the root ends; a claim stashes a lend
   the worker has not begun, waits out one it is reading, and does nothing for one it has read.
   OpenGL reads the program's memory at

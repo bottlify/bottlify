@@ -379,6 +379,9 @@ function visit(value, bind){
  *     writes: what it gives back is a waited call's `PlayedAnswer` (or a
  *     promise of one), and for a paced call a promise when the caller is held
  * @property {() => void} recorded  a record that is not a call was written
+ * @property {() => void} fence  returns once the played side has played every record so
+ *     far: a call that could not lend what it hands over waits on it before the program
+ *     goes on, as GL's calls take their data at the call
  * @property {() => void} [flush]  what is recorded handed to the played side now
  * @property {(of: string, bytes: number) => void} [lent]  bytes of guest memory a call
  *     reads lent where they lie rather than copied (`fence.js`), by what it read them for
@@ -402,8 +405,6 @@ function visit(value, bind){
  * @property {import('./lending.js').Lender | null} [lender]
  *     what lends where the played side reads guest memory in place: everything a
  *     call hands over (`createRecording` refuses a transport without one)
- * @property {(detail: string) => void} [lost]  something the played side was to read
- *     could not be lent: not copied instead, a loss said
  * @property {(figures: () => import('./draw-check.js').DrawCheckFigures) => void} [checking]
  *     with `checkDraws`, where the recording's draw check is read for a report
  */
@@ -501,7 +502,7 @@ export function createRecording(options){
     const locker = createLocker({ lender: transport.lender, pages: { hold: holdPages } });
     /**
      * Ranges a call hands the played side, lent and held where they lie; one
-     * that cannot be is a loss (`refused`).
+     * that cannot be fences the call (`refused`).
      *
      * @param {{ address: number, bytes: Uint8Array }[]} ranges
      * @param {{ address: number, length: number, slot: number }[]} into
@@ -520,7 +521,7 @@ export function createRecording(options){
             }
             else
             {
-                refused(range.address, range.bytes.length, kind);
+                refused();
             }
         }
         if (bytes > 0)
@@ -529,15 +530,28 @@ export function createRecording(options){
         }
     };
     /**
-     * A range that could not be lent - no slot or stash room, pages that cannot
-     * be held: the played side reads it as it is when it plays, unguarded, and
-     * that is said as a loss rather than copied.
-     *
-     * @param {number} address @param {number} length @param {string} kind
+     * A range that could not be lent - no slot or stash room, pages that cannot be
+     * held: the played side reads it in place, and the call that reads it returns
+     * once it has (`fenced`), no copy made.
      */
-    const refused = (address, length, kind)=>{
-        transport.lost?.(`${kind}: ${length} bytes at 0x${address.toString(16)} could not be`
-            + ' lent: the played side reads them as they are when it plays');
+    let fenceDue = false;
+    const refused = ()=>{
+        fenceDue = true;
+    };
+    /**
+     * A record's end (`Transport.called`), fenced where a range it reads could not
+     * be lent.
+     *
+     * @param {number} wait @param {string} name
+     */
+    const called = (wait, name)=>{
+        const answer = transport.called(wait, name);
+        if (fenceDue)
+        {
+            fenceDue = false;
+            transport.fence();
+        }
+        return answer;
     };
     /**
      * A range the program's memory holds that the played side reads after no
@@ -550,6 +564,15 @@ export function createRecording(options){
         /** @type {{ address: number, length: number, slot: number }[]} */
         const lent = [];
         lendHeld([{ address, bytes: guest.view(address, length) }], lent, kind);
+        if (lent.length === 0)
+        {
+            // No record is open here: the played side catches up, which frees the
+            // stash and slots it read, and the range is lent again. Refused still
+            // (past the stash, pages that cannot be held), the next call fences.
+            fenceDue = false;
+            transport.fence();
+            lendHeld([{ address, bytes: guest.view(address, length) }], lent, kind);
+        }
         if (lent.length === 0)
         {
             return;
@@ -594,7 +617,7 @@ export function createRecording(options){
     const unanswered = new Set();
     /** @param {string} name */
     const ask = name=>{
-        const reply = transport.called(WAIT.ANSWER, name);
+        const reply = called(WAIT.ANSWER, name);
         if (reply instanceof Promise)
         {
             unanswered.add(reply);
@@ -1041,7 +1064,7 @@ export function createRecording(options){
             }
             else
             {
-                refused(address, extent, 'unlocked');
+                refused();
             }
         }
         if (lent.length > 0)
@@ -1449,7 +1472,7 @@ export function createRecording(options){
         }
         writer.value(result >>> 0, refOf, 0, countSite);
         writer.u8(0);
-        transport.called(WAIT.NONE, REFS_TO);
+        called(WAIT.NONE, REFS_TO);
         return result;
     };
 
@@ -1777,7 +1800,7 @@ export function createRecording(options){
                     // makes of it is its own failure, not this one's.
                     try
                     {
-                        transport.called(WAIT.NONE, name);
+                        called(WAIT.NONE, name);
                     }
                     catch {
                         // The caller is told of the recorded call's failure.
@@ -1858,7 +1881,7 @@ export function createRecording(options){
             }
             if (paced)
             {
-                const held = transport.called(WAIT.PACED, name);
+                const held = called(WAIT.PACED, name);
                 return held instanceof Promise ? held.then(()=>result) : result;
             }
             if (name === 'Issue')
@@ -1889,7 +1912,7 @@ export function createRecording(options){
             }
             if (!mayAnswer || !answered(target, name, applied))
             {
-                transport.called(WAIT.NONE, name);
+                called(WAIT.NONE, name);
                 return typeof result === 'object' ? answerOf(result) : result;
             }
             if (name === 'GetRenderTargetData' && applied[1])

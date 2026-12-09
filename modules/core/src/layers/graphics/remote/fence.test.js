@@ -26,6 +26,7 @@ import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { createBorrower, createLender } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
+import { whileWaiting } from '@bottlify/cellar';
 
 /**
  * A program's OpenGL over a recorded root and a played one on one thread, its
@@ -91,7 +92,8 @@ async function harness({ remote = true, holdsWait = true } = {}){
                 writeBack: services.guest.setBytes,
                 borrower: /** @type {import('./lending.js').Borrower} */ (borrower) });
             receiver = createReceiver({ played: /** @type {any} */ (played), rings, serve: false });
-            sender = createSender({ rings, lending: lent });
+            sender = createSender({ rings, lending: lent,
+                on: { divergence: (_, detail)=>losses.push(detail) } });
             return recordedOpengl(factory, services, /** @type {any} */ (sender),
                 holdsWait ? holds.hold : ()=>true);
         } : undefined,
@@ -119,6 +121,8 @@ async function harness({ remote = true, holdsWait = true } = {}){
             }
             bytes.fill(value, address, address + length);
         },
+        /** What the played side has been sent, played: what a thread of its own would do. */
+        take: ()=>receiver?.take(),
         /** Everything recorded played. */
         play(){
             sender?.flush();
@@ -190,6 +194,40 @@ test('a source the program writes over right after the upload reaches the device
     }
     finally
     {
+        h.close();
+    }
+});
+
+test('an upload the stash has no room for is read before the call returns: the program\'s'
+    + ' next write over its source changes nothing', async()=>{
+    const h = await harness();
+    // The played side plays while the program's thread waits, as its own thread would.
+    whileWaiting(()=>h.take());
+    try
+    {
+        const staging = 0x100000;
+        const names = textures(h, 5);
+        // Four sources of 4 MiB lent and not yet read fill the stash: the fifth is refused.
+        names.forEach((name, index)=>{
+            h.gl('glBindTexture', GL.TEXTURE_2D, name);
+            h.gl('glTexParameteri', GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+            h.write(staging, 4 << 20, 0x11 * (index + 1));
+            h.gl('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 1024, 1024, 0, GL.RGBA,
+                GL.UNSIGNED_BYTE, staging);
+        });
+        assert.equal(h.lentBy().texels, 4 * (4 << 20), 'four lent, the fifth not');
+        h.write(staging, 4 << 20, 0x66);
+        drawEach(h, names);
+        h.play();
+        const writes = h.gpu.of('writeTexture');
+        assert.equal(writes.length, 5);
+        writes.forEach((/** @type {any} */ write, index)=>assert.ok(write.bytes.every(
+            (/** @type {number} */ byte)=>byte === 0x11 * (index + 1)), `texture ${index}`));
+        assert.deepEqual(h.losses, []);
+    }
+    finally
+    {
+        whileWaiting(null);
         h.close();
     }
 });

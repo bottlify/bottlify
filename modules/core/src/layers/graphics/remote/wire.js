@@ -26,8 +26,11 @@
 import { textOf } from '@bottlify/cellar/advanced';
 import { wholeAddress } from '../../../system/address.js';
 
-/** What a record is. */
-export const OP = { CALL: 1, GET: 2, SET: 3, LENT: 5 };
+/**
+ * What a record is. A FENCE, its number after it, is answered once the played side
+ * has played every record before it (`fence`): what a call it could not lend waits on.
+ */
+export const OP = { CALL: 1, GET: 2, SET: 3, LENT: 5, FENCE: 6 };
 
 /** A string's number when it is sent for the first time, its text following. */
 const NEW_STRING = 0xffffffff;
@@ -624,7 +627,8 @@ export function createWriter({ place = null, unplaced = ()=>{}, strings: most = 
  *     the reader's own array, good until the next record
  * @property {number} lentCount  how many lends `lent` holds
  * @property {number} [wait]       one of `WAIT`
- * @property {number} [serial]     a waited call's number, which its answer comes back under
+ * @property {number} [serial]     a waited call's number, which its answer comes back under;
+ *     a FENCE's number
  */
 
 /** What a reader looks at between batches. */
@@ -889,6 +893,11 @@ export function createReader({ ref, service, owned = false }){
         if (op === OP.LENT)
         {
             readLends(call);
+            return call;
+        }
+        if (op === OP.FENCE)
+        {
+            call.serial = emit32();
             return call;
         }
         call.t = view.getUint32(at, true);

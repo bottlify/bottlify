@@ -351,5 +351,7 @@ export function playedAtOnce(played, lending){
         recorded: ()=>{
             playAll();
         },
+        // Every call is played as it is made.
+        fence: ()=>{},
     };
 }
