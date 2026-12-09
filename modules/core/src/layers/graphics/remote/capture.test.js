@@ -27,13 +27,13 @@ test('a capture keeps every batch whole: the arguments, and where the guest memo
     writer.u32(1);
     writer.address(0x20000);
     writer.u32(4096);
-    writer.u32(7);
+    writer.whole(7);
     writer.u8(WAIT.PACED);
     writer.u8(OP.LENT);
     writer.u32(1);
     writer.address(0x30000);
     writer.u32(64 << 10);
-    writer.u32(8);
+    writer.whole(8);
     const given = writer.give();
     capture.calls(id, given.buffer, given.length);
     assert.equal(capture.counts().sent, given.length, 'the batch kept as it came');

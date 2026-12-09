@@ -97,7 +97,7 @@ test('a call\'s sections and its wait come back with it', ()=>{
     writer.u32(1);
     writer.address(0x2000);
     writer.u32(3);
-    writer.u32(5);
+    writer.whole(5);
     writer.u8(WAIT.ANSWER);
     writer.u32(42);
     /** @type {any[]} */
@@ -342,13 +342,14 @@ function seededBatches(seed){
             if (sections & SECTION.LENT)
             {
                 call.lent = Array.from({ length: 1 + pick(3) },
-                    ()=>({ address: pick(1 << 24), length: pick(1 << 16), slot: pick(8) }));
+                    ()=>({ address: pick(1 << 24), length: pick(1 << 16),
+                        slot: pick(8) * 2 ** 29 + pick(8) }));
                 writer.u32(call.lent.length);
                 for (const one of call.lent)
                 {
                     writer.address(one.address);
                     writer.u32(one.length);
-                    writer.u32(one.slot);
+                    writer.whole(one.slot);
                 }
             }
             call.wait = pick(3);
@@ -424,7 +425,7 @@ test('a batch read while another is being read leaves the outer one where it was
     writer.u32(1);
     writer.address(0x4000);
     writer.u32(5);
-    writer.u32(1);
+    writer.whole(1);
     writer.u8(OP.LENT);
     writer.u32(1);
     writer.address(0x8000);

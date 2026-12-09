@@ -558,7 +558,7 @@ export function createRecording(options){
         writer.u32(1);
         writer.address(lent[0].address);
         writer.u32(lent[0].length);
-        writer.u32(lent[0].slot);
+        writer.whole(lent[0].slot);
         transport.recorded();
     };
     // On from the start, or switched on and off as the program runs: the
