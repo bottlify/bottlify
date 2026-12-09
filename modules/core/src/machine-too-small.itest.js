@@ -5,9 +5,8 @@
  */
 
 /**
- * A bottle smaller than its first process is refused at once: with no other
- * process holding any of the machine's memory nothing can give room back, so
- * the wait for one (`machineWaitMs`, ten minutes) was for nothing.
+ * A bottle smaller than its first process is refused at once, as a process the
+ * machine has no room for always is.
  */
 
 import { test } from 'node:test';

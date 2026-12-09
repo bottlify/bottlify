@@ -2212,8 +2212,8 @@ translator's modules count by their wasm bytes weighed for what holding them cos
 the engine's state beside them), and its shared translations at a ceiling sized to the tab. A guest
 allocation past the budget is refused, as an out-of-memory machine's is; translations past it let
 their coldest modules go, as a cache; an executor past it is not opened; a process with no room to
-start waits for another to end (`machineWaitMs`) and fails to start with STATUS_NO_MEMORY past
-that, where Windows would page. Each process holds its part on a holder of its own, given back
+start fails at once with STATUS_NO_MEMORY, as CreateProcess does at the commit limit, where
+Windows would page. Each process holds its part on a holder of its own, given back
 whole by whoever started it once it is gone, however it ended, as Windows takes back a process's
 memory at its exit. Outside a browser there is no tab, and no budget unless one is named; the
 tab's own cost is not counted there. *2026-11-13.* The budget is Cellar's account, the run's
