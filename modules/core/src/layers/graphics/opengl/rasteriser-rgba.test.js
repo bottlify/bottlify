@@ -137,7 +137,7 @@ async function run(seed, where, { shared = false } = {}){
             guest: portOver(guest),
         },
         holds: shared
-            ? (name, length)=>({ bytes: one.bytes(length), release: ()=>{} })
+            ? (name, length)=>({ bytes: one.bytes(length), release: ()=>{}, until: ()=>{} })
             : (name, length)=>rooms.hold(name, length),
     }));
     gl.attach({ width: 24, height: 24, doubleBuffered: false, depthBits: 0 });

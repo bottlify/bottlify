@@ -75,7 +75,6 @@ export const TEXTURE_CALLS_NOT_COMPILED = Object.freeze([
     'glTexImageMultisample', 'glTexStorageMultisample', 'glGetMultisamplefv',
 ]);
 
-
 /**
  * A digest of every compressed block a program has handed over, in order. A
  * program that loads the same images the same way hands over the same bytes,
@@ -159,7 +158,6 @@ const BUFFER_FORMATS = new Set([
 const bufferTexelBytes = sized=>(sized.base === GL.RED ? 1 : sized.base === TEX.RG ? 2
     : sized.base === GL.RGB ? 3 : 4) * sized.bits[0] / 8;
 
-
 const BINDING_QUERY = Object.freeze({
     [GL.TEXTURE_1D]: GL.TEXTURE_BINDING_1D,
     [GL.TEXTURE_2D]: GL.TEXTURE_BINDING_2D,
@@ -233,29 +231,12 @@ const environmentBase = sized=>(sized.base === GL.RED || sized.base === TEX.RG
  * level's data or decoded from an S3TC level's blocks, kept while those are
  * unchanged: memory held in the run's cache (`ContextKernel.holdTexels`),
  * read in place by the sampler, let go of when the level is written
- * (`forgetRgba`) or collected (`RGBA_HELD`). Null for a level with no RGBA;
+ * (`forgetRgba`) or collected (`Held.until`). Null for a level with no RGBA;
  * bytes handed in by a texture view (`set texels`) are held by nothing.
  *
  * @type {WeakMap<object, import('../../cache/scratch.js').Held | null>}
  */
 const rgbaCache = new WeakMap();
-
-/**
- * What lets go of a level's held RGBA once the level is collected: one for
- * every context, since a level outlives the context that sampled it in its
- * share group.
- */
-const RGBA_HELD = new FinalizationRegistry((/** @type {() => void} */ release)=>release());
-
-/**
- * What lets go of a level's kept blocks held in the run's cache once nothing
- * reads them: the view itself is watched, since the texel store may still be
- * reading it after the level let it go (`level-spill.js`).
- */
-const BLOCKS_HELD = new FinalizationRegistry((/** @type {() => void} */ release)=>release());
-
-/** What lets go of a level's RGBA unpacked into the run's cache once nothing reads it. */
-const TEXELS_HELD = new FinalizationRegistry((/** @type {() => void} */ release)=>release());
 
 /**
  * `level`'s RGBA kept: in `held`, the level's from now on.
@@ -264,7 +245,7 @@ const TEXELS_HELD = new FinalizationRegistry((/** @type {() => void} */ release)
  */
 function keepRgba(level, held){
     rgbaCache.set(level, held);
-    RGBA_HELD.register(level, held.release, held);
+    held.until(level);
     return held.bytes;
 }
 
@@ -286,7 +267,6 @@ function dropRgba(level){
     const held = rgbaCache.get(level);
     if (held)
     {
-        RGBA_HELD.unregister(held);
         held.release();
     }
     rgbaCache.delete(level);
@@ -1227,7 +1207,7 @@ export function installTextureCalls(context, kernel){
 
     /**
      * Memory for a level's RGBA held in the run's cache and let go of once
-     * nothing reads it (`TEXELS_HELD`): null where the cache has no room
+     * nothing reads it (`Held.until`): null where the cache has no room
      * (GL_OUT_OF_MEMORY, said as a loss), the level left as it was.
      *
      * @param {string} name @param {number} length @returns {Uint8Array | null}
@@ -1249,7 +1229,7 @@ export function installTextureCalls(context, kernel){
             setError(GL.OUT_OF_MEMORY);
             return null;
         }
-        TEXELS_HELD.register(held.bytes, held.release);
+        held.until(held.bytes);
         return held.bytes;
     }
 
@@ -1703,7 +1683,7 @@ export function installTextureCalls(context, kernel){
             },
             set texels(value){
                 dropRgba(level);
-                rgbaCache.set(level, value && { bytes: value, release: ()=>{} });
+                rgbaCache.set(level, value && { bytes: value, release: ()=>{}, until: ()=>{} });
             },
         };
         return level;
@@ -2753,7 +2733,7 @@ export function installTextureCalls(context, kernel){
 
     /**
      * Memory for `length` bytes of a level's blocks, held in the run's cache
-     * and let go of once nothing reads it (`BLOCKS_HELD`): null where the cache
+     * and let go of once nothing reads it (`Held.until`): null where the cache
      * has no room (GL_OUT_OF_MEMORY, said as a loss), the level left as it was.
      *
      * @param {string} name @param {number} length @returns {Uint8Array | null}
@@ -2777,7 +2757,7 @@ export function installTextureCalls(context, kernel){
             setError(GL.OUT_OF_MEMORY);
             return null;
         }
-        BLOCKS_HELD.register(held.bytes, held.release);
+        held.until(held.bytes);
         return held.bytes;
     }
 

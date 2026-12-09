@@ -950,6 +950,17 @@
    "tests": []
   },
   {
+   "path": "tools/checks/check-module-registries.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "No FinalizationRegistry at a module's top level, holding runs past their end",
+   "command": "npm run check:boundaries",
+   "tests": [
+    "tools/checks/check-module-registries.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/check-volume-spread.mjs",
    "category": "checks",
    "kind": "check",

@@ -613,6 +613,7 @@ From `node tools/checks/duplicate-code.mjs --top 4 on this repository, 2026-11-2
 - [`checks/check-store-protocol.mjs`](checks/check-store-protocol.mjs) - A store's protocol is spoken only in GameHub (`npm run check:boundaries`)
 - [`checks/check-comment-length.mjs`](checks/check-comment-length.mjs) - Does core or cork hold more comment blocks over 10 lines than the baseline, file by file? (`node tools/checks/check-comment-length.mjs [--write]`)
 - [`checks/check-text-codecs.mjs`](checks/check-text-codecs.mjs) - No TextDecoder or TextEncoder is made in core outside src/system/text.js, but the files it lists (`node tools/checks/check-text-codecs.mjs`)
+- [`checks/check-module-registries.mjs`](checks/check-module-registries.mjs) - No FinalizationRegistry at a module's top level, holding runs past their end (`npm run check:boundaries`)
 - [`checks/check-volume-spread.mjs`](checks/check-volume-spread.mjs) - No volume is copied by object spread (`npm run check:boundaries`)
 - [`checks/check-wall-bounds.mjs`](checks/check-wall-bounds.mjs) - No test bounds a wall-clock time (`npm run check:boundaries`)
 - [`checks/check-wide-limits.mjs`](checks/check-wide-limits.mjs) - A UTF-16 read's limit is in bytes (`npm run check:boundaries`)

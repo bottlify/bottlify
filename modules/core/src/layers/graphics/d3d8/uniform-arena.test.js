@@ -80,7 +80,7 @@ async function run(seed, where, { shared = false } = {}){
     const one = rooms.scratch('d3d/uniforms');
     /** @type {(name: string, length: number) => import('../../cache/scratch.js').Held} */
     const holdOf = shared
-        ? (name, length)=>({ bytes: one.bytes(length), release: ()=>{} })
+        ? (name, length)=>({ bytes: one.bytes(length), release: ()=>{}, until: ()=>{} })
         : (name, length)=>rooms.hold(name, length);
     /** @type {ReturnType<typeof createUniformArena>[]} */
     const pool = [];

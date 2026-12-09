@@ -61,8 +61,6 @@ const keptStore = cache=>({ space: cache.space(KEPT_SPACE, KEPT_OPTIONS), prefix
 const EXECUTOR_BYTES = 12 << 20;
 /** The run cache's space a thread's saved registers are held in (`captureContext`). */
 const CONTEXT_SPACE = 'cpu/contexts';
-/** Lets a thread's held registers go once its record is gone. */
-const CONTEXTS_HELD = new FinalizationRegistry((/** @type {() => void} */ release)=>release());
 
 /**
  * Whether the tab's account has room for one more executor's worker, taken on
@@ -729,6 +727,11 @@ export function createCpuModule(){
             const captureCurrentContext = into=>started().captureContext(into ?? newContext());
             /** The run's cache, where a thread's saved state block is held. */
             const contexts = cache.space(CONTEXT_SPACE);
+            // Lets a thread's held registers go once its record is gone. The process's
+            // own: one the module kept would hold every run's cache, and its memory,
+            // past the run's end.
+            const contextsHeld = new FinalizationRegistry((/** @type {() => void} */ release)=>
+                release());
             let contextsMade = 0;
             /**
              * A thread's first record: its state block held in the run's memory,
@@ -749,7 +752,7 @@ export function createCpuModule(){
                     gsBase: 0, layout: host.blockLayout() };
                 if (held !== null)
                 {
-                    CONTEXTS_HELD.register(record, held.release);
+                    contextsHeld.register(record, held.release);
                 }
                 return record;
             };

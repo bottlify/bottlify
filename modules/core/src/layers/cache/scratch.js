@@ -54,9 +54,9 @@ export const roomFor = length=>grainsOf(Math.max(1, length));
 
 /**
  * Memory one object keeps for its life (`hold`): `bytes` until `release`,
- * after which it is not touched again.
+ * after which it is not touched again, or until `until`'s object is collected.
  *
- * @typedef {{ bytes: Uint8Array, release: () => void }} Held
+ * @typedef {{ bytes: Uint8Array, release: () => void, until: (owner: object) => void }} Held
  */
 
 /**
@@ -93,6 +93,11 @@ export function createScratches(hold){
     const counts = { scratches: 0, holds: 0, held: 0, heldBytes: 0, grows: 0, refused: 0 };
     /** The scratches and holds holding a room now, for `releaseAll`. @type {Set<() => void>} */
     const holding = new Set();
+    /**
+     * Holds let go of as their owners are collected (`Held.until`). This holder's own,
+     * so it goes with the run: one a module kept would hold every run's cache.
+     */
+    const owned = new FinalizationRegistry((/** @type {() => void} */ release)=>release());
     /** @param {string} key @param {number} size */
     const take = (key, size)=>{
         const got = hold?.(key, size) ?? null;
@@ -174,13 +179,14 @@ export function createScratches(hold){
             const release = ()=>{
                 if (holding.delete(release))
                 {
+                    owned.unregister(release);
                     counts.held--;
                     counts.heldBytes -= size;
                     got.release();
                 }
             };
             holding.add(release);
-            return { bytes, release };
+            return { bytes, release, until: owner=>owned.register(owner, release, release) };
         },
         /** @returns {ScratchFigures} */
         figures: ()=>({ ...counts }),
