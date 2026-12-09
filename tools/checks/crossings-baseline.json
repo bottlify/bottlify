@@ -491,13 +491,6 @@
     "reason": "error message for an unknown Windows version at startup"
    }
   },
-  "core/src/layers/win32/libcef/command-line.js": {
-   "structuredClone": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per CEF command-line copy from the guest"
-   }
-  },
   "core/src/layers/win32/module.js": {
    "JSON.stringify": {
     "count": 1,
