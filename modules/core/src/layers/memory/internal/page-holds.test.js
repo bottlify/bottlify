@@ -44,3 +44,35 @@ test('a store that waits on a held page is counted with how long it waited, and 
     assert.equal(holds.figures().refused, 1, 'a page that could not be closed');
     assert.deepEqual(lost, []);
 });
+
+test('a hold costs the same however many holds are outstanding: those done are let go from'
+    + ' the oldest, and the look stops at the first not done', ()=>{
+    /** @type {Set<number>} */
+    const open = new Set();
+    const holds = createPageHolds({ close: ()=>true, open: address=>void open.add(address),
+        lost: ()=>{} });
+    let looks = 0;
+    let readUpTo = -1;
+    /** @param {number} index */
+    const until = index=>({ settled: ()=>{
+        looks++;
+        return index <= readUpTo;
+    }, wait: ()=>true });
+    /** The looks at readers the next `count` holds make, the last one's pages its own. @param {number} from @param {number} count */
+    const looksOver = (from, count)=>{
+        looks = 0;
+        for (let index = from; index < from + count; index++)
+        {
+            holds.hold(index * 0x1000, 0x1000, until(index));
+        }
+        return looks;
+    };
+    const few = looksOver(0, 64);
+    const many = looksOver(64, 4096);
+    assert.ok(many <= 4096 * (few / 64 + 1), `${many} looks for 4096 holds, ${few} for 64`);
+    // The reader done with the first 100: the next hold lets them go, oldest first.
+    readUpTo = 99;
+    looksOver(5000, 1);
+    assert.equal(open.size, 100);
+    assert.ok(open.has(0) && open.has(99 * 0x1000) && !open.has(100 * 0x1000));
+});
