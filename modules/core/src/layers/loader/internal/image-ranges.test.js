@@ -15,7 +15,21 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { parsePe } from './pe.js';
-import { bytesReader, imageRanges, mapImage } from './image.js';
+import { imageRanges, mapImage } from './image.js';
+
+/**
+ * A file in bytes of the test's own, read by offset.
+ *
+ * @param {Uint8Array} file @returns {import('./image.js').FileReader}
+ */
+const bytesReader = file=>({
+    length: file.length,
+    read: (offset, into)=>{
+        const piece = file.subarray(Math.min(offset, file.length), offset + into.length);
+        into.set(piece);
+        into.fill(0, piece.length);
+    },
+});
 
 /** A seeded generator, so a failure names a case that comes back. @param {number} seed */
 const random = seed=>()=>{

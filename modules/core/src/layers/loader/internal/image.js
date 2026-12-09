@@ -274,24 +274,11 @@ function layOut(file, base, { wide = false, bits, place = hostBytes } = {}){
  * @typedef {{ length: number, read: (offset: number, into: Uint8Array) => void }} FileReader
  */
 
-/** A file in bytes of the host's own, read by offset. @param {Uint8Array} file @returns {FileReader} */
-export const bytesReader = file=>({
-    length: file.length,
-    read: (offset, into)=>{
-        const piece = file.subarray(Math.min(offset, file.length), offset + into.length);
-        into.set(piece);
-        into.fill(0, piece.length);
-    },
-});
-
 /**
- * Any range of an image as `layOut` maps it at `base`, read from its file by
- * offset: what a frame backed by the file is filled with (Cellar's
- * `FrameSource.fill`). Each range is made alone, in any order, with the
- * fixups that touch it applied - one that crosses the range's edge reads the
- * rest of its value from the file - as Windows relocates an image page by page
- * when it is read in. The relocation blocks are indexed once, here; nothing
- * else of the file is kept.
+ * Any range of an image as `layOut` maps it at `base`, read from its file by offset:
+ * a frame backed by the file is filled with it (Cellar's `FrameSource.fill`). The
+ * fixups touching the range are applied as Windows does when a page is read in; one
+ * cut by its edge reads the rest of its value from the file.
  *
  * @param {FileReader} file @param {import('./pe.js').PeImage} image @param {number} base
  * @returns {(rva: number, out: Uint8Array) => void}
