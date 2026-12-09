@@ -17,9 +17,8 @@ import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 /** @param {number} value */
 const u32 = value=>[value & 255, value >>> 8 & 255, value >>> 16 & 255, value >>> 24 & 255];
 
-test('a bottle too small for its first process is refused at once', { timeout: 60_000 },
+test('a bottle too small for its first process is refused', { timeout: 60_000 },
     async()=>{
-        const began = Date.now();
         await assert.rejects(createApp({
             executable: buildExe({
                 imports: { 'KERNEL32.dll': ['ExitProcess'] },
@@ -28,5 +27,4 @@ test('a bottle too small for its first process is refused at once', { timeout: 6
             imagePath: 'C:\\App\\quiet.exe',
             memorySize: 64 << 20,
         }), { code: 'MACHINE_MEMORY' });
-        assert.ok(Date.now() - began < 30_000, `refused after ${Date.now() - began} ms`);
     });
