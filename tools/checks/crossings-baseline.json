@@ -193,13 +193,6 @@
     "reason": "bundle index parsed once on open"
    }
   },
-  "core/src/layers/filesystem/internal/volume-link.js": {
-   "JSON.stringify": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per volume request: answer cache key"
-   }
-  },
   "core/src/layers/graphics/choice.js": {
    "JSON.stringify": {
     "count": 1,
@@ -481,20 +474,6 @@
     "reason": "error message for an unknown DirectX choice at startup"
    }
   },
-  "core/src/layers/win32/msi/archive.js": {
-   "JSON.stringify": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per MSI row: key text compared or indexed"
-   }
-  },
-  "core/src/layers/win32/msi/query.js": {
-   "JSON.stringify": {
-    "count": 4,
-    "repeating": 4,
-    "reason": "per MSI row: row key, DISTINCT key, MERGE comparison"
-   }
-  },
   "core/src/layers/win32/msi/remote.js": {
    "JSON.stringify": {
     "count": 1,
@@ -533,25 +512,6 @@
     "count": 1,
     "repeating": 0,
     "reason": "divergence message on a failed CoGetObject"
-   }
-  },
-  "core/src/layers/win32/user32/objects.js": {
-   "JSON.stringify": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per menu layout lookup: menu bar layout key"
-   }
-  },
-  "core/src/layers/win32/user32/windows.js": {
-   "JSON.stringify": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per window state sync: a window's state snapshot"
-   },
-   "JSON.parse": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per window state change: the state published before"
    }
   },
   "core/src/process/beside.js": {
