@@ -11,9 +11,8 @@
  * long mode's over a space past 4 GiB, into `src/interp-wasm-space.bytes.js`; and the 32-bit
  * tier and the space's again with MEMORY64 for `--target=wasm64`, over a memory64 past 4 GiB
  * (`interp-wasm-m64.bytes.js`, `interp-wasm-space-m64.bytes.js`): each module as base64
- * beside the SHA-256 of the source it came from. A node that validates memory64 behind a flag
- * (22) is given it: `node --experimental-wasm-memory64 ...`. The
- * generated files are committed, so a checkout runs without a C compiler;
+ * beside the SHA-256 of the source it came from. The generated files are
+ * committed, so a checkout runs without a C compiler;
  * `interp-wasm.test.js` fails when the source changed and this was not run
  * again.
  *

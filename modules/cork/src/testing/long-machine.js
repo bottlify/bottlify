@@ -19,7 +19,6 @@ import {
     PAGE, Tables, frameTableOf, ownLayout, pageFlagsAt, pagesFor, tablesSize,
 } from '../runtime/layout.js';
 import { memory64 as memory64Of } from '../wasm/features.js';
-import { allowMemory64 } from './memory64.js';
 import { PageFlag, readableFrameOffset } from '../runtime/pages.js';
 import { blockState64, interpret64 } from '../interp64.js';
 import { MODE_64, decode } from '../decode/decoder.js';
@@ -134,10 +133,6 @@ export function machine({ config = {}, trapPort = undefined, tiered = false,
         ? ownLayout({ ramSize, ramBase: 0, bits: 64, space, stateAt, codeBase: 0, ...wide,
             tablesAt: pagesFor(layout, past) * 65536 })
         : undefined;
-    if (memory64)
-    {
-        allowMemory64();
-    }
     const memory = memory64 ? wideMemory((pagesFor(layout, past) + lowPages) * PAGE)
         : new WebAssembly.Memory({ initial: pagesFor(layout, past) + lowPages });
     const tier = tiered ? createWasmInterpreter({ memory, layout,

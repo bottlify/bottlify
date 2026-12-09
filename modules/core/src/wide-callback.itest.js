@@ -19,7 +19,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { allowMemory64 } from '../../cork/src/testing/memory64.js';
 import { createApp } from './app.js';
 import { fixedPastFourGiB } from './fixed-base.fixture.js';
 
@@ -30,7 +29,6 @@ const FAILING = new Map();
 
 test('a window procedure in an image past 4 GiB is called where it is', { timeout: 150000 },
     async t=>{
-        allowMemory64();
         const bytes = fixedPastFourGiB(new Uint8Array(await readFile(FIXTURE)));
         const app = await createApp({ executable: bytes });
         t.after(()=>app.dispose());

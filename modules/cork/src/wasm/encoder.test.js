@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Body, EMPTY, ModuleBuilder, RANGE_IMPORT, ValType, leb128s32, leb128s64,
     leb128u } from './encoder.js';
-import { allowMemory64, ifRoom } from '../testing/memory64.js';
+import { ifRoom } from '../testing/memory64.js';
 import { features, memory64 } from './features.js';
 
 /**
@@ -496,7 +496,6 @@ test('atomic read-modify-writes on a shared memory answer the old value at every
 });
 
 test('a second memory, memory64, read and written past 4 GiB beside the first', ifRoom(()=>{
-    allowMemory64();
     const state = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
     const ram = memory64(2 ** 33, true);
     const high = 2 ** 32 + 0x1230;
@@ -623,7 +622,6 @@ const WIDE = 2 ** 33;
 
 test('in a memory64 an address the code made is widened, from the range where it is placed',
     ifRoom(()=>{
-        allowMemory64();
         const memory = memory64(WIDE);
         const view = new DataView(memory.buffer);
         // The range past 4 GiB: [range + 8] read, [range + 16] = it + 1, a byte stored at an
@@ -657,7 +655,6 @@ test('in a memory64 an address the code made is widened, from the range where it
 
 test('in a memory64 a guest access adds its frame\'s 8-byte delta, a 32-bit address and a'
     + ' space\'s whole one alike', ifRoom(()=>{
-    allowMemory64();
     const memory = memory64(WIDE);
     const view = new DataView(memory.buffer);
     const table = 0x10000;
@@ -694,7 +691,6 @@ test('in a memory64 a guest access adds its frame\'s 8-byte delta, a 32-bit addr
 }));
 
 test('in a memory64 a bulk copy and fill take places and a widened length', ifRoom(()=>{
-    allowMemory64();
     const memory = memory64(WIDE);
     const bytes = new Uint8Array(memory.buffer);
     const from = 5 * 2 ** 30;

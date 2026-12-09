@@ -19,7 +19,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { allowMemory64 } from '../../cork/src/testing/memory64.js';
 import { createApp } from './app.js';
 import { fixedPastFourGiB } from './fixed-base.fixture.js';
 
@@ -54,10 +53,6 @@ const PROPERTIES = [
 async function run(t, name, wide){
     const bytes = new Uint8Array(await readFile(
         new URL(`../test/fixtures/${name}.exe`, import.meta.url)));
-    if (wide)
-    {
-        allowMemory64();
-    }
     const app = await createApp({ executable: wide ? fixedPastFourGiB(bytes) : bytes,
         commandLine: `"C:\\${name}.exe"` });
     t.after(()=>app.dispose());

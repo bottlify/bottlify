@@ -20,7 +20,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { allowMemory64 } from '../../cork/src/testing/memory64.js';
 import { createApp } from './app.js';
 
 /** @param {Uint8Array} bytes  the fixture as a game ships: no relocations, past 4 GiB */
@@ -40,7 +39,6 @@ function stripRelocations(bytes){
  * @param {boolean} wide
  */
 async function run(how, wide){
-    allowMemory64();
     const bytes = new Uint8Array(await readFile(
         new URL('../test/fixtures/jit64.exe', import.meta.url)));
     const app = await createApp({ executable: wide ? stripRelocations(bytes) : bytes,

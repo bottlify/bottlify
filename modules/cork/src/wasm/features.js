@@ -97,41 +97,29 @@ export function features(){
  * A `memory64` memory of `bytes`, made whole (`initial` = `maximum`): a shared
  * one of 16 GiB is refused growing from a page and made at its size. The JS
  * API asks for it as `address: 'i64'` with BigInt sizes (the standard, as
- * Chrome takes it) or as `index: 'i64'` with numbers (node 22, whose V8 had it
- * behind `--experimental-wasm-memory64` before taking it by default:
- * `testing/memory64.js`); the first the engine takes is made.
+ * Chrome and node 24 take it).
  *
  * @param {number} bytes  a multiple of a wasm page
  * @param {boolean} [shared]
  * @returns {WebAssembly.Memory}
  */
 export function memory64(bytes, shared = false){
-    const pages = bytes / 65536;
-    const asks = [
-        { address: 'i64', shared, initial: BigInt(pages), maximum: BigInt(pages) },
-        { address: 'i64', shared, initial: pages, maximum: pages },
-        { index: 'i64', shared, initial: pages, maximum: pages },
-    ];
-    /** @type {string[]} */
-    const refused = [];
-    for (const ask of asks)
+    const pages = BigInt(bytes / 65536);
+    let memory;
+    try
     {
-        try
-        {
-            const memory = new WebAssembly.Memory(/** @type {any} */ (ask));
-            // An engine that ignores the 64-bit key makes a 32-bit memory, or refuses its size.
-            if (memory.buffer.byteLength === bytes)
-            {
-                return memory;
-            }
-            refused.push(`${Object.keys(ask)[0]}: ${memory.buffer.byteLength} bytes made`);
-        }
-        catch (e){
-            const form = typeof ask.initial === 'bigint' ? ' (BigInt)' : '';
-            refused.push(`${Object.keys(ask)[0]}${form}: `
-                + String(/** @type {Error} */ (e)?.message ?? e));
-        }
+        memory = new WebAssembly.Memory(/** @type {any} */ ({ address: 'i64', shared,
+            initial: pages, maximum: pages }));
     }
-    throw new RangeError(`memory64 of ${bytes} bytes${shared ? ', shared' : ''} not made: `
-        + refused.join('; '));
+    catch (e){
+        throw new RangeError(`memory64 of ${bytes} bytes${shared ? ', shared' : ''} not made: `
+            + String(/** @type {Error} */ (e)?.message ?? e), { cause: e });
+    }
+    // An engine that ignores the 64-bit key makes a 32-bit memory, or refuses its size.
+    if (memory.buffer.byteLength !== bytes)
+    {
+        throw new RangeError(`memory64 of ${bytes} bytes${shared ? ', shared' : ''} not made: `
+            + `${memory.buffer.byteLength} bytes made`);
+    }
+    return memory;
 }

@@ -23,7 +23,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { allowMemory64 } from '../../cork/src/testing/memory64.js';
 import { createApp } from './app.js';
 import { fixedPastFourGiB } from './fixed-base.fixture.js';
 import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.js';
@@ -61,7 +60,6 @@ for (const stripped of [false, true])
         : 'with its image placed below 2 GiB';
     test(`what the system places for a 64-bit process lies below 4 GiB, ${where}`,
         { timeout: 150000 }, async t=>{
-            allowMemory64();
             const bytes = new Uint8Array(await readFile(fixture('low64')));
             const { code, lines, app } = await run(stripped ? fixedPastFourGiB(bytes) : bytes,
                 'low64', standInDevice());
@@ -76,7 +74,6 @@ for (const stripped of [false, true])
 
 test('Direct3D 9\'s device, buffer and locked pointer lie below 4 GiB with its image past it',
     { timeout: 150000 }, async t=>{
-        allowMemory64();
         const bytes = fixedPastFourGiB(new Uint8Array(await readFile(fixture('d3d9_64'))));
         const { code, lines, app } = await run(bytes, 'd3d9_64', standInDevice());
         t.after(()=>app.dispose());

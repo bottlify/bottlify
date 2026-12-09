@@ -18,7 +18,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { allowMemory64 } from '../../cork/src/testing/memory64.js';
 import { createApp } from './app.js';
 import { fixedPastFourGiB } from './fixed-base.fixture.js';
 
@@ -34,7 +33,6 @@ const STEP = 64 * MiB;
  *     machine: any, guest: any }>}
  */
 async function run(options, wide = false){
-    allowMemory64();
     const bytes = new Uint8Array(await readFile(
         new URL('../test/fixtures/big64.exe', import.meta.url)));
     const app = await createApp({ executable: wide ? fixedPastFourGiB(bytes) : bytes,

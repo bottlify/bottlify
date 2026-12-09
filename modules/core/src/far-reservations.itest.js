@@ -18,7 +18,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { allowMemory64, ifRoom } from '../../cork/src/testing/memory64.js';
+import { ifRoom } from '../../cork/src/testing/memory64.js';
 import { createMemory } from '@bottlify/cellar';
 import { createApp } from './app.js';
 
@@ -31,7 +31,6 @@ const MiB = 2 ** 20;
  * @returns {Promise<{ code: number, lines: string[], guest: any }>}
  */
 async function run(options, name = 'far64'){
-    allowMemory64();
     const app = await createApp({
         executable: new Uint8Array(await readFile(new URL(`../test/fixtures/${name}.exe`,
             import.meta.url))),

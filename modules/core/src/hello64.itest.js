@@ -16,7 +16,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { allowMemory64 } from '../../cork/src/testing/memory64.js';
 import { createApp } from './app.js';
 import { fixedPastFourGiB } from './fixed-base.fixture.js';
 
@@ -80,7 +79,6 @@ test('fed every slice, as a program that presents frames is, a 64-bit process\'s
 
 test('linked at 0x140000000 with no relocations, it runs there, in its space',
     { timeout: 120000 }, async t=>{
-        allowMemory64();
         const bytes = fixedPastFourGiB(new Uint8Array(await readFile(FIXTURE)));
         const view = new DataView(bytes.buffer);
         assert.equal(view.getBigUint64(view.getUint32(0x3c, true) + 24 + 24, true), 0x140000000n);
