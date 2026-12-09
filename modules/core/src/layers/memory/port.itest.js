@@ -351,8 +351,19 @@ for (const width of /** @type {(4 | 8)[]} */ ([4, 8]))
                 assert.deepEqual(got, want, label);
                 if (seed % 2 === 0)
                 {
-                    const first = op === 'copy' ? args[1] : at;
-                    assert.equal(told[0]?.split(' ')[1], String(first), `${label}: told ${told}`);
+                    // A copy onto a destination above its source within it reads from
+                    // the far end first, as Windows' memmove copies down: its first
+                    // access ends where the source does.
+                    const [, from, size] = told[0]?.split(' ').map(Number) ?? [];
+                    const source = op === 'copy' ? Number(args[1]) : at;
+                    if (op === 'copy' && at > source && at < source + length)
+                    {
+                        assert.equal(from + size, source + length, `${label}: told ${told}`);
+                    }
+                    else
+                    {
+                        assert.equal(from, source, `${label}: told ${told}`);
+                    }
                     const writes = told.filter(one=>!one.startsWith('read'));
                     for (let index = 0; index < writes.length; index += 2)
                     {

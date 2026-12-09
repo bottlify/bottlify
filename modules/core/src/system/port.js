@@ -157,20 +157,17 @@ export const writeZeros = (write, address, length)=>writeMade(write, address, le
 /**
  * memmove for memories without `copyBytes`, through windows in place: pieces no
  * longer than the distance between the ranges never overlap, taken in the order
- * that reads each byte before it is written over.
+ * that reads each byte before it is written over. A copy onto itself is copied
+ * too, as Windows' memmove copies it.
  *
  * @param {PortMemory} memory @param {number} to @param {number} from @param {number} length
  */
 function moveInPlace(memory, to, from, length){
-    if (to === from)
-    {
-        return;
-    }
-    const piece = Math.min(Math.abs(to - from), 0x10000);
+    const piece = to === from ? 0x10000 : Math.min(Math.abs(to - from), 0x10000);
     for (let done = 0; done < length;)
     {
         const size = Math.min(piece, length - done);
-        const at = to < from ? done : length - done - size;
+        const at = to <= from || to >= from + length ? done : length - done - size;
         memory.writeBytes(to + at, memory.window(from + at, size));
         done += size;
     }
@@ -377,6 +374,14 @@ export function observed(port, { read = unseen, writing = unseen, wrote = unseen
             writing(address, length);
             port.fill(address, value, length);
             wrote(address, length);
+        },
+        // The port's own memmove, one access as memory makes it: rebuilt from small
+        // pieces, a fault in a later piece left the earlier ones written.
+        copyBytes: (to, from, length)=>{
+            read(from, length);
+            writing(to, length);
+            port.copy(to, from, length);
+            wrote(to, length);
         },
         readF32sInto: (address, count, into)=>{
             read(address, count * 4);
