@@ -236,10 +236,21 @@ export function processMemories(deps){
         };
         const waitMs = options.machineWaitMs ?? MACHINE_WAIT_MS;
         const until = Date.now() + waitMs;
+        // Only another process can give room back by ending; with none holding any, a
+        // wait is for nothing (a bottle smaller than its first process).
+        const othersHold = ()=>Object.entries(machineMemory.figures().holders)
+            .some(([who, held])=>Number(who) !== holder && Object.keys(held).length > 0);
         makeRoom();
         while (!(fits() && tab.take(PROCESS_ENGINE_BYTES, 'engine')))
         {
             makeRoom();
+            if (!fits() && !othersHold())
+            {
+                const { limit, used } = machineMemory.figures();
+                throw Object.assign(new Error(`the machine's memory (${limit} bytes, ${used}`
+                    + ` held by the run) has no room for a process of ${wantedNow()} bytes, and`
+                    + ' no other process holds any to give back'), { code: 'MACHINE_MEMORY' });
+            }
             if (Date.now() >= until)
             {
                 throw Object.assign(new Error(`the ${view.fits(wantedNow()) ? 'tab' : 'machine'}'s`
