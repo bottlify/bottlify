@@ -8,7 +8,7 @@
  * Fails when core makes a TextDecoder or TextEncoder of its own outside
  * src/system/text.js, which holds the run's codecs (`utf8`, `utf16le`,
  * `utf16be`, `windows1252`, and `decoderFor(label)` for any other page, each
- * made once). One made inside a function is an object thrown away per call;
+ * made once; `streamDecoder()` per stream). One made inside a function is an object thrown away per call;
  * one made at a module's top is a second copy of a shared one. Tests and
  * their fixtures may make their own.
  *

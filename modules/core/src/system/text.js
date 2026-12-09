@@ -99,6 +99,23 @@ export function decoderFor(label, { fatal = false } = {}){
     return found;
 }
 
+/**
+ * A decoder of one stream whose pieces may split a character: `decode` gives
+ * the text complete so far, `end` the rest. Made per stream, as it holds the
+ * stream's unfinished character.
+ *
+ * @param {string} [label]
+ */
+export function streamDecoder(label = 'utf-8'){
+    const decoder = new TextDecoder(label);
+    return {
+        /** @param {ArrayBufferView | ArrayBuffer} bytes @returns {string} */
+        decode: bytes=>decoder.decode(decodable(bytes), { stream: true }),
+        /** @returns {string} */
+        end: ()=>decoder.decode(),
+    };
+}
+
 /** Each 256-unit page of the upper-case table, made as it is first used. */
 const upperPages = /** @type {(Uint16Array | undefined)[]} */ (new Array(256));
 /** And of the lower-case one. */

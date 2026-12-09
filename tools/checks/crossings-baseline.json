@@ -425,11 +425,6 @@
     "count": 1,
     "repeating": 0,
     "reason": "registry hive loaded from a file"
-   },
-   "new TextDecoder": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "one streaming decoder per registry hive loaded (RegLoadKey)"
    }
   },
   "core/src/layers/win32/d3dx9/compile-cache.js": {
@@ -710,9 +705,9 @@
     "reason": "module top level, made once"
    },
    "new TextDecoder": {
-    "count": 5,
+    "count": 6,
     "repeating": 0,
-    "reason": "module top level, and decoderFor's one per label, cached"
+    "reason": "module top level, decoderFor's one per label, cached, and streamDecoder's one per stream (a registry hive loaded)"
    }
   },
   "cork/src/cpuid.js": {
