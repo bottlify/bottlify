@@ -669,12 +669,20 @@ export function createCorkHost(config){
             // Pages of the guest's memory, the bottle's: the machine's to count, as the
             // frames and the cache's segments beside them are, so its account has room
             // only where the pages have it.
-            const run = machineBudget.take(slotBytes) ? spacePages.takeRun(slotBytes / 65536)
-                : null;
-            if (run === null)
+            if (!machineBudget.take(slotBytes))
             {
                 throw Object.assign(new Error(`cpu: the machine's memory has no room for a`
                     + ` process's tables (${slotBytes} bytes)`), { code: 'MACHINE_MEMORY' });
+            }
+            // Counted, and still no run: the pages have none free in a row, or the host
+            // would not grow the memory to it.
+            const run = spacePages.takeRun(slotBytes / 65536);
+            if (run === null)
+            {
+                machineBudget.give(slotBytes);
+                throw Object.assign(new Error(`cpu: no run of ${slotBytes} bytes for a process's`
+                    + ' tables: the run pages have none in a row, or the host would not grow'
+                    + ' its memory'), { code: 'MACHINE_MEMORY' });
             }
             stateAt = run.page * 65536;
             // Placed: the frames keep their head in it, and never take it for a frame.
@@ -1331,42 +1339,20 @@ export function createCorkHost(config){
         }, frame=>lose(`frame 0x${frame.toString(16)} was freed while pinned: it stays`));
     };
     /**
-     * Unmaps the backed frames of [first, end), a run of them a call: Cellar's unmap walks
-     * the RAM's pages once a call, and a frame a call was 64 Ki walks of a 4 GiB RAM's 64 Ki
-     * pages to give it back. `done` is told each frame unmapped; `pinned` each one a pin
-     * kept, which refuses its run, the run's others then unmapped on their own.
+     * Unmaps the backed frames of [first, end): `done` is told each frame unmapped,
+     * `pinned` each one a pin kept.
      *
      * @param {number} first @param {number} end
      * @param {(frame: number) => void} done @param {(frame: number) => void} pinned
      */
     const unmapBacked = (first, end, done, pinned)=>{
         const opened = /** @type {NonNullable<typeof frames>} */ (frames);
-        let run = -1;
-        for (let frame = first; frame <= end; frame++)
+        for (let frame = first; frame < end; frame++)
         {
-            const backed = frame < end && isBacked(frame);
-            if (backed && run < 0)
+            if (isBacked(frame))
             {
-                run = frame;
-                continue;
+                (opened.unmap(frame * 0x10000, 0x10000) ? done : pinned)(frame);
             }
-            if (backed || run < 0)
-            {
-                continue;
-            }
-            const whole = opened.unmap(run * 0x10000, (frame - run) * 0x10000);
-            for (let one = run; one < frame; one++)
-            {
-                if (whole || opened.unmap(one * 0x10000, 0x10000))
-                {
-                    done(one);
-                }
-                else
-                {
-                    pinned(one);
-                }
-            }
-            run = -1;
         }
     };
     /**
