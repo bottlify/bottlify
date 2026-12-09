@@ -16,7 +16,7 @@
 import { createSender, sharedNow } from './channel.js';
 import { CALLS_BYTES, REPLIES_BYTES, placeRing } from './ring.js';
 import { mayWait } from '@bottlify/cellar';
-import { createLender, placeLending } from './lending.js';
+import { placeLending } from './lending.js';
 import { recordedDirect3D } from './direct3d.js';
 import { recordedDirect3D7 } from './d3d7.js';
 import { recordedOpengl } from './opengl.js';
@@ -101,13 +101,12 @@ function plainOf(services){
  *     sent: { batches: number, bytes: number, ms: number, made: number, grown: number,
  *         copied: number, spilled: number, inPlace: number, copiedIn: number, parts: number,
  *         waited: number, waiting: number },
- *     received: Record<string, number>, shipped: Record<string, number>,
+ *     received: Record<string, number>,
  *     occlusion: { counted: number, ms: number, maxMs: number, polls: number, asks: number,
  *         beside: number, sentAfterMs: number, tripMs: number, under: number[], trace: any[] },
  *     calls: string, answers: string,
  *     phases: import('./channel.js').WorkerPhases | null,
  *     latency: import('./channel.js').FrameLatencyState | null,
- *     mirrored: number | null,
  *     buffers: import('../../../system/buffers.js').ListedBuffer[] | null,
  *     handoff: { frames: number, waitedMs: number, worstWaitedMs: number, thereMs: number,
  *         worstThereMs: number, showMs: number, worstShowMs: number,
@@ -124,12 +123,10 @@ function plainOf(services){
  *     `readBack`: the bytes the worker wrote into guest memory, sent here to be written or
  *     written in shared memory in place; `lent`: the unlocked bytes lent to the worker rather
  *     than copied, those taken into the stash first, and the claims that waited; `sent`: the
- *     batches of calls sent to the worker, their bytes, copied guest memory included, the
+ *     batches of calls sent to the worker, their bytes (no guest memory: that is lent), the
  *     milliseconds publishing them cost this thread, and the paths their records took
  *     through the ring (built in place, spilled, copied in, as parts, waiting for room);
- *     `shipped`: that guest memory by what copied it -- buffers' unlocks, surfaces' (lent ones
- *     aside), what calls read out of guest memory and what they wrote into it, and the bytes
- *     of dynamic buffers draws compared to find what to send (`compared`); `calls`: the
+ *     `calls`: the
  *     methods whose records fill the batches, the heaviest first
  * @property {() => Promise<void>} answered
  *     settles once every root's played device has answered the diagnostics asked of it so
@@ -473,8 +470,6 @@ export function connectGraphicsWorker(options){
             return null;
         }
     };
-    /** The OpenGL roots' lenders, closed with the connection. @type {{ close: () => void }[]} */
-    const lenders = [];
     /** Whether this thread may wait on the worker, which a lend's claim may have to. */
     let mayBlock = /** @type {boolean | null} */ (null);
     /** @type {{ texture: any, view: any, width: number, height: number, format: string } | null} */
@@ -640,8 +635,7 @@ export function connectGraphicsWorker(options){
             const table = framesAt?.() ?? -1;
             // What a Direct3D 8 or 9 unlock or an OpenGL read lets the worker read, lent
             // where it lies, placed in the run's memory beside the RAM it lends from.
-            const lending = memory && table >= 0 && (api === 'd3d8' || api === 'd3d9'
-                || api === 'opengl' && holdPages) && (mayBlock ??= mayWait())
+            const lending = memory && table >= 0 && holdPages && (mayBlock ??= mayWait())
                 ? lendingIn(run) : null;
             const plain = { ...plainOf(services), pointerSize };
             worker.postMessage({ type: 'root', id, api, options: plain, rings,
@@ -673,7 +667,7 @@ export function connectGraphicsWorker(options){
                     divergence, lost, failed,
                 },
                 gapMs: BATCH_GAP_MS,
-                lending: lending && api !== 'opengl'
+                lending: lending
                     ? { lending, identity: run.identity, frames: table, entryBytes: run.entryBytes,
                         ramAt: /** @type {Uint8Array} */ (memory).byteOffset }
                     : null,
@@ -696,28 +690,20 @@ export function connectGraphicsWorker(options){
             switch (api)
             {
                 case 'opengl':
-                {
-                    // Closed before the rings: the worker gives the lending back once they close.
-                    const lender = lending && createLender({ lending, frames: table,
-                        entryBytes: run.entryBytes, identity: run.identity,
-                        ramAt: /** @type {Uint8Array} */ (memory).byteOffset, lost: ()=>{} });
-                    if (lender)
-                    {
-                        lenders.push(lender);
-                    }
-                    // The page holds say a read not ended in time (`page-holds.js`).
-                    return recordedOpengl(factory, services, sender, lender && holdPages
-                        ? { lender, pages: { hold: holdPages } } : null);
-                }
+                    return recordedOpengl(factory, services, sender,
+                        lending ? holdPages : undefined);
                 case 'd3d7':
-                    return recordedDirect3D7(services.ddraw, services, sender);
+                    return recordedDirect3D7(services.ddraw,
+                        { ...services, holdPages: lending ? holdPages : undefined }, sender);
                 case 'd3d10':
-                    return recordedDirect3D10(factory, services, sender);
+                    return recordedDirect3D10(factory,
+                        { ...services, holdPages: lending ? holdPages : undefined }, sender);
                 default:
                     // Where the worker shares the guest's memory it writes the
                     // occlusion counts into the query blocks itself.
                     return recordedDirect3D(factory,
-                        { ...services, countsInGuest: Boolean(lending) }, sender);
+                        { ...services, countsInGuest: Boolean(lending),
+                            holdPages: lending ? holdPages : undefined }, sender);
             }
         },
         answered: ()=>Promise.all(senders.map(sender=>sender.answered())).then(()=>{}),
@@ -779,12 +765,6 @@ export function connectGraphicsWorker(options){
                 latency: latencyOf(senders),
                 // One device serves the worker's roots: the first that said.
                 gpuMemory: senders.map(sender=>sender.gpuMemory()).find(held=>held) ?? null,
-                // Each root's mirror of the program's memory, as each said it
-                // last; null while one has not said.
-                mirrored: senders.reduce((/** @type {number | null} */ sum, sender)=>{
-                    const held = sender.mirrored();
-                    return sum === null || held === null ? null : sum + held;
-                }, 0),
                 // The worker's buffers, one thread's: the first root that listed them.
                 buffers: senders.map(sender=>sender.buffers()).find(listed=>listed) ?? null,
                 answers: senders.map(sender=>sender.answers()).join(' '),
@@ -831,33 +811,15 @@ export function connectGraphicsWorker(options){
                     return /** @type {typeof sum} */ (out);
                 }, { batches: 0, bytes: 0, ms: 0, made: 0, grown: 0, copied: 0, spilled: 0,
                     inPlace: 0, copiedIn: 0, parts: 0, waited: 0, waiting: 0 }),
-                // The guest bytes copied into those batches, by what copied
-                // them: what lending buffers would have left in place.
                 // A diagnostic's (`checkDraws`): draws whose bytes the played
                 // side had otherwise, with the first of them.
                 ...(senders.some(sender=>(sender.drawChecks?.() ?? []).length > 0)
                     ? { drawChecks: senders.flatMap(sender=>sender.drawChecks?.() ?? []) }
                     : {}),
-                shipped: senders.reduce((sum, sender)=>{
-                    for (const [kind, bytes] of Object.entries(sender.shippedBytes()))
-                    {
-                        sum[kind] = (sum[kind] ?? 0) + bytes;
-                    }
-                    return sum;
-                }, /** @type {Record<string, number>} */ ({})),
                 // What the calls read that was lent where it lies, not copied,
                 // by what they read it for (`fence.js`).
                 lentReads: senders.reduce((sum, sender)=>{
                     for (const [kind, bytes] of Object.entries(sender.lentBy()))
-                    {
-                        sum[kind] = (sum[kind] ?? 0) + bytes;
-                    }
-                    return sum;
-                }, /** @type {Record<string, number>} */ ({})),
-                // Of `shipped.reads`, what the calls read the bytes for:
-                // texels, buffer data, mapped buffers, the client arrays draws reach.
-                shippedReads: senders.reduce((sum, sender)=>{
-                    for (const [kind, bytes] of Object.entries(sender.readsBy()))
                     {
                         sum[kind] = (sum[kind] ?? 0) + bytes;
                     }
@@ -889,10 +851,6 @@ export function connectGraphicsWorker(options){
         },
         dispose(){
             leave();
-            for (const lender of lenders.splice(0))
-            {
-                lender.close();
-            }
             // Their rings closed, the worker's side of each root ends.
             for (const sender of senders)
             {

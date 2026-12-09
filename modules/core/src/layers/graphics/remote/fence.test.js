@@ -20,23 +20,24 @@ import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { createReceiver, createSender } from './channel.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
 import { playedOpengl, recordedOpengl } from './opengl.js';
-import { createLocker, LEND_PAGES_LEAST } from './fence.js';
+import { createLocker } from './fence.js';
 import { createPageHolds } from '../../memory/internal/page-holds.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { createBorrower, createLender } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
+import { whileWaiting } from '@bottlify/cellar';
 
 /**
  * A program's OpenGL over a recorded root and a played one on one thread, its
  * memory a RAM in a run's memory, the played side's batches played when the
  * program asks (`play`).
  *
- * @param {{ lend?: boolean, holdsWait?: boolean }} [options]  `lend` false: every byte
- *     copied into the batch, as before; `holdsWait` false: a write over a held page
- *     goes on at once, as a program's would with no lock
+ * @param {{ remote?: boolean, holdsWait?: boolean }} [options]  `remote` false: the
+ *     contexts draw themselves, no played side, the reference; `holdsWait` false: a
+ *     write over a held page goes on at once, as a program's would with no lock
  */
-async function harness({ lend = true, holdsWait = true } = {}){
+async function harness({ remote = true, holdsWait = true } = {}){
     const { run, ram: bytes, lending, placed, borrowing } = await lendingOver(32 << 20);
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
     const gpu = createFakeDevice();
@@ -62,10 +63,9 @@ async function harness({ lend = true, holdsWait = true } = {}){
         },
         lost: detail=>losses.push(detail),
     });
-    const lender = lend ? createLender({ lending, identity: run.identity,
-        ramAt: bytes.byteOffset, ramBytes: bytes.length,
-        lost: ()=>{} }) : null;
-    const borrower = lend ? createBorrower(lending, placed, borrowing) : null;
+    const lent = { lending, identity: run.identity, ramAt: bytes.byteOffset,
+        ramBytes: bytes.length };
+    const borrower = remote ? createBorrower(lending, placed, borrowing) : null;
     /** @type {ReturnType<typeof createReceiver> | null} */
     let receiver = null;
     /** @type {ReturnType<typeof createSender> | null} */
@@ -85,17 +85,18 @@ async function harness({ lend = true, holdsWait = true } = {}){
         backend: ()=>backend,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
         frameQueued: ()=>null,
-        remote: (/** @type {any} */ factory, /** @type {any} */ services)=>{
+        remote: remote ? (/** @type {any} */ factory, /** @type {any} */ services)=>{
             const rings = { calls: createRingMemory({ capacity: CALLS_BYTES }),
                 replies: createRingMemory({ capacity: REPLIES_BYTES }) };
             const played = playedOpengl(factory, { ...services,
                 writeBack: services.guest.setBytes,
-                borrower: borrower ?? undefined });
+                borrower: /** @type {import('./lending.js').Borrower} */ (borrower) });
             receiver = createReceiver({ played: /** @type {any} */ (played), rings, serve: false });
-            sender = createSender({ rings });
-            return recordedOpengl(factory, services, /** @type {any} */ (sender), lender ? {
-                lender, pages: holdsWait ? holds : { hold: ()=>true } } : null);
-        },
+            sender = createSender({ rings, lending: lent,
+                on: { divergence: (_, detail)=>losses.push(detail) } });
+            return recordedOpengl(factory, services, /** @type {any} */ (sender),
+                holdsWait ? holds.hold : ()=>true);
+        } : undefined,
     });
     const table = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (
         opengl.table);
@@ -120,18 +121,18 @@ async function harness({ lend = true, holdsWait = true } = {}){
             }
             bytes.fill(value, address, address + length);
         },
+        /** What the played side has been sent, played: what a thread of its own would do. */
+        take: ()=>receiver?.take(),
         /** Everything recorded played. */
         play(){
-            /** @type {any} */ (sender).flush();
-            /** @type {any} */ (receiver).take();
+            sender?.flush();
+            receiver?.take();
         },
         lentBy: ()=>/** @type {any} */ (sender).lentBy(),
-        readsBy: ()=>/** @type {any} */ (sender).readsBy(),
         close(){
             gl('wglMakeCurrent', 0, 0);
-            lender?.close();
-            /** @type {any} */ (sender).close();
-            /** @type {any} */ (receiver).close();
+            sender?.close();
+            receiver?.close();
             borrower?.close();
         },
     };
@@ -179,7 +180,7 @@ test('a source the program writes over right after the upload reaches the device
         h.gl('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 256, 256, 0, GL.RGBA, GL.UNSIGNED_BYTE,
             staging);
         assert.ok(h.closed.has(staging / 4096), 'the source\'s pages are held');
-        assert.equal(h.readsBy().texels ?? 0, 0, 'none of its bytes went into the batch');
+        assert.equal(h.lentBy().texels, 256 * 256 * 4, 'lent where it lies');
         // The program fills the staging buffer for its next upload at once.
         h.write(staging, 256 * 256 * 4, 0x22);
         assert.equal(h.closed.size, 0, 'the write let the hold go');
@@ -193,6 +194,40 @@ test('a source the program writes over right after the upload reaches the device
     }
     finally
     {
+        h.close();
+    }
+});
+
+test('an upload the stash has no room for is read before the call returns: the program\'s'
+    + ' next write over its source changes nothing', async()=>{
+    const h = await harness();
+    // The played side plays while the program's thread waits, as its own thread would.
+    whileWaiting(()=>h.take());
+    try
+    {
+        const staging = 0x100000;
+        const names = textures(h, 5);
+        // Four sources of 4 MiB lent and not yet read fill the stash: the fifth is refused.
+        names.forEach((name, index)=>{
+            h.gl('glBindTexture', GL.TEXTURE_2D, name);
+            h.gl('glTexParameteri', GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+            h.write(staging, 4 << 20, 0x11 * (index + 1));
+            h.gl('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 1024, 1024, 0, GL.RGBA,
+                GL.UNSIGNED_BYTE, staging);
+        });
+        assert.equal(h.lentBy().texels, 4 * (4 << 20), 'four lent, the fifth not');
+        h.write(staging, 4 << 20, 0x66);
+        drawEach(h, names);
+        h.play();
+        const writes = h.gpu.of('writeTexture');
+        assert.equal(writes.length, 5);
+        writes.forEach((/** @type {any} */ write, index)=>assert.ok(write.bytes.every(
+            (/** @type {number} */ byte)=>byte === 0x11 * (index + 1)), `texture ${index}`));
+        assert.deepEqual(h.losses, []);
+    }
+    finally
+    {
+        whileWaiting(null);
         h.close();
     }
 });
@@ -276,14 +311,15 @@ function seededUploads(h, seed){
     h.play();
 }
 
-test('seeded uploads and updates hand the device the same bytes lent as copied', async()=>{
+test('seeded uploads and updates hand the device, lent, the bytes the contexts that draw'
+    + ' themselves hand it', async()=>{
     for (const seed of [1, 7, 42])
     {
         /** @type {any[][]} */
         const runs = [];
-        for (const lend of [false, true])
+        for (const remote of [false, true])
         {
-            const h = await harness({ lend });
+            const h = await harness({ remote });
             try
             {
                 seededUploads(h, seed);
@@ -324,7 +360,6 @@ test('a level\'s uploads from page-aligned sources put none of their texels in t
             }
         });
         h.play();
-        assert.equal(h.readsBy().texels ?? 0, 0);
         assert.equal(h.lentBy().texels, handed, 'every byte lent');
     }
     finally
@@ -333,8 +368,8 @@ test('a level\'s uploads from page-aligned sources put none of their texels in t
     }
 });
 
-test('a read with fewer whole pages than the least is not lent; one past it lends its whole'
-    + ' pages only', ()=>{
+test('a range is lent as it is, the pages it lies on held; pages that cannot be held lend'
+    + ' nothing', ()=>{
     /** @type {[number, number][]} */
     const lent = [];
     const lender = /** @type {import('./lending.js').Lender} */ (/** @type {unknown} */ ({
@@ -348,14 +383,15 @@ test('a read with fewer whole pages than the least is not lent; one past it lend
             held.push([address, length]);
             return true;
         } } });
-    assert.equal(locker.lend(0x1800, LEND_PAGES_LEAST), null, 'its whole pages are too few');
-    assert.deepEqual(locker.lend(0x1800, LEND_PAGES_LEAST + 0x1000),
-        [{ address: 0x2000, length: LEND_PAGES_LEAST, slot: 7 }]);
-    assert.deepEqual(held, [[0x2000, LEND_PAGES_LEAST]]);
-    assert.deepEqual(lent, held, 'lent as held');
+    assert.deepEqual(locker.lendWhole(0x1800, 0x10), { address: 0x1800, length: 0x10, slot: 7 });
+    assert.deepEqual(held, [[0x1000, 0x1000]], 'the one page it lies on');
+    assert.deepEqual(locker.lendWhole(0x1ff0, 0x20), { address: 0x1ff0, length: 0x20, slot: 8 });
+    assert.deepEqual(held[1], [0x1000, 0x2000], 'both pages it lies across');
+    assert.deepEqual(lent, [[0x1800, 0x10], [0x1ff0, 0x20]], 'lent as it is');
+    assert.equal(locker.lendWhole(0x1800, 0), null, 'nothing to lend');
     const refused = createLocker({ lender, pages: { hold: ()=>false } });
-    assert.equal(refused.lend(0, 1 << 20), null, 'pages that cannot be held are copied');
-    assert.equal(lent.length, 1, 'and not lent: a lend never sent would hold the stash');
+    assert.equal(refused.lendWhole(0, 1 << 20), null, 'pages that cannot be held are copied');
+    assert.equal(lent.length, 2, 'and not lent: a lend never sent would hold the stash');
 });
 
 // In a space a lend's pages lie where the frame table puts them: the reader reads them
@@ -373,12 +409,12 @@ test('a lend is read where the frame table puts its pages, and frames apart are 
             lost: ()=>{} });
         const borrower = createBorrower(lending, placed, borrowing);
         const locker = createLocker({ lender, pages: { hold: ()=>true } });
-        const lent = locker.lend(0x10000, 0x8000);
+        const lent = locker.lendWhole(0x10000, 0x8000);
         assert.notEqual(lent, null, 'one frame lent');
-        const [{ slot }] = /** @type {{ slot: number }[]} */ (lent);
+        const { slot } = /** @type {{ slot: number }} */ (lent);
         assert.deepEqual([...borrower.begin(slot, 0x10000, 4)], [7, 7, 7, 7], 'read where it lies');
         borrower.done(slot);
-        assert.equal(locker.lend(0x1c000, 0x8000), null, 'two frames apart copied');
+        assert.equal(locker.lendWhole(0x1c000, 0x8000), null, 'two frames apart copied');
     });
 
 test('a write the played side never reads for is let through after the wait, said as a loss',
@@ -430,12 +466,13 @@ const bufferWrites = h=>h.gpu.of('writeBuffer')
     .map(call=>Buffer.from(call.bytes ?? []).toString('base64'));
 
 test('the data the program writes over right after glBufferData and glBufferSubData reaches'
-    + ' the device as it was handed over, lent as copied', async()=>{
+    + ' the device as it was handed over, lent as the contexts that draw themselves take it',
+async()=>{
     /** @type {string[][]} */
     const runs = [];
-    for (const lend of [false, true])
+    for (const remote of [false, true])
     {
-        const h = await harness({ lend });
+        const h = await harness({ remote });
         try
         {
             const staging = 0x100000;
@@ -444,7 +481,7 @@ test('the data the program writes over right after glBufferData and glBufferSubD
             h.write(staging, 1 << 16, 0x31);
             h.gl('glBindBufferARB', GL.ARRAY_BUFFER, one);
             h.gl('glBufferDataARB', GL.ARRAY_BUFFER, 1 << 16, staging, GL.STATIC_DRAW);
-            assert.equal(h.closed.size > 0, lend, 'held only where lent');
+            assert.equal(h.closed.size > 0, remote, 'held only where lent');
             h.write(staging, 1 << 16, 0x32);
             h.gl('glBindBufferARB', GL.ARRAY_BUFFER, two);
             h.gl('glBufferDataARB', GL.ARRAY_BUFFER, 1 << 17, 0, GL.DYNAMIC_DRAW);
@@ -458,9 +495,8 @@ test('the data the program writes over right after glBufferData and glBufferSubD
                 h.gl('glDrawArrays', GL.TRIANGLES, 0, 3);
             }
             h.play();
-            if (lend)
+            if (remote)
             {
-                assert.equal(h.readsBy().buffers ?? 0, 0, 'no buffer data in the batches');
                 assert.equal(h.lentBy().buffers, 2 << 16);
             }
             runs.push(bufferWrites(h));
@@ -484,9 +520,9 @@ test('a texture a display list holds is the source as it was at the list\'s comp
     + ' written over after it', async()=>{
     /** @type {string[][]} */
     const runs = [];
-    for (const lend of [false, true])
+    for (const remote of [false, true])
     {
-        const h = await harness({ lend });
+        const h = await harness({ remote });
         try
         {
             const staging = 0x100000;

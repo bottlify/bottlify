@@ -10,9 +10,10 @@
  * and the played root that draws, wherever its calls are carried to.
  */
 
-import { createRecording, playedOverMirror } from './replay.js';
+import { createRecording, playedInPlace } from './replay.js';
 import { WAIT, createWriter } from './wire.js';
 import { createPort, observed } from '../../../system/port.js';
+import { createLender } from './lending.js';
 
 /** D3DQUERYTYPE_EVENT. */
 const D3DQUERYTYPE_EVENT = 8;
@@ -71,11 +72,11 @@ export function answeredByRenderer(target, name, args){
 }
 
 /**
- * The root the program is given: every call on it and on what it hands out
- * made on a device with no renderer, and sent.
+ * The root the program is given: every call made on a device with no renderer, and sent.
  *
  * @param {(services: any) => any} factory  `createDirect3D9` or `createDirect3D8`
- * @param {any} services  what the factory would be given; its backend is not used
+ * @param {any} services  the factory's, backend unused; `holdPages` holds the pages a
+ *     call lends where they lie (`lending.js`), never copied
  * @param {import('./replay.js').Transport} transport
  * @returns {any}
  */
@@ -106,6 +107,7 @@ export function recordedDirect3D(factory, services, transport){
         // does not take lands in its caps, and a function there makes the caps
         // an object to number, which the played side's never are.
         checkDraws: undefined,
+        holdPages: undefined,
         renderedElsewhere: true,
         allocate: (/** @type {number} */ bytes)=>{
             const address = guest(Math.max(bytes, 1));
@@ -149,9 +151,11 @@ export function recordedDirect3D(factory, services, transport){
         },
     });
     const targets = createTargetReads();
+
     recording = createRecording({
         root: recorded,
         guest: memory,
+        holdPages: services.holdPages,
         watchWrites: services.watchWrites,
         checkDraws: services.checkDraws,
         transport,
@@ -266,14 +270,13 @@ export function createTargetReads(){
 }
 
 /**
- * The root that draws, over a guest memory of only the bytes it was sent.
+ * The root that draws, over the program's memory read where it lies.
  *
  * @param {(services: any) => any} factory
- * @param {any} services  what the factory is given, but for memory, which is the
- *     mirror's: `writeBack` is where what the played device writes outside a
- *     call goes -- a render target's pixels
- *     read back, which the program waits for; `borrower`, where guest memory is
- *     shared, reads what the recording lent (`lending.js`)
+ * @param {any} services  what the factory is given but for memory: `writeBack` is where
+ *     what the played device writes outside a call goes - a render target's pixels read
+ *     back, which the program waits for; `borrower`, the lending's reading side
+ *     (`lending.js`)
  * @returns {{ root: any, play: (call: import('./wire.js').ReadCall) => any,
  *     counts: () => import('./replay.js').OcclusionCount[],
  *     read: (buffer: ArrayBufferLike, each: (call: import('./wire.js').ReadCall) => boolean | void,
@@ -286,7 +289,7 @@ export function createTargetReads(){
  *     is the device made last's (`figures.js`), sent with every present
  */
 export function playedDirect3D(factory, services){
-    const played = playedOverMirror(memory=>factory({
+    const played = playedInPlace(memory=>factory({
         ...services,
         guest: memory.guest,
         watchWrites: memory.watch,
@@ -307,12 +310,17 @@ export function playedDirect3D(factory, services){
 
 /**
  * A carrier that plays each call where it is made: the recorded and the
- * played root in one thread.
+ * played root in one thread, over a RAM in a run's memory both read.
  *
  * @param {Pick<ReturnType<typeof playedDirect3D>, 'read' | 'play' | 'spent'>} played
+ * @param {Omit<Parameters<typeof createLender>[0], 'lost'>} lending  what lends to the
+ *     played side (`lending.js`); a lend that fails in time throws
  * @returns {import('./replay.js').Transport}
  */
-export function playedAtOnce(played){
+export function playedAtOnce(played, lending){
+    const lender = createLender({ ...lending, lost: detail=>{
+        throw new Error(`remote: ${detail}`);
+    } });
     const writer = createWriter();
     /** @param {number} [wait] @returns {any} */
     const playAll = wait=>{
@@ -338,9 +346,12 @@ export function playedAtOnce(played){
     };
     return {
         writer,
+        lender,
         called: wait=>playAll(wait),
         recorded: ()=>{
             playAll();
         },
+        // Every call is played as it is made.
+        fence: ()=>{},
     };
 }

@@ -37,12 +37,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deviceRooms, testScratch } from '../../cache/testing.fixture.js';
 import { createHash } from 'node:crypto';
-import { playedAtOnce, playedDirect3D, recordedDirect3D } from './direct3d.js';
+import { playedDirect3D, recordedDirect3D } from './direct3d.js';
 import { createReceiver, createSender } from './channel.js';
 import { carriedTo } from './ring-fixtures.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
-import { createBorrower } from './lending.js';
-import { lendingOver } from './lending.fixture.js';
+import { sharedGuest } from './lending.fixture.js';
+import { whileWaiting } from '@bottlify/cellar';
 import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3DUSAGE, D3D_OK } from '../d3d9/constants.js';
 import {
     D3DCLEAR, D3DFMT_INDEX, D3DLOCK, D3DPT, D3DRS, D3DTS, D3DTSS,
@@ -73,32 +73,24 @@ const TEXF_LINEAR = 2;
 const FACE_NEGATIVE_X = 1;
 
 /**
- * The ways a recording reaches its twin.
+ * The ways a recording reaches its twin, every one over the run's memory: what a
+ * call hands the twin is lent where it lies (`lending.js`), its pages held, and the
+ * twin reads it there (`in-place.js`).
  *
- * - `at once`: each call played as it is made (`playedAtOnce`);
  * - `held`: batches a sender sends through a root's rings (`ring.js`), played
  *   only when the program waits on an answer or a scenario looks -- as late as
  *   the twin may play them;
  * - `ring`: the same rings read as their bells ring, as the worker reads them;
- *   `small` and `parts` with rings whose batches outgrow the room they are
- *   built in, go as parts and wait for room;
- * - `lent`: held or ring with the bytes an unlock let the program write lent in
- *   place out of shared guest memory (`lending.js`);
+ *   `small` with a ring of 32 KiB, which records of addresses never outgrow;
  * - `watched`: held, with an engine's write watch (`watchWrites`) that says
  *   every page of a range was written at every look -- the most it may say --
  *   so the recording sends pages as they are and compares nothing.
  */
-const WAYS = /** @type {const} */ (['at once', 'held', 'held, lent', 'held, watched', 'ring',
-    'ring, lent', 'ring, small', 'ring, parts']);
+const WAYS = /** @type {const} */ (['held', 'held, watched', 'ring', 'ring, small']);
 
-/**
- * The rings of the ways through them: the engine's own, and small ones whose
- * batches outgrow the room they are built in, go as parts and wait for room.
- */
+/** The rings of the ways through them: the engine's own, and a small one. */
 const RING_BYTES = { calls: CALLS_BYTES, replies: REPLIES_BYTES };
 const SMALL_RING_BYTES = { calls: 32 << 10, replies: 16 << 10 };
-/** One whose texture uploads past 256 KiB go as parts, the rest fitting without a wait. */
-const PARTS_RING_BYTES = { calls: 512 << 10, replies: 16 << 10 };
 
 /**
  * What the rings' senders did over every run of a way, summed as each run
@@ -123,11 +115,17 @@ const turns = async(count = 8)=>{
  * @param {boolean} lend
  */
 async function guestMemory(lend){
-    const over = lend ? await lendingOver(RAM_SIZE) : null;
-    const ram = over?.ram ?? new Uint8Array(RAM_SIZE);
+    const shared = lend ? await sharedGuest({ ramBytes: RAM_SIZE, base: RAM_BASE,
+        lost: detail=>assert.fail(detail) }) : null;
+    const ram = shared?.ram ?? new Uint8Array(RAM_SIZE);
     let next = RAM_BASE + 0x10000;
+    const raw = shared?.raw ?? portOver(ram, {}, 4, RAM_BASE);
     return {
         ram,
+        holds: shared?.holds ?? null,
+        /** The program's store of `length` bytes at `address`, after the holds over it. @param {number} address @param {number} length */
+        writing: (address, length)=>shared?.writing(address, length),
+        watchWrites: shared?.watchWrites,
         /** @param {number} bytes */
         allocate: bytes=>{
             const at = next;
@@ -137,17 +135,24 @@ async function guestMemory(lend){
         free: (/** @type {number} */ address)=>{
             void address;
         },
-        guest: portOver(ram, {}, 4, RAM_BASE),
-        over,
+        guest: shared?.guest ?? raw,
+        raw,
+        over: shared,
     };
 }
 
 /**
- * Where guest `address` lies in the RAM's buffer.
+ * Where guest `address` lies in the RAM's buffer, for the program to store `length`
+ * bytes there: after the holds over them.
  *
- * @param {{ on: { memory: { ram: Uint8Array } } }} run @param {number} address
+ * @param {{ on: { memory: { ram: Uint8Array,
+ *     writing: (address: number, length: number) => void } } }} run
+ * @param {number} address @param {number} length
  */
-const byteAt = (run, address)=>run.on.memory.ram.byteOffset + address - RAM_BASE;
+const byteAt = (run, address, length)=>{
+    run.on.memory.writing(address, length);
+    return run.on.memory.ram.byteOffset + address - RAM_BASE;
+};
 
 /** GPUBufferUsage.INDEX and VERTEX: a buffer draws read. */
 const DRAWN_FROM = 0x10 | 0x20;
@@ -191,7 +196,7 @@ const createSampler = descriptor=>({ kind: 'sampler', id: `sampler-${JSON.string
  */
 async function rig(version, way, caps = {}){
     const factory = version === 9 ? createDirect3D9 : createDirect3D8;
-    const lend = way.endsWith('lent');
+    const lend = way !== 'direct';
     const memory = await guestMemory(lend);
     const gpu = createFakeDevice({ occlusionSamples: index=>17 + index });
     // What each vertex and index buffer holds once a submit's writes and
@@ -216,20 +221,29 @@ async function rig(version, way, caps = {}){
     };
     const services = {
         ...caps,
-        ...(way.endsWith('watched') ? { watchWrites: everyPage } : {}),
+        ...(way.endsWith('watched') ? { watchWrites: everyPage }
+            : memory.watchWrites ? { watchWrites: memory.watchWrites } : {}),
         guest: memory.guest,
         allocate: memory.allocate,
         free: memory.free,
     };
+    const holds = memory.holds;
+    /** What the transport said it lost. @type {string[]} */
+    const losses = [];
+    /** The memory layer's hold, where memory is lent. */
+    const holdPages = holds ? (/** @type {number} */ address, /** @type {number} */ length,
+        /** @type {any} */ until)=>holds.hold(address, length, until) : undefined;
     /** Sends what was recorded and has the twin play it, as far as the way allows. */
     let settle = async()=>{};
     /** Plays what is held, for an answer the program waits on. */
     let release = ()=>{};
+    /** Plays what was sent, on this thread: what a fence waits on (`whileWaiting`). */
+    let meanwhile = ()=>{};
     let close = ()=>{};
     /** The calls the played device was given, as text, since the last look. @type {string[]} */
     const given = [];
-    /** The guest bytes the batches carried, by what copied them; null where nothing is batched. @type {() => Record<string, number> | null} */
-    let shipped = ()=>null;
+    /** The guest bytes the batches lent, by what for; null where nothing is batched. @type {() => Record<string, number> | null} */
+    let lent = ()=>null;
     /** @type {any} */
     let d3d;
     if (way === 'direct')
@@ -252,12 +266,11 @@ async function rig(version, way, caps = {}){
             backend: backendOf(gpu),
             occlusionCounted: ()=>counted(),
             createSampler,
-            borrower: over ? createBorrower(over.lending,
-                address=>memory.ram.byteOffset + address - RAM_BASE, over.borrowing) : undefined,
+            borrower: over?.borrower,
             writeBack: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>{
                 if (lend)
                 {
-                    memory.guest.setBytes(address, bytes);
+                    memory.raw.setBytes(address, bytes);
                     toSender({ type: 'wrote', writes: [{ address, length: bytes.length }] });
                     return;
                 }
@@ -270,32 +283,20 @@ async function rig(version, way, caps = {}){
             given.push(JSON.stringify(plain(call)));
             return play(call);
         };
-        if (way === 'at once')
-        {
-            toSender = message=>{
-                for (const { address, bytes } of message.writes ?? [])
-                {
-                    if (bytes)
-                    {
-                        memory.guest.setBytes(address, bytes);
-                    }
-                }
-            };
-            d3d = recordedDirect3D(factory, { ...deviceRooms(), ...services },
-                playedAtOnce(played));
-        }
-        else if (way.startsWith('held'))
+        if (way.startsWith('held'))
         {
             const carried = carriedTo(played, {
                 held: true,
                 served: true,
                 later: ()=>{},
                 now: ()=>0,
-                on: { wrote: memory.guest.setBytes, adopted: ()=>{} },
-                lending: over && { lending: over.lending, identity: over.run.identity,
-                    ramAt: memory.ram.byteOffset, ramBytes: memory.ram.length, base: RAM_BASE },
+                on: { wrote: memory.guest.setBytes, adopted: ()=>{},
+                    divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
+                        void losses.push(detail) },
+                lending: over?.lent,
             });
             const { sender, receiver, pump } = carried;
+            meanwhile = pump;
             counted = ()=>receiver.counted();
             toSender = message=>receiver.post(message);
             release = ()=>{
@@ -310,24 +311,27 @@ async function rig(version, way, caps = {}){
                 }
             };
             close = carried.close;
-            shipped = ()=>({ ...sender.shippedBytes(),
-                lent: sender.lentBy().unlocked ?? 0 });
-            d3d = recordedDirect3D(factory, { ...deviceRooms(), ...services }, sender);
+            lent = ()=>sender.lentBy();
+            d3d = recordedDirect3D(factory, { ...deviceRooms(), ...services, holdPages }, sender);
         }
         else if (way.startsWith('ring'))
         {
             const bytes = way.endsWith('small') ? SMALL_RING_BYTES
-                : way.endsWith('parts') ? PARTS_RING_BYTES : RING_BYTES;
+                : RING_BYTES;
             const rings = { calls: createRingMemory({ capacity: bytes.calls }),
                 replies: createRingMemory({ capacity: bytes.replies }) };
             const sender = createSender({
                 rings,
                 now: ()=>0,
-                on: { wrote: memory.guest.setBytes, adopted: ()=>{} },
-                lending: over && { lending: over.lending, identity: over.run.identity,
-                    ramAt: memory.ram.byteOffset, ramBytes: memory.ram.length, base: RAM_BASE },
+                on: { wrote: memory.guest.setBytes, adopted: ()=>{},
+                    divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
+                        void losses.push(detail) },
+                lending: over?.lent,
             });
             const receiver = createReceiver({ played, rings });
+            meanwhile = ()=>{
+                receiver.take();
+            };
             counted = ()=>receiver.counted();
             toSender = message=>receiver.post(message);
             // A small ring's records wait for room a turn at a time.
@@ -351,12 +355,12 @@ async function rig(version, way, caps = {}){
                 sender.close();
                 receiver.close();
             };
-            shipped = ()=>({ ...sender.shippedBytes(),
-                lent: sender.lentBy().unlocked ?? 0 });
-            d3d = recordedDirect3D(factory, { ...deviceRooms(), ...services }, sender);
+            lent = ()=>sender.lentBy();
+            d3d = recordedDirect3D(factory, { ...deviceRooms(), ...services, holdPages }, sender);
         }
     }
-    return { version, way, d3d, gpu, memory, settle, release, close, shipped, given };
+    return { version, way, d3d, gpu, memory, settle, release, meanwhile, close, lent, given,
+        losses };
 }
 
 /**
@@ -732,7 +736,8 @@ const STRIDE_RHW = 28;
  * @param {number} [count]
  */
 function writeVertices(run, address, seed, count = 4){
-    const view = new DataView(run.on.memory.ram.buffer, byteAt(run, address), count * STRIDE);
+    const view = new DataView(run.on.memory.ram.buffer, byteAt(run, address, count * STRIDE),
+        count * STRIDE);
     for (let corner = 0; corner < count; corner++)
     {
         view.setFloat32(corner * STRIDE, (corner & 1 ? 1 : -1) * (1 - seed / 64), true);
@@ -775,6 +780,7 @@ function fillRows(run, address, pitch, rows, rowBytes, seed){
     for (let row = 0; row < rows; row++)
     {
         const at = address - RAM_BASE + row * pitch;
+        run.on.memory.writing(address + row * pitch, rowBytes);
         for (let index = 0; index < rowBytes; index++)
         {
             run.on.memory.ram[at + index] = (seed * 31 + row * 7 + index) & 0xff;
@@ -837,7 +843,7 @@ async function device9(run, parameters = {}){
     writeVertices(run, /** @type {number} */ (locked.pBits), 1);
     await run.call('Unlock vertices', ()=>vertices.buffer.Unlock());
     await run.call('Lock indices', ()=>indices.buffer.Lock(0, 0, locked, 0), [locked]);
-    new Uint16Array(run.on.memory.ram.buffer, byteAt(run, /** @type {number} */ (locked.pBits)), 6)
+    new Uint16Array(run.on.memory.ram.buffer, byteAt(run, /** @type {number} */ (locked.pBits), 12), 6)
         .set([0, 1, 2, 2, 1, 3]);
     await run.call('Unlock indices', ()=>indices.buffer.Unlock());
     return { device, vertices: vertices.buffer, indices: indices.buffer };
@@ -974,7 +980,7 @@ test('Direct3D 9: buffers locked plain, with DISCARD and with NOOVERWRITE, drawn
                     part * 16, 16, locked, part === 0 ? D3DLOCK.DISCARD : D3DLOCK.NOOVERWRITE),
                 [locked]);
                 new Uint16Array(run.on.memory.ram.buffer,
-                    byteAt(run, /** @type {number} */ (locked.pBits)), 4).set(part === 0
+                    byteAt(run, /** @type {number} */ (locked.pBits), 8), 4).set(part === 0
                     ? [0, 1, 2, 3] : [3, 2, 1, 0]);
                 await run.call(`Unlock indices ${frame}/${part}`, ()=>dynamicIndices.buffer
                     .Unlock());
@@ -1031,6 +1037,8 @@ const writtenAfterUnlock = version=>async(/** @type {ReturnType<typeof runner>} 
     await run.call('SetRenderState LIGHTING', ()=>device.SetRenderState(D3DRS.LIGHTING, 0));
     /** @type {number[]} */
     const carried = [];
+    /** The pages each frame's writes touched. @type {number[]} */
+    const touched = [];
     for (let frame = 0; frame < 4; frame++)
     {
         await run.call('BeginScene', ()=>device.BeginScene());
@@ -1045,6 +1053,8 @@ const writtenAfterUnlock = version=>async(/** @type {ReturnType<typeof runner>} 
         // Quads spread over the buffer, a different place each frame.
         const quads = [0, 1, 2, 3].map(quad=>(quad * 200 + frame * 12) * 4);
         quads.forEach((first, quad)=>writeVertices(run, at + first * STRIDE, 4 * frame + quad + 3));
+        touched.push(new Set(quads.flatMap(first=>[at + first * STRIDE,
+            at + (first + 4) * STRIDE - 1].map(byte=>Math.floor(byte / 4096)))).size);
         await run.call(`DrawPrimitive ${frame}`, ()=>device.DrawPrimitive(D3DPT.TRIANGLESTRIP,
             quads[0], 2));
         if (version === 9)
@@ -1079,20 +1089,20 @@ const writtenAfterUnlock = version=>async(/** @type {ReturnType<typeof runner>} 
         await run.look(`frame ${frame}`);
         // A watch that says every page was written sends every page: what it
         // carries is the most, which the watch's own gate bounds instead.
-        const bytes = run.on.way.endsWith('watched') ? null : run.on.shipped();
+        const bytes = run.on.way.endsWith('watched') ? null : run.on.lent();
         if (bytes)
         {
-            carried.push(bytes.buffers + bytes.dynamic);
+            carried.push((bytes.unlocked ?? 0) + (bytes.dynamic ?? 0));
         }
     }
-    // The first frame sends the buffer once, at its unlock and at its first
-    // draw; after it, a frame sends what it wrote -- five quads, each within
-    // a word and a span's gap of its own bytes.
+    // The first frame lends the buffer once, at its unlock and at its first
+    // draw; after it, a frame lends what the watch says it wrote: the pages its
+    // quads lie on, each page once, no more.
     for (let frame = 1; frame < carried.length; frame++)
     {
         const sent = carried[frame] - carried[frame - 1];
-        assert.ok(sent <= 5 * (4 * STRIDE + 8), `frame ${frame} carried ${sent} bytes of the`
-            + ` buffer, ${length} long`);
+        assert.ok(sent <= touched[frame] * 4096, `frame ${frame} lent ${sent} bytes of the`
+            + ` buffer, ${length} long, its writes on ${touched[frame]} pages`);
     }
     await run.call('Release dynamic', ()=>dynamic.buffer.release());
     await run.call('Release device', ()=>device.release());
@@ -1190,7 +1200,7 @@ const systemMemoryUpdates = version=>async(/** @type {ReturnType<typeof runner>}
         await run.call('Present', ()=>device.Present(null, null, 0, null));
         await run.call('idle', ()=>device.idle());
         await run.look(`frame ${frame}`);
-        const bytes = run.on.shipped();
+        const bytes = run.on.lent();
         if (bytes)
         {
             carried.push(Object.values(bytes).reduce((sum, value)=>sum + value, 0));
@@ -1842,6 +1852,7 @@ test('Direct3D 9: a texture locked and written again before the twin has played 
         await drawQuad9(run, device, 'brief', brief, 0.75);
         await run.call('SetTexture none', ()=>device.SetTexture(0, null));
         await run.call('Release brief', ()=>brief.release());
+        run.on.memory.writing(/** @type {number} */ (where.pBits), 8 * 8 * 4);
         run.on.memory.ram.fill(0xcd, /** @type {number} */ (where.pBits) - RAM_BASE,
             /** @type {number} */ (where.pBits) - RAM_BASE + 8 * 8 * 4);
         await run.call('EndScene', ()=>device.EndScene());
@@ -2106,7 +2117,7 @@ test('Direct3D 9: shaders over a declaration of two streams, their constants set
         const locked = {};
         await run.call('Lock coordinates', ()=>coordinates.buffer.Lock(0, 0, locked, 0),
             [locked]);
-        new Float32Array(run.on.memory.ram.buffer, byteAt(run, /** @type {number} */ (locked.pBits)),
+        new Float32Array(run.on.memory.ram.buffer, byteAt(run, /** @type {number} */ (locked.pBits), 32),
             8).set([0, 0, 1, 0, 0, 1, 1, 1]);
         await run.call('Unlock coordinates', ()=>coordinates.buffer.Unlock());
         /** @type {{ declaration?: any }} */
@@ -2328,10 +2339,10 @@ async()=>{
         /** @type {{ pBits?: number }} */
         const locked = {};
         await run.call('Lock indices', ()=>indices.Lock(0, 0, locked, 0), [locked]);
-        new Uint16Array(run.on.memory.ram.buffer, byteAt(run, /** @type {number} */ (locked.pBits)),
+        new Uint16Array(run.on.memory.ram.buffer, byteAt(run, /** @type {number} */ (locked.pBits), 8),
             4).set([0, 1, 2, 3]);
         await run.call('Unlock indices', ()=>indices.Unlock());
-        new Uint16Array(run.on.memory.ram.buffer, byteAt(run, indexBits), 4).set([3, 2, 1, 0]);
+        new Uint16Array(run.on.memory.ram.buffer, byteAt(run, indexBits, 8), 4).set([3, 2, 1, 0]);
         await run.call('SetTexture', ()=>device.SetTexture(0, tex));
         await run.call('DrawIndexedPrimitive strip', ()=>device.DrawIndexedPrimitive(
             D3DPT.TRIANGLESTRIP, 0, 0, 4, 0, 2));
@@ -2365,7 +2376,7 @@ async function device8(run, parameters = {}){
     writeVertices(run, /** @type {number} */ (locked.pBits), 2);
     await run.call('Unlock vertices', ()=>vertices.buffer.Unlock());
     await run.call('Lock indices', ()=>indices.buffer.Lock(0, 0, locked, 0), [locked]);
-    new Uint16Array(run.on.memory.ram.buffer, byteAt(run, /** @type {number} */ (locked.pBits)), 6)
+    new Uint16Array(run.on.memory.ram.buffer, byteAt(run, /** @type {number} */ (locked.pBits), 12), 6)
         .set([0, 1, 2, 2, 1, 3]);
     await run.call('Unlock indices', ()=>indices.buffer.Unlock());
     await run.call('SetVertexShader', ()=>device.SetVertexShader(FVF_LIT));
@@ -2385,6 +2396,108 @@ async function drawQuad8(run, device, label, texture, shift){
     await run.call(`DrawIndexedPrimitive ${label}`, ()=>device.DrawIndexedPrimitive(
         D3DPT.TRIANGLELIST, 0, 4, 0, 2));
 }
+
+// --- the program's memory read where it lies, never copied on the played side ---
+
+/**
+ * The owner's rule (07.12): program data reaches the GPU with one copy, the upload.
+ * The twin reads the run's memory in place (`in-place.js`) and the batches carry
+ * where the bytes lie, so nothing of guest memory is copied on either side
+ * however much the program unlocked and drew.
+ */
+test('the played Direct3D 9 root reads what was unlocked only through the run\'s memory:'
+    + ' nothing of guest memory is copied on either side', async()=>{
+    for (const way of ['held', 'ring'])
+    {
+        const run = runner(await rig(9, way));
+        try
+        {
+            const { device, vertices, indices } = await device9(run);
+            /** @type {{ buffer?: any }} */
+            const large = {};
+            await run.call('CreateVertexBuffer large', ()=>device.CreateVertexBuffer(256 << 10, 0,
+                FVF_LIT, D3DPOOL.MANAGED, large), [large]);
+            /** @type {{ pBits?: number }} */
+            const locked = {};
+            await run.call('Lock large', ()=>large.buffer.Lock(0, 0, locked, 0), [locked]);
+            writeVertices(run, /** @type {number} */ (locked.pBits), 7);
+            await run.call('Unlock large', ()=>large.buffer.Unlock());
+            const tex = await makeTexture(run, device, 'tex', { size: 128, levels: 1, seed: 9 });
+            await run.call('SetFVF', ()=>device.SetFVF(FVF_LIT));
+            await run.call('SetIndices', ()=>device.SetIndices(indices));
+            await run.call('BeginScene', ()=>device.BeginScene());
+            for (const [label, buffer] of /** @type {[string, any][]} */ ([['small', vertices],
+                ['large', large.buffer]]))
+            {
+                await run.call(`SetStreamSource ${label}`, ()=>device.SetStreamSource(0, buffer, 0,
+                    STRIDE));
+                await drawQuad9(run, device, label, tex, 0);
+            }
+            await run.call('EndScene', ()=>device.EndScene());
+            await run.call('Present', ()=>device.Present());
+            await run.look('frame');
+            // The batches carry where the bytes lie (the wire has no way to carry them).
+            const lent = /** @type {Record<string, number>} */ (run.on.lent());
+            assert.ok((lent.unlocked ?? 0) >= 256 << 10, `${way}: what was unlocked was lent`);
+            for (const object of [tex, large.buffer, vertices, indices, device])
+            {
+                await run.call('Release', ()=>object.release());
+            }
+        }
+        finally
+        {
+            run.on.close();
+        }
+    }
+});
+
+test('a range that cannot be lent is read before the call that reads it returns: the'
+    + ' program\'s next write over it is not what the played side draws', async()=>{
+    await same(9, async run=>{
+        const { device, indices } = await device9(run);
+        // The memory layer can hold no page from here on, so nothing is lent.
+        if (run.on.memory.holds)
+        {
+            /** @type {any} */ (run.on.memory.holds).hold = ()=>false;
+        }
+        // The played side plays while the program's thread waits, as its own thread would.
+        whileWaiting(run.on.meanwhile);
+        try
+        {
+            const tex = await makeTexture(run, device, 'refused', { levels: 1, seed: 4 });
+            /** @type {{ buffer?: any }} */
+            const made = {};
+            await run.call('CreateVertexBuffer refused', ()=>device.CreateVertexBuffer(4 * STRIDE,
+                0, FVF_LIT, D3DPOOL.MANAGED, made), [made]);
+            /** @type {{ pBits?: number }} */
+            const locked = {};
+            await run.call('SetFVF', ()=>device.SetFVF(FVF_LIT));
+            await run.call('SetRenderState LIGHTING', ()=>device.SetRenderState(D3DRS.LIGHTING, 0));
+            await run.call('SetIndices', ()=>device.SetIndices(indices));
+            await run.call('SetStreamSource', ()=>device.SetStreamSource(0, made.buffer, 0,
+                STRIDE));
+            await run.call('BeginScene', ()=>device.BeginScene());
+            await run.call('Clear', ()=>device.Clear(0, null, D3DCLEAR.TARGET | D3DCLEAR.ZBUFFER,
+                0xff000010, 1, 0));
+            for (const seed of [3, 9])
+            {
+                await run.call(`Lock ${seed}`, ()=>made.buffer.Lock(0, 0, locked, 0), [locked]);
+                writeVertices(run, /** @type {number} */ (locked.pBits), seed);
+                await run.call(`Unlock ${seed}`, ()=>made.buffer.Unlock());
+                await drawQuad9(run, device, `${seed}`, tex, seed);
+            }
+            await run.call('EndScene', ()=>device.EndScene());
+            await run.call('Present', ()=>device.Present());
+            await run.call('idle', ()=>device.idle());
+            await run.look('frame');
+            assert.deepEqual(run.on.losses, [], `${run.on.way}: nothing lost`);
+        }
+        finally
+        {
+            whileWaiting(null);
+        }
+    }, ['held', 'ring']);
+});
 
 test('Direct3D 8: buffers and textures locked every way, drawn, play what the device drew'
     + ' itself', async()=>{
@@ -3496,7 +3609,7 @@ test('seeded Direct3D 9 and 8 programs whose textures and buffers come and go ov
         for (let seed = 1; seed <= 4; seed++)
         {
             const found = await divergences(version, comingAndGoing(version, seed, 60),
-                ['at once', 'held', 'held, lent', 'ring']);
+                ['held', 'ring']);
             assert.deepEqual(found, [], `Direct3D ${version}, seed ${seed}:\n${found.join('\n')}`);
         }
     }
@@ -3517,27 +3630,22 @@ test('seeded random Direct3D 9 programs give the played device the same through 
     + ' and answer the program the same', async()=>{
     for (let seed = 1; seed <= 12; seed++)
     {
-        const found = [
-            ...await divergences(9, randomProgram(seed, 40),
-                ['ring', 'ring, small', 'ring, parts'], {}, 'held', true),
-            ...await divergences(9, randomProgram(seed, 40), ['ring, lent'], {}, 'held, lent',
-                true),
-        ];
+        const found = await divergences(9, randomProgram(seed, 40),
+            ['ring', 'ring, small'], {}, 'held', true);
         assert.deepEqual(found, [], `seed ${seed}:\n${found.join('\n')}`);
     }
 });
 
-test('the rings\' ways took every path a record may: built in place, spilled out of its room,'
-    + ' sent as parts, and waiting for room', ()=>{
+test('the rings carry addresses, not bytes: every record of every scenario above was built in'
+    + ' place, none outgrew its room, not even in a ring of 32 KiB', ()=>{
     // Summed over every run of the tests above in this file: run alone, this
     // one has nothing to look at and says so.
-    const small = ringPaths.get('ring, small');
-    const parts = ringPaths.get('ring, parts');
-    assert.ok(small && parts, 'the ways through the rings ran before this');
-    for (const path of ['inPlace', 'spilled', 'parts', 'waited'])
+    for (const way of ['ring', 'ring, small'])
     {
-        assert.ok(small[path] > 0, `a small ring's records took the path ${path}`);
+        const paths = ringPaths.get(way);
+        assert.ok(paths && paths.records > 0, `${way}: the ways through the rings ran before this`);
+        assert.equal(paths.inPlace, paths.records, `${way}: every record built in place`);
+        assert.equal(paths.spilled + paths.parts + paths.waited + paths.waiting, 0,
+            `${way}: none spilled, went as parts or waited for room`);
     }
-    assert.ok(parts.parts > 0 && parts.spilled > 0, 'the seeded programs\' uploads went as parts');
-    assert.equal(small.waiting + parts.waiting, 0, 'nothing was left waiting for room');
 });

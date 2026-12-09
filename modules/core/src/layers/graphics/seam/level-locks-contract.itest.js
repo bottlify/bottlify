@@ -22,8 +22,8 @@
  * among them; draws, updates, and other calls reaching the host, one while a
  * lock is held. It runs through the guest routines on the processor, with
  * the host's entries made as the seams make them, and with every call made
- * on the device; and again with a device that lends what it sends, where
- * the guest takes no lock of a level whose bytes may be lent.
+ * on the device. A recording that lends what it sends holds the pages from
+ * the program's stores itself, so the guest takes every lock either way.
  */
 
 import { test } from 'node:test';
@@ -514,19 +514,12 @@ function direct(version, steps){
  * level's block after (`createLevelLocks`), and a device call brings the block
  * to the device after (`settledAfter`).
  *
- * @param {Version} version @param {Step[]} steps @param {boolean} [lent]
- * @param {boolean} [copied]  a lending device's recording copies these levels instead
- *     (`lendsAt`): allocations below the lender's least
+ * @param {Version} version @param {Step[]} steps
  */
-function guest(version, steps, lent = false, copied = false){
+function guest(version, steps){
     const m = machine(version);
     const { device, textures } = m;
     const host = /** @type {ReturnType<typeof createCorkHost>} */ (m.host);
-    device.lendsMemory = lent;
-    if (copied)
-    {
-        device.lendsAt = ()=>false;
-    }
     const surface = m.levelOf(textures.managed, 0);
     /** @type {Map<number, any>} */
     const objects = new Map([['managed', textures.managed], ['surface', surface],
@@ -538,7 +531,7 @@ function guest(version, steps, lent = false, copied = false){
             version.commands.commandObjects(records, (/** @type {number} */ pointer)=>
                 objects.get(pointer) ?? null)) },
     });
-    const levelLocks = createLevelLocks({ shadowOf: ()=>shadow, twinCopies: version.twinCopies });
+    const levelLocks = createLevelLocks({ shadowOf: ()=>shadow });
     /** @param {typeof OBJECTS[number]} name @param {number} block */
     const place = (name, block)=>host.writePhysical(interfaceOf(name) + 4,
         new Uint8Array(u32(block)));
@@ -756,51 +749,27 @@ test('a draw samples, and an update carries, what the program\'s texture held wh
     {
         /** @type {Record<string, number>} */
         const total = {};
-        /** @type {Record<string, number>} */
-        const copiedTotal = {};
         for (let seed = 1; seed <= 40; seed++)
         {
             const steps = generate(seed, 200);
             const expected = direct(version, steps);
-            for (const [lent, copied] of [[false, false], [true, false], [true, true]])
+            const actual = guest(version, steps);
+            const label = `${version.name}, seed ${seed}`;
+            for (const part of /** @type {const} */ (['answers', 'draws', 'updates']))
             {
-                const actual = guest(version, steps, lent, copied);
-                const label = `${version.name}, seed ${seed}${lent ? ', lent' : ''}`
-                    + `${copied ? ', copied' : ''}`;
-                for (const part of /** @type {const} */ (['answers', 'draws', 'updates']))
-                {
-                    const first = expected[part].findIndex((entry, i)=>entry !== actual[part][i]);
-                    assert.equal(first, -1, `${label}: ${part} ${first} is what the host gives`);
-                    assert.equal(actual[part].length, expected[part].length, `${label}: ${part}`);
-                }
-                assert.deepEqual(actual.end, expected.end, `${label}: the levels at the end`);
-                for (const [key, count] of Object.entries(actual.inGuest))
-                {
-                    if (copied)
-                    {
-                        // Copied rather than lent, the levels' locks are the guest's.
-                        copiedTotal[key] = (copiedTotal[key] ?? 0) + count;
-                    }
-                    else if (lent)
-                    {
-                        // A level a draw may read, or whose update a twin copies
-                        // out of what was sent, may be lent: its locks are the host's.
-                        assert.ok(!key.startsWith('lock ') || !(key === 'lock managed'
-                            || key === 'lock surface' || version.twinCopies),
-                        `${label}: ${key} taken in the guest`);
-                    }
-                    else
-                    {
-                        total[key] = (total[key] ?? 0) + count;
-                    }
-                }
+                const first = expected[part].findIndex((entry, i)=>entry !== actual[part][i]);
+                assert.equal(first, -1, `${label}: ${part} ${first} is what the host gives`);
+                assert.equal(actual[part].length, expected[part].length, `${label}: ${part}`);
+            }
+            assert.deepEqual(actual.end, expected.end, `${label}: the levels at the end`);
+            for (const [key, count] of Object.entries(actual.inGuest))
+            {
+                total[key] = (total[key] ?? 0) + count;
             }
         }
         // Each path of the guest's is taken, so the gate holds it to something.
         assert.deepEqual(Object.keys(total).sort(), ['dirty system', 'dirty volume',
             'lock managed', 'lock surface', 'lock system', 'lock volume', 'unlock managed',
             'unlock surface', 'unlock system', 'unlock volume'], version.name);
-        assert.deepEqual(Object.keys(copiedTotal).sort(), Object.keys(total).sort(),
-            `${version.name}: a lending device's copied levels are locked in the guest`);
     }
 });

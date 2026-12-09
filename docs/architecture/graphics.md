@@ -39,48 +39,47 @@ flowchart TB
   later. Resource bytes ride in the same batch. For a Direct3D buffer that is what the program
   wrote between `Lock` and `Unlock`; for a texture, everything written up to the next call that
   may read it. Where the program's RAM lies in the run's memory (a process in a
-  space), what a Direct3D 8 or 9 texture's or surface's unlock let the program write is lent
-  rather than copied: the batch says where the bytes lie, and the graphics thread copies them out
-  of guest memory when it plays the record (`remote/lending.js`). The lending is Cellar's
-  (`openLender`, `openBorrower`), placed in the run's memory beside the RAM (`run.place`) and
-  given back when the root ends; before the program may write a lent range again, the lender
-  claims it, which stashes a lend the worker has not begun, waits out one it is reading, and does
-  nothing for one it has read. A buffer's bytes are copied. OpenGL reads the program's memory at
-  the call itself, so whatever a call read goes ahead of it - but where the RAM lies in the run's
-  memory, the texels and buffer data a call reads (`glTexImage*`, `glTexSubImage*`,
-  `glCompressedTex*`, `glBufferData`, `glBufferSubData`, ...; not the client arrays a draw
-  reaches) are lent the same way, as a driver fences a source (`remote/fence.js`): the call's
-  record carries the whole pages' address, length and lend slot (the wire's `LENT` section), the
-  memory layer holds those pages from the program's writes (`holdPages`,
-  `memory/internal/page-holds.js`), and the worker reads them in place for the call - through the
-  mirror, copying nothing into it - then marks the lend done. A hold is over once its lend is
-  settled (`lender.settled`, one load); a store of the program's into a held page before that, on
-  any executor, or a host write over one, claims the lend first, and a claim that waits more than
-  10 s on a read is a loss. Such a wait answers what its thread is asked meanwhile, as every
-  blocking Cellar wait does: on the thread that holds the run cache's keeper,
-  `process/run-cache.js` gives Cellar's `whileWaiting` the keeper requests of the worker it waits
-  for, which would otherwise wait on it. Only whole pages of at least 16 KiB of a read are lent (`LEND_PAGES_LEAST`):
-  the bytes before the first and after the last whole page go as before, so a heap block's header or
-  the stack beside a source is never held. The diagnostics count them as `lentReads`. The DirectDraw surfaces Direct3D 7 draws into
+  space) and the memory layer holds pages, no root copies any of it (Direct3D 7 to 11, OpenGL):
+  the lending is made in the recording (`holdPages`), everything a call
+  hands the graphics thread - an unlock's bytes, a dynamic buffer's pages a draw reads, a draw's
+  vertices out of the program's memory, what the recorded device wrote - is lent where it lies
+  (`remote/lending.js`, `remote/fence.js` `lendWhole`), the batch carrying its address, length
+  and slot, and the pages it lies on held from the program's stores until the graphics thread has
+  read it. The twin reads the RAM itself (`remote/in-place.js`): a lend that goes with a call is
+  read for that call; an unlock's, made ahead of the call that reads it, waits unbegun until a
+  read reaches it, so a store before that stashes it, and a later lend of the same range
+  supersedes it. A range that cannot be lent (no slot or stash room, pages that cannot be held)
+  is copied nowhere: the call that reads it is fenced - its batch sent, and the program's thread
+  waits until the worker has played it (`fence`, a `FENCE` record answered `fenced`). The lending is Cellar's (`openLender`, `openBorrower`), placed in the run's
+  memory beside the RAM (`run.place`) and given back when the root ends; a claim stashes a lend
+  the worker has not begun, waits out one it is reading, and does nothing for one it has read.
+  OpenGL reads the program's memory at
+  the call itself, so whatever a call read goes ahead of it - lent the same way where the RAM
+  lies in the run's memory: texels, buffer data and the client arrays a draw reaches, each range
+  as it is, the call's record carrying its address, length and lend slot (the wire's `LENT`
+  section), read by the worker in place for the call and then marked done. A hold
+  (`holdPages`, `memory/internal/page-holds.js`) is over once its lend is settled
+  (`lender.settled`, one load); a store of the program's into a held page before that - its own
+  data beside the range included - on any executor, or a host write over one, claims the lend
+  first, and a claim that waits more than 10 s on a read is a loss. Such a wait answers what its
+  thread is asked meanwhile, as every blocking Cellar wait does: on the thread that holds the run
+  cache's keeper, `process/run-cache.js` gives Cellar's `whileWaiting` the keeper requests of the
+  worker it waits for, which would otherwise wait on it. The diagnostics count what was lent as
+  `lentReads`. The DirectDraw surfaces Direct3D 7 draws into
   cross by number and are described again when they change. A renderer on the engine thread reads
   the bytes at those same moments, so the picture comes out the same wherever Direct3D draws.
-- **What the graphics thread keeps of the program's memory.** Each twin reads the bytes it was
-  sent out of a mirror of guest memory in 64 KiB pages (`remote/replay.js` `createMirror`),
-  addressed whole as the wire sends an address (a 64-bit process's memory past 4 GiB is its
-  own, not the low dword's page) and read by the twin through the guest memory port at the
-  process's width; what the twin writes there itself is handed on to the program outside a call
-  (pixels read back) by the root's `writeBack`, which every played root is made with, so none is
-  dropped; what the recording sent is not. On the program's side the recorded device reads and
-  writes the program's memory through the same port, observed (`system/port.js` `observed`): the
-  recording is told each address and length, and takes the bytes only where it sends them. It keeps a page only while memory the twin
-  holds lies on it - a resource's storage it allocated, a DirectDraw surface Direct3D 7 described
-  to it - or while a write reached it in the last two batches; every other page is let go between
-  batches. A resource's bytes are read at a later batch than the one that sent them (a buffer
-  unlocked at load and drawn from later, a target the program wrote, uploaded at its next draw);
-  everything else is read with the call it came with. So what the mirror holds is the twin's live
-  resources, not everything the program ever sent: a resource let go of, or a surface DirectDraw
-  gave back, takes its pages with it. Every twin is made over the mirror the same way
-  (`playedOverMirror`), and the memory report counts it as `heaps.mirror`.
+- **What the graphics thread keeps of the program's memory.** Nothing: every played root reads
+  the program's RAM in place (`remote/in-place.js`, made by `playedInPlace`), addressed whole as
+  the wire sends an address (a 64-bit process's memory past 4 GiB is its own, not the low
+  dword's) and read through the guest memory port at the process's width. It keeps only which
+  pages it was handed, for its write watch (`remote/write-stamps.js`). What it writes during a
+  call goes nowhere, as the recorded device wrote it and answered the program; what it writes
+  outside one (pixels read back) is written in place by the root's `writeBack`. A root made
+  without the run's memory to read from - no shared RAM, no frame table, no `holdPages` - is
+  refused, said, on both sides: a recording needs a transport that lends, and the worker a
+  lending. On the program's side the recorded device reads and writes the program's memory
+  through the same port, observed (`system/port.js` `observed`): the recording is told each
+  address and length, and lends it.
 - **Texels a device keeps.** Every device keeps the texels it holds past the call that made them
   in one texel store (`internal/texel-store.js`): a body handed over is readable at once, in
   place, and moves into the run's cache (Cellar) under the root's own names once the cache grants

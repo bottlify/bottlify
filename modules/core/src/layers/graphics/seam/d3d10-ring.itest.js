@@ -57,6 +57,8 @@ import {
     ret,
 } from '../d3d10/shader-fixtures.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
+import { createMemory } from '@bottlify/cellar';
+import { spaceLending } from '../remote/lending.fixture.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 
@@ -122,13 +124,31 @@ const floatWord = value=>new Uint32Array(new Float32Array([value]).buffer)[0];
  *
  * @param {boolean} guestCode @param {boolean} worker @param {boolean} [eleven]
  */
-function machine(guestCode, worker, eleven = false){
+const machine = async(/** @type {boolean} */ guestCode, /** @type {boolean} */ worker,
+    eleven = false)=>machineOn(worker ? await createMemory({ memory: { hot: 256 << 20 } })
+    : null, guestCode, worker, eleven);
+
+/**
+ * `machine` over a run's memory already made, or none where nothing is drawn elsewhere.
+ * Drawn elsewhere, the guest's RAM lies in the run's memory, the process in a space over
+ * it, as a process's does: what the device is handed is lent there and read in place.
+ *
+ * @param {Awaited<ReturnType<typeof createMemory>> | null} space
+ * @param {boolean} guestCode @param {boolean} worker @param {boolean} [eleven]
+ */
+function machineOn(space, guestCode, worker, eleven = false){
     const gpu = createFakeDevice();
     const reads = gpuReads(gpu);
     const host = createCorkHost({ memoryBudget: testAccount(),
         memorySize: 64 * 1024 * 1024, trapPort: 0xb077, entryVector: 0x7000,
-        initialStack: STACK, engine: cork, cork: { sliceMs: Infinity },
+        initialStack: STACK, engine: cork,
+        ...space ? { space: 2 ** 31, run: space, cork: { sliceMs: Infinity, hashSlots: 1 << 16 } }
+            : { cork: { sliceMs: Infinity } },
     });
+    if (space)
+    {
+        assert.equal(host.back(0, 0x4000000), true, 'the RAM the program uses, backed');
+    }
     host.writePhysical(0x7000, new Uint8Array(u32(PROGRAM)));
     /** @param {number} at @param {number} length */
     const readBytes = (at, length)=>host.readPhysical(at >>> 0, length).slice();
@@ -228,12 +248,16 @@ function machine(guestCode, worker, eleven = false){
                 {
                     return null;
                 }
-                return worker
-                    ? recordedDirect3D10(createDirect3D10, { ...deviceRooms(), ...caps, guest },
-                        playedAtOnce(playedDirect3D10(createDirect3D10, { ...deviceRooms(),
-                            ...caps, ...drawing,
-                            writeBack: writeBytes })))
-                    : createDirect3D10({ ...deviceRooms(), ...caps, ...drawing, guest });
+                if (!space)
+                {
+                    return createDirect3D10({ ...deviceRooms(), ...caps, ...drawing, guest });
+                }
+                const lent = spaceLending(space, host.framesAt(), writeBytes);
+                return recordedDirect3D10(createDirect3D10, { ...deviceRooms(), ...caps, guest,
+                    holdPages: lent.holdPages },
+                playedAtOnce(playedDirect3D10(createDirect3D10, { ...deviceRooms(),
+                    ...caps, ...drawing, writeBack: writeBytes, borrower: lent.borrower }),
+                lent.lent));
             },
             available: ()=>false,
             adapter: ()=>({ vendor: 'nvidia', architecture: 'ampere', description: '' }),
@@ -419,7 +443,7 @@ const CARRIED = new Set(Object.keys(IN_GUEST).filter(name=>/^[A-Z]/.test(name)
  * @param {boolean} worker
  */
 async function play(seed, steps, guestCode, worker){
-    const m = machine(guestCode, worker);
+    const m = await machine(guestCode, worker);
     const pick = random(seed);
     /** @type {string[]} */
     const answers = [];
@@ -673,7 +697,7 @@ for (const seed of [1, 2, 3])
     test(`Direct3D 10: references counted in the guest answer as they do with every call a trap,`
         + ` and only a crossing of zero reaches the host (seed ${seed})`, ()=>{
         const runs = [false, true].map(guestCode=>{
-            const m = machine(guestCode, false);
+            const m = machineOn(null, guestCode, false);
             const draw = random(seed);
             const pick = ()=>draw.below(1000) / 1000;
             /** @type {string[]} */
@@ -733,7 +757,7 @@ for (const seed of [1, 2, 3])
 
 test('Direct3D 10: a buffer the guest maps with DISCARD faster than the host plays the ring is'
     + ' given storages until its maps stop trapping', ()=>{
-    const m = machine(true, false);
+    const m = machineOn(null, true, false);
     const made = m.run({ on: '#0', kind: 'device', method: 'CreateBuffer', args: [
         { words: [VERTICES * STRIDE, D3D10_USAGE.DYNAMIC, D3D10_BIND.VERTEX_BUFFER,
             D3D10_CPU_ACCESS.WRITE, 0] }, 0, 'out'] }, true);
@@ -777,7 +801,7 @@ const CARRIED11 = new Set(Object.values(CONTEXT_RING));
  * @param {boolean} worker
  */
 async function play11(seed, steps, guestCode, worker){
-    const m = machine(guestCode, worker, true);
+    const m = await machine(guestCode, worker, true);
     const pick = random(seed);
     /** @type {string[]} */
     const answers = [];

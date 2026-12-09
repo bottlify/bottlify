@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createTargetReads, playedAtOnce } from './direct3d.js';
+import { sharedGuest } from './lending.fixture.js';
 import { WAIT } from './wire.js';
 
 /** A surface as `answeredByRenderer` asks it: its description says what it is. */
@@ -100,22 +101,26 @@ const watchedPlayed = ()=>{
     };
 };
 
-test('a call played where it is made reads the writer\'s own buffer, given back for the next', ()=>{
-    const watched = watchedPlayed();
-    const transport = playedAtOnce(/** @type {any} */ (watched.played));
-    for (let n = 0; n < 50; n++)
-    {
-        transport.writer.u32(n);
-        transport.called(WAIT.NONE, 'Test');
-    }
-    assert.equal(watched.read.length, 50);
-    // The one read and the one written on next alternate.
-    assert.equal(new Set(watched.read).size, 2, 'two buffers for every batch, not a copy of each');
-});
+test('a call played where it is made reads the writer\'s own buffer, given back for the next',
+    async()=>{
+        const watched = watchedPlayed();
+        const transport = playedAtOnce(/** @type {any} */ (watched.played),
+            (await sharedGuest()).lent);
+        for (let n = 0; n < 50; n++)
+        {
+            transport.writer.u32(n);
+            transport.called(WAIT.NONE, 'Test');
+        }
+        assert.equal(watched.read.length, 50);
+        // The one read and the one written on next alternate.
+        assert.equal(new Set(watched.read).size, 2,
+            'two buffers for every batch, not a copy of each');
+    });
 
-test('a batch the played side still keeps a view of is not written over', ()=>{
+test('a batch the played side still keeps a view of is not written over', async()=>{
     const watched = watchedPlayed();
-    const transport = playedAtOnce(/** @type {any} */ (watched.played));
+    const transport = playedAtOnce(/** @type {any} */ (watched.played),
+        (await sharedGuest()).lent);
     watched.hold(true);
     transport.writer.u32(1);
     transport.called(WAIT.NONE, 'Test');

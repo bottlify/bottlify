@@ -13,8 +13,10 @@
  * it, waits for the reader to be done with every hold on the page, the page
  * is opened again, and the write goes on -- nothing is copied.
  *
- * A hold whose reader is done is let go at the next hold or write, so its
- * pages are opened without anyone waiting on them.
+ * The reader reads in the order the holds were made, so those it is done with
+ * are let go from the oldest at the next hold or write, the look ending at the
+ * first it is not: a hold costs the same however many are outstanding. One done
+ * behind one that is not is let go when a write reaches its pages.
  */
 
 /**
@@ -34,11 +36,17 @@
  *     the write goes on over bytes it has not read
  */
 export function createPageHolds({ close, open, lost }){
-    /** @type {{ first: number, last: number, until: HoldUntil }[]} */
+    /** The holds outstanding, oldest first, from `head`. @type {{ first: number, last: number, until: HoldUntil }[]} */
     let holds = [];
+    let head = 0;
     /** How many holds lie on each held page. @type {Map<number, number>} */
     const counts = new Map();
-    const figures = { held: 0, waited: 0, timedOut: 0 };
+    /**
+     * Bytes held so far; stores that waited on a held page, the milliseconds they
+     * waited in all and at most; waits past their limit; holds refused (a page that
+     * could not be closed).
+     */
+    const figures = { held: 0, waited: 0, waitedMs: 0, maxWaitMs: 0, timedOut: 0, refused: 0 };
 
     /** @param {{ first: number, last: number, until: HoldUntil }} hold */
     const letGo = hold=>{
@@ -55,20 +63,18 @@ export function createPageHolds({ close, open, lost }){
         }
     };
 
-    /** The holds whose readers are done, let go. */
+    /** The oldest holds whose reader is done, let go. */
     const sweep = ()=>{
-        if (holds.length === 0)
+        while (head < holds.length && holds[head].until.settled())
         {
-            return;
+            letGo(holds[head++]);
         }
-        holds = holds.filter(hold=>{
-            if (!hold.until.settled())
-            {
-                return true;
-            }
-            letGo(hold);
-            return false;
-        });
+        // The list taken in once half of it is let go: each hold moved once at most.
+        if (head > 0 && head * 2 >= holds.length)
+        {
+            holds = holds.slice(head);
+            head = 0;
+        }
     };
 
     /**
@@ -78,6 +84,8 @@ export function createPageHolds({ close, open, lost }){
      * @param {string} what  the write or the free, for a reader that did not finish
      */
     const waitOut = (first, last, what)=>{
+        holds = holds.slice(head);
+        head = 0;
         const over = holds.filter(hold=>hold.first <= last && hold.last >= first);
         if (over.length === 0)
         {
@@ -88,7 +96,12 @@ export function createPageHolds({ close, open, lost }){
             if (!hold.until.settled())
             {
                 figures.waited++;
-                if (!hold.until.wait())
+                const started = performance.now();
+                const done = hold.until.wait();
+                const ms = performance.now() - started;
+                figures.waitedMs += ms;
+                figures.maxWaitMs = Math.max(figures.maxWaitMs, ms);
+                if (!done)
                 {
                     figures.timedOut++;
                     lost(`${what} waited for the graphics worker to read pages`
@@ -98,7 +111,8 @@ export function createPageHolds({ close, open, lost }){
                 }
             }
         }
-        holds = holds.filter(hold=>!over.includes(hold));
+        const gone = new Set(over);
+        holds = holds.filter(hold=>!gone.has(hold));
         for (const hold of over)
         {
             letGo(hold);
@@ -149,6 +163,7 @@ export function createPageHolds({ close, open, lost }){
                 }
                 if (!closeRun(page))
                 {
+                    figures.refused++;
                     for (const [start, end] of closed)
                     {
                         open(start * 4096, (end - start) * 4096);
@@ -173,7 +188,7 @@ export function createPageHolds({ close, open, lost }){
          * @param {string} [what]  what waits, for a reader that did not finish
          */
         writing(address, length, what = `a write of ${length} bytes`){
-            if (holds.length === 0 || length <= 0)
+            if (head === holds.length || length <= 0)
             {
                 return;
             }
@@ -201,7 +216,7 @@ export function createPageHolds({ close, open, lost }){
                 || waitOut(page, page, `the program's access at 0x${address.toString(16)}`);
         },
         sweep,
-        /** The bytes held now, and the waits so far. */
+        /** The bytes held now, and the waits and refusals so far. */
         figures: ()=>({ ...figures, holding: counts.size * 4096 }),
     };
 }

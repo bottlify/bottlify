@@ -331,24 +331,20 @@ const ringLine = direct3d10=>{
 
 /**
  * What this layer holds of the tab's memory, by zone (`memory-zones.js`): of
- * the heaps, the pages of guest memory the graphics worker keeps for each of
- * this process's played devices (every root's answer's `mirrored`; none where
- * nothing is played), and what is not measured yet -- the engine thread's
- * recorded batches and shadows, the worker's other caches; and the device's
+ * the heaps, what is not measured yet -- the engine thread's recorded batches
+ * and shadows, the worker's caches (a played device reads the program's memory
+ * where it lies, keeping none of it); and the device's
  * buffers and textures as its ledger counts them, a zone of their own: a GPU
  * process holds them, not the tab, unless the device is one in JavaScript.
  *
  * @param {any} worker  the graphics worker's figures, or null
  */
 const bytesHeldOf = worker=>{
-    // No worker, no mirror: a device in this thread reads the guest's memory.
-    const mirrored = worker ? worker.mirrored : 0;
     const ledger = worker?.gpuMemory;
     /** @param {any} kind */
     const bytesOf = kind=>(typeof kind?.bytes === 'number' ? kind.bytes : NOT_MEASURED);
     return {
         heaps: {
-            mirror: typeof mirrored === 'number' ? mirrored : NOT_MEASURED,
             engine: NOT_MEASURED,
             worker: NOT_MEASURED,
         },

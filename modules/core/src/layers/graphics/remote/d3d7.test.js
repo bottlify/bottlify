@@ -22,7 +22,28 @@ import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { FVF } from '../webgpu/internal/vertexformat.js';
 import { playedAtOnce } from './direct3d.js';
 import { playedDirect3D7, recordedDirect3D7 } from './d3d7.js';
-import { portOver } from '../../memory/pointers.fixture.js';
+import { sharedGuest } from './lending.fixture.js';
+
+/**
+ * The program's memory as a test writes and reads it: a store waits on the holds
+ * over it first, as the program's does.
+ *
+ * @param {Awaited<ReturnType<typeof sharedGuest>>} shared
+ */
+const programRam = shared=>({
+    /** @param {ArrayLike<number>} values @param {number} at */
+    set(values, at){
+        shared.writing(at, values.length);
+        shared.ram.set(values, at);
+    },
+    /** @param {number} value @param {number} from @param {number} to */
+    fill(value, from, to){
+        shared.writing(from, to - from);
+        shared.ram.fill(value, from, to);
+    },
+    /** @param {number} from @param {number} to */
+    slice: (from, to)=>shared.ram.slice(from, to),
+});
 
 const FVF_TL = FVF.XYZRHW | FVF.DIFFUSE;
 const FVF_TL_TEX = FVF_TL | (1 << FVF.TEXCOUNT_SHIFT);
@@ -101,7 +122,7 @@ function corners(/** @type {number[][]} */ points, /** @type {boolean} */ textur
  * run of them between two calls that are not, as a program's routines write
  * them and the host plays them.
  *
- * @param {(ddraw: any, services: any) => any} make
+ * @param {(ddraw: any, services: any, shared: any) => any} make
  * @param {boolean} [ring]
  * @param {unknown[] | null} [queued]  every frame the device counts, as a graphics worker
  *     counts them (`frameQueued`)
@@ -111,7 +132,8 @@ async function framesThrough(make, ring = false, queued = null){
     const backend = createBackend({ scratches: testScratch,
         device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
         now: ()=>0 });
-    const ram = new Uint8Array(1 << 20);
+    const shared = await sharedGuest({ ramBytes: 1 << 20 });
+    const ram = programRam(shared);
     let next = 0x10000;
     const root = createDirectDraw({ version: 7, screenWidth: 16, screenHeight: 16,
         allocate: bytes=>{
@@ -126,7 +148,7 @@ async function framesThrough(make, ring = false, queued = null){
     const refused = [];
     const d3d = make(root, { ...deviceRooms(),
         backend,
-        guest: portOver(ram),
+        guest: shared.guest,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler',
             id: `sampler-${JSON.stringify(descriptor)}`, descriptor }),
         presenter: {
@@ -140,7 +162,7 @@ async function framesThrough(make, ring = false, queued = null){
             queued.push(submitted);
             return null;
         } : undefined,
-    });
+    }, shared);
     /** @param {any} request */
     const made = request=>{
         const result = root.createSurface(request);
@@ -345,13 +367,16 @@ async function framesThrough(make, ring = false, queued = null){
 }
 
 /**
- * A recorded Direct3D 7 object whose every call is played at once on its twin.
+ * A recorded Direct3D 7 object whose every call is played at once on its twin, both
+ * over the program's memory in a run's memory.
  *
  * @param {any} ddraw @param {any} services
+ * @param {Awaited<ReturnType<typeof sharedGuest>>} shared
  */
-const loopback = (ddraw, services)=>recordedDirect3D7(ddraw, services,
+const loopback = (ddraw, services, shared)=>recordedDirect3D7(ddraw,
+    { ...services, holdPages: shared.holdPages },
     playedAtOnce(/** @type {any} */ (playedDirect3D7({ ...deviceRooms(), ...services,
-        writeBack: services.guest.setBytes }))));
+        borrower: shared.borrower, writeBack: shared.raw.setBytes })), shared.lent));
 
 test('Direct3D 7 frames played from a record ask of the GPU what the device itself asked',
     async()=>{
@@ -377,11 +402,12 @@ test('Direct3D 7 frames played from a record ask of the GPU what the device itse
  * draw zeros. Each allocation lies in a 64 KiB page of its own, the mirror's
  * grain, so what one holds keeps nothing of another's.
  *
- * @param {(ddraw: any, services: any) => any} make
+ * @param {(ddraw: any, services: any, shared: any) => any} make
  */
 async function lateDraws(make){
     const gpu = createFakeDevice();
-    const ram = new Uint8Array(4 << 20);
+    const shared = await sharedGuest({ ramBytes: 4 << 20 });
+    const ram = programRam(shared);
     let next = 0x10000;
     const root = createDirectDraw({ version: 7, screenWidth: 16, screenHeight: 16,
         allocate: bytes=>{
@@ -396,7 +422,7 @@ async function lateDraws(make){
         backend: createBackend({ scratches: testScratch,
             device: gpu.device, queue: gpu.queue, presentTo: ()=>{},
             now: ()=>0 }),
-        guest: portOver(ram),
+        guest: shared.guest,
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler',
             id: `sampler-${JSON.stringify(descriptor)}`, descriptor }),
         presenter: {
@@ -404,7 +430,7 @@ async function lateDraws(make){
                 claims.set(buffer, show),
             release: (/** @type {number} */ buffer)=>claims.delete(buffer),
         },
-    });
+    }, shared);
     const made = root.createSurface({ flags: DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT,
         caps: DDSCAPS_3DDEVICE | DDSCAPS_OFFSCREENPLAIN, width: 8, height: 8 });
     assert.equal(made.hr, D3D_OK);

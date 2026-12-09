@@ -21,11 +21,8 @@ import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { createReceiver, createSender } from './channel.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
 import { playedOpengl, recordedOpengl } from './opengl.js';
-import { createBorrower, createLender } from './lending.js';
-import { lendingOver } from './lending.fixture.js';
-import { createPageHolds } from '../../memory/internal/page-holds.js';
+import { sharedGuest } from './lending.fixture.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
-import { portOver } from '../../memory/pointers.fixture.js';
 
 /** @param {number} value */
 const floatBits = value=>{
@@ -41,17 +38,16 @@ const floatBits = value=>{
  * @property {number} uploadedBytes    the texels and buffer data the load uploaded
  * @property {number[]} frameBytes     batch bytes each frame published
  * @property {number} frameDataBytes   the data a frame hands the device (dynamic, mapped, arrays)
- * @property {Record<string, number>} shipped  the sender's `shippedBytes` at the end
- * @property {Record<string, number>} readsBy  its `readsBy`: what the calls read for
- * @property {{ name: string, count: number, bytes: number }[]} methods  its `methodBytes`
- * @property {Record<string, number>} lentBy  its `lentBy`: what was lent where it lies
+ * @property {{ name: string, count: number, bytes: number }[]} methods  the sender's
+ *     `methodBytes`
+ * @property {Record<string, number>} lentBy  its `lentBy`: what was lent where it lies, by
+ *     what the calls read it for
  */
 
 /**
  * @param {Object} [options]
  * @param {number} [options.textures]  how many 256x256 levels, half RGBA, half DXT5
  * @param {number} [options.frames]
- * @param {boolean} [options.shared]  whether the guest's memory is a SharedArrayBuffer
  * @param {number} [options.stillBytes]  the static buffer's bytes
  * @param {boolean} [options.remote]  false: the contexts draw themselves, no worker
  * @param {(diagnostics: () => any) => void | Promise<void>} [options.loaded]  told when the
@@ -62,19 +58,15 @@ const floatBits = value=>{
  *     the device's periodic spill (`SPILL_SWAPS`) finds the whole load undrawn
  * @param {() => void | Promise<void>} [options.drawn]  told when the last frame is played,
  *     both sides still open
- * @param {boolean} [options.lend]  texels and buffer data lent where they lie (`fence.js`),
- *     the program's writes claiming the lends first: a RAM in a run's memory
  * @returns {Promise<Traffic>}
  */
 export async function glTraffic(options = {}){
-    const { textures = 8, frames = 4, shared = true, stillBytes = 1 << 20, remote = true,
-        loaded = undefined, drawn = undefined, texelCache = null, idleSwaps = 0,
-        lend = false } = options;
-    const size = 64 << 20;
-    // Lent, the RAM lies in a run's memory beside the lending, as a process's in a space.
-    const over = lend ? await lendingOver(size) : null;
-    const bytes = over?.ram
-        ?? new Uint8Array(shared ? new SharedArrayBuffer(size) : new ArrayBuffer(size));
+    const { textures = 8, frames = 4, stillBytes = 1 << 20, remote = true,
+        loaded = undefined, drawn = undefined, texelCache = null, idleSwaps = 0 } = options;
+    // The RAM lies in a run's memory beside the lending, as a process's in a space.
+    const shared = await sharedGuest({ ramBytes: 64 << 20,
+        lost: detail=>assert.fail(detail) });
+    const bytes = shared.ram;
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
     let next = 48 << 20;
     // Quiet: the device keeps one copy of what it is handed, as a GPU does, and no log.
@@ -89,19 +81,14 @@ export async function glTraffic(options = {}){
     const queued = [];
     /** @type {any} */
     let playedSide = null;
-    const lender = over && createLender({ lending: over.lending, identity: over.run.identity,
-        ramAt: bytes.byteOffset, ramBytes: bytes.length, lost: detail=>assert.fail(detail) });
-    const borrower = over && createBorrower(over.lending, over.placed, over.borrowing);
-    // The memory layer's holds, over no processor: the program's writes below wait on them.
-    const holds = createPageHolds({ close: ()=>true, open: ()=>{},
-        lost: detail=>assert.fail(detail) });
+    const { borrower } = shared;
     /** The program writes its memory, after the holds over it. @param {number} at @param {number} end @param {number} value */
     const fill = (value, at, end)=>{
-        holds.writing(at, end - at);
+        shared.writing(at, end - at);
         bytes.fill(value, at, end);
     };
     const opengl = createOpengl({
-        guest: portOver(bytes),
+        guest: shared.guest,
         holds: roomy.api.hold,
         scratch: { allocate: (/** @type {number} */ length)=>{
             const at = next;
@@ -128,18 +115,17 @@ export async function glTraffic(options = {}){
                 return playedSide;
             }, { ...services, texelCache,
                 writeBack: services.guest.setBytes,
-                borrower: borrower ?? undefined });
+                borrower });
             const receiver = createReceiver({ played: /** @type {any} */ (played), rings });
-            const made = createSender({ rings });
+            const made = createSender({ rings, lending: shared.lent,
+                on: { divergence: (_, detail)=>assert.fail(detail) } });
             sender = made;
             ends.push(()=>{
-                lender?.close();
                 made.close();
                 receiver.close();
-                borrower?.close();
+                borrower.close();
             });
-            return recordedOpengl(factory, services, made, lender ? { lender, pages: holds }
-                : null);
+            return recordedOpengl(factory, services, made, shared.holdPages);
         } : undefined,
     });
     const table = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (
@@ -186,7 +172,7 @@ export async function glTraffic(options = {}){
         }
         gl('glGenBuffersARB', 3, 0x3800);
         const [still, dynamic, mapped] = [0, 1, 2].map(at=>view.getUint32(0x3800 + at * 4, true));
-        holds.writing(staging, stillBytes);
+        shared.writing(staging, stillBytes);
         for (let at = 0; at < stillBytes; at += 4)
         {
             view.setFloat32(staging + at, (at >> 2) % 64, true);
@@ -233,12 +219,13 @@ export async function glTraffic(options = {}){
             gl('glBindBufferARB', GL.ARRAY_BUFFER, mapped);
             const at = gl('glMapBufferARB', GL.ARRAY_BUFFER, GL.WRITE_ONLY);
             assert.notEqual(at, 0);
-            bytes.fill(frame + 2, at, at + dynamicBytes);
+            fill(frame + 2, at, at + dynamicBytes);
             assert.equal(gl('glUnmapBufferARB', GL.ARRAY_BUFFER), 1);
             gl('glVertexPointer', 2, GL.FLOAT, 0, 0);
             gl('glDrawArrays', GL.TRIANGLES, 0, dynamicBytes / 8);
             // Vertices out of the program's own memory, written every frame.
             gl('glBindBufferARB', GL.ARRAY_BUFFER, 0);
+            shared.writing(0x200000, clientBytes);
             for (let vertex = 0; vertex < clientBytes / 8; vertex++)
             {
                 view.setFloat32(0x200000 + vertex * 8, (vertex + frame) % 64, true);
@@ -272,7 +259,6 @@ export async function glTraffic(options = {}){
         const diagnostics = playedSide?.diagnostics();
         return { diagnostics, loadBytes, uploadedBytes: uploaded, frameBytes,
             frameDataBytes: 2 * dynamicBytes + clientBytes,
-            shipped: channel?.shippedBytes() ?? {}, readsBy: channel?.readsBy() ?? {},
             methods: channel?.methodBytes() ?? [], lentBy: channel?.lentBy() ?? {} };
     }
     finally

@@ -15,8 +15,7 @@
  * and the played one reads the same bytes at the same call.
  */
 
-import { createRecording, playedOverMirror } from './replay.js';
-import { createLocker } from './fence.js';
+import { createRecording, playedInPlace } from './replay.js';
 import { createPort, observed } from '../../../system/port.js';
 
 /** The calls whose answers only the renderer has: what it says of itself, and the pixels it drew. */
@@ -24,9 +23,6 @@ const ANSWERED = new Set(['diagnostics', 'glReadPixels', 'glGetQueryObject', 're
     // A level's image: this side keeps no texels, the side that draws reads the device.
     'glGetTexImage', 'glGetTextureImage', 'glGetTextureSubImage', 'getnTexImage',
     'glGetCompressedTexImageARB']);
-
-/** What the calls read that is lent where it lies, where the memory is shared (`fence.js`). */
-const LENT_READS = new Set(['texels', 'buffers']);
 
 /**
  * What a call reads the program's memory for, as the channel counts it
@@ -53,13 +49,11 @@ export const glReadsAs = name=>(
  *     `createOpenglRoot`
  * @param {import('../opengl/root.js').OpenglRootServices} services
  * @param {import('./replay.js').Transport} transport
- * @param {{ lender: import('./lending.js').Lender, pages: import('./fence.js').PageHold }
- *     | null} [lending]  where the played side reads the program's memory in place: the
- *     lender, and the memory layer's hold of pages from the program's writes. The texels
- *     a call reads are then lent rather than copied into the batch
+ * @param {import('./fence.js').PageHold['hold']} [holdPages]  where the transport lends:
+ *     what a call reads is lent where it lies (`createRecording`)
  * @returns {any}
  */
-export function recordedOpengl(factory, services, transport, lending = null){
+export function recordedOpengl(factory, services, transport, holdPages){
     /** @type {ReturnType<typeof createRecording> | null} */
     let recording = null;
     const { guest, allocate } = services;
@@ -97,26 +91,23 @@ export function recordedOpengl(factory, services, transport, lending = null){
         answered: (_, name)=>ANSWERED.has(name),
         answers: ANSWERED,
         readsAs: glReadsAs,
-        locker: lending && createLocker(lending),
-        // Texels and buffer data: what a program hands over once and rarely
-        // writes again before the next frame. Not the client arrays a draw
-        // reaches, which it writes every frame and would wait on each time.
-        lends: name=>LENT_READS.has(glReadsAs(name)),
+        // Everything a call reads is lent and held, client arrays too: a store of the
+        // program's into them before the worker read them waits for it, or stashes them.
+        holdPages,
     });
     return recording.root;
 }
 
 /**
- * The root that draws, over a guest memory of only the bytes it was sent.
+ * The root that draws, over the program's memory read where it lies.
  *
  * @param {(services: import('../opengl/root.js').OpenglRootServices) => any} factory
  * @param {import('../opengl/root.js').OpenglRootServices & { pointerSize?: 4 | 8,
  *     writeBack: (address: number, bytes: Uint8Array) => void,
  *     borrower?: import('./lending.js').Borrower }} services
- *     what the factory is given but for memory, which is the mirror's: `writeBack` is where
- *     what the played contexts write outside a call goes, and nothing does today;
- *     `pointerSize`, the process's (`connect.js`); `borrower`, the program's memory where
- *     the recorded side lends what a call reads (`fence.js`)
+ *     what the factory is given but for memory: `writeBack` is where what the played
+ *     contexts write outside a call goes, and nothing does today; `pointerSize`, the
+ *     process's (`connect.js`); `borrower`, the lending's reading side (`fence.js`)
  * @returns {{ root: any, play: (call: import('./wire.js').ReadCall) => any,
  *     read: (buffer: ArrayBufferLike, each: (call: import('./wire.js').ReadCall) => boolean | void,
  *         length?: number, start?: number)
@@ -124,7 +115,7 @@ export function recordedOpengl(factory, services, transport, lending = null){
  *     spent: (buffer: ArrayBufferLike, give: () => void) => void }}
  */
 export function playedOpengl(factory, services){
-    return playedOverMirror(memory=>factory({
+    return playedInPlace(memory=>factory({
         ...services,
         model: false,
         guest: memory.guest,
