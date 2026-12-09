@@ -40,8 +40,9 @@ test('a copy is a command line of its own: its switches, arguments and program',
             copied = line;
             return 1;
         } });
+    /** @type {Record<string, (state: any, args: number[]) => any>} */
     const methods = Object.fromEntries(commandLineMethods(strings).map(entry=>[entry.name,
-        entry.handler]));
+        /** @type {any} */ (entry.handler)]));
     const state = { line: parseCommandLine(['web.exe', '--lang=en', 'page']) };
     assert.equal(methods.copy(state, []), 1);
     assert.deepEqual(copied, state.line);
