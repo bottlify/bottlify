@@ -1303,6 +1303,8 @@ export class RegionEmitter {
         this.stackHighOffset = 0;
         /** Blocks the stack's window is proven again at (`boundedStack`). @type {Set<number>} */
         this.stackProofs = new Set();
+        /** By block, `stackWindow` of it, once asked. @type {ReturnType<typeof stackWindow>[]} */
+        this.stackWindows = [];
         /**
          * By block start, esp there: the proof it is from and its offset from that proof's
          * (`stackOffsets`). @type {Map<number, { from: number, offset: number }>}
@@ -2986,8 +2988,9 @@ export class RegionEmitter {
                 continue;
             }
             const block = blocks[at];
-            const segments = stackWindow(block, this.width.bits === 64 ? 8 : 4,
-                movesStackAnywhere);
+            // Each round of `boundedStack` walks the blocks again; a block's window is its own.
+            const segments = this.stackWindows[at] ??= stackWindow(block,
+                this.width.bits === 64 ? 8 : 4, movesStackAnywhere);
             if (segments === null)
             {
                 return -1;
