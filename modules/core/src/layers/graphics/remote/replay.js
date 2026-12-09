@@ -379,6 +379,8 @@ function visit(value, bind){
  *     writes: what it gives back is a waited call's `PlayedAnswer` (or a
  *     promise of one), and for a paced call a promise when the caller is held
  * @property {() => void} recorded  a record that is not a call was written
+ * @property {(detail: string) => void} [lost]  a range read outside any call that could not
+ *     be lent even after a fence: not copied, a loss said
  * @property {() => void} fence  returns once the played side has played every record so
  *     far: a call that could not lend what it hands over waits on it before the program
  *     goes on, as GL's calls take their data at the call
@@ -575,6 +577,8 @@ export function createRecording(options){
         }
         if (lent.length === 0)
         {
+            transport.lost?.(`${kind}: ${length} bytes at 0x${address.toString(16)} could not`
+                + ' be lent even with the played side caught up: read unguarded by the next call');
             return;
         }
         writer.u8(OP.LENT);

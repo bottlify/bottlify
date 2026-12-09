@@ -569,6 +569,9 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
 
         recorded: soon,
 
+        /** @param {string} detail */
+        lost: detail=>on.divergence?.('graphics', detail, 'loss'),
+
         /**
          * Returns once the played side has played everything recorded so far, so
          * what a call could not lend it has read: the batch sent, its answer waited
