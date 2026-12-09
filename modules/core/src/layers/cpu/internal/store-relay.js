@@ -56,22 +56,21 @@ const handedOver = bytes=>(bytes.buffer instanceof ArrayBuffer && bytes.byteOffs
 /**
  * The process's side: each ask of one executor answered through `post`. A
  * record looked up is answered with a copy (the store may keep the bytes it
- * read), or, `fixed` and where the executor reads the run's cache
- * (`cache.joined`), laid into the cache from where the store reads it
- * (`withRecord`) and answered `cached`; one put or touched is the store's
- * from here on.
+ * read), or, `fixed` - asked only by an executor joined to the run's cache -
+ * laid into the cache's `space` from where the store reads it (`withRecord`)
+ * and answered `cached`; one put or touched is the store's from here on.
  *
  * @param {{ store: import('../engine.js').TranslationStore | null,
- *     cache?: { space: import('../../cache/module.js').CacheSpace, joined: boolean } | null,
+ *     space?: import('../../cache/module.js').CacheSpace,
  *     post: (message: any) => void, failed: (detail: string) => void }} options
  *     `failed`: a record the store did not write, or could not read - the
  *     executor translates the region again, and the run is told (a loss)
  */
-export function answerStoreAsks({ store, cache = null, post, failed }){
+export function answerStoreAsks({ store, space, post, failed }){
     // A relay that lays records for its executors lays every one: a store that cannot
     // is refused here, not copied for them.
-    if (cache?.joined === true && store !== null && (typeof store.layRecord !== 'function'
-        || typeof cache.space.fill !== 'function'))
+    if (space !== undefined && store !== null && (typeof store.layRecord !== 'function'
+        || typeof space.fill !== 'function'))
     {
         throw new Error('cpu: the translation store lays no record into the cache of the run'
             + ' (`layRecord`, `fill`), and its executors read their modules there');
@@ -148,8 +147,10 @@ export function answerStoreAsks({ store, cache = null, post, failed }){
                 store.touch?.(ask.key);
                 return;
             }
-            const space = ask.fixed === true && cache?.joined === true ? cache.space : null;
-            const read = space === null ? copyOf(store, ask.key) : lay(store, space, ask.key);
+            // A fixed ask with no space to lay it in is a broken executor, said as a failed read.
+            const read = ask.fixed === true
+                ? lay(store, /** @type {NonNullable<typeof space>} */ (space), ask.key)
+                : copyOf(store, ask.key);
             // An answer to an executor closed meanwhile goes nowhere.
             // A read that failed is answered as none - the executor translates
             // the region itself - and said; one the answer failed to cross, said.

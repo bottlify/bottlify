@@ -234,7 +234,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     const joined = cache?.join() ?? null;
     /** What the executor's translator asks of the run's store (`store-relay.js`). */
     const storeAsks = answerStoreAsks({ store,
-        cache: cache ? { space: cache.space, joined: joined !== null } : null,
+        space: joined === null ? undefined : cache?.space,
         post: message=>worker.post(message), failed: storeFailed });
     /** Whether it joined the run (`attach`): a worker lost before is its attach's failure. */
     let ready = false;
