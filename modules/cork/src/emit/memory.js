@@ -340,12 +340,10 @@ export function checkAccess(e, size, options = {}){
 }
 
 /**
- * The frame's entry for an access of `size` bytes at `addr`, loaded once and
- * armed for it (`roadmap/mmu.md`): where its bits are down, the delta itself.
- * A frame paged out or trimmed faults, for the host to fault it in; CHECK
- * sends a read (`testPages`) to its pages' flags - a closed one faults;
- * SEAM sends an access across the frame's end to the interpreter where the next
- * frame lies elsewhere (`seamExit`); either way the delta is the entry less them.
+ * The frame's entry for an access of `size` bytes at `addr`, loaded once and armed
+ * for it (`roadmap/mmu.md`): bits down, the delta itself. A frame paged out faults;
+ * CHECK sends a read to its pages' flags (`testPages`); SEAM sends an access across
+ * the frame's end to the interpreter (`seamExit`).
  *
  * @param {E} e @param {number} size @param {boolean} counted @param {boolean} testPages
  * @param {boolean | number} whole  where the address is held (`pageIndex`)
@@ -2864,12 +2862,9 @@ function planned(e, size, store){
 
 /**
  * The local of the frame delta the memory plan arms its access with (`planned`), or
- * -1: the group's, found at its check - its local made there, before the
- * instruction: none is made in the middle of one - or a loop's stream's. A window
- * off esp in a loose module is checked nowhere (`emitGroupChecks`), so its delta is
- * loaded on no way into its block: an access through esp itself adds the stack's
- * (`armStack`, its caller's), any other finds its own frame - a register the plan
- * takes for esp moved may hold anything on another way into the block.
+ * -1: the group's, made at its check before the instruction, or a loop's stream's.
+ * A window off esp in a loose module is checked nowhere (`emitGroupChecks`), so it
+ * finds its own frame, or the stack's through esp itself (`armStack`).
  *
  * @param {E} e @param {NonNullable<E['memPlan']>} plan
  */
@@ -3215,14 +3210,11 @@ function highBeyond(e){
 }
 
 /**
- * Pushes the index of the page holding `addr` + `delta`, its byte in the page
- * flags. A space's is the whole address's page (`Body.space`): one index for
- * the space, as its flags are one table. `whole` says where the address is held:
- * true, in `whole` (`checkAccess`'s `whole`), its page taken from it alone, inside
- * the table whatever the address; a number, the address the code fixes, its page a
- * constant; false, in `addr` with `whole`'s high half.
- * ponytail: such an access across a 4 GiB line of a space finds its last byte's
- * page in the block below the line; an i64 sum when a program keeps data across one.
+ * Pushes the index of the page holding `addr` + `delta`, its byte in the page flags;
+ * a space's is the whole address's page (`Body.space`). `whole`: true, the address
+ * in `whole`; a number, the address the code fixes; false, in `addr` with `whole`'s
+ * high half. ponytail: an access across a space's 4 GiB line finds its last byte's
+ * page below the line; an i64 sum when a program keeps data across one.
  *
  * @param {E} e @param {number} [delta] @param {boolean | number} [whole]
  */
