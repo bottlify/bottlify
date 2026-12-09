@@ -56,9 +56,8 @@ const MAX_VALUE = 0x10000;
  * @property {import('./vfs.js').ProgramMemory['heap']} heap  Where a file in pieces is
  *     read to be parsed, as Windows reads a profile into the process heap.
  * @property {(code: number) => void} [setLastError]
- * @property {import('./ini-mapping.js').MappingRegistry} [registry]
- *           The run's registry, where IniFileMapping sends a section
- *           (`ini-mapping.js`). Without it every section is in its file.
+ * @property {import('./ini-mapping.js').MappingRegistry} [registry]  Where IniFileMapping
+ *     sends a section; without it every section is in its file.
  */
 
 /** Why a structure was not read back. */

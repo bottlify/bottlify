@@ -36,9 +36,8 @@ const ADMIN_BASE = 0x5ca00000;
  * @property {() => any} callerThread
  * @property {<T>(handle: number,
  *     use: (file: import('./subject.js').SubjectFile | null) => T | Promise<T>) => T | Promise<T>}
- *     withSubjectFile
- *   `use` on the file a kernel32 handle is open on, read as a subject reads
- *   it (null for no such handle), the file let go once `use` has settled.
+ *     withSubjectFile  `use` on the file a kernel32 handle is open on, as a subject
+ *     reads it (null for no such handle).
  */
 
 /**

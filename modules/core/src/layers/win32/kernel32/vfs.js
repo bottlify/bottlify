@@ -255,10 +255,8 @@ const openNamed = (files, path)=>{
 };
 
 /**
- * `read` on the file `path` names, opened for reading and closed once what
- * `read` answers settles, at once where it answers at once: null where there
- * is no file there to read. A reader that seeks through a file by ranges (a
- * cabinet's extractor) reads it through this.
+ * `read` on the file `path` names, closed once its answer settles; null where there
+ * is no file to read. A reader that seeks by ranges (a cabinet's) reads through this.
  *
  * @template T
  * @param {NamedFiles} files @param {string} path
@@ -289,10 +287,8 @@ export const readNamed = (files, path, read)=>{
 };
 
 /**
- * `withBytes` over the whole of a file named by `path`, or its first
- * `length` bytes: `use`'s answer, NO_ROOM, a promise of either, or null
- * where there is no file there to read (none, a directory, one that would
- * not open).
+ * `withBytes` over a file named by `path`, or its first `length` bytes; null where
+ * there is no file to read (none, a directory, one that would not open).
  *
  * @template T
  * @param {NamedFiles} files @param {ProgramMemory} memory @param {string} path

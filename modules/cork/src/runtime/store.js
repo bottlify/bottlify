@@ -759,12 +759,9 @@ export function createStore(state){
         return keep(module);
     };
     /**
-     * A batch module compiled from its record where the store keeps it, inside the
-     * read (`withRecord`): the bytes are not the runtime's past it, and are compiled as
-     * they lie, whatever process's range they serve (`RANGE_IMPORT`).
-     * Where the work here is bounded (`holding`) it is compiled off this thread a share
-     * at a call (`compileOn`), read again as its compile starts: the engine copies the
-     * bytes as it is asked. Null where the engine refuses it.
+     * A batch module compiled from its record inside the store's read (`withRecord`),
+     * as the bytes are not the runtime's past it; off this thread where the work here
+     * is bounded (`compileOn`). Null where the engine refuses it.
      *
      * @param {any} store @param {string} key @param {Uint8Array} module
      * @returns {WebAssembly.Module | import('./state.js').Compiling | null}
@@ -800,9 +797,7 @@ export function createStore(state){
     };
     /**
      * A batch module the store holds, as a step takes it (`takeModule`): compiled in the
-     * read where the store reads its records in place (`withRecord`), its bytes where it
-     * hands a copy (`bytes`, `get` by default). Undefined, or a promise, where the store
-     * answers later.
+     * read (`withRecord`), or from the copy `bytes` hands. Undefined or a promise: later.
      *
      * @param {any} store @param {string} key @param {number} wanted
      * @param {(key: string) => Uint8Array | null | undefined | Promise<Uint8Array | null>}

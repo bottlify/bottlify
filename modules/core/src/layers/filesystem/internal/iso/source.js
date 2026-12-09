@@ -35,9 +35,8 @@ const DIRECT_BYTES = 4 * CHUNK_BYTES;
  *
  * @param {(offset: number, length: number) => Uint8Array} read
  * @param {{ size: number, kept: import('../session-source.js').PieceSpace,
- *     chunkBytes?: number, directBytes?: number }} options
- *        `size` is the image's length: a read is never asked past it; `kept`,
- *        the space, its keys this image's alone.
+ *     chunkBytes?: number, directBytes?: number }} options  `size`: no read past it;
+ *     `kept`: the space, its keys this image's alone.
  * @returns {((offset: number, length: number) => Uint8Array) & { reads: () => number }}
  */
 export function chunkedReads(read, { size, kept, chunkBytes = CHUNK_BYTES,

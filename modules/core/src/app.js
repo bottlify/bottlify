@@ -3734,12 +3734,9 @@ const journalOf = tables=>tables.find(table=>table.name === 'system-log')
     ?? tables.find(table=>table.name === 'log');
 
 /**
- * What of a run's volume lives in memory every thread holds, where there is
- * shared memory: a word per drive letter, raised by every change to the
- * drive, under which a process in a worker of its own keeps what it read of
- * the drive; and the sharing every open is settled against, which that
- * process settles its own opens in (`volume-link.js`). Both are placed in the run's
- * memory for the run's life.
+ * What of a run's volume every thread holds, placed in the run's memory for its
+ * life: a word per drive letter, raised by every change to the drive, and the
+ * sharing every open is settled against (`volume-link.js`).
  *
  * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number }} run
  * @returns {{ revisions: Int32Array, sharing: any, sharingMemory: Int32Array }}

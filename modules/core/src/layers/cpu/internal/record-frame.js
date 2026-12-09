@@ -210,11 +210,9 @@ const CODE_LENGTH_ORDER = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2
 const MAX_BITS = 15;
 
 /**
- * A canonical Huffman code as a lookup table over its longest code's bits, read
- * least significant first as deflate packs them: each entry the symbol in its
- * low 16 bits and its code's length above, 0 for no code. Made in `table`, an
- * array of the largest size kept for its kind of code and reused, as `count`
- * and `next` are: a table a block was most of what an inflate made.
+ * A canonical Huffman code as a lookup table over its longest code's bits (the
+ * symbol low, its length above, 0 for none), made in a reused `table`: a table
+ * per block was most of what an inflate made.
  *
  * @param {Uint8Array} lengths  a code length per symbol, 0 for none
  * @param {Int32Array} [table]  where to make it; a new array where not given

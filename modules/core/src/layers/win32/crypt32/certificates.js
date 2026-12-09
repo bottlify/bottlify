@@ -1366,11 +1366,9 @@ export function createCertificateFunctions(host){
     };
 
     /**
-     * CryptQueryObject's file, read as Windows reads one: a signed image's or
-     * installer database's signature where its subject says, as ranges
-     * (`withSubjectFile`), and the file into the process only as far as a
-     * certificate or message in it reaches - all of one that starts as DER,
-     * the first mebibyte for base64 (`queryContent`).
+     * CryptQueryObject's file, read as Windows reads one: a signature where its
+     * subject says (`withSubjectFile`), else only as far as a certificate or
+     * message in it reaches (`queryContent`).
      *
      * @param {string} path @param {number} wanted @param {number} formats
      * @param {(found: ReturnType<typeof queryContent>) => number} finish

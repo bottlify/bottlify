@@ -53,10 +53,8 @@ import { readInOrder } from '../kernel32/vfs.js';
  */
 
 /**
- * `use` on a file of the volume as a subject reads it, as Windows' SIPs
- * read one: its headers and signature as ranges, its digest streamed in
- * order where the volume holds it - never the file whole. Null to `use`
- * for a file that cannot be opened; the file let go once `use` settles.
+ * `use` on a file as Windows' SIPs read one: headers and signature as ranges, the
+ * digest streamed, never the file whole. Null to `use` for one that cannot be opened.
  *
  * @template T
  * @param {import('../kernel32/vfs.js').NamedFiles & { read: (node: any, offset: number,
