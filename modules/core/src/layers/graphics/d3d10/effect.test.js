@@ -10,7 +10,7 @@ import {
     ASSIGNMENT, CONSTANT_TYPE, D3D10_SVC, D3D10_SVT, FX_VERSION, parseEffect,
 } from './effect.js';
 import { FX_KIND, effectBinary } from './effect-fixtures.js';
-import { stateIndexNotTaken } from './effect-states.js';
+import { sameDesc, stateDesc, stateIndexNotTaken } from './effect-states.js';
 import { parseDxbc } from './dxbc.js';
 import { container, passThroughVertexShader, solidPixelShader } from './shader-fixtures.js';
 
@@ -218,4 +218,23 @@ test('an effect this runtime cannot read says why rather than answering half of 
     new DataView(pooled.buffer).setUint32(16, 1, true);
     assert.match(errorOf(container([{ name: 'FX10', bytes: pooled }])), /cut short/,
         'a shared buffer the structured part does not hold');
+});
+
+test('two state descriptions are the same only field by field, faces and targets included', ()=>{
+    const quiet = ()=>{};
+    const blend = stateDesc('blend', [], quiet);
+    const stencil = stateDesc('depthstencil', [], quiet);
+    assert.ok(sameDesc(blend, stateDesc('blend', [], quiet)));
+    assert.ok(!sameDesc(blend, null), 'nothing held yet is never the same');
+    const target = stateDesc('blend', [], quiet);
+    target.BlendEnable[7] = true;
+    assert.ok(!sameDesc(blend, target), 'one render target\'s enable');
+    const face = stateDesc('depthstencil', [], quiet);
+    face.BackFace.StencilFunc = 3;
+    assert.ok(!sameDesc(stencil, face), 'one face\'s field');
+    const [border, again] = [stateDesc('sampler', [], quiet), stateDesc('sampler', [], quiet)];
+    border.BorderColor[0] = NaN;
+    assert.ok(!sameDesc(border, again));
+    again.BorderColor[0] = NaN;
+    assert.ok(sameDesc(border, again), 'NaN as NaN, as the description it was');
 });

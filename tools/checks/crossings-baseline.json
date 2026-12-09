@@ -207,25 +207,6 @@
     "reason": "error message for an invalid option"
    }
   },
-  "core/src/layers/graphics/d3d10/effect-object.js": {
-   "JSON.stringify": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per effect state refresh/get: description key compared"
-   },
-   "structuredClone": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per GetDesc call: description copied"
-   }
-  },
-  "core/src/layers/graphics/d3d10/render.js": {
-   "JSON.stringify": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per bind group layout request: cache key"
-   }
-  },
   "core/src/layers/graphics/d3d8/render.js": {
    "JSON.stringify": {
     "count": 1,

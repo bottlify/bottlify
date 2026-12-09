@@ -2194,6 +2194,9 @@ test('an effect variable\'s typed views are called through its vtable', ()=>{
     assert.equal(blend(bs, 'GetBackingStore', [0, store]), S_OK);
     assert.deepEqual(dwords(store + 36, 2), [2, 6],
         'its own source blend, and the effect\'s default destination');
+    h.box.memory.writeU32(store + 36, 0);
+    assert.equal(blend(bs, 'GetBackingStore', [0, store]), S_OK);
+    assert.deepEqual(dwords(store + 36, 2), [2, 6], 'what the program wrote over is not the store');
     const stateAt = h.box.place([0]);
     assert.equal(blend(bs, 'GetBlendState', [0, stateAt]), S_OK);
     const state = read(stateAt);
