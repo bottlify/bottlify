@@ -27,7 +27,8 @@ import { uploadable } from '../webgpu/internal/uploadable.js';
  * The run's memory as this thread opened it (Cellar's `createMemory` or `openMemory`).
  *
  * @typedef {{ memory: WebAssembly.Memory, identity: import('@bottlify/cellar').Identity,
- *     place: (bytes: number) => number, give: (at: number) => void }} RunMemory
+ *     place: (bytes: number) => number, give: (at: number) => void,
+ *     entryBytes?: number }} RunMemory  `entryBytes`: a frame table's entries over it, 4 or 8
  */
 
 /** GPUTextureUsage, here without the browser's global. */
@@ -645,7 +646,8 @@ export function connectGraphicsWorker(options){
             const plain = { ...plainOf(services), pointerSize };
             worker.postMessage({ type: 'root', id, api, options: plain, rings,
                 places: [rings.calls.control.byteOffset, rings.replies.control.byteOffset],
-                memory: lending ? memory : null, lending: lending && { lending, frames: table },
+                memory: lending ? memory : null,
+                lending: lending && { lending, frames: table, entryBytes: run.entryBytes },
                 source, frameLatency: maxFrameLatency,
                 cache: joined && served
                     ? { shared: joined.shared, ...served } : null });
@@ -672,8 +674,8 @@ export function connectGraphicsWorker(options){
                 },
                 gapMs: BATCH_GAP_MS,
                 lending: lending && api !== 'opengl'
-                    ? { lending, identity: run.identity,
-                        frames: table, ramAt: /** @type {Uint8Array} */ (memory).byteOffset }
+                    ? { lending, identity: run.identity, frames: table, entryBytes: run.entryBytes,
+                        ramAt: /** @type {Uint8Array} */ (memory).byteOffset }
                     : null,
             });
             if (lending)
@@ -697,7 +699,7 @@ export function connectGraphicsWorker(options){
                 {
                     // Closed before the rings: the worker gives the lending back once they close.
                     const lender = lending && createLender({ lending, frames: table,
-                        identity: run.identity,
+                        entryBytes: run.entryBytes, identity: run.identity,
                         ramAt: /** @type {Uint8Array} */ (memory).byteOffset, lost: ()=>{} });
                     if (lender)
                     {

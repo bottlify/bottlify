@@ -321,8 +321,11 @@ export function createHeapFunctions(host){
                 const entry = entryOf();
                 return bindLong(builder, placement === null || !guestHeap.isHeap(heap) ? null
                     : make(placement, heap), {
-                    convention: 'cdecl', argBytes: argBytesOf(entry), handler: entry.handler,
-                    returns: entry.returns, ...entry.sizes ? { sizes: entry.sizes } : {},
+                    // Its shape the signature's where it has one (`shapeOf`): a size_t
+                    // past a dword refused, an address answered widened with zeros.
+                    convention: 'cdecl', sig: entry.sig, argBytes: argBytesOf(entry),
+                    handler: entry.handler, returns: entry.returns,
+                    ...entry.sizes ? { sizes: entry.sizes } : {},
                 });
             },
         }

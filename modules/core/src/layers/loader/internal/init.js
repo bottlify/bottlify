@@ -206,7 +206,7 @@ function longProcessInit({ libraries, entryPoint, loaderLock, prelude = 0 }){
     const attached = [];
     let tlsImages = 0;
     /** @param {number} routine */
-    // Every address a whole quadword: a wide window's image lies past 4 GiB.
+    // Every address a whole quadword: an image in a space may lie past 4 GiB.
     const call = routine=>[
         0x48, 0xb8, ...le64(routine), //         mov rax, routine
         0xff, 0xd0, //                          call rax

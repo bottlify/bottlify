@@ -7,8 +7,8 @@
 /**
  * Callbacks into an image that stays past 4 GiB: window64.exe (a window
  * procedure the system calls, a WM_CREATE pointer, the window's longs) with
- * its relocations stripped, as a 64-bit game ships at 0x140000000, runs over
- * a wide window - and the system's calls into its procedure must reach the
+ * its relocations stripped, as a 64-bit game ships at 0x140000000, runs in
+ * its space - and the system's calls into its procedure must reach the
  * procedure, not the low alias of its address (board tab x64, X10; audit b6:
  * the callback stub starts with `mov eax, eax`).
  *
@@ -19,7 +19,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { allowMemory64 } from '../../cork/src/testing/memory64.js';
 import { createApp } from './app.js';
 import { fixedPastFourGiB } from './fixed-base.fixture.js';
 
@@ -30,7 +29,6 @@ const FAILING = new Map();
 
 test('a window procedure in an image past 4 GiB is called where it is', { timeout: 150000 },
     async t=>{
-        allowMemory64();
         const bytes = fixedPastFourGiB(new Uint8Array(await readFile(FIXTURE)));
         const app = await createApp({ executable: bytes });
         t.after(()=>app.dispose());

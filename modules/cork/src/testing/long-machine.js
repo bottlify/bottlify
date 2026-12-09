@@ -14,11 +14,12 @@
 
 import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
-import { allowMemory64 } from './memory64.js';
+import { markSeams } from '@bottlify/cellar';
 import {
-    FAR, Tables, farBase, farBytes, farEntry, ownLayout, pageFlagsAt, pagesFor, tablesSize,
+    PAGE, Tables, frameTableOf, ownLayout, pageFlagsAt, pagesFor, tablesSize,
 } from '../runtime/layout.js';
-import { PageFlag } from '../runtime/pages.js';
+import { memory64 as memory64Of } from '../wasm/features.js';
+import { PageFlag, readableFrameOffset } from '../runtime/pages.js';
 import { blockState64, interpret64 } from '../interp64.js';
 import { MODE_64, decode } from '../decode/decoder.js';
 import { createRuntimeRunner64 } from './runtime-runner64.js';
@@ -26,7 +27,29 @@ import {
     WASM_INTERPRETER_AREA, WASM_INTERPRETER_STATICS_AT, createWasmInterpreter,
 } from '../interp-wasm.js';
 import { translatesLong } from '../emit/long-ops.js';
-import { memory64 } from '../wasm/features.js';
+
+/** Where a machine of a memory64 (`memory64`) puts what a memory32's has from 0: past 4 GiB. */
+const PAST = 2 ** 32;
+
+/** The memory64 of the last machine that had one, and its bytes. @type {WebAssembly.Memory | null} */
+let lastWide = null;
+
+/**
+ * A memory64 of `bytes`, the last machine's again where it has as many, its part past 4 GiB
+ * zeroed: a host that commits a memory's pages (Windows) commits its 4 GiB below too, and a
+ * file of such machines made each its own had the suite's other tests refused memory.
+ *
+ * @param {number} bytes
+ */
+function wideMemory(bytes){
+    if (lastWide === null || lastWide.buffer.byteLength !== bytes)
+    {
+        lastWide = memory64Of(bytes);
+        return lastWide;
+    }
+    new Uint8Array(lastWide.buffer, PAST).fill(0);
+    return lastWide;
+}
 
 export const CORPUS = JSON.parse(gunzipSync(readFileSync(new URL('../x64-corpus.json.gz',
     import.meta.url))).toString('utf8'));
@@ -62,83 +85,78 @@ export function fill(seed, size){
  * A machine with the corpus's data and code areas open and every other page closed.
  *
  * @param {{ config?: Record<string, unknown>, trapPort?: number, tiered?: boolean,
- *     makeRunner?: MakeRunner | null, ramSize?: number, closed?: number[], window?: number,
+ *     makeRunner?: MakeRunner | null, ramSize?: number, closed?: number[], space?: number,
  *     high?: number, codeHigh?: number, processors?: number, lowBlock?: boolean,
- *     tierHot?: number, features?: Record<string, boolean>, far?: FarPlacing }} [options]
- *     `far`: the data area past the window in far chunks (`FAR`), its pages below 4 GiB as
- *     their frames (`FarPlacing`), the registers pointing at it there;
- *     `processors`: the layout's (the first executor's, with the process's lock word);
+ *     tierHot?: number, features?: Record<string, boolean>, apart?: number,
+ *     unmapped?: boolean, memory64?: boolean }} [options]
+ *     `memory64`: with `space`, the memory a memory64 (Cellar's `address` 'i64', 8-byte
+ *     entries) and everything in it - the state page, the tables, each area's frames -
+ *     placed past 4 GiB (`PAST`); `processors`: the layout's (the first executor's, with the
+ *     process's lock word);
  *     `lowBlock`: with a code block past 4 GiB, the block below it translated by a runtime
- *     of its own (`wideLayout`), as the core's host has it; `tierHot`: the tier's hot
+ *     of its own (`spaceLayout`), as the core's host has it; `tierHot`: the tier's hot
  *     threshold, 1 (every start leaves hot at once) unless given;
  *     `closed`: pages of the code area closed too, by address; `config`: the runtime's
  *     settings over the runner's; `tiered`: what no region holds runs on the interpreter tier
  *     in wasm (`createWasmInterpreter`), `interp64.js` taking what it hands back; `ramSize`:
  *     the RAM past the code area, 1 GiB for one a power of two (the translator's reads
- *     wrapped with one `and`, a struct's field reads off one wrapped sum); `window`: a wide
- *     window's bytes (`wideLayout`), its RAM a memory of its own; `high`: how far past its
- *     place the data area lies, and the registers pointing into it (`load`); `codeHigh`: the
- *     code area's, which translated code takes only below 4 GiB so far; `features`: the
- *     engine's (`features`) as the runtime is told them, over its own probe's
+ *     wrapped with one `and`, a struct's field reads off one wrapped sum); `space`: a space
+ *     past 4 GiB's bytes (`spaceLayout`), the areas moved there reached through its frame
+ *     table; `high`: how far past its place the data area lies, and the registers pointing
+ *     into it (`load`); `codeHigh`: the code area's; in a space each area's frames are mapped
+ *     onto its place below; `apart`: the data area's part past its first frame that many
+ *     bytes further in the memory, so the two frames are not adjacent; `unmapped`: that part
+ *     given no frame, its pages closed, as a host keeps a frame it did not back; `features`:
+ *     the engine's (`features`) as the runtime is told them, over its own probe's
  */
 export function machine({ config = {}, trapPort = undefined, tiered = false,
-    makeRunner = null, ramSize = CORPUS.codeAt + 0x100000, closed = [], window = undefined,
+    makeRunner = null, ramSize = CORPUS.codeAt + 0x100000, closed = [], space = undefined,
     high = 0, codeHigh = 0, processors = 1, lowBlock = false, tierHot = 1,
-    features = undefined, far = undefined } = {})
+    features = undefined, apart = undefined, unmapped = false, memory64 = false } = {})
 {
-    if (window !== undefined)
-    {
-        allowMemory64();
-    }
-    const own = window === undefined
+    /** Where a memory64 puts what a memory32 has from 0. */
+    const shift = memory64 ? PAST : 0;
+    /** A memory64's layout fields (`ownLayout`). @type {{ address?: 'i64', entryBytes?: 8 }} */
+    const wide = memory64 ? { address: 'i64', entryBytes: 8 } : {};
+    // A space's state and tables past the RAM, the process's own range.
+    const stateAt = Math.ceil(ramSize / PAGE) * PAGE + shift;
+    const layout = space === undefined
         ? ownLayout({ ramSize, ramBase: 0, bits: 64, processors })
-        : ownLayout({ ramSize: window - 4096, ramBase: 0, bits: 64, window,
+        : ownLayout({ ramSize, ramBase: 0, bits: 64, space, stateAt, processors, ...wide,
             // The code area's 4 GiB block, which its code is translated in.
             codeBase: Math.floor((CORPUS.codeAt + codeHigh) / 2 ** 32) * 2 ** 32 });
-    const past = tablesSize(own) + (tiered ? WASM_INTERPRETER_AREA : 0);
+    const past = tablesSize(layout) + (tiered ? WASM_INTERPRETER_AREA : 0);
     // The block below 4 GiB's tables past everything of the code block's.
-    const lowWanted = lowBlock && window !== undefined && own.codeBase !== 0;
-    const lowPages = lowWanted ? Math.ceil(tablesSize(own) / 65536) : 0;
-    // The table of far chunks past everything else of the memory.
-    const farAt = far === undefined ? undefined : (pagesFor(own, past) + lowPages) * 65536;
-    const withFar = farAt === undefined ? {} : { far: farAt };
-    const layout = farAt === undefined ? own : window === undefined
-        ? ownLayout({ ramSize, ramBase: 0, bits: 64, processors, ...withFar })
-        : ownLayout({ ramSize: window - 4096, ramBase: 0, bits: 64, window,
-            codeBase: own.codeBase, ...withFar });
+    const lowWanted = lowBlock && space !== undefined && layout.codeBase !== 0;
+    const lowPages = lowWanted ? Math.ceil(tablesSize(layout) / 65536) : 0;
     const low = lowWanted
-        ? ownLayout({ ramSize: /** @type {number} */ (window) - 4096, ramBase: 0, bits: 64,
-            window, codeBase: 0, tablesAt: pagesFor(layout, past) * 65536, ...withFar })
+        ? ownLayout({ ramSize, ramBase: 0, bits: 64, space, stateAt, codeBase: 0, ...wide,
+            tablesAt: pagesFor(layout, past) * 65536 })
         : undefined;
-    const memory = new WebAssembly.Memory({ initial: pagesFor(layout, past) + lowPages
-        + (far === undefined ? 0 : Math.ceil(farBytes(layout) / 65536)) });
-    const ram = window === undefined ? undefined : memory64(window);
-    const flags = new Uint8Array(memory.buffer, pageFlagsAt(layout), (window ?? 2 ** 32) / 4096);
+    const memory = memory64 ? wideMemory((pagesFor(layout, past) + lowPages) * PAGE)
+        : new WebAssembly.Memory({ initial: pagesFor(layout, past) + lowPages });
+    const tier = tiered ? createWasmInterpreter({ memory, layout,
+        area: layout.tables + tablesSize(layout),
+        statics: layout.regs + WASM_INTERPRETER_STATICS_AT, hotThreshold: tierHot, trapPort,
+        parkBase: 0, ...low === undefined ? {} : { lowHash: low.tables + Tables.HASH } })
+        : null;
+    const runner = makeRunner !== null ? makeRunner(memory, layout, tier)
+        : createRuntimeRunner64({ memory, layout, low, tier, features,
+            config: { ...config, ...(trapPort === undefined ? {} : { trapPort }) } });
+    // The runtime closed the pages past the RAM: these are opened after it.
+    const flags = new Uint8Array(memory.buffer, pageFlagsAt(layout), (space ?? 2 ** 32) / 4096);
     flags.fill(PageFlag.INACCESSIBLE);
-    const pieces = far === undefined ? [[0, CORPUS.dataSize, CORPUS.dataAt + high]]
-        : farPieces(far);
-    if (far !== undefined)
-    {
-        // Each piece's chunk given the frame it lies in.
-        const table = new Uint32Array(memory.buffer, /** @type {number} */ (farAt),
-            farBytes(layout) / 4);
-        for (const [offset, , frameAt] of pieces.slice(0, far.unmapped === true ? 1 : undefined))
-        {
-            const address = CORPUS.dataAt + far.by + offset;
-            const chunk = Math.floor(address / FAR.CHUNK) * FAR.CHUNK;
-            table[(chunk - farBase(layout)) / FAR.CHUNK] = farEntry(frameAt - (address - chunk),
-                chunk);
-        }
-    }
-    for (const [, size, at] of pieces)
+    const pieces = dataPieces(high, space, apart ?? 0, shift);
+    const open = unmapped ? pieces.slice(0, 1) : pieces;
+    for (const [, size, , at] of open)
     {
         flags.fill(0, at / 4096, (at + size) / 4096);
     }
-    if (far?.apart !== undefined)
+    if (apart !== undefined && !unmapped)
     {
         // The page past the first frame's part open too: an access across the two
-        // chunks made in the first frame alone reads it, not a fault.
-        const [, size, at] = pieces[0];
+        // frames made in the first frame alone reads it, not a fault.
+        const [, size, , at] = pieces[0];
         flags.fill(0, (at + size) / 4096, (at + size) / 4096 + 1);
     }
     flags.fill(0, (CORPUS.codeAt + codeHigh) / 4096,
@@ -147,14 +165,13 @@ export function machine({ config = {}, trapPort = undefined, tiered = false,
     {
         flags[(at + codeHigh) / 4096] = PageFlag.INACCESSIBLE;
     }
-    const tier = tiered ? createWasmInterpreter({ memory, ram, layout,
-        area: layout.tables + tablesSize(layout),
-        statics: layout.regs + WASM_INTERPRETER_STATICS_AT, hotThreshold: tierHot, trapPort,
-        parkBase: 0, ...low === undefined ? {} : { lowHash: low.tables + Tables.HASH } })
-        : null;
-    const runner = makeRunner !== null ? makeRunner(memory, layout, tier)
-        : createRuntimeRunner64({ memory, ram, layout, low, tier, features,
-            config: { ...config, ...(trapPort === undefined ? {} : { trapPort }) } });
+    if (space !== undefined)
+    {
+        // The runtime closed every frame past the RAM: each area's own mapped onto its place.
+        const code = [0, CORPUS.codeSize, (CORPUS.codeAt + codeHigh) % 2 ** 32 + shift,
+            CORPUS.codeAt + codeHigh];
+        mapPieces(memory, layout, [code, ...open]);
+    }
     /** The writes to ports other than the trap port, each port and value. @type {number[][]} */
     const writes = [];
     const ports = trapPort === undefined ? undefined : {
@@ -163,40 +180,83 @@ export function machine({ config = {}, trapPort = undefined, tiered = false,
         /** @param {number} port @param {number} size @param {number} value */
         write: (port, size, value)=>writes.push([port, size, value]),
     };
-    const state = blockState64({ memory, ram, layout, ports, atomic: config.atomic === true,
+    const state = blockState64({ memory, layout, ports, atomic: config.atomic === true,
         onCodeWrite: (at, size)=>runner.invalidate(at, size) });
-    return { layout, memory, ram, high: far === undefined ? high : far.by, codeHigh, state,
-        runner, writes, pieces, view: new DataView(memory.buffer) };
+    // Where the code area lies in the memory: its address's low half in a space.
+    const codePlace = space === undefined ? CORPUS.codeAt + codeHigh
+        : (CORPUS.codeAt + codeHigh) % 2 ** 32 + shift;
+    /** Where an address of the space lies in the memory, by its frame. @param {number} address */
+    const place = address=>readableFrameOffset(new Uint8Array(memory.buffer), layout, address, 1);
+    /** A byte of the space where its frame puts it. @param {number} address */
+    const byte = address=>{
+        const at = place(address);
+        return at === null ? 0 : new Uint8Array(memory.buffer)[at];
+    };
+    return { layout, memory, high, codeHigh, codePlace, state, runner, writes, pieces, byte,
+        place, view: new DataView(memory.buffer) };
 }
 
 /**
- * The data area past 4 GiB (`machine`'s `far`): `by` past its place, in far
- * chunks whose frames are the window's pages at the area's own place - or,
- * `apart`, its part in the second chunk that many bytes further, so the two
- * frames are not adjacent; `unmapped`, the second chunk given no frame.
+ * Where the data area's parts lie: [offset in the area, bytes, place in the memory,
+ * address]. In a space one part a frame, each a frame's place below 4 GiB from the
+ * area's own, `apart` moving the parts past the first that many bytes on; at its
+ * address otherwise.
  *
- * @typedef {{ by: number, apart?: number, unmapped?: boolean }} FarPlacing
+ * @param {number} high @param {number | undefined} space @param {number} apart
+ * @param {number} shift  how far past 4 GiB a memory64 puts them
+ * @returns {[number, number, number, number][]}
  */
-
-/**
- * Where the data area's parts lie in the window: [offset in the area, bytes,
- * address], one part a chunk.
- *
- * @param {FarPlacing} far
- * @returns {[number, number, number][]}
- */
-function farPieces(far){
-    const start = CORPUS.dataAt + far.by;
-    /** @type {[number, number, number][]} */
+function dataPieces(high, space, apart, shift){
+    const start = CORPUS.dataAt + high;
+    if (space === undefined)
+    {
+        return [[0, CORPUS.dataSize, start, start]];
+    }
+    const place = CORPUS.dataAt + start % PAGE + shift;
+    /** @type {[number, number, number, number][]} */
     const pieces = [];
     for (let offset = 0; offset < CORPUS.dataSize;)
     {
-        const chunkEnd = (Math.floor((start + offset) / FAR.CHUNK) + 1) * FAR.CHUNK;
-        const size = Math.min(CORPUS.dataSize - offset, chunkEnd - start - offset);
-        pieces.push([offset, size, CORPUS.dataAt + offset + (offset > 0 ? far.apart ?? 0 : 0)]);
+        const frameEnd = (Math.floor((start + offset) / PAGE) + 1) * PAGE;
+        const size = Math.min(CORPUS.dataSize - offset, frameEnd - start - offset);
+        pieces.push([offset, size, place + offset + (offset > 0 ? apart : 0), start + offset]);
         offset += size;
     }
     return pieces;
+}
+
+/**
+ * Each piece's frames mapped onto its place, as a host maps a space's frames
+ * (Cellar's 4-byte entries: a delta of the address's low half), the seams about
+ * them marked.
+ *
+ * @param {WebAssembly.Memory} memory
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @param {number[][]} pieces  [, bytes, place, address]
+ */
+function mapPieces(memory, layout, pieces){
+    const table = frameTableOf(memory, layout);
+    for (const [, size, at, address] of pieces)
+    {
+        if ((at - address) % PAGE !== 0)
+        {
+            throw new Error(`long machine: ${address} mapped at ${at}, not a frame apart`);
+        }
+        for (let frame = Math.floor(address / PAGE); frame <= Math.floor((address + size - 1)
+            / PAGE); frame++)
+        {
+            // A memory64's 8-byte entry is the whole delta.
+            if (table instanceof BigInt64Array)
+            {
+                table[frame] = BigInt(at - address);
+            }
+            else
+            {
+                table[frame] = (at - address) % 2 ** 32 >>> 0;
+            }
+        }
+        markSeams(table, Math.floor(address / PAGE) - 1, Math.floor((address + size - 1) / PAGE));
+    }
 }
 
 /**
@@ -505,21 +565,20 @@ export function stacked(instructions, seed, count){
 export function load(m, one){
     const { layout, memory, view, high, codeHigh } = m;
     const bytes = new Uint8Array(memory.buffer);
-    // The areas past their places, in the RAM's own memory where it has one.
-    const ram = new Uint8Array((m.ram ?? memory).buffer);
+    // The areas where they lie in the memory (`codePlace`, `pieces`).
     const codeAt = CORPUS.codeAt + codeHigh;
+    const place = m.codePlace;
     const code = Buffer.from(one.code, 'hex');
-    ram.fill(0, codeAt, codeAt + CORPUS.codeSize);
-    ram.set(code, codeAt);
+    bytes.fill(0, place, place + CORPUS.codeSize);
+    bytes.set(code, place);
     const disp = CORPUS.codeSize - 8 - (code.length + 6);
-    ram.set([0xff, 0x25, disp & 0xff, disp >>> 8 & 0xff, disp >>> 16 & 0xff, disp >>> 24],
-        codeAt + code.length);
-    new DataView(ram.buffer).setBigUint64(codeAt + CORPUS.codeSize - 8,
-        BigInt(EXIT + (layout.codeBase ?? 0)), true);
+    bytes.set([0xff, 0x25, disp & 0xff, disp >>> 8 & 0xff, disp >>> 16 & 0xff, disp >>> 24],
+        place + code.length);
+    view.setBigUint64(place + CORPUS.codeSize - 8, BigInt(EXIT + (layout.codeBase ?? 0)), true);
     const data = fill(one.seed, CORPUS.dataSize);
     for (const [offset, size, at] of m.pieces)
     {
-        ram.set(data.subarray(offset, offset + size), at);
+        bytes.set(data.subarray(offset, offset + size), at);
     }
     // A register pointing into an area points into it where it lies.
     const moved = (/** @type {bigint} */ value)=>[[CORPUS.dataAt, CORPUS.dataSize, high],
@@ -612,8 +671,8 @@ export function run(m, translated, budget = 7){
             + [layout.x87Top, layout.x87Empty, layout.x87Control, layout.x87Control + 1,
                 layout.x87Status, layout.x87Status + 1]
                 .map(at=>bytes[at].toString(16)).join(','),
-        data: Buffer.concat(m.pieces.map(([, size, at])=>new Uint8Array((m.ram ?? memory)
-            .buffer).subarray(at, at + size))).toString('base64'),
+        data: Buffer.concat(m.pieces.map(([, size, at])=>new Uint8Array(memory.buffer)
+            .subarray(at, at + size))).toString('base64'),
     };
 }
 
@@ -622,16 +681,21 @@ export function run(m, translated, budget = 7){
  *
  * @param {any[]} cases
  * @param {{ budget?: number, config?: Record<string, unknown>, tiered?: boolean,
- *     makeRunner?: MakeRunner | null, ramSize?: number, closed?: number[], window?: number,
+ *     makeRunner?: MakeRunner | null, ramSize?: number, closed?: number[], space?: number,
  *     high?: number, codeHigh?: number, processors?: number, lowBlock?: boolean,
- *     tierHot?: number, features?: Record<string, boolean>, far?: FarPlacing }} [options]
+ *     tierHot?: number, features?: Record<string, boolean>, apart?: number,
+ *     unmapped?: boolean, memory64?: boolean }} [options]
  *     `budget`: each translated run's; `closed` both machines'; the rest the translated
  *     machine's (`machine`)
  */
 export function compare(cases, { budget = 7, ...options } = {}){
     const translatedMachine = machine(options);
-    const interpretedMachine = machine({ closed: options.closed, window: options.window,
-        high: options.high, codeHigh: options.codeHigh, far: options.far });
+    // The reference over a memory32 whatever the translated machine's: a memory64 past 4 GiB
+    // is committed whole where the host commits a memory's pages (Windows), and the
+    // interpreter's answer is the same over either (runtime64-space.itest.js).
+    const interpretedMachine = machine({ closed: options.closed, space: options.space,
+        high: options.high, codeHigh: options.codeHigh, apart: options.apart,
+        unmapped: options.unmapped });
     /** @type {string[]} */
     const failures = [];
     let exits = 0;

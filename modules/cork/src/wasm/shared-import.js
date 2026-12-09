@@ -13,8 +13,8 @@
 
 /** The most pages a 32-bit memory has: a shared import declaring it links against any. */
 export const SHARED_MAX_PAGES = 65536;
-/** The same for a `memory64` memory, a wide window's RAM: 16 GiB, the widest window's. */
-const SHARED_MAX_PAGES_64 = 262144;
+/** The same for a `memory64` memory: 16 GiB, the most an engine makes. */
+export const SHARED_MAX_PAGES_64 = 262144;
 
 /** @param {Uint8Array} bytes @param {number} at @returns {[number, number]} value, next */
 const readLeb = (bytes, at)=>{

@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
 import { FRAME_CHECK, FRAME_CLOSED } from '@bottlify/cellar';
-import { STASH_BYTES, createBorrower, createLender } from './lending.js';
+import { STASH_BYTES, createBorrower, createLender, placeOf } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
 
 /** @param {string} detail */
@@ -239,3 +239,18 @@ test('a lend in a frame closed since is claimed where it lies; a closed frame is
         assert.deepEqual(read(slot, 0x10040), new Array(16).fill(7), 'stashed as lent');
         assert.equal(lender.diagnostics().stashed, 1);
     });
+
+test('8-byte entries of a memory64 place a span past 4 GiB, and a span across frames apart is'
+    + ' none', ()=>{
+    // The table at 0: frame 3 of the space at 6 GiB, frame 4 right after it, frame 5 elsewhere.
+    const memory = new Uint8Array(new ArrayBuffer(0x10000 * 8));
+    const table = new BigInt64Array(memory.buffer, 0, 0x10000);
+    const place = 6 * 2 ** 30;
+    table[3] = BigInt(place - 3 * 0x10000);
+    table[4] = BigInt(place - 3 * 0x10000);
+    table[5] = BigInt(2 * place - 5 * 0x10000);
+    assert.equal(placeOf(memory, 0, 0, 3 * 0x10000 + 16, 0x10000, 8), place + 16);
+    assert.equal(placeOf(memory, 0, 0, 4 * 0x10000 + 16, 0x10000, 8), -1, 'frames apart');
+    table[3] |= BigInt(FRAME_CHECK);
+    assert.equal(placeOf(memory, 0, 0, 3 * 0x10000 + 16, 16, 8), -1, 'a frame with CHECK');
+});

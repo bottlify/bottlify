@@ -1159,10 +1159,15 @@ export function createWin32Module(){
             // look again. Each is read when a guest calls, never now, so the caller
             // can fill them in after the graph is built.
             const arena = config?.arena ?? { base: 0, size: 0 };
+            // The arena below its split, what every heap and host block comes out of and
+            // what the system tells as the process's memory: a 64-bit space's past 4 GiB
+            // holds reservations alone (`createHeapAllocator`).
+            const lowArena = arena.split === undefined ? arena
+                : { base: arena.base, size: arena.split - arena.base };
             // The machine's RAM as the program is told it: the run's limit on what
             // it may be given, which its address space (the arena) may pass or fall
             // short of, as a machine's RAM does.
-            const physicalMemory = config?.ramLimit ?? arena.size;
+            const physicalMemory = config?.ramLimit ?? lowArena.size;
             // The page file's room the commit limit holds past the RAM: twice the RAM where
             // the run does not say (`runMemoryOf`).
             const pageFile = config?.pageFile ?? 2 * physicalMemory;
@@ -2103,7 +2108,7 @@ export function createWin32Module(){
                             return false;
                         }
                     } }),
-                arena, alignment,
+                arena: lowArena, alignment,
                 memory: {
                     readU16: address=>memory.readU16(address),
                     readU32: address=>memory.readU32(address),
@@ -4016,25 +4021,8 @@ export function createWin32Module(){
                         /** @param {number} address @param {number} length @param {boolean} open */
                         pageAccess: (address, length, open)=>
                             memory.pageAccess(address, length, open) === true,
-                        farSpace: ()=>memory.farSpace() ?? null,
-                        /** @param {number} address @param {number} frame */
-                        mapFar: (address, frame)=>memory.mapFar(address, frame),
-                        afterQuiet: (/** @type {() => void} */ work)=>memory.afterQuiet(work),
                         /** @param {number} bytes */
                         charge: bytes=>memory.charge(bytes) !== false,
-                        /** @param {number} base @param {number} size @param {boolean} made */
-                        held: (base, size, made)=>{
-                            const name = `far 0x${base.toString(16)}`;
-                            if (made)
-                            {
-                                memory.register({ name, base, size, kind: memory.RegionKind
-                                    .ARENA, access: memory.Access.READ_WRITE });
-                            }
-                            else
-                            {
-                                memory.unregister(name);
-                            }
-                        },
                         /** @param {number} address @param {number} length */
                         watchWrites: (address, length)=>
                             memory.watchWrites(address, length) ?? null,
@@ -4423,7 +4411,7 @@ export function createWin32Module(){
                             }
                         },
                         divergence: config?.divergence,
-                        ramTop: arena.size > 0 ? arena.base + arena.size : 0,
+                        ramTop: lowArena.size > 0 ? lowArena.base + lowArena.size : 0,
                         systemTimeMs: ()=>kernel.clock.wallClock(),
                         /** @param {number} address */
                         regionAt: address=>memory.find(address) ?? null,
@@ -5583,7 +5571,7 @@ export function createWin32Module(){
                         screenWidth: config?.screen?.width ?? 1024,
                         screenHeight: config?.screen?.height ?? 768,
                         colorBits: config?.screen?.bitsPerPixel ?? 32,
-                        memoryMegabytes: Math.floor(arena.size / (1024 * 1024)),
+                        memoryMegabytes: Math.floor(lowArena.size / (1024 * 1024)),
                         tempFolder: 'C:\\WINDOWS\\TEMP\\',
                         environment: (/** @type {string} */ name)=>{
                             const variables = startingEnvironment();
@@ -7086,7 +7074,7 @@ export function createWin32Module(){
                 imageInformation: ()=>config?.imageInformation?.() ?? null,
                 currentThread: ()=>kernel.currentThread(),
                 lastErrorOf,
-                arena,
+                arena: lowArena,
                 setRegisters,
                 windows,
                 handleType: (/** @type {number} */ handle)=>kernel.handles.typeOf(handle),

@@ -391,7 +391,7 @@ export function createCpuModule(){
              *          faultHandler: ((fault: any) => boolean) | null,
              *          heldPageHandler: ((address: number) => boolean) | null,
              *          guestClock: (() => number) | null,
-             *          stacks: [number, number][],
+             *          stacks: [number, number][], backs: [boolean, number, number][],
              *          lent: import('./engine.js').TranslatorPort[], remotes: any[],
              *          sinceFeed: number,
              *          openExecutor: ((index: number) => Promise<any>) | null,
@@ -456,6 +456,9 @@ export function createCpuModule(){
                 // The threads' stacks the kernel named, for a host made after it did.
                 /** @type {[number, number][]} */
                 stacks: [],
+                // What the guest was given and gave back before the host was made, in
+                // order (`back`, `unback`): the host backs it as it is made.
+                backs: [],
                 // Translators a pool lent before the translator was up, taken once it is.
                 lent: [],
                 // What the process's executor retired since its translator was last fed.
@@ -546,7 +549,7 @@ export function createCpuModule(){
                 // What the guest may be given of it in all: the program's RAM,
                 // its memory growing only as it is given (`CorkHostConfig.ramLimit`).
                 ramLimit: config?.ramLimit,
-                // A space larger than the RAM (`CorkHostConfig.space`): 32-bit, each frame
+                // A space as large as the RAM or larger (`CorkHostConfig.space`), each frame
                 // of it given a frame of the RAM as the guest is given it.
                 space: config?.space,
                 // The run's memory: with `space`, its frames pages of it (`runMemoryOf`).
@@ -599,25 +602,12 @@ export function createCpuModule(){
                 // 64 for an x86-64 process (`roadmap/x64.md`): cork's long-mode
                 // state block and interpreter.
                 bits: config?.bits === 64 ? /** @type {64} */ (64) : /** @type {32} */ (32),
-                // An image past 4 GiB: the wide window it runs over and the block its code lies in.
-                ...(config?.bits === 64 && config?.window ? { window: config.window,
-                    codeBase: config.codeBase ?? 0,
-                    ...config.wideRam ? { wideRam: config.wideRam } : {},
+                // An image past 4 GiB in a 64-bit space: the block its code lies in.
+                ...(config?.bits === 64 && config?.codeBase ? { codeBase: config.codeBase,
                     ...config.hostAlias ? { hostAlias: config.hostAlias } : {} } : {}),
-                // Far reservations past long mode's 4 GiB (`CorkHostConfig.far`).
-                ...(config?.bits === 64 && config?.far === true ? { far: true } : {}),
             };
             state.memorySize = settings.memorySize;
             state.store = settings.cork?.store ?? null;
-            // A wide window's RAM is a memory64 memory of its own, which the
-            // executors' shared layout does not span yet: said, as below.
-            if (settings.executors > 1 && settings.bits === 64 && settings.window)
-            {
-                state.executorsRefused = `${settings.executors} asked, 1 run: `
-                    + 'a program past 4 GiB (the wide window) runs on one executor';
-                settings.executors = 1;
-                log.warn('cpu', `executors: ${state.executorsRefused}`);
-            }
             // The process's executor waits on the others with Atomics.wait,
             // which a page's window may not call even where it shares memory
             // (`--coi` with the engine on the page's thread): one, said so.
@@ -906,12 +896,9 @@ export function createCpuModule(){
                         memoryHolder: settings.memoryHolder,
                         guestCharge: settings.guestCharge,
                         bits: settings.bits,
-                        ...(settings.window ? { window: settings.window,
-                            codeBase: settings.codeBase ?? 0,
-                            ...settings.wideRam ? { wideRam: settings.wideRam } : {},
+                        ...(settings.codeBase ? { codeBase: settings.codeBase,
                             ...settings.hostAlias ? { hostAlias: settings.hostAlias } : {} }
                             : {}),
-                        ...settings.far ? { far: true } : {},
                     };
                     state.host = createCorkHost({ ...hostConfig, engine: engineModule,
                         reused: settings.reused,
@@ -1037,6 +1024,19 @@ export function createCpuModule(){
                     for (const [base, size] of state.stacks)
                     {
                         state.host.noteStack(base, size);
+                    }
+                    for (const [given, from, to] of state.backs.splice(0))
+                    {
+                        if (!given)
+                        {
+                            state.host.unback?.(from, to);
+                        }
+                        else if (state.host.back?.(from, to) === false)
+                        {
+                            throw Object.assign(new Error(`cpu: the guest's memory cannot hold`
+                                + ` 0x${from.toString(16)}-0x${to.toString(16)}, given before`
+                                + ' the engine started'), { code: 'MACHINE_MEMORY' });
+                        }
                     }
                     if (state.guestClock !== null)
                     {
@@ -1226,26 +1226,6 @@ export function createCpuModule(){
                     }
                 },
 
-                /**
-                 * Where the process may reserve past 4 GiB (`far`), and the chunk a
-                 * frame stands for; null where it has no table of far chunks.
-                 *
-                 * @returns {{ base: number, top: number, chunk: number } | null}
-                 */
-                farSpace: ()=>state.host?.farSpace?.() ?? null,
-                /**
-                 * Gives a far chunk a frame of the window, or takes it (-1).
-                 *
-                 * @param {number} address @param {number} frame
-                 */
-                mapFar: (address, frame)=>started().mapFar(address, frame),
-                /**
-                 * Runs `work` once no other executor holds a frame's delta it loaded
-                 * before now: what takes a frame from the table gives it back so.
-                 *
-                 * @param {() => void} work
-                 */
-                afterQuiet: work=>started().afterQuiet(work),
                 /** @param {number} address @param {number} length */
                 readPhysical: (address, length)=>started().readPhysical(address, length),
                 /** @param {number} address @param {Uint8Array} bytes */
@@ -1303,14 +1283,26 @@ export function createCpuModule(){
                  * @param {number} from @param {number} to
                  * @returns {boolean}
                  */
-                back: (from, to)=>state.host?.back?.(from, to) ?? to <= settings.memorySize,
+                back: (from, to)=>{
+                    if (state.host)
+                    {
+                        return state.host.back?.(from, to) ?? true;
+                    }
+                    if (to > (settings.space ?? settings.memorySize))
+                    {
+                        return false;
+                    }
+                    state.backs.push([true, from, to]);
+                    return true;
+                },
                 /**
                  * Gives back the frames of the RAM under the whole frames of [from, to),
                  * which nothing of the guest's holds any longer.
                  *
                  * @param {number} from @param {number} to
                  */
-                unback: (from, to)=>state.host?.unback?.(from, to),
+                unback: (from, to)=>(state.host ? state.host.unback?.(from, to)
+                    : state.backs.push([false, from, to])),
                 /**
                  * The program's word about its memory's whole frames of [from, to)
                  * (`CorkHost.hint`): false only where a reclaim found contents gone.

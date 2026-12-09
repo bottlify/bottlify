@@ -96,3 +96,10 @@ export const ENGINE_CODE_BYTES = 0x400000;
 /** How many of the layers' last trace lines a report keeps: an exception's account and the
  * last-chance filter's are a few lines each, and a wait's repeated warning many more. */
 export const TRACED_KEPT = 200;
+
+/**
+ * A 64-bit process's address space: 16 GiB of Cellar's frames, the image's block past
+ * 4 GiB and the reservations past it among them. Its tables take 29 MiB of the bottle, a
+ * 64 GiB space's 68 MiB (`roadmap/decisions.md` A288).
+ */
+export const LONG_SPACE = 2 ** 34;

@@ -8,7 +8,7 @@ event, an error. Neither stops the program.
 ## Programs
 
 - 32-bit x86 programs: a PE32 image for i386. A 64-bit (PE32+) image runs with its pages below
-  4 GiB (past 4 GiB, the wide window, on one executor), as far as console programs on msvcrt or
+  4 GiB, and in a space past them (`cpu.space`), as far as console programs on msvcrt or
   vcruntime140 go, structured and C++ exceptions, floating-point arguments and results, and a window program's classes,
   windows, messages, hooks and painting, and Direct3D 9, OpenGL and DirectSound included, every
   call into them a trap: dialogs, MDI, DirectDraw and the other Direct3D versions are not there yet at
@@ -16,18 +16,11 @@ event, an error. Neither stops the program.
   `Ndr` entry points are not exported, so such a DLL fails to load). A message's WPARAM and LPARAM keep 32 bits there. A run whose
   first program is 64-bit is on a 64-bit Windows, where a 32-bit child runs under WOW64 without
   the file system's and the registry's redirection.
-  A 64-bit image linked past 4 GiB with no relocations needs a 64-bit WebAssembly memory
-  (memory64) of 8 GiB: a browser without one (Safari, iOS) refuses the program at its start,
-  naming that. Such a process is given the space below 4 GiB first and then its window's RAM
-  past it, around its image, as much as its `memorySize` says; only its image's code is
-  translated: the system libraries' own code and pages it makes executable
-  itself are interpreted, some twenty times dearer an instruction.
-  A relocatable 64-bit image given a `memorySize` past 4 GiB is moved below 4 GiB and runs over
-  a window of 8 GiB too, its RAM a memory64 memory of the window (a browser weighs a thread's
-  memories by their length and collects without end past 4 GiB in Chrome 157, 8 GiB in 153),
-  given addresses past 4 GiB once the space below has no room: a reservation there, its pages
-  not committed yet, does not fault (the page flags hold 4 GiB). Given 4 GiB or less it runs in
-  the 4 GiB layout.
+  A 64-bit process in a space (`cpu.space: true`, a RAM of 16 GiB at most, past 4 GiB a memory64)
+  has 16 GiB of addresses,
+  the space past 4 GiB handed out by reservation; an image linked past 4 GiB with no
+  relocations lies at its own base there, and without a space it is refused. A RAM past 16 GiB
+  is the most a memory64 holds on the engines measured (Cellar's `createMemory`).
   A structured exception there passes no `_set_se_translator` translator. The exports that are
   i386 code alone (`_chkesp`, the __fastcall `Rtl*` calls) are not in a 64-bit process's modules,
   `RtlActivateActivationContextUnsafeFast` among them. A 16-bit (NE) image is

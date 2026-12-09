@@ -9,15 +9,13 @@
  * to a memmove, memcpy, memset, strlen, memcmp, memchr and strchr of the
  * test's own, made as the operation and through the function's body, answer
  * the same -- the result, the registers a callee keeps, the bytes, the page
- * marks, a fault. In 4 GiB, and in a wide window (`wideLayout`) the copies,
- * fills and lengths with the data in the 4 GiB block past the first, where
- * every pointer's high half counts.
+ * marks, a fault. In 4 GiB, and in a space past 4 GiB (`spaceLayout`), whose
+ * pointers below 4 GiB the operations reach through the frame table.
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CORPUS, load, machine, run } from '../testing/long-machine.js';
-import { ifRoom } from '../testing/memory64.js';
 import { fingerprint } from '../helpers.js';
 import { codeRangesAt, pageFlagsAt } from '../runtime/layout.js';
 import { CRT_DICTIONARY } from '../crt-dictionary.js';
@@ -43,11 +41,11 @@ const FUNCTIONS = {
         0x74, 0x05, 0x48, 0xff, 0xc0, 0xeb, 0xee, 0x31, 0xc0, 0xc3],
 };
 
-/** Where the operations are formed: in 4 GiB, and in a wide window past it. */
+/** Where the operations are formed: in 4 GiB, and in a space past it. */
 const WHERE = [
-    { title: 'a wide window\'s', window: 2 ** 33, high: 2 ** 32,
+    { title: 'a space\'s', space: 2 ** 33, high: 0,
         names: ['memmove', 'memcpy', 'memset', 'strlen', 'memcmp', 'memchr', 'strchr'] },
-    { title: 'long mode\'s', window: undefined, high: 0,
+    { title: 'long mode\'s', space: undefined, high: 0,
         names: ['memmove', 'memcpy', 'memset', 'strlen', 'memcmp', 'memchr', 'strchr'] },
 ];
 
@@ -212,15 +210,15 @@ function scanArgs(name, data, int, length, dst, src){
  * or (`false`) through the bodies.
  *
  * @param {Case} c @param {false | object[]} helpers
- * @param {{ window?: number, high: number }} where
+ * @param {{ space?: number, high: number }} where
  */
-function runCase(c, helpers, { window, high }){
+function runCase(c, helpers, { space, high }){
     // Tiered, as a program runs: what leaves a region for no entry is the wasm tier's.
-    const m = machine({ window, high, tiered: true, config: { helpers } });
-    const pages = (window ?? 2 ** 32) / 4096;
+    const m = machine({ space, high, tiered: true, config: { helpers } });
+    const pages = (space ?? 2 ** 32) / 4096;
     const flags = new Uint8Array(m.memory.buffer, pageFlagsAt(m.layout), pages);
     const ranges = new Uint8Array(m.memory.buffer, codeRangesAt(m.layout), pages * 2);
-    const ram = new Uint8Array((m.ram ?? m.memory).buffer);
+    const ram = new Uint8Array(m.memory.buffer);
     const from = AREA + high;
     flags.fill(0, from / 4096, (from + AREA_BYTES) / 4096);
     ram.set(c.data, from);
@@ -262,13 +260,13 @@ for (const where of WHERE)
     {
         const name = /** @type {keyof typeof FUNCTIONS} */ (does === 'memcpy' ? 'memmove' : does);
         test(`${where.title} ${does}: seeded calls answer the same made as the operation as`
-            + ' through the body', ifRoom(()=>calls(where, name, does)));
+            + ' through the body', ()=>calls(where, name, does));
     }
 }
 
 /**
  * Seeded calls of `name`'s function, formed as `does` and through its body.
- * @param {{ window?: number, high: number }} where
+ * @param {{ space?: number, high: number }} where
  * @param {keyof typeof FUNCTIONS} name @param {string} does
  */
 function calls(where, name, does){
@@ -326,15 +324,15 @@ const CHKSTK = [0x41, 0x52, 0x41, 0x53, 0x4c, 0x8d, 0x54, 0x24, 0x18, 0x49, 0x29
  * size, the stack's top `AREA + 0x6000` in the area, the thread block at the
  * area's start, its limit `limit` past the area's.
  *
- * @param {{ window?: number, high: number }} where @param {number} size
+ * @param {{ space?: number, high: number }} where @param {number} size
  * @param {number} limit @param {false | object[]} helpers
  */
 function runChkstk(where, size, limit, helpers){
     const m = machine({ ...where, tiered: true, config: { helpers } });
     const { high } = where;
     const flags = new Uint8Array(m.memory.buffer, pageFlagsAt(m.layout),
-        (where.window ?? 2 ** 32) / 4096);
-    const ram = new Uint8Array((m.ram ?? m.memory).buffer);
+        (where.space ?? 2 ** 32) / 4096);
+    const ram = new Uint8Array(m.memory.buffer);
     const view = new DataView(m.memory.buffer);
     const from = AREA + high;
     flags.fill(0, from / 4096, (from + AREA_BYTES) / 4096);
@@ -362,10 +360,10 @@ function runChkstk(where, size, limit, helpers){
     };
 }
 
-for (const where of [{ high: 0 }, { window: 2 ** 33, high: 2 ** 32 }])
+for (const where of [{ high: 0 }, { space: 2 ** 33, high: 0 }])
 {
-    test(`long mode's __chkstk${where.window === undefined ? '' : ' in a wide window'}: made as`
-        + ' the operation as through the body', ifRoom(()=>{
+    test(`long mode's __chkstk${where.space === undefined ? '' : ' in a space'}: made as`
+        + ' the operation as through the body', ()=>{
         const helpers = [{ name: '__chkstk', does: 'chkstk64', bits: 64, length: CHKSTK.length,
             hash: fingerprint(at=>CHKSTK[at] ?? 0, 0, CHKSTK.length) }];
         let formed = 0;
@@ -390,7 +388,7 @@ for (const where of [{ high: 0 }, { window: 2 ** 33, high: 2 ** 32 }])
             }
         }
         assert.ok(formed > 8 && made > 8, `${formed} formed, ${made} made as they were`);
-    }));
+    });
 }
 
 /**
@@ -398,15 +396,15 @@ for (const where of [{ high: 0 }, { window: 2 ** 33, high: 2 ** 32 }])
  * translated, with `helpers` or through the body: rcx `argument`, the cookie
  * `cookieValue` in the area, its report a `ud2`.
  *
- * @param {{ window?: number, high: number, codeHigh?: number }} where
+ * @param {{ space?: number, high: number, codeHigh?: number }} where
  * @param {bigint} cookieValue @param {bigint} argument @param {false | object[]} helpers
  */
 function runCookie(where, cookieValue, argument, helpers){
     const m = machine({ ...where, tiered: true, config: { helpers } });
     const { high } = where;
     const flags = new Uint8Array(m.memory.buffer, pageFlagsAt(m.layout),
-        (where.window ?? 2 ** 32) / 4096);
-    const ram = new Uint8Array((m.ram ?? m.memory).buffer);
+        (where.space ?? 2 ** 32) / 4096);
+    const ram = new Uint8Array(m.memory.buffer);
     const from = AREA + high;
     flags.fill(0, from / 4096, (from + AREA_BYTES) / 4096);
     const cookieAt = from + 0x100;
@@ -443,10 +441,10 @@ function runCookie(where, cookieValue, argument, helpers){
     return { fault: seen.fault, regs: seen.regs, rip: seen.rip, retired: Number(seen.retired) };
 }
 
-for (const where of [{ high: 0 }, { window: 2 ** 33, high: 2 ** 32, codeHigh: 2 ** 32 }])
+for (const where of [{ high: 0 }, { space: 2 ** 33, high: 0 }])
 {
-    test(`long mode's __security_check_cookie${where.window === undefined ? ''
-        : ' in a wide window'}: made as the test as through the body`, ifRoom(()=>{
+    test(`long mode's __security_check_cookie${where.space === undefined ? ''
+        : ' in a space'}: made as the test as through the body`, ()=>{
         const [entry] = CRT_DICTIONARY.filter(one=>one.does === 'gscookie64');
         let formed = 0;
         for (const [cookieValue, argument] of /** @type {[bigint, bigint][]} */ ([
@@ -460,11 +458,11 @@ for (const where of [{ high: 0 }, { window: 2 ** 33, high: 2 ** 32, codeHigh: 2 
             formed += retired < bodyRetired ? 1 : 0;
         }
         assert.equal(formed, 2, 'the two calls whose rcx is the cookie, its high 16 bits clear');
-    }));
+    });
 }
 
 test('long mode\'s call through an import slot to a memset the dictionary knows is made as the'
-    + ' operation, and calls whatever function the slot holds once it is written', ifRoom(()=>{
+    + ' operation, and calls whatever function the slot holds once it is written', ()=>{
     const codeAt = CORPUS.codeAt;
     const slot = AREA + 0x900;
     const target = AREA + 0x1000;
@@ -489,7 +487,7 @@ test('long mode\'s call through an import slot to a memset the dictionary knows 
     /** @param {false | object[]} helpers */
     const once = helpers=>{
         const m = machine({ config: { helpers } });
-        const ram = new Uint8Array((m.ram ?? m.memory).buffer);
+        const ram = new Uint8Array(m.memory.buffer);
         const flags = new Uint8Array(m.memory.buffer, pageFlagsAt(m.layout), 2 ** 32 / 4096);
         flags.fill(0, AREA / 4096, (AREA + AREA_BYTES) / 4096);
         ram.fill(0, AREA, AREA + AREA_BYTES);
@@ -506,4 +504,4 @@ test('long mode\'s call through an import slot to a memset the dictionary knows 
     assert.deepEqual(body.bytes, [...new Array(64).fill(2), 0], 'the first call fills, then none');
     assert.deepEqual({ ...made, retired: 0 }, { ...body, retired: 0 });
     assert.ok(made.retired < body.retired, `formed: ${made.retired} of ${body.retired} retired`);
-}));
+});

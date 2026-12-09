@@ -158,12 +158,12 @@ const run32 = (build, kind, args, scene)=>{
  * @param {number[]} args @param {Scene} scene @param {Set<number>} pointers
  * @param {Record<number, bigint>} [raw]  arguments passed exactly as given
  * @param {number[]} [high]  pointer arguments moved past 4 GiB, on a machine whose window
- *     reaches there (on the interpreter: the translator's wide window has its own gate),
+ *     reaches there (on the interpreter: the translator's space past 4 GiB has its own gate),
  *     what they point at copied with them; the out-structure read there too
  * @returns {Outcome}
  */
 const run64 = (build, kind, args, scene, pointers, raw = {}, high = [])=>{
-    const m = longMachine(high.length > 0 ? { window: 2 ** 33, config: { translate: false } } : {});
+    const m = longMachine(high.length > 0 ? { space: 2 ** 33, config: { translate: false } } : {});
     /** @type {(at: number, list: number[]) => void} */
     const w = (at, list)=>list.forEach((v, i)=>m.write(at + i * 4,
         [v & 0xff, v >>> 8 & 0xff, v >>> 16 & 0xff, v >>> 24 & 0xff]));

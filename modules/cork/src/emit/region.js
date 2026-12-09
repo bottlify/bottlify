@@ -61,7 +61,8 @@ import {
 } from './memory.js';
 import { importHelpers } from './helpers.js';
 import { LONG_SCRATCH, WIDTH_32, registerLocal, widthOf } from './width.js';
-import { atState, atTables, baseOf, importBases, intoState, intoTables, mmuAt, offsetPast,
+import { atState, atTables, baseOf, importBases, intoState, intoTables, memory64Of, mmuAt,
+    offsetPast, scratchLocals, deltaType,
     pageFlagsAt, usedAt } from './bases.js';
 import { Mechanism, STACK_SLACK, Tables, blockProfileAt, blockSlot, hashSlotsOf, mechanismAt,
     mmuAt as mmuFrom, tablesSize, transferTargetAt, usedSlot }
@@ -104,8 +105,8 @@ const MATH_IMPORTS = Object.freeze([
  * @param {number} label @param {number} budget
  * @param {DataView} view  over the memory the state block is in
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
- * @param {number} [range]  where the process's range lies, for regions whose last parameter
- *     carries it (`Width.range`) in place of ebx
+ * @param {number | bigint} [range]  where the process's range lies, for regions whose last
+ *     parameter carries it (`Width.range`) in place of ebx: a memory64's an i64
  * @returns {number} the exit code
  */
 export function enterRegion(fn, label, budget, view, layout, range = undefined){
@@ -353,7 +354,7 @@ const recordFieldsOf = layout=>{
  *     the executor's state block is (`bases.js`)
  * @property {number} [tablesBase]  and the one holding where its tables are
  * @property {{ simd: boolean, tailCalls: boolean, defaultNaNNegative?: boolean,
- *     armHost?: boolean, wideLanes?: boolean }} features
+ *     armHost?: boolean }} features
  * @property {number} [undo]           the undo helper's function index, in a differential build
  * @property {boolean} [callReturn] a call out of a region is a wasm call the matching `ret`
  *     returns from (`CallStack`), where the region goes on after it
@@ -427,7 +428,7 @@ const recordFieldsOf = layout=>{
  * @param {import('../wasm/encoder.js').ModuleBuilder} m
  * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
  * @param {{ simd: boolean, tailCalls: boolean, defaultNaNNegative?: boolean,
- *     armHost?: boolean, wideLanes?: boolean }} features
+ *     armHost?: boolean }} features
  * @param {{ shared?: boolean, maxPages?: number }} [memory]
  * @param {{ undoLog?: boolean, hash?: boolean, trapPort?: number, leaveOut?: Set<string>,
  *     countTransfers?: boolean, wide?: boolean, narrow?: boolean, blockProfile?: boolean,
@@ -485,7 +486,7 @@ export function prepareModule(m, layout, features, memory = {},
     // module is given holds: the host's compiler then knows a constant address
     // inside it in bounds, and compares a word there in place, where with one
     // page it loaded the word as well (a switch's table entry, x64).
-    const ramPages = layout.ramMemory !== undefined ? 1
+    const ramPages = layout.space !== undefined ? 1
         : Math.ceil(((layout.ramBase ?? 0) + (layout.ramFloor ?? layout.ramSize)) / 65536);
     // No more than the tables' end where they lie inside the RAM (`stateAt`): such a
     // memory grows with the frames given, and holds only its tables when a module is
@@ -498,14 +499,8 @@ export function prepareModule(m, layout, features, memory = {},
         min: Math.max(1, Math.min(heldPages, memory.maxPages ?? heldPages)),
         ...(memory.maxPages === undefined ? {} : { max: memory.maxPages }),
         shared: memory.shared ?? false,
+        index64: layout.address === 'i64',
     });
-    if (layout.window !== undefined)
-    {
-        // A wide window's RAM, the module's memory 1 (`ramMemory`): made whole, as long as
-        // its program is given, the window at most; the pages past it are closed.
-        m.importMemory('env', 'ram', { min: 1, max: layout.window / 65536,
-            shared: memory.shared ?? false, index64: true });
-    }
     const bases = importBases(m, layout);
     const hashed = hash && features.tailCalls;
     if (hashed)
@@ -543,7 +538,8 @@ export function prepareModule(m, layout, features, memory = {},
     }
     const regionType = m.type({
         params: [ValType.i32, ValType.i32, ...width.carried.map(()=>width.regType),
-            ...width.range === undefined ? [] : [ValType.i32]],
+            ...width.range === undefined ? [] : [layout.address === 'i64' ? ValType.i64
+                : ValType.i32]],
         results: [ValType.i32],
     });
     // The helpers are one shared module every region imports, rather than a
@@ -552,7 +548,8 @@ export function prepareModule(m, layout, features, memory = {},
     const {
         materialise, f80ToF64, f64ToF80, round, codeHit, f64ToBcd, x87Invalid, remainder, spanHit,
         windowHit,
-    } = importHelpers(m, width.bits === 64, layout.window !== undefined);
+    } = importHelpers(m, width.bits === 64, layout.space !== undefined,
+        layout.address === 'i64');
     // Whether the module ran since the host last looked, whoever entered it: the
     // host's loop or a tail call from another module, which the host never sees.
     const entered = m.global(ValType.i32, true, 0);
@@ -598,15 +595,12 @@ export function prepareModule(m, layout, features, memory = {},
     {
         context.precise = true;
     }
-    // A loose stack's access takes rsp's low half for its address and, over a wide
-    // window, rsp's high half with it (`stackLow`).
+    // A loose stack's access takes rsp's low half for its address and, in a space
+    // past 4 GiB, rsp's high half with it (`stackLow`).
     else if (looseStacks && undoLog !== true)
     {
         context.looseStacks = true;
     }
-    // A wide window's reads go untested as 4 GiB's do: each takes its whole address,
-    // the registers' quadword sum wrapped into the window (`windowed`), not the
-    // 32-bit one a read wrapped into RAM takes in 4 GiB.
     if (checkReads)
     {
         context.checkReads = true;
@@ -700,6 +694,9 @@ export function finishModule(context, functions){
     const hashBase = layout.tables + Tables.HASH;
     const b = new Body();
     b.range = context.width.range ?? -1;
+    /** The function's locals past the five, scratch a memory64's stores take. */
+    const locals = [ValType.i32, ValType.i32, ValType.i32, ValType.i32, ValType.i32];
+    b.memory64 = memory64Of(layout, scratchLocals(locals, STATE_PARAMS));
     const pass = ()=>{
         for (let local = 0; local < STATE_PARAMS; local++)
         {
@@ -866,8 +863,7 @@ export function finishModule(context, functions){
     {
         b.i32const(Exit.UNTRANSLATED);
     }
-    m.function(regionType, [ValType.i32, ValType.i32, ValType.i32, ValType.i32, ValType.i32], b,
-        { hints: b.hints, at: transfer });
+    m.function(regionType, locals, b, { hints: b.hints, at: transfer });
 }
 
 /**
@@ -934,11 +930,22 @@ function emptyReturn(context, b, slotAt, code){
         .op(I32.and);
     b.if(EMPTY);
     b.localGet(depth).i32const(2).op(I32.shl);
-    intoState(context, b).load('i32', { offset: layout.regs + CallStack.STACK - 4 })
-        // Both pages were checked above, including the readable page of a mixed frame.
-        .localGet(esp).localGet(esp).i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
-        .load('i32', { offset: mmuAt(layout) }).i32const(~FRAME_ENTRY_BITS).op(I32.and).op(I32.add)
-        .load('i32', { offset: layout.ramBase }).op(I32.eq);
+    intoState(context, b).load('i32', { offset: layout.regs + CallStack.STACK - 4 });
+    // Both pages were checked above, including the readable page of a mixed frame.
+    if (layout.entryBytes === 8)
+    {
+        // A memory64's place: esp widened, its frame's 8-byte delta added.
+        b.localGet(esp).op(I64_EXTEND_U).localGet(esp).i32const(16).op(I32.shrU).i32const(3)
+            .op(I32.shl).load('i64', { offset: mmuAt(layout) }).i64const(BigInt(~FRAME_ENTRY_BITS))
+            .op(I64.and).op(I64.add).load('i32', { offset: layout.ramBase, place: true });
+    }
+    else
+    {
+        b.localGet(esp).localGet(esp).i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
+            .load('i32', { offset: mmuAt(layout) }).i32const(~FRAME_ENTRY_BITS).op(I32.and)
+            .op(I32.add).load('i32', { offset: layout.ramBase });
+    }
+    b.op(I32.eq);
     b.if(EMPTY);
     if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && context.blockProfile)
     {
@@ -991,6 +998,8 @@ function addResume(m, layout, bases, materialise, transfer, width = WIDTH_32){
     const [budget, code, left] = [0, 1, 2];
     const tierType = m.type({ params: [ValType.i32], results: [ValType.i32] });
     const b = new Body();
+    const locals = [ValType.i32, ValType.i32];
+    b.memory64 = memory64Of(layout, scratchLocals(locals, 1));
     // The record folded into the word, as `eflagsOf` folds it for the tier's own runs:
     // the kind, the result, the operands and the carry in, long mode's quadwords.
     const at = recordOffsets(layout);
@@ -1016,9 +1025,9 @@ function addResume(m, layout, bases, materialise, transfer, width = WIDTH_32){
     b.localGet(budget).localGet(code).i32const(8).op(I32.shrU).op(I32.sub).localSet(left);
     b.localGet(code).i32const(0xff).op(I32.and).i32const(TIER_ENTRY).op(I32.eq)
         .localGet(left).i32const(0).op(I32.gtS).op(I32.and);
-    if (layout.window !== undefined)
+    if (layout.space !== undefined)
     {
-        // A wide window's tier runs both code blocks (`wideLayout`): an entry
+        // A space's tier runs both code blocks (`spaceLayout`): an entry
         // in the other block is its runtime's, which the host goes to.
         atState(bases, b).load('i64', { offset: layout.eip }).i64const(32n).op(I64_SHR_U)
             .i64const(BigInt(layout.codeBase ?? 0) >> 32n).op(I64_EQ).op(I32.and);
@@ -1035,13 +1044,13 @@ function addResume(m, layout, bases, materialise, transfer, width = WIDTH_32){
     }
     if (width.range !== undefined)
     {
-        b.rangeAt();
+        b.rangePlace();
     }
     b.returnCall(transfer);
     b.end();
     b.localGet(code).i32const(0xff).op(I32.and).i32const(8).op(I32.shl)
         .i32const(Exit.INTERPRETED).op(I32.or);
-    return m.function(tierType, [ValType.i32, ValType.i32], b);
+    return m.function(tierType, locals, b);
 }
 
 /**
@@ -1251,26 +1260,26 @@ export class RegionEmitter {
         this.b = new Body(Math.min(1 << 16, 2 ** Math.ceil(Math.log2(Math.max(64,
             (region.bytes ?? 0) * 16)))));
         /**
-         * A wide window's guest accesses (`Body.guest`), each body's; its locals
-         * made at their first use (`wideLocal`). Null in 4 GiB.
+         * A space past 4 GiB (`Body.space`): the local holding an access's whole
+         * address, made at its first use, its frame table's mask, and whether the
+         * code made now takes only addresses below 4 GiB. Null in 4 GiB.
          */
         const emitter = this;
-        this.guest = this.layout.ramMemory === undefined ? null : {
-            memory: this.layout.ramMemory,
+        this.space = this.layout.space === undefined ? null : {
             get whole(){
                 return emitter.lazyLocal(ValType.i64, 'whole');
             },
-            /** @param {number} type */
-            scratch: type=>emitter.lazyLocal(type, 'scratch'),
-            lanes: context.features.wideLanes === true,
+            // An entry's byte offset: 4 bytes, a memory64's 8.
+            frameMask: (this.layout.space / 0x10000 - 1) * (this.layout.entryBytes ?? 4),
+            low: false,
         };
-        this.b.guest = this.guest;
+        this.b.space = this.space;
         /**
-         * The frame table every access in 4 GiB goes through (`Body.frames`,
+         * The frame table every access goes through (`Body.frames`,
          * `roadmap/mmu.md`): where it lies, and the locals an access's address
          * and a store's value are held in while it is looked up.
          */
-        this.frames = this.guest !== null ? null : { at: mmuAt(this.layout),
+        this.frames = { at: mmuAt(this.layout),
             base: this.layout.ramBase,
             address: ()=>emitter.lazyLocal(ValType.i32, 'address'),
             /** @param {number} type @param {number} [second] */
@@ -1278,6 +1287,9 @@ export class RegionEmitter {
             armed: -1 };
         this.b.frames = this.frames;
         this.b.range = this.width.range ?? -1;
+        /** A memory64's (`Body.memory64`): a store's values held in the frames' scratch. */
+        this.memory64 = memory64Of(this.layout, this.frames.scratch);
+        this.b.memory64 = this.memory64;
         /** Each access group's frame delta local (`frameDelta`). @type {Map<object, number>} */
         this.frameDeltas = new Map();
         /** The stack's delta local (`stackDelta`), -1 until made. */
@@ -1780,8 +1792,8 @@ export class RegionEmitter {
     }
 
     /**
-     * A local of `type` for `use`, made at its first use: a wide window's i64
-     * whole of an access's address (`guest`), an address looked up in the frame
+     * A local of `type` for `use`, made at its first use: a space's i64
+     * whole of an access's address (`space`), an address looked up in the frame
      * table (`frames`), or the value a store holds meanwhile.
      *
      * @param {number} type @param {'whole' | 'scratch' | 'second' | 'address' | 'to' | 'from'
@@ -1811,7 +1823,7 @@ export class RegionEmitter {
         if (local === undefined)
         {
             local = this.localTypes.length + STATE_PARAMS;
-            this.localTypes.push(ValType.i32);
+            this.localTypes.push(deltaType(this.layout));
             this.fixedFrames.set(frame, local);
         }
         return local;
@@ -1822,7 +1834,7 @@ export class RegionEmitter {
         if (this.stackDeltaLocal < 0)
         {
             this.stackDeltaLocal = this.localTypes.length + STATE_PARAMS;
-            this.localTypes.push(ValType.i32);
+            this.localTypes.push(deltaType(this.layout));
         }
         return this.stackDeltaLocal;
     }
@@ -1846,8 +1858,16 @@ export class RegionEmitter {
         }
         // The frame of the byte below esp: esp at its stack's top lies on the frame past
         // the stack's run, another region's or the null frame.
-        b.i32const(1).op(I32.sub)
-            .i32const(16).op(I32.shrU).i32const(2).op(I32.shl)
+        b.i32const(1).op(I32.sub).i32const(16).op(I32.shrU);
+        if (this.layout.entryBytes === 8)
+        {
+            // A memory64's 8-byte delta, of the whole address: the stack below 4 GiB, as a
+            // loose stack's is (`looseStacks`).
+            b.i32const(3).op(I32.shl).load('i64', { offset: /** @type {any} */ (this.frames).at })
+                .i64const(BigInt(~FRAME_ENTRY_BITS)).op(I64.and).localSet(this.stackDelta());
+            return;
+        }
+        b.i32const(2).op(I32.shl)
             .load('i32', { offset: /** @type {any} */ (this.frames).at })
             .i32const(~FRAME_ENTRY_BITS).op(I32.and).localSet(this.stackDelta());
     }
@@ -1863,7 +1883,7 @@ export class RegionEmitter {
         if (local === undefined)
         {
             local = this.localTypes.length + STATE_PARAMS;
-            this.localTypes.push(ValType.i32);
+            this.localTypes.push(deltaType(this.layout));
             this.frameDeltas.set(group, local);
         }
         return local;
@@ -1939,16 +1959,12 @@ export class RegionEmitter {
         const flagsOut = planned?.flagsOut
             ?? liveFlagsOut(blocks, this.labels, this.context.precise === true);
         // A block the x87 plan cuts runs nothing to take windows for.
-        // Far chunks (`FAR`): a region whose windows were found past 4 GiB
-        // (`ownWindows`) tests each access, which takes a far one to its frame.
-        const unplanned = this.ownWindows && this.layout.far !== undefined;
         const memoryPlan = planned !== null ? planned.memoryPlan
-            : unplanned ? null
-                : planRegion(blocks, { entry: this.region.entry,
-                    heads: new Set([...this.loopEnds.keys(), ...this.x87.cut]),
-                    returns: this.returns, masked: readsWrapped(this.context),
-                    long: this.width.bits === 64, reach: !this.ownWindows,
-                    frames: this.frames !== null });
+            : planRegion(blocks, { entry: this.region.entry,
+                heads: new Set([...this.loopEnds.keys(), ...this.x87.cut]),
+                returns: this.returns, masked: readsWrapped(this.context),
+                long: this.width.bits === 64, reach: !this.ownWindows,
+                frames: this.frames !== null, codeBase: this.layout.codeBase ?? 0 });
         this.flagsIn = blocks.map((block, i)=>block.instructions.reduceRight((live, instruction)=>
             liveBefore(instruction, live, this.context.precise === true), flagsOut[i]));
         if (this.copies.length > 0 && !this.copyFunction)
@@ -2573,9 +2589,10 @@ export class RegionEmitter {
         // Every piece written into one body, the last place's first, each one's place and
         // span in it noted from the end of `places`, which is then by place.
         const b = this.b = new Body(1024);
-        b.guest = this.guest;
+        b.space = this.space;
         b.frames = this.frames;
         b.range = this.width.range ?? -1;
+        b.memory64 = this.memory64;
         const places = new Array(this.deferred.length * 3);
         let placed = places.length;
         /** @param {number} at @param {number} start */
@@ -2705,7 +2722,7 @@ export class RegionEmitter {
                     }
                     if (this.width.bits === 64)
                     {
-                        // rsp past 4 GiB is no stack of the window's.
+                        // rsp past 4 GiB is no stack a delta of its low half holds.
                         b.localGet(registerLocal(this, 4)).i64const(32n).op(I64.shrU)
                             .op(I64.wrap).op(I32.or);
                     }
@@ -2734,6 +2751,17 @@ export class RegionEmitter {
                 b.i32const(0).localSet(bits);
                 for (const [frame, local] of this.fixedFrames)
                 {
+                    if (this.layout.entryBytes === 8)
+                    {
+                        // A memory64's: the whole delta, its frame's high half added.
+                        b.i32const(frame * 8).load('i64', { offset: /** @type {any} */ (this.frames).at })
+                            .localTee(local).op(I64.wrap).i32const(FRAME_CHECK).op(I32.and)
+                            .localGet(bits).op(I32.or).localSet(bits);
+                        b.localGet(local).i64const(BigInt(~FRAME_ENTRY_BITS)).op(I64.and)
+                            .i64const(BigInt(Math.floor(frame / 0x10000) * 2 ** 32)).op(I64.add)
+                            .localSet(local);
+                        continue;
+                    }
                     b.i32const(frame * 4).load('i32', { offset: /** @type {any} */ (this.frames).at })
                         .localTee(local).i32const(FRAME_CHECK).op(I32.and)
                         .localGet(bits).op(I32.or).localSet(bits);
@@ -4926,7 +4954,8 @@ export class RegionEmitter {
         // which a short loop (a strlen, a hash of a name) never paid back:
         // cork-bench sort -3.1 %, str -1.8 %, crc's long table walk +0.3 %.
         const planned = this.selfLoop && !x.active
-            ? planLoop(block.instructions, this.width.bits === 64) : null;
+            ? planLoop(block.instructions, this.width.bits === 64, this.layout.codeBase ?? 0)
+            : null;
         const reads = planned !== null && this.readsOnlyLoop(block, planned);
         const streams = planned !== null && (reads || planned.streams.some(stream=>stream.store)
             || !readsWrapped(this.context)) ? planned : null;
@@ -5558,12 +5587,12 @@ export class RegionEmitter {
                 this.staleCheck = false;
                 emitStaleExit(this, instruction.eip + instruction.length);
             }
-            if (this.layout.far !== undefined && this.context.looseStacks === true
+            if (this.layout.space !== undefined && this.context.looseStacks === true
                 && movesStackAnywhere(instruction))
             {
-                // Far chunks (`FAR`): accesses through rsp go untested, as its low
-                // half, only while the stack is in the window. One moved past it
-                // leaves here, and the runtime tests stacks from then on
+                // A space past 4 GiB: accesses through rsp go untested, the stack's
+                // delta taken off its low half, only while the stack is below 4 GiB. One
+                // moved past it leaves here, and the runtime tests stacks from then on
                 // (`stackFar`) before it enters translated code again.
                 this.b.localGet(registerLocal(this, 4)).i64const(32n).op(I64.shrU)
                     .op(I64.wrap);
@@ -5696,7 +5725,7 @@ export class RegionEmitter {
             || this.x87.active || this.context.precise === true || !readsWrapped(this.context)
             || branch?.op !== 'ja' || compare?.op !== 'cmp'
             || table.address + 4 * table.entries.length > this.layout.ramSize
-        || this.layout.window !== undefined)
+        || this.layout.space !== undefined)
         {
             return false;
         }
@@ -6239,7 +6268,7 @@ export class RegionEmitter {
 
     /**
      * Leaves, the instruction done, for the target in the i64 local `local`,
-     * which lies in another 4 GiB block of a wide window: its low half in the
+     * which lies in another 4 GiB block of a space: its low half in the
      * `eip` local, its high half in the exit's vector (`FAR`).
      *
      * @param {number} local

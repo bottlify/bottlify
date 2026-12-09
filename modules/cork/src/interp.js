@@ -335,6 +335,19 @@ function pageRoom(address, size, down){
         : offset > 0x1000 - size ? 0 : (offset / size | 0) + 1;
 }
 
+/**
+ * The memory a block of `layout` reads through: a memory64's places by its 8-byte entries.
+ *
+ * @param {WebAssembly.Memory} memory
+ * @param {import('../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @param {((address: number, size: number) => void) | null} onCodeWrite
+ * @param {{ faultEip: number, frameAway?: ((frame: number) => boolean) | null }} owner
+ * @returns {BlockMemory}
+ */
+export const blockMemoryOf = (memory, layout, onCodeWrite, owner)=>(layout.entryBytes === 8
+    ? new WideBlockMemory(memory, layout, onCodeWrite, owner)
+    : new BlockMemory(memory, layout, onCodeWrite, owner));
+
 export class BlockMemory {
     /**
      * @param {WebAssembly.Memory} memory
@@ -352,11 +365,18 @@ export class BlockMemory {
         // The views, empty until `fit` takes them over the memory.
         this.view = new DataView(new ArrayBuffer(0));
         /** Whether the memory grows with the frames given: its tables inside its RAM. */
-        this.growsWithFrames = layout.ramMemory === undefined && layout.ramFloor === undefined
-            && layout.tables < layout.ramBase + layout.ramSize;
+        this.growsWithFrames = layout.place !== undefined || (layout.ramFloor === undefined
+            && layout.tables < layout.ramBase + layout.ramSize);
         this.ramBytes = new Uint8Array(0);
         this.pageFlags = new Uint8Array(0);
         this.frames = new Uint32Array(0);
+        /**
+         * A memory64's 8-byte entries (`entryBytes`), each read whole (Cellar's frame-table),
+         * its delta of the whole address: the block's place in its space (`blockBase`, a 4
+         * GiB block of a space past 4 GiB) added to an address of the block.
+         */
+        this.wideFrames = layout.entryBytes === 8 ? new BigInt64Array(0) : null;
+        this.blockBase = /** @type {{ blockBase?: number }} */ (layout).blockBase ?? 0;
         this.bytes8 = new Uint8Array(0);
         this.words16 = new Uint16Array(0);
         this.words32 = new Uint32Array(0);
@@ -436,12 +456,21 @@ export class BlockMemory {
         // The decoder reads code a byte at a time, so the byte path skips the
         // DataView call and its bounds check; wider accesses keep the DataView.
         this.ramBytes = new Uint8Array(buffer, layout.ramBase,
-            Math.min(layout.ramSize, buffer.byteLength - layout.ramBase));
+            // A space's frames lie anywhere in its memory (`place`): all of it.
+            Math.min(layout.place !== undefined ? Infinity : layout.ramSize,
+                buffer.byteLength - layout.ramBase));
         // The page flags as bytes: every access tests one or two, and a typed
         // array is cheaper than a DataView call.
         this.pageFlags = new Uint8Array(buffer, pageFlagsAt(layout), Tables.PAGE_FLAGS_SIZE);
         // The frame table every access goes through (`place`).
-        this.frames = new Uint32Array(buffer, mmuAt(layout), Tables.MMU_SIZE / 4);
+        if (this.wideFrames === null)
+        {
+            this.frames = new Uint32Array(buffer, mmuAt(layout), Tables.MMU_SIZE / 4);
+        }
+        else
+        {
+            this.wideFrames = new BigInt64Array(buffer, mmuAt(layout), Tables.MMU_SIZE / 4);
+        }
         this.bytes8 = new Uint8Array(buffer);
         this.words16 = new Uint16Array(buffer, 0, Math.floor(buffer.byteLength / 2));
         this.words32 = new Uint32Array(buffer, 0, Math.floor(buffer.byteLength / 4));
@@ -470,6 +499,25 @@ export class BlockMemory {
         const entry = this.frames[address >>> Tables.MMU_SHIFT];
         return (address + deltaOf((entry & (FRAME_OUT | FRAME_TRIMMED)) === 0 ? entry
             : this.faultFrameIn(address))) >>> 0;
+    }
+
+    /**
+     * `place` through a memory64's 8-byte entry, read whole: the block's address and its
+     * delta, of the whole address. A memory64's block takes it as its `place`
+     * (`blockMemoryOf`), so a memory32's place takes no test for it.
+     *
+     * @param {number} address
+     */
+    widePlace(address){
+        const frames = /** @type {BigInt64Array} */ (this.wideFrames);
+        let entry = Atomics.load(frames, address >>> Tables.MMU_SHIFT);
+        if ((Number(entry & 0xffffn) & (FRAME_OUT | FRAME_TRIMMED)) !== 0)
+        {
+            this.faultFrameIn(address);
+            entry = Atomics.load(/** @type {BigInt64Array} */ (this.wideFrames),
+                address >>> Tables.MMU_SHIFT);
+        }
+        return this.blockBase + address + Number(entry - (entry & 0xffffn));
     }
 
     /**
@@ -973,6 +1021,14 @@ export class BlockMemory {
     }
 }
 
+/** A memory64's block: its places by 8-byte entries (`widePlace`). */
+class WideBlockMemory extends BlockMemory {
+    /** @param {number} address */
+    place(address){
+        return this.widePlace(address);
+    }
+}
+
 /**
  * An `EvalState` over cork's own state block (`blockState`). A class, so the
  * states of every machine in a process share one prototype and one layout of
@@ -1003,7 +1059,7 @@ class BlockState {
         // and a field is cheaper than an accessor over the block.
         this.eip = view.getUint32(layout.eip, true);
         this.eflags = view.getUint32(layout.eflags, true);
-        this.memory = new BlockMemory(memory, layout, onCodeWrite, this);
+        this.memory = blockMemoryOf(memory, layout, onCodeWrite, this);
         this.x87Exact = 0;
         this.x87Shadow = new BigInt64Array(8);
         this.halted = false;

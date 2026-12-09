@@ -2776,38 +2776,32 @@ its highest address, not by the pages committed, so a commit far above the rest 
 shared memory) is made whole, as large as the RAM, so its address space is cut to the RAM. A
 browser counts each memory a thread holds by its length against that thread's heap limit, which is
 why the memory follows what was given and not the address space. A 64-bit program given more
-than 4 GiB runs over a window of 8 GiB whose RAM is the window less its last 64 KiB. Chrome
-collects without end once a thread holds more than its limit (4 GiB in Chrome 157, 8 GiB in 153:
-`tools/read/wasm-memory-gc.mjs`), and no cap below the window helps where the limit is 4 GiB: which
-layout - 4 GiB, far chunks (A288), the wide window - runs a program is its launcher's to find, as
-it finds the memory a program needs. *2026-11-22, 2026-11-23, 2026-11-24.*
+than 4 GiB runs in the 4 GiB layout, and one whose RAM is 2 GiB at most in a space (A288).
+Chrome collects without end once a thread holds more than its limit (4 GiB in Chrome 157, 8 GiB in
+153: `tools/read/wasm-memory-gc.mjs`). *2026-11-22, 2026-11-23, 2026-11-24, 2026-12-07.*
 
-**A288. A 64-bit process may reserve past its 4 GiB window, in far chunks (`cpu.far`).** Off by
-default, for the launcher to turn on for a title that reserves wide: a 64-bit Unity player
-reserves 512 MiB at a time, PAGE_NOACCESS, and commits a megabyte of each, 8 GiB and more of space
-that a memory64 window would make the memory's length, which a browser counts against a thread's
-limit (4 GiB in Chrome 157, 8 GiB in Chrome 153) and collects without end past it. With it a
-reservation of 256 MiB or more, or one the window has no room left for, is placed from 4 GiB up
-to 64 GiB, lowest place first, though Windows would place a small one bottom-up in the window
-too: the window's arena is what every heap, stack and frame comes out of. Each 64 KiB chunk with
-a page committed is given 64 KiB of the window's arena, so a commit of one page holds 64 KiB.
-Code is not run from past 4 GiB (a fetch there faults), and a reservation larger than 4 GiB is
-refused as before. Every read such a process makes tests whether it lies past 4 GiB (exact
-counts on the x64 PE bench, far on against off: vm +23 %, entities +13-19 %, spread +2 %), and
-accesses through rsp go untested only while its stack is in the window: a stack moved past it
-tests them from then on. Over a wide window the far space begins at the window's end, its frames
-below 4 GiB as in the 4 GiB layout (the same entry, the frame's whole address zero-extended); a
-large reservation goes there first, the window's own RAM past 4 GiB (A289) taking what the space
-below has no room for. *2026-11-24.*
+**A288. A 64-bit process's addresses past 4 GiB are its space's, Cellar's frames (`cpu.space`).**
+Replaces the far chunks and the wide window (2026-11-24): a 64-bit Unity player reserves 512 MiB
+at a time and commits a megabyte of each, and a memory64 window was as long as the space it
+reserved, which a browser counts against a thread's limit. Where its RAM is 2 GiB at most
+(`cpu.space`), a 64-bit process's space is 16 GiB (`LONG_SPACE`) over the run's memory: a frame is backed only
+where a page of it is committed, every access takes its frame by its whole address, and a frame
+table entry is Cellar's 4-byte one, a delta of the address's low half (the run's memory is a
+memory32). Below 4 GiB the process is laid out as before; a reservation of 256 MiB or more, or one
+the space below has no room left for, is placed past 4 GiB, lowest place first, though Windows
+would place a small one bottom-up: the arena below is what every heap, stack and frame comes out of.
+An image linked past 4 GiB without relocations lies at its own base, its block's code translated
+by a runtime of its own. Accesses through rsp go untested only while the stack is below 4 GiB: a
+stack moved past it tests them from then on. A 16 GiB space's tables take 29 MiB of the bottle
+(a 64 GiB one's 68 MiB, a 32-bit 2 GiB space's 16 MiB). A RAM past 4 GiB, a memory64 run's
+(Cellar's 8-byte entries), is not read through yet: such a process runs in the 4 GiB layout.
+*2026-11-24, 2026-12-07.*
 
-**A289. Over a wide window the RAM past 4 GiB is handed out once the space below has no room.**
-A program that needs more than 4 GiB places itself: VirtualAlloc places a reservation past 4 GiB
-(the far space's direct part, `far-space.js`, each 64 KiB its own frame) only when the space below
-is full, where every address the system is handed has always lain. A handler that takes a pointer
-past 4 GiB as its low dword would read and write 4 GiB below; the bridge watches such a call's
-high halves and says one it was never read whole as a loss, once a function (`watchCut`). A page
-past 4 GiB reserved and not committed does not fault there (the page flags hold 4 GiB).
-*2026-11-24.*
+**A289. Withdrawn 2026-12-07** (the wide window's RAM past 4 GiB, handed out once the space below
+had no room): a 64-bit space hands out its addresses past 4 GiB the same way (A288). A handler
+that takes a pointer past 4 GiB as its low dword would read and write 4 GiB below; the bridge
+watches such a call's high halves and says one it was never read whole as a loss, once a function
+(`watchCut`). *2026-11-24.*
 
 **A290. The engine needs shared memory.** `createApp` refuses a page without `SharedArrayBuffer`
 (one that is not cross-origin isolated) before anything is built, and says which headers turn it

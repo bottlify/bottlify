@@ -101,7 +101,7 @@ that differ where it is linked (relocated addresses, RIP-relative offsets, calls
 left out. A direct call whose target matches is not made, nor a call through an import slot to
 one in a runtime the program loads as a library, nor a direct call to that import's thunk
 (`jmp [slot]`, as a compiler links a call to an import it was not told is one), while the slot
-still holds it (not in a wide window):
+still holds it (not for code past 4 GiB):
 it is formed as what the function does, a copy as one `memory.copy`, a fill as one `memory.fill`, a string's length as a loop over
 its bytes, a comparison or a search as a loop over the bytes to the first that decides it, a
 square root as the x87's at the precision the control word says (as the runtime
@@ -117,9 +117,9 @@ infinity or a NaN, a transcendental's argument outside its domain or where its r
 overflow or underflow (where the runtime sets `errno`), a divide by zero, a stack that `__chkstk` would probe into a closed page or (x86-64) grow past
 the thread's limit. A copy
 or fill into a page that only holds code elsewhere, or is watched for writes, is made in place, the
-watched page marked written as a store marks it. A process over a wide window (a 64-bit image at
-0x140000000) forms its copies, fills, string lengths, comparisons and searches over the whole
-window, past 4 GiB too.
+watched page marked written as a store marks it. A 64-bit space forms them where every pointer
+lies below 4 GiB, through its frames, and none for code past 4 GiB (a 64-bit image at
+0x140000000).
 
 The dictionary holds Microsoft's runtimes from Visual C++ 7.1 to 14 (2015 to 2022), 32-bit and
 x86-64; Visual C++ 9's (2008) is checked against it too. `tools/generators/crt-dictionary.mjs` reads a
