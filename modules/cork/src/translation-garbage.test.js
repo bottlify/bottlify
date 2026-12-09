@@ -32,10 +32,14 @@ const FEATURES = { simd: true, tailCalls: true, defaultNaNNegative: false };
 /** A translator worker's batch, at most (`translators.js`), and the regions emitted. */
 const BATCH = 32;
 const EMITTED = 4 * BATCH;
-/** What each stage may make an instruction, by image. */
+/**
+ * What each stage may make an instruction, by image. Emitting pays for the frame
+ * table's and the stack's checks on every access (MMU, ~1.8x the code a region):
+ * 7150 and 6370 measured, the bounds above them by the spread.
+ */
 const BOUNDS = {
-    x87: { decode: 260, form: 700, emit: 5300 },
-    x64: { decode: 260, form: 800, emit: 4000 },
+    x87: { decode: 260, form: 700, emit: 7600 },
+    x64: { decode: 260, form: 800, emit: 6800 },
 };
 
 /**
