@@ -942,6 +942,39 @@ test('MEM_RESET, DiscardVirtualMemory, Offer/ReclaimVirtualMemory and PrefetchVi
     assert.deepEqual(said, [['pageIn', at, at + 3 * PAGE_SIZE]]);
 });
 
+test('a 64-bit PrefetchVirtualMemory reads 16-byte entries whole, from an array past 4 GiB', ()=>{
+    // Two entries, each half with a high dword, so a 4-byte field or an 8-byte stride reads wrong.
+    /** @type {[string, number, number][]} */
+    const said = [];
+    const wide = fakeHost(RESERVING_ARENA, undefined, 8);
+    // 4 GiB + x is the buffer's 0x1000 + x, so an address cut to its low half reads other bytes.
+    const guest = { ...wide.guest, ptr: (/** @type {number} */ at)=>
+        wide.guest.ptr(at >= 2 ** 32 ? at - 2 ** 32 + 0x1000 : at) };
+    const fns = createHeapFunctions({ ...wide, guest, pointerSize: 8,
+        hint: (/** @type {string} */ kind, /** @type {number} */ from, /** @type {number} */ to)=>{
+            said.push([kind, from, to]);
+            return true;
+        } });
+    const view = new DataView(wide.bytes.buffer);
+    const array = 0x100;
+    view.setBigUint64(array, 0x1_4000_0000n, true);
+    view.setBigUint64(array + 8, 3n * BigInt(PAGE_SIZE), true);
+    view.setBigUint64(array + 16, 0x2_0000_1000n, true);
+    view.setBigUint64(array + 24, 0x1_0000_2000n, true);
+    const entries = [['pageIn', 0x1_4000_0000, 0x1_4000_0000 + 3 * PAGE_SIZE],
+        ['pageIn', 0x2_0000_1000, 0x2_0000_1000 + 0x1_0000_2000]];
+
+    assert.equal(fns.PrefetchVirtualMemory.handler(Object.assign([0xffffffff, 2, array, 0],
+        { high: [0xffffffff, 0, 0, 0] })), 1);
+    assert.deepEqual(said, entries);
+    said.length = 0;
+    wide.bytes.copyWithin(0x1000 + array, array, array + 32);
+    wide.bytes.fill(0, array, array + 32);
+    assert.equal(fns.PrefetchVirtualMemory.handler(Object.assign([0xffffffff, 2, array, 0],
+        { high: [0xffffffff, 0, 1, 0] })), 1);
+    assert.deepEqual(said, entries, 'the array\'s address whole');
+});
+
 test('VirtualFree says why it failed', ()=>{
     const { fns, errors } = recording();
     const reserved = fns.VirtualAlloc.handler([0, GRANULARITY, MEM_RESERVE, 0x04]);

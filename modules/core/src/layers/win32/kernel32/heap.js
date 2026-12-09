@@ -4429,15 +4429,17 @@ export function createHeapFunctions(host){
                 + 'ULONG_PTR NumberOfEntries, '
                 + 'PWIN32_MEMORY_RANGE_ENTRY VirtualAddresses, ULONG Flags)',
             /** @param {number[]} args */
-            handler: ([process, count, entries])=>{
+            handler: args=>{
+                const [process, count] = args;
                 if ((process >>> 0) !== CURRENT_PROCESS)
                 {
                     return 1;
                 }
                 const width = guest.pointerSize;
+                const entries = pointerArg(args, 2);
                 for (let k = 0; k < (count >>> 0); k++)
                 {
-                    const at = wholeAddress(entries) + k * 2 * width;
+                    const at = entries + k * 2 * width;
                     const from = guest.ptr(at);
                     host.hint?.('pageIn', from, from + guest.ptr(at + width));
                 }
