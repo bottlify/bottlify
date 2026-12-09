@@ -15,7 +15,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { parsePe } from './pe.js';
-import { imageRanges, mapImage } from './image.js';
+import { imageRanges, imageSource, mapImage } from './image.js';
 
 /**
  * A file in bytes of the test's own, read by offset.
@@ -28,6 +28,7 @@ const bytesReader = file=>({
         const piece = file.subarray(Math.min(offset, file.length), offset + into.length);
         into.set(piece);
         into.fill(0, piece.length);
+        return true;
     },
 });
 
@@ -249,7 +250,7 @@ test('a frame of an image reads only its own part of the file', ()=>{
     const reader = bytesReader(file);
     const range = imageRanges({ length: file.length, read: (offset, into)=>{
         reads.push([offset, into.length]);
-        reader.read(offset, into);
+        return reader.read(offset, into);
     } }, image, image.imageBase + 0x10000 * 0x13);
     reads.length = 0;
     const frame = Math.floor(image.sizeOfImage / 0x10000 / 2);
@@ -270,4 +271,49 @@ test('a frame of an image reads only its own part of the file', ()=>{
             `${name}: frame ${frame} read ${length} bytes at 0x${offset.toString(16)}`);
     }
     assert.ok(reads.length > 0);
+});
+
+// The frames' source over an image: each frame's fill is the laid-out image's frame, at 32
+// and 64 bits, at its base and moved; a fill whose file bytes are not here answers 'later'
+// and the same fill once they are reads right.
+test('an image\'s source fills its frames as the image laid out whole, later where its bytes'
+    + ' are on their way', ()=>{
+    for (const bits of [32, 64])
+    {
+        const { name, file } = images.find(each=>parsePe(each.file, { wide: true }).bits === bits
+            && parsePe(each.file, { wide: true }).sizeOfImage > 0x20000) ?? assert.fail(`${bits}`);
+        const image = parsePe(file, { wide: true });
+        const base = basesOf(image).at(-1) ?? 0;
+        const whole = mapImage(file, base, { wide: true }).bytes;
+        const reader = bytesReader(file);
+        let away = false;
+        let waited = 0;
+        const source = imageSource({ length: file.length,
+            read: (offset, into)=>(offset < 0x400 || !away) && reader.read(offset, into),
+            wait: ()=>{
+                waited++;
+                away = false;
+                return true;
+            } }, image, base);
+        // The relocations were read as it was made: past the headers, nothing is here.
+        away = true;
+        const first = base / 0x10000;
+        const frame = first + 1;
+        const out = new Uint8Array(0x10000);
+        assert.equal(source.fill(frame, out), 'later', `${name}: its bytes on their way`);
+        assert.equal(source.wait(), true);
+        assert.equal(waited, 1);
+        for (let at = first; at < first + Math.ceil(whole.length / 0x10000); at++)
+        {
+            assert.equal(source.fill(at, out), true);
+            const expected = new Uint8Array(0x10000);
+            expected.set(whole.subarray((at - first) * 0x10000, (at - first + 1) * 0x10000));
+            assert.deepEqual(out, expected, `${name} (${bits}-bit), frame ${at - first}`);
+        }
+        const last = first + Math.ceil(whole.length / 0x10000) - 1;
+        assert.equal(source.writable(last), whole.length % 0x10000 !== 0,
+            'the frame the image shares with what follows it is the program\'s');
+        assert.equal(image.sections.some(each=>each.writable), [...Array(last - first + 1)
+            .keys()].some(k=>source.writable(first + k)), 'a writable section\'s frames');
+    }
 });

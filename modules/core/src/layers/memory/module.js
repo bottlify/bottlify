@@ -313,12 +313,16 @@ export function createMemoryModule(){
                     }
                     // In a space backed by frames a region is the guest's from when it
                     // is declared, all of it: held before anything is written there or
-                    // the program reaches it. A reservation, an arena its allocator
-                    // holds block by block, or a span nothing may touch holds nothing.
+                    // the program reaches it - by its source where it has one (an image
+                    // read from its file as it is touched). A reservation, an arena its
+                    // allocator holds block by block, or a span nothing may touch holds
+                    // nothing.
+                    const end = region.base + region.size;
                     if (/** @type {any} */ (cpu).backsByFrame() === true
                         && region?.kind !== RegionKind.RESERVED && region?.kind !== RegionKind.ARENA
                         && region?.access !== Access.NONE
-                        && /** @type {any} */ (cpu).back(region.base, region.base + region.size)
+                        && (region.source ? /** @type {any} */ (cpu).source(region.base, end,
+                            region.source) : /** @type {any} */ (cpu).back(region.base, end))
                             === false)
                     {
                         throw Object.assign(new Error(`memory: the guest's memory cannot hold`
@@ -399,6 +403,24 @@ export function createMemoryModule(){
                  * @returns {boolean}
                  */
                 back: (from, to)=>live() && /** @type {any} */ (cpu).back(from, to) === true,
+                /**
+                 * Whether the memory backs a region by a source (`register`'s `source`):
+                 * a space backed by frames.
+                 */
+                sources: ()=>live() && /** @type {any} */ (cpu).backsByFrame?.() === true,
+                /**
+                 * Makes the pages of a region backed by a source touching [from, to) the
+                 * program's own (the cpu layer's `own`): an image's page made writable,
+                 * kept from then on as the program's private copy.
+                 *
+                 * @param {number} from @param {number} to
+                 */
+                own: (from, to)=>{
+                    if (live())
+                    {
+                        /** @type {any} */ (cpu).own?.(from, to);
+                    }
+                },
                 /**
                  * Gives back the RAM under the whole frames of [from, to), which the
                  * guest holds no longer (the cpu layer's `unback`): a block freed, a

@@ -161,6 +161,15 @@ const hex = (value, width = 8)=>(value >>> 0).toString(16).padStart(width, '0');
 const WAIT_ROOM_MS = 50;
 
 /**
+ * What a range of a space's frames is made from (Cellar's `FrameSource`), and `wait`:
+ * where a fill answered 'later', waits a bounded time for the bytes it wanted, outside
+ * the thread's section, and answers whether there were any to wait for.
+ *
+ * @typedef {import('@bottlify/cellar').FrameSource
+ *     & { wait?: (frame: number) => boolean }} RangeSource
+ */
+
+/**
  * A thread's section of a space's quiet (Cellar's): inside it the thread may keep a
  * frame's delta it read, and no frame it may hold is written out or given back.
  * Entered and left in pairs at any depth; `outside` runs a wait with none held, as a
@@ -1228,10 +1237,60 @@ export function createCorkHost(config){
                 }
                 return false;
             }
+            // A source's bytes on their way are waited for where they come; else room.
+            const source = sourceAt(frame);
             /** @type {NonNullable<typeof section>} */ (section).outside(()=>{
                 opened.settle();
-                opened.waitRoom?.(WAIT_ROOM_MS);
+                if (source?.wait?.(frame) !== true)
+                {
+                    opened.waitRoom?.(WAIT_ROOM_MS);
+                }
             });
+        }
+    };
+    /**
+     * The ranges of frames backed by a source (`sourceRange`), by their first frame:
+     * their end, the source, and their frames still clean - a host write makes one its
+     * program's own first (`owning`), as a write makes a page of an image a private copy.
+     *
+     * @type {Map<number, { end: number, source: RangeSource, clean: Set<number> }>}
+     */
+    const sourced = new Map();
+    /** The source frame `frame` is backed by, or null. @param {number} frame */
+    const sourceAt = frame=>{
+        for (const [first, range] of sourced)
+        {
+            if (frame >= first && frame < range.end)
+            {
+                return range.source;
+            }
+        }
+        return null;
+    };
+    /**
+     * Makes the clean frames of a source's range in [from, to) their program's own
+     * (Cellar's `own`): kept from then on, never filled again from the source.
+     *
+     * @param {number} from @param {number} to
+     */
+    const owning = (from, to)=>{
+        if (sourced.size === 0 || to <= from)
+        {
+            return;
+        }
+        const first = frameOf(from);
+        const end = Math.ceil(to / 0x10000);
+        for (const range of sourced.values())
+        {
+            for (const frame of range.clean)
+            {
+                if (frame >= first && frame < end)
+                {
+                    /** @type {NonNullable<typeof frames>} */ (frames).own(frame * 0x10000,
+                        0x10000);
+                    range.clean.delete(frame);
+                }
+            }
         }
     };
     /**
@@ -1306,6 +1365,50 @@ export function createCorkHost(config){
         return true;
     };
     /**
+     * Backs the space's frames of [from, to), none backed yet, with `source` (Cellar's
+     * `source`): each filled by it on its first access, a clean one let go of with
+     * nothing written and filled again. Charged as `backRange` charges; false where the
+     * RAM or the commit limit has no room or a frame of it is backed already.
+     *
+     * @param {number} from @param {number} to @param {RangeSource} source
+     */
+    const sourceRange = (from, to, source)=>{
+        const opened = /** @type {NonNullable<typeof frames>} */ (frames);
+        const first = frameOf(from);
+        const end = Math.ceil(to / 0x10000);
+        if (end <= first || !chargeRam((end - first) * 0x10000))
+        {
+            return end <= first;
+        }
+        let answer = opened.source(first * 0x10000, (end - first) * 0x10000, source);
+        while (answer === 'later')
+        {
+            /** @type {NonNullable<typeof section>} */ (section).outside(()=>{
+                opened.settle();
+                opened.waitRoom?.(WAIT_ROOM_MS);
+            });
+            answer = opened.source(first * 0x10000, (end - first) * 0x10000, source);
+        }
+        if (answer !== 'ok')
+        {
+            giveGuestRam((end - first) * 0x10000);
+            return false;
+        }
+        /** @type {Set<number>} */
+        const clean = new Set();
+        for (let frame = first; frame < end; frame++)
+        {
+            if (!source.writable(frame))
+            {
+                clean.add(frame);
+            }
+        }
+        sourced.set(first, { end, source, clean });
+        fitRam();
+        openBacked(first, end);
+        return true;
+    };
+    /**
      * The threads' stacks pinned (`pinStack`), by their low end: the high one. A
      * region adds a stack's delta checking its bounds alone (decisions.md B13), so
      * no frame of a stack is trimmed, put out or moved while it is one.
@@ -1329,6 +1432,13 @@ export function createCorkHost(config){
             {
                 opened.release(low, high - low);
                 stackPins.delete(low);
+            }
+        }
+        for (const [first, range] of sourced)
+        {
+            if (first >= Math.ceil(from / 0x10000) && range.end <= Math.floor(to / 0x10000))
+            {
+                sourced.delete(first);
             }
         }
         unmapBacked(Math.ceil(from / 0x10000), Math.floor(to / 0x10000), frame=>{
@@ -1395,7 +1505,8 @@ export function createCorkHost(config){
     /**
      * Refuses a host write into a frame of the space not backed: every region is
      * declared, and backed, before the host writes into it (`memory.register`, an
-     * allocator's `back`), so one not is a region nobody declared.
+     * allocator's `back`), so one not is a region nobody declared. A source's clean
+     * frame written is made its program's own first (`owning`).
      *
      * @param {number} from @param {number} to
      */
@@ -1408,6 +1519,7 @@ export function createCorkHost(config){
                     + ` into 0x${(frame * 0x10000).toString(16)}, which no region holds`);
             }
         }
+        owning(from, to);
     };
     /** Where the bytes of `address` lie in the RAM. @param {number} address */
     const placed = address=>(mmuWord < 0 ? address : entryWords === 2
@@ -3472,6 +3584,7 @@ export function createCorkHost(config){
                 hostWrites++;
                 hostWrittenBytes += length;
                 const end = address + length;
+                owning(address, end);
                 for (let from = address; from < end; from = (frameOf(from) + 1) * 0x10000)
                 {
                     if (isBacked(frameOf(from)))
@@ -3825,6 +3938,23 @@ export function createCorkHost(config){
          * @param {number} from @param {number} to
          */
         back: (from, to)=>(mapped ? backRange(from, to) : growTo(to) >= to),
+        /**
+         * Backs [from, to), whole frames none backed yet, with `source` (`sourceRange`):
+         * each frame filled by it when first touched. False where the memory is no space
+         * backed by frames, has no room, or holds a frame of it already.
+         *
+         * @param {number} from @param {number} to @param {RangeSource} source
+         */
+        source: (from, to, source)=>mapped && sourceRange(from, to, source),
+        /**
+         * Makes a source's frames touching [from, to) their program's own (`owning`): a
+         * page of an image made writable (VirtualProtect) is the program's private copy.
+         *
+         * @param {number} from @param {number} to
+         */
+        own: (from, to)=>{
+            owning(from, to);
+        },
         /**
          * Gives back the RAM's frames under the whole frames of [from, to), which
          * nothing of the guest's holds any longer (`unbackRange`); nothing where

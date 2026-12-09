@@ -32,7 +32,11 @@ frame the program is given is mapped to a page through the frame table; a frame 
 goes back once no executor is inside the slice it was in (an executor enters Cellar's quiet for a
 slice); a frame cold when room is wanted goes to the run's page file and an access brings it back
 (a translated or interpreted access faults on it, the host calls `fault`, and the access is made
-again; one that cannot come back is a `loss` and the program's page fault); a process gone ends
+again; one that cannot come back is a `loss` and the program's page fault). A range may be backed
+by a source instead (`source`, Cellar's `FrameSource`): a frame of it is filled the first time it
+is touched, a clean one let go of with nothing written and filled again, one the host writes or
+the program makes writable (`own`) kept as the program's from then on; a fill whose bytes are not
+there yet answers `later`, and the access waits for them outside the slice and is made again. A process gone ends
 its space, giving back its pages and its range to the account and to the machine's memory. Otherwise (`cpu.space:
 false`, a large-address-aware program) the memory holds only the RAM the program has been
 given and grows as it is given more, by powers of two (256 MiB at the start); cork's tables and the other executors' pages then lie in a range of the program's own

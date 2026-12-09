@@ -268,20 +268,25 @@ function layOut(file, base, { wide = false, bits, place = hostBytes } = {}){
 }
 
 /**
- * A file read by offset: `read` fills `into` with its bytes at `offset`, zeros
- * past its end.
+ * A file read by offset: `read` fills `into` with its bytes at `offset`, zeros past its
+ * end, and answers false where they are not here yet (a block of a bundle on its way);
+ * `wait`, where there is one, waits a bounded time for what a read answered false for
+ * and answers whether there was any.
  *
- * @typedef {{ length: number, read: (offset: number, into: Uint8Array) => void }} FileReader
+ * @typedef {{ length: number, read: (offset: number, into: Uint8Array) => boolean,
+ *     wait?: () => boolean }} FileReader
  */
 
 /**
  * Any range of an image as `layOut` maps it at `base`, read from its file by offset:
  * a frame backed by the file is filled with it (Cellar's `FrameSource.fill`). The
  * fixups touching the range are applied as Windows does when a page is read in; one
- * cut by its edge reads the rest of its value from the file.
+ * cut by its edge reads the rest of its value from the file. The range answers false
+ * where the file's bytes are not here yet; the relocation directory is read and checked
+ * at once, and throws where it is not here.
  *
  * @param {FileReader} file @param {import('./pe.js').PeImage} image @param {number} base
- * @returns {(rva: number, out: Uint8Array) => void}
+ * @returns {(rva: number, out: Uint8Array) => boolean}
  */
 export function imageRanges(file, image, base){
     refuseMalformed(image);
@@ -304,25 +309,37 @@ export function imageRanges(file, image, base){
     /** @param {number} rva @param {Uint8Array} out */
     const unrelocated = (rva, out)=>{
         out.fill(0);
+        let here = true;
         for (const [at, offset, length] of runs)
         {
             const from = Math.max(rva, at);
             const to = Math.min(rva + out.length, at + length, size);
             if (from < to)
             {
-                file.read(offset + from - at, out.subarray(from - rva, to - rva));
+                here = file.read(offset + from - at, out.subarray(from - rva, to - rva)) && here;
             }
         }
+        return here;
     };
     const delta = base - image.imageBase;
-    const blocks = delta === 0 ? [] : relocationBlocks(image, unrelocated);
+    const blocks = delta === 0 ? [] : relocationBlocks(image, (rva, out)=>{
+        if (!unrelocated(rva, out))
+        {
+            throw Object.assign(new Error('the relocations of the image are not here yet'),
+                { code: 'LATER' });
+        }
+    });
     return (rva, out)=>{
-        unrelocated(rva, out);
+        if (!unrelocated(rva, out))
+        {
+            return false;
+        }
         if (delta === 0)
         {
-            return;
+            return true;
         }
         const end = rva + out.length;
+        let here = true;
         /** @param {number} at @param {number} width @param {(value: bigint) => bigint} change */
         const fix = (at, width, change)=>{
             if (at >= end || at + width <= rva)
@@ -330,7 +347,7 @@ export function imageRanges(file, image, base){
                 return;
             }
             const value = new Uint8Array(8);
-            unrelocated(at, value.subarray(0, width));
+            here = unrelocated(at, value.subarray(0, width)) && here;
             for (let k = Math.max(at, rva); k < Math.min(at + width, end); k++)
             {
                 value[k - at] = out[k - rva];
@@ -350,7 +367,7 @@ export function imageRanges(file, image, base){
                 continue;
             }
             const read = new Uint8Array(entries[1]);
-            unrelocated(entries[0], read);
+            here = unrelocated(entries[0], read) && here;
             for (let k = 0; k + 1 < read.length; k += 2)
             {
                 const entry = read[k] | read[k + 1] << 8;
@@ -368,13 +385,59 @@ export function imageRanges(file, image, base){
         }
         // The header's ImageBase made `base`, as `relocateImage` leaves a moved image.
         const head = new Uint8Array(4);
-        unrelocated(0x3c, head);
+        here = unrelocated(0x3c, head) && here;
         const optional = new DataView(head.buffer).getUint32(0, true) + 24;
         if (size >= 0x40 && optional + 32 <= size)
         {
             fix(optional + (image.bits === 64 ? 24 : 28), image.bits === 64 ? 8 : 4,
                 ()=>BigInt(base));
         }
+        return here;
+    };
+}
+
+/**
+ * An image mapped at `base` as a range of frames backed by its file (the cpu layer's
+ * `RangeSource`): each frame filled as `layOut` lays it out (`imageRanges`), 'later'
+ * where the file's bytes are not here yet. A frame the program may write - one with a
+ * page of a writable section, of a flat image, or past the image's end, which another
+ * region may hold - is its own from its first fill; the rest are clean, filled again
+ * when they come back. `read` writes the image's bytes at a guest address into a frame
+ * held already.
+ *
+ * @param {FileReader} file @param {import('./pe.js').PeImage} image @param {number} base
+ */
+export function imageSource(file, image, base){
+    const range = imageRanges(file, image, base);
+    const end = base + image.sizeOfImage;
+    const alignment = image.sectionAlignment || PAGE;
+    /** @type {Set<number>} */
+    const writable = new Set();
+    for (let frame = Math.floor(base / 0x10000); frame < Math.ceil(end / 0x10000); frame++)
+    {
+        if (image.sectionAlignment < PAGE || (frame + 1) * 0x10000 > end)
+        {
+            writable.add(frame);
+        }
+    }
+    for (const section of image.sections.filter(each=>each.writable))
+    {
+        const from = base + section.virtualAddress;
+        const to = from + align(section.virtualSize || section.rawSize, alignment);
+        for (let frame = Math.floor(from / 0x10000); frame < Math.ceil(to / 0x10000); frame++)
+        {
+            writable.add(frame);
+        }
+    }
+    return {
+        /** @param {number} frame @param {Uint8Array} bytes */
+        fill: (frame, bytes)=>(range(frame * 0x10000 - base, bytes) ? true
+            : /** @type {const} */ ('later')),
+        /** @param {number} frame */
+        writable: frame=>writable.has(frame),
+        /** @param {number} address @param {Uint8Array} out */
+        read: (address, out)=>range(address - base, out),
+        wait: ()=>file.wait?.() === true,
     };
 }
 
