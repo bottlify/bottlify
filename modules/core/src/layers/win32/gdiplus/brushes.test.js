@@ -162,3 +162,46 @@ test('an adjustable arrow cap stands on a triangle, inset by its height over its
     assert.equal(m.u32(out), 0);
     assert.equal(m.call('GdipGetAdjustableArrowCapHeight', [custom, out]), InvalidParameter);
 });
+
+test('a cloned brush or pen, and a pen\'s brush handed back, are their own, not structuredClones',
+    ()=>{
+        const m = gdiplusMachine();
+        const line = m.make('GdipCreateLineBrush', [m.points([[1, 1]]), m.points([[100, 100]]),
+            0xff000000, 0xffffffff, 0]);
+        m.call('GdipSetLineBlend', [line, m.reals([0, 0.5, 1]), m.reals([0, 0.5, 1]), 3]);
+        const turned = transformOf(m, line, 'GdipGetLineTransform');
+        const pen = m.make('GdipCreatePen2', [line, m.real(2), 0]);
+        m.call('GdipSetPenDashArray', [pen, m.reals([1, 2]), 2]);
+        const clone = globalThis.structuredClone;
+        globalThis.structuredClone = ()=>{
+            throw new Error('cloned');
+        };
+        /** @type {number[]} */
+        let copies;
+        try
+        {
+            copies = [m.make('GdipCloneBrush', [line]), m.make('GdipGetPenBrushFill', [pen])];
+            const penCopy = m.make('GdipClonePen', [pen]);
+            m.call('GdipSetPenDashArray', [penCopy, m.reals([3, 4, 5]), 3]);
+            const count = m.slot(4);
+            m.call('GdipGetPenDashCount', [pen, count]);
+            assert.equal(m.i32(count), 2, 'the original pen keeps its dashes');
+        }
+        finally
+        {
+            globalThis.structuredClone = clone;
+        }
+        for (const copy of copies)
+        {
+            m.call('GdipSetLineBlend', [copy, m.reals([0, 1]), m.reals([0, 1]), 2]);
+            m.call('GdipTranslateLineTransform', [copy, m.real(5), m.real(6), 0]);
+        }
+        const [f, p] = [m.slot(12), m.slot(12)];
+        assert.equal(m.call('GdipGetLineBlend', [line, f, p, 3]), Ok, 'the original blend stays');
+        near(m.f32s(f, 3), [0, 0.5, 1]);
+        near(transformOf(m, line, 'GdipGetLineTransform'), turned);
+        const filled = m.make('GdipGetPenBrushFill', [pen]);
+        assert.equal(m.call('GdipGetLineBlend', [filled, f, p, 3]), Ok, 'and the pen\'s');
+        near(m.f32s(f, 3), [0, 0.5, 1]);
+        near(transformOf(m, filled, 'GdipGetLineTransform'), turned);
+    });
