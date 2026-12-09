@@ -911,7 +911,9 @@
    "browser": false,
    "question": "A scan of guest memory stays in its region",
    "command": "npm run check:boundaries",
-   "tests": []
+   "tests": [
+    "tools/checks/check-scan-windows.test.js"
+   ]
   },
   {
    "path": "tools/checks/check-store-protocol.mjs",
