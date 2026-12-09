@@ -63,6 +63,15 @@ test('a method named postMessage being defined is not a call; one being called i
     assert.deepEqual(sites(code), { postMessage: [3] });
 });
 
+test('a site spread into an object is counted; a method of the same name is not', ()=>{
+    const code = [
+        'const copy = { ...structuredClone(pen) };',
+        'const manifest = { ...JSON.parse(held), id };',
+        'const own = cloner.structuredClone(pen);',
+    ].join('\n');
+    assert.deepEqual(sites(code), { structuredClone: [1], 'JSON.parse': [2] });
+});
+
 test('a site the baseline does not hold is new; fewer than it holds is stale', ()=>{
     const entry = (count, repeating = 0)=>({ count, repeating, reason: 'startup' });
     const now = {

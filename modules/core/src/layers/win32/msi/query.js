@@ -18,7 +18,9 @@
  * added, changed or dropped.
  */
 
-import { MSITYPE, isBinaryType, isKey, isStringType } from './database.js';
+import {
+    MSITYPE, fieldsKey, isBinaryType, isKey, isStringType, sameRow,
+} from './database.js';
 import { SqlError, parseStatement } from './sql.js';
 import {
     MSI_NULL_INTEGER, createRecord, getInteger, fieldText, isNull,
@@ -222,8 +224,8 @@ const intern = (db, row)=>{
 };
 
 /** @param {Table} table @param {Row} row */
-const keyOf = (table, row)=>table.columns.map((column, index)=>(isKey(column)
-    ? JSON.stringify(row[index]) : '')).join('\u0000');
+const keyOf = (table, row)=>fieldsKey(table.columns.flatMap((column, index)=>
+    (isKey(column) ? [row[index]] : [])));
 
 /**
  * Adds a row, refusing one whose keys another row has.
@@ -665,7 +667,7 @@ function selectView(db, statement){
             {
                 const seen = new Set();
                 results = results.filter(rows=>{
-                    const key = JSON.stringify(valuesOf(rows).map(entry=>entry.value));
+                    const key = fieldsKey(valuesOf(rows).map(entry=>entry.value));
                     if (seen.has(key))
                     {
                         return false;
@@ -764,8 +766,9 @@ function selectView(db, statement){
                     }
                     if (mode === MSIMODIFY.MERGE)
                     {
-                        return JSON.stringify(rowOf(record, existing)) === JSON.stringify(existing)
-                            ? ERROR_SUCCESS : ERROR_FUNCTION_FAILED;
+                        const merged = rowOf(record, existing);
+                        return merged && sameRow(merged, existing) ? ERROR_SUCCESS
+                            : ERROR_FUNCTION_FAILED;
                     }
                     if (db.readOnly && !table.temporary && !table.temporaryRows.has(existing))
                     {

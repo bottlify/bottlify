@@ -61,6 +61,7 @@ import {
 } from './structs.js';
 import { convertCharacter, readText, translated, writeText } from './unicode.js';
 import { DESKTOP_WINDOW, HWND_BROADCAST, createWindowDirectory } from './directory.js';
+import { sameState } from './manager.js';
 import { createClassRegistry } from './classes.js';
 import { boundsOf, subtractFromArea } from '../gdi32/rects.js';
 import { areaOf } from '../gdi32/regions.js';
@@ -5039,7 +5040,11 @@ export function createWindowFunctions(host){
         region: record.regionBox ? rectOf(record.regionBox) : null,
     });
 
-    /** What the run was last told of each window, as it compares. @type {Map<number, string>} */
+    /**
+     * What the run was last told of each window.
+     *
+     * @type {Map<number, import('./manager.js').WindowState>}
+     */
     const toldRun = new Map();
 
     /** Windows changed since the run was last told of them. @type {Set<any>} */
@@ -5105,15 +5110,13 @@ export function createWindowFunctions(host){
         for (const each of [top, ...descendantsOf(top)])
         {
             const state = stateOf(each);
-            const said = JSON.stringify(state);
-            const before = toldRun.get(state.hwnd);
-            if (before !== said)
+            const was = toldRun.get(state.hwnd) ?? null;
+            if (!was || !sameState(was, state))
             {
-                toldRun.set(state.hwnd, said);
+                toldRun.set(state.hwnd, state);
                 directory.publish?.(state);
                 // A new top-level window, or one whose band or owner changed,
                 // may have moved in the run's order.
-                const was = before === undefined ? null : JSON.parse(before);
                 reordered ||= state.parent === 0 && (was === null || was.parent !== 0
                     || was.topmost !== state.topmost || was.owner !== state.owner);
             }

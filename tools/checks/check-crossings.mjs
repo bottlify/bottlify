@@ -36,13 +36,17 @@ import { REPO_ROOT, isMain } from '../lib/common.mjs';
 const MODULES = join(REPO_ROOT, 'modules');
 const BASELINE = new URL('./crossings-baseline.json', import.meta.url);
 
-/** The kinds counted, each a pattern over code with comments and strings blanked. */
+/**
+ * The kinds counted, each a pattern over code with comments and strings blanked.
+ * A member of the same name (`a.structuredClone(`) is not a site; a spread
+ * (`...structuredClone(`) is.
+ */
 export const KINDS = {
-    'JSON.stringify': /(?<![\w$.])JSON\s*\.\s*stringify\s*\(/g,
-    'JSON.parse': /(?<![\w$.])JSON\s*\.\s*parse\s*\(/g,
+    'JSON.stringify': /(?<![\w$])(?<!(?:^|[^.])\.)JSON\s*\.\s*stringify\s*\(/g,
+    'JSON.parse': /(?<![\w$])(?<!(?:^|[^.])\.)JSON\s*\.\s*parse\s*\(/g,
     // A call, never a method of that name being defined (`postMessage(m){`).
     postMessage: /(?<![\w$])postMessage\s*\(/g,
-    structuredClone: /(?<![\w$.])structuredClone\s*\(/g,
+    structuredClone: /(?<![\w$])(?<!(?:^|[^.])\.)structuredClone\s*\(/g,
     'new TextEncoder': /(?<![\w$])new\s+TextEncoder\s*\(/g,
     'new TextDecoder': /(?<![\w$])new\s+TextDecoder\s*\(/g,
 };

@@ -62,7 +62,7 @@ import { levelExtent } from './validity.js';
 import { passedSamples, reachableArea } from '../webgpu/internal/occlusion.js';
 import {
     BINDING, BUFFER_VIEW_FORMATS, NO_PIXEL_SHADER, PACKED_TEXELS, STAGE, STORAGE_TEXTURE_FORMAT,
-    linkCompute,
+    layoutKey, linkCompute,
     linkDomain, linkGeometryDraw, linkProgram, translateShader,
 } from './wgsl.js';
 import { DOMAIN_ENTRIES, FIRST_PATCH_LIST, createTessellation } from './tessellation.js';
@@ -2361,7 +2361,7 @@ export function createRenderer(services){
 
     /** @param {import('./wgsl.js').BindGroupLayoutEntry[]} entries @param {string} label */
     const layoutFor = (entries, label)=>{
-        const key = JSON.stringify(entries);
+        const key = layoutKey(entries);
         let layout = layouts.get(key);
         if (!layout)
         {

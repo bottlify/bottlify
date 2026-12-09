@@ -75,6 +75,24 @@ export const isStringType = type=>(type & MSITYPE.STRING) !== 0 && !isBinaryType
 export const isKey = column=>(column.type & MSITYPE.KEY) !== 0;
 
 /**
+ * Fields as a key: a number apart from a string of the same digits, null
+ * (or a field not there) apart from both. A string carries its length, so
+ * no text it holds runs into the next field.
+ *
+ * @param {Row} values
+ */
+export const fieldsKey = values=>values.map(value=>(typeof value === 'string'
+    ? `s${value.length}:${value}` : typeof value === 'number' ? `n${value}` : 'z')).join('\0');
+
+/**
+ * Whether two rows hold the same fields, null and a field not there alike.
+ *
+ * @param {Row} a @param {Row} b
+ */
+export const sameRow = (a, b)=>a.length === b.length
+    && a.every((value, index)=>(value ?? null) === (b[index] ?? null));
+
+/**
  * A stream's directory name as the database means it: packed pairs and
  * singles spelled out, and whether the marker says it is a table.
  *

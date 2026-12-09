@@ -80,6 +80,15 @@ export function splitCommandLine(text){
  * @property {string[]} args
  */
 
+/**
+ * A command line of its own: a switch's value is set in its pair, so the
+ * pairs are copied too.
+ *
+ * @param {CommandLine} line @returns {CommandLine}
+ */
+export const copyCommandLine = line=>({ program: line.program,
+    switches: line.switches.map(([name, value])=>[name, value]), args: [...line.args] });
+
 /** @returns {CommandLine} */
 export const emptyCommandLine = ()=>({ program: '', switches: [], args: [] });
 
@@ -163,7 +172,7 @@ export function commandLineMethods(strings){
     return [
         method('is_valid', 4, ()=>1),
         method('is_read_only', 4, ()=>0),
-        method('copy', 4, line=>strings.copy(structuredClone(line))),
+        method('copy', 4, line=>strings.copy(copyCommandLine(line))),
         method('init_from_argv', 12, (line, [count, at])=>{
             Object.assign(line, parseCommandLine(strings.argv(count | 0, at)));
         }),

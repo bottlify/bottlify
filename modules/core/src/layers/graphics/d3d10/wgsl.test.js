@@ -20,8 +20,8 @@ import assert from 'node:assert/strict';
 import { COMPONENT_TYPE, SHADER_KIND, SYSTEM_VALUE, parseDxbc } from './dxbc.js';
 import { MODIFIER, RESOURCE_DIMENSION, RETURN_TYPE, SAMPLER_MODE } from './sm4.js';
 import {
-    BINDING, BUFFER_VIEW_FORMATS, HELPERS, NO_PIXEL_SHADER, STAGE, linkCompute, linkProgram,
-    translateShader,
+    BINDING, BUFFER_VIEW_FORMATS, HELPERS, NO_PIXEL_SHADER, STAGE, layoutKey, linkCompute,
+    linkProgram, translateShader,
 } from './wgsl.js';
 import { DXGI_FORMAT } from './constants.js';
 import {
@@ -1491,4 +1491,37 @@ test('a target\'s output takes the target\'s scalar, the shader\'s bits as they 
     const asUint = linkProgram(vs, ps, { targets: [0], targetScalars: { 0: 'u32' } }).fragment;
     assert.match(asUint, /@location\(0\) target0: vec4<u32>/,
         'a float output written to an integer target keeps its bits');
+});
+
+test('a bind group layout\'s key tells apart every field JSON told apart', ()=>{
+    const { FRAGMENT, VERTEX } = STAGE;
+    /** @type {import('./wgsl.js').BindGroupLayoutEntry[][]} */
+    const layouts = [
+        [{ binding: 0, visibility: FRAGMENT, buffer: { type: 'uniform' } }],
+        [{ binding: 0, visibility: FRAGMENT, buffer: { type: 'uniform', minBindingSize: 16 } }],
+        [{ binding: 0, visibility: FRAGMENT, buffer: { type: 'uniform', minBindingSize: 32 } }],
+        [{ binding: 0, visibility: FRAGMENT, buffer: { type: 'storage' } }],
+        [{ binding: 1, visibility: FRAGMENT, buffer: { type: 'uniform' } }],
+        [{ binding: 0, visibility: VERTEX, buffer: { type: 'uniform' } }],
+        [{ binding: 0, visibility: FRAGMENT,
+            texture: { sampleType: 'float', viewDimension: '2d' } }],
+        [{ binding: 0, visibility: FRAGMENT,
+            texture: { sampleType: 'float', viewDimension: '2d', multisampled: true } }],
+        [{ binding: 0, visibility: FRAGMENT,
+            texture: { sampleType: 'depth', viewDimension: '2d' } }],
+        [{ binding: 0, visibility: FRAGMENT,
+            texture: { sampleType: 'float', viewDimension: '2d-array' } }],
+        [{ binding: 0, visibility: FRAGMENT,
+            storageTexture: { access: 'write-only', format: 'r32float', viewDimension: '2d' } }],
+        [{ binding: 0, visibility: FRAGMENT,
+            storageTexture: { access: 'write-only', format: 'r32uint', viewDimension: '2d' } }],
+        [{ binding: 0, visibility: FRAGMENT, sampler: { type: 'filtering' } }],
+        [{ binding: 0, visibility: FRAGMENT, sampler: { type: 'comparison' } }],
+        [{ binding: 0, visibility: FRAGMENT, sampler: { type: 'filtering' } },
+            { binding: 1, visibility: FRAGMENT, buffer: { type: 'uniform' } }],
+    ];
+    const keys = layouts.map(layoutKey);
+    assert.equal(new Set(keys).size, layouts.length, keys.join('\n'));
+    assert.equal(new Set(layouts.map(entries=>JSON.stringify(entries))).size, layouts.length);
+    assert.equal(layoutKey(structuredClone(layouts[7])), keys[7], 'the same fields, the same key');
 });

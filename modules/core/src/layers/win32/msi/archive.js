@@ -33,8 +33,8 @@
  */
 
 import {
-    decoderFor, encoderFor, isBinaryType, isKey, isStringType, persistentPart, persistentTables,
-    rowStreamName,
+    decoderFor, encoderFor, fieldsKey, isBinaryType, isKey, isStringType, persistentPart,
+    persistentTables, rowStreamName,
 } from './database.js';
 import { columnInfo, insertRow } from './query.js';
 import { SqlError, parseStatement } from './sql.js';
@@ -543,8 +543,8 @@ function sameSchema(ours, theirs){
 }
 
 /** @param {Column[]} columns @param {Row} row */
-const keyText = (columns, row)=>JSON.stringify(columns.flatMap((column, index)=>
-    (isKey(column) ? [row[index] ?? null] : [])));
+const keyText = (columns, row)=>fieldsKey(columns.flatMap((column, index)=>
+    (isKey(column) ? [row[index]] : [])));
 
 /**
  * Whether a row of the merged database holds what the base's row with its
