@@ -17,7 +17,7 @@
 import { createCorkRuntime } from '../runtime/runtime.js';
 import { eflagsOf } from '../emit/flags.js';
 import { pageFlagsAt } from '../runtime/layout.js';
-import { PageFlag } from '../runtime/pages.js';
+import { PageFlag, readableFrameOffset } from '../runtime/pages.js';
 import { interpret64 } from '../interp64.js';
 import { WasmExit } from '../interp-wasm.js';
 import { features as probeFeatures } from '../wasm/features.js';
@@ -27,32 +27,33 @@ import { features as probeFeatures } from '../wasm/features.js';
  * region holds, from translated code's misses as from here, as the core's host
  * installs it (`interpretWith`); what it stops for answered as the host answers it.
  *
- * With `low`, a wide window's block below 4 GiB has a runtime of its own beside the
+ * With `low`, a space's block below 4 GiB has a runtime of its own beside the
  * code block's, as the core's host gives it one (`twoBlockRuntime`): a RIP picks the
  * runtime, and the stores into code a run of one met reach the other's.
  *
- * @param {{ memory: WebAssembly.Memory, ram?: WebAssembly.Memory,
+ * @param {{ memory: WebAssembly.Memory,
  *     layout: import('../../../core/src/layers/cpu/engine.js').StateLayout,
  *     low?: import('../../../core/src/layers/cpu/engine.js').StateLayout,
  *     config?: Record<string, unknown>, defaultNaNNegative?: boolean,
  *     features?: Record<string, boolean>,
  *     tier?: import('../../../core/src/layers/cpu/engine.js').WasmInterpreter | null }} settings
  *     `defaultNaNNegative`: the float code as for that host (false: an arm64 one), the
- *     host's own unless given; `ram`: a wide window's RAM (`ramMemory`); `low`: the layout
- *     of the block below 4 GiB, its tables apart (`wideLayout`); `features`: the engine's
- *     as the runtime is told them, over its own probe's (`wideLanes` false: a wide window's
- *     lane accesses made their scalar forms, as for an engine that misreads them)
+ *     host's own unless given; `low`: the layout of the block below 4 GiB, its tables apart
+ *     (`spaceLayout`); `features`: the engine's as the runtime is told them, over its own
+ *     probe's
  */
-export function createRuntimeRunner64({ memory, ram, layout, low = undefined, config = {},
+export function createRuntimeRunner64({ memory, layout, low = undefined, config = {},
     defaultNaNNegative = undefined, features = undefined, tier = null })
 {
-    const flagsAt = pageFlagsAt(layout);
     const bytes = ()=>new Uint8Array(memory.buffer);
-    const ramBytes = ()=>new Uint8Array((ram ?? memory).buffer);
     const view = ()=>new DataView(memory.buffer);
-    /** @param {number} address */
-    const read = address=>((bytes()[flagsAt + Math.floor(address / 4096)]
-        & PageFlag.INACCESSIBLE) === 0 ? ramBytes()[layout.ramBase + address] : 0);
+    const flagsAt = pageFlagsAt(layout);
+    /** A byte where its frame puts it, 0 on a closed page. @param {number} address */
+    const read = address=>{
+        const at = (bytes()[flagsAt + Math.floor(address / 4096)] & PageFlag.INACCESSIBLE) === 0
+            ? readableFrameOffset(bytes(), layout, address, 1) : null;
+        return at === null ? 0 : bytes()[layout.ramBase + at];
+    };
     /** The state the current run is of, whose `trapped` a trap goes on. @type {any} */
     let current = null;
     const stats = { translated: 0, interpreted: 0, exits: 0, stepped: 0, tiered: 0, traps: 0 };
@@ -64,7 +65,7 @@ export function createRuntimeRunner64({ memory, ram, layout, low = undefined, co
         || 'exactNaN' in config ? {} : { exactNaN: true };
     /** @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} of */
     const runtimeOf = of=>createCorkRuntime({
-        memory, ram, layout: of,
+        memory, layout: of,
         ...defaultNaNNegative === undefined && features === undefined ? {}
             : { features: { ...probeFeatures(), ...defaultNaNNegative === undefined ? {}
                 : { defaultNaNNegative }, ...features } },

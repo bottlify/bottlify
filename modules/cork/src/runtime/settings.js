@@ -399,7 +399,7 @@ export const SETTINGS = {
         doc: '`createMachine` alone (cork\'s machine for its tests): the instructions translated'
             + ' code runs at a time.' },
     lowBlock: { kind: 'test', value: undefined, shown: '`true`',
-        doc: 'The core\'s host: over a wide window whose code block is past 4 GiB, the block'
+        doc: 'The core\'s host: over a space whose code block is past 4 GiB, the block'
             + ' below it translated by a runtime of its own (`twoBlockRuntime`); false leaves'
             + ' its code to the interpreter tier.' },
     sliceMs: { kind: 'test', value: undefined, shown: '8',

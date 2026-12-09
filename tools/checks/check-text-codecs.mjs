@@ -8,9 +8,9 @@
  * Fails when core makes a TextDecoder or TextEncoder of its own outside
  * src/system/text.js, which holds the run's codecs (`utf8`, `utf16le`,
  * `utf16be`, `windows1252`, and `decoderFor(label)` for any other page, each
- * made once). One made inside a function is an object thrown away per call;
- * one made at a module's top is a second copy of a shared one. Tests and
- * their fixtures may make their own.
+ * made once; `streamDecoder()` per stream). One made inside a function is an
+ * object thrown away per call; one made at a module's top is a second copy of
+ * a shared one. Tests and their fixtures may make their own.
  *
  * The files below still make theirs, each for the reason given; a count may
  * only fall, and one that fell must be lowered here, so the list stays what
@@ -33,12 +33,9 @@ const LEFT = Object.freeze({
     'process/image-resources.js': 1,
     'host/inbound.js': 1,
     'layers/graphics/remote/wire.js': 1,
-    'layers/graphics/remote/capture.js': 2,
+    'layers/graphics/remote/capture.js': 1,
     'layers/win32/msvcrt/mbcs.js': 1,
-    'layers/win32/msvcrt/msvcp60.js': 1,
-    'layers/win32/msvcrt/msvcp60-streams.js': 1,
     'layers/graphics/opengl/spirv-module.js': 1,
-    'layers/graphics/vulkan/structs.js': 2,
     'layers/graphics/vulkan/spirv.js': 1,
     'layers/graphics/vulkan/fixture.js': 1,
     'layers/graphics/d3d8/render.js': 1,

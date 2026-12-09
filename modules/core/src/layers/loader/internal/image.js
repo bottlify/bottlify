@@ -293,7 +293,7 @@ export function bindImports(mapped, resolveImport, missing){
     /** @type {string[]} */
     const unresolved = [];
     // A PE32+ slot is a pointer eight bytes wide, the address
-    // whole: an entry past 4 GiB (a wide window's image) keeps its upper half, and
+    // whole: an entry past 4 GiB (an image in a space) keeps its upper half, and
     // a dword some bitwise operator made negative is the address it names.
     /** @param {number} at @param {number} address */
     const setSlot = (at, address)=>(image.bits === 64

@@ -752,10 +752,8 @@ export function describeType(library, type){
  *     subkeys?: (key: any) => string[] }} [hive]
  * @property {<T>(path: string, use: (bytes: Uint8Array) => T) => T
  *     | typeof import('../kernel32/vfs.js').NO_ROOM | null
- *     | Promise<T | typeof import('../kernel32/vfs.js').NO_ROOM | null>} withFile
- *     `use` on a file read into the process (`vfs.js` withFile); null for none
- * @property {4 | 8} [pointerSize]  8 in a 64-bit process, which loads a library
- *           registered for 64-bit Windows (`win64`) before one for 32-bit (`win32`).
+ *     | Promise<T | typeof import('../kernel32/vfs.js').NO_ROOM | null>} withFile  `vfs.js`'s
+ * @property {4 | 8} [pointerSize]  8 loads a library registered for `win64` before `win32`.
  */
 
 /**

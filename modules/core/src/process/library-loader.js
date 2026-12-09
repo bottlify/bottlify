@@ -333,7 +333,7 @@ export function createLibraryLoader(deps){
      * Libraries whose last load failed for a reason of its own, and LoadLibrary's
      * error for it in place of ERROR_MOD_NOT_FOUND: a file that is no image for
      * this process (not a PE, or the other machine's) is ERROR_BAD_EXE_FORMAT, an
-     * image the machine's memory has no room for ERROR_NOT_ENOUGH_MEMORY.
+     * image no span or no memory can be found for ERROR_NOT_ENOUGH_MEMORY.
      *
      * @type {Map<string, number>}
      */
@@ -610,15 +610,16 @@ export function createLibraryLoader(deps){
         const asked = thread ?? kernel.currentThread();
         const unresolved = (flags & DONT_RESOLVE_DLL_REFERENCES) !== 0;
         const key = name.toLowerCase().replace(/\.dll$/, '');
-        loadErrors.delete(key);
         if (isKnownDll(name) && /[\\/]/.test(name))
         {
             broughtCopies.set(moduleKeyOf(name), name);
         }
+        // Refused for room, it answers again with the error it was refused with.
         if (absentLibraries.has(key))
         {
             return 0;
         }
+        loadErrors.delete(key);
         // A KnownDLL is always ours, and a file of that name beside the
         // program is ignored; for every other name the program's own file wins
         // and our table is only the fallback. So the file is looked for before
@@ -714,6 +715,7 @@ export function createLibraryLoader(deps){
                     if ('refused' in place)
                     {
                         absentLibraries.add(key);
+                        loadErrors.set(key, place.error);
                         events.emit('libraries-missing', { names: [name], reason: place.refused });
                         return 0;
                     }
@@ -1205,6 +1207,7 @@ export function createLibraryLoader(deps){
                 {
                     filesystem.close(hold);
                 }
+                loadErrors.set(key, place.error);
                 events.emit('libraries-missing', { names: [name], reason: place.refused });
                 return 0;
             }

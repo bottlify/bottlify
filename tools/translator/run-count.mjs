@@ -32,16 +32,20 @@
  * the workloads by that cost, the dearest first: where translated code is
  * furthest from the program's own.
  *
- *     node tools/translator/run-count.mjs --qemu DIR [--root DIR]... [--bits 32|64|both]
- *         [--warm N] [--iters N] [--jobs N] [--window 8|16] [workload...]
+ *     node tools/translator/run-count.mjs --qemu DIR [--root DIR[@ARM]]... [--bits 32|64|both]
+ *         [--warm N] [--iters N] [--jobs N] [--space 8|16|32|64] [workload...]
  *         [--arm64 NODE [--sysroot DIR] [--lib DIR] [--node-flags 'FLAG...']]
  *
  * Workloads are the micro images' names (`str`, `tree`, `calls512-order`, ...), all of
  * them by default; 32-bit runs the x87 builds, 64-bit the x64 twins. DIR as emit-count's.
  *
- * `--window GIB` runs the 64-bit workloads over a wide window of that many GiB (cork's
- * `wideLayout`: the RAM a `memory64` memory of its own), against the 4 GiB layout without it:
- * what memory64 costs, read from two runs of one tree.
+ * `--space GIB` runs the arms past the first's 64-bit workloads in a space of that many GiB
+ * (cork's `spaceLayout`, Cellar's frames over a run's memory), the first's in the 4 GiB
+ * layout: what a space costs, a base tree against one with it.
+ * A root's `@ARM` sets its own run instead, `space=GIB,hot=GIB`: the space (0 for none, a
+ * 64-bit one's 8 to 64 GiB; a 32-bit one's 2 GiB, `space=2`) and the run's memory under it
+ * (`hot`, 2 GiB unless said; past 4 GiB a memory64, its frame entries 8 bytes). The same tree
+ * twice is two arms (`--root DIR@space=16 --root DIR@space=16,hot=8`).
  * `--arm64 NODE` counts an arm64 host instead: NODE, an arm64 build of node, runs under
  * DIR's `qemu-aarch64` (built with plugins as the other), its loader and libc from
  * `--sysroot` (`/usr/aarch64-linux-gnu`), further libraries from `--lib`. The module cork
@@ -61,7 +65,7 @@ const ENTRY_VECTOR = 0x7000;
 const optionsOf = argv=>{
     const options = { roots: /** @type {string[]} */ ([]), bits: 'both', warm: 100, iters: 20,
         jobs: Math.max(1, availableParallelism() - 1), qemu: process.env.QEMU_PLUGIN_DIR ?? '',
-        inner: false, names: /** @type {string[]} */ ([]), window: 0,
+        inner: false, names: /** @type {string[]} */ ([]), space: 0, hot: 2,
         target: /** @type {import('../lib/qemu-count.mjs').Target} */ ({}) };
     for (let i = 0; i < argv.length; i++)
     {
@@ -74,14 +78,18 @@ const optionsOf = argv=>{
         {
             options.roots.push(argv[++i]);
         }
+        else if (name === '--hot')
+        {
+            options.hot = Number(argv[++i]);
+        }
         else if (name === '--qemu' || name === '--bits')
         {
             options[/** @type {'qemu' | 'bits'} */ (name.slice(2))] = argv[++i];
         }
         else if (name === '--warm' || name === '--iters' || name === '--jobs'
-            || name === '--window')
+            || name === '--space')
         {
-            options[/** @type {'warm' | 'iters' | 'jobs' | 'window'} */ (name.slice(2))]
+            options[/** @type {'warm' | 'iters' | 'jobs' | 'space'} */ (name.slice(2))]
                 = Number(argv[++i]);
         }
         else if (takeTarget(options.target, argv, i) > 0)
@@ -105,12 +113,27 @@ const optionsOf = argv=>{
 };
 
 /**
+ * A root and its arm's run (`@space=GIB,hot=GIB`), the tool's `--space` for an arm past the
+ * first that says none.
+ *
+ * @param {string} spec @param {boolean} first @param {number} space
+ * @returns {{ root: string, space: number, hot: number }}
+ */
+const armOf = (spec, first, space)=>{
+    const [root, said] = spec.split('@');
+    const fields = Object.fromEntries((said ?? '').split(',').filter(Boolean)
+        .map(field=>field.split('=')).map(([key, value])=>[key, Number(value)]));
+    return { root, space: fields.space ?? (first ? 0 : space), hot: fields.hot ?? 2 };
+};
+
+/**
  * One workload's iterations, inside QEMU.
  *
  * @param {string} root @param {string} name @param {number} bits @param {number} warm
- * @param {number} iters @param {number} window  GiB of a wide window, 0 for 4 GiB
+ * @param {number} iters @param {number} space  GiB of a space, 0 for none
+ * @param {number} hot  GiB of the run's memory
  */
-const inner = async(root, name, bits, warm, iters, window)=>{
+const inner = async(root, name, bits, warm, iters, space, hot)=>{
     const { createCorkHost } = await import(`${root}/modules/core/src/layers/cpu/internal/cork-host.js`);
     const engine = await import(`${root}/modules/cork/src/index.js`);
     const image = readFileSync(bits === 64
@@ -118,15 +141,25 @@ const inner = async(root, name, bits, warm, iters, window)=>{
         : `${root}/modules/cork/bench/micro/images/${name}-x87.bin`);
     // As the stand's page runs it (`tools/bench/stand.js`): the guest's own clock, the
     // translation on this thread, the wasm interpreter from the first instruction.
-    // The tree's run account, which a tree from before it has none of.
+    // The run's memory its account lies in, and a space's frames are pages of; the
+    // tree's run account, which a tree from before it has none of.
+    // The root's own Cellar: its host opens the memory as the Cellar it was built on.
+    const { createMemory } = await import(
+        `${root}/node_modules/@bottlify/cellar/src/index.js`);
+    const run = await createMemory({ memory: { hot: hot * 2 ** 30 } });
     const account = `${root}/modules/core/src/layers/cache/account.js`;
     const budget = existsSync(account)
-        ? { memoryBudget: (await import(account)).createRunAccount() } : {};
+        ? { memoryBudget: (await import(account)).createRunAccount(run) } : {};
     const host = createCorkHost({ ...budget, engine, memorySize: 16 << 20, trapPort: 0xb077,
         entryVector: ENTRY_VECTOR, initialStack: 0x800000, stack: [0x700000, 0x810000],
         cork: { clock: 'virtual', worker: false, wasmInterpreterAfter: 0 },
         ...bits === 64 ? { bits } : {},
-        ...bits === 64 && window > 0 ? { window: window * 2 ** 30 } : {} });
+        ...space > 0 ? { space: space * 2 ** 30, run } : {} });
+    if (space > 0)
+    {
+        // A space's frames are given as a kernel gives them: the RAM the workload has.
+        host.back(0, 16 << 20);
+    }
     host.writePhysical(IMAGE_BASE, new Uint8Array(image));
     const vector = new Uint8Array(4);
     new DataView(vector.buffer).setUint32(0, IMAGE_BASE, true);
@@ -169,13 +202,15 @@ if (options.inner)
 {
     const [name, bits] = options.names;
     await inner(options.roots[0], name, Number(bits), options.warm, options.iters,
-        options.window);
+        options.space, options.hot);
 }
 else
 {
     const widths = options.bits === 'both' ? [32, 64] : [Number(options.bits)];
+    /** The first arm's tree, whose images name the workloads. */
+    const firstRoot = armOf(options.roots[0], true, 0).root;
     const jobs = widths.flatMap(bits=>(options.names.length > 0 ? options.names
-        : workloadsOf(options.roots[0], bits)).flatMap(name=>options.roots.map(root=>(
+        : workloadsOf(firstRoot, bits)).flatMap(name=>options.roots.map(root=>(
         { root, name, bits }))));
     /** @type {Map<string, number>} */
     const counts = new Map();
@@ -185,23 +220,25 @@ else
     const one = async()=>{
         while (next < jobs.length)
         {
-            const { root, name, bits } = jobs[next++];
+            const { root: spec, name, bits } = jobs[next++];
+            const arm = armOf(spec, spec === options.roots[0], options.space);
             const { marks, out } = await runCounted(options.qemu, [fileURLToPath(import.meta.url),
-                '--inner', '--root', root, '--warm', String(options.warm), '--iters',
-                String(options.iters), '--window', String(options.window), name, String(bits)], {},
+                '--inner', '--root', arm.root, '--warm', String(options.warm), '--iters',
+                String(options.iters), '--space', String(arm.space), '--hot', String(arm.hot),
+                name, String(bits)], {},
             options.target);
             if (marks.length !== 2)
             {
-                throw new Error(`run-count: ${name}-${bits} on ${root} gave ${marks.length} marks`);
+                throw new Error(`run-count: ${name}-${bits} on ${spec} gave ${marks.length} marks`);
             }
-            counts.set(`${root}|${name}|${bits}`, work(between(marks, 0, 1)) / options.iters);
-            guests.set(`${root}|${name}|${bits}`, JSON.parse(/** @type {string} */ (
+            counts.set(`${spec}|${name}|${bits}`, work(between(marks, 0, 1)) / options.iters);
+            guests.set(`${spec}|${name}|${bits}`, JSON.parse(/** @type {string} */ (
                 out.trim().split('\n').pop())).guest / options.iters);
         }
     };
     await Promise.all(Array.from({ length: Math.min(options.jobs, jobs.length) }, one));
     console.log(`instructions an iteration (${options.warm} warm, ${options.iters} counted${
-        options.window > 0 ? `, 64-bit over a ${options.window} GiB window` : ''}), `
+        options.space > 0 ? `, 64-bit past the first arm in a ${options.space} GiB space` : ''}), `
         + `in square brackets a guest instruction's cost in them, arms: ${
             options.roots.join(', ')}`);
     /** @type {{ name: string, cost: number }[]} the last arm's workloads by a guest instruction's cost */
@@ -211,7 +248,7 @@ else
     for (const bits of widths)
     {
         for (const name of options.names.length > 0 ? options.names
-            : workloadsOf(options.roots[0], bits))
+            : workloadsOf(firstRoot, bits))
         {
             const base = /** @type {number} */ (counts.get(`${options.roots[0]}|${name}|${bits}`));
             const cells = options.roots.map((root, i)=>{

@@ -83,7 +83,7 @@ import { compatibilityOf } from './process/image-resources.js';
 import { processSound } from './process/sound.js';
 import { classServers } from './process/servers.js';
 import { IDLE_LOOK_MS } from './process/run-waits.js';
-import { ENGINE_CODE_BYTES, FIRST_PROCESS_ID } from './process/process-layout.js';
+import { ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE } from './process/process-layout.js';
 import {
     buildSystemHost, corkArtifacts, inputRecipient, journalEvents,
 } from './process/system-host.js';
@@ -454,9 +454,6 @@ export const ENGINE_CUT_AT = 0x14000000;
  */
 const ENGINE_FIRST_MIB = 28;
 
-/** The table of far chunks in MiB, rounded up (cork's `FAR.BYTES`, 3.75 MiB). */
-const FAR_TABLE_MIB = 4;
-
 /**
  * Where a large-address-aware 32-bit process's space ends on a 64-bit Windows:
  * the last 64 KiB below 4 GiB are never the program's.
@@ -489,24 +486,22 @@ const INCREASED_USER_VA_TOP = 0xbfff0000;
  * holds the RAM up to the first range from the start, as with one executor, and
  * reaches the others' when one opens -- a process whose threads open none (most
  * of a run's helpers) never does, where every process started at 512 MiB. A
- * 64-bit process's 4 GiB layout takes one as a 32-bit one does (`longLayout`);
- * a wide window's (`wide`), whose RAM is a memory of its own, none. None for a
- * RAM that is not a power of two, or an image of the program's own lying where
- * the range would.
+ * 64-bit process's 4 GiB layout takes one as a 32-bit one does (`longLayout`).
+ * None for a RAM that is not a power of two, or an image of the program's own
+ * lying where the range would.
  *
- * @param {{ wide: boolean, memorySize: number, moduleBase: number, stackPoolStart: number,
- *     heapStart: number, executors: number, far?: boolean,
+ * @param {{ memorySize: number, moduleBase: number, stackPoolStart: number,
+ *     heapStart: number, executors: number,
  *     image: { imageBase: number, sizeOfImage: number } }} what
  * @returns {{ at: number, span: number, inHeap: boolean, cut?: true,
  *     others?: { at: number, span: number } } | undefined}
  */
-export function engineAreaFor({ wide, memorySize, moduleBase, stackPoolStart, heapStart,
-    executors, image, far = false })
+export function engineAreaFor({ memorySize, moduleBase, stackPoolStart, heapStart,
+    executors, image })
 {
     const MIB = 0x100000;
-    // And the table of far chunks where a 64-bit process reserves past 4 GiB (`cpu.far`).
-    const span = (20 * Math.max(1, executors) + 8 + (far ? FAR_TABLE_MIB : 0)) * MIB;
-    if (wide || memorySize < 2 ** 28 || 2 ** Math.round(Math.log2(memorySize)) !== memorySize)
+    const span = (20 * Math.max(1, executors) + 8) * MIB;
+    if (memorySize < 2 ** 28 || 2 ** Math.round(Math.log2(memorySize)) !== memorySize)
     {
         return undefined;
     }
@@ -527,7 +522,7 @@ export function engineAreaFor({ wide, memorySize, moduleBase, stackPoolStart, he
     }
     // The first executor's part where one executor's whole range goes, the
     // others' cut out of the heap.
-    const first = (ENGINE_FIRST_MIB + (far ? FAR_TABLE_MIB : 0)) * MIB;
+    const first = ENGINE_FIRST_MIB * MIB;
     const othersSpan = span - first;
     const firstTop = Math.floor((stackPoolStart - first) / MIB) * MIB;
     /** @param {number} at @param {number} bytes */
@@ -1503,13 +1498,12 @@ async function buildApp(options){
     // library a game ships can itself be twelve megabytes, and a library
     // placed inside the heap would be overwritten by the first large
     // allocation.
-    const programLoaded = programImage(options.executable, { hostMemory: options.cpu?.hostMemory,
-        memorySize: options.memorySize });
-    // An image past 4 GiB (`wide`) lies apart from the space below, which is laid
+    const programLoaded = programImage(options.executable);
+    // An image past 4 GiB (`codeBase`) lies apart from the space below, which is laid
     // out as for an image at the 32-bit programs' base: its libraries, stacks and
     // heap where any other process has them.
-    const mainImage = programLoaded.wide === undefined || programLoaded.wide.codeBase === 0
-        ? programLoaded : { ...programLoaded, imageBase: LONG_IMAGE_BASE, sizeOfImage: 0x10000 };
+    const mainImage = programLoaded.codeBase === undefined ? programLoaded
+        : { ...programLoaded, imageBase: LONG_IMAGE_BASE, sizeOfImage: 0x10000 };
     // An x86-64 program (`roadmap/x64.md`): long mode on cork, one executor,
     // its image in the window below 4 GiB.
     const long = mainImage.bits === 64;
@@ -1524,11 +1518,9 @@ async function buildApp(options){
     const mayGrow = options.cpu?.grow !== false;
     /** @param {number} size */
     const areaFor = size=>{
-        const area = mayGrow && !spaced ? engineAreaFor({ wide: programLoaded.wide !== undefined,
-            memorySize: size,
+        const area = mayGrow && !spaced ? engineAreaFor({ memorySize: size,
             moduleBase: MODULE_BASE, stackPoolStart: STACK_POOL_START, heapStart: HEAP_START,
-            executors: options.cpu?.cores ?? 1, image: mainImage,
-            far: long && options.cpu?.far === true }) : undefined;
+            executors: options.cpu?.cores ?? 1, image: mainImage }) : undefined;
         // Where the heap begins: the memory's window holds it and the RAM past it.
         return area && { ...area, heapAt: HEAP_START };
     };
@@ -1540,22 +1532,30 @@ async function buildApp(options){
     // one that cannot grow is made whole, and is as large as the RAM.
     // Past 2 GiB the window is all of wasm's 4 GiB -- the tables inside the
     // guest's space, not past it -- and only a memory that grows holds it.
-    // A wide window's space below is laid out as a 2 GiB one - its libraries and stacks
-    // where any process has them - and its heap reaches on to 4 GiB (`HEAP_SIZE`): its
-    // RAM is the window, and the image's low dword span is cut from that heap. Past
-    // 4 GiB its RAM is handed out by reservation once the space below has no room
-    // (`far-space.js`), as much as the program's memory says.
-    const ramLimit = Math.min(options.memorySize ?? DEFAULT_MEMORY_SIZE,
-        programLoaded.wide?.ram ?? 2 ** 32);
+    // A 64-bit space's 4 GiB below is laid out as a 2 GiB one - its libraries and
+    // stacks where any process has them - and its heap reaches on to 4 GiB
+    // (`HEAP_SIZE`), the image's low dword span cut from it. Past 4 GiB a reservation
+    // is handed out once the space below has no room, or a large one at once (`FAR_FIRST`
+    // in kernel32's heap): the arena reaches on to the space's end.
     const largeSpace = mainImage.largeAddressAware && options.heapSize === undefined;
     // A space larger than the RAM (`AppOptions.cpu.space`): laid out as a growing
     // memory's, its tables past the RAM rather than in it, each frame given as it is.
-    // A 32-bit process's default where its space is 2 GiB and its RAM no more: a
-    // large-address-aware one's 4 GiB space is not laid out over frames yet
-    // (`roadmap/mmu.md` B4), nor is a RAM past 2 GiB with its tables beside it.
-    const spaced = (options.cpu?.space ?? (mayGrow && !largeSpace && ramLimit <= 2 ** 31))
-        && mainImage.bits !== 64 && programLoaded.wide === undefined;
-    const askedMemory = programLoaded.wide !== undefined || spaced ? 2 ** 31
+    // The default wherever the run's memory holds the guests (`guestMemoryAsked`): a 64-bit
+    // process's `LONG_SPACE`, and a 32-bit one's 2 GiB space (a large-address-aware one's
+    // 4 GiB is not laid out over frames yet, `roadmap/mmu.md` B4). A space has no memory of
+    // its own to grow or not.
+    const spaced = options.cpu?.space ?? (guestMemoryAsked(options) && (long || !largeSpace));
+    // The RAM: the bottle, a 32-bit space's 2 GiB at most, a memory of the process's own
+    // 4 GiB at most.
+    const ramLimit = Math.min(options.memorySize ?? DEFAULT_MEMORY_SIZE,
+        spaced ? long ? SPACE_RAM_MOST : 2 ** 31 : 2 ** 32);
+    if (programLoaded.codeBase !== undefined && !spaced)
+    {
+        throw new Error(`image: an x86-64 program at 0x${programLoaded.imageBase.toString(16)}`
+            + ` that carries no relocations runs in a space (\`cpu.space\`), its RAM`
+            + ` ${SPACE_RAM_MOST / 2 ** 30} GiB at most`);
+    }
+    const askedMemory = spaced ? 2 ** 31
         : !mayGrow ? ramLimit
             : largeSpace ? 2 ** 32 : 2 ** 31;
     const memorySize = askedMemory > 2 ** 31 && areaFor(askedMemory) === undefined ? 2 ** 31
@@ -1585,8 +1585,7 @@ async function buildApp(options){
     // 4 GiB on a 64-bit Windows, up to 3 GiB on a 32-bit one, taken as started
     // with /3GB (`roadmap/decisions.md` A287). Any other stays below, where it may
     // keep a pointer's sign.
-    const HEAP_SIZE = (memorySize > 2 ** 31 || programLoaded.wide !== undefined)
-        && largeSpace
+    const HEAP_SIZE = (memorySize > 2 ** 31 || (long && spaced)) && largeSpace
         ? (long || options.machine === 'amd64' ? LARGE_ADDRESS_TOP : INCREASED_USER_VA_TOP)
             - HEAP_BASE
         : heapSizeFor(memorySize, options.heapSize, HEAP_BASE);
@@ -2264,18 +2263,6 @@ async function buildApp(options){
         core: ()=>core,
     }));
 
-    // The hosted MPEG provider decodes through the media layer's binary and
-    // asks for it synchronously, so the binary has to be up before the first
-    // stream opens -- seconds after a program starts, and inside the
-    // compilation burst that starts it. Compiled now, off the thread, rather
-    // than found missing then; a build with no binary has nothing to prepare.
-    if ((options.audio?.mp3 ?? true) && core.api('media').available())
-    {
-        core.api('media').prepare().catch(()=>{
-            // Reported by the layer's own diagnostics; the provider falls back.
-        });
-    }
-
     const filesystem = core.api('filesystem');
     const registryInherited = core.api('win32').registryInherited?.() ?? false;
     const { seeded, saver, stopSavingRegistry } = await openSession({ options, events, filesystem,
@@ -2443,16 +2430,27 @@ async function buildApp(options){
             kind: memory.RegionKind.ARENA, access: memory.Access.READ_WRITE,
         });
     }
-    // The space past 4 GiB a 64-bit process reserves in (`cpu.far`): the program's
-    // to read and write where kernel32 has given its chunks frames.
-    // A wide window's RAM past 4 GiB is registered by reservation, as kernel32 makes
-    // them (`far-space.js`): an image may lie there too.
-    const farSpace = memory.farSpace?.() ?? null;
-    const farFrom = farSpace?.direct === undefined ? farSpace?.base : farSpace.table;
-    if (farSpace !== null && farFrom !== undefined)
+    // A 64-bit space's arena past 4 GiB, around an image there, which it holds: what
+    // lies between the heap and 4 GiB is no one's.
+    if (long && spaced)
     {
-        memory.register({ name: 'far', base: farFrom, size: farSpace.top - farFrom,
-            kind: memory.RegionKind.ARENA, access: memory.Access.READ_WRITE });
+        const heapEnd = HEAP_BASE + HEAP_SIZE;
+        win32.heap().allocateAt(heapEnd, 2 ** 32 - heapEnd,
+            { owner: 'no one', reserving: true, held: true });
+        const image = programLoaded.codeBase === undefined ? null : programLoaded;
+        if (image !== null && !win32.heap().allocateAt(image.imageBase, image.sizeOfImage,
+            { owner: 'image', reserving: true, held: true }))
+        {
+            throw new Error(`image: 0x${image.imageBase.toString(16)}+0x`
+                + `${image.sizeOfImage.toString(16)} is not free in its space`);
+        }
+        const parts = image === null ? [[2 ** 32, LONG_SPACE]]
+            : [[2 ** 32, image.imageBase], [image.imageBase + image.sizeOfImage, LONG_SPACE]];
+        for (const [base, end] of parts.filter(([from, to])=>to > from))
+        {
+            memory.register({ name: `heap@${base.toString(16)}`, base, size: end - base,
+                kind: memory.RegionKind.ARENA, access: memory.Access.READ_WRITE });
+        }
     }
     if (cutArea)
     {
@@ -2721,10 +2719,10 @@ async function buildApp(options){
         throw new Error(`image: 0x${mainImage.imageBase.toString(16)}+0x`
             + `${mainImage.sizeOfImage.toString(16)} lies in the heap and is not free there`);
     }
-    // A wide window's image past 4 GiB: its span at the low dword kept from everything
-    // else, where the host reads a pointer into the image it was handed the low half of
-    // (the cpu's `hostAlias`).
-    const aliasAt = programLoaded.wide === undefined || programLoaded.wide.codeBase === 0 ? null
+    // An image past 4 GiB: its span at the low dword kept from everything else, where
+    // the host reads a pointer into the image it was handed the low half of (the cpu's
+    // `hostAlias`).
+    const aliasAt = programLoaded.codeBase === undefined ? null
         : programLoaded.imageBase % 2 ** 32;
     if (aliasAt !== null && librarySpace.claim(aliasAt, programLoaded.sizeOfImage) !== aliasAt)
     {
@@ -3124,7 +3122,7 @@ async function buildApp(options){
         });
     }
 
-    // A quadword in long mode: a wide window's image starts past 4 GiB.
+    // A quadword in long mode: an image may start past 4 GiB.
     if (long)
     {
         const vector = new Uint8Array(8);
@@ -3219,9 +3217,7 @@ async function buildApp(options){
             imageInHeap ? mainImage.imageBase + mainImage.sizeOfImage : 0);
         memory.back?.(placed, placed + (0x80000000 - SHARED_USER_DATA));
     }
-    // A wide window's RAM reaches 0x7FFE0000 itself: the page is where Windows has it.
-    let sharedAt = growing ? cpu.wrappedAddress(SHARED_USER_DATA)
-        : programLoaded.wide !== undefined ? SHARED_USER_DATA : sharedPageAt(memorySize);
+    let sharedAt = growing ? cpu.wrappedAddress(SHARED_USER_DATA) : sharedPageAt(memorySize);
     const wrapped = cpu.wrappedAddress?.(SHARED_USER_DATA) ?? null;
     if (wrapped !== null && wrapped !== sharedAt)
     {
@@ -3229,11 +3225,18 @@ async function buildApp(options){
             + ` the shared page is kept at 0x${sharedAt.toString(16)}`);
     }
     const version = windowsVersion(options.windows);
-    // Inside the heap's span (a memory that grows, a wide window's heap to 4 GiB) the
+    // Inside the heap's span (a memory that grows, a 64-bit space's heap to 4 GiB) the
     // page is no region of its own; past the heap's end it is one.
     /** @param {number} at */
     const ownsPlace = at=>memory.find(at) === undefined;
     let sharedOwn = ownsPlace(sharedAt);
+    // Inside the heap's span the page is the heap's held block, which holds no frame of a
+    // space until something is given there: the page is.
+    if (!sharedOwn && memory.back?.(sharedAt, sharedAt + KUSER.SIZE) === false)
+    {
+        throw Object.assign(new Error('kernel32: the guest\'s memory cannot hold the shared page'),
+            { code: 'MACHINE_MEMORY' });
+    }
     let sharedData = createSharedUserData({ memory, version, at: sharedAt,
         ownRegion: sharedOwn });
     const refresh = ()=>sharedData?.refresh(kernel.clock.virtualTime(),
@@ -3734,12 +3737,9 @@ const journalOf = tables=>tables.find(table=>table.name === 'system-log')
     ?? tables.find(table=>table.name === 'log');
 
 /**
- * What of a run's volume lives in memory every thread holds, where there is
- * shared memory: a word per drive letter, raised by every change to the
- * drive, under which a process in a worker of its own keeps what it read of
- * the drive; and the sharing every open is settled against, which that
- * process settles its own opens in (`volume-link.js`). Both are placed in the run's
- * memory for the run's life.
+ * What of a run's volume every thread holds, placed in the run's memory for its
+ * life: a word per drive letter, raised by every change to the drive, and the
+ * sharing every open is settled against (`volume-link.js`).
  *
  * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number }} run
  * @returns {{ revisions: Int32Array, sharing: any, sharingMemory: Int32Array }}
@@ -3759,25 +3759,20 @@ function volumeMemory(run){
 const LONG_IMAGE_BASE = 0x00400000;
 
 /**
- * A wide window's RAM: the whole window less its last 64 KiB, which no RAM
- * reaches (`longLayout`). A memory that long is collected without end by
- * Chrome 157 and later (past 4 GiB a thread, 8 GiB in Chrome 153); whether a
- * program runs better there or in the 4 GiB layout is its launcher's to find
- * out, run by run, not a cap of the engine's.
- *
- * @param {number} window
+ * The most RAM the run's memory holds as the guests' (`guestMemoryAsked`): a memory64's
+ * 16 GiB, past 4 GiB its frame entries 8 bytes (Cellar's `createMemory`).
  */
-const wideRam = window=>window - 65536;
+const SPACE_RAM_MOST = 2 ** 34;
 
 /**
  * Whether the run's memory is the guests' (`runMemoryOf`): a space asked or not refused,
- * a growing memory, a bottle of 2 GiB at most, shared memory there to make it of.
+ * a bottle the memory holds (`SPACE_RAM_MOST`), shared memory there to make it of.
  *
  * @param {import('./app-options.js').AppOptions} options
  */
 function guestMemoryAsked(options){
     const bottle = options.memorySize ?? DEFAULT_MEMORY_SIZE;
-    return options.cpu?.space !== false && options.cpu?.grow !== false && bottle <= 2 ** 31
+    return options.cpu?.space !== false && bottle <= SPACE_RAM_MOST
         && typeof SharedArrayBuffer === 'function';
 }
 
@@ -3807,41 +3802,30 @@ async function runMemoryOf(options){
 }
 
 /**
- * The program's image headers, a 64-bit (PE32+) one included: one whose base
- * lies above 2 GiB is placed at `LONG_IMAGE_BASE`, which its relocations (or
- * its RIP-relative code, which needs none) allow, and every address its
- * process gives out stays below 2 GiB, where a dword sign-extended to a
- * quadword is the same address.
+ * The program's image as it is placed: a 64-bit one whose base the linker put
+ * above the window goes where a 32-bit one does (`LONG_IMAGE_BASE`) when it
+ * carries relocations, which every x86-64 image linked by a Microsoft linker
+ * does (`/DYNAMICBASE` by default), and every address its process gives out
+ * stays below 2 GiB, where a dword sign-extended to a quadword is the same
+ * address.
  *
  * One that carries no relocations stays where it was linked, past 4 GiB (a
- * game at 0x140000000): its process runs over a wide window (`wideWindowFor`),
- * its code the translator's in the 4 GiB block the image lies in, and every
- * other address the process gives out below 2 GiB as before (`wide`).
+ * game at 0x140000000): its process runs in a space (`LONG_SPACE`), its code
+ * the translator's in the 4 GiB block the image lies in (`codeBase`), and every
+ * other address the process gives out below 2 GiB as before.
  *
- * @param {Uint8Array} executable
- * @param {{ hostMemory?: number, memorySize?: number }} [machine]  the host's memory in
- *     bytes, which a 16 GiB window needs 32 GB of; the program's RAM, past 4 GiB of which a
- *     64-bit program runs over a wide window wherever its image lies
  * A 32-bit program linked for ASLR with its base in the heap's span (mscorsvw.exe at
  * 0x10000000) is placed where a program usually is, 0x00400000, as Windows places such a one
  * anywhere: at its own base it made the memory of every process of it as large as its base,
  * 512 MiB for a few hundred kilobytes, the memory being as large as the highest address it
  * holds. One not linked for ASLR stays at its base, as Windows keeps it.
  *
+ * @param {Uint8Array} executable
  * @returns {import('./layers/loader/internal/pe.js').PeImage
- *     & { wide?: { window: number, codeBase: number, ram: number }, moved?: boolean }}
+ *     & { codeBase?: number, moved?: boolean }}
  */
-function programImage(executable, machine = {}){
+function programImage(executable){
     const image = parsePe(executable, { wide: true });
-    // A 64-bit program given more than 4 GiB of memory: a wide window, its code
-    // in the first 4 GiB block, the image where any 64-bit image goes.
-    if (image.bits === 64 && (machine.memorySize ?? 0) > 2 ** 32
-        && (image.relocatable || image.imageBase + image.sizeOfImage <= 0x80000000))
-    {
-        return { ...image, ...image.imageBase + image.sizeOfImage > 0x80000000
-            ? { imageBase: LONG_IMAGE_BASE } : {},
-        wide: { window: 2 ** 33, codeBase: 0, ram: wideRam(2 ** 33) } };
-    }
     if (image.bits === 32 && image.relocatable && image.dynamicBase
         && image.imageBase >= HEAP_FLOOR && 0x00400000 + image.sizeOfImage <= HEAP_FLOOR)
     {
@@ -3851,42 +3835,18 @@ function programImage(executable, machine = {}){
     {
         return image;
     }
-    if (!image.relocatable)
+    if (image.relocatable)
     {
-        const window = wideWindowFor(image, machine.hostMemory);
-        if (window === null)
-        {
-            throw new Error(`image: an x86-64 program at 0x${image.imageBase.toString(16)} that`
-                + ' carries no relocations needs a window this machine cannot give it');
-        }
-        return { ...image, wide: { window, codeBase: Math.floor(image.imageBase / 2 ** 32)
-            * 2 ** 32, ram: wideRam(window) } };
+        return { ...image, imageBase: LONG_IMAGE_BASE };
     }
-    return { ...image, imageBase: LONG_IMAGE_BASE };
-}
-
-/**
- * The window an image past 4 GiB without relocations runs over: 8 GiB where it
- * fits there, 16 GiB only on a host of 32 GB or more (the user's ruling: the
- * larger memory is committed whole), its code in one 4 GiB block of it; null
- * where none holds it.
- *
- * @param {{ imageBase: number, sizeOfImage: number }} image
- * @param {number} [hostMemory]  the host's memory in bytes, when known
- * @returns {number | null}
- */
-export function wideWindowFor(image, hostMemory = 0){
     const end = image.imageBase + image.sizeOfImage;
-    if (image.imageBase < 2 ** 32
+    if (image.imageBase < 2 ** 32 || end > LONG_SPACE
         || Math.floor(image.imageBase / 2 ** 32) !== Math.floor((end - 1) / 2 ** 32))
     {
-        return null;
+        throw new Error(`image: an x86-64 program at 0x${image.imageBase.toString(16)} that`
+            + ' carries no relocations lies in no 4 GiB block of its space');
     }
-    if (end <= 2 ** 33 - 4096)
-    {
-        return 2 ** 33;
-    }
-    return end <= 2 ** 34 - 4096 && hostMemory >= 32 * 2 ** 30 ? 2 ** 34 : null;
+    return { ...image, codeBase: Math.floor(image.imageBase / 2 ** 32) * 2 ** 32 };
 }
 
 /**

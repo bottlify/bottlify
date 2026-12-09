@@ -34,9 +34,9 @@
  * 64-bit state block (`longLayout`) as `interp64.js` is, and `ir64.js` is its
  * reference: sixteen quadword registers, REX, RIP-relative operands, 64-bit
  * stack operations, a dword write zero-extending its register, FS and GS with
- * bases of their own. Guest memory is a window of 4 GiB from `ramBase`: an
- * access that reaches 2^32 faults (#GP), and code at the window's top is the
- * host's to fetch. The flags word in the block must be whole when a run starts:
+ * bases of their own. Guest memory is a window of 4 GiB, or with SPACE the
+ * space's: an access that reaches past it faults (#GP), and code at the
+ * window's top is the host's to fetch. The flags word in the block must be whole when a run starts:
  * the record translated long-mode code leaves is the host's to fold first. The
  * address-size prefix, a 16-bit stack operation and every form the 32-bit tier
  * leaves are left to `interp64.js` the same way.
@@ -50,6 +50,8 @@ typedef signed char i8;
 typedef short i16;
 typedef int i32;
 typedef long long i64;
+/* A place the host hands: a pointer's width, a memory64's 8 bytes. */
+typedef __UINTPTR_TYPE__ up;
 
 /* How `run` ended; interp-wasm.js has the same numbers. */
 enum
@@ -77,99 +79,64 @@ enum
 
 /*
  * Guest memory. Every access goes through these, and an instruction's bytes
- * through `fetched`: the memory is the module's own, from `ram`, in every
- * build but the wide window's (WIDE, with LONG). There the guest's RAM is the
- * module's second memory, a memory64 one, which this source cannot name: an
- * access is a call of a function imported from `ram`, and the build script
- * puts the load, the store, the copy or the fill of the second memory where
- * the call was, so none of them is a call in the module that runs.
+ * through `fetched`: an address made where it lies in the module's memory, from
+ * `ram`, by the frame table (roadmap/mmu.md), a dword per 64 KiB frame, the
+ * delta from the frame's address to where it lies, less its bits (Cellar's
+ * deltaOf: a slow-path entry carries why it has CHECK in its low half). Built
+ * with SPACE (and LONG), the space reaches past 4 GiB (`spaceLayout`): an
+ * address is a quadword whole, its frame's index its bits from 16 on, and the
+ * entry, Cellar's 4-byte one, a delta of its low half. Built with MEMORY64 (and
+ * `--target=wasm64`) the memory is a memory64 past 4 GiB: an entry is Cellar's
+ * 8-byte one, read whole, a delta of the whole address, and the host hands every
+ * place as a pointer (`up`), which may lie past 4 GiB too.
  */
-#ifdef WIDE
-/* A guest address is a quadword whole. */
+#ifdef SPACE
 typedef u64 ga;
 #define GA(a) ((u64)(a))
-#define NOWHERE ((ga)~(ga)0)
-#define RAM(name) __attribute__((import_module("ram"), import_name(name)))
-RAM("load8") extern u32 ramLoad8(u64 a);
-RAM("load16") extern u32 ramLoad16(u64 a);
-RAM("load32") extern u32 ramLoad32(u64 a);
-RAM("load64") extern u64 ramLoad64(u64 a);
-RAM("store8") extern void ramStore8(u64 a, u32 v);
-RAM("store16") extern void ramStore16(u64 a, u32 v);
-RAM("store32") extern void ramStore32(u64 a, u32 v);
-RAM("store64") extern void ramStore64(u64 a, u64 v);
-RAM("copy") extern void ramCopy(u64 to, u64 from, u64 bytes);
-RAM("fill") extern void ramFill(u64 to, u32 byte, u64 bytes);
-#undef RAM
-#define guest8(a) ((u8)ramLoad8(a))
-#define guest16(a) ((u16)ramLoad16(a))
-#define guest32(a) (ramLoad32(a))
-#define guest64(a) (ramLoad64(a))
-#define setGuest8(a, v) ramStore8((a), (v))
-#define setGuest16(a, v) ramStore16((a), (v))
-#define setGuest32(a, v) ramStore32((a), (v))
-#define setGuest64(a, v) ramStore64((a), (v))
-#define guest16Past(a, d) guest16((a) + (d))
-#define guest32Past(a, d) guest32((a) + (d))
-#define guest64Past(a, d) guest64((a) + (d))
-#define setGuest16Past(a, d, v) setGuest16((a) + (d), (v))
-#define setGuest32Past(a, d, v) setGuest32((a) + (d), (v))
-#define setGuest64Past(a, d, v) setGuest64((a) + (d), (v))
-static inline void guestCopy(ga to, ga from, u32 bytes) { ramCopy(to, from, bytes); }
-static inline void guestFill(ga to, u32 byte, u32 bytes) { ramFill(to, byte, bytes); }
-/* An instruction's bytes are decoded through a pointer, which reaches only the
- * module's own memory: the sixteen from `a`, more than the longest instruction
- * has, copied there. Its caller has seen that they lie in the window. */
-static u64 fetchedBytes[2];
-static u64 fetchedFrom;
-static inline const u8 *fetched(ga a)
-{
-    fetchedBytes[0] = ramLoad64(a);
-    fetchedBytes[1] = ramLoad64(a + 8);
-    fetchedFrom = a;
-    return (const u8 *)fetchedBytes;
-}
-#define fetchedAt(p) (fetchedFrom)
 #else
-static u8 *ram;
-/* The frame table (roadmap/mmu.md): a dword per 64 KiB frame of the 4 GiB space,
- * the delta from the frame's address to where it lies in the RAM. */
-static u32 *frames;
 /* A guest address, and a quadword taken as one: within 4 GiB its low half is it. */
 typedef u32 ga;
 #define GA(a) ((u32)(a))
+#endif
 /* No address: what a store that reached no translated code leaves. */
 #define NOWHERE ((ga)~(ga)0)
-/* Where `a` lies in the RAM: its frame's delta added, the entry less its bits (Cellar's
- * deltaOf: a slow-path entry carries why it has CHECK in its low half). */
-static inline u8 *at(u32 a) { return ram + (a + (frames[a >> 16] & ~0xffffu)); }
+static u8 *ram;
+#ifdef MEMORY64
+static u64 *frames;
+/* Where `a` lies in the memory: its entry's delta is of the whole address. */
+static inline u8 *at(ga a) { return ram + ((u64)a + (frames[a >> 16] & ~0xffffull)); }
+#else
+static u32 *frames;
+/* Where `a` lies in the RAM. */
+static inline u8 *at(ga a) { return ram + ((u32)a + (frames[a >> 16] & ~0xffffu)); }
+#endif
 /* Whether `n` bytes from `a` run past its frame's end: they go a byte at a time. */
 #define ACROSS(a, n) (((a) & 0xffff) > 0x10000 - (n))
-static inline u32 guest8(u32 a) { return *at(a); }
-static inline u32 guest16(u32 a)
+static inline u32 guest8(ga a) { return *at(a); }
+static inline u32 guest16(ga a)
 {
     return ACROSS(a, 2) ? guest8(a) | guest8(a + 1) << 8 : *(u16 *)at(a);
 }
-static inline u32 guest32(u32 a)
+static inline u32 guest32(ga a)
 {
     return ACROSS(a, 4) ? guest16(a) | guest16(a + 2) << 16 : *(u32 *)at(a);
 }
-static inline u64 guest64(u32 a)
+static inline u64 guest64(ga a)
 {
     return ACROSS(a, 8) ? guest32(a) | (u64)guest32(a + 4) << 32 : *(u64 *)at(a);
 }
-static inline void setGuest8(u32 a, u32 v) { *at(a) = (u8)v; }
-static inline void setGuest16(u32 a, u32 v)
+static inline void setGuest8(ga a, u32 v) { *at(a) = (u8)v; }
+static inline void setGuest16(ga a, u32 v)
 {
     if (ACROSS(a, 2)) { setGuest8(a, v); setGuest8(a + 1, v >> 8); }
     else *(u16 *)at(a) = (u16)v;
 }
-static inline void setGuest32(u32 a, u32 v)
+static inline void setGuest32(ga a, u32 v)
 {
     if (ACROSS(a, 4)) { setGuest16(a, v); setGuest16(a + 2, v >> 16); }
     else *(u32 *)at(a) = v;
 }
-static inline void setGuest64(u32 a, u64 v)
+static inline void setGuest64(ga a, u64 v)
 {
     if (ACROSS(a, 8)) { setGuest32(a, (u32)v); setGuest32(a + 4, (u32)(v >> 32)); }
     else *(u64 *)at(a) = v;
@@ -194,7 +161,7 @@ static inline void guestFill(ga to, u32 byte, u32 bytes)
 /* The bytes of the instruction at `a`, fifteen at most, where a decoder reads them:
  * in place within a frame, copied where they run past its end. */
 static u8 fetchedBytes[16];
-static u32 fetchedFrom;
+static ga fetchedFrom;
 static inline const u8 *fetched(ga a)
 {
     fetchedFrom = a;
@@ -204,22 +171,17 @@ static inline const u8 *fetched(ga a)
 }
 /* Where the instruction whose bytes `p` are lies. */
 #define fetchedAt(p) ((u64)fetchedFrom)
-#endif
 static u8 *pageFlags;
 static u8 *codeRanges;
-#ifdef WIDE
-#define flagsAt(a) (pageFlags[(a) >> 12])
-#else
 /* A frame paged out or trimmed (Cellar's FRAME_OUT, FRAME_TRIMMED): its bytes are not
  * where its entry points, so its pages read as closed and the access leaves for the
  * host, which faults the frame in. */
 #define FRAME_AWAY 0x18u
 /* Page `a`'s flags, its frame away counted as closed. */
-static inline u32 flagsAt(u32 a)
+static inline u32 flagsAt(ga a)
 {
     return pageFlags[a >> 12] | ((frames[a >> 16] & FRAME_AWAY) ? INACCESSIBLE : 0);
 }
-#endif
 #ifdef LONG
 static u64 *regs;
 static u64 *ripField;
@@ -271,14 +233,12 @@ static u32 exitValue;
 static u32 exitSize;
 
 __attribute__((export_name("configure")))
-void configure(u32 ramBase, u32 pageFlagsAt, u32 codeRangesAt, u32 hashAt, u32 hashShiftBits,
-    u32 regsAt, u32 eipAt, u32 eflagsAt, u32 fsBaseAt, u32 area, u32 hotSlots, u32 threshold,
-    u32 port, u32 park, u32 framesAt)
+void configure(up ramBase, up pageFlagsAt, up codeRangesAt, up hashAt, u32 hashShiftBits,
+    up regsAt, up eipAt, up eflagsAt, up fsBaseAt, up area, u32 hotSlots, u32 threshold,
+    u32 port, u32 park, up framesAt)
 {
-#ifndef WIDE
     ram = (u8 *)ramBase;
-    frames = (u32 *)framesAt;
-#endif
+    frames = (void *)framesAt;
     pageFlags = (u8 *)pageFlagsAt;
     codeRanges = (u8 *)codeRangesAt;
     hash = (u8 *)hashAt;
@@ -307,15 +267,15 @@ void configure(u32 ramBase, u32 pageFlagsAt, u32 codeRangesAt, u32 hashAt, u32 h
 #ifdef LONG
 /* GS's base, which only long mode's block has. */
 __attribute__((export_name("configureLong")))
-void configureLong(u32 gsBaseAt)
+void configureLong(up gsBaseAt)
 {
     gsBaseField = (u64 *)gsBaseAt;
 }
 #endif
 
 __attribute__((export_name("configureFloat")))
-void configureFloat(u32 x87At, u32 topAt, u32 emptyAt, u32 controlAt, u32 statusAt, u32 exact,
-    u32 xmmAt, u32 mxcsrField)
+void configureFloat(up x87At, up topAt, up emptyAt, up controlAt, up statusAt, u32 exact,
+    up xmmAt, up mxcsrField)
 {
     precise = exact;
     xmmRegs = (u32 *)xmmAt;
@@ -332,12 +292,12 @@ __attribute__((export_name("relaxedReads"))) u32 getRelaxedReads(void) { return 
 __attribute__((export_name("exitValue"))) u32 getExitValue(void) { return exitValue; }
 __attribute__((export_name("exitSize"))) u32 getExitSize(void) { return exitSize; }
 __attribute__((export_name("configureEntry")))
-void configureEntry(u32 counterField)
+void configureEntry(up counterField)
 {
     counterAt = (u32 *)counterField;
 }
 __attribute__((export_name("configureExact")))
-void configureExact(u32 field)
+void configureExact(up field)
 {
     exactAt = (u8 *)field;
 }
@@ -364,16 +324,16 @@ static const u64 MASKS[4] = { 0xff, 0xffff, 0xffffffff, 0xffffffffffffffffull };
 static const u64 SIGNS[4] = { 0x80, 0x8000, 0x80000000, 0x8000000000000000ull };
 
 #define SIZE_INDEX(size) ((u32)__builtin_ctz(size))
-#ifdef WIDE
-/* The window's bytes, 8 or 16 GiB, and the 4 GiB block of it the process's code
+#ifdef SPACE
+/* The space's bytes, 8 to 64 GiB, and the 4 GiB block of it the process's code
  * lies in: the hash, the hot counts and the ring of starts know an instruction
  * by its offset there, as the translator does, which is its address's low half. */
-static u64 window;
+static u64 space;
 static u64 codeBase;
-__attribute__((export_name("configureWide")))
-void configureWide(u32 windowPages, u32 codeBlock)
+__attribute__((export_name("configureSpace")))
+void configureSpace(u32 spacePages, u32 codeBlock)
 {
-    window = (u64)windowPages << 12;
+    space = (u64)spacePages << 12;
     codeBase = (u64)codeBlock << 32;
 }
 /* The block below 4 GiB, where the system's libraries, the heap and a JIT's
@@ -382,11 +342,11 @@ void configureWide(u32 windowPages, u32 codeBlock)
  * entered as the image's is, through its own hash. */
 static u8 *lowHash;
 __attribute__((export_name("configureLowHash")))
-void configureLowHash(u32 at)
+void configureLowHash(up at)
 {
     lowHash = (u8 *)at;
 }
-#define WINDOW window
+#define WINDOW space
 #define BEYOND(a) ((a) >= WINDOW)
 #define IN_LOW(a) (lowHash != 0 && ((a) >> 32) == 0)
 #define IN_CODE(a) (((((a) - codeBase) >> 32) == 0) || IN_LOW(a))
@@ -5410,7 +5370,7 @@ __attribute__((export_name("run")))
 u32 run(u32 budget)
 {
     xNeedsFlags = 0;
-#ifdef WIDE
+#ifdef SPACE
     exitHigh = 0;
 #endif
     exactIn();
@@ -5470,7 +5430,7 @@ u32 enter(u32 budget)
         retired = 0;
         return 0;
     }
-#ifdef WIDE
+#ifdef SPACE
     exitHigh = 0;
     /* Code outside the block has no count and no region: it is run as it is. */
     if (IN_CODE(at))

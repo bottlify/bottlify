@@ -9,7 +9,8 @@ import assert from 'node:assert/strict';
 import { createEntry, createRoot, serializeCompoundFile } from '../ole32/cfb.js';
 import { bytesSource, openCompound } from './compound.js';
 import {
-    MSITYPE, decodeStreamName, encodeStreamName, openDatabase, readStringPool, readTableRows,
+    MSITYPE, decodeStreamName, encodeStreamName, fieldsKey, openDatabase, readStringPool,
+    readTableRows, sameRow,
 } from './database.js';
 
 test('a stream name packs two characters of its alphabet to a code point', ()=>{
@@ -100,4 +101,21 @@ test('a database is its tables, read through the system tables', async()=>{
     assert.deepEqual(await db.readStream('Other'), new Uint8Array([9, 9]));
     assert.equal(db.stringId('b'), 5, 'a string the pool holds keeps its number');
     assert.equal(db.stringId('new'), 6, 'one it does not comes after the last');
+});
+
+test('a row\'s key and a row compared tell apart every field JSON told apart', ()=>{
+    /** @type {import('./database.js').Row[]} */
+    const rows = [[1], ['1'], [null], [''], ['a', 'b'], ['a\u0000b'], ['ab'], ['a', 'b', null],
+        [1, 2], [12], ['s1:a'], ['a', 1], [0], []];
+    const keys = rows.map(fieldsKey);
+    assert.equal(new Set(keys).size, rows.length, keys.join('\n'));
+    assert.equal(new Set(rows.map(row=>JSON.stringify(row))).size, rows.length);
+    for (const [i, a] of rows.entries())
+    {
+        rows.forEach((b, j)=>assert.equal(sameRow(a, b), i === j, `${i} against ${j}`));
+        assert.ok(sameRow(a, [...a]));
+    }
+    assert.equal(fieldsKey([null]), fieldsKey(/** @type {any} */ ([undefined])),
+        'a field not there is null, as JSON wrote it in a row');
+    assert.ok(sameRow([null], /** @type {any} */ ([undefined])));
 });

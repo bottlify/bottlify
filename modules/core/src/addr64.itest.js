@@ -6,7 +6,7 @@
 
 /**
  * A 64-bit program's addresses past 2 GiB and pointer-sized values past
- * 4 GiB (fixture addr64.c), given a 4 GiB memory: memory reserved until a
+ * 4 GiB (fixture addr64.c), given its 4 GiB layout (not a space): memory reserved until a
  * block lies past 2 GiB, VirtualAlloc's and HeapAlloc's answers whole,
  * strchr there, a thread's parameter, a window's lpCreateParams and
  * GWLP_USERDATA. Each check is a line the program prints.
@@ -33,7 +33,7 @@ const FAILING = new Map();
 test('a 64-bit program\'s addresses past 2 GiB and values past 4 GiB come back whole',
     { timeout: 300000 }, async t=>{
         const app = await createApp({ executable: new Uint8Array(await readFile(FIXTURE)),
-            memorySize: 2 ** 32 });
+            memorySize: 2 ** 32, cpu: { space: false } });
         t.after(()=>app.dispose());
         /** @type {string[]} */
         const output = [];

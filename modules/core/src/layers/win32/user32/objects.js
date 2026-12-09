@@ -1245,8 +1245,20 @@ export function createObjectFunctions(options){
      *
      * @param {{ items: any[] }} menu
      */
-    const layoutKey = menu=>JSON.stringify(menu.items.map((/** @type {any} */ item)=>
-        [item.id, item.type, item.bitmap ?? 0, item.text]));
+    const layoutInputs = menu=>menu.items.map((/** @type {any} */ item)=>
+        [item.id, item.type ?? null, item.bitmap ?? 0, item.text ?? null]);
+
+    /**
+     * Whether a menu's items still are what its layout was made from.
+     *
+     * @param {{ items: any[] }} menu @param {any[][]} inputs
+     */
+    const sameInputs = (menu, inputs)=>menu.items.length === inputs.length
+        && menu.items.every((/** @type {any} */ item, /** @type {number} */ at)=>{
+            const [id, type, bitmap, text] = inputs[at];
+            return item.id === id && (item.type ?? null) === type
+                && (item.bitmap ?? 0) === bitmap && (item.text ?? null) === text;
+        });
 
     /**
      * Lays a window's menu bar out, one row from the left: each item as wide
@@ -1274,7 +1286,7 @@ export function createObjectFunctions(options){
             x += width;
             return rect;
         });
-        menu.barLayout = { key: layoutKey(menu), width: bar.width, rects };
+        menu.barLayout = { inputs: layoutInputs(menu), width: bar.width, rects };
         return menu.barLayout;
     };
 
@@ -1284,7 +1296,7 @@ export function createObjectFunctions(options){
      *
      * @param {any} menu
      */
-    const currentLayout = menu=>(menu.barLayout && menu.barLayout.key === layoutKey(menu)
+    const currentLayout = menu=>(menu.barLayout && sameInputs(menu, menu.barLayout.inputs)
         ? menu.barLayout : null);
 
     /**

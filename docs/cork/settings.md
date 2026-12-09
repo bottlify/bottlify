@@ -27,7 +27,7 @@ page or the core's `EngineConfig` parts from it.
 | `doorbell` | none | The words a translation worker rings after it answers: the count of answers posted and the bell the engine thread sleeps on, its count followed by the count of the waits asleep on it. |
 | `tablesZeroed` | `false` | The host made the tables zero itself (a memory just made, or zeroed where they lie): the entry hash is not cleared at the start, which made all of it resident. |
 | `awaited` | none | Whether another executor waits for this one's answer: forming and lookups stop at the next region while it does. |
-| `store` | none | Where translations are kept between runs (the core gives one per bundle in OPFS). With `withRecord` a batch module is compiled inside the store's read of it, not copied out; without it, read through `get`. |
+| `store` | none | Where translations are kept between runs (the core gives one per bundle in OPFS). |
 | `bundleId` | `'unknown'` | The namespace of the store's records. |
 | `cacheVersion` | the translator's | A version above the translator's own: every record of another version misses. |
 | `feed` | `'frame'` | When candidates are formed: once a frame, and at a slice's end once the program has run a frame's worth with none presented, or after every slice (`'slice'`; `createMachine`'s). |
@@ -117,7 +117,7 @@ default is the product's.
 | `checkedAfter` | 4 | Failed x87 shape tests before a region is formed again without one. |
 | `hashSlots` | 2^20 | Slots of the entry hash (12 bytes each). |
 | `yieldChunk` | 2^24 | `createMachine` alone (cork's machine for its tests): the instructions translated code runs at a time. |
-| `lowBlock` | `true` | The core's host: over a wide window whose code block is past 4 GiB, the block below it translated by a runtime of its own (`twoBlockRuntime`); false leaves its code to the interpreter tier. |
+| `lowBlock` | `true` | The core's host: over a space whose code block is past 4 GiB, the block below it translated by a runtime of its own (`twoBlockRuntime`); false leaves its code to the interpreter tier. |
 | `sliceMs` | 8 | How long an interpreting slice may take. |
 | `wasmInterpreterAfter` | 8192 | Work the JavaScript interpreter does before the wasm tier takes over. |
 | `clock` | `host` | The clock the cork host and the translator decide by. `virtual`: the instructions the guest retired, a million a millisecond, for a slice's length, the time-stamp counter and a page's rewrites, the translation done on the engine thread. The same program then translates and runs the same code on any machine however busy it is; the time it took is the machine's alone. For stands, not the product. |

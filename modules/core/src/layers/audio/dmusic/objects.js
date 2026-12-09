@@ -265,12 +265,9 @@ export function createDirectMusic(host){
     };
 
     /**
-     * `use` on the file behind a reference, read into the process as the
-     * loader's file stream reads one and held while `use` runs: the file
-     * beside the segment, then in the search directory, then wherever the
-     * name alone points. `use`'s answer, which is never null; null where no
-     * file is there, or the heap has no room for it (said). Async, because a
-     * file read is, and the bridge parks the calling thread until it settles.
+     * `use` on the file behind a reference - beside the segment, then in the search
+     * directory, then where the name points - read as the loader's file stream reads
+     * one. Null where no file is there or the heap has no room (said).
      *
      * @template T
      * @param {string} file @param {string} beside

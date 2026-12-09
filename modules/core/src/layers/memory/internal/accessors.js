@@ -533,30 +533,34 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
      * does, nothing made on the host: each piece read in place, within one 64 KiB
      * frame so it is one run of the RAM, and written through the write path (its
      * charge, its watch, the translator told). Overlapping ranges go from the far end.
+     * A copy onto itself is copied too: Windows' memmove reads and writes it, and
+     * faults where it is not there or not writable.
      *
      * @param {number} to @param {number} from @param {number} length
      */
     const copy = (to, from, length)=>{
-        if (length <= 0 || to === from)
+        if (length <= 0)
         {
             return;
         }
-        /** The pieces of [from, from + length) that stay within a frame, in order. */
-        const pieces = [];
-        for (let done = 0; done < length;)
-        {
-            const piece = Math.min(length - done, 0x10000 - ((from + done) & 0xffff));
-            pieces.push([done, piece]);
-            done += piece;
-        }
-        // A destination past the source within it would be overwritten before it is read.
+        // Piece by piece as it goes, no list of them first: a length the guest made up
+        // faults at its first piece not there, as memmove does.
         if (to > from && to < from + length)
         {
-            pieces.reverse();
+            // A destination past the source within it would be overwritten before it is read.
+            for (let end = length; end > 0;)
+            {
+                const start = Math.max(0, end - 1 - (from + end - 1) % 0x10000);
+                write(to + start, view(from + start, end - start));
+                end = start;
+            }
+            return;
         }
-        for (const [done, piece] of pieces)
+        for (let done = 0; done < length;)
         {
+            const piece = Math.min(length - done, 0x10000 - (from + done) % 0x10000);
             write(to + done, view(from + done, piece));
+            done += piece;
         }
     };
 

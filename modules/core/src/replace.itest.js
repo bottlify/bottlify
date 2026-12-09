@@ -16,7 +16,6 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import { createApp } from './app.js';
 import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
@@ -24,8 +23,6 @@ import {
     tableViews, PCM_MASK,
     STATE, STATE_OPEN, RATE, CHANNELS, BITS, GAIN, GAIN_SCALE, WRITTEN, READ,
 } from './layers/audio/output/mix.js';
-
-const PREBUILT = new URL('../vendor/prebuilt/', import.meta.url);
 
 /** @param {number} value @returns {number[]} */
 const u32 = value=>[
@@ -133,9 +130,6 @@ function buildParentExe(){
 
 test('the reader keeps its level, its cursor and its sink across a child it starts',
     { timeout: 60_000 }, async t=>{
-        // The decoder binary is fetched, not tracked; without it this test still
-        // exercises the child, and the instance sharing below is skipped.
-        const decoder = await readFile(new URL('video-decoder.wasm', PREBUILT)).catch(()=>null);
         const child = buildChildExe();
         // The GPU the worker would have opened, and the canvas it presents into.
         // The run's presenter belongs to the run, not to either process: the
@@ -159,28 +153,10 @@ test('the reader keeps its level, its cursor and its sink across a child it star
             // is the machine's, not the program's: the child has to mix into the
             // output the reader was handed before the parent ran.
             audio: { drained: true },
-            media: decoder ? {
-                wasmBytes: decoder.buffer.slice(
-                    decoder.byteOffset, decoder.byteOffset + decoder.byteLength),
-            } : undefined,
             // The child the parent hands over to has to be on the volume.
             storage: { load: async()=>({ files: [{ path: 'C:\\App\\Child.exe', bytes: child }] }) },
         });
         t.after(()=>app.dispose());
-
-        // The decoder is instantiated off the thread while the machine comes up.
-        // Waited for here so the parent's instance is unambiguously the one the
-        // child has to attach to.
-        for (let guard = 0; guard < 500 && app.media.instance() === null; guard++)
-        {
-            await new Promise(resolve=>setImmediate(resolve));
-        }
-        const parentDecoder = app.media.instance();
-        if (decoder)
-        {
-            assert.ok(parentDecoder, 'the parent instantiated the configured decoder');
-        }
-
         // Switched on and raised after the machine exists, the way the launcher's
         // session does. Neither survives a rebuild today.
         app.log.setLevel('call.input', 'trace');
@@ -304,16 +280,6 @@ test('the reader keeps its level, its cursor and its sink across a child it star
         Atomics.store(childHeader, READ, consumed + 4);
         assert.equal(Atomics.load(childHeader, READ), consumed + 4,
             'and the reader keeps counting');
-
-        // The decoder is a service of the run, not of the process: the child
-        // attaches to the instance the parent made instead of compiling the binary
-        // again and paying for it on its first cinematic.
-        if (decoder)
-        {
-            assert.ok(parentDecoder, 'the parent had made a decoder to hand over');
-            assert.equal(app.media.instance(), parentDecoder,
-                'the child uses the parent\'s decoder, not a new one');
-        }
     });
 
 /** The name a single-instance mutex is probed and created under, in both processes. */

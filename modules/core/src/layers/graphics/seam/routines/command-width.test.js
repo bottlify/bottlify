@@ -110,8 +110,8 @@ const both = (name, args, { state, high = -1, far = -1 } = {})=>{
 
     // `far`: a pointer argument moved past 4 GiB, what it points at with it, on a
     // machine whose window reaches there - on the interpreter: the translator's
-    // wide window has its own gate.
-    const m64 = longMachine(far >= 0 ? { window: 2 ** 33, config: { translate: false } } : {});
+    // space past 4 GiB has its own gate.
+    const m64 = longMachine(far >= 0 ? { space: 2 ** 33, config: { translate: false } } : {});
     m64.write(CODE_64, codeOf(name, X64));
     m64.write(TRAP, [0xf4]);
     m64.write(RETURN, [0xf4]);

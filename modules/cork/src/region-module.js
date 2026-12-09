@@ -18,7 +18,7 @@
 
 import { formRegion } from './region.js';
 import { ModuleBuilder } from './wasm/encoder.js';
-import { features, memory64, wideLanes } from './wasm/features.js';
+import { features } from './wasm/features.js';
 import { emitRegion, finishModule, prepareModule } from './emit/region.js';
 import { ownLayout, PAGE } from './runtime/layout.js';
 import { MODE_64 } from './decode/decoder.js';
@@ -30,7 +30,7 @@ import { MODE_64 } from './decode/decoder.js';
  *     expansion?: import('./emit/region.js').ExpansionNote | null, wide?: boolean,
  *     checked?: boolean, processors?: number, markBlocks?: boolean, ramBase?: number,
  *     hostFeatures?: Partial<import('./wasm/features.js').Features>,
- *     form?: Parameters<typeof formRegion>[2], bits?: 32 | 64, window?: number }} what
+ *     form?: Parameters<typeof formRegion>[2], bits?: 32 | 64, space?: number }} what
  *     the bytes and the guest address they lie at; `entry` where the region starts (`at` by
  *     default); `precise`, `atomic`, `hash`, `callReturn`, `looseStacks`:
  *     as the translator's configuration has them; `expansion` told each
@@ -45,14 +45,14 @@ import { MODE_64 } from './decode/decoder.js';
  *     an arm64 one's default NaN is positive, and its float arithmetic carries the fix-ups
  *     an x86 host emits no code for; `form` how the region is formed (`formRegion`'s
  *     options: `formDepth`, the leaves' limits); `bits` 64 the code long mode's, formed and
- *     emitted as the long-mode runtime has it; `window` a wide window's bytes (8 or 16
- *     GiB, long mode's), the RAM a `memory64` memory of its own
+ *     emitted as the long-mode runtime has it; `space` a space's bytes past 4 GiB (long
+ *     mode's, `spaceLayout`)
  */
 export function regionModule({ code, at, entry = at, precise = false, atomic = false,
     ramSize = 16 << 20, hash = false, callReturn = false, looseStacks = false,
     expansion = null, wide = false, checked = true, processors = 1,
     markBlocks = false, ramBase = PAGE, hostFeatures = {}, form = {}, bits = 32,
-    window })
+    space })
 {
     const bytes = Uint8Array.from(code);
     // Bytes past the code read as `hlt`, so a region never runs off into them.
@@ -62,12 +62,9 @@ export function regionModule({ code, at, entry = at, precise = false, atomic = f
     };
     const region = formRegion(read, entry, bits === 64 ? { mode: MODE_64, ...form } : form);
     const m = new ModuleBuilder();
-    const layout = window !== undefined ? ownLayout({ ramSize, bits: 64, window, ramBase: 0 })
+    const layout = space !== undefined ? ownLayout({ ramSize, bits: 64, space, ramBase: 0 })
         : ownLayout({ ramSize, processors, ramBase, ...bits === 64 ? { bits: 64 } : {} });
-    // A wide window's lane accesses as the runtime makes them on this engine (`wideLanes`).
-    const lanes = window === undefined || 'wideLanes' in hostFeatures ? {}
-        : { wideLanes: wideLanesOf(window) };
-    const context = prepareModule(m, layout, { ...features(), ...lanes, ...hostFeatures }, {},
+    const context = prepareModule(m, layout, { ...features(), ...hostFeatures }, {},
         { precise, atomic, hash, callReturn: hash && callReturn, looseStacks,
             expansion, wide, markBlocks });
     const translation = emitRegion(context, region, { entryTop: 0, checked });
@@ -82,15 +79,4 @@ export function regionModule({ code, at, entry = at, precise = false, atomic = f
         bytes: region.bytes,
         refused: Object.fromEntries(region.refused),
     };
-}
-
-/** `wideLanes` over a window of so many bytes, asked once a size. @type {Map<number, boolean>} */
-const lanesAsked = new Map();
-/** @param {number} window */
-function wideLanesOf(window){
-    if (!lanesAsked.has(window))
-    {
-        lanesAsked.set(window, wideLanes(memory64(window)));
-    }
-    return /** @type {boolean} */ (lanesAsked.get(window));
 }

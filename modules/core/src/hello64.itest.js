@@ -16,7 +16,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { allowMemory64 } from '../../cork/src/testing/memory64.js';
 import { createApp } from './app.js';
 import { fixedPastFourGiB } from './fixed-base.fixture.js';
 
@@ -48,7 +47,7 @@ test('an x86-64 console program prints its line and exits with 0', { timeout: 12
 test('given 4 GiB, a 64-bit process\'s memory reaches 4 GiB and grows to it as a 32-bit'
     + ' one\'s does, rather than being cut to 2 GiB', { timeout: 120000 }, async t=>{
     const app = await createApp({ executable: new Uint8Array(await readFile(FIXTURE)),
-        memorySize: 2 ** 32 });
+        memorySize: 2 ** 32, cpu: { space: false } });
     t.after(()=>app.dispose());
     /** @type {string[]} */
     const output = [];
@@ -78,9 +77,8 @@ test('fed every slice, as a program that presents frames is, a 64-bit process\'s
     assert.ok(cpu.metrics.cork.regions > 0, 'the shared runtime translated it');
 });
 
-test('linked at 0x140000000 with no relocations, it runs there, over an 8 GiB window',
+test('linked at 0x140000000 with no relocations, it runs there, in its space',
     { timeout: 120000 }, async t=>{
-        allowMemory64();
         const bytes = fixedPastFourGiB(new Uint8Array(await readFile(FIXTURE)));
         const view = new DataView(bytes.buffer);
         assert.equal(view.getBigUint64(view.getUint32(0x3c, true) + 24 + 24, true), 0x140000000n);

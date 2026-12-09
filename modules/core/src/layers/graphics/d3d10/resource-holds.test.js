@@ -374,7 +374,8 @@ test('the gate fails a hold that hands over what the block held before, or one r
         const { hold } = await usedCache({ budget: 4 << 20, segmentBytes: 1 << 20 });
         mutants['not zeroed'] = (name, length)=>{
             const got = hold(name, roomFor(length));
-            return got ? { bytes: got.bytes.subarray(0, length), release: got.release }
+            return got ? { bytes: got.bytes.subarray(0, length), release: got.release,
+                until: ()=>{} }
                 : (()=>{
                     throw new Error('no room');
                 })();
@@ -383,7 +384,7 @@ test('the gate fails a hold that hands over what the block held before, or one r
     {
         const shared = new Uint8Array(new SharedArrayBuffer(1 << 20));
         mutants['one room'] = (name, length)=>({ bytes: shared.subarray(0, length).fill(0),
-            release: ()=>{} });
+            release: ()=>{}, until: ()=>{} });
     }
     for (const [why, holds] of Object.entries(mutants))
     {

@@ -63,7 +63,7 @@ const pointerWide = bytes=>{
 
 /**
  * Whether `bytes` at `address` lie inside a shared view of the RAM: an address
- * past it - a wide window's past 4 GiB, where the view may not reach - goes by
+ * past it - a space's past 4 GiB, where the view may not reach - goes by
  * the accessors, never by an index that `>>>` wrapped onto another word.
  *
  * @param {Int32Array | BigInt64Array} view @param {number} address @param {number} bytes
@@ -393,42 +393,6 @@ export function createMemoryModule(){
                  */
                 holdPages: (address, length, until)=>live() && holds.hold(address, length, until),
                 /**
-                 * Where the process may reserve past its RAM (the cpu layer's far
-                 * chunks; a 32-bit process's through its frame table), and the chunk
-                 * a frame stands for: each chunk there the program commits is given
-                 * a frame of the window (`mapFar`). Null where it may not.
-                 *
-                 * @returns {{ base: number, top: number, chunk: number, direct?: number,
-                 *     table?: number, mapped?: boolean } | null}
-                 */
-                farSpace: ()=>(live() ? /** @type {any} */ (cpu).farSpace() : null),
-                /**
-                 * Gives the far chunk `address` lies in the window's frame `frame`,
-                 * or takes its frame (-1).
-                 *
-                 * @param {number} address @param {number} frame
-                 */
-                mapFar: (address, frame)=>{
-                    if (live())
-                    {
-                        /** @type {any} */ (cpu).mapFar(address, frame);
-                    }
-                },
-                /**
-                 * Runs `work` once no other executor holds a frame's delta it loaded
-                 * before now (the cpu layer's `afterQuiet`); at once where nothing runs.
-                 *
-                 * @param {() => void} work
-                 */
-                afterQuiet: work=>{
-                    if (live())
-                    {
-                        /** @type {any} */ (cpu).afterQuiet(work);
-                        return;
-                    }
-                    work();
-                },
-                /**
                  * Makes the guest's memory hold [from, to), which the guest is given
                  * (the cpu layer's `back`): what gives the guest memory -- an allocator
                  * placing a block, a commit, a mapping -- asks for it first. False
@@ -452,11 +416,8 @@ export function createMemoryModule(){
                     }
                 },
                 /**
-                 * The program's word about its memory (the cpu layer's `hint`): `discard`
-                 * and `offer` let the contents of the whole frames of [from, to) go, now
-                 * or when room is wanted, a page of them lent in place read out first;
-                 * `reclaim` takes an offer back, false where contents went; `pageIn`
-                 * brings them in.
+                 * The program's word about its memory (the cpu layer's `hint`), a page
+                 * of the range lent in place read out first where contents may go.
                  *
                  * @param {'discard' | 'offer' | 'reclaim' | 'pageIn'} kind
                  * @param {number} from @param {number} to
@@ -471,7 +432,7 @@ export function createMemoryModule(){
                     {
                         holds.writing(from, to - from, `a ${kind} of ${to - from} bytes`);
                     }
-                    return /** @type {any} */ (cpu).hint?.(kind, from, to) !== false;
+                    return /** @type {any} */ (cpu).hint(kind, from, to) !== false;
                 },
                 /**
                  * Bytes the guest is given -- a heap's reach past its highest, a

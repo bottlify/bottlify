@@ -25,7 +25,7 @@ import { EMPTY, ValType } from '../wasm/encoder.js';
 import { I32, I64 } from './flags.js';
 import { Local, STATE_PARAMS } from './region.js';
 import { registerLocal } from './width.js';
-import { ramAt } from './memory.js';
+import { belowFourGiB, ramAt } from './memory.js';
 import { pageFlagsAt } from './bases.js';
 import { PageFlag, STORE_FLAGS } from '../runtime/pages.js';
 
@@ -335,7 +335,8 @@ export function emitIndexedCopyAtOnce(e, block, loop, doneLabel, emitCompare, pr
     rangeFlags(e, to, turns);
     b.i32const(PageFlag.INACCESSIBLE | STORE_FLAGS).op(I32.and).op(I32.or);
     out();
-    copyRun(e, to, from, turns, at, left, 1);
+    // Both runs lie below 4 GiB, as tested above.
+    belowFourGiB(e, ()=>copyRun(e, to, from, turns, at, left, 1));
     // The registers as the last turn leaves them: the byte, the index's
     // copy at the last turn, the index past it.
     if (loop.copy !== loop.value)

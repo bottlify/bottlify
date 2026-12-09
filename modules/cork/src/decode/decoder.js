@@ -104,8 +104,8 @@ const SEGMENTS = Object.freeze(['es', 'cs', 'ss', 'ds', 'fs', 'gs']);
  * @property {boolean} [crtPrecise]  of a `crt`: its helper's `precise`
  * @property {number} [crtLead]  of a `crt`: the instructions formed for the call before it
  *           (`RuntimeHelper.lead`), uncounted where it leaves before the call
- * @property {boolean} [crtWordInBlock]  that address is RIP-relative's: an offset in a wide
- *           window's code block, as the code's addresses are (`codeBase`)
+ * @property {boolean} [crtWordInBlock]  that address is RIP-relative's: an offset in a space's
+ *           code block, as the code's addresses are (`codeBase`)
  */
 
 /**

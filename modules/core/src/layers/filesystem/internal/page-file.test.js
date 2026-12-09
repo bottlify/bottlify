@@ -238,22 +238,23 @@ test('seeded programs answer alike on the store in memory and on the page file',
     }
 });
 
-test('they answer alike when nothing is held being written and the cache sends pieces to its disk',
-    async()=>{
-        let put = 0;
-        let cooled = 0;
-        let raised = 0;
-        for (let seed = 101; seed <= 112; seed++)
+// Twelve seeds in one test ran past the time a test may take, so three a test. Each seed is
+// held to a twelfth of the totals once asked of all twelve (500 put, 100 cold), so they still hold.
+for (let first = 101; first <= 112; first += 3)
+{
+    test('they answer alike when nothing is held being written and the cache sends pieces to its '
+        + `disk (seeds ${first}-${first + 2})`, async()=>{
+        for (let seed = first; seed < first + 3; seed++)
         {
             const counts = await differential(seed, 0, 220, { budget: 4 << 20 });
-            put += counts.put;
-            cooled += counts.keeper.cooled;
-            raised += counts.keeper.raised;
+            assert.ok(counts.put > 41, `seed ${seed}: ${counts.put} pieces put in the cache`);
+            assert.ok(counts.keeper.cooled > 8,
+                `seed ${seed}: ${counts.keeper.cooled} bodies went cold to the disk`);
+            assert.ok(counts.keeper.raised > 0,
+                `seed ${seed}: ${counts.keeper.raised} brought back from it`);
         }
-        assert.ok(put > 500, `${put} pieces put in the cache`);
-        assert.ok(cooled > 100, `${cooled} bodies went cold to the disk`);
-        assert.ok(raised > 0, `${raised} brought back from it`);
     });
+}
 
 test('what is held in memory stays within the bound being written; the rest are the cache\'s '
     + 'bodies, read in place', async()=>{

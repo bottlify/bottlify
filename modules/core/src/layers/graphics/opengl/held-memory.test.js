@@ -57,7 +57,7 @@ function fixture(){
             return { bytes: held.bytes, release: ()=>{
                 assert.ok(live.delete(number), 'let go of once');
                 held.release();
-            } };
+            }, until: held.until };
         },
     });
     gl.attach({ width: 8, height: 8, doubleBuffered: false, depthBits: 24 });

@@ -151,6 +151,21 @@ function convertConstant(constant, type){
 }
 
 /**
+ * Whether two state descriptions hold the same values, their faces and
+ * per-target arrays included; NaN matches NaN.
+ *
+ * @param {any} a @param {any} b @returns {boolean}
+ */
+export function sameDesc(a, b){
+    if (typeof a !== 'object' || a === null || typeof b !== 'object' || b === null)
+    {
+        return a === b || (Number.isNaN(a) && Number.isNaN(b));
+    }
+    const keys = Object.keys(a);
+    return keys.length === Object.keys(b).length && keys.every(key=>sameDesc(a[key], b[key]));
+}
+
+/**
  * The description a state block's assignments come to, from the effect's
  * starting description. A field given by a variable or an expression takes
  * what `evaluate` makes of it now; one it cannot evaluate is reported and

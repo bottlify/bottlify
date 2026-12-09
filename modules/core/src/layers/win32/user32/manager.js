@@ -67,7 +67,7 @@ const sameRect = (a, b)=>(a === b || (a !== null && b !== null && a.left === b.l
     && a.top === b.top && a.right === b.right && a.bottom === b.bottom));
 
 /** @param {WindowState} a @param {WindowState} b */
-const sameState = (a, b)=>FIELDS.every(field=>(field === 'rect' || field === 'client'
+export const sameState = (a, b)=>FIELDS.every(field=>(field === 'rect' || field === 'client'
     || field === 'region'
     ? sameRect(/** @type {any} */ (a[field]), /** @type {any} */ (b[field]))
     : a[field] === b[field]));

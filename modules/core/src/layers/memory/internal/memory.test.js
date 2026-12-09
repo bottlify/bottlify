@@ -938,6 +938,50 @@ test('a copy inside guest memory moves as memmove, both ways, across frames, by 
         }
     });
 
+test('a copy as long as the guest says faults where its memory ends, nothing made for the rest',
+    ()=>{
+        // A handler handed a garbage count copied 2^60 bytes: a list of its pieces made
+        // first ran the host out of memory where Windows faults at the first one not there.
+        const raw = machineMemory(0x40000);
+        const regions = createRegionMap();
+        regions.register({
+            name: 'data', base: 0x8000, size: 0x30000,
+            kind: RegionKind.THUNK_DATA, access: Access.READ_WRITE,
+        });
+        const accessors = createAccessors({ raw, regions });
+        // Forward, and from the far end where the destination overlaps the source.
+        for (const [to, from] of [[0x10000, 0x30000], [0x30010, 0x30000]])
+        {
+            assert.throws(()=>accessors.copyBytes(to, from, 2 ** 60),
+                (/** @type {any} */ e)=>e?.code === 'GUEST_ACCESS');
+        }
+    });
+
+test('a copy onto itself is an access: written by the write path, a fault where it cannot be',
+    ()=>{
+        // Windows' memmove copies a range onto itself (rep movs from the start), so it
+        // faults where the range is not there or not writable.
+        const raw = machineMemory(0x40000);
+        const regions = createRegionMap();
+        regions.register({
+            name: 'data', base: 0x8000, size: 0x10000,
+            kind: RegionKind.THUNK_DATA, access: Access.READ_WRITE,
+        });
+        regions.register({
+            name: 'rdata', base: 0x18000, size: 0x1000,
+            kind: RegionKind.THUNK_DATA, access: Access.READ,
+        });
+        const accessors = createAccessors({ raw, regions });
+        raw.took.length = 0;
+        accessors.copyBytes(0x9000, 0x9000, 16);
+        assert.ok(raw.took.length > 0, 'written through the write path');
+        for (const at of [0x30000, 0x18000])
+        {
+            assert.throws(()=>accessors.copyBytes(at, at, 16),
+                (/** @type {any} */ e)=>e?.code === 'GUEST_ACCESS', `0x${at.toString(16)}`);
+        }
+    });
+
 test('a fill of code goes a chunk at a time, never a buffer the size of the range', ()=>{
     // An image zeroed before it is laid out is executable and tens of megabytes:
     // a buffer of the range made for it was that much made and thrown away.

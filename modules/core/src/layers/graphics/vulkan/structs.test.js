@@ -448,6 +448,8 @@ test('strings: a fixed field is NUL-padded, and a pointer array reads each name'
     // Longer than the field: truncated, and still terminated.
     S.writeFixedString(guest, 0x300, 'abcdefgh', 4);
     assert.equal(S.utf8Name(guest, 0x300), 'abc');
+    S.writeFixedString(guest, 0x380, 'Gerät', 16);
+    assert.equal(S.utf8Name(guest, 0x380), 'Gerät', 'UTF-8 both ways');
 
     bytes.set(new TextEncoder().encode('one\0two\0'), 0x400);
     guest.set32(0x500, 0x400);

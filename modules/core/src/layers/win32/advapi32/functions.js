@@ -38,7 +38,7 @@ import { createLsaFunctions } from './lsa.js';
 import { isTextUnicode } from './text.js';
 import { wholeAddress } from '../common/pointers.js';
 import { utf16 } from '../common/utf16.js';
-import { foldName, utf8 } from '../../../system/text.js';
+import { foldName, streamDecoder, utf8 } from '../../../system/text.js';
 import { signed } from '../../../system/signature.js';
 import { readInOrder } from '../kernel32/vfs.js';
 
@@ -1728,7 +1728,7 @@ export function createRegistryFunctions(host){
         // the program's: read in order and decoded as it comes, no copy of
         // the file anywhere. A piece is decoded through a scratch of its own,
         // as a decoder takes no view of shared memory.
-        const decoder = new TextDecoder('utf-8');
+        const decoder = streamDecoder();
         let text = '';
         /** @param {Uint8Array} bytes */
         const take = bytes=>{
@@ -1736,11 +1736,11 @@ export function createRegistryFunctions(host){
             {
                 const part = bytes.subarray(at, at + HIVE_SCRATCH.length);
                 HIVE_SCRATCH.set(part);
-                text += decoder.decode(HIVE_SCRATCH.subarray(0, part.length), { stream: true });
+                text += decoder.decode(HIVE_SCRATCH.subarray(0, part.length));
             }
         };
         const parse = ()=>{
-            text += decoder.decode();
+            text += decoder.end();
             if (!text.startsWith(HIVE_MAGIC))
             {
                 return ERROR_BADDB;

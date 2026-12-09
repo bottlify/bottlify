@@ -94,26 +94,17 @@ const MUI = Object.freeze({ signature: 0, size: 4, fileType: 16, serviceChecksum
  */
 
 /**
- * A resource an update handle keeps: its bytes in the program's heap, at
- * `address`; `own` when they are a block of their own (an UpdateResource's),
- * freed when it is replaced.
- *
- * @typedef {Object} HeldResource
- * @property {ResourceKey} type
- * @property {ResourceKey} name
- * @property {number} language
- * @property {number} address
- * @property {number} size
- * @property {boolean} own
+ * A resource an update handle keeps in the program's heap at `address`; `own`: a
+ * block of its own (an UpdateResource's), freed when it is replaced.
+ * @typedef {{ type: ResourceKey, name: ResourceKey, language: number, address: number,
+ *     size: number, own: boolean }} HeldResource
  */
 
 /** @typedef {{ read?: boolean, write?: boolean, truncate?: boolean }} UpdateMode */
 
 /**
- * The part of the volume an update reads and writes the image through, named
- * here rather than imported: files.js builds this module, so a type taken from
- * it would close an import cycle.
- *
+ * The volume as an update uses it, named here: files.js builds this module, so a
+ * type taken from it would close an import cycle.
  * @typedef {Object} UpdateVolume
  * @property {(path: string) => { isDirectory: boolean, size: number } | null} stat
  * @property {(path: string, mode: UpdateMode) => any} open
@@ -127,8 +118,7 @@ const MUI = Object.freeze({ signature: 0, size: 4, fileType: 16, serviceChecksum
  * @property {UpdateVolume} files
  * @property {(name: string) => string} fullPath  What the guest wrote, as the volume's path.
  * @property {import('../common/guest.js').Guest} guest
- * @property {import('./vfs.js').ProgramMemory['heap']} heap  Where a file is read
- *     to be parsed or rewritten, and an update handle's resources are kept.
+ * @property {import('./vfs.js').ProgramMemory['heap']} heap  files read, resources kept
  * @property {(code: number) => void} setLastError
  * @property {{ open: (type: string, object: any) => number,
  *     resolve: (handle: number, type?: string) => any,

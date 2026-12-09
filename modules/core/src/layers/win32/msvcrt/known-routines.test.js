@@ -147,7 +147,7 @@ test('the x86-64 builds of the routines a translator knows answer as their own c
                 /** @param {false | object[]} given */
                 const once = given=>{
                     const m = machine({ config: { helpers: given } });
-                    const ram = new Uint8Array((m.ram ?? m.memory).buffer);
+                    const ram = new Uint8Array(m.memory.buffer);
                     // The pages past the corpus's data, closed by default, opened.
                     new Uint8Array(m.memory.buffer, pageFlagsAt(m.layout), 2 ** 20)
                         .fill(0, area / 4096, (spans + bytes) / 4096 + 1);

@@ -6,8 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decoderFor, downcaseName, downcaseUnit, foldName, foldUnits, sameName, upcaseUnit,
-    utf16be, utf16le, utf8, windows1252 } from './text.js';
+import { decoderFor, downcaseName, downcaseUnit, foldName, foldUnits, sameName, streamDecoder,
+    upcaseUnit, utf16be, utf16le, utf8, windows1252 } from './text.js';
 
 test('RtlUpcaseUnicodeChar over Latin-1, as Wine checks it against Windows', ()=>{
     for (let unit = 0; unit <= 0xff; unit++)
@@ -117,4 +117,14 @@ test('decoderFor makes one decoder per label and mode', ()=>{
     assert.equal(decoderFor('shift_jis').decode(Uint8Array.of(0x82, 0xa0)), '\u3042');
     assert.throws(()=>decoderFor('shift_jis', { fatal: true }).decode(Uint8Array.of(0x82)));
     assert.throws(()=>decoderFor('no-such-page'), RangeError);
+});
+
+test('a stream decoder keeps a character split between pieces, from shared memory too', ()=>{
+    const bytes = new Uint8Array(new SharedArrayBuffer(4));
+    bytes.set([0x61, 0xd0, 0xaf, 0x62]);
+    const stream = streamDecoder();
+    assert.equal(stream.decode(bytes.subarray(0, 2)), 'a');
+    assert.equal(stream.decode(bytes.subarray(2)), '\u042fb');
+    assert.equal(stream.decode(Uint8Array.of(0xe2, 0x82)), '');
+    assert.equal(stream.end(), '\ufffd', 'an unfinished character at the end is replaced');
 });

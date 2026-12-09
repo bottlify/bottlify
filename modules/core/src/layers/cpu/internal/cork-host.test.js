@@ -1717,35 +1717,70 @@ test('the other executors\' pages apart from the first\'s: the memory starts hol
         && from < to));
 });
 
-test('where the browser makes no 64-bit memory, a program past 4 GiB is refused in plain words',
-    ()=>{
-        // Safari and iOS have no memory64: what the engine answers its attempt
-        // is not what the person who started the program should read.
-        const without = { ...engine, memory64: ()=>{
-            throw new RangeError('memory64 of 8589934592 bytes not made: address: bad');
-        } };
-        assert.throws(()=>host({ engine: without, bits: 64, memorySize: 2 ** 31,
-            window: 2 ** 33, codeBase: 2 ** 32 }),
-        /linked past 4 GiB and needs a 64-bit WebAssembly memory \(memory64\) of 8 GiB, which/);
-    });
+/** A 64-bit space of 16 GiB, the engine's (`LONG_SPACE`): its tables fit the tests' RAM. */
+const SPACE_64 = 2 ** 34;
+/** Where its data lies: 12 GiB, past anything a 4 GiB layout reaches. */
+const DATA_64 = 0x300000000;
 
-test('a wide window\'s RAM is made as long as the program is given, not the window', ()=>{
-    // Chrome weighs a wasm memory by its length against its thread's heap
-    // limit (about 8 GiB): an 8 GiB memory there collects without end.
-    /** @type {number[]} */
-    const asked = [];
-    const counting = { ...engine, memory64: (/** @type {number} */ bytes)=>{
-        asked.push(bytes);
-        throw new RangeError('not made');
-    } };
-    assert.throws(()=>host({ engine: counting, bits: 64, memorySize: 2 ** 33 - 4096,
-        window: 2 ** 33, codeBase: 0, wideRam: 7 * 2 ** 30 + 1 }), /memory64/);
-    assert.deepEqual(asked, [7 * 2 ** 30 + 65536], 'the program\'s bytes, to a whole page');
-    asked.length = 0;
-    assert.throws(()=>host({ engine: counting, bits: 64, memorySize: 2 ** 33 - 4096,
-        window: 2 ** 33, codeBase: 0 }), /memory64/);
-    assert.deepEqual(asked, [2 ** 33], 'the window whole where nothing less is named');
-});
+/**
+ * movabs rax, data; mov rcx, [rax]; add rcx, 1; mov [rax+8], rcx; mov edx, 64;
+ * L: dec edx; jnz L; hlt - a read and a store past 4 GiB, then a loop to get hot.
+ */
+const PAST_4_GIB = [0x48, 0xb8, ...new Uint8Array(new BigUint64Array([BigInt(DATA_64)]).buffer),
+    0x48, 0x8b, 0x08, 0x48, 0x83, 0xc1, 0x01, 0x48, 0x89, 0x48, 0x08, 0xba, 0x40, 0, 0, 0,
+    0xff, 0xca, 0x75, 0xfc, 0xf4];
+
+// A 64-bit process's space past 4 GiB is Cellar's frames as a 32-bit one's is: a frame
+// there is backed, read and written by its whole address on every tier and by the host,
+// put out to the page file and brought back.
+for (const tier of ['JavaScript', 'wasm', 'translated'])
+{
+    for (const code of [0x20000, 0x140001000])
+    {
+        test(`a 64-bit space's frame past 4 GiB, code at 0x${code.toString(16)}, on the ${tier}`
+            + ' tier: read, written and brought back from the page file', async()=>{
+            const pageFile = testPageFile();
+            const h = spaceHost({ bits: 64, space: SPACE_64, pageFile, run: await spaceRun(),
+                ...code > 2 ** 32 ? { codeBase: 2 ** 32 } : {},
+                cork: { wasmInterpreter: tier !== 'JavaScript', wasmInterpreterAfter: 0,
+                    hotThreshold: tier === 'translated' ? 1 : 1e9 } });
+            const frame = Math.floor(code / 0x10000) * 0x10000;
+            assert.equal(h.back(frame, frame + 0x10000), true, 'the code frame');
+            assert.equal(h.back(DATA_64, DATA_64 + 0x10000), true, 'a frame at 12 GiB');
+            h.writePhysical(DATA_64, Uint8Array.of(0x41));
+            const frames = h.frames();
+            frames.evictNow(DATA_64, 0x10000);
+            frames.settle();
+            assert.equal(pageFile.out.size, 1, 'put out');
+            h.writePhysical(code, Uint8Array.from(PAST_4_GIB));
+            h.writeReg64('rip', BigInt(code));
+            for (let turns = 0; turns < 100 && !h.halted(); turns++)
+            {
+                h.runSlice(1000);
+                await h.cork().translatePending();
+            }
+            assert.equal(h.fault(), null, 'no fault reached the program');
+            assert.equal(h.readReg64('rcx'), 0x42n, 'read past 4 GiB and added to');
+            assert.deepEqual([...h.readPhysical(DATA_64 + 8, 1)], [0x42], 'stored there');
+            assert.deepEqual([...h.readPhysical(DATA_64 - 2 ** 32 + 8, 1)], [0],
+                'not 4 GiB below, where its low half would put it');
+        });
+    }
+}
+
+test('a 64-bit space keeps its frame table, page flags and kept bits for the whole space',
+    async()=>{
+        const h = spaceHost({ bits: 64, space: SPACE_64, run: await spaceRun() });
+        const layout = h.stateLayout();
+        assert.equal(layout.space, SPACE_64);
+        assert.ok(layout.mmu >= h.slotAt() && layout.tables > layout.mmu + SPACE_64 / 2 ** 14,
+            'the frame table, a dword a frame of 16 GiB, in the process\'s own range');
+        assert.equal(h.back(SPACE_64 - 0x10000, SPACE_64), true, 'its last frame');
+        h.writePhysical(SPACE_64 - 1, Uint8Array.of(7));
+        assert.deepEqual([...h.readPhysical(SPACE_64 - 1, 1)], [7]);
+        assert.throws(()=>h.writePhysical(SPACE_64 - 0x20000, Uint8Array.of(1)),
+            /no region holds/, 'the frame below it not backed');
+    });
 
 test('a dword the host stores into data is one word in the RAM: beside translated code it keeps'
     + ' it, into it drops it, and unaligned it goes as bytes', async()=>{

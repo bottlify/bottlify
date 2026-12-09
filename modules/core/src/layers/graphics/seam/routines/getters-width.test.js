@@ -80,9 +80,9 @@ const world = (code, fill, wide = false)=>{
 /**
  * A machine whose window reaches past 4 GiB, where a 64-bit process's pointer
  * may lie: a routine is held to the long-mode interpreter there, the
- * translator's wide window to its own gate (`runtime64-wide.itest.js`).
+ * translator's space past 4 GiB to its own gate (`runtime64-space.itest.js`).
  */
-const WIDE = { window: 2 ** 33, config: { translate: false } };
+const WIDE = { space: 2 ** 33, config: { translate: false } };
 
 /**
  * Runs a call that the routine answers: it returns to the caller with RSP

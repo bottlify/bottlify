@@ -1094,7 +1094,7 @@ class Dispatcher {
      * and the 32 bytes of home space the caller leaves for the four. Each
      * argument is its slot's low dword: a handler takes dwords. Its high dword
      * goes into `args.high` beside it, for a handler that takes a pointer past
-     * 4 GiB whole (`pointerArg`): a wide window's image and its data lie
+     * 4 GiB whole (`pointerArg`): a space's image and its data lie
      * there. A quadword or a float the function declares (`quadwords`,
      * `floats`) is read whole into the dwords the 32-bit signature has it in.
      *
@@ -1115,7 +1115,7 @@ class Dispatcher {
      * An argument whose high half names an address past 4 GiB that the function
      * does not declare whole (`addresses`, `sizes`, a quadword's slot): its
      * handler reads it whole through `args.high` (`pointerArg`), or takes the
-     * low dword, which is other memory - a block a wide window gave out past
+     * low dword, which is other memory - a block a space gave out past
      * 4 GiB read or written 4 GiB below. Such a call's `args.high` is watched
      * while the handler runs, and a high half it never read is a loss said once
      * a function (`settleCut`). A call with none costs a look at its halves.

@@ -40,10 +40,8 @@ const SAID = /\b(?:plainScratches|plainHold|KEEP_NOTHING|noCache|noScratches|isS
  * @type {Record<string, number>}
  */
 const BASELINE = {
-    // Not a cache: the strip an app bar keeps on the desktop, and the far
-    // heap's address space, which a 32-bit process has none of.
+    // Not a cache: the strip an app bar keeps on the desktop.
     'modules/core/src/layers/win32/shell32/desktop.js': 1,
-    'modules/core/src/layers/win32/kernel32/heap.js': 1,
 };
 
 /** @param {string} dir @returns {string[]} */

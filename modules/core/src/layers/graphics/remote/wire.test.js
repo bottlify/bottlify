@@ -124,7 +124,7 @@ test('a lend and an allocation past 4 GiB go at their whole addresses', ()=>{
     writer.u32(1);
     writer.address(2 ** 33 + 0x4000);
     writer.u32(64);
-    writer.u32(3);
+    writer.whole(3);
     writer.u8(OP.CALL);
     writer.u32(1);
     writer.string('CreateBuffer');
@@ -278,14 +278,15 @@ function seededBatches(seed){
             if (kind <= 1)
             {
                 const lent = Array.from({ length: pick(4) },
-                    ()=>({ address: pick(1 << 24), length: pick(1 << 16), slot: pick(8) }));
+                    ()=>({ address: pick(1 << 24), length: pick(1 << 16),
+                        slot: pick(8) * 2 ** 29 + pick(8) }));
                 writer.u8(OP.LENT);
                 writer.u32(lent.length);
                 for (const one of lent)
                 {
                     writer.address(one.address);
                     writer.u32(one.length);
-                    writer.u32(one.slot);
+                    writer.whole(one.slot);
                 }
                 calls.push({ op: OP.LENT, t: 0, lent });
                 continue;
@@ -428,7 +429,7 @@ test('a batch read while another is being read leaves the outer one where it was
     writer.u32(1);
     writer.address(0x8000);
     writer.u32(64);
-    writer.u32(2);
+    writer.whole(2);
     const nested = writer.give();
     /** @type {any[]} */
     const outer = [];

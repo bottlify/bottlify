@@ -15,7 +15,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createCorkHost } from './cork-host.js';
 import * as engine from '../../../../../cork/src/index.js';
-import { allowMemory64 } from '../../../../../cork/src/testing/memory64.js';
+import { createMemory } from '@bottlify/cellar';
 import { testAccount } from '../testing.fixture.js';
 
 const ENTRY_VECTOR = 0x7000;
@@ -304,14 +304,18 @@ function hex(text){
     return (text.match(/../g) ?? []).map(byte=>parseInt(byte, 16));
 }
 
-test('long mode over an 8 GiB window: an image at 0x140000000 runs translated, its data past 4 GiB',
+/** A 64-bit space of 8 GiB over a run's memory of 64 MiB (Cellar's `createMemory`). */
+const space64 = async(/** @type {Record<string, any>} */ more = {})=>createCorkHost({
+    memoryBudget: testAccount(), engine, memorySize: 64 << 20, space: 2 ** 33,
+    run: await createMemory({ memory: { hot: 64 << 20 } }), trapPort: 0x1234,
+    entryVector: ENTRY_VECTOR, initialStack: 0x300000, bits: 64, codeBase: 2 ** 32,
+    ...more, cork: { sliceMs: Infinity, hashSlots: 1 << 16 } });
+
+test('long mode over an 8 GiB space: an image at 0x140000000 runs translated, its data past 4 GiB',
     async()=>{
-        allowMemory64();
         const code = 0x140001000;
-        const h = createCorkHost({ memoryBudget: testAccount(),
-            engine, memorySize: 2 ** 33 - 4096, trapPort: 0x1234,
-            entryVector: ENTRY_VECTOR, initialStack: 0x300000, bits: 64, window: 2 ** 33,
-            codeBase: 2 ** 32, cork: { sliceMs: Infinity } });
+        const h = await space64();
+        assert.equal(h.back(0x140000000, 0x140010000), true);
         // 1: add qword ptr [rip + data], 3; dec ecx; jnz 1b; mov rax, [rip + data]; hlt -- the
         // data on the next page, a store into the code's page being a store into code.
         const program = hex('488305f80f000003ffc975f4488b05ed0f0000f4');
@@ -330,18 +334,16 @@ test('long mode over an 8 GiB window: an image at 0x140000000 runs translated, i
         assert.equal(h.readReg64('rip'), BigInt(code + program.length), 'past the hlt, whole');
         const quad = h.readPhysical(data, 8);
         assert.equal(new DataView(quad.buffer, quad.byteOffset, 8).getBigUint64(0, true),
-            0x100000000n + 900_000n, 'past 4 GiB in the RAM\'s own memory');
+            0x100000000n + 900_000n, 'past 4 GiB, where its frame lies');
         const script = h.corkDiagnostics().interpretedByScript;
         assert.ok(script < 90_000, `${script} of 900 000 interpreted: the rest translated`);
     });
 
-test('over a wide window the host reaches the image through its low dword', ()=>{
-    allowMemory64();
+test('in a space past 4 GiB the host reaches the image through its low dword', async()=>{
     const image = 0x140000000;
-    const h = createCorkHost({ memoryBudget: testAccount(),
-        engine, memorySize: 2 ** 33 - 4096, trapPort: 0x1234,
-        entryVector: ENTRY_VECTOR, initialStack: 0x300000, bits: 64, window: 2 ** 33,
-        codeBase: 2 ** 32, hostAlias: { at: 0x40000000, size: 0x20000 } });
+    const h = await space64({ hostAlias: { at: 0x40000000, size: 0x20000 } });
+    assert.equal(h.back(image, image + 0x30000), true);
+    assert.equal(h.back(0x40020000, 0x40030000), true);
     // A string in the image, where a handler handed `args[i] >>> 0` reads it.
     h.writePhysical(image + 0x1100, Uint8Array.from([0x6b, 0x33, 0x32, 0]));
     assert.deepEqual([...h.readPhysical(0x40001100, 4)], [0x6b, 0x33, 0x32, 0]);

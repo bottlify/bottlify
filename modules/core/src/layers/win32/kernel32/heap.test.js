@@ -345,6 +345,62 @@ test('the allocator honours a coarser alignment than its default', ()=>{
     assert.ok(address >= 0x1004, 'padding comes out of the arena, not before it');
 });
 
+test('an arena split at 4 GiB hands out past it only what is asked there, whole', ()=>{
+    // A 64-bit space's arena: below 4 GiB what every heap comes out of, past it 12 GiB.
+    const allocator = createHeapAllocator({ base: 0xc000000, size: 2 ** 34 - 0xc000000,
+        split: 2 ** 32 });
+    const small = allocator.allocate(64);
+    assert.ok(small > 0 && small < 2 ** 32, 'a block stays below the split');
+    const far = allocator.allocate(512 * 2 ** 20, { reserving: true, past: true,
+        alignment: GRANULARITY });
+    assert.equal(far, 2 ** 32, 'past the split, its lowest place, the address whole');
+    const second = allocator.allocate(512 * 2 ** 20, { reserving: true, past: true,
+        alignment: GRANULARITY });
+    assert.equal(second, 2 ** 32 + 512 * 2 ** 20);
+    assert.equal(allocator.allocate(12 * 2 ** 30, { reserving: true, past: true }), 0,
+        'what is left past the split is less than 12 GiB');
+    assert.ok(allocator.free(far) && allocator.free(second));
+    assert.equal(allocator.allocate(12 * 2 ** 30, { reserving: true, past: true }), 2 ** 32,
+        'freed past the split, the spans coalesce to 12 GiB again, its own size class');
+    assert.equal(allocator.allocate(2 ** 32 - 0xc000000 + 0x10000, { reserving: true }), 0,
+        'no span crosses the split: below it, no more than up to 4 GiB');
+});
+
+test('a 64-bit VirtualAlloc of 256 MiB or more reserves past 4 GiB, commits and frees there',
+    ()=>{
+        /** @type {[number, number][]} */
+        const backed = [];
+        const arena = { base: 0x100000, size: 2 ** 34 - 0x100000, split: 2 ** 32 };
+        const host = { ...fakeHost(arena, 0x200000, 8), pointerSize: 8,
+            back: (/** @type {number} */ from, /** @type {number} */ to)=>{
+                backed.push([from, to]);
+                return true;
+            } };
+        const fns = createHeapFunctions(host);
+        // As the bridge hands a 64-bit caller's arguments: an address whole, its high halves.
+        /** @param {number[]} args */
+        const call = args=>Object.assign(args, { high: args.map(arg=>Math.floor(arg / 2 ** 32)) });
+        const span = 512 * 2 ** 20;
+        const base = fns.VirtualAlloc.handler(call([0, span, MEM_RESERVE, 4]));
+        assert.equal(base, 2 ** 32, 'past 4 GiB, whole');
+        const page = base + 3 * PAGE_SIZE;
+        assert.equal(fns.VirtualAlloc.handler(call([page, 0x10000, MEM_COMMIT, 4])), page,
+            'a commit inside it, at its whole address');
+        assert.deepEqual(backed.at(-1), [page, page + 0x10000], 'its pages held where they are');
+        const small = fns.VirtualAlloc.handler(call([0, 0x10000, MEM_RESERVE, 4]));
+        assert.ok(small > 0 && small < 2 ** 32, 'a small one below');
+        const buffer = 0x100000;
+        const view = new DataView(host.bytes.buffer);
+        assert.equal(fns.VirtualQuery.handler(call([page, buffer, 48])), 48);
+        assert.equal(Number(view.getBigUint64(buffer, true)), page);
+        assert.equal(Number(view.getBigUint64(buffer + 8, true)), base, 'its reservation\'s base');
+        assert.equal(view.getUint32(buffer + 32, true), MEM_COMMIT);
+        assert.equal(fns.VirtualFree.handler(call([base, 0, MEM_RELEASE])), 1,
+            'released by its whole base');
+        assert.equal(fns.VirtualQuery.handler(call([page, buffer, 48])), 48);
+        assert.equal(view.getUint32(buffer + 32, true), MEM_FREE);
+    });
+
 test('GetProcessHeap answers with one handle for the life of the process', ()=>{
     const { fns } = setup();
 
@@ -940,6 +996,39 @@ test('MEM_RESET, DiscardVirtualMemory, Offer/ReclaimVirtualMemory and PrefetchVi
     assert.equal(fns.PrefetchVirtualMemory.handler([0x44, 1, at + 0x100, 0]), 1,
         'the ranges of another process are its own');
     assert.deepEqual(said, [['pageIn', at, at + 3 * PAGE_SIZE]]);
+});
+
+test('a 64-bit PrefetchVirtualMemory reads 16-byte entries whole, from an array past 4 GiB', ()=>{
+    // Two entries, each half with a high dword, so a 4-byte field or an 8-byte stride reads wrong.
+    /** @type {[string, number, number][]} */
+    const said = [];
+    const wide = fakeHost(RESERVING_ARENA, undefined, 8);
+    // 4 GiB + x is the buffer's 0x1000 + x, so an address cut to its low half reads other bytes.
+    const guest = { ...wide.guest, ptr: (/** @type {number} */ at)=>
+        wide.guest.ptr(at >= 2 ** 32 ? at - 2 ** 32 + 0x1000 : at) };
+    const fns = createHeapFunctions({ ...wide, guest, pointerSize: 8,
+        hint: (/** @type {string} */ kind, /** @type {number} */ from, /** @type {number} */ to)=>{
+            said.push([kind, from, to]);
+            return true;
+        } });
+    const view = new DataView(wide.bytes.buffer);
+    const array = 0x100;
+    view.setBigUint64(array, 0x1_4000_0000n, true);
+    view.setBigUint64(array + 8, 3n * BigInt(PAGE_SIZE), true);
+    view.setBigUint64(array + 16, 0x2_0000_1000n, true);
+    view.setBigUint64(array + 24, 0x1_0000_2000n, true);
+    const entries = [['pageIn', 0x1_4000_0000, 0x1_4000_0000 + 3 * PAGE_SIZE],
+        ['pageIn', 0x2_0000_1000, 0x2_0000_1000 + 0x1_0000_2000]];
+
+    assert.equal(fns.PrefetchVirtualMemory.handler(Object.assign([0xffffffff, 2, array, 0],
+        { high: [0xffffffff, 0, 0, 0] })), 1);
+    assert.deepEqual(said, entries);
+    said.length = 0;
+    wide.bytes.copyWithin(0x1000 + array, array, array + 32);
+    wide.bytes.fill(0, array, array + 32);
+    assert.equal(fns.PrefetchVirtualMemory.handler(Object.assign([0xffffffff, 2, array, 0],
+        { high: [0xffffffff, 0, 1, 0] })), 1);
+    assert.deepEqual(said, entries, 'the array\'s address whole');
 });
 
 test('VirtualFree says why it failed', ()=>{

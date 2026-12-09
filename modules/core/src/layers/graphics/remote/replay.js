@@ -1052,7 +1052,7 @@ export function createRecording(options){
             {
                 writer.address(address);
                 writer.u32(length);
-                writer.u32(slot);
+                writer.whole(slot);
             }
         }
         if (lent.length > 0)
@@ -1762,7 +1762,7 @@ export function createRecording(options){
                     {
                         writer.address(one.address);
                         writer.u32(one.length);
-                        writer.u32(one.slot);
+                        writer.whole(one.slot);
                     }
                 }
                 // Which calls the batches are made of, for a report; a batch

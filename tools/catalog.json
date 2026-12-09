@@ -318,7 +318,7 @@
    "category": "translator",
    "browser": false,
    "question": "What does translated code cost to run, to the instruction an iteration and for each of the guest's own instructions, workload by workload and arm against arm?",
-   "command": "node tools/translator/run-count.mjs --qemu DIR [--root DIR]... [--bits 32|64|both] [--warm N] [--iters N] [--window 8|16] [--arm64 NODE [--sysroot DIR] [--lib DIR] [--node-flags FLAGS]] [workload...]",
+   "command": "node tools/translator/run-count.mjs --qemu DIR [--root DIR[@space=GIB,hot=GIB]]... [--bits 32|64|both] [--warm N] [--iters N] [--space 8|16|32|64] [--arm64 NODE [--sysroot DIR] [--lib DIR] [--node-flags FLAGS]] [workload...]",
    "tests": [],
    "sample": "instructions an iteration (100 warm, 20 counted), in square brackets a guest instruction's cost in them, arms: <657107ac>, <657107ac>\n  str-32                   2555529 [2.549]  2555529 [2.549] (1.0000)\n  switch-32                545575 [2.209]  545575 [2.209] (1.0000)\n  vcall-32                 2076236 [4.414]  2076236 [4.414] (1.0000)\n<657107ac>: geomean 1.0000 of the first\ndearest first (the last arm): vcall-32 4.41, str-32 2.55, switch-32 2.21",
    "source": "run-count.mjs --bits 32 str switch vcall under qemu 8.2.2 with tools/lib/qemu-count.c, node 26.13.1, one tree (cork 657107ac, 2026-11-15) as both arms of one run. Two runs started together agree to the instruction; separate runs of a tree agree to a few hundredths of a per cent on these and differ by a few per cent on load (V8's optimising compiles land when the machine has them done). The calls512 and calls4096 workloads call each callee 64 times an iteration, and V8 leaves a callee in its baseline code for some nine thousand calls: at the default --warm 100 their count is of baseline callees (calls512 on arm64 28.5 a guest instruction at warm 400, 9.4 at warm 2000) - give them --warm 2000. An arm64 host is counted with --arm64 (an arm64 node 26.13.1 under qemu-aarch64 8.2.2, --node-flags --no-wasm-bounds-checks for V8 as on macOS, --warm 400): str-32 2.270, switch-32 2.343, vcall-32 3.735 a guest instruction on cork 14eff061 (2026-11-17)",
@@ -414,7 +414,7 @@
    "category": "bench",
    "browser": false,
    "question": "Does the translator do here the work recorded, to the unit, and how fast is it on this machine -- or how fast is one checkout against another?",
-   "command": "node tools/bench/stand.mjs [--roots A,B] [--bits 32|64|both] [--only a,b] [--work] [--write]",
+   "command": "node tools/bench/stand.mjs [--roots A,B] [--bits 32|64|both] [--only a,b] [--space GIB] [--work] [--write]",
    "tests": [
     "tools/bench/stand.test.js"
    ],
@@ -432,7 +432,7 @@
    "category": "bench",
    "browser": true,
    "question": "How fast is cork on this device, in its own browser, and is one build of cork faster than another there, over several runs?",
-   "command": "node tools/bench/serve.mjs, then open the address it prints (this checkout); or node tools/bench/build.mjs --arm A=REV --arm B=. and serve or publish tools/bench/dist/ (two builds side by side); an arm takes ,window=GIB (64-bit over a memory64 window), ,far (64-bit with far chunks, cpu.far) or ,callTargets=off (no predicted callees), each compared by what it computes; its arm boxes (or ?arms=NAME,NAME) pick the arms run; its fields (or ?only=NAME,NAME and ?warmMs=N in the address) narrow the run to workloads by their names' beginnings and set the guest work before the rounds, at least (more for a workload of many regions)",
+   "command": "node tools/bench/serve.mjs, then open the address it prints (this checkout); or node tools/bench/build.mjs --arm A=REV --arm B=. and serve or publish tools/bench/dist/ (two builds side by side); an arm takes ,callTargets=off (no predicted callees), compared by what it computes; its arm boxes (or ?arms=NAME,NAME) pick the arms run; its fields (or ?only=NAME,NAME and ?warmMs=N in the address) narrow the run to workloads by their names' beginnings and set the guest work before the rounds, at least (more for a workload of many regions)",
    "tests": [],
    "parts": [
     "tools/bench/stand.worker.js",
@@ -911,7 +911,9 @@
    "browser": false,
    "question": "A scan of guest memory stays in its region",
    "command": "npm run check:boundaries",
-   "tests": []
+   "tests": [
+    "tools/checks/check-scan-windows.test.js"
+   ]
   },
   {
    "path": "tools/checks/check-store-protocol.mjs",
@@ -946,6 +948,17 @@
    "question": "No TextDecoder or TextEncoder is made in core outside src/system/text.js, but the files it lists",
    "command": "node tools/checks/check-text-codecs.mjs",
    "tests": []
+  },
+  {
+   "path": "tools/checks/check-module-registries.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "No FinalizationRegistry at a module's top level, holding runs past their end",
+   "command": "npm run check:boundaries",
+   "tests": [
+    "tools/checks/check-module-registries.test.js"
+   ]
   },
   {
    "path": "tools/checks/check-volume-spread.mjs",
@@ -1291,7 +1304,9 @@
    "browser": false,
    "question": "Find and launch a Chromium with a GPU and a CDP endpoint",
    "command": "",
-   "tests": [],
+   "tests": [
+    "tools/lib/browser.test.js"
+   ],
    "parts": [
     "tools/lib/job-limit.ps1"
    ]

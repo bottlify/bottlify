@@ -116,18 +116,14 @@ function countMemories(t){
  * Runs the parent, and answers each child's exit code.
  *
  * @param {{ budget?: import('./layers/cache/account.js').RunAccounts, machineMemory?: number,
- *     cores?: number, concurrency?: 1 | 2, guestCharge?: 'length' | 'given',
- *     machineWaitMs?: number }} how
+ *     cores?: number, concurrency?: 1 | 2, guestCharge?: 'length' | 'given' }} how
  */
 async function runParent(how){
-    const { budget, machineMemory, cores = 1, concurrency = 1, guestCharge,
-        machineWaitMs = 5000 } = how;
+    const { budget, machineMemory, cores = 1, concurrency = 1, guestCharge } = how;
     const app = await createApp({
         executable: parentOf(4, 2),
         imagePath: 'C:\\App\\parent.exe',
         memorySize: MEMORY_SIZE,
-        // A child the machine has no room for fails to start after this, not ten minutes.
-        machineWaitMs,
         // The growing memory's account: a process in a space counted by its frames, not
         // its RAM's length, is `roadmap/mmu.md` B3, open with the owner.
         cpu: { cores, space: false, ...guestCharge ? { guestCharge } : {} },
@@ -150,10 +146,10 @@ async function runParent(how){
     }
 }
 
-test('without a machine\'s memory, four children at once hold past what a machine of 1.25 GiB has',
+test('with a machine of 8 GiB, four children at once hold past what a machine of 1.25 GiB has',
     { timeout: 600_000 }, async t=>{
         const made = countMemories(t);
-        const { codes } = await runParent({});
+        const { codes } = await runParent({ machineMemory: 8192 * MiB });
         assert.deepEqual(codes, new Array(8).fill(0), 'every child had its block');
         assert.ok(made() > 1280 * MiB, `${made() / MiB} MiB made and grown`);
     });
@@ -210,19 +206,17 @@ for (const guestCharge of CHARGES)
     + ` (guests counted by ${guestCharge})`,
     { timeout: 300_000 }, async()=>{
         const limit = MACHINE[guestCharge];
-        const { codes, diagnostics } = await runParent({ machineMemory: limit, guestCharge,
-            // Each child of a round waits for the one before it to end.
-            ...guestCharge === 'given' ? { machineWaitMs: 60_000 } : {} });
+        const { codes, diagnostics } = await runParent({ machineMemory: limit, guestCharge });
         assert.equal(codes.length, 8, 'every child ran');
         assert.ok(codes.some(code=>code === 1 || code === NO_MEMORY),
             `a child was told there is no memory: ${codes}`);
         if (guestCharge === 'given')
         {
             // The second round starts in the memories of the first, which the
-            // machine counts as given: kept for the children that took them,
-            // they held the room those children waited for, and none started.
-            assert.ok(codes.every(code=>code === 0 || code === 1),
-                `every child started, and had its block or was refused it: ${codes}`);
+            // machine counts as given: a child it has no room for fails to start
+            // at once (NO_MEMORY), where it once waited for a sibling to end.
+            assert.ok(codes.includes(0), `a child had its block: ${codes}`);
+            assert.ok(codes.includes(NO_MEMORY), `a child was refused its start: ${codes}`);
         }
         const cpu = diagnostics.find((/** @type {any} */ table)=>table.name === 'cpu');
         const machine = cpu?.metrics?.machineMemory;
@@ -236,8 +230,16 @@ for (const guestCharge of CHARGES)
     });
 }
 
-test('a library the machine\'s memory has no room for fails to load, and the program goes on',
-    { timeout: 120_000 }, async()=>{
+// The program and the engine, and the run's cache beside them (its sound output's
+// table and a segment, 36 MiB), in 240 MiB: room for a 120 MiB library's span, not
+// for its image as well; none for a 300 MiB one's span, which the heap cannot give up.
+for (const { megabytes, refused } of [
+    { megabytes: 120, refused: /machine's memory has no room/ },
+    { megabytes: 300, refused: /no room/ },
+])
+{
+    test(`a library of ${megabytes} MiB the machine's memory has no room for fails to load,`
+    + ' twice alike, and the program goes on', { timeout: 120_000 }, async()=>{
         // A setup's custom action loaded a temporary DLL with the machine full:
         // the refusal was thrown, and the setup ended at -1 with its work half done.
         const program = buildExe({
@@ -246,6 +248,7 @@ test('a library the machine\'s memory has no room for fails to load, and the pro
             codeSize: 0x40,
             code: ({ iat, at })=>[
                 0x68, ...u32(at('name')), 0xff, 0x15, ...u32(iat('LoadLibraryA')),
+                0x68, ...u32(at('name')), 0xff, 0x15, ...u32(iat('LoadLibraryA')),
                 0x85, 0xc0, 0x74, 0x08, //            jz failed
                 0x6a, 0, 0xff, 0x15, ...u32(iat('ExitProcess')), //  loaded: exit 0
                 0xff, 0x15, ...u32(iat('GetLastError')), // failed:
@@ -253,28 +256,29 @@ test('a library the machine\'s memory has no room for fails to load, and the pro
             ],
         });
         const app = await createApp({ executable: program, imagePath: 'C:\\App\\program.exe',
-            // The program and the engine, and the run's cache beside them (its sound
-            // output's table and a segment, 36 MiB): room for the library's span,
-            // not for its image as well.
-            memorySize: 1024 * MiB, machineMemory: 240 * MiB, machineWaitMs: 3000,
+            memorySize: 1024 * MiB, machineMemory: 240 * MiB,
             // The growing memory's account (`runParent`), B3 open with the owner.
             cpu: { cores: 1, space: false },
             storage: { load: async()=>({ files: [{ path: 'C:\\App\\big.dll',
-                bytes: bigLibrary(120) }] }) } });
+                bytes: bigLibrary(megabytes) }] }) } });
         try
         {
             /** @type {any[]} */
             const missing = [];
-            app.on('library-missing', (/** @type {any} */ event)=>missing.push(event));
+            for (const event of ['library-missing', 'libraries-missing'])
+            {
+                app.on(event, (/** @type {any} */ said)=>missing.push(said));
+            }
             assert.equal(await app.run({ timeoutMs: 60_000 }) >>> 0, 8,
                 'LoadLibrary answered NULL with ERROR_NOT_ENOUGH_MEMORY');
-            assert.match(String(missing.at(-1)?.reason), /no room/, 'and said why');
+            assert.match(String(missing[0]?.reason), refused, 'and said why');
         }
         finally
         {
             await app.dispose();
         }
     });
+}
 
 test('a guest growing past the machine\'s memory has the run\'s cache let cold bodies go first, '
     + 'then its allocation answers NULL and the journal says a loss',

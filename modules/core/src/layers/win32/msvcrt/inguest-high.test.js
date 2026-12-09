@@ -7,7 +7,7 @@
 /**
  * The C runtime's guest functions called by a 64-bit process with every
  * buffer past 4 GiB, the two ways a call is answered: the committed x86-64
- * on cork's long-mode machine over a wide window, and the JavaScript handler
+ * on cork's long-mode machine in a space past 4 GiB, and the JavaScript handler
  * through the bridge's 64-bit trap as the export registers it. A pointer
  * read as its low half names the bytes 4 GiB lower, which hold other text
  * here, so a function that takes one as a `u32` answers wrong and writes
@@ -117,7 +117,7 @@ const CASES = [
 
 /** A machine with the case's bytes at HIGH and the twin's 4 GiB lower. */
 function machineWith(/** @type {Uint8Array} */ bytes, /** @type {Uint8Array} */ twin){
-    const m = longMachine({ window: 2 ** 33 });
+    const m = longMachine({ space: 2 ** 33 });
     m.write(HALT, [0xf4]);
     m.write(HANDED, [0xf4]);
     m.write(HIGH, bytes);

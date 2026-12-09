@@ -22,6 +22,10 @@ import {
     HOT_SLOTS, WASM_INTERPRETER_AREA, WASM_INTERPRETER_STATICS_AT, WasmExit, createWasmInterpreter,
 } from './interp-wasm.js';
 import { SOURCE_SHA256 } from './interp-wasm.bytes.js';
+import { SOURCE_SHA256 as SOURCE_SHA256_LONG } from './interp-wasm64.bytes.js';
+import { SOURCE_SHA256 as SOURCE_SHA256_SPACE } from './interp-wasm-space.bytes.js';
+import { SOURCE_SHA256 as SOURCE_SHA256_M64 } from './interp-wasm-m64.bytes.js';
+import { SOURCE_SHA256 as SOURCE_SHA256_SPACE_M64 } from './interp-wasm-space-m64.bytes.js';
 import { PAGE, Tables, executorBytes, executorLayout, ownLayout, pagesFor, tablesSize }
     from './runtime/layout.js';
 import { PageFlag, createPageTable } from './runtime/pages.js';
@@ -39,8 +43,12 @@ test('the module is built from the source beside it', ()=>{
     // .gitattributes pinned them may still hold CRLF, which the compiler ignores.
     const source = readFileSync(new URL('./interp-wasm.c', import.meta.url), 'utf8')
         .replaceAll('\r\n', '\n');
-    assert.equal(createHash('sha256').update(source).digest('hex'), SOURCE_SHA256,
-        'interp-wasm.c changed: run scripts/build-interp-wasm.mjs');
+    const digest = createHash('sha256').update(source).digest('hex');
+    for (const built of [SOURCE_SHA256, SOURCE_SHA256_LONG, SOURCE_SHA256_SPACE, SOURCE_SHA256_M64,
+        SOURCE_SHA256_SPACE_M64])
+    {
+        assert.equal(digest, built, 'interp-wasm.c changed: run scripts/build-interp-wasm.mjs');
+    }
 });
 
 /** A machine in cork's own layout, the tier over it, and the JavaScript interpreter's state. */

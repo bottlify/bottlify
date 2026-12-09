@@ -51,7 +51,7 @@ function wired(store, count, made){
         const joined = made === null ? null
             : { shared: keeper.shared };
         const answerer = answerStoreAsks({ store,
-            cache: made === null ? null : { space: made.space(STORE_SPACE), joined: true },
+            space: made === null ? undefined : made.space(STORE_SPACE),
             post: message=>{
                 crossed.push(message);
                 tell(message);
@@ -149,15 +149,14 @@ test('a relay that lays records for its executors over a store or a space that c
     const failed = ()=>{};
     /** @type {import('../engine.js').TranslationStore} */
     const copying = { get: async()=>null, put: async()=>{} };
-    assert.throws(()=>answerStoreAsks({ store: copying, cache: { space, joined: true }, post,
-        failed }), /layRecord/);
+    assert.throws(()=>answerStoreAsks({ store: copying, space, post, failed }), /layRecord/);
     const { store } = countedStore({});
     const { fill, ...unfilled } = space;
     void fill;
-    assert.throws(()=>answerStoreAsks({ store, cache: { space: /** @type {any} */ (unfilled),
-        joined: true }, post, failed }), /fill/);
+    assert.throws(()=>answerStoreAsks({ store, space: /** @type {any} */ (unfilled), post,
+        failed }), /fill/);
     // Without the run's cache there is nothing to lay.
-    answerStoreAsks({ store: copying, cache: null, post, failed });
+    answerStoreAsks({ store: copying, post, failed });
 });
 
 test('a put and an addition hand their buffer across, the whole of one; a part of one is copied',
@@ -235,3 +234,19 @@ test('a record the store did not write or read is said, and a read that failed i
             'the translation store could not read k2: the file is gone']);
         assert.deepEqual(crossed, [{ type: 'store', id: 7, bytes: null }]);
     });
+
+test('a record asked to be read in place of a relay with no cache to lay it in is said, '
+    + 'and answered as none', async()=>{
+    /** @type {string[]} */
+    const said = [];
+    /** @type {any[]} */
+    const crossed = [];
+    const { store } = countedStore({ 'm/1': MODULE });
+    const answerer = answerStoreAsks({ store, post: message=>crossed.push(message),
+        failed: detail=>said.push(detail) });
+    answerer.answer({ id: 3, method: 'get', key: 'm/1', fixed: true });
+    await new Promise(resolve=>setTimeout(resolve, 0));
+    assert.equal(said.length, 1);
+    assert.match(said[0], /could not read m\/1/);
+    assert.deepEqual(crossed, [{ type: 'store', id: 3, bytes: null }]);
+});

@@ -10,17 +10,16 @@
  * into pages the program asked for as executable, the heap's own routines and
  * the C runtime's `strlen` - each with the image placed low, where one code
  * block holds everything, and with its relocations stripped, at 0x140000000
- * over a wide window, where the image's block and the one below 4 GiB are each
+ * in the process's space, where the image's block and the one below 4 GiB are each
  * translated by a runtime of their own (cork-host's `twoBlockRuntime`), the
  * calls between them far exits. The answers are the same and so is the count
- * of instructions retired, wherever the code lay; over the window the code
+ * of instructions retired, wherever the code lay; in the space the code
  * below 4 GiB is translated, not left to the interpreter tier.
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { allowMemory64 } from '../../cork/src/testing/memory64.js';
 import { createApp } from './app.js';
 
 /** @param {Uint8Array} bytes  the fixture as a game ships: no relocations, past 4 GiB */
@@ -40,11 +39,10 @@ function stripRelocations(bytes){
  * @param {boolean} wide
  */
 async function run(how, wide){
-    allowMemory64();
     const bytes = new Uint8Array(await readFile(
         new URL('../test/fixtures/jit64.exe', import.meta.url)));
     const app = await createApp({ executable: wide ? stripRelocations(bytes) : bytes,
-        commandLine: `"C:\\jit64.exe" ${how}`, memorySize: 2 ** 32 });
+        commandLine: `"C:\\jit64.exe" ${how}` });
     try
     {
         /** @type {string[]} */
@@ -66,7 +64,7 @@ const WHERE = { i: 'the image', j: 'pages it made executable', h: 'the heap\'s r
     s: 'the C runtime' };
 for (const [how, what] of Object.entries(WHERE))
 {
-    test(`a loop in ${what} answers the same over a wide window as below 4 GiB`,
+    test(`a loop in ${what} answers the same with the image past 4 GiB as below it`,
         { timeout: 300000 }, async()=>{
             const low = await run(how, false);
             const wide = await run(how, true);
@@ -79,7 +77,7 @@ for (const [how, what] of Object.entries(WHERE))
             assert.equal(wide.instructions, low.instructions);
             if (how === 'j')
             {
-                // The pages lie below 4 GiB in both: outside a wide window's code block.
+                // The pages lie below 4 GiB in both: outside the image's code block.
                 assert.ok(wide.lines.includes('code 0'), wide.lines.join('\n'));
             }
             if (how !== 'i')

@@ -69,12 +69,6 @@ const TESSELLATED = Object.freeze({ triangles: GL.TRIANGLES, quads: GL.TRIANGLES
 const MAP_ALIGNMENT = 64;
 
 /**
- * A buffer object's store let go of with the object where it is collected
- * undeleted: its share group gone with its last context.
- */
-const STORES_HELD = new FinalizationRegistry((/** @type {() => void} */ release)=>release());
-
-/**
  * What an adjacency mode draws without a geometry shader: its own
  * primitives, the adjacent vertices passed over.
  *
@@ -304,7 +298,6 @@ const ARRAY_OF_CAP = new Map(Object.entries(ARRAYS).reverse()
 function createPointer(size, type){
     return { size, type, stride: 0, pointer: 0, buffer: 0, normalised: 0, divisor: 0 };
 }
-
 
 /**
  * @param {any} context
@@ -1138,7 +1131,7 @@ export function installArrayCalls(context, kernel){
         letGoOfStore(buffer);
         buffer.data = held.bytes;
         buffer.held = held;
-        STORES_HELD.register(buffer, held.release, held);
+        held.until(buffer);
         return true;
     };
 
@@ -1146,7 +1139,6 @@ export function installArrayCalls(context, kernel){
     const letGoOfStore = buffer=>{
         if (buffer.held)
         {
-            STORES_HELD.unregister(buffer.held);
             buffer.held.release();
             buffer.held = null;
         }

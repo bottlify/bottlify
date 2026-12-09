@@ -610,7 +610,8 @@ export function serveGraphics(scope, deps){
      * @param {string} api @param {any} options
      * @param {import('./channel.js').RootRings} rings
      * @param {Uint8Array | null} given  the guest's RAM, where it is shared
-     * @param {{ lending: import('@bottlify/cellar').LendingMemory, frames?: number } | null}
+     * @param {{ lending: import('@bottlify/cellar').LendingMemory, frames?: number,
+     *     entryBytes?: number } | null}
      *     lending  where the engine lends guest memory rather than copying it: the lending
      *     placed in the run's memory (`lending.js`) and the frame table's place in it
      * @param {number | undefined} source  the process it draws for
@@ -672,6 +673,8 @@ export function serveGraphics(scope, deps){
         };
         /** The frame table's place in the guest's memory (`placeOf`), -1 for none. */
         const table = lending?.frames ?? -1;
+        /** Its entries' bytes, a memory64's 8. */
+        const entryBytes = lending?.entryBytes ?? 4;
         /**
          * Where a span of guest memory lies in the shared RAM, whole and in bounds, or -1:
          * a guest address goes through the frame table (`roadmap/mmu.md`).
@@ -683,13 +686,13 @@ export function serveGraphics(scope, deps){
             {
                 return -1;
             }
-            const at = placeOf(memory, table, 0, address, length);
+            const at = placeOf(memory, table, 0, address, length, entryBytes);
             return at >= 0 && at + length <= memory.length ? at : -1;
         };
         // What the engine lends, read where it lies: the borrower reaches a grown memory
         // itself, so a lend's place is not bounded by the view this root was sent.
         const borrower = createBorrower(lending.lending, (address, length)=>
-            placeOf(/** @type {Uint8Array} */ (memory), table, 0, address, length),
+            placeOf(/** @type {Uint8Array} */ (memory), table, 0, address, length, entryBytes),
         await /** @type {Promise<import('./lending.js').BorrowerRun>} */ (run ?? Promise.reject(
             new Error('remote: a root lends to a graphics thread no run joined'))));
         /**

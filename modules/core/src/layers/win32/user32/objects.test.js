@@ -1869,4 +1869,22 @@ test('the menu bar is laid out for GetMenuItemRect, its layout stale once it cha
         'not laid out since it changed');
     memory.putU32s(OUT, [1000]);
     assert.equal(fns.GetMenuBarInfo.handler([hwnd, OBJID_MENU, 0, OUT]), 0);
+
+    // Each thing the layout was made from makes it stale: the text, the id.
+    /** @param {() => void} change @param {string} what */
+    const staleAfter = (change, what)=>{
+        assert.equal(fns.GetMenuItemRect.handler([hwnd, menu, 0, OUT]), 1);
+        memory.putU32s(OUT, [32]);
+        assert.equal(fns.GetMenuBarInfo.handler([hwnd, OBJID_MENU, 1, OUT]), 1);
+        assert.notDeepEqual([4, 8, 12, 16].map(at=>memory.u32(OUT + at)), [0, 0, 0, 0],
+            `laid out before the ${what} changed`);
+        change();
+        memory.putU32s(OUT, [32]);
+        assert.equal(fns.GetMenuBarInfo.handler([hwnd, OBJID_MENU, 1, OUT]), 1);
+        assert.deepEqual([4, 8, 12, 16].map(at=>memory.u32(OUT + at)), [0, 0, 0, 0],
+            `stale once the ${what} changed`);
+    };
+    memory.putString(TITLE, 'Edit');
+    staleAfter(()=>fns.ModifyMenuA.handler([menu, 0, MF_BYPOSITION, 2, TITLE]), 'text');
+    staleAfter(()=>fns.ModifyMenuA.handler([menu, 0, MF_BYPOSITION, 7, TITLE]), 'id');
 });

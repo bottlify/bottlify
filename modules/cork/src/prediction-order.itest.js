@@ -26,7 +26,7 @@ import { readFileSync } from 'node:fs';
 import { createCorkHost } from '../../core/src/layers/cpu/internal/cork-host.js';
 import { testAccount } from '../../core/src/layers/cpu/testing.fixture.js';
 import * as engine from './index.js';
-import { allowMemory64, ifRoom } from './testing/memory64.js';
+import { createMemory } from '@bottlify/cellar';
 
 const IMAGE_BASE = 0x401000;
 const ENTRY_VECTOR = 0x7000;
@@ -41,15 +41,23 @@ const WORKLOADS = ['vcall', 'calls8-order', 'calls8-scatter'];
  * order the call compares them.
  *
  * @param {32 | 64} bits @param {string} name @param {number} slice
- * @param {{ iterations?: number, window?: number }} [how]  `window`: a wide window's bytes
+ * @param {{ iterations?: number, space?: number }} [how]  `space`: a 64-bit space's bytes,
+ *     its frames Cellar's (cork's `spaceLayout`)
  * @returns {Promise<Map<number, number[]>>}
  */
-async function predictionOf(bits, name, slice, { iterations = ITERATIONS, window } = {}){
+async function predictionOf(bits, name, slice, { iterations = ITERATIONS, space } = {}){
     const host = createCorkHost({ memoryBudget: testAccount(),
         engine, memorySize: 16 << 20, trapPort: 0xb077, entryVector: ENTRY_VECTOR,
-        initialStack: 0x800000, cork: { clock: 'virtual', worker: false, sliceMs: Infinity },
-        ...(bits === 64 ? { bits } : {}), ...(window === undefined ? {} : { window }),
+        initialStack: 0x800000, cork: { clock: 'virtual', worker: false, sliceMs: Infinity,
+            ...space === undefined ? {} : { hashSlots: 1 << 16 } },
+        ...(bits === 64 ? { bits } : {}),
+        ...(space === undefined ? {} : { space,
+            run: await createMemory({ memory: { hot: 64 << 20 } }) }),
     });
+    if (space !== undefined)
+    {
+        host.back(0, 16 << 20);
+    }
     host.writePhysical(IMAGE_BASE, readFileSync(new URL(bits === 64
         ? `../bench/micro/images64/${name}-x64.bin` : `../bench/micro/images/${name}-x87.bin`,
     import.meta.url)));
@@ -106,21 +114,17 @@ for (const bits of /** @type {const} */ ([32, 64]))
  * callees, sampled eight times each, looked like all of them: they were
  * formed in and every other call left the region through the transfer.
  */
-for (const [bits, name, window] of /** @type {const} */ ([[32, 'calls512-order'],
+for (const [bits, name, space] of /** @type {const} */ ([[32, 'calls512-order'],
     [64, 'calls512-order'], [32, 'calls4096-order'], [64, 'calls4096-order'],
-    [64, 'calls4096-order', 2 ** 33]]))
+    [64, 'calls4096-order', 2 ** 34]]))
 {
-    test(`${name} at ${bits} bits${window ? ', a wide window' : ''}: a call spread over hundreds`
-        + ' of callees has none formed in, however the run is sliced', ifRoom(async()=>{
-        if (window)
-        {
-            allowMemory64();
-        }
+    test(`${name} at ${bits} bits${space ? ', a space past 4 GiB' : ''}: a call spread over`
+        + ' hundreds of callees has none formed in, however the run is sliced', async()=>{
         for (const slice of SLICES)
         {
-            const formed = await predictionOf(bits, name, slice, { iterations: 40, window });
+            const formed = await predictionOf(bits, name, slice, { iterations: 40, space });
             assert.deepEqual([...formed].map(([site, callees])=>
                 `${site.toString(16)}: ${callees.length} callees`), [], `slices of ${slice}`);
         }
-    }));
+    });
 }

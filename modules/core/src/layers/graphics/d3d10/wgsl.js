@@ -3047,6 +3047,39 @@ function textureType(texture){
  */
 
 /**
+ * A bind group layout's key: each entry's binding, stages, kind and every
+ * field of it, so two layouts share a key only when WebGPU would make the same.
+ *
+ * @param {BindGroupLayoutEntry[]} entries @returns {string}
+ */
+export function layoutKey(entries){
+    let key = '';
+    for (const { binding, visibility, buffer, storageTexture, texture, sampler } of entries)
+    {
+        key += `${binding}:${visibility}:`;
+        if (buffer)
+        {
+            key += `buffer,${buffer.type},${buffer.minBindingSize};`;
+        }
+        else if (storageTexture)
+        {
+            key += `storage,${storageTexture.access},${storageTexture.format},`
+                + `${storageTexture.viewDimension};`;
+        }
+        else if (texture)
+        {
+            key += `texture,${texture.sampleType},${texture.viewDimension},`
+                + `${texture.multisampled};`;
+        }
+        else
+        {
+            key += `sampler,${sampler?.type};`;
+        }
+    }
+    return key;
+}
+
+/**
  * The store and load of a view whose texels are packed in its words
  * (`PACKED_TEXELS`), by texel index (`_index`, all ones past the view): a
  * texel narrower than a word is cleared and set in its part of one, each an

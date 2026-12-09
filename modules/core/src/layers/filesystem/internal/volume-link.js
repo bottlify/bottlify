@@ -88,6 +88,23 @@ const copyOf = answer=>(Array.isArray(answer) ? answer.map(entry=>({ ...entry })
 const READS = new Set(['stat', 'list', 'size']);
 
 /**
+ * One argument of a read as a part of its key: a path's components counted,
+ * a text marked as one, anything else by its type. No name or pattern holds
+ * a NUL, so a NUL separates them.
+ *
+ * @param {unknown} value @returns {string}
+ */
+const keyPart = value=>(Array.isArray(value) ? `${value.length}\0${value.join('\0')}`
+    : typeof value === 'string' ? `=${value}` : `${typeof value}:${value}`);
+
+/**
+ * The key a read's answer is kept under.
+ *
+ * @param {string} operation @param {any[]} args
+ */
+export const answerKey = (operation, args)=>`${operation}\0${args.map(keyPart).join('\0')}`;
+
+/**
  * How much of a file one read across fetches: a program reads an archive a
  * few hundred bytes at a time, and each of those across a link costs a round
  * trip of the system's thread, many times the copy of the bytes.
@@ -152,7 +169,7 @@ function keptDrive(ask, words, index, space){
         /** @param {string} operation @param {any[]} args */
         answer(operation, args){
             const asked = current();
-            const key = `${operation}\0${JSON.stringify(args)}`;
+            const key = answerKey(operation, args);
             if (answers.has(key))
             {
                 counts.hits++;
