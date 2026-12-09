@@ -78,10 +78,6 @@
  *           memory - the engine's own parts and the translator's modules, which let
  *           their coldest go where it has no room. The limit of the tab's account
  *           (`createRunAccount`); unset, none.
- * @property {number} [machineWaitMs]  How long a process asked for while the
- *           machine's memory is full waits for another to end before it fails to
- *           start (STATUS_NO_MEMORY): ten minutes unless said; at once where no
- *           other process holds any of it.
  * @property {import('./layers/cache/account.js').RunAccounts} [memoryBudget]
  *           The run's accounts (Cellar's, `createRunAccount`), the machine's and
  *           the tab's, made from `machineMemory`, `tabMemory` and `cache.budget` and

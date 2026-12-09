@@ -116,18 +116,14 @@ function countMemories(t){
  * Runs the parent, and answers each child's exit code.
  *
  * @param {{ budget?: import('./layers/cache/account.js').RunAccounts, machineMemory?: number,
- *     cores?: number, concurrency?: 1 | 2, guestCharge?: 'length' | 'given',
- *     machineWaitMs?: number }} how
+ *     cores?: number, concurrency?: 1 | 2, guestCharge?: 'length' | 'given' }} how
  */
 async function runParent(how){
-    const { budget, machineMemory, cores = 1, concurrency = 1, guestCharge,
-        machineWaitMs = 5000 } = how;
+    const { budget, machineMemory, cores = 1, concurrency = 1, guestCharge } = how;
     const app = await createApp({
         executable: parentOf(4, 2),
         imagePath: 'C:\\App\\parent.exe',
         memorySize: MEMORY_SIZE,
-        // A child the machine has no room for fails to start after this, not ten minutes.
-        machineWaitMs,
         // The growing memory's account: a process in a space counted by its frames, not
         // its RAM's length, is `roadmap/mmu.md` B3, open with the owner.
         cpu: { cores, space: false, ...guestCharge ? { guestCharge } : {} },
@@ -150,10 +146,10 @@ async function runParent(how){
     }
 }
 
-test('without a machine\'s memory, four children at once hold past what a machine of 1.25 GiB has',
+test('with a machine of 8 GiB, four children at once hold past what a machine of 1.25 GiB has',
     { timeout: 600_000 }, async t=>{
         const made = countMemories(t);
-        const { codes } = await runParent({});
+        const { codes } = await runParent({ machineMemory: 8192 * MiB });
         assert.deepEqual(codes, new Array(8).fill(0), 'every child had its block');
         assert.ok(made() > 1280 * MiB, `${made() / MiB} MiB made and grown`);
     });
@@ -210,19 +206,17 @@ for (const guestCharge of CHARGES)
     + ` (guests counted by ${guestCharge})`,
     { timeout: 300_000 }, async()=>{
         const limit = MACHINE[guestCharge];
-        const { codes, diagnostics } = await runParent({ machineMemory: limit, guestCharge,
-            // Each child of a round waits for the one before it to end.
-            ...guestCharge === 'given' ? { machineWaitMs: 60_000 } : {} });
+        const { codes, diagnostics } = await runParent({ machineMemory: limit, guestCharge });
         assert.equal(codes.length, 8, 'every child ran');
         assert.ok(codes.some(code=>code === 1 || code === NO_MEMORY),
             `a child was told there is no memory: ${codes}`);
         if (guestCharge === 'given')
         {
             // The second round starts in the memories of the first, which the
-            // machine counts as given: kept for the children that took them,
-            // they held the room those children waited for, and none started.
-            assert.ok(codes.every(code=>code === 0 || code === 1),
-                `every child started, and had its block or was refused it: ${codes}`);
+            // machine counts as given: a child it has no room for fails to start
+            // at once (NO_MEMORY), where it once waited for a sibling to end.
+            assert.ok(codes.includes(0), `a child had its block: ${codes}`);
+            assert.ok(codes.includes(NO_MEMORY), `a child was refused its start: ${codes}`);
         }
         const cpu = diagnostics.find((/** @type {any} */ table)=>table.name === 'cpu');
         const machine = cpu?.metrics?.machineMemory;
@@ -262,7 +256,7 @@ for (const { megabytes, refused } of [
             ],
         });
         const app = await createApp({ executable: program, imagePath: 'C:\\App\\program.exe',
-            memorySize: 1024 * MiB, machineMemory: 240 * MiB, machineWaitMs: 3000,
+            memorySize: 1024 * MiB, machineMemory: 240 * MiB,
             // The growing memory's account (`runParent`), B3 open with the owner.
             cpu: { cores: 1, space: false },
             storage: { load: async()=>({ files: [{ path: 'C:\\App\\big.dll',
