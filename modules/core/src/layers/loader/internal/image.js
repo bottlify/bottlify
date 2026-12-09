@@ -278,12 +278,10 @@ function layOut(file, base, { wide = false, bits, place = hostBytes } = {}){
  */
 
 /**
- * Any range of an image as `layOut` maps it at `base`, read from its file by offset:
- * a frame backed by the file is filled with it (Cellar's `FrameSource.fill`). The
- * fixups touching the range are applied as Windows does when a page is read in; one
- * cut by its edge reads the rest of its value from the file. The range answers false
- * where the file's bytes are not here yet; the relocation directory is read and checked
- * at once, and throws where it is not here.
+ * Any range of an image as `layOut` maps it at `base`, read from its file by offset,
+ * its fixups applied as Windows applies them when a page is read in (one cut by the
+ * edge completed from the file). False where the file's bytes are not here yet; the
+ * relocations are read and checked at once.
  *
  * @param {FileReader} file @param {import('./pe.js').PeImage} image @param {number} base
  * @returns {(rva: number, out: Uint8Array) => boolean}
@@ -397,13 +395,10 @@ export function imageRanges(file, image, base){
 }
 
 /**
- * An image mapped at `base` as a range of frames backed by its file (the cpu layer's
- * `RangeSource`): each frame filled as `layOut` lays it out (`imageRanges`), 'later'
- * where the file's bytes are not here yet. A frame the program may write - one with a
- * page of a writable section, of a flat image, or past the image's end, which another
- * region may hold - is its own from its first fill; the rest are clean, filled again
- * when they come back. `read` writes the image's bytes at a guest address into a frame
- * held already.
+ * An image at `base` as frames backed by its file (the cpu layer's `RangeSource`),
+ * each filled as `layOut` lays it out. A frame the program may write - a writable
+ * section's, a flat image's, or one shared with what follows the image - is its own
+ * from its first fill; the rest are clean, filled again when they come back.
  *
  * @param {FileReader} file @param {import('./pe.js').PeImage} image @param {number} base
  */
@@ -435,8 +430,6 @@ export function imageSource(file, image, base){
             : /** @type {const} */ ('later')),
         /** @param {number} frame */
         writable: frame=>writable.has(frame),
-        /** @param {number} address @param {Uint8Array} out */
-        read: (address, out)=>range(address - base, out),
         wait: ()=>file.wait?.() === true,
     };
 }

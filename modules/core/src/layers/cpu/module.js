@@ -1315,6 +1315,23 @@ export function createCpuModule(){
                  */
                 hint: (kind, from, to)=>state.host?.hint?.(kind, from, to) ?? true,
                 /**
+                 * Backs [from, to) with a source (`CorkHost.source`): each frame filled by
+                 * it when first touched. False where the memory backs no frame by one.
+                 *
+                 * @param {number} from @param {number} to
+                 * @param {import('./internal/cork-host.js').RangeSource} source
+                 */
+                source: (from, to, source)=>state.host?.source?.(from, to, source) === true,
+                /**
+                 * A source's frames touching [from, to) made the program's own
+                 * (`CorkHost.own`).
+                 *
+                 * @param {number} from @param {number} to
+                 */
+                own: (from, to)=>{
+                    state.host?.own?.(from, to);
+                },
+                /**
                  * Bytes the guest was given -- a heap's reach, a commit, an image, a
                  * stack -- taken from the machine's memory (`machineMemory`); false
                  * where it has no room, and the allocation that asked fails.

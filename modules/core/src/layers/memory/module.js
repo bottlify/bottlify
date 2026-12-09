@@ -404,11 +404,6 @@ export function createMemoryModule(){
                  */
                 back: (from, to)=>live() && /** @type {any} */ (cpu).back(from, to) === true,
                 /**
-                 * Whether the memory backs a region by a source (`register`'s `source`):
-                 * a space backed by frames.
-                 */
-                sources: ()=>live() && /** @type {any} */ (cpu).backsByFrame?.() === true,
-                /**
                  * Makes the pages of a region backed by a source touching [from, to) the
                  * program's own (the cpu layer's `own`): an image's page made writable,
                  * kept from then on as the program's private copy.
@@ -418,7 +413,7 @@ export function createMemoryModule(){
                 own: (from, to)=>{
                     if (live())
                     {
-                        /** @type {any} */ (cpu).own?.(from, to);
+                        /** @type {any} */ (cpu).own(from, to);
                     }
                 },
                 /**
