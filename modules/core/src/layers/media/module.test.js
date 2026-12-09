@@ -32,6 +32,14 @@ test('a configured build is not instantiated until something is opened', async()
     await mediaModule.dispose();
 });
 
+test('the first open builds the decoder, once for every caller', async()=>{
+    const api = await mediaModule.create({ wasmBytes: new Uint8Array([0, 1, 2]) });
+    const opens = [api.open(new Uint8Array(1)), api.open(new Uint8Array(1))];
+    await Promise.allSettled(opens);
+    assert.equal(mediaModule.diagnostics().issues?.length, 1, 'one instantiation for both');
+    await mediaModule.dispose();
+});
+
 test('the diagnostics name every library the layer stands in for', async()=>{
     await mediaModule.create({});
     assert.deepEqual(mediaModule.diagnostics().metrics?.libraries, [],

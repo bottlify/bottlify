@@ -236,8 +236,16 @@ for (const guestCharge of CHARGES)
     });
 }
 
-test('a library the machine\'s memory has no room for fails to load, and the program goes on',
-    { timeout: 120_000 }, async()=>{
+// The program and the engine, and the run's cache beside them (its sound output's
+// table and a segment, 36 MiB), in 240 MiB: room for a 120 MiB library's span, not
+// for its image as well; none for a 300 MiB one's span, which the heap cannot give up.
+for (const { megabytes, refused } of [
+    { megabytes: 120, refused: /machine's memory has no room/ },
+    { megabytes: 300, refused: /no room/ },
+])
+{
+    test(`a library of ${megabytes} MiB the machine's memory has no room for fails to load,`
+    + ' twice alike, and the program goes on', { timeout: 120_000 }, async()=>{
         // A setup's custom action loaded a temporary DLL with the machine full:
         // the refusal was thrown, and the setup ended at -1 with its work half done.
         const program = buildExe({
@@ -246,6 +254,7 @@ test('a library the machine\'s memory has no room for fails to load, and the pro
             codeSize: 0x40,
             code: ({ iat, at })=>[
                 0x68, ...u32(at('name')), 0xff, 0x15, ...u32(iat('LoadLibraryA')),
+                0x68, ...u32(at('name')), 0xff, 0x15, ...u32(iat('LoadLibraryA')),
                 0x85, 0xc0, 0x74, 0x08, //            jz failed
                 0x6a, 0, 0xff, 0x15, ...u32(iat('ExitProcess')), //  loaded: exit 0
                 0xff, 0x15, ...u32(iat('GetLastError')), // failed:
@@ -253,28 +262,29 @@ test('a library the machine\'s memory has no room for fails to load, and the pro
             ],
         });
         const app = await createApp({ executable: program, imagePath: 'C:\\App\\program.exe',
-            // The program and the engine, and the run's cache beside them (its sound
-            // output's table and a segment, 36 MiB): room for the library's span,
-            // not for its image as well.
             memorySize: 1024 * MiB, machineMemory: 240 * MiB, machineWaitMs: 3000,
             // The growing memory's account (`runParent`), B3 open with the owner.
             cpu: { cores: 1, space: false },
             storage: { load: async()=>({ files: [{ path: 'C:\\App\\big.dll',
-                bytes: bigLibrary(120) }] }) } });
+                bytes: bigLibrary(megabytes) }] }) } });
         try
         {
             /** @type {any[]} */
             const missing = [];
-            app.on('library-missing', (/** @type {any} */ event)=>missing.push(event));
+            for (const event of ['library-missing', 'libraries-missing'])
+            {
+                app.on(event, (/** @type {any} */ said)=>missing.push(said));
+            }
             assert.equal(await app.run({ timeoutMs: 60_000 }) >>> 0, 8,
                 'LoadLibrary answered NULL with ERROR_NOT_ENOUGH_MEMORY');
-            assert.match(String(missing.at(-1)?.reason), /no room/, 'and said why');
+            assert.match(String(missing[0]?.reason), refused, 'and said why');
         }
         finally
         {
             await app.dispose();
         }
     });
+}
 
 test('a guest growing past the machine\'s memory has the run\'s cache let cold bodies go first, '
     + 'then its allocation answers NULL and the journal says a loss',

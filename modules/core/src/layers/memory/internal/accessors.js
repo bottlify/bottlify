@@ -533,11 +533,13 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
      * does, nothing made on the host: each piece read in place, within one 64 KiB
      * frame so it is one run of the RAM, and written through the write path (its
      * charge, its watch, the translator told). Overlapping ranges go from the far end.
+     * A copy onto itself is copied too: Windows' memmove reads and writes it, and
+     * faults where it is not there or not writable.
      *
      * @param {number} to @param {number} from @param {number} length
      */
     const copy = (to, from, length)=>{
-        if (length <= 0 || to === from)
+        if (length <= 0)
         {
             return;
         }

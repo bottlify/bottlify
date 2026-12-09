@@ -920,7 +920,7 @@ test('a movable library takes the first free base at or after the next one', ()=
     { base: 0x02020000 });
     assert.deepEqual(placeLibrary(
         { relocatable: true, imageBase: 0x10000000, sizeOfImage: 0x06000000 }, space),
-    { refused: 'no room' });
+    { refused: 'no room', error: 8 }, 'ERROR_NOT_ENOUGH_MEMORY, as a view with no room');
     assert.deepEqual(placeLibrary(
         { relocatable: false, imageBase: 0x03000000, sizeOfImage: 0x5000 }, space),
     { base: 0x03000000 });
