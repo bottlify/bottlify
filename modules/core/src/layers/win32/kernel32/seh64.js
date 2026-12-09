@@ -491,16 +491,6 @@ export function createSeh64(host){
     };
 
     /**
-     * EXCEPTION_POINTERS at `at`: the record and the context, each a quadword.
-     *
-     * @param {number} at @param {number} record @param {number} context
-     */
-    const setPointers = (at, record, context)=>{
-        guest.set64(at, quadOf(record));
-        guest.set64(at + 8, quadOf(context));
-    };
-
-    /**
      * The scratch below a floor: an exception record, a context, a
      * dispatcher context and an EXCEPTION_POINTERS, 16-aligned, and the stack
      * the routine handed them runs on below them.
@@ -863,7 +853,9 @@ export function createSeh64(host){
                     const scratch = scratchBelow(pass.floor);
                     writeRecord(scratch.record, pass.record);
                     writeContext(scratch.context, visit.context);
-                    setPointers(scratch.pointers, scratch.record, scratch.context);
+                    // EXCEPTION_POINTERS: the record and the context.
+                    guest.setPtr(scratch.pointers, scratch.record);
+                    guest.setPtr(scratch.pointers + 8, scratch.context);
                     answer = await host.callFunclet({
                         entry: visit.fn.imageBase + scope.handler,
                         rcx: scratch.pointers, rdx: establisher, stack: scratch.top,
@@ -1082,7 +1074,9 @@ export function createSeh64(host){
                 address: wholeAddress(what.address),
                 ...what.parameters ? { parameters: what.parameters } : {} });
             writeContext(scratch.context, faultContext);
-            setPointers(scratch.pointers, scratch.record, scratch.context);
+            // EXCEPTION_POINTERS: the record and the context.
+            guest.setPtr(scratch.pointers, scratch.record);
+            guest.setPtr(scratch.pointers + 8, scratch.context);
             const answer = await host.callFunclet({
                 entry: topLevelFilter, rcx: scratch.pointers, stack: scratch.top,
                 thread: host.currentThread(),
