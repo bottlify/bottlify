@@ -122,8 +122,8 @@ export function createCorkRuntime(env){
     /** @type {Record<number, keyof typeof untranslatedBy>} */
     const VECTOR_NAMES = { 0: 'bare', [HELD]: 'held', [PRECISION]: 'precision', [SHAPE]: 'shape',
         [RANGE]: 'range', [MADE]: 'made', [RARE]: 'rare' };
-    /** Whether the layout is a wide window's, whose blocks a run may leave between (`FAR`). */
-    const wide = layout.window !== undefined;
+    /** Whether the layout is a space's past 4 GiB, whose blocks a run may leave between (`FAR`). */
+    const wide = layout.space !== undefined;
     /** @type {import('../../../core/src/layers/cpu/engine.js').ExitRecord} */
     const exit = { retired: 0, kind: 'untranslated', vector: 0, staleAt: 0, staleSize: 0 };
     let profileResetAt = import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling
@@ -187,11 +187,10 @@ export function createCorkRuntime(env){
             // unless this run ends in the fault it was left for.
             const leftHeld = heldAt >= 0 && counts.codeStores === heldStores ? heldAt : -1;
             heldAt = -1;
-            if (layout.far !== undefined && rt.loose
-                && view().getUint32(layout.regs + 4 * 8 + 4, true) !== 0)
+            if (wide && rt.loose && view().getUint32(layout.regs + 4 * 8 + 4, true) !== 0)
             {
-                // A stack past 4 GiB in far chunks (`FAR`): moved there by the host or
-                // the interpreter, or by translated code, which left at once.
+                // A stack past 4 GiB in a space: moved there by the host or the
+                // interpreter, or by translated code, which left at once.
                 stackCodeSeen('stackFar');
             }
             const code = enterRegion(fn, label, budget, view(), layout, rangeParam) >>> 0;
@@ -201,11 +200,11 @@ export function createCorkRuntime(env){
             const left = KINDS[code & 0xff] ?? 'untranslated';
             // An untranslated exit's vector past every other is a far exit's (`FAR`), kept
             // where a store into code made it `stale`; a fault's vector is its own. Only a
-            // wide window has one.
+            // space past 4 GiB has one.
             const far = wide && code >>> 8 >= FAR && (left === 'untranslated' || left === 'stale');
             if (far)
             {
-                // Left for another code block of a wide window: the high half
+                // Left for another code block of a space: the high half
                 // the region's RIP could not say is the vector's (`FAR`).
                 view().setUint32(layout.eip + 4, (code >>> 8) - FAR, true);
                 if (layout.previousIp >= 0)

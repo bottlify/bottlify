@@ -26,15 +26,17 @@
  * Over a 64-bit layout it is the same source built with LONG defined
  * (`interp-wasm64.bytes.js`): long mode's tier, whose reference is `ir64.js`
  * and which leaves what it does not run to `interp64.js` the same way, RIP at
- * the instruction. Over a wide window (`ramMemory`) it is that build with the
- * guest's RAM as its second memory (`interp-wasm-wide.bytes.js`): an address
- * is a quadword whole, and code is known to the hash, the counts and the ring
+ * the instruction. Over a space past 4 GiB (`spaceLayout`) it is that build with
+ * SPACE defined (`interp-wasm-space.bytes.js`): an address is a quadword whole,
+ * its frame found by it, and code is known to the hash, the counts and the ring
  * by its offset in the code block, as the translator knows it.
  */
 
 import { MODULE_BASE64 } from './interp-wasm.bytes.js';
 import { MODULE_BASE64 as MODULE_BASE64_LONG } from './interp-wasm64.bytes.js';
-import { MODULE_BASE64 as MODULE_BASE64_WIDE } from './interp-wasm-wide.bytes.js';
+import { MODULE_BASE64 as MODULE_BASE64_SPACE } from './interp-wasm-space.bytes.js';
+import { MODULE_BASE64 as MODULE_BASE64_M64 } from './interp-wasm-m64.bytes.js';
+import { MODULE_BASE64 as MODULE_BASE64_SPACE_M64 } from './interp-wasm-space-m64.bytes.js';
 import { eflagsOf } from './emit/flags.js';
 import { Tables, codeRangesAt, mmuAt, pageFlagsAt } from './runtime/layout.js';
 import { withSharedMemoryImport } from './wasm/shared-import.js';
@@ -87,11 +89,13 @@ const HOST_MATH = Object.freeze({
 const stretch = { work: 0 };
 
 /** The builds, by name. */
-const BUILDS = { 32: MODULE_BASE64, 64: MODULE_BASE64_LONG, wide: MODULE_BASE64_WIDE };
+const BUILDS = { 32: MODULE_BASE64, 64: MODULE_BASE64_LONG, space: MODULE_BASE64_SPACE,
+    // A memory64's (MEMORY64, wasm64): its places i64.
+    '32m64': MODULE_BASE64_M64, spaceM64: MODULE_BASE64_SPACE_M64 };
 
 /**
  * The modules compiled so far, each once a process: by build (32-bit code's,
- * long mode's, a wide window's) and by whether its memory imports are declared shared.
+ * long mode's, a space's past 4 GiB) and by whether its memory imports are declared shared.
  *
  * @type {Map<string, WebAssembly.Module>}
  */
@@ -126,34 +130,35 @@ function wasmModule(shared, build){
 /**
  * The tier over one memory, or null for a layout it cannot run over: one
  * without an `fs` base, or a memory without room for its areas. A 64-bit
- * layout (`bits` 64) gets long mode's build, one over a wide window the build
- * whose second memory is `ram`.
+ * layout (`bits` 64) gets long mode's build, one over a space past 4 GiB its
+ * SPACE build.
  *
- * @param {{ memory: WebAssembly.Memory, ram?: WebAssembly.Memory,
+ * @param {{ memory: WebAssembly.Memory,
  *     layout: import('../../core/src/layers/cpu/engine.js').StateLayout,
  *     area: number, statics: number, hotThreshold: number, trapPort?: number,
  *     parkBase: number, precise?: boolean, atomic?: boolean, lowHash?: number }} options
- *     ram: a wide window's guest RAM (the layout's `ramMemory`), shared as `memory` is;
  *     area: where the tier's `WASM_INTERPRETER_AREA` bytes lie; statics: where the
  *     instance's `WASM_INTERPRETER_STATICS` bytes, its data and stack, lie; parkBase: the
  *     park loop's address, whose jumps the ring leaves out; precise: the engine's `precise`,
  *     the x87 bookkeeping games do not read kept as the JavaScript interpreter keeps it;
  *     atomic: the engine's `atomic`, every locked instruction left to the JavaScript tier;
- *     lowHash: over a wide window whose code block is past 4 GiB, the entry hash of the
- *     runtime for the block below it (`wideLayout`), whose code is then counted and entered
+ *     lowHash: over a space whose code block is past 4 GiB, the entry hash of the
+ *     runtime for the block below it (`spaceLayout`), whose code is then counted and entered
  *     too
  * @returns {WasmInterpreter | null}
  */
-export function createWasmInterpreter({ memory, ram, layout, area, statics, hotThreshold,
+export function createWasmInterpreter({ memory, layout, area, statics, hotThreshold,
     trapPort, parkBase, precise = false, atomic = false, lowHash = 0 })
 {
     const long = layout.bits === 64;
-    const wide = layout.ramMemory !== undefined;
-    if (wide !== (ram !== undefined))
-    {
-        throw new Error('cork: the interpreter tier takes a RAM memory with a wide window, and'
-            + ' only with one');
-    }
+    const wide = layout.space !== undefined;
+    // A memory64's build, every place it is handed an i64 (`up` in the source).
+    const m64 = layout.address === 'i64';
+    /** @param {number} at */
+    const place = at=>(m64 ? BigInt(at) : at);
+    /** @param {number} at @param {boolean} [mutable] */
+    const pointer = (at, mutable = false)=>new WebAssembly.Global(
+        { value: m64 ? 'i64' : 'i32', mutable }, place(at));
     if (layout.fsBase < 0
         || area + WASM_INTERPRETER_AREA > memory.buffer.byteLength
         || statics + WASM_INTERPRETER_STATICS > memory.buffer.byteLength)
@@ -179,39 +184,42 @@ export function createWasmInterpreter({ memory, ram, layout, area, statics, hotT
         const shared = typeof SharedArrayBuffer === 'function'
             && memory.buffer instanceof SharedArrayBuffer;
         const exports = /** @type {any} */ (new WebAssembly.Instance(wasmModule(shared,
-            wide ? 'wide' : long ? 64 : 32), {
+            wide ? m64 ? 'spaceM64' : 'space' : long ? 64 : m64 ? '32m64' : 32), {
             env: {
-                memory, ...(wide ? { ram } : {}), ...HOST_MATH,
-                __memory_base: new WebAssembly.Global({ value: 'i32', mutable: false }, statics),
-                __stack_pointer: new WebAssembly.Global({ value: 'i32', mutable: true },
-                    statics + WASM_INTERPRETER_STATICS),
-                __table_base: new WebAssembly.Global({ value: 'i32', mutable: false }, 0),
-                __indirect_function_table: new WebAssembly.Table({ initial: 0,
-                    element: 'anyfunc' }),
+                memory, ...HOST_MATH,
+                __memory_base: pointer(statics),
+                __stack_pointer: pointer(statics + WASM_INTERPRETER_STATICS, true),
+                __table_base: pointer(0),
+                // A wasm64 build's table is a table64, as its memory is.
+                __indirect_function_table: new WebAssembly.Table(/** @type {any} */ ({
+                    initial: m64 ? 0n : 0, element: 'anyfunc',
+                    ...m64 ? { address: 'i64' } : {} })),
             },
         }).exports);
         exports.__wasm_apply_data_relocs?.();
-        exports.configure(layout.ramBase, pageFlagsAt(layout),
-            codeRangesAt(layout), layout.tables + Tables.HASH, layout.hashShift ?? 16,
-            layout.regs, layout.eip, layout.eflags, layout.fsBase, area, HOT_SLOTS, hotThreshold,
+        exports.configure(place(layout.ramBase), place(pageFlagsAt(layout)),
+            place(codeRangesAt(layout)), place(layout.tables + Tables.HASH),
+            layout.hashShift ?? 16, place(layout.regs), place(layout.eip), place(layout.eflags),
+            place(layout.fsBase), place(area), HOT_SLOTS, hotThreshold,
             // No port a byte or a word can name: every `out` is left to the JavaScript tier.
-            trapPort ?? 0x10000, parkBase >>> 0, mmuAt(layout));
+            trapPort ?? 0x10000, parkBase >>> 0, place(mmuAt(layout)));
         if (long)
         {
-            exports.configureLong(layout.gsBase);
+            exports.configureLong(place(layout.gsBase));
         }
         if (wide)
         {
-            exports.configureWide(/** @type {number} */ (layout.window) / 4096,
+            exports.configureSpace(/** @type {number} */ (layout.space) / 4096,
                 (layout.codeBase ?? 0) / 2 ** 32);
-            exports.configureLowHash(lowHash);
+            exports.configureLowHash(place(lowHash));
             ({ exitHigh } = exports);
         }
-        exports.configureFloat(layout.x87, layout.x87Top, layout.x87Empty, layout.x87Control,
-            layout.x87Status, precise ? 1 : 0, layout.xmm, layout.mxcsr);
-        exports.configureEntry(layout.counter);
+        exports.configureFloat(place(layout.x87), place(layout.x87Top), place(layout.x87Empty),
+            place(layout.x87Control), place(layout.x87Status), precise ? 1 : 0, place(layout.xmm),
+            place(layout.mxcsr));
+        exports.configureEntry(place(layout.counter));
         // Zero is no place: the block's first word is a register, never the marks.
-        exports.configureExact(layout.x87Exact ?? 0);
+        exports.configureExact(place(layout.x87Exact ?? 0));
         exports.configureAtomic(atomic ? 1 : 0);
         ({ retired, relaxedReads, exitValue, exitSize, enter } = exports);
         run = /** @type {(budget: number) => number} */ (exports.run);
@@ -228,7 +236,7 @@ export function createWasmInterpreter({ memory, ram, layout, area, statics, hotT
         },
         retired: ()=>retired(),
         relaxedReads: ()=>relaxedReads(),
-        // A store's address in a wide window is a quadword, its high half beside the value.
+        // A store's address in a space is a quadword, its high half beside the value.
         exitValue: ()=>(exitValue() >>> 0) + exitHigh() * 2 ** 32,
         exitSize: ()=>exitSize(),
         entry(){

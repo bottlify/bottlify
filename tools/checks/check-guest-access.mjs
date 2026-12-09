@@ -29,6 +29,10 @@
  * until `--write` writes the smaller count, so what a migration took out
  * cannot come back unseen.
  *
+ * An empty baseline matched by nothing found says nothing once the tree is not
+ * where the check looks or the port is called otherwise: it fails when it sees
+ * fewer port calls (`guest.u32(`, `guest.setBytes(`) than FLOOR.
+ *
  *     node tools/checks/check-guest-access.mjs [--write] [--list]
  *
  * `--list` prints every occurrence the baseline holds, by file.
@@ -91,6 +95,22 @@ function bodyOf(code, end, depth){
     }
     return code.slice(end, at + 1);
 }
+
+/** A call of the port's own (`system/port.js`) on the name every layer holds it by. */
+const PORT_CALL = /(?<![\w$])guest\s*\.\s*(?:[iu](?:8|16|32|64)|f(?:32|64)|f32s|i?ptr|set(?:8|16|32|64|F32|F64|Ptr|Iptr|Bytes)|set32s|snapshot|view|fill|copy|load32|compareExchange32)\s*\(/g;
+
+/**
+ * The least port calls the layers hold while the check still reads them:
+ * 8808 on 2026-12-09.
+ */
+export const FLOOR = 8000;
+
+/**
+ * How many port calls one file's text makes.
+ *
+ * @param {string} text
+ */
+export const portCalls = text=>blank(text).match(PORT_CALL)?.length ?? 0;
 
 /** The two reads that answer a copy already. */
 const READ = /(?<![\w$])(?:readMemory|readBytes)\s*\(/g;
@@ -193,24 +213,28 @@ const sources = dir=>readdirSync(dir).flatMap(name=>{
 });
 
 /**
- * The tree's occurrences, by file under layers/, files with none left out.
+ * The tree's occurrences, by file under layers/, files with none left out,
+ * and the port calls it makes.
  *
  * @param {string} [root]
- * @returns {Record<string, Record<string, number>>}
+ * @returns {{ files: Record<string, Record<string, number>>, calls: number }}
  */
 export function scan(root = LAYERS){
     /** @type {Record<string, Record<string, number>>} */
     const files = {};
+    let calls = 0;
     for (const path of sources(root).sort())
     {
-        const found = occurrences(readFileSync(path, 'utf8'));
+        const text = readFileSync(path, 'utf8');
+        calls += portCalls(text);
+        const found = occurrences(text);
         if (Object.keys(found).length > 0)
         {
             files[relative(root, path).split('\\').join('/')] = Object.fromEntries(
                 Object.entries(found).sort(([a], [b])=>(a < b ? -1 : 1)));
         }
     }
-    return files;
+    return { files, calls };
 }
 
 /**
@@ -247,6 +271,27 @@ export function compare(now, baseline){
     return { added, stale };
 }
 
+/**
+ * What fails a scan against the baseline: what `compare` finds, and a tree
+ * with fewer port calls than FLOOR, which the check does not read.
+ *
+ * @param {{ files: Record<string, Record<string, number>>, calls: number }} now
+ * @param {Record<string, Record<string, number>>} baseline
+ * @returns {string[]}
+ */
+export function problems({ files, calls }, baseline){
+    const { added, stale } = compare(files, baseline);
+    return [
+        ...added.length > 0 ? ['guest access: guest memory read or written past the port'
+            + ' (system/port.js, memory.port, host.guest):\n  ' + added.join('\n  ')] : [],
+        ...stale.length > 0 ? ['guest access: fewer than the baseline holds; shrink it'
+            + ' (node tools/checks/check-guest-access.mjs --write):\n  ' + stale.join('\n  ')]
+            : [],
+        ...calls < FLOOR ? [`guest access: ${calls} port calls, fewer than ${FLOOR}:`
+            + ' the tree is not where the check looks, or the port is called otherwise'] : [],
+    ];
+}
+
 /** @param {Record<string, Record<string, number>>} files */
 const total = files=>Object.values(files)
     .reduce((sum, keys)=>sum + Object.values(keys).reduce((a, b)=>a + b, 0), 0);
@@ -260,33 +305,25 @@ if (isMain(import.meta.url))
             about: 'Local guest memory accessors, string helpers and reads copied again in'
                 + ' the layers today (check-guest-access.mjs). Only shrinks: move a file onto'
                 + ' the memory port (memory.port, host.guest), then --write.',
-            files: now,
+            files: now.files,
         }, null, 1)}\n`);
-        console.log(`guest access: baseline written, ${total(now)} occurrences`);
+        console.log(`guest access: baseline written, ${total(now.files)} occurrences`);
         process.exit(0);
     }
     const baseline = JSON.parse(readFileSync(BASELINE, 'utf8')).files;
     if (process.argv.includes('--list'))
     {
-        for (const [file, keys] of Object.entries(now))
+        for (const [file, keys] of Object.entries(now.files))
         {
             console.log(`${file}: ${Object.entries(keys).map(([k, n])=>`${k} ${n}`).join(', ')}`);
         }
     }
-    const { added, stale } = compare(now, baseline);
-    if (added.length > 0)
+    const found = problems(now, baseline);
+    if (found.length > 0)
     {
-        console.error('guest access: guest memory read or written past the port'
-            + ' (system/port.js, memory.port, host.guest):\n  ' + added.join('\n  '));
-    }
-    if (stale.length > 0)
-    {
-        console.error('guest access: fewer than the baseline holds; shrink it'
-            + ' (node tools/checks/check-guest-access.mjs --write):\n  ' + stale.join('\n  '));
-    }
-    if (added.length + stale.length > 0)
-    {
+        console.error(found.join('\n'));
         process.exit(1);
     }
-    console.log(`guest access: ${total(now)} occurrences, none past the baseline`);
+    console.log(`guest access: ${total(now.files)} occurrences, none past the baseline,`
+        + ` ${now.calls} port calls`);
 }

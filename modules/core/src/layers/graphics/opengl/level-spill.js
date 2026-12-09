@@ -17,9 +17,6 @@
  * level's own to write, let go of once nothing reads them.
  */
 
-/** What lets go of a level's bytes taken back once nothing reads them. */
-const TAKEN_HELD = new FinalizationRegistry((/** @type {() => void} */ release)=>release());
-
 /**
  * A kind of a level's bytes: `bytesOf` names the bytes a value holds and
  * `made` makes the value again from them; `names` the key a level's bytes
@@ -72,7 +69,7 @@ export function createLevelSpill({ store, kinds, holds }){
         }
         const length = store.lengthOf(key);
         const held = holds('gl/level', length);
-        TAKEN_HELD.register(held.bytes, held.release);
+        held.until(held.bytes);
         store.with(key, bytes=>held.bytes.set(bytes));
         store.drop(key);
         const value = kind.made(held.bytes, format);

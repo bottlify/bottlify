@@ -59,14 +59,14 @@ const letter = at=>String.fromCharCode(65 + at);
  * An arm: a build's cork host and translator, the settings the browser needs of
  * the translator (`withoutFaultingTailCalls`), which never change what the
  * guest computes, and what to do after each iteration (a JavaScriptCore
- * thread's nudge to collect). `window` is the GiB of a wide window its 64-bit
- * workloads run over (cork's memory64 layout), none for the 4 GiB layout; `far`
- * gives them the table of far chunks (reservations past 4 GiB).
+ * thread's nudge to collect). `space` is the GiB of a space its 64-bit workloads
+ * run in (cork's `spaceLayout`, Cellar's frames of `run`, a run's memory every host
+ * of the arm takes its pages from), none for the 4 GiB layout.
  * `createRunAccount` is the tree's run account, which every host of a tree
  * that has one is made in.
  * @typedef {{ createCorkHost: (options: any) => any, createRunAccount?: (sizes?: any) => any,
  *     engine: any, label?: string,
- *     cork?: Record<string, any>, tick?: () => void, window?: number, far?: boolean }} Arm
+ *     cork?: Record<string, any>, tick?: () => void, space?: number, run?: object }} Arm
  * @typedef {{ name: string, bits: 32 | 64, image: Uint8Array }} Workload
  * @typedef {{ retired: number, eax: string, regions: number,
  *     mechanisms: Record<string, number> }} Work
@@ -84,8 +84,7 @@ function hostOf(arm, workload, profile){
         engine: arm.engine, memorySize: 16 << 20, trapPort: 0xb077, entryVector: ENTRY_VECTOR,
         initialStack: 0x800000, stack: [0x700000, 0x810000],
         ...workload.bits === 64 ? { bits: 64 } : {},
-        ...workload.bits === 64 && arm.window ? { window: arm.window * 2 ** 30 } : {},
-        ...workload.bits === 64 && arm.far ? { far: true } : {},
+        ...workload.bits === 64 && arm.space ? { space: arm.space * 2 ** 30, run: arm.run } : {},
         // The wasm interpreter from the first instruction: its start is the
         // process's, which a page or a second host would otherwise move.
         // Translation on this thread: the virtual clock means it, and a build
@@ -94,6 +93,11 @@ function hostOf(arm, workload, profile){
         cork: { ...arm.cork, clock: 'virtual', worker: false, wasmInterpreterAfter: 0,
             ...profile ? { blockProfile: true } : {} },
     });
+    if (workload.bits === 64 && arm.space)
+    {
+        // A space's frames are given as a kernel gives them: the RAM the workload has.
+        host.back(0, 16 << 20);
+    }
     host.writePhysical(IMAGE_BASE, workload.image);
     const vector = new Uint8Array(4);
     new DataView(vector.buffer).setUint32(0, IMAGE_BASE, true);
@@ -167,11 +171,11 @@ export function quantile(values, at){
 
 /**
  * Whether the arm's ways between regions on the workload are its own: a layout of
- * its own (a wide window, far chunks) or no predicted callees.
+ * its own (a space past 4 GiB) or no predicted callees.
  * @param {Arm} arm @param {Workload} workload
  */
 const waysApart = (arm, workload)=>arm.cork?.callTargets === false
-    || (workload.bits === 64 && ((arm.window ?? 0) > 0 || arm.far === true));
+    || (workload.bits === 64 && (arm.space ?? 0) > 0);
 
 /** @param {Work} a @param {Work} b */
 export const sameWork = (a, b)=>JSON.stringify(a) === JSON.stringify(b);

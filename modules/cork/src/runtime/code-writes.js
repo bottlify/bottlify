@@ -389,7 +389,7 @@ export function createCodeWrites(state){
      */
     const storeIntoBlock = (address, size, own = true)=>{
         const offset = address - codeBase;
-        // A 4 GiB window's code is all of it; a wide window's block only its own.
+        // A 4 GiB space's code is all of it; a larger space's block only its own.
         if (layout.codeBase === undefined || (offset > -size && offset < 2 ** 32))
         {
             storedInto(offset, size, own);

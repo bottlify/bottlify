@@ -605,7 +605,9 @@ export async function readWholeFile(filesystem, blocks, path, piece = WHOLE_READ
  * placed as a movable one is, nothing fixed up, as Windows' loader moves an
  * image whose relocation directory is merely absent. A library that can move and finds
  * the modules' space full is put wherever `claim` finds room, as Windows puts
- * one in any free span.
+ * one in any free span. With no span anywhere - the space full, or the machine's
+ * memory too full for the heap to give one up - the load fails with
+ * ERROR_NOT_ENOUGH_MEMORY, as Windows fails an image view it cannot place or commit.
  *
  * @param {{ relocatable: boolean, imageBase: number, sizeOfImage: number,
  *     relocsStripped?: boolean }} image
@@ -617,7 +619,8 @@ export async function readWholeFile(filesystem, blocks, path, piece = WHOLE_READ
  *        answers what already holds part of a span, if anything; `claim` takes
  *        a span outside the space -- at a base, or anywhere for null -- and
  *        answers where, or zero when there is none.
- * @returns {{ base: number } | { refused: string }}
+ * @returns {{ base: number } | { refused: string, error: number }}  `error` is
+ *     LoadLibrary's.
  */
 export function placeLibrary(image, { next, floor, limit, holder, claim }){
     if (!image.relocatable)
@@ -630,7 +633,8 @@ export function placeLibrary(image, { next, floor, limit, holder, claim }){
         }
         if (image.relocsStripped !== false)
         {
-            return { refused: `no relocations, and 0x${base.toString(16)} is not free` };
+            return { refused: `no relocations, and 0x${base.toString(16)} is not free`,
+                error: ERROR_MOD_NOT_FOUND };
         }
     }
     // On a 64 KiB granule, as Windows maps every image: the CLR refuses a
@@ -646,7 +650,8 @@ export function placeLibrary(image, { next, floor, limit, holder, claim }){
     if (base + image.sizeOfImage > limit)
     {
         const anywhere = claim?.(null, image.sizeOfImage) ?? 0;
-        return anywhere === 0 ? { refused: 'no room' } : { base: anywhere };
+        return anywhere === 0 ? { refused: 'no room', error: ERROR_NOT_ENOUGH_MEMORY }
+            : { base: anywhere };
     }
     return { base };
 }

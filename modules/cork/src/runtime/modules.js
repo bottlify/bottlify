@@ -33,7 +33,7 @@ import { sharedModulesOf } from './shared-modules.js';
  */
 export function createModules(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { baseGlobals, clock, imports, layout, leaveOut, memory, ram, resumable,
+    const { baseGlobals, clock, imports, layout, leaveOut, memory, resumable,
         settings, sharedMemory, sharesStore, table
     } = /** @type {import('./state.js').Base} */ (state);
     const { MISSES_CAP, counts, refused } = rt;
@@ -47,7 +47,7 @@ export function createModules(state){
             const module = new WebAssembly.Module(
                 /** @type {Uint8Array<ArrayBuffer>} */ (buildHelpersModule(layout, sharedMemory)));
             helperInstance = new WebAssembly.Instance(module,
-                { env: { memory, ...ram === undefined ? {} : { ram } } }).exports;
+                { env: { memory } }).exports;
         }
         return /** @type {any} */ (helperInstance);
     };
@@ -410,7 +410,7 @@ export function createModules(state){
             }
             const instance = new WebAssembly.Instance(compiled, {
                 env: {
-                    memory, ...ram === undefined ? {} : { ram }, trap: imports.trap,
+                    memory, trap: imports.trap,
                     rdtsc: imports.rdtsc ?? (()=>0),
                     ...mathImports(), ...helperImports(), ...(table ? { table } : {}),
                     ...baseGlobals,

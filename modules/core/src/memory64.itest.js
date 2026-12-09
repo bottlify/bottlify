@@ -7,21 +7,17 @@
 /**
  * How much memory a 64-bit process is given, through `createApp`
  * (`test/fixtures/src/big64.c` commits 64 MiB at a time until it is refused and
- * says how many it had): a `memorySize` of 4 GiB gives a program its 4 GiB
- * layout nearly whole, every block below 4 GiB; one of 8 GiB a wide window whose RAM is
- * the window, its space below 4 GiB given first and then its RAM past it, nearly
- * the whole window, around an image linked there. Under a machine's memory
+ * says how many it had): its RAM nearly whole in its space, around an image linked
+ * past 4 GiB too; outside a space (`cpu.space` false) a `memorySize` of 4 GiB gives
+ * its 4 GiB layout nearly whole, every block below 4 GiB. Under a machine's memory
  * (`machineMemory`, the run's account) a commit past it is refused, a null and
  * not a fault, the run never holding more than the machine has - in the 4 GiB
- * layout and over a wide window alike. A wide window is 8 GiB long whatever the
- * program takes of it: it is counted by what the program was given even where a
- * guest's memory counts by its length.
+ * layout and in a space alike.
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { allowMemory64 } from '../../cork/src/testing/memory64.js';
 import { createApp } from './app.js';
 import { fixedPastFourGiB } from './fixed-base.fixture.js';
 
@@ -37,7 +33,6 @@ const STEP = 64 * MiB;
  *     machine: any, guest: any }>}
  */
 async function run(options, wide = false){
-    allowMemory64();
     const bytes = new Uint8Array(await readFile(
         new URL('../test/fixtures/big64.exe', import.meta.url)));
     const app = await createApp({ executable: wide ? fixedPastFourGiB(bytes) : bytes,
@@ -69,9 +64,20 @@ const right = (lines, high = false)=>assert.deepEqual(
     [...high ? ['ok   a line written from past 4 GiB'] : [], 'ok   every byte read back'],
     lines.join('\n'));
 
-test('a 64-bit process with a memorySize of 4 GiB is given its 4 GiB layout',
+test('a 64-bit process with a memorySize of 4 GiB is given its RAM in its space',
     { timeout: 300000 }, async()=>{
-        const { code, pages, high, lines, guest } = await run({ memorySize: 4 * GiB });
+        const { code, pages, lines, guest } = await run({ memorySize: 4 * GiB });
+        right(lines, true);
+        assert.equal(code, 0);
+        assert.equal(guest.ceiling, 4 * GiB);
+        // All but the images, the stacks and the process's tables.
+        assert.ok(pages * STEP >= 3.5 * GiB, `${pages} blocks`);
+    });
+
+test('a 64-bit process not in a space with a memorySize of 4 GiB is given its 4 GiB layout',
+    { timeout: 300000 }, async()=>{
+        const { code, pages, high, lines, guest } = await run({ memorySize: 4 * GiB,
+            cpu: { space: false } });
         right(lines);
         assert.equal(code, 0);
         assert.equal(high, 0, 'every block below 4 GiB');
@@ -81,28 +87,24 @@ test('a 64-bit process with a memorySize of 4 GiB is given its 4 GiB layout',
         assert.ok(pages * STEP >= 3 * GiB && pages * STEP < 4 * GiB, `${pages} blocks`);
     });
 
-test('a relocatable 64-bit process given more than 4 GiB runs over a wide window whose RAM is'
-    + ' the window, its last 64 KiB apart', { timeout: 300000 }, async()=>{
-    const { code, pages, high, lines, guest } = await run({ memorySize: 8 * GiB });
-    right(lines, true);
-    assert.equal(code, 0);
-    assert.equal(guest.ceiling, 8 * GiB - 4096, 'the window');
-    assert.equal(guest.held, 8 * GiB - 65536);
-    // Below 4 GiB first, then the window's RAM past it: nearly the whole window.
-    assert.ok(high > 0 && pages - high >= 3.5 * GiB / STEP, `${pages} blocks, ${high} high`);
-    assert.ok(pages * STEP >= 7.5 * GiB, `${pages} blocks`);
-});
+test('a 64-bit process whose image lies past 4 GiB is given its RAM nearly whole in its space',
+    { timeout: 300000 }, async()=>{
+        const { code, pages, lines, guest } = await run({ memorySize: 2 * GiB }, true);
+        right(lines);
+        assert.equal(code, 0);
+        assert.equal(guest.ceiling, 2 * GiB);
+        // All but the images, the stacks and the process's tables.
+        assert.ok(pages * STEP >= 1.75 * GiB, `${pages} blocks`);
+    });
 
-test('a 64-bit process whose image lies past 4 GiB is given its wide window nearly whole,'
-    + ' around its image', { timeout: 300000 }, async()=>{
-    const { code, pages, high, lines } = await run({ memorySize: 8 * GiB }, true);
-    right(lines, true);
-    assert.equal(code, 0);
-    // All but the libraries, the stacks, the image's low dword span, the
-    // image and the top the system keeps.
-    assert.ok(high > 0 && pages - high >= 3.5 * GiB / STEP, `${pages} blocks, ${high} high`);
-    assert.ok(pages * STEP >= 7.25 * GiB, `${pages} blocks`);
-});
+test('a 64-bit process whose image lies past 4 GiB is given a RAM of 4 GiB in its space',
+    { timeout: 300000 }, async()=>{
+        const { code, pages, lines, guest } = await run({ memorySize: 4 * GiB }, true);
+        right(lines, true);
+        assert.equal(code, 0);
+        assert.equal(guest.ceiling, 4 * GiB);
+        assert.ok(pages * STEP >= 3.5 * GiB, `${pages} blocks`);
+    });
 
 /** A machine with room for less than the program asks: 1.5 GiB. */
 const MACHINE = 1536 * MiB;
@@ -111,10 +113,12 @@ for (const wide of [false, true])
     for (const guestCharge of /** @type {const} */ (['given', 'length']))
     {
         test(`a commit past the machine's memory is refused, not a fault, ${wide
-            ? 'over a wide window' : 'in the 4 GiB layout'} (guests counted by ${guestCharge})`,
-        { timeout: 300000 }, async()=>{
+            ? 'in a space, its image past 4 GiB' : 'in the 4 GiB layout'} (guests counted by`
+            + ` ${guestCharge})`, { timeout: 300000 }, async()=>{
             const { code, pages, heap, lines, machine, guest } = await run({
-                memorySize: 4 * GiB, machineMemory: MACHINE, cpu: { guestCharge } }, wide);
+                memorySize: (wide ? 2 : 4) * GiB, machineMemory: MACHINE,
+                cpu: { guestCharge, ...wide ? {} : { space: false } } },
+            wide);
             right(lines);
             assert.equal(code, 0);
             assert.ok(machine && machine.limit === MACHINE, JSON.stringify(machine));
@@ -123,12 +127,26 @@ for (const wide of [false, true])
             assert.ok((pages + heap) * STEP < MACHINE, `${pages} + ${heap} blocks`);
             // The program had most of the machine: nothing refused it early.
             assert.ok(pages * STEP >= MACHINE / 2, `${pages} blocks`);
-            if (wide)
-            {
-                // The window's length is no charge: what the program took is.
-                assert.ok(guest.held > MACHINE, JSON.stringify(guest));
-                assert.ok(machine.kinds.guest.bytes >= pages * STEP, JSON.stringify(machine));
-            }
+            // What the program took is charged, its frames no more than the machine has
+            // (`given`: what the run's memory holds is the run's, its cache's and rings too).
+            assert.ok(machine.kinds.guest.bytes >= pages * STEP, JSON.stringify(machine));
+            assert.ok(!wide || guest.given <= MACHINE, JSON.stringify(guest));
         });
     }
+}
+
+// Last: a run's memory past 4 GiB is reserved whole, and a host that commits it (Windows)
+// may hold it past the test's end, before it is collected.
+for (const wide of [false, true])
+{
+    test(`a 64-bit process given more than 4 GiB is given its RAM past 4 GiB too, in a memory64${
+        wide ? ', its image past 4 GiB' : ''}`, { timeout: 300000 }, async()=>{
+        const { code, pages, high, lines, guest } = await run({ memorySize: 8 * GiB }, wide);
+        right(lines, true);
+        assert.equal(code, 0);
+        assert.equal(guest.ceiling, 8 * GiB);
+        // Below 4 GiB first, then past it: nearly the whole RAM.
+        assert.ok(high > 0 && pages - high >= 3.5 * GiB / STEP, `${pages} blocks, ${high} high`);
+        assert.ok(pages * STEP >= 7.5 * GiB, `${pages} blocks`);
+    });
 }

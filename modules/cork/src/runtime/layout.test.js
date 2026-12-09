@@ -4,12 +4,12 @@
  * See LICENSE for details
  */
 
-/** Long mode's windows: 4 GiB in one memory, 8 and 16 GiB with RAM in a memory64 of its own. */
+/** Long mode's spaces: 4 GiB, and 8 to 64 GiB through the frame table (`spaceLayout`). */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ownLayout, pagesFor, pageFlagsAt, codeRangesAt,
-    executorLayout, sharedLayout, stateBlockSize, windowBits,
+    executorLayout, sharedLayout, stateBlockSize, spaceBits, mmuAt, mmuBytes, nullFrameOf,
     PAGE, LOW_STATE, tablesSize } from './layout.js';
 
 const GiB = 2 ** 30;
@@ -34,49 +34,63 @@ test('a state page where the host puts it: every state field from it, the tables
     assert.notEqual(layout.id, low.id, 'a translation for one is no translation for the other');
     assert.throws(()=>ownLayout({ ramSize, ramBase: 0, stateAt: PAGE + 8 }), /not a page/);
     assert.throws(()=>ownLayout({ ramSize, stateAt }), /RAM is at 0/);
-    assert.throws(()=>ownLayout({ ramSize, ramBase: 0, bits: 64, stateAt }), /32-bit/);
+    assert.throws(()=>ownLayout({ ramSize, ramBase: 0, bits: 64, stateAt }), /a space's/);
     assert.throws(()=>ownLayout({ ramSize, ramBase: 0, tablesAt: PAGE * 32, ramFloor: 1 << 27,
         stateAt }), /does not grow/);
 });
 
-test('4 GiB stays the one-memory layout it was', ()=>{
+test('4 GiB stays the layout it was', ()=>{
     const layout = ownLayout({ ramSize: GiB, ramBase: 0, bits: 64 });
-    assert.equal(layout.window, undefined);
-    assert.equal(layout.ramMemory, undefined);
+    assert.equal(layout.space, undefined);
     assert.equal(layout.tables, GiB);
-    assert.equal(windowBits(layout), 32);
+    assert.equal(spaceBits(layout), 32);
+    assert.equal(mmuBytes(layout), 1 << 18);
 });
 
-for (const window of [8 * GiB, 16 * GiB])
+for (const space of [8 * GiB, 64 * GiB])
 {
-    test(`a ${window / GiB} GiB window: RAM in memory 1, state and tables in memory 0`, ()=>{
-        const layout = ownLayout({ ramSize: window - 4096, ramBase: 0, bits: 64, window });
+    test(`a ${space / GiB} GiB space: its flags, granules and frame table sized for it`, ()=>{
+        const layout = ownLayout({ ramSize: GiB, ramBase: 0, bits: 64, space });
         const long = ownLayout({ ramSize: GiB, ramBase: 0, bits: 64 });
-        assert.equal(layout.ramMemory, 1);
         assert.equal(layout.ramBase, 0);
-        assert.equal(layout.window, window);
-        assert.equal(windowBits(layout), Math.log2(window));
+        assert.equal(layout.space, space);
+        assert.equal(spaceBits(layout), Math.log2(space));
         assert.equal(layout.regs, LOW_STATE, 'the state block where the long layout has it');
         for (const field of ['eip', 'eflags', 'xmm', 'fsBase', 'gsBase', 'flagRecord', 'nanFirst'])
         {
             assert.equal(/** @type {any} */ (layout)[field], /** @type {any} */ (long)[field], field);
         }
         assert.equal(pageFlagsAt(layout), PAGE);
-        assert.equal(codeRangesAt(layout), PAGE + window / 4096, 'a flag byte per page');
-        assert.equal(layout.staleSpan, PAGE + window / 4096 * 3, 'two granule bytes per page');
-        assert.equal(layout.tables, layout.staleSpan + PAGE);
-        assert.equal(pagesFor(layout, tablesSize(layout)),
-            Math.ceil((layout.tables + tablesSize(layout)) / PAGE), 'memory 0 holds no RAM');
+        assert.equal(codeRangesAt(layout), PAGE + space / 4096, 'a flag byte per page');
+        assert.equal(layout.staleSpan, PAGE + space / 4096 * 3, 'two granule bytes per page');
+        assert.equal(mmuAt(layout), layout.staleSpan + PAGE, 'past the stale span\'s page');
+        assert.equal(mmuBytes(layout), space / 2 ** 14, 'a dword per 64 KiB frame');
+        assert.equal(nullFrameOf(layout), mmuAt(layout) + mmuBytes(layout), 'past the table');
+        assert.equal(layout.tables, nullFrameOf(layout) + PAGE, 'past the null frame');
         assert.equal(sharedLayout(layout).pageFlags, PAGE, 'the process\'s flags shared');
         assert.notEqual(layout.id, ownLayout({ ramSize: GiB, ramBase: 0, bits: 64,
-            window: window === 8 * GiB ? 16 * GiB : 8 * GiB }).id);
+            space: space === 8 * GiB ? 16 * GiB : 8 * GiB }).id);
     });
 }
 
-test('a wide window is long mode\'s, of 8 or 16 GiB, its last page never RAM', ()=>{
-    assert.throws(()=>ownLayout({ ramSize: GiB, window: 8 * GiB }), /long mode's 4, 8 or 16/);
-    assert.throws(()=>ownLayout({ ramSize: GiB, bits: 64, window: 12 * GiB }), /4, 8 or 16/);
-    assert.throws(()=>ownLayout({ ramSize: 8 * GiB, ramBase: 0, bits: 64, window: 8 * GiB }),
+test('a space\'s range from its state page: every table in it, placed from there', ()=>{
+    const stateAt = 64 * PAGE;
+    const layout = ownLayout({ ramSize: GiB, ramBase: 0, bits: 64, space: 16 * GiB, stateAt });
+    const low = ownLayout({ ramSize: GiB, ramBase: 0, bits: 64, space: 16 * GiB });
+    assert.equal(layout.regs, stateAt);
+    assert.equal(layout.place, stateAt);
+    for (const field of ['pageFlags', 'codeRanges', 'staleSpan', 'mmu', 'tables'])
+    {
+        assert.equal(/** @type {any} */ (layout)[field] - stateAt, /** @type {any} */ (low)[field],
+            field);
+    }
+});
+
+test('a space is long mode\'s, a power of two from 8 to 64 GiB', ()=>{
+    assert.throws(()=>ownLayout({ ramSize: GiB, space: 8 * GiB }), /4 GiB to 64 GiB/);
+    assert.throws(()=>ownLayout({ ramSize: GiB, bits: 64, space: 12 * GiB }), /4 GiB to 64 GiB/);
+    assert.throws(()=>ownLayout({ ramSize: GiB, bits: 64, space: 128 * GiB }), /4 GiB to 64 GiB/);
+    assert.throws(()=>ownLayout({ ramSize: 16 * GiB, ramBase: 0, bits: 64, space: 8 * GiB }),
         RangeError);
 });
 

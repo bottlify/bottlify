@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Body, EMPTY, ModuleBuilder, RANGE_IMPORT, ValType, leb128s32, leb128s64,
     leb128u } from './encoder.js';
-import { allowMemory64, ifRoom } from '../testing/memory64.js';
+import { ifRoom } from '../testing/memory64.js';
 import { features, memory64 } from './features.js';
 
 /**
@@ -496,7 +496,6 @@ test('atomic read-modify-writes on a shared memory answer the old value at every
 });
 
 test('a second memory, memory64, read and written past 4 GiB beside the first', ifRoom(()=>{
-    allowMemory64();
     const state = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
     const ram = memory64(2 ** 33, true);
     const high = 2 ** 32 + 0x1230;
@@ -515,97 +514,40 @@ test('a second memory, memory64, read and written past 4 GiB beside the first', 
     assert.equal(new DataView(ram.buffer).getUint32(high + 4, true), 0xc0ffef);
 }));
 
-test('a guest access in a wide window: the i32 address widened by the high local', ifRoom(()=>{
-    allowMemory64();
-    const ram = memory64(2 ** 33);
-    const at = 2 ** 32 + 0x5000;
-    new DataView(ram.buffer).setUint32(at, 0x1234567, true);
+test('a guest access in a space past 4 GiB: its frame found by the whole address', ()=>{
+    // RAM from 0; the table at 0x10000, a dword a frame of an 8 GiB space; the frame of
+    // 4 GiB + 0x30000 at 0x20000 (a delta of the low half: -0x10000), the one 4 GiB below
+    // it unmapped. Each access's i32 is the whole address's low half (`Body.space`).
+    const memory = new WebAssembly.Memory({ initial: 10 });
+    const view = new DataView(memory.buffer);
+    const table = 0x10000;
+    const whole = 2 ** 32 + 0x30008;
+    view.setUint32(table + Math.floor(whole / 0x10000) * 4, -0x10000 >>> 0, true);
+    view.setUint32(table + 3 * 4, 0x40001, true);
+    view.setUint32(0x20008, 0xaabbccdd, true);
     const m = new ModuleBuilder();
-    m.importMemory('env', 'state', { min: 1 });
-    m.importMemory('env', 'ram', { min: 2 ** 17, max: 2 ** 17, index64: true });
+    m.importMemory('env', 'memory', { min: 1 });
     const type = m.type({ params: [ValType.i32, ValType.i64], results: [ValType.i32] });
-    // ram[a + 4] = ram[a] + 1 (i32); ram[a + 16] as v128 = ram[a] as v128; answers ram[a]
-    const b = new Body();
-    b.guest = { memory: 1, whole: 1, scratch: t=>(t === ValType.i32 ? 2 : 3) };
-    b.localGet(0).localGet(0).load('i32', { guest: true }).i32const(1).op(0x6a)
+    const body = new Body();
+    body.frames = { at: table, base: 0, address: ()=>2, scratch: ()=>3, armed: -1 };
+    // An 8 GiB space's 2^17 entries, as a byte offset's mask.
+    body.space = { whole: 1, frameMask: (2 ** 17 - 1) * 4, low: false };
+    // [a] + 1 into [a + 4]; answers [a]
+    body.localGet(0).localGet(0).load('i32', { guest: true }).i32const(1).op(0x6a)
         .store('i32', { offset: 4, guest: true })
-        .localGet(0).localGet(0).loadV128({ guest: true }).storeV128({ offset: 16, guest: true })
         .localGet(0).load('i32', { guest: true });
-    m.function(type, [ValType.i32, ValType.v128], b.toBytes(), { exportAs: 'f' });
-    const state = new WebAssembly.Memory({ initial: 1 });
-    const { f } = /** @type {any} */ (instantiate(m, { env: { state, ram } }));
-    assert.equal(f(at % 2 ** 32, 2n ** 32n), 0x1234567);
-    const view = new DataView(ram.buffer);
-    assert.equal(view.getUint32(at + 4, true), 0x1234568);
-    assert.equal(view.getUint32(at + 20, true), 0x1234568, 'the vector went past 4 GiB too');
-    assert.equal(new Body().load('i32', { guest: true }).length, 3,
-        'a 4 GiB window\'s guest access is a plain one');
-}));
-
-test('a wide window\'s lane and zero-extending accesses: as they are where the engine reads them, '
-    + 'else their scalar forms, the same bytes either way', ifRoom(()=>{
-    allowMemory64();
-    const ram = memory64(2 ** 33);
-    const at = 2 ** 32 + 0x7000;
-    const source = Uint8Array.from({ length: 16 }, (_, i)=>0xa0 + i);
-    // movss's load, movsd's, pinsrd's lane load and pextrq's lane store, past 4 GiB.
-    const forms = [[92, 2], [93, 3], [86, 2], [91, 3]];
-    /** @param {boolean} lanes */
-    const built = lanes=>{
-        const m = new ModuleBuilder();
-        m.importMemory('env', 'state', { min: 1 });
-        m.importMemory('env', 'ram', { min: 2 ** 17, max: 2 ** 17, index64: true });
-        const type = m.type({ params: [ValType.i32, ValType.i64], results: [] });
-        const b = new Body();
-        b.guest = { memory: 1, whole: 1, lanes,
-            scratch: t=>(t === ValType.v128 ? 2 : t === ValType.i32 ? 3 : 4) };
-        for (const [index, [opcode, align]] of forms.entries())
-        {
-            const lane = opcode === 92 || opcode === 93 ? undefined : 0;
-            const store = opcode === 91;
-            if (!store)
-            {
-                b.i32const(index * 16);
-            }
-            b.localGet(0);
-            if (lane !== undefined)
-            {
-                b.v128const(store ? source : new Array(16).fill(0x55));
-            }
-            b.simdMem(opcode, { align, offset: store ? 32 : 0, lane, guest: true });
-            if (!store)
-            {
-                b.storeV128();
-            }
-        }
-        m.function(type, [ValType.v128, ValType.i32, ValType.i64], b.toBytes(), { exportAs: 'f' });
-        return /** @type {any} */ (instantiate(m, { env: { state, ram } })).f;
-    };
-    const state = new WebAssembly.Memory({ initial: 1 });
-    const answers = [];
-    const view = new Uint8Array(ram.buffer);
-    for (const lanes of [true, false])
-    {
-        view.set(source, at);
-        view.fill(0, at + 32, at + 48);
-        new Uint8Array(state.buffer).fill(0);
-        built(lanes)(at % 2 ** 32, BigInt(at - at % 2 ** 32));
-        answers.push([...new Uint8Array(state.buffer, 0, 48), ...view.subarray(at + 32, at + 48)]);
-    }
-    const lane = (/** @type {number} */ size, /** @type {number} */ rest)=>[
-        ...source.subarray(0, size), ...new Array(16 - size).fill(rest)];
-    assert.deepEqual(answers[0], [...lane(4, 0), ...lane(8, 0), ...lane(4, 0x55),
-        ...lane(8, 0)], 'as they are');
-    assert.deepEqual(answers[1], answers[0], 'the scalar forms');
-    /** A movss load's wasm bytes, @param {boolean} lanes */
-    const movss = lanes=>{
-        const b = new Body();
-        b.guest = { memory: 1, whole: 1, scratch: ()=>2, lanes };
-        return b.localGet(0).simdMem(92, { align: 2, offset: 0, guest: true }).length;
-    };
-    assert.ok(movss(true) < movss(false) - 16, `the access alone: ${movss(true)} bytes`
-        + ` against ${movss(false)}`);
-}));
+    m.function(type, [ValType.i32, ValType.i32], body.toBytes(), { exportAs: 'f' });
+    const { f } = /** @type {any} */ (instantiate(m, { env: { memory } }));
+    assert.equal(f(whole % 2 ** 32, BigInt(whole)) >>> 0, 0xaabbccdd);
+    assert.equal(view.getUint32(0x2000c, true), 0xaabbccde, 'written where the frame lies');
+    const narrow = new Body();
+    narrow.frames = { at: table, base: 0, address: ()=>2, scratch: ()=>3, armed: -1 };
+    const wide = new Body();
+    wide.frames = narrow.frames;
+    wide.space = body.space;
+    assert.ok(narrow.i32const(0).frameSlot().length < wide.i32const(0).frameSlot().length,
+        'a 4 GiB space\'s index is its address\'s alone');
+});
 
 test('a guest access goes through the frame table by its address and its displacement', ()=>{
     // RAM from 0x10000; the table at 0 (a dword per 64 KiB frame); the frame
@@ -674,3 +616,94 @@ test('a body reading the range\'s place goes only into a module that imports it 
     assert.throws(()=>m.function(type, [], new Body().i32const({ place: 4 })), /RANGE_GLOBAL/);
     assert.doesNotThrow(()=>m.function(type, [], new Body().i32const(4)), 'nor any other body');
 });
+
+/** A memory64 of 8 GiB with nothing of a body's but `memory`, and the body's scratch locals. */
+const WIDE = 2 ** 33;
+
+test('in a memory64 an address the code made is widened, from the range where it is placed',
+    ifRoom(()=>{
+        const memory = memory64(WIDE);
+        const view = new DataView(memory.buffer);
+        // The range past 4 GiB: [range + 8] read, [range + 16] = it + 1, a byte stored at an
+        // absolute address by a body not placed, and an atomic add there.
+        const range = 2 ** 32 + 0x30000;
+        view.setUint32(range + 8, 41, true);
+        const m = new ModuleBuilder();
+        m.importMemory('env', 'memory', { min: WIDE / 65536, index64: true });
+        m.importGlobal(RANGE_IMPORT.module, RANGE_IMPORT.field, ValType.i64, false);
+        const type = m.type({ params: [], results: [ValType.i32] });
+        const placed = new Body();
+        placed.memory64 = { ranged: true, scratch: held=>(held === ValType.i32 ? 0 : 1) };
+        placed.i32const({ place: 16 }).i32const(0).load('i32', { offset: { place: 8 } })
+            .i32const(1).op(0x6a).store('i32')
+            .i32const({ place: 24 }).i32const(5).atomic('add_i32')
+            .drop().i32const(0).load('i32', { offset: { place: 16 } });
+        m.exportFunction('placed', m.function(type, [ValType.i32, ValType.i64], placed));
+        const plain = new Body();
+        plain.memory64 = { ranged: false, scratch: ()=>0 };
+        plain.i32const(0x1000).i32const(0xab).store('i32_8', { offset: 2 ** 32 + 0x20 })
+            .i32const(0);
+        m.exportFunction('plain', m.function(type, [ValType.i32], plain));
+        const { placed: runPlaced, plain: runPlain } = /** @type {any} */ (instantiate(m, {
+            env: { memory, [RANGE_IMPORT.field]: new WebAssembly.Global({ value: 'i64',
+                mutable: false }, BigInt(range)) } }));
+        assert.equal(runPlaced(), 42);
+        assert.equal(view.getUint32(range + 24, true), 5, 'the atomic at its place');
+        runPlain();
+        assert.equal(view.getUint8(2 ** 32 + 0x1020), 0xab, 'an absolute offset past 4 GiB');
+    }));
+
+test('in a memory64 a guest access adds its frame\'s 8-byte delta, a 32-bit address and a'
+    + ' space\'s whole one alike', ifRoom(()=>{
+    const memory = memory64(WIDE);
+    const view = new DataView(memory.buffer);
+    const table = 0x10000;
+    // 32-bit: address 0x50008's frame at 6 GiB. Space: 4 GiB + 0x30008's at 5 GiB.
+    const low = 0x50008;
+    const whole = 2 ** 32 + 0x30008;
+    const entry = (/** @type {number} */ address, /** @type {number} */ place)=>view
+        .setBigInt64(table + Math.floor(address / 0x10000) * 8,
+            BigInt(place - address + address % 0x10000), true);
+    entry(low, 6 * 2 ** 30);
+    entry(whole, 5 * 2 ** 30);
+    view.setUint32(6 * 2 ** 30 + 8, 0x11223344, true);
+    view.setUint32(5 * 2 ** 30 + 8, 0xaabbccdd, true);
+    const m = new ModuleBuilder();
+    m.importMemory('env', 'memory', { min: WIDE / 65536, index64: true });
+    const type = m.type({ params: [ValType.i32, ValType.i64], results: [ValType.i32] });
+    for (const [name, space] of /** @type {const} */ ([['narrow', false], ['wide', true]]))
+    {
+        const body = new Body();
+        body.frames = { at: table, base: 0, address: ()=>2, scratch: ()=>3, armed: -1 };
+        body.memory64 = { ranged: false, scratch: ()=>3 };
+        body.space = space ? { whole: 1, frameMask: (2 ** 17 - 1) * 8, low: false } : null;
+        // [a] + 1 into [a + 4]; answers [a]
+        body.localGet(0).localGet(0).load('i32', { guest: true }).i32const(1).op(0x6a)
+            .store('i32', { offset: 4, guest: true })
+            .localGet(0).load('i32', { guest: true });
+        m.exportFunction(name, m.function(type, [ValType.i32, ValType.i32], body));
+    }
+    const { narrow, wide } = /** @type {any} */ (instantiate(m, { env: { memory } }));
+    assert.equal(narrow(low, 0n) >>> 0, 0x11223344);
+    assert.equal(view.getUint32(6 * 2 ** 30 + 12, true), 0x11223345, 'where its frame lies');
+    assert.equal(wide(whole % 2 ** 32, BigInt(whole)) >>> 0, 0xaabbccdd);
+    assert.equal(view.getUint32(5 * 2 ** 30 + 12, true), 0xaabbccde, 'where its frame lies');
+}));
+
+test('in a memory64 a bulk copy and fill take places and a widened length', ifRoom(()=>{
+    const memory = memory64(WIDE);
+    const bytes = new Uint8Array(memory.buffer);
+    const from = 5 * 2 ** 30;
+    const to = 6 * 2 ** 30 + 3;
+    bytes.set([1, 2, 3, 4], from);
+    const m = new ModuleBuilder();
+    m.importMemory('env', 'memory', { min: WIDE / 65536, index64: true });
+    const type = m.type({ params: [ValType.i64, ValType.i64], results: [] });
+    const body = new Body();
+    body.memory64 = { ranged: false, scratch: ()=>2 };
+    body.localGet(0).localGet(1).i32const(4).memoryCopy()
+        .localGet(0).i64const(4n).byte(0x7c).i32const(9).i32const(2).memoryFill();
+    m.exportFunction('f', m.function(type, [], body));
+    /** @type {any} */ (instantiate(m, { env: { memory } })).f(BigInt(to), BigInt(from));
+    assert.deepEqual([...bytes.subarray(to, to + 6)], [1, 2, 3, 4, 9, 9]);
+}));

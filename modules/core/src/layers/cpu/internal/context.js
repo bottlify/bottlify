@@ -43,7 +43,7 @@
  * `eip` RIP whole: a restore writes the registers into the low halves and
  * leaves the upper ones as the block has them, so a resume that moves the stack
  * pointer or the accumulator keeps every quadword the thread holds; RIP is
- * written whole, as a wide window's image runs past 4 GiB.
+ * written whole, as an image in a space runs past 4 GiB.
  */
 
 /**
@@ -100,7 +100,7 @@ export function captureBlockContext(host, into){
     {
         context.reg32[index] = words[registers + index * stride];
     }
-    // RIP whole in long mode: a wide window's image runs past 4 GiB.
+    // RIP whole in long mode: an image in a space runs past 4 GiB.
     context.eip = layout.bits === 64 ? Number(view.getBigUint64(layout.eip, true))
         : view.getUint32(layout.eip, true) >>> 0;
     if (layout.bits === 64)

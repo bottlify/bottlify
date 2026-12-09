@@ -13,7 +13,11 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { blank, compare, occurrences } from './check-guest-access.mjs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { FLOOR, blank, compare, occurrences, portCalls, problems, scan }
+    from './check-guest-access.mjs';
 
 test('a local accessor or string helper is counted however it is defined', ()=>{
     const code = [
@@ -121,4 +125,34 @@ test('a count above the baseline is new, one below it a baseline to shrink', ()=
         stale: ['a.js: copy readMemory().slice() (0, the baseline 1)',
             'gone.js: string wide (0, the baseline 1)'],
     });
+});
+
+test('the port\'s own calls are counted; another object\'s, a comment\'s or a string\'s are not',
+    ()=>{
+        const code = [
+            'host.guest.set32(at, guest.u32(from)); guest . setBytes(at, bytes);',
+            'const s = guest.cstr(at); memory.u32(at); myguest.u32(at);',
+            "// guest.u32(at)\nconst said = 'guest.view(at, 4)';",
+        ].join('\n');
+        assert.equal(portCalls(code), 3);
+    });
+
+test('a tree with nothing the check reads fails, an empty baseline matched or not', ()=>{
+    const root = mkdtempSync(join(tmpdir(), 'guest-access-'));
+    try
+    {
+        mkdirSync(join(root, 'a'));
+        writeFileSync(join(root, 'a', 'b.js'), 'export const sum = (a, b)=>a + b;\n');
+        for (const tree of [scan(root), scan(join(root, 'a'))])
+        {
+            assert.equal(tree.calls, 0);
+            const [floor] = problems(tree, {});
+            assert.match(floor ?? '', /0 port calls, fewer than \d+/);
+        }
+        assert.deepEqual(problems({ files: {}, calls: FLOOR }, {}), [], 'at the floor it passes');
+    }
+    finally
+    {
+        rmSync(root, { recursive: true, force: true });
+    }
 });

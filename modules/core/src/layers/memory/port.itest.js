@@ -248,8 +248,31 @@ function model(){
         setBytes: write,
         /** @param {number} at @param {number} value @param {number} length */
         fill: (at, value, length)=>write(at, new Array(length).fill(value & 0xff)),
-        /** @param {number} to @param {number} from @param {number} length */
-        copy: (to, from, length)=>write(to, read(from, length)),
+        /**
+         * As memmove: a piece within a 64 KiB frame of the source at a time, from the
+         * far end where the destination lies above the source within it; the pieces
+         * before a fault stay written.
+         *
+         * @param {number} to @param {number} from @param {number} length
+         */
+        copy: (to, from, length)=>{
+            /** @type {[number, number][]} */
+            const pieces = [];
+            for (let done = 0; done < length;)
+            {
+                const piece = Math.min(length - done, 0x10000 - (from + done) % 0x10000);
+                pieces.push([done, piece]);
+                done += piece;
+            }
+            if (to > from && to < from + length)
+            {
+                pieces.reverse();
+            }
+            for (const [done, piece] of pieces)
+            {
+                write(to + done, read(from + done, piece));
+            }
+        },
     };
 }
 
@@ -351,8 +374,19 @@ for (const width of /** @type {(4 | 8)[]} */ ([4, 8]))
                 assert.deepEqual(got, want, label);
                 if (seed % 2 === 0)
                 {
-                    const first = op === 'copy' ? args[1] : at;
-                    assert.equal(told[0]?.split(' ')[1], String(first), `${label}: told ${told}`);
+                    // A copy onto a destination above its source within it reads from
+                    // the far end first, as Windows' memmove copies down: its first
+                    // access ends where the source does.
+                    const [, from, size] = told[0]?.split(' ').map(Number) ?? [];
+                    const source = op === 'copy' ? Number(args[1]) : at;
+                    if (op === 'copy' && at > source && at < source + length)
+                    {
+                        assert.equal(from + size, source + length, `${label}: told ${told}`);
+                    }
+                    else
+                    {
+                        assert.equal(from, source, `${label}: told ${told}`);
+                    }
                     const writes = told.filter(one=>!one.startsWith('read'));
                     for (let index = 0; index < writes.length; index += 2)
                     {
@@ -365,7 +399,7 @@ for (const width of /** @type {(4 | 8)[]} */ ([4, 8]))
                         }
                     }
                 }
-                // What a write left, a faulting one most of all: nothing of it, as the processor.
+                // What a write left, a faulting one most of all: what the model left.
                 for (let byte = at; byte < (writing ? at + 32 : at); byte++)
                 {
                     assert.equal(answer(()=>port.u8(byte)), answer(()=>reference.u8(byte)),

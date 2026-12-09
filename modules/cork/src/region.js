@@ -1074,7 +1074,7 @@ export function formShared(){
  *     coldReach: how far a conditional branch of a callee formed in may reach and still
  *     be followed, a farther one a way out to cold code (`coldBranch`; 0: every one followed);
  *     slotHelpers: whether a long-mode call through an import slot to a function the
- *     dictionary knows is formed as it (not in a wide window, whose addresses the check of the
+ *     dictionary knows is formed as it (not in a space past 4 GiB, whose addresses the check of the
  *     slot does not take);
  *     mode: the decoder's (`MODE_64` for long-mode code: no address past the 4 GiB
  *     window is translatable, and only a 64-bit runtime helper is formed); translates: whether the

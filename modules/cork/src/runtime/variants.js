@@ -253,9 +253,6 @@ export function createVariants(state){
         }
     };
 
-    // With far chunks (`FAR`) a window held at its test is most often one past 4 GiB,
-    // which only each access's own test takes to its frame: formed again at once.
-    const heldOwn = layout.far === undefined ? HELD_OWN : 1;
     /**
      * A region left to the host on purpose (`HELD`): a window of its accesses would
      * fault, or a store of it would land in code. The window is tested where the first
@@ -273,7 +270,7 @@ export function createVariants(state){
         const going = [...byPage.get(eip >>> 12) ?? []].filter(record=>record.ownWindows !== true
             && !ownKeys.has(keyOf(record.entry, record.entryTop))
             && spansHold(record.spans, eip)
-            && (record.heldMisses = (record.heldMisses ?? 0) + 1) >= heldOwn);
+            && (record.heldMisses = (record.heldMisses ?? 0) + 1) >= HELD_OWN);
         for (const record of going)
         {
             ownKeys.add(keyOf(record.entry, record.entryTop));

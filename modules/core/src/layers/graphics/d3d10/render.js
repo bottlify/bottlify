@@ -573,14 +573,6 @@ const DEPTH_FLOAT_SHADER = [
 ].join('\n');
 
 /**
- * What lets go of a resource's held bytes once its backing is collected
- * (`backingOf`): one for every renderer, since a registry collected with the
- * renderer that made it - a device the program let go of with its
- * resources - would call back for none of them.
- */
-const HELD_BYTES = new FinalizationRegistry((/** @type {() => void} */ release)=>release());
-
-/**
  * @param {RenderServices} services
  */
 export function createRenderer(services){
@@ -650,7 +642,7 @@ export function createRenderer(services){
      * not at the program's last reference, which a view, a share's other
      * device, a copy or a read-back in flight outlive, and only the collector
      * knows when the last of those went; the owner's going (the root, the
-     * process) takes back what is still held before then (`HELD_BYTES`).
+     * process) takes back what is still held before then (`Held.until`).
      */
     const holds = services.holds;
     if (!holds)
@@ -1150,7 +1142,7 @@ export function createRenderer(services){
             // since the guest's were, so a map writes them there first.
             hostNewer: false,
         };
-        HELD_BYTES.register(backing, held.release);
+        held.until(backing);
         if (!backend)
         {
             backings.set(resource, backing);

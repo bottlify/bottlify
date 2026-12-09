@@ -74,8 +74,7 @@ self.onmessage = async(/** @type {MessageEvent} */ event)=>{
             arms.push({ createCorkHost: module.createCorkHost,
                 createRunAccount: module.createRunAccount, engine: module.engine,
                 label: arm.name, tick: nudge === null ? undefined : nudge.poke,
-                cork: arm.callTargets === false ? { ...cork, callTargets: false } : cork,
-                window: arm.window, far: arm.far });
+                cork: arm.callTargets === false ? { ...cork, callTargets: false } : cork });
         }
         const record = await recordOf();
         const workloads = [];

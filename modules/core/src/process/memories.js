@@ -187,11 +187,10 @@ export function processMemories(deps){
      * built: its memory and the grows of its start (its first heap block, the
      * engine's own tables and routines) draw on it, so a start never finds the
      * machine full half way, and what is left is given back once it is built
-     * (`releaseCredit`). A process asked for while the machine is full waits for
-     * others to end, up to `MACHINE_WAIT_MS`; past that it is built on what the
-     * machine has, and a start that cannot finish is the child failing.
+     * (`releaseCredit`). A process asked for while the machine is full fails at
+     * once (`MACHINE_MEMORY`), as CreateProcess does at the commit limit.
      *
-     * Before it waits, the memories of gone processes go to make room: the
+     * Before it fails, the memories of gone processes go to make room: the
      * ones kept for the next process, then the run's cache's cold bodies
      * (`room`), then the one this process took - it is
      * built in a memory of its own instead. Kept, they held the room the
@@ -216,8 +215,6 @@ export function processMemories(deps){
             ? Math.max(0, START_BYTES - (start.reused?.memory.buffer.byteLength ?? 0))
             : PROCESS_TABLES_BYTES) + START_SLACK_BYTES;
         const fits = ()=>view.fits(wantedNow()) && tab.fits(PROCESS_ENGINE_BYTES);
-        // Again at every look while it waits: a process that ends meanwhile
-        // leaves its memory kept for the next, which holds the room it gave back.
         const makeRoom = ()=>{
             while (!fits() && spareMemories.length > 0)
             {
@@ -234,19 +231,13 @@ export function processMemories(deps){
                 start.reused = null;
             }
         };
-        const waitMs = options.machineWaitMs ?? MACHINE_WAIT_MS;
-        const until = Date.now() + waitMs;
         makeRoom();
-        while (!(fits() && tab.take(PROCESS_ENGINE_BYTES, 'engine')))
+        if (!(fits() && tab.take(PROCESS_ENGINE_BYTES, 'engine')))
         {
-            makeRoom();
-            if (Date.now() >= until)
-            {
-                throw Object.assign(new Error(`the ${view.fits(wantedNow()) ? 'tab' : 'machine'}'s`
-                    + ` memory had no room for the process for ${waitMs / 1000} s`),
-                { code: 'MACHINE_MEMORY' });
-            }
-            await new Promise(resolve=>setTimeout(resolve, 50));
+            const { limit, used } = machineMemory.figures();
+            throw Object.assign(new Error(`the ${view.fits(wantedNow()) ? 'tab' : 'machine'}'s`
+                + ` memory (${limit} bytes, ${used} held by the run) has no room for a process`
+                + ` of ${wantedNow()} bytes`), { code: 'MACHINE_MEMORY' });
         }
         const wanted = wantedNow();
         if (!view.take(wanted, 'guest'))
@@ -334,6 +325,3 @@ const PROCESS_ENGINE_BYTES = 32 << 20;
  * process's first executor, past its RAM, which its start takes (`areaBytes`).
  */
 const PROCESS_TABLES_BYTES = 64 << 20;
-
-/** How long a process asked for while the machine's memory is full waits for room. */
-const MACHINE_WAIT_MS = 600_000;

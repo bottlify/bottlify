@@ -18,8 +18,8 @@
  * what the lending is told.
  */
 
-import { FRAME_CHECK, IN_PLACE, LendTimedOut, createLendingMemory, deltaOf, lendingBytes,
-    openBorrower, openLender, placeOf as placeInTable, viewReaching }
+import { FRAME_CHECK, IN_PLACE, LendTimedOut, createLendingMemory, frameBits, frameDelta,
+    lendingBytes, openBorrower, openLender, placeOf as placeInTable, viewReaching }
     from '@bottlify/cellar';
 
 /** How many lends may be outstanding at once; one more is copied as before. */
@@ -45,24 +45,34 @@ export const LEND_LEAST = 64 << 10;
  * FRAME_CHECK - not mapped, closed, out, trimmed - is never an address to hand on.
  *
  * @param {Uint8Array} memory @param {number} frames @param {number} base
- * @param {number} address @param {number} length
+ * @param {number} address @param {number} length @param {number} [entryBytes]  the table's
+ *     entries, a memory64's 8 (Cellar's `entryBytes`)
  */
-export function placeOf(memory, frames, base, address, length){
+export function placeOf(memory, frames, base, address, length, entryBytes = 4){
     return frames < 0 ? address - base
-        : placeIn(new Int32Array(memory.buffer, frames, 0x10000), base, address, length);
+        : placeIn(tableAt(memory.buffer, frames, entryBytes), base, address, length);
 }
+
+/**
+ * A 4 GiB space's frame table at `frames` of `buffer`, its entries `entryBytes` each.
+ *
+ * @param {ArrayBufferLike} buffer @param {number} frames @param {number} entryBytes
+ * @returns {Int32Array | BigInt64Array}
+ */
+const tableAt = (buffer, frames, entryBytes)=>(entryBytes === 8
+    ? new BigInt64Array(buffer, frames, 0x10000) : new Int32Array(buffer, frames, 0x10000));
 
 /**
  * `placeOf` by the frame table itself.
  *
- * @param {Int32Array} table @param {number} base @param {number} address @param {number} length
+ * @param {Int32Array | BigInt64Array} table @param {number} base @param {number} address
+ * @param {number} length
  */
 function placeIn(table, base, address, length){
-    const delta = deltaOf(Atomics.load(table, address >>> 16));
+    const delta = frameDelta(table, address >>> 16);
     for (let frame = (address >>> 16) + 1; frame <= (address + length - 1) >>> 16; frame++)
     {
-        const entry = Atomics.load(table, frame);
-        if ((entry & FRAME_CHECK) !== 0 || deltaOf(entry) !== delta)
+        if ((frameBits(table, frame) & FRAME_CHECK) !== 0 || frameDelta(table, frame) !== delta)
         {
             return -1;
         }
@@ -114,17 +124,18 @@ export const placeLending = run=>createLendingMemory({ memory: run.memory,
  *     no frame table; with one, the table says where a range lies
  * @param {number} [options.base]    the guest address of the RAM's first byte
  * @param {number} [options.frames]  the frame table's place in the memory (`placeOf`)
+ * @param {number} [options.entryBytes]  its entries' bytes, a memory64's 8
  * @param {number} [options.least]   the smallest allocation lent (`LEND_LEAST`)
  * @param {(detail: string) => void} options.lost  a read that did not end in time:
  *     the program writes over bytes the played side has not read
  * @returns {Lender}
  */
 export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base = 0, frames = -1,
-    least = LEND_LEAST, lost })
+    entryBytes = 4, least = LEND_LEAST, lost })
 {
     const lender = openLender(lending, { base: 0 }, { identity });
     // The table lies below anything the memory grows by: a view made once reaches it.
-    const table = frames < 0 ? null : new Int32Array(lending.memory.buffer, frames, 0x10000);
+    const table = frames < 0 ? null : tableAt(lending.memory.buffer, frames, entryBytes);
     let unsent = false;
     /** A claim's wait past its limit said as a loss; anything else thrown on. @param {unknown} e */
     const timedOut = e=>{
@@ -176,13 +187,15 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             let safe = true;
             for (let at = address; at < end;)
             {
-                const delta = deltaOf(Atomics.load(table, at >>> 16));
+                const delta = frameDelta(table, at >>> 16);
                 let next = Math.min(end, ((at >>> 16) + 1) * 65536);
-                while (next < end && deltaOf(Atomics.load(table, next >>> 16)) === delta)
+                while (next < end && frameDelta(table, next >>> 16) === delta)
                 {
                     next = Math.min(end, next + 65536);
                 }
-                safe = claimPlace(ramAt + (at + delta) % 2 ** 32 - base, next - at) && safe;
+                // A 4-byte entry's delta is mod 2^32, an 8-byte one's whole.
+                const place = entryBytes === 8 ? at + delta : (at + delta) % 2 ** 32;
+                safe = claimPlace(ramAt + place - base, next - at) && safe;
                 at = next;
             }
             return safe;

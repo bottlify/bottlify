@@ -17,7 +17,7 @@ import { CORK_TSC_MHZ } from '../layers/cpu/internal/cork-host.js';
 import { DIR_EXCEPTION } from '../layers/loader/internal/pe.js';
 import { wholeAddress } from '../system/address.js';
 import { captureTrace, formatTrace } from '../trace.js';
-import { ENGINE_CODE_BYTES, FIRST_PROCESS_ID } from './process-layout.js';
+import { ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE } from './process-layout.js';
 import { allocateCleared, reusedRanges, TRACED_KEPT } from './process-layout.js';
 import {
     compatibilityOf, imageInMemory, readImageNow, resourceLookup, versionResourceOf,
@@ -167,11 +167,10 @@ export async function layerConfig(deps){
             remoteObjects: options.system?.objects ?? null,
         },
         cpu: {
-            // An image past 4 GiB: the RAM the wide window holds, the image in it. A space
-            // larger than the RAM (`spaced`): the RAM, and the space past it.
-            memorySize: programLoaded.wide !== undefined ? programLoaded.wide.window - 4096
-                : spaced ? 2 ** Math.ceil(Math.log2(ramLimit)) : memorySize,
-            ...spaced ? { space: memorySize } : {},
+            // A space larger than the RAM (`spaced`): the RAM, and the space past it, a
+            // 64-bit process's past 4 GiB (`LONG_SPACE`).
+            memorySize: spaced ? 2 ** Math.ceil(Math.log2(ramLimit)) : memorySize,
+            ...spaced ? { space: processBits === 64 ? LONG_SPACE : memorySize } : {},
             // The run's memory (`runMemoryOf`): in a space, its frames and tables pages of it,
             // beside the run's cache; another executor is attached by it.
             run: options.run,
@@ -207,14 +206,11 @@ export async function layerConfig(deps){
             noExecuteBelow: 0x10000,
             executors: options.cpu?.cores ?? 1,
             bits: processBits,
-            // Reservations past a 64-bit process's window (`AppOptions.cpu.far`).
-            ...processBits === 64 && options.cpu?.far === true ? { far: true } : {},
-            // An image past 4 GiB: the wide window, its RAM the whole of it.
-            ...programLoaded.wide === undefined ? {} : { window: programLoaded.wide.window,
-                codeBase: programLoaded.wide.codeBase, wideRam: programLoaded.wide.ram,
-                // The image's low dword span: a handler's pointer into it lands there.
-                ...programLoaded.wide.codeBase === 0 ? {} : { hostAlias: {
-                    at: programLoaded.imageBase % 2 ** 32, size: programLoaded.sizeOfImage } } },
+            // An image past 4 GiB: the block its code lies in, and its low dword span,
+            // where a handler's pointer into it lands.
+            ...programLoaded.codeBase === undefined ? {} : { codeBase: programLoaded.codeBase,
+                hostAlias: { at: programLoaded.imageBase % 2 ** 32,
+                    size: programLoaded.sizeOfImage } },
             // Not for a process started beside another: its executors open as its
             // threads want them (`startedBeside`), each another executor's pages
             // the memory reaches and a worker -- a launcher's every short child
@@ -957,8 +953,12 @@ export async function layerConfig(deps){
             ramLimit,
             ...spaced && options.run ? { pageFile: options.run.limit - options.run.hot } : {},
             // In a gone process's memory, where the bytes it left end: each block
-            // zeroed below it as it is handed out (`createHeapAllocator`).
-            arena: { base: HEAP_BASE, size: HEAP_SIZE,
+            // zeroed below it as it is handed out (`createHeapAllocator`). A 64-bit space's
+            // reaches to the space's end, split where the heap ends: past it only
+            // reservations, from 4 GiB (`app.js` holds the rest below).
+            arena: { base: HEAP_BASE,
+                ...long && spaced ? { size: LONG_SPACE - HEAP_BASE, split: HEAP_BASE + HEAP_SIZE }
+                    : { size: HEAP_SIZE },
                 ...options.reusedMemory ? { dirtyTo: options.reusedMemory.guestEnd } : {} },
             modules: {
                 /**

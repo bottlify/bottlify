@@ -11,7 +11,7 @@
  * `__CxxFrameHandler4` reads, its frames found through the images' unwind
  * tables, some of them through a language handler of the program's own.
  *
- * Each also with its relocations stripped at 0x140000000 over a wide window:
+ * Each also with its relocations stripped at 0x140000000, in the process's space:
  * the throw information, the catch funclets, the continuation a catch block
  * answers in RAX and every frame's address then lie past 4 GiB.
  */
@@ -19,7 +19,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { allowMemory64 } from '../../cork/src/testing/memory64.js';
 import { createApp } from './app.js';
 import { fixedPastFourGiB } from './fixed-base.fixture.js';
 
@@ -54,12 +53,8 @@ const PROPERTIES = [
 async function run(t, name, wide){
     const bytes = new Uint8Array(await readFile(
         new URL(`../test/fixtures/${name}.exe`, import.meta.url)));
-    if (wide)
-    {
-        allowMemory64();
-    }
     const app = await createApp({ executable: wide ? fixedPastFourGiB(bytes) : bytes,
-        commandLine: `"C:\\${name}.exe"`, ...wide ? { memorySize: 8 * 2 ** 30 } : {} });
+        commandLine: `"C:\\${name}.exe"` });
     t.after(()=>app.dispose());
     /** @type {string[]} */
     const output = [];
