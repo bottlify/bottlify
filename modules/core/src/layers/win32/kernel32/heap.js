@@ -1322,6 +1322,8 @@ const viewPageProtection = (view, page)=>{
  * @property {(kind: 'discard' | 'offer' | 'reclaim' | 'pageIn', from: number, to: number)
  *     => boolean} [hint]  The program's word about [from, to) said to the memory's frames
  *           (the memory layer's `hint`): false only where a reclaim found contents gone.
+ * @property {(from: number, to: number) => void} [own]  An image's pages of [from, to) made
+ *           writable are the program's own copy (the memory layer's `own`).
  * @property {number} [pointerSize]  8 in a 64-bit process, whose
  *           MEMORY_BASIC_INFORMATION and MEM_ADDRESS_REQUIREMENTS are wider.
  * @property {any} [allocator]  An allocator over that arena, when one is shared.
@@ -4072,6 +4074,12 @@ export function createHeapFunctions(host){
                     if (copyOnWrite(given) && record.watch === undefined)
                     {
                         record.watch = host.watchWrites?.(image.base, image.layout.size) ?? null;
+                    }
+                    // A page made writable is the program's private copy from now on: its
+                    // frame is kept, not filled again from the file (the memory's `own`).
+                    if (copyOnWrite(given))
+                    {
+                        host.own?.(first, end);
                     }
                     return 1;
                 }
