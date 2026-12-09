@@ -118,7 +118,7 @@ const MUI = Object.freeze({ signature: 0, size: 4, fileType: 16, serviceChecksum
  * @property {UpdateVolume} files
  * @property {(name: string) => string} fullPath  What the guest wrote, as the volume's path.
  * @property {import('../common/guest.js').Guest} guest
- * @property {import('./vfs.js').ProgramMemory['heap']} heap  where files are read and resources kept
+ * @property {import('./vfs.js').ProgramMemory['heap']} heap  files read, resources kept
  * @property {(code: number) => void} setLastError
  * @property {{ open: (type: string, object: any) => number,
  *     resolve: (handle: number, type?: string) => any,

@@ -106,15 +106,15 @@ export function answerStoreAsks({ store, space, post, failed }){
      * bytes to send, null for none.
      *
      * @param {import('../engine.js').TranslationStore} from
-     * @param {import('../../cache/module.js').CacheSpace} space @param {string} key
+     * @param {import('../../cache/module.js').CacheSpace} into @param {string} key
      * @returns {Promise<number | Uint8Array | null>}
      */
-    const lay = async(from, space, key)=>{
+    const lay = async(from, into, key)=>{
         let length = 0;
         const laid = await /** @type {NonNullable<typeof from.layRecord>} */ (from.layRecord)(key,
             (size, write)=>{
                 length = size;
-                return space.fill(key, size, write);
+                return into.fill(key, size, write);
             });
         return laid === true ? length : laid === false ? from.get(key) : null;
     };
