@@ -468,7 +468,7 @@ export function createMemoryModule(){
                     {
                         holds.writing(from, to - from, `a ${kind} of ${to - from} bytes`);
                     }
-                    return /** @type {any} */ (cpu).hint?.(kind, from, to) !== false;
+                    return /** @type {any} */ (cpu).hint(kind, from, to) !== false;
                 },
                 /**
                  * Bytes the guest is given -- a heap's reach past its highest, a
