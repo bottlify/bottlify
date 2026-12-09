@@ -469,8 +469,14 @@ export function createCorkRuntime(env){
         detachTranslator,
         /** The store's records named on disk (`flushStore`), then the workers ended. */
         async flush(){
-            await flushStore();
-            closeTranslators();
+            try
+            {
+                await flushStore();
+            }
+            finally
+            {
+                closeTranslators();
+            }
         },
 
         /** @type {() => Promise<number>} */

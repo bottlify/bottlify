@@ -65,10 +65,10 @@ test('a test past its limit has its process ended, is said with its name, and th
                     `    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0); });`]),
                 write('b.test.js', [`test('still runs', ()=>{});`]),
             ];
-            const began = Date.now();
+            // A run that waited on the hung file would never return: that it does, and says
+            // the file ran past its limit, is the proof.
             const state = runTests({ files, cwd: ROOT, statusFile: join(dir, 'status.txt'),
                 stage: 'sample', limitMs: 3000 });
-            assert.ok(Date.now() - began < 60_000, 'the run did not wait on the hung file');
             assert.equal(state.done.length, 2, 'every file reached');
             assert.equal(state.pass, 1);
             assert.ok(state.failures.some(line=>/a\.test\.js.*ran past 3 s/

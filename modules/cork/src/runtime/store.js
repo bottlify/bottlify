@@ -507,13 +507,15 @@ export function createStore(state){
     const sendBlocks = store=>{
         /** @type {Map<number, number>} */
         const ours = new Map();
+        /** @type {object[]} */
+        const sent = [];
         for (const record of regions)
         {
             if (sentBlocks.has(record))
             {
                 continue;
             }
-            sentBlocks.add(record);
+            sent.push(record);
             const owner = keyOf(record.entry, record.entryTop);
             for (const slot of record.slots)
             {
@@ -525,8 +527,19 @@ export function createStore(state){
                 }
             }
         }
-        return ours.size === 0 ? Promise.resolve()
-            : store.append(blocksKey(), StoredBlocks.fromMap(ours).bytes()).catch(()=>{});
+        // Marked sent once the store took them: a failed append sends them again next time.
+        const marked = ()=>{
+            for (const record of sent)
+            {
+                sentBlocks.add(record);
+            }
+        };
+        if (ours.size === 0)
+        {
+            marked();
+            return Promise.resolve();
+        }
+        return store.append(blocksKey(), StoredBlocks.fromMap(ours).bytes()).then(marked, ()=>{});
     };
     /** @type {ReturnType<typeof setInterval> | null} */
     let sending = null;
@@ -746,12 +759,9 @@ export function createStore(state){
         return keep(module);
     };
     /**
-     * A batch module compiled from its record where the store keeps it, inside the
-     * read (`withRecord`): the bytes are not the runtime's past it, and are compiled as
-     * they lie, whatever process's range they serve (`RANGE_IMPORT`).
-     * Where the work here is bounded (`holding`) it is compiled off this thread a share
-     * at a call (`compileOn`), read again as its compile starts: the engine copies the
-     * bytes as it is asked. Null where the engine refuses it.
+     * A batch module compiled from its record inside the store's read (`withRecord`),
+     * as the bytes are not the runtime's past it; off this thread where the work here
+     * is bounded (`compileOn`). Null where the engine refuses it.
      *
      * @param {any} store @param {string} key @param {Uint8Array} module
      * @returns {WebAssembly.Module | import('./state.js').Compiling | null}
@@ -787,9 +797,7 @@ export function createStore(state){
     };
     /**
      * A batch module the store holds, as a step takes it (`takeModule`): compiled in the
-     * read where the store reads its records in place (`withRecord`), its bytes where it
-     * hands a copy (`bytes`, `get` by default). Undefined, or a promise, where the store
-     * answers later.
+     * read (`withRecord`), or from the copy `bytes` hands. Undefined or a promise: later.
      *
      * @param {any} store @param {string} key @param {number} wanted
      * @param {(key: string) => Uint8Array | null | undefined | Promise<Uint8Array | null>}
@@ -1105,6 +1113,8 @@ export function createStore(state){
             }
         }
         takenHere.clear();
+        // The map's read starts the interval when it ends: stopped after it, not before.
+        await blocksRead;
         if (sending !== null)
         {
             clearInterval(sending);
@@ -1114,7 +1124,6 @@ export function createStore(state){
         // a tool's runtime started before the program's appends no map it read.
         if (store !== null && typeof store.append === 'function')
         {
-            await blocksRead;
             await sendBlocks(store);
         }
         await settings.store?.flush?.();
@@ -1156,21 +1165,30 @@ export function createStore(state){
             return accepted(one, record, besideBytes === null ? null
                 : unpackRegion(besideBytes, cacheVersion));
         };
-        Promise.all(formed.map(one=>recordOf(one).catch(()=>null))).then(records=>
-            Promise.all(formed.map(async(one, at)=>{
+        Promise.all(formed.map(one=>recordOf(one).catch(()=>null))).then(records=>{
+            /** How many of the batch's records each module holds. @type {Map<string, number>} */
+            const inModule = new Map();
+            for (const record of records)
+            {
+                if (record?.moduleKey !== undefined)
+                {
+                    inModule.set(record.moduleKey, (inModule.get(record.moduleKey) ?? 0) + 1);
+                }
+            }
+            return Promise.all(formed.map(async(one, at)=>{
                 try
                 {
                     const cached = records[at];
                     const batchKey = moduleWanted(cached);
                     // Its batch's module, unless this run instantiated it already.
                     settle(one, cached, batchKey === undefined ? undefined
-                        : await moduleOf(batchKey, records.filter(record=>
-                            record?.moduleKey === batchKey).length));
+                        : await moduleOf(batchKey, inModule.get(batchKey) ?? 0));
                 }
                 catch {
                     settle(one, null);
                 }
-            }))).then(answered, answered);
+            }));
+        }).then(answered, answered);
     };
     return {
         regionKey,

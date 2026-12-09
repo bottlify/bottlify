@@ -33,11 +33,8 @@ const FONTS_FOLDER = 'C:\\WINDOWS\\Fonts\\';
 /**
  * @typedef {Object} FontResourceHost
  * @property {<T>(path: string, use: (bytes: Uint8Array) => Promise<T>) =>
- *     Promise<T | typeof NO_ROOM | null>} [withHeldFile]
- *           `use` on the file read into the process and held until `use` is
- *           done (`vfs.js` withHeldFile); null where there is none.
- * @property {(path: string) => string} [fullPath]
- *           A path as the program's current directory makes it absolute.
+ *     Promise<T | typeof NO_ROOM | null>} [withHeldFile]  `vfs.js` withHeldFile
+ * @property {(path: string) => string} [fullPath]  absolute from the current directory
  * @property {(family: string, bytes: Uint8Array) => Promise<boolean> | boolean} [addFont]
  *           The font engine, to draw a family with; absent where there is none.
  */

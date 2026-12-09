@@ -5,7 +5,7 @@
  */
 
 import { execFileSync, spawn } from 'node:child_process';
-import { appendFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +13,9 @@ import { fileURLToPath } from 'node:url';
 /**
  * Finds and launches a Chromium-based browser with a CDP endpoint.
  */
+
+/** The name a launch's own profile starts with, in the temporary directory. */
+const PROFILE_PREFIX = 'bottlify-browser-';
 
 /**
  * Ends a browser an earlier run left on this profile. A run whose node process
@@ -41,6 +44,54 @@ function closeLeftBehind(profileRoot){
     }
     catch {
         // Nothing left behind, or no way to ask: the launch goes on.
+    }
+}
+
+/** The command lines of the browsers running now, '' when they cannot be asked. */
+function browserCommandLines(){
+    try
+    {
+        return process.platform === 'win32'
+            ? execFileSync('powershell', ['-NoProfile', '-Command',
+                `Get-CimInstance Win32_Process -Filter "Name='chrome.exe' OR Name='msedge.exe'"`
+                + ' | ForEach-Object { $_.CommandLine }'], { encoding: 'utf8', timeout: 30_000 })
+            : execFileSync('ps', ['-eo', 'args'], { encoding: 'utf8' });
+    }
+    catch {
+        return null;
+    }
+}
+
+/**
+ * Removes the profiles earlier runs made and did not remove: a run killed, or
+ * timed out, never reaches `shutdown`, and each profile left is up to a GiB.
+ * One a running browser names, or touched in the last minute (a run about to
+ * start its browser), is another run's and stays.
+ */
+export function sweepLeftProfiles(){
+    const running = browserCommandLines();
+    if (running === null)
+    {
+        return;
+    }
+    const recent = Date.now() - 60_000;
+    for (const name of readdirSync(tmpdir()))
+    {
+        const root = join(tmpdir(), name);
+        if (!name.startsWith(PROFILE_PREFIX) || running.includes(root))
+        {
+            continue;
+        }
+        try
+        {
+            if (statSync(root).mtimeMs < recent)
+            {
+                rmSync(root, { recursive: true, force: true });
+            }
+        }
+        catch {
+            // Gone meanwhile, or still held: the next launch tries again.
+        }
     }
 }
 
@@ -197,7 +248,7 @@ function start(browser, flags, headed = false, profileDir){
     // exits, rather than a clean error. Absolute is what both branches were
     // already handing it: `mkdtempSync` always answers one.
     const profileRoot = ownProfile
-        ? mkdtempSync(join(tmpdir(), 'bottlify-browser-'))
+        ? (sweepLeftProfiles(), mkdtempSync(join(tmpdir(), PROFILE_PREFIX)))
         : resolvePath(profileDir);
     if (!ownProfile)
     {

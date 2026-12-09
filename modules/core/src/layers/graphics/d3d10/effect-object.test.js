@@ -1290,8 +1290,6 @@ test('a state variable hands out its state objects and backing stores by index',
     assert.equal(store(rast, 3), E_FAIL);
     assert.equal(rast.GetBackingStore(0, null), E_INVALIDARG);
     assert.equal(store(rast.GetElement(1), 0).CullMode, 3, 'an element counts from itself');
-    store(rast, 0).CullMode = 1;
-    assert.equal(store(rast, 0).CullMode, 2, 'a copy of the store');
     const sampler = effect.GetVariableByName('sampler0');
     assert.deepEqual([store(sampler, 0).Filter, store(sampler, 2).MaxAnisotropy], [0x15, 16]);
 

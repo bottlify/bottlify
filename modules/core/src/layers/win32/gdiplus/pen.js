@@ -19,7 +19,7 @@
 
 import { Status, fn } from './kit.js';
 import { IDENTITY, MatrixOrderAppend, combine, invert, rotation } from './matrix.js';
-import { BrushTypeSolidColor } from './brush.js';
+import { BrushTypeSolidColor, copyBrush } from './brush.js';
 import { clonePath } from './path.js';
 import { signed } from '../../../system/signature.js';
 
@@ -197,7 +197,11 @@ export function createPenFunctions(kit, { matrices, paths, brushes }){
                 {
                     return InvalidParameter;
                 }
-                kit.add('pen', { ...structuredClone(pen) }, result);
+                kit.add('pen', { ...pen, brush: copyBrush(pen.brush), dashes: [...pen.dashes],
+                    compound: [...pen.compound],
+                    transform: /** @type {import('./matrix.js').Elements} */ ([...pen.transform]),
+                    customStart: pen.customStart && copyCap(pen.customStart),
+                    customEnd: pen.customEnd && copyCap(pen.customEnd) }, result);
                 return Ok;
             }))),
         GdipDeletePen: signed(
@@ -237,7 +241,7 @@ export function createPenFunctions(kit, { matrices, paths, brushes }){
         GdipGetPenBrushFill: signed(
             'Status GdipGetPenBrushFill(GpPen *pen, GpBrush **brush)',
             fn(8, onPen((pen, [at])=>out(at, ()=>
-                guest.setPtr(at, brushes.add(structuredClone(pen.brush))))))),
+                guest.setPtr(at, brushes.add(copyBrush(pen.brush))))))),
         /** A copy of the brush. */
         GdipSetPenBrushFill: signed(
             'Status GdipSetPenBrushFill(GpPen *pen, GpBrush *brush)',

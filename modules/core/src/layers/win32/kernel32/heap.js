@@ -4255,14 +4255,12 @@ export function createHeapFunctions(host){
                 {
                     return 1;
                 }
-                const width = host.pointerSize ?? 4;
-                /** @param {number} at */
-                const word = at=>guest.u32(at) + (width === 8 ? guest.u32(at + 4) * 2 ** 32 : 0);
+                const width = guest.pointerSize;
                 for (let k = 0; k < (count >>> 0); k++)
                 {
                     const at = wholeAddress(entries) + k * 2 * width;
-                    const from = word(at);
-                    host.hint?.('pageIn', from, from + word(at + width));
+                    const from = guest.ptr(at);
+                    host.hint?.('pageIn', from, from + guest.ptr(at + width));
                 }
                 return 1;
             },

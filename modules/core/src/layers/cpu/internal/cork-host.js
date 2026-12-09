@@ -3900,13 +3900,10 @@ export function createCorkHost(config){
             return true;
         },
         /**
-         * A program's word about its memory (Windows' MEM_RESET, DiscardVirtualMemory,
-         * OfferVirtualMemory and ReclaimVirtualMemory, PrefetchVirtualMemory), said to the
-         * space's frames: `discard` lets the contents of the whole frames of [from, to) go
-         * now, `offer` lets them go when room is wanted, `reclaim` takes them back and
-         * answers false where some went (they read zeros), `pageIn` reads back the frames
-         * the range touches. Whole frames only, but `pageIn`: a frame's other pages keep
-         * their contents. True where the memory is no space, which keeps everything.
+         * A program's word about its memory (MEM_RESET, Discard/Offer/Reclaim/Prefetch-
+         * VirtualMemory) said to the whole frames of [from, to): `discard` lets them go now,
+         * `offer` when room is wanted, `reclaim` takes them back (false where some went),
+         * `pageIn` reads them back. True where the memory is no space, which keeps all.
          *
          * @param {'discard' | 'offer' | 'reclaim' | 'pageIn'} kind
          * @param {number} from @param {number} to

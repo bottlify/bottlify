@@ -16,17 +16,25 @@
  * A window read past such a string's end was refused, and the call with it:
  * Crysis had a pixel shader refused so, its tokens ending within the last 244
  * bytes of the heap region they were in. A scan reads windows that end at a
- * multiple of their size (`scanWindows`, `readToTerminator`), or asks memory
- * for a scan that stops at the region's end (`readCString`, `readWideString`).
+ * multiple of their size (`scanWindows`, `readToTerminator`), or asks for one
+ * that stops at the region's end: the port's strings (`text`, `cstr`, `wstr`,
+ * `stringBytes`, `optionalText`), memory's `readCString` and `readWideString`.
  *
- * A window is a read of more than one element (four bytes, or one dword of
- * `readDwords`) whose length constants bound: a literal, a constant, a
- * parameter's default, a condition's constant branch, `Math.min` of one. It
- * is a scan when what it read, or what is made of it, is searched with
- * `indexOf(0)`, or walked an element at a time (`for ... of`, an index
+ * A window is a read through the port (`view`, `snapshot`), memory (`window`,
+ * `readBytes`, `readMemory`, ...) of more than one element (four bytes, or
+ * one dword of `readDwords`) whose length constants bound: a literal, a
+ * constant, a parameter's default, a condition's constant branch, `Math.min`
+ * of one. It is a scan when what it read, or what is made of it, is searched
+ * with `indexOf(0)`, or walked an element at a time (`for ... of`, an index
  * bounded by its length, a `while` over its elements) beside a comparison
  * with a zero or a named terminator. A record read whole and a fixed field of
- * a structure (`address + STRUCT.field`) are neither, and pass.
+ * a structure (`address + STRUCT.field`) are neither, and pass. The memory
+ * layer is where a scan that stops at the region's end is made, and is not
+ * looked at.
+ *
+ * The rule says nothing once the reads it looks for are written otherwise:
+ * it fails when it finds fewer windows or sanctioned scans than FLOOR, today's
+ * counts with room for a few to go.
  *
  *     node tools/checks/check-scan-windows.mjs [src]
  *
@@ -35,22 +43,31 @@
  */
 
 import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from '../lib/common.mjs';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const SRC = process.argv[2] ? resolve(process.argv[2]) : join(ROOT, 'modules', 'core', 'src');
 
 /**
  * The guest reads a window can be made with, and the bytes in one element of
- * each: the guest port's copy among them, which the readers before it moved
- * onto (`system/port.js`).
+ * each: the port's (`system/port.js`), memory's beneath it, and the names
+ * older readers and stand-ins still use.
  */
 const READS = new Map([
+    ['view', 1], ['snapshot', 1], ['window', 1], ['windowMemory', 1],
     ['readMemory', 1], ['readBytes', 1], ['readDwords', 4], ['readWords', 2], ['readU32s', 4],
-    ['snapshot', 1],
 ]);
 const CALL = new RegExp(`(?<![\\w$])(${[...READS.keys()].join('|')})\\s*\\(`, 'g');
+/** The scans that stop where they should: what a fixed window is to be replaced by. */
+const SANCTIONED = /(?<![\w$])(?:scanWindows|readToTerminator|readCString|readWideString)\s*\(|\.(?:text|cstr|wstr|stringBytes|optionalText)\s*\(/g;
+
+/**
+ * The least of each the tree holds while the rule still reads it: 116 windows
+ * and 630 sanctioned scans on 2026-12-09.
+ */
+export const FLOOR = Object.freeze({ windows: 100, sanctioned: 550 });
 
 /**
  * The code with its comments blanked to spaces, every other character and
@@ -378,86 +395,109 @@ function holderOf(code, at){
     return declared ? declared[1] : null;
 }
 
-/** @type {string[]} */
-const problems = [];
-let windows = 0;
-let files = 0;
-for (const path of sources(SRC))
-{
-    files++;
-    // A checkout with CRLF line ends reads the same as one with LF.
-    const code = blankComments(readFileSync(path, 'utf8').replace(/\r\n/g, '\n'));
-    for (const match of code.matchAll(CALL))
+/**
+ * The scans by fixed window in the tree at `src`, and how many windows and
+ * sanctioned scans it holds.
+ *
+ * @param {string} src
+ * @returns {{ problems: string[], windows: number, sanctioned: number, files: number }}
+ */
+export function scanTree(src){
+    /** @type {string[]} */
+    const problems = [];
+    let windows = 0;
+    let sanctioned = 0;
+    let files = 0;
+    for (const path of sources(src))
     {
-        const at = /** @type {number} */ (match.index);
-        const open = at + match[0].length - 1;
-        const { args } = argumentsAt(code, open);
-        const length = args.length === 2 ? boundOf(code, args[1], at) : null;
-        const element = /** @type {number} */ (READS.get(match[1]));
-        if (length === null || length * element <= 4)
+        if (relative(src, path).split(sep).join('/').startsWith('layers/memory/'))
         {
             continue;
         }
-        windows++;
-        // A field of a structure is as wide as the structure says, terminated or not.
-        if (/\+\s*[A-Z][A-Z0-9_]*\.[\w$]+\s*$/.test(args[0]))
+        files++;
+        // A checkout with CRLF line ends reads the same as one with LF.
+        const code = blankComments(readFileSync(path, 'utf8').replace(/\r\n/g, '\n'));
+        sanctioned += [...code.matchAll(SANCTIONED)].length;
+        for (const match of code.matchAll(CALL))
         {
-            continue;
-        }
-        const holder = holderOf(code, at);
-        const blocks = blocksAround(code, at);
-        // What the window is searched in: the rest of the block it was read in.
-        const block = blocks[0] ?? { open: 0, close: code.length };
-        const rest = code.slice(at, block.close);
-        // The window, and what is made of it: units out of its bytes.
-        const names = holder === null ? [] : [holder, ...[...rest.matchAll(
-            new RegExp(`(?:const|let)\\s+([\\w$]+)\\s*=[^;]*\\b${holder.replace('$', '\\$')}\\b`,
-                'g'))].map(made=>made[1])].map(made=>made.replace('$', '\\$'));
-        const found = /^\s*\)?\s*(\.slice\(\))?\s*\.indexOf\(\s*0(x0+)?\s*\)/
-            .test(code.slice(argumentsAt(code, open).end))
-            || names.some(name=>new RegExp(`\\b${name}\\s*\\.\\s*indexOf\\(\\s*0(x0+)?\\s*\\)`)
-                .test(rest));
-        // Walked an element at a time, and left at an element that ends it.
-        const walked = names.some(name=>
-            new RegExp(`\\bfor\\s*\\(\\s*const\\s+[\\w$]+\\s+of\\s+${name}\\b`).test(rest)
-            || new RegExp(`\\bfor\\s*\\([^;]*;[^;]*\\b${name}\\.length\\b[^;]*;`).test(rest)
-            || new RegExp(`\\bwhile\\s*\\([^)]*\\b${name}\\s*\\[`).test(rest))
-            && /[!=]==\s*(0(x0+)?|[A-Z][A-Z0-9_]*)\b(?!\s*[.[(])/.test(rest);
-        if (!found && !walked)
-        {
-            continue;
-        }
-        // A loop between the read and the function it is in reads the next window.
-        let looped = false;
-        for (const around of blocks)
-        {
-            if (functionBody(code, around.open))
+            const at = /** @type {number} */ (match.index);
+            const open = at + match[0].length - 1;
+            const { args } = argumentsAt(code, open);
+            const length = args.length === 2 ? boundOf(code, args[1], at) : null;
+            const element = /** @type {number} */ (READS.get(match[1]));
+            if (length === null || length * element <= 4)
             {
-                break;
+                continue;
             }
-            if (loopBody(code, around.open))
+            windows++;
+            // A field of a structure is as wide as the structure says, terminated or not.
+            if (/\+\s*[A-Z][A-Z0-9_]*\.[\w$]+\s*$/.test(args[0]))
             {
-                looped = true;
-                break;
+                continue;
             }
+            const holder = holderOf(code, at);
+            const blocks = blocksAround(code, at);
+            // What the window is searched in: the rest of the block it was read in.
+            const block = blocks[0] ?? { open: 0, close: code.length };
+            const rest = code.slice(at, block.close);
+            // The window, and what is made of it: units out of its bytes.
+            const held = holder?.replace('$', '\\$');
+            const names = holder === null ? [] : [holder, ...[...rest.matchAll(
+                new RegExp(`(?:const|let)\\s+([\\w$]+)\\s*=[^;]*\\b${held}\\b`, 'g'))]
+                .map(made=>made[1])].map(made=>made.replace('$', '\\$'));
+            const found = /^\s*\)?\s*(\.slice\(\))?\s*\.indexOf\(\s*0(x0+)?\s*\)/
+                .test(code.slice(argumentsAt(code, open).end))
+                || names.some(name=>new RegExp(`\\b${name}\\s*\\.\\s*indexOf\\(\\s*0(x0+)?\\s*\\)`)
+                    .test(rest));
+            // Walked an element at a time, and left at an element that ends it.
+            const walked = names.some(name=>
+                new RegExp(`\\bfor\\s*\\(\\s*const\\s+[\\w$]+\\s+of\\s+${name}\\b`).test(rest)
+                || new RegExp(`\\bfor\\s*\\([^;]*;[^;]*\\b${name}\\.length\\b[^;]*;`).test(rest)
+                || new RegExp(`\\bwhile\\s*\\([^)]*\\b${name}\\s*\\[`).test(rest))
+                && /[!=]==\s*(0(x0+)?|[A-Z][A-Z0-9_]*)\b(?!\s*[.[(])/.test(rest);
+            if (!found && !walked)
+            {
+                continue;
+            }
+            // A loop between the read and the function it is in reads the next window.
+            let looped = false;
+            for (const around of blocks)
+            {
+                if (functionBody(code, around.open))
+                {
+                    break;
+                }
+                if (loopBody(code, around.open))
+                {
+                    looped = true;
+                    break;
+                }
+            }
+            const line = code.slice(0, at).split('\n').length;
+            problems.push(`${path.startsWith(ROOT) ? relative(ROOT, path) : path}:${line}:`
+                + ` ${match[1]}(${args.join(', ')})`
+                + ` reads a window of ${length * element} bytes${looped ? ' at a time' : ''}`
+                + ' and searches it for a terminator: read windows that end at a multiple'
+                + ' of their size (scanWindows)');
         }
-        const line = code.slice(0, at).split('\n').length;
-        problems.push(`${path.startsWith(ROOT) ? relative(ROOT, path) : path}:${line}:`
-            + ` ${match[1]}(${args.join(', ')})`
-            + ` reads a window of ${length * element} bytes${looped ? ' at a time' : ''}`
-            + ' and searches it for a terminator: read windows that end at a multiple'
-            + ' of their size (scanWindows)');
     }
+    return { problems, windows, sanctioned, files };
 }
-// The rule says nothing if the reads it looks for are no longer written this way.
-if (windows < 100)
+
+if (isMain(import.meta.url))
 {
-    problems.push(`found ${windows} fixed-length reads in ${files} files:`
-        + ' the shapes this script reads have changed');
+    const { problems, windows, sanctioned, files } = scanTree(SRC);
+    if (windows < FLOOR.windows || sanctioned < FLOOR.sanctioned)
+    {
+        problems.push(`found ${windows} fixed-length reads and ${sanctioned} sanctioned scans`
+            + ` in ${files} files, fewer than ${FLOOR.windows} and ${FLOOR.sanctioned}:`
+            + ' the shapes this script reads have changed');
+    }
+    if (problems.length > 0)
+    {
+        console.error(problems.join('\n'));
+        process.exit(1);
+    }
+    console.log(`scan windows: ${windows} fixed-length reads and ${sanctioned} sanctioned scans`
+        + ` in ${files} files, none a scan`);
 }
-if (problems.length > 0)
-{
-    console.error(problems.join('\n'));
-    process.exit(1);
-}
-console.log(`scan windows: ${windows} fixed-length reads in ${files} files, none a scan`);

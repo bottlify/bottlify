@@ -6,7 +6,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { argvOf, commandLineString, parseCommandLine, splitCommandLine } from './command-line.js';
+import {
+    argvOf, commandLineMethods, commandLineString, parseCommandLine, splitCommandLine,
+} from './command-line.js';
 
 test('a command line splits as CommandLineToArgvW splits it', ()=>{
     assert.deepEqual(splitCommandLine('"C:\\Program Files\\a.exe" -x  "two words" b'),
@@ -27,4 +29,27 @@ test('switches are read as Chromium reads them, names lower-cased, arguments kep
         '--not-a-switch']);
     assert.equal(commandLineString(parseCommandLine(['C:\\a b\\w.exe', '--dir=x y'])),
         '"C:\\a b\\w.exe" "--dir=x y"', 'quoted where a token needs it');
+});
+
+test('a copy is a command line of its own: its switches, arguments and program', ()=>{
+    const texts = ['lang', 'de', 'page2', 'other.exe'];
+    /** @type {any} */
+    let copied = null;
+    const strings = /** @type {any} */ ({ read: (/** @type {number} */ at)=>texts[at],
+        copy: (/** @type {any} */ line)=>{
+            copied = line;
+            return 1;
+        } });
+    /** @type {Record<string, (state: any, args: number[]) => any>} */
+    const methods = Object.fromEntries(commandLineMethods(strings).map(entry=>[entry.name,
+        /** @type {any} */ (entry.handler)]));
+    const state = { line: parseCommandLine(['web.exe', '--lang=en', 'page']) };
+    assert.equal(methods.copy(state, []), 1);
+    assert.deepEqual(copied, state.line);
+    const copy = { line: copied };
+    methods.append_switch_with_value(copy, [0, 1]);
+    methods.append_argument(copy, [2]);
+    methods.set_program(copy, [3]);
+    assert.deepEqual(argvOf(state.line), ['web.exe', '--lang=en', 'page'], 'the original stays');
+    assert.deepEqual(argvOf(copied), ['other.exe', '--lang=de', 'page', 'page2']);
 });

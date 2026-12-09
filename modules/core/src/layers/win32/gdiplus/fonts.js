@@ -96,15 +96,13 @@ const outlineFace = name=>{
 
 /**
  * What the fonts need of GDI+'s host: guest memory, and GDI's own exports.
- *
  * @typedef {Object} FontHost
  * @property {import('../common/guest.js').Guest} guest
  * @property {(bytes: number) => number} allocate  zero when none is left
  * @property {(address: number) => void} free
  * @property {(name: string, args: number[]) => number} [gdi32]
- * @property {<T>(path: string, use: (bytes: Uint8Array) => T) =>
- *     T | typeof NO_ROOM | null | Promise<T | typeof NO_ROOM | null>} [withFile]
- *     `use` on a file of the volume read into the process (`vfs.js` withFile); null for none
+ * @property {<T>(path: string, use: (bytes: Uint8Array) => T) => T | typeof NO_ROOM
+ *     | null | Promise<T | typeof NO_ROOM | null>} [withFile]  `vfs.js` withFile
  */
 
 /**

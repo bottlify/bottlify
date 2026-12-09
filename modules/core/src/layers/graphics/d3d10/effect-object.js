@@ -38,7 +38,7 @@ import { attachCom } from './com.js';
 import { D3D10_BIND, D3D10_USAGE, E_FAIL, E_INVALIDARG, IID, S_OK } from './constants.js';
 import { ASSIGNMENT, CONSTANT_TYPE, D3D10_SVC, D3D10_SVT } from './effect.js';
 import { NotAnExpression, parseExpression, runExpression } from './effect-expression.js';
-import { SAMPLER_TEXTURE, stateDesc } from './effect-states.js';
+import { SAMPLER_TEXTURE, sameDesc, stateDesc } from './effect-states.js';
 import {
     getComponents, getMatrices, setComponents, setMatrices,
 } from './effect-values.js';
@@ -797,14 +797,19 @@ export function createEffect(data, services){
                         slot.made?.addRef?.();
                         return { hr: S_OK, state: slot.made ?? null };
                     },
-                    /** @param {number} index @param {{ desc?: any } | null} out */
+                    /**
+                     * The store itself, to be read, not a copy: the seam writes its
+                     * fields into the program's structure.
+                     *
+                     * @param {number} index @param {{ desc?: any } | null} out
+                     */
                     GetBackingStore(index, out){
                         const slot = flatSlot(shape, index);
                         if (!slot || !out)
                         {
                             return out ? E_FAIL : E_INVALIDARG;
                         }
-                        out.desc = structuredClone(slot.desc);
+                        out.desc = slot.desc;
                         return S_OK;
                     },
                 };
@@ -1171,13 +1176,12 @@ export function createEffect(data, services){
      *           create: string }} stateBlock
      */
     const stateNow = (slot, stateBlock)=>{
-        /** @type {{ key: string, desc: any, made: any }} */
-        const held = { key: '', desc: null, made: null };
+        /** @type {{ desc: any, made: any }} */
+        const held = { desc: null, made: null };
         const refresh = ()=>{
             const desc = stateDesc(stateBlock.block, slot.assignments ?? [], report,
                 (assignment, count)=>constantsOf(assignment, count));
-            const key = JSON.stringify(desc);
-            if (key !== held.key)
+            if (!sameDesc(desc, held.desc))
             {
                 /** @type {{ state?: any }} */
                 const out = {};
@@ -1194,7 +1198,7 @@ export function createEffect(data, services){
                 {
                     owned.push(state);
                 }
-                Object.assign(held, { key, desc, made: state });
+                Object.assign(held, { desc, made: state });
             }
             return held;
         };

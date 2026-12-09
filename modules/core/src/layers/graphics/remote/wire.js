@@ -521,9 +521,16 @@ export function createWriter({ place = null, unplaced = ()=>{}, strings: most = 
          * @param {number} address
          */
         address(address){
-            const whole = wholeAddress(address);
-            emit32(whole % 2 ** 32);
-            emit32(Math.floor(whole / 2 ** 32));
+            writer.whole(wholeAddress(address));
+        },
+        /**
+         * A safe integer as two dwords: a lend's number reaches 2^49.
+         *
+         * @param {number} integer
+         */
+        whole(integer){
+            emit32(integer % 2 ** 32);
+            emit32(Math.floor(integer / 2 ** 32));
         },
         value,
         string: emitString,
@@ -683,7 +690,7 @@ export function createReader({ ref, service, owned = false }){
         return value;
     };
     /** An address the writer's `address` wrote. */
-    const addressOf = ()=>emit32() + emit32() * 2 ** 32;
+    const wholeOf = ()=>emit32() + emit32() * 2 ** 32;
     /** @param {number} length */
     const textAt = length=>{
         const text = textOf(bytes.subarray(at, at + length));
@@ -852,7 +859,7 @@ export function createReader({ ref, service, owned = false }){
         const out = new Array(count);
         for (let index = 0; index < count; index++)
         {
-            const address = addressOf();
+            const address = wholeOf();
             at++;
             out[index] = { address, bytes: /** @type {Uint8Array} */ (typed()) };
         }
@@ -875,9 +882,9 @@ export function createReader({ ref, service, owned = false }){
         }
         for (let index = 0; index < count * 3; index += 3)
         {
-            lends[index] = addressOf();
+            lends[index] = wholeOf();
             lends[index + 1] = emit32();
-            lends[index + 2] = emit32();
+            lends[index + 2] = wholeOf();
         }
         call.lent = lends;
         call.lentCount = count;
@@ -955,7 +962,7 @@ export function createReader({ ref, service, owned = false }){
             const allocs = call.allocs = new Array(emit32());
             for (let index = 0; index < allocs.length; index++)
             {
-                allocs[index] = addressOf();
+                allocs[index] = wholeOf();
             }
         }
         if (sections & SECTION.REPLIES)

@@ -541,22 +541,24 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
         {
             return;
         }
-        /** The pieces of [from, from + length) that stay within a frame, in order. */
-        const pieces = [];
-        for (let done = 0; done < length;)
-        {
-            const piece = Math.min(length - done, 0x10000 - ((from + done) & 0xffff));
-            pieces.push([done, piece]);
-            done += piece;
-        }
-        // A destination past the source within it would be overwritten before it is read.
+        // Piece by piece as it goes, no list of them first: a length the guest made up
+        // faults at its first piece not there, as memmove does.
         if (to > from && to < from + length)
         {
-            pieces.reverse();
+            // A destination past the source within it would be overwritten before it is read.
+            for (let end = length; end > 0;)
+            {
+                const start = Math.max(0, end - 1 - (from + end - 1) % 0x10000);
+                write(to + start, view(from + start, end - start));
+                end = start;
+            }
+            return;
         }
-        for (const [done, piece] of pieces)
+        for (let done = 0; done < length;)
         {
+            const piece = Math.min(length - done, 0x10000 - (from + done) % 0x10000);
             write(to + done, view(from + done, piece));
+            done += piece;
         }
     };
 

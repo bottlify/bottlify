@@ -938,6 +938,25 @@ test('a copy inside guest memory moves as memmove, both ways, across frames, by 
         }
     });
 
+test('a copy as long as the guest says faults where its memory ends, nothing made for the rest',
+    ()=>{
+        // A handler handed a garbage count copied 2^60 bytes: a list of its pieces made
+        // first ran the host out of memory where Windows faults at the first one not there.
+        const raw = machineMemory(0x40000);
+        const regions = createRegionMap();
+        regions.register({
+            name: 'data', base: 0x8000, size: 0x30000,
+            kind: RegionKind.THUNK_DATA, access: Access.READ_WRITE,
+        });
+        const accessors = createAccessors({ raw, regions });
+        // Forward, and from the far end where the destination overlaps the source.
+        for (const [to, from] of [[0x10000, 0x30000], [0x30010, 0x30000]])
+        {
+            assert.throws(()=>accessors.copyBytes(to, from, 2 ** 60),
+                (/** @type {any} */ e)=>e?.code === 'GUEST_ACCESS');
+        }
+    });
+
 test('a fill of code goes a chunk at a time, never a buffer the size of the range', ()=>{
     // An image zeroed before it is laid out is executable and tens of megabytes:
     // a buffer of the range made for it was that much made and thrown away.

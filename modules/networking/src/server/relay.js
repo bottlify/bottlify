@@ -69,6 +69,9 @@ const ROOM_MASK = 0xffff0000;
 /** Tags the relay allocates for an accepting peer, kept clear of the peer's own. */
 const ACCEPTED_TAG_BASE = 0x80000000;
 
+/** A name to resolve; made once, as it holds no state between calls. */
+const nameDecoder = new TextDecoder();
+
 /** @param {number} host host order */
 const inRoom = host=>((host & ROOM_MASK) >>> 0) === ROOM_SUBNET;
 
@@ -537,7 +540,7 @@ export function createRelay(options = {}){
 
     /** @param {any} peer @param {import('../protocol.js').Frame} frame */
     const resolve = async(peer, frame)=>{
-        const name = new TextDecoder().decode(frame.payload);
+        const name = nameDecoder.decode(frame.payload);
         const answer = (/** @type {number[]} */ addresses)=>{
             if (!peer.gone)
             {

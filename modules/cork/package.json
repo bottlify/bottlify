@@ -22,7 +22,7 @@
     "jit"
   ],
   "engines": {
-    "node": ">=22"
+    "node": ">=24"
   },
   "bin": {
     "cork": "./bin/cork.mjs"
@@ -42,7 +42,7 @@
     "LICENSE"
   ],
   "dependencies": {
-    "@bottlify/cellar": "~1.4.1"
+    "@bottlify/cellar": "~1.4.2"
   },
   "scripts": {
     "test": "node --test --test-timeout=1200000 \"src/**/*.test.js\"",

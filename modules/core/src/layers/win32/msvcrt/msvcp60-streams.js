@@ -34,6 +34,7 @@
 import { LOCALES } from '../kernel32/locales.js';
 import { LCTYPE, localeValues } from '../kernel32/locale-data.js';
 import { WHOLE } from '../common/guest.js';
+import { utf8 } from '../../../system/text.js';
 
 /** ios_base::iostate. */
 const GOODBIT = 0;
@@ -838,7 +839,7 @@ export function createStreams(context){
             thiscall(8, ([self, out])=>{
                 const imp = u32(self);
                 strings[1].tidy(out);
-                strings[1].assignElements(out, new TextEncoder().encode(
+                strings[1].assignElements(out, utf8.encode(
                     imp === 0 ? '' : cString(u32(imp + LOCIMP.NAME))));
                 return out;
             }),

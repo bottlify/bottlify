@@ -10,7 +10,7 @@ import { testPageFile } from '../../../process/page-file.fixture.js';
 import { Worker } from 'node:worker_threads';
 import { createFilesystemModule } from '../module.js';
 import { createLinkMemory, openLink } from '@bottlify/cellar';
-import { remoteVolume, volumeHandlers } from './volume-link.js';
+import { answerKey, remoteVolume, volumeHandlers } from './volume-link.js';
 import { logHost } from '../../log/testing.fixture.js';
 import { freshSpace } from '../../cache/testing.fixture.js';
 
@@ -274,4 +274,19 @@ test('a process on the run\'s volume from afar makes a junction the run\'s volum
     assert.equal(far.stat('C:\\Cache\\a.dll')?.size, 3, 'read through it from afar');
     await farLayer.dispose();
     await layer.dispose();
+});
+
+test('a read kept from afar is keyed by everything JSON told apart', ()=>{
+    const asks = [
+        ['stat', [['a', 'b']]], ['size', [['a', 'b']]], ['stat', [['a\b']]], ['stat', [['ab']]],
+        ['stat', [['a', 'b', '']]], ['stat', [[]]], ['stat', [['']]], ['list', [['a']]],
+        ['list', [['a'], '*']], ['list', [['a'], '']], ['list', [['a'], '*.txt']], ['list', []],
+        ['stat', ['a']], ['stat', [1]], ['stat', ['1']],
+    ];
+    const keys = asks.map(([operation, args])=>answerKey(/** @type {string} */ (operation),
+        /** @type {any[]} */ (args)));
+    assert.equal(new Set(keys).size, asks.length, keys.join('\n'));
+    assert.equal(new Set(asks.map(([operation, args])=>`${operation}\0${JSON.stringify(args)}`))
+        .size, asks.length);
+    assert.equal(answerKey('list', [['a', 'b'], '*']), answerKey('list', [['a', 'b'], '*']));
 });

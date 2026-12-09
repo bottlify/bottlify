@@ -8303,3 +8303,29 @@ test('a 64-bit window made by a class name past 4 GiB reads that name where it l
     assert.ok(asked.includes(HIGH + CLASS_NAME), `read at ${asked.map(a=>a.toString(16))}`);
     assert.ok(!asked.includes(CLASS_NAME), 'not at its low dword');
 });
+
+test('the run is told of a window only when a field of it changed', async()=>{
+    const directory = createWindowDirectory();
+    /** @type {any[]} */
+    const told = [];
+    const publish = directory.publish;
+    directory.publish = state=>{
+        told.push(state);
+        publish(state);
+    };
+    const { fns, memory } = setup({ directory });
+    putClass(memory);
+    fns.RegisterClassA.handler([CLASS_STRUCT]);
+    const hwnd = await createWindow(fns, memory, { style: WS_VISIBLE });
+    fns.MoveWindow.handler([hwnd, 5, 6, 70, 80, 0]);
+    await Promise.resolve();
+    const before = told.length;
+    assert.deepEqual(told.at(-1).rect, { left: 5, top: 6, right: 75, bottom: 86 });
+    fns.MoveWindow.handler([hwnd, 5, 6, 70, 80, 0]);
+    await Promise.resolve();
+    assert.equal(told.length, before, 'the same place crosses nothing');
+    fns.MoveWindow.handler([hwnd, 5, 6, 71, 80, 0]);
+    await Promise.resolve();
+    assert.equal(told.length, before + 1, 'one unit wider crosses once');
+    assert.equal(told.at(-1).rect.right, 76);
+});

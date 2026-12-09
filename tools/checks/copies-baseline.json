@@ -97,9 +97,6 @@
    "read branched": 2,
    "read stored": 2
   },
-  "layers/win32/dwrite/functions.js": {
-   "read stored": 1
-  },
   "layers/win32/dwrite/render-target.js": {
    "read stored": 1
   },
@@ -117,10 +114,6 @@
   "layers/win32/gdiplus/image.js": {
    "read branched": 1
   },
-  "layers/win32/kernel32/comm.js": {
-   "read branched": 1,
-   "read stored": 1
-  },
   "layers/win32/kernel32/cross-process.js": {
    "read kept": 1
   },
@@ -136,16 +129,13 @@
   "layers/win32/kernel32/process-memory.js": {
    "read branched": 2
   },
-  "layers/win32/kernel32/resource-update.js": {
-   "read kept": 1
-  },
   "layers/win32/kernel32/seh64.js": {
    "read stored": 1
   },
   "layers/win32/kernel32/sync.js": {
    "read branched": 1,
    "read kept": 2,
-   "read stored": 8
+   "read stored": 5
   },
   "layers/win32/libcef/strings.js": {
    "read branched": 1
@@ -196,9 +186,6 @@
   },
   "layers/win32/msxml/dom.js": {
    "read branched": 1
-  },
-  "layers/win32/ntdll/bitmap.js": {
-   "read stored": 1
   },
   "layers/win32/ntdll/process.js": {
    "read stored": 1

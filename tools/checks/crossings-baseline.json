@@ -193,37 +193,11 @@
     "reason": "bundle index parsed once on open"
    }
   },
-  "core/src/layers/filesystem/internal/volume-link.js": {
-   "JSON.stringify": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per volume request: answer cache key"
-   }
-  },
   "core/src/layers/graphics/choice.js": {
    "JSON.stringify": {
     "count": 1,
     "repeating": 0,
     "reason": "error message for an invalid option"
-   }
-  },
-  "core/src/layers/graphics/d3d10/effect-object.js": {
-   "JSON.stringify": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per effect state refresh/get: description key compared"
-   },
-   "structuredClone": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per GetDesc call: description copied"
-   }
-  },
-  "core/src/layers/graphics/d3d10/render.js": {
-   "JSON.stringify": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per bind group layout request: cache key"
    }
   },
   "core/src/layers/graphics/d3d8/render.js": {
@@ -292,20 +266,6 @@
     "reason": "once per program compile: binding slot key"
    }
   },
-  "core/src/layers/graphics/opengl/context-lighting.js": {
-   "structuredClone": {
-    "count": 3,
-    "repeating": 3,
-    "reason": "per glPushAttrib: lighting, materials, clip planes saved"
-   }
-  },
-  "core/src/layers/graphics/opengl/context-textures.js": {
-   "structuredClone": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per glPushAttrib/glPushClientAttrib: texture units' env saved"
-   }
-  },
   "core/src/layers/graphics/opengl/glsl-preprocess.js": {
    "JSON.stringify": {
     "count": 2,
@@ -330,11 +290,6 @@
     "count": 1,
     "repeating": 1,
     "reason": "per JSON record replayed from a capture stream"
-   },
-   "new TextEncoder": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per capture record written: encoder made each time"
    },
    "new TextDecoder": {
     "count": 1,
@@ -382,18 +337,6 @@
     "count": 1,
     "repeating": 0,
     "reason": "once per SPIR-V module parse"
-   }
-  },
-  "core/src/layers/graphics/vulkan/structs.js": {
-   "new TextEncoder": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per writeFixedString: Vulkan enumerate and query calls"
-   },
-   "new TextDecoder": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per readString: Vulkan calls that take names"
    }
   },
   "core/src/layers/graphics/webgpu/internal/profiler.js": {
@@ -512,20 +455,6 @@
     "reason": "HLSL preprocessor stringize operator, compile time"
    }
   },
-  "core/src/layers/win32/gdiplus/brush.js": {
-   "structuredClone": {
-    "count": 2,
-    "repeating": 2,
-    "reason": "per GdipCloneBrush and brush copy: a guest call"
-   }
-  },
-  "core/src/layers/win32/gdiplus/pen.js": {
-   "structuredClone": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per GdipGetPenBrushFill: a guest call"
-   }
-  },
   "core/src/layers/win32/kernel32/versions.js": {
    "JSON.stringify": {
     "count": 1,
@@ -533,32 +462,11 @@
     "reason": "error message for an unknown Windows version at startup"
    }
   },
-  "core/src/layers/win32/libcef/command-line.js": {
-   "structuredClone": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per CEF command-line copy from the guest"
-   }
-  },
   "core/src/layers/win32/module.js": {
    "JSON.stringify": {
     "count": 1,
     "repeating": 0,
     "reason": "error message for an unknown DirectX choice at startup"
-   }
-  },
-  "core/src/layers/win32/msi/archive.js": {
-   "JSON.stringify": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per MSI row: key text compared or indexed"
-   }
-  },
-  "core/src/layers/win32/msi/query.js": {
-   "JSON.stringify": {
-    "count": 4,
-    "repeating": 4,
-    "reason": "per MSI row: row key, DISTINCT key, MERGE comparison"
    }
   },
   "core/src/layers/win32/msi/remote.js": {
@@ -594,44 +502,11 @@
     "reason": "once per code page, then cached"
    }
   },
-  "core/src/layers/win32/msvcrt/msvcp60-streams.js": {
-   "new TextEncoder": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per locale::name call: encoder made each call"
-   }
-  },
-  "core/src/layers/win32/msvcrt/msvcp60.js": {
-   "new TextEncoder": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "raising a C++ std exception (an error path)"
-   }
-  },
   "core/src/layers/win32/ole32/functions.js": {
    "JSON.stringify": {
     "count": 1,
     "repeating": 0,
     "reason": "divergence message on a failed CoGetObject"
-   }
-  },
-  "core/src/layers/win32/user32/objects.js": {
-   "JSON.stringify": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per menu layout lookup: menu bar layout key"
-   }
-  },
-  "core/src/layers/win32/user32/windows.js": {
-   "JSON.stringify": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per window state sync: a window's state snapshot"
-   },
-   "JSON.parse": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per window state change: the state published before"
    }
   },
   "core/src/process/beside.js": {
@@ -719,9 +594,9 @@
     "reason": "module top level, made once"
    },
    "new TextDecoder": {
-    "count": 5,
+    "count": 6,
     "repeating": 0,
-    "reason": "module top level, and decoderFor's one per label, cached"
+    "reason": "module top level, decoderFor's one per label, cached, and streamDecoder's one per stream (a registry hive loaded)"
    }
   },
   "cork/src/cpuid.js": {
@@ -746,11 +621,6 @@
     "count": 1,
     "repeating": 0,
     "reason": "once per region packed for the cache"
-   },
-   "new TextDecoder": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "once per region unpacked from the cache"
    }
   },
   "cork/src/runtime/emit-built.js": {
@@ -775,18 +645,25 @@
     "count": 1,
     "repeating": 0,
     "reason": "module top level, made once"
-   },
-   "new TextDecoder": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "module top level, made once"
    }
   },
   "cork/src/runtime/publish.js": {
    "JSON.stringify": {
-    "count": 2,
+    "count": 3,
     "repeating": 0,
-    "reason": "region labels once per compile published, compared on relink"
+    "reason": "a region's labels and plan summary once per compile published, its labels compared on relink"
+   },
+   "JSON.parse": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "a relinked region's plan summary read back once per relink"
+   }
+  },
+  "cork/src/runtime/text.js": {
+   "new TextDecoder": {
+    "count": 1,
+    "repeating": 0,
+    "reason": "the one decoder of the translator, made at load"
    }
   },
   "cork/src/runtime/translator.js": {
@@ -898,7 +775,7 @@
     "reason": "per HTTP request: answer body (an installer server, not a guest path); the rest refusals and manifest writes"
    },
    "JSON.parse": {
-    "count": 2,
+    "count": 4,
     "repeating": 0,
     "reason": "request body or manifest, per edit and finish request"
    }

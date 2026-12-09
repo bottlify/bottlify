@@ -61,6 +61,26 @@ const HATCH_STYLE_LAST = 52;
  */
 
 /**
+ * A brush's own copy: its arrays and points are not shared with the original.
+ * A texture's image handle is copied as it is; giving it its own image is the
+ * caller's choice.
+ *
+ * @param {Brush} brush @returns {Brush}
+ */
+export function copyBrush(brush){
+    /** @type {Record<string, unknown>} */
+    const copy = { ...brush };
+    for (const [key, value] of Object.entries(brush))
+    {
+        if (Array.isArray(value))
+        {
+            copy[key] = value.map(item=>(Array.isArray(item) ? [...item] : item));
+        }
+    }
+    return /** @type {Brush} */ (copy);
+}
+
+/**
  * The transform of a linear gradient across `rect` along `degrees`: scaled
  * about the centre so the turned rectangle still spans the line, then
  * turned to it.
@@ -336,7 +356,7 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
         GdipCloneBrush: signed(
             'Status GdipCloneBrush(GpBrush *brush, GpBrush **clone)',
             fn(8, onBrush([], (brush, [out])=>{
-                const copy = structuredClone(brush);
+                const copy = copyBrush(brush);
                 if (brush.image !== undefined)
                 {
                     copy.image = images.clone(brush.image);
@@ -1416,7 +1436,7 @@ export function createBrushFunctions(kit, { matrices, paths, images }){
             {
                 return undefined;
             }
-            const copy = structuredClone(brush);
+            const copy = copyBrush(brush);
             if (brush.image !== undefined)
             {
                 copy.image = images.clone(brush.image);

@@ -569,10 +569,8 @@ export function createSetupapiFunctions(host){
     };
 
     /**
-     * `use` on the cabinet at `from`, read by ranges as FDI reads one through
-     * its read callback: its directory from its head, its folders a batch of
-     * blocks at a time (`extractCabinet`). `use`'s answer; `unreadable` for a
-     * file that is no cabinet or one that cannot be decoded; null for none.
+     * `use` on the cabinet at `from`, read by ranges as FDI reads one (`extractCabinet`);
+     * `unreadable` for a file that is no cabinet or cannot be decoded; null for none.
      *
      * @template T, U
      * @param {string} from
@@ -612,11 +610,8 @@ export function createSetupapiFunctions(host){
     };
 
     /**
-     * The file `pick` chooses written to `to` as its folder is decoded, a
-     * block at a time, as FDI extracts one: no copy of the cabinet or of the
-     * file whole anywhere. ERROR_FILE_NOT_FOUND where the cabinet or the file
-     * is not there, ERROR_INVALID_DATA for a cabinet that cannot be read; the
-     * error, or ERROR_SUCCESS.
+     * The file `pick` chooses written to `to` a block at a time, as FDI extracts one,
+     * with no copy of the cabinet or the file whole: ERROR_SUCCESS, or the error.
      *
      * @param {string} from @param {string | null} to
      * @param {(files: import('../cabinet/cabinet.js').CabinetFile[])
@@ -847,19 +842,14 @@ export function createSetupapiFunctions(host){
     };
 
     /**
-     * SetupIterateCabinet's walk over one cabinet: CABINETINFO, then for
-     * each file FILEINCABINET, and FILEEXTRACTED for each one extracted,
-     * written as its folder is decoded (`extractCabinet`) before the next
-     * file is told of. A callback's error ends the walk (`WalkEnded`).
-     *
-     * The notifications' structures are the W ones for the W call: strings
-     * in UTF-16, and the target name a buffer of WCHARs.
+     * SetupIterateCabinet's walk: CABINETINFO, then per file FILEINCABINET and, once
+     * written as its folder is decoded, FILEEXTRACTED; a callback's error ends it
+     * (`WalkEnded`). The W call's structures hold UTF-16.
      *
      * @param {import('../cabinet/stream.js').ByteSource} source
-     * @param {import('../cabinet/cabinet.js').Cabinet} cabinet
-     * @param {string} full @param {number} pathArgument
-     * @param {number} callback @param {number} context @param {any} thread
-     * @param {boolean} wide
+     * @param {import('../cabinet/cabinet.js').Cabinet} cabinet @param {string} full
+     * @param {number} pathArgument @param {number} callback @param {number} context
+     * @param {any} thread @param {boolean} wide
      */
     const iterateCabinet = async(source, cabinet, full, pathArgument, callback, context,
         thread, wide)=>
@@ -2489,12 +2479,9 @@ export function createSetupapiFunctions(host){
         && head[3] === 0x46;
 
     /**
-     * What the file at `path` is and its size, read only as far as that
-     * needs: an LZ-compressed (SZDD) file, by its header, the size it
-     * promises; a cabinet, by its directory, the size of its first file,
-     * which is what decompressing it gives, called MSZIP whatever its
-     * folders use, as Windows calls it; anything else itself. Null where
-     * there is no file.
+     * What the file at `path` is and the size it decompresses to, read only as far as
+     * that needs: SZDD by its header, a cabinet by its first file (MSZIP whatever its
+     * folders use, as Windows says). Null where there is no file.
      *
      * @param {string | null} path
      * @returns {Promise<{ size: number, type: number, target: number } | null>}

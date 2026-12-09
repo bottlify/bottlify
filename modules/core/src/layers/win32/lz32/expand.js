@@ -57,15 +57,11 @@ export function readHeader(bytes){
 const PIECE = 0x10000;
 
 /**
- * A decoder fed a compressed file's bytes in order, from its header on, as
- * LZCopy and VerInstallFile expand a file a buffer at a time: what it
- * expands to is handed to `put` a piece at a time (valid only while `put`
- * runs), and no copy of the file or of its expansion is kept. A file with no
- * header is handed on as it is. `end` hands on the rest and answers the
- * count handed on: for a compressed file the header's length, an expansion
- * cut short padded with zeros. With `into` (the header's length of it) a
- * compressed file is expanded straight into it, each piece handed on a view
- * of it.
+ * A decoder fed a file's bytes in order, as LZCopy and VerInstallFile expand a
+ * buffer at a time, handing `put` each piece (valid while it runs) and keeping
+ * no copy; a file with no header goes on as it is. `end` answers the count handed
+ * on: the header's length, a short expansion padded with zeros. With `into`, it
+ * expands straight into it.
  *
  * @param {(bytes: Uint8Array) => void} put @param {Uint8Array} [into]
  */

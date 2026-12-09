@@ -27,7 +27,7 @@ page or the core's `EngineConfig` parts from it.
 | `doorbell` | none | The words a translation worker rings after it answers: the count of answers posted and the bell the engine thread sleeps on, its count followed by the count of the waits asleep on it. |
 | `tablesZeroed` | `false` | The host made the tables zero itself (a memory just made, or zeroed where they lie): the entry hash is not cleared at the start, which made all of it resident. |
 | `awaited` | none | Whether another executor waits for this one's answer: forming and lookups stop at the next region while it does. |
-| `store` | none | Where translations are kept between runs (the core gives one per bundle in OPFS). With `withRecord` a batch module is compiled inside the store's read of it, not copied out; without it, read through `get`. |
+| `store` | none | Where translations are kept between runs (the core gives one per bundle in OPFS). |
 | `bundleId` | `'unknown'` | The namespace of the store's records. |
 | `cacheVersion` | the translator's | A version above the translator's own: every record of another version misses. |
 | `feed` | `'frame'` | When candidates are formed: once a frame, and at a slice's end once the program has run a frame's worth with none presented, or after every slice (`'slice'`; `createMachine`'s). |
