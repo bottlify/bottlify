@@ -1302,9 +1302,10 @@ function describe(result, context, calls, symbols){
     {
         const line = kind === 'unimplemented'
             ? `${payload.import}: not implemented, answered with nothing`
-            : kind === 'divergence' ? `${payload.api}: ${payload.detail}`
+            : kind === 'divergence' || kind === 'loss' ? `${payload.api}: ${payload.detail}`
                 : `${kind}: ${JSON.stringify(payload).slice(0, 300)}`;
-        const failed = kind === 'unimplemented'
+        // A loss is something the program made that did not happen.
+        const failed = kind === 'unimplemented' || kind === 'loss'
             || /E_NOTIMPL|refused|not implemented|not supported|error X\d/i.test(line);
         const into = failed ? errors : notes;
         into.set(line, (into.get(line) ?? 0) + 1);
