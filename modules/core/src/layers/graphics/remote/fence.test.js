@@ -33,12 +33,20 @@ import { whileWaiting } from '@bottlify/cellar';
  * memory a RAM in a run's memory, the played side's batches played when the
  * program asks (`play`).
  *
- * @param {{ remote?: boolean, holdsWait?: boolean }} [options]  `remote` false: the
- *     contexts draw themselves, no played side, the reference; `holdsWait` false: a
- *     write over a held page goes on at once, as a program's would with no lock
+ * @param {{ remote?: boolean, holdsWait?: boolean, apart?: number }} [options]  `remote`
+ *     false: the contexts draw themselves, no played side, the reference; `holdsWait`
+ *     false: a write over a held page goes on at once, as a program's would with no lock;
+ *     `apart`, a frame placed apart from the one before it
  */
-async function harness({ remote = true, holdsWait = true } = {}){
-    const { run, ram: bytes, lending, placed, borrowing } = await lendingOver(32 << 20);
+async function harness({ remote = true, holdsWait = true, apart = -1 } = {}){
+    // The frame table in the RAM's last 256 KiB, every frame where it is but `apart`,
+    // whose bytes lie a frame up from it: a space's heap over frames placed apart.
+    const { run, ram: bytes, lending, frames, placed, borrowing } = await lendingOver(32 << 20,
+        apart < 0 ? -1 : (32 << 20) - 0x40000);
+    if (apart >= 0)
+    {
+        new Int32Array(bytes.buffer, frames, 0x10000)[apart] = 0x10000;
+    }
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
     const gpu = createFakeDevice();
     const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
@@ -64,7 +72,7 @@ async function harness({ remote = true, holdsWait = true } = {}){
         lost: detail=>losses.push(detail),
     });
     const lent = { lending, identity: run.identity, ramAt: bytes.byteOffset,
-        ramBytes: bytes.length };
+        ramBytes: bytes.length, frames };
     const borrower = remote ? createBorrower(lending, placed, borrowing) : null;
     /** @type {ReturnType<typeof createReceiver> | null} */
     let receiver = null;
@@ -129,6 +137,7 @@ async function harness({ remote = true, holdsWait = true } = {}){
             receiver?.take();
         },
         lentBy: ()=>/** @type {any} */ (sender).lentBy(),
+        sent: ()=>/** @type {any} */ (sender).sent(),
         close(){
             gl('wglMakeCurrent', 0, 0);
             sender?.close();
@@ -375,6 +384,7 @@ test('a range is lent as it is, the pages it lies on held; pages that cannot be 
     const lender = /** @type {import('./lending.js').Lender} */ (/** @type {unknown} */ ({
         lend: (/** @type {number} */ address, /** @type {number} */ length)=>
             lent.push([address, length]) + 6,
+        pieces: (/** @type {number} */ address, /** @type {number} */ length)=>[address, length],
         settled: ()=>false, claim: ()=>true }));
     /** @type {[number, number][]} */
     const held = [];
@@ -383,20 +393,21 @@ test('a range is lent as it is, the pages it lies on held; pages that cannot be 
             held.push([address, length]);
             return true;
         } } });
-    assert.deepEqual(locker.lendWhole(0x1800, 0x10), { address: 0x1800, length: 0x10, slot: 7 });
+    assert.deepEqual(locker.lendWhole(0x1800, 0x10), [{ address: 0x1800, length: 0x10, slot: 7 }]);
     assert.deepEqual(held, [[0x1000, 0x1000]], 'the one page it lies on');
-    assert.deepEqual(locker.lendWhole(0x1ff0, 0x20), { address: 0x1ff0, length: 0x20, slot: 8 });
+    assert.deepEqual(locker.lendWhole(0x1ff0, 0x20), [{ address: 0x1ff0, length: 0x20, slot: 8 }]);
     assert.deepEqual(held[1], [0x1000, 0x2000], 'both pages it lies across');
     assert.deepEqual(lent, [[0x1800, 0x10], [0x1ff0, 0x20]], 'lent as it is');
-    assert.equal(locker.lendWhole(0x1800, 0), null, 'nothing to lend');
+    assert.deepEqual(locker.lendWhole(0x1800, 0), [], 'nothing to lend');
     const refused = createLocker({ lender, pages: { hold: ()=>false } });
-    assert.equal(refused.lendWhole(0, 1 << 20), null, 'pages that cannot be held are copied');
+    assert.deepEqual(refused.lendWhole(0, 1 << 20), [], 'pages that cannot be held are not lent');
     assert.equal(lent.length, 2, 'and not lent: a lend never sent would hold the stash');
 });
 
 // In a space a lend's pages lie where the frame table puts them: the reader reads them
-// there, and the lender lends no span whose frames lie apart.
-test('a lend is read where the frame table puts its pages, and frames apart are not lent',
+// there, and a range over frames apart is lent as one lend a run of frames that lie
+// together - refused whole, its call was fenced (a glBufferData of a heap block).
+test('a lend is read where the frame table puts its pages, and frames apart are lent apart',
     async()=>{
         const { run, ram, lending, frames, placed, borrowing } = await lendingOver(0x80000,
             0x40000);
@@ -410,11 +421,17 @@ test('a lend is read where the frame table puts its pages, and frames apart are 
         const borrower = createBorrower(lending, placed, borrowing);
         const locker = createLocker({ lender, pages: { hold: ()=>true } });
         const lent = locker.lendWhole(0x10000, 0x8000);
-        assert.notEqual(lent, null, 'one frame lent');
-        const { slot } = /** @type {{ slot: number }} */ (lent);
+        assert.equal(lent.length, 1, 'one frame, one lend');
+        const { slot } = lent[0];
         assert.deepEqual([...borrower.begin(slot, 0x10000, 4)], [7, 7, 7, 7], 'read where it lies');
         borrower.done(slot);
-        assert.equal(locker.lendWhole(0x1c000, 0x8000), null, 'two frames apart copied');
+        ram.fill(7, 0x30000, 0x40000);
+        ram.fill(9, 0x20000, 0x30000);
+        const apart = locker.lendWhole(0x1c000, 0x8000);
+        assert.deepEqual(apart.map(({ address, length })=>[address, length]),
+            [[0x1c000, 0x4000], [0x20000, 0x4000]], 'a lend each frame');
+        assert.deepEqual([...borrower.begin(apart[0].slot, 0x1c000, 4)], [7, 7, 7, 7]);
+        assert.deepEqual([...borrower.begin(apart[1].slot, 0x20000, 4)], [9, 9, 9, 9]);
     });
 
 test('a write the played side never reads for is let through after the wait, said as a loss',
@@ -514,6 +531,26 @@ async()=>{
         'the update as it was');
     assert.ok(!handed.some(bytes=>bytes.includes(0x33)));
     assert.deepEqual(runs[1], runs[0]);
+});
+
+test('glBufferData from a block over frames placed apart lends the part in each frame where it'
+    + ' lies, and its call waits for nothing', async()=>{
+    const h = await harness({ apart: 2 });
+    try
+    {
+        const source = 0x10000 + 0x8000;
+        h.gl('glGenBuffersARB', 1, 0x3800);
+        h.gl('glBindBufferARB', GL.ARRAY_BUFFER, h.view.getUint32(0x3800, true));
+        h.gl('glBufferDataARB', GL.ARRAY_BUFFER, 0x10000, source, GL.STATIC_DRAW);
+        h.play();
+        assert.equal(h.sent().fences, 0, 'no fence');
+        assert.equal(h.lentBy().buffers, 0x10000, 'all of it lent');
+        assert.deepEqual(h.losses, []);
+    }
+    finally
+    {
+        h.close();
+    }
 });
 
 test('a texture a display list holds is the source as it was at the list\'s compile, the source'

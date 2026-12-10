@@ -509,27 +509,36 @@ export function createRecording(options){
      * @param {{ address: number, bytes: Uint8Array }[]} ranges
      * @param {{ address: number, length: number, slot: number }[]} into
      * @param {string} kind  what they are, for the transport's figures
+     * @returns {boolean} whether every range was lent whole
      */
     const lendHeld = (ranges, into, kind)=>{
         let bytes = 0;
+        let whole = true;
         for (const range of ranges)
         {
-            const one = locker.lendWhole(range.address, range.bytes.length);
-            if (one)
+            const pieces = locker.lendWhole(range.address, range.bytes.length);
+            let lent = 0;
+            for (const one of pieces)
             {
                 into.push(one);
-                bytes += one.length;
-                checking()?.sent(range.address, range.bytes);
+                lent += one.length;
+            }
+            bytes += lent;
+            if (lent < range.bytes.length)
+            {
+                whole = false;
+                refused();
             }
             else
             {
-                refused();
+                checking()?.sent(range.address, range.bytes);
             }
         }
         if (bytes > 0)
         {
             transport.lent?.(kind, bytes);
         }
+        return whole;
     };
     /**
      * A range that could not be lent - no slot or stash room, pages that cannot be
@@ -564,28 +573,44 @@ export function createRecording(options){
      */
     const lentAhead = (address, length, kind)=>{
         /** @type {{ address: number, length: number, slot: number }[]} */
-        const lent = [];
-        lendHeld([{ address, bytes: guest.view(address, length) }], lent, kind);
-        if (lent.length === 0)
+        let lent = [];
+        if (!lendHeld([{ address, bytes: guest.view(address, length) }], lent, kind))
         {
-            // No record is open here: the played side catches up, which frees the
-            // stash and slots it read, and the range is lent again. Refused still
-            // (past the stash, pages that cannot be held), the next call fences.
+            // No record is open here: what was lent goes, the played side catches up,
+            // which frees the stash and slots it read, and the range is lent again.
+            // Refused still (past the stash, pages that cannot be held), the next
+            // call fences.
+            writeLent(lent);
+            lent = [];
             fenceDue = false;
             transport.fence();
-            lendHeld([{ address, bytes: guest.view(address, length) }], lent, kind);
+            if (!lendHeld([{ address, bytes: guest.view(address, length) }], lent, kind))
+            {
+                transport.lost?.(`${kind}: ${length} bytes at 0x${address.toString(16)} could`
+                    + ' not be lent even with the played side caught up: read unguarded by the'
+                    + ' next call');
+            }
         }
+        writeLent(lent);
+    };
+    /**
+     * Lends made outside any call, as a record of their own.
+     *
+     * @param {{ address: number, length: number, slot: number }[]} lent
+     */
+    const writeLent = lent=>{
         if (lent.length === 0)
         {
-            transport.lost?.(`${kind}: ${length} bytes at 0x${address.toString(16)} could not`
-                + ' be lent even with the played side caught up: read unguarded by the next call');
             return;
         }
         writer.u8(OP.LENT);
-        writer.u32(1);
-        writer.address(lent[0].address);
-        writer.u32(lent[0].length);
-        writer.whole(lent[0].slot);
+        writer.u32(lent.length);
+        for (const { address, length, slot } of lent)
+        {
+            writer.address(address);
+            writer.u32(length);
+            writer.whole(slot);
+        }
         transport.recorded();
     };
     // On from the start, or switched on and off as the program runs: the
@@ -1059,33 +1084,9 @@ export function createRecording(options){
             {
                 continue;
             }
-            const one = locker.lendWhole(address, extent);
-            if (one)
-            {
-                lent.push(one);
-                transport.lent?.('unlocked', extent);
-                checking()?.sent(address, guest.view(address, extent));
-            }
-            else
-            {
-                refused();
-            }
+            lendHeld([{ address, bytes: guest.view(address, extent) }], lent, 'unlocked');
         }
-        if (lent.length > 0)
-        {
-            writer.u8(OP.LENT);
-            writer.u32(lent.length);
-            for (const { address, length, slot } of lent)
-            {
-                writer.address(address);
-                writer.u32(length);
-                writer.whole(slot);
-            }
-        }
-        if (lent.length > 0)
-        {
-            transport.recorded();
-        }
+        writeLent(lent);
     };
 
     /**

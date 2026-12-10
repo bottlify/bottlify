@@ -320,7 +320,8 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
     /** Calls since the clock was last read. */
     let unchecked = 0;
     /** The batches sent, their bytes, and what publishing them cost this thread. */
-    const sent = { batches: 0, bytes: 0, ms: 0 };
+    /** `fences` and `fenceMs`: the calls that waited for the played side (`fence`), and how long. */
+    const sent = { batches: 0, bytes: 0, ms: 0, fences: 0, fenceMs: 0 };
     /** What the receiver said back, by type. */
     /** @type {Record<string, number>} */
     const received = {};
@@ -582,18 +583,22 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             writer.u8(OP.FENCE);
             writer.u32(number);
             flush();
-            const deadline = now() + FENCE_MS;
+            const started = now();
+            const deadline = started + FENCE_MS;
+            sent.fences++;
             for (;;)
             {
                 const seen = back.seen();
                 back.drain();
                 if (fenced >= number || failure || ended)
                 {
+                    sent.fenceMs += now() - started;
                     return;
                 }
                 const left = deadline - now();
                 if (left <= 0 || back.wait(seen, left) === 'closed')
                 {
+                    sent.fenceMs += now() - started;
                     on.divergence?.('graphics', 'a call waited for the graphics worker to read'
                         + ' what it could not lend, and it did not: the program goes on over'
                         + ' bytes it may not have read', 'loss');

@@ -43,14 +43,16 @@ flowchart TB
   the lending is made in the recording (`holdPages`), everything a call
   hands the graphics thread - an unlock's bytes, a dynamic buffer's pages a draw reads, a draw's
   vertices out of the program's memory, what the recorded device wrote - is lent where it lies
-  (`remote/lending.js`, `remote/fence.js` `lendWhole`), the batch carrying its address, length
+  (`remote/lending.js`, `remote/fence.js` `lendWhole`; one lend a run of 64 KiB frames that
+  lie together in the run's memory), the batch carrying its address, length
   and slot, and the pages it lies on held from the program's stores until the graphics thread has
   read it. The twin reads the RAM itself (`remote/in-place.js`): a lend that goes with a call is
   read for that call; an unlock's, made ahead of the call that reads it, waits unbegun until a
   read reaches it, so a store before that stashes it, and a later lend of the same range
   supersedes it. A range that cannot be lent (no slot or stash room, pages that cannot be held)
   is copied nowhere: the call that reads it is fenced - its batch sent, and the program's thread
-  waits until the worker has played it (`fence`, a `FENCE` record answered `fenced`). The lending is Cellar's (`openLender`, `openBorrower`), placed in the run's
+  waits until the worker has played it (`fence`, a `FENCE` record answered `fenced`; counted in
+  the sender's `fences` and `fenceMs`). The lending is Cellar's (`openLender`, `openBorrower`), placed in the run's
   memory beside the RAM (`run.place`) and given back when the root ends; a claim stashes a lend
   the worker has not begun, waits out one it is reading, and does nothing for one it has read.
   OpenGL reads the program's memory at

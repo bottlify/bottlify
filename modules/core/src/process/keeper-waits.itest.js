@@ -91,7 +91,7 @@ test('a write into pages a lend holds, on the keeper\'s thread, answers the work
         lost: detail=>lost.push(detail) });
     const lender = createLender({ lending: over.lending, identity: over.run.identity,
         ramAt: over.ram.byteOffset, ramBytes: over.ram.length, lost: detail=>lost.push(detail) });
-    const lent = createLocker({ lender, pages }).lendWhole(0x10000, 64 << 10);
+    const [lent] = createLocker({ lender, pages }).lendWhole(0x10000, 64 << 10);
     assert.ok(lent);
     const worker = askingWorker(run, over.lending, lent.slot, over.ram.byteOffset);
     try
