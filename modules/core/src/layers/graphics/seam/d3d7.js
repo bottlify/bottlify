@@ -468,14 +468,6 @@ export function createDirect3D7Seam(
             device: legacy ? withoutStates(device, legacy.answersFor) : device,
             divergence,
             name: legacy ? 'IDirect3DDevice3' : 'IDirect3DDevice7',
-            still: work=>{
-                if (typeof device.whileStill === 'function')
-                {
-                    device.whileStill(work);
-                    return;
-                }
-                work();
-            },
             commands: { take: records=>{
                 const named = D3D7_COMMANDS.commandObjects(records, publisher.objectAt);
                 // A buffer a draw in the run reads is readied as the draw

@@ -136,7 +136,6 @@ export function recordedDirect3D(factory, services, transport){
         // write there again once what was lent of it is claimed.
         leftStorage: (/** @type {number} */ address, /** @type {number} */ length)=>
             recording?.claim(address, length),
-        whileStill: (/** @type {() => any} */ work)=>(recording ? recording.still(work) : work()),
         // What the device writes there the played side is told of.
         guest: createPort(observed(memory, {
             writing: (address, length)=>recording?.writing(address, length),

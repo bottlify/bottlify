@@ -65,7 +65,7 @@ import { depthWriteWords } from '../webgpu/internal/depth.js';
 import { convertTexels } from '../d3d10/blocks.js';
 import { storedToHalves } from '../d3d9/half.js';
 import { passedSamples, reachableArea } from '../webgpu/internal/occlusion.js';
-import { changedSpans, createCompared, pageMarksOf, writtenSpans }
+import { changedSpans, pageMarksOf, writtenSpans }
     from '../webgpu/internal/changed.js';
 import {
     CLIP_LOCATION, TRANSFORM_PROJECTED, clipStateOf, fixedFragmentStage, generates, generationOf,
@@ -5216,11 +5216,6 @@ export function createRenderer(options){
         }
     };
 
-    /** What draws compared of dynamic buffers in the run of the ring being played. */
-    const compared = createCompared();
-    /** Whether a run of the ring is being played (`pause`). */
-    let pausing = false;
-
     /**
      * What a draw reaches of a buffer the device holds no lock on: a dynamic
      * buffer's memory stays the buffer's after the unlock, as a driver's
@@ -5264,25 +5259,18 @@ export function createRenderer(options){
             }
             return;
         }
-        // In a run of the command ring a range is compared once, however
-        // many draws read it: the program does not run in between.
-        const open = pausing ? compared.take(source, from, to) : [from, to];
-        for (let part = 0; part < open.length; part += 2)
+        // At every draw, however recently the range was compared: with no
+        // watch nothing says the program's other threads did not write it since.
+        const now = guest.view(source.base + from, to - from);
+        const spans = changedSpans(now, gpu.bytes(from, to - from));
+        if (spans.length > 0)
         {
-            const start = open[part];
-            const length = open[part + 1] - start;
-            const now = guest.view(source.base + start, length);
-            const spans = changedSpans(now, gpu.bytes(start, length));
-            if (spans.length > 0)
+            const stale = counters.shapes.staleDraws;
+            stale[source.length] = (stale[source.length] ?? 0) + 1;
+            frameStats.heldDraws++;
+            for (let index = 0; index < spans.length; index += 2)
             {
-                const stale = counters.shapes.staleDraws;
-                stale[source.length] = (stale[source.length] ?? 0) + 1;
-                frameStats.heldDraws++;
-                for (let index = 0; index < spans.length; index += 2)
-                {
-                    gpu.rewrite(start + spans[index],
-                        now.subarray(spans[index], spans[index + 1]));
-                }
+                gpu.rewrite(from + spans[index], now.subarray(spans[index], spans[index + 1]));
             }
         }
     };
@@ -10204,17 +10192,6 @@ export function createRenderer(options){
 
     const renderer = {
         /**
-         * A run of the command ring begins (true) or ends (false): the
-         * program does not run until it ends, so its memory stands still.
-         *
-         * @param {boolean} on
-         */
-        pause(on){
-            pausing = on;
-            compared.clear();
-        },
-
-        /**
          * The program is about to write into a buffer's storage in guest
          * memory. The backend's lock is taken now, under the same flags, so
          * that a DISCARD renames before any draw recorded after it.
@@ -10273,9 +10250,6 @@ export function createRenderer(options){
          */
         renameBuffer(buffer){
             verify?.moved(buffer);
-            // What a pause compared of the storage left is not what the
-            // draws after the move read.
-            compared.forget(buffer);
             const entry = buffers.get(buffer);
             if (!entry || entry.held)
             {

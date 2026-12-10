@@ -492,9 +492,6 @@ export function settledAfter(shadow, call){
  * @property {ShadowPhases} [phases]  Where `sync`'s time is accounted.
  * @property {number} [ringBytes]  The command ring's size, `DEVICE_RING_BYTES` unless
  *     given: a gate that fills it many times over gives a smaller one.
- * @property {(work: () => void) => void} [still]  Runs `work` as one pause of the
- *     program's, which does not run until it is done: what the device compares of
- *     guest memory in it is compared once, however many of its calls read it.
  */
 
 /**
@@ -1447,21 +1444,12 @@ export function createShadow(deps){
         }
     };
 
-    /**
-     * `sync`'s work in one pause of the program's: a dynamic buffer compared
-     * at its unlock is not compared again by the ring's draws from it.
-     */
+    /** `sync`'s work, once the block is made. */
     const syncAll = ()=>{
-        if (address === 0)
+        if (address !== 0)
         {
-            return;
+            syncNow();
         }
-        if (deps.still)
-        {
-            deps.still(syncNow);
-            return;
-        }
-        syncNow();
     };
     /**
      * Before the host writes a mirror from what the device holds: the calls

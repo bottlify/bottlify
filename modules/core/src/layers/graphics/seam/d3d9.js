@@ -3689,16 +3689,6 @@ export function createDirect3D9Seam(
                     ? [0, 0]
                     : [publisher.publish(surface, surfaceInterfaces, IID_IDirect3DSurface9),
                         publisher.countCell(surface)]),
-                // The buffers settled and the ring played as one pause: a
-                // recording compares a dynamic buffer once in it.
-                still: work=>{
-                    if (typeof held.device.whileStill === 'function')
-                    {
-                        held.device.whileStill(work);
-                        return;
-                    }
-                    work();
-                },
                 name: 'IDirect3DDevice9',
                 commands: { take: records=>{
                     const objects = commandObjects(records, publisher.objectAt);

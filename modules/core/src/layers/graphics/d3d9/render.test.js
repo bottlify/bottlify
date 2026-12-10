@@ -66,8 +66,10 @@ const argb = (r, g, b, a = 255)=>((a << 24) | (r << 16) | (g << 8) | b) >>> 0;
  * with nothing reporting a failure.
  *
  * @param {{ width?: number, height?: number, depth?: boolean,
- *     occlusionSamples?: (slot: number) => number }} [options]
- *     every read through a copy is kept in `reads`, every read in place in `windows`
+ *     occlusionSamples?: (slot: number) => number,
+ *     read?: (address: number, length: number) => void }} [options]
+ *     every read through a copy is kept in `reads`, every read in place in `windows`;
+ *     `read` is told of each, before it is made
  */
 function harness(options = {}){
     const gpu = createFakeDevice({ occlusionSamples: options.occlusionSamples });
@@ -89,10 +91,12 @@ function harness(options = {}){
     const d3d = createDirect3D9({ ...deviceRooms(), backend,
         guest: portOver(ram, {
             readBytes: (address, length)=>{
+                options.read?.(address, length);
                 reads.push([address, length]);
                 return ram.slice(address - RAM_BASE, address - RAM_BASE + length);
             },
             window: (address, length)=>{
+                options.read?.(address, length);
                 windows.push([address, length]);
                 return ram.subarray(address - RAM_BASE, address - RAM_BASE + length);
             },
@@ -561,52 +565,52 @@ test('models written one after another into a dynamic buffer after its unlock dr
     created.buffer.release();
 });
 
-test('draws in one run of the command ring compare a dynamic buffer\'s range once, not once a'
-    + ' draw', async()=>{
-    // The program does not run while a run of the ring is played, so its
-    // memory cannot change between the draws in it: a game that names a whole
-    // buffer as every draw's vertices compared all of it at every draw.
-    const h = harness({ width: 8, height: 8 });
+test('a draw in a run of the command ring reads what another thread wrote after the draw before'
+    + ' it read the same range', async()=>{
+    // The program's other threads run while a run of the ring is played: a
+    // range one draw compared is compared again by the next.
+    /** What another thread writes once the first draw has read the buffer. @type {(() => void) | null} */
+    let between = null;
+    const h = harness({ width: 8, height: 8, read: ()=>{
+        const write = between;
+        between = null;
+        write?.();
+    } });
     const { device } = h;
-    const DRAWS = 10;
     /** @type {{ buffer?: any }} */
     const created = {};
-    assert.equal(device.CreateVertexBuffer(DRAWS * 3 * TRIANGLE_STRIDE,
+    assert.equal(device.CreateVertexBuffer(2 * 3 * TRIANGLE_STRIDE,
         D3DUSAGE.DYNAMIC | D3DUSAGE.WRITEONLY, FVF_TRIANGLE, D3DPOOL.DEFAULT, created), D3D_OK);
     /** @type {{ pBits?: number }} */
     const locked = {};
     assert.equal(created.buffer.Lock(0, 0, locked, D3DLOCK.DISCARD), D3D_OK);
     assert.equal(created.buffer.Unlock(), D3D_OK);
     const at = /** @type {number} */ (locked.pBits);
-    const length = DRAWS * 3 * TRIANGLE_STRIDE;
-    for (let index = 0; index < DRAWS * 3; index++)
-    {
-        h.write(at + index * TRIANGLE_STRIDE, vertex(1 + index % 5, 1 + index % 3,
-            argb(0, 0, 255)));
-    }
+    /** @param {number[][]} corners @param {number} first */
+    const triangle = (corners, first)=>corners.forEach(([x, y], index)=>
+        h.write(at + (first + index) * TRIANGLE_STRIDE, vertex(x, y, argb(0, 0, 255))));
+    triangle([[1, 1], [7, 1], [1, 4]], 0);
+    triangle([[1, 1], [2, 1], [1, 2]], 3);
+    const moved = [[3, 3], [7, 3], [3, 7]];
     assert.equal(device.SetStreamSource(0, created.buffer, 0, TRIANGLE_STRIDE), D3D_OK);
     assert.equal(device.SetFVF(FVF_TRIANGLE), D3D_OK);
     assert.equal(device.BeginScene(), D3D_OK);
     /** @param {number[]} args */
     const draw = args=>[commandSlot('DrawPrimitive'), (2 + args.length) * 4, ...args];
-    // Every draw reads the whole buffer: the first vertex and all the triangles.
-    const records = new Uint32Array(Array.from({ length: DRAWS },
-        ()=>draw([D3DPT.TRIANGLELIST, 0, DRAWS])).flat());
-    const bytesRead = ()=>[...h.reads, ...h.windows]
-        .filter(([address])=>address >= at && address < at + length)
-        .reduce((sum, [, size])=>sum + size, 0);
-    const before = bytesRead();
-    assert.equal(device.commands(new Uint8Array(records.buffer)), DRAWS);
-    assert.equal(bytesRead() - before, length, 'the buffer read once in the run');
-    // Outside a run each draw is a call of its own: the program may have run
-    // before it, so it compares again.
-    assert.equal(device.DrawPrimitive(D3DPT.TRIANGLELIST, 0, DRAWS), D3D_OK);
-    assert.equal(bytesRead() - before, 2 * length, 'and again for a draw made on its own');
+    // The first draw reads both triangles, the second the second only.
+    const records = new Uint32Array([...draw([D3DPT.TRIANGLELIST, 0, 2]),
+        ...draw([D3DPT.TRIANGLELIST, 3, 1])]);
+    between = ()=>{
+        between = ()=>triangle(moved, 3);
+    };
+    assert.equal(device.commands(new Uint8Array(records.buffer)), 2);
     assert.equal(device.EndScene(), D3D_OK);
     await h.present();
     const draws = h.device.diagnostics().lastFrame.filter(
         (/** @type {any} */ command)=>command.kind === 'draw');
-    assert.equal(draws.length, DRAWS + 1);
+    assert.equal(draws.length, 2);
+    assert.deepEqual(queuedTriangle(h, draws[1]).map(point=>[point.x, point.y]), moved,
+        'the second draw reads the triangle as written after the first draw read it');
     created.buffer.release();
 });
 
