@@ -192,3 +192,43 @@ test('an image\'s source fills its frames as the image laid out whole, later whe
             .keys()].some(k=>source.writable(first + k)), 'a writable section\'s frames');
     }
 });
+
+// An executor makes the source of an image the process mapped when it first faults a
+// frame of it, and the image's relocations may be cold in the run's cache then: the
+// source is made, its fills answer 'later' and `wait` brings them back, as for any
+// other byte of the image; it threw, and the executor's worker failed.
+test('an image\'s source made while its relocations are on their way fills later, once they'
+    + ' come', ()=>{
+    for (const bits of [32, 64])
+    {
+        const { name, file } = images.find(each=>parsePe(each.file, { wide: true }).bits === bits
+            && parsePe(each.file, { wide: true }).sizeOfImage > 0x20000
+            && parsePe(each.file, { wide: true }).directories[5]?.size > 0)
+            ?? assert.fail(`${bits}`);
+        const image = parsePe(file, { wide: true });
+        const base = basesOf(image).at(-1) ?? 0;
+        const whole = layOutWhole(file, base);
+        const reader = bytesReader(file);
+        let away = true;
+        let waited = 0;
+        const source = imageSource({ length: file.length,
+            read: (offset, into)=>(offset < 0x400 || !away) && reader.read(offset, into),
+            wait: ()=>{
+                waited++;
+                away = false;
+                return true;
+            } }, image, base);
+        const first = base / 0x10000;
+        const out = new Uint8Array(0x10000);
+        assert.equal(source.fill(first, out), 'later', `${name}: its relocations on their way`);
+        assert.equal(source.wait(), true);
+        assert.equal(waited, 1);
+        for (let at = first; at < first + Math.ceil(whole.length / 0x10000); at++)
+        {
+            assert.equal(source.fill(at, out), true);
+            const expected = new Uint8Array(0x10000);
+            expected.set(whole.subarray((at - first) * 0x10000, (at - first + 1) * 0x10000));
+            assert.deepEqual(out, expected, `${name} (${bits}-bit), frame ${at - first}`);
+        }
+    }
+});

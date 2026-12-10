@@ -37,9 +37,9 @@ const PAGE = 0x1000;
 /**
  * Any range of a laid-out image, read from its file by offset, its fixups applied as
  * Windows applies them when a page is read in (one cut by the range's edge completed
- * from the file). False where the file's bytes are not here yet; the relocations are
- * read and checked at once, and throw where they are not here or of a kind no loader
- * knows.
+ * from the file). False where the file's bytes are not here yet, the relocations' among
+ * them: those are read and checked at once where they are here, else at the first range
+ * that finds them, and throw where they are of a kind no loader knows.
  *
  * @param {FileReader} file @param {LaidLayout} layout
  * @returns {(rva: number, out: Uint8Array) => boolean}
@@ -61,17 +61,29 @@ export function laidRanges(file, layout){
         }
         return here;
     };
-    const blocks = delta === 0 || layout.relocations === null ? []
-        : relocationBlocks(layout.relocations, (rva, out)=>{
-            if (!unrelocated(rva, out))
-            {
-                throw Object.assign(new Error('the relocations of the image are not here yet'),
-                    { code: 'LATER' });
-            }
+    /**
+     * The relocation blocks, null while their bytes are not all here: an executor makes
+     * the source when it first faults the image, with the bytes maybe still cold.
+     *
+     * @returns {[number, [number, number]][] | null}
+     */
+    const readBlocks = ()=>{
+        if (delta === 0 || layout.relocations === null)
+        {
+            return [];
+        }
+        let here = true;
+        const found = relocationBlocks(layout.relocations, (rva, out)=>{
+            here = unrelocated(rva, out) && here;
         });
+        return here ? found : null;
+    };
+    let blocks = readBlocks();
     const step = BigInt(delta);
     return (rva, out)=>{
-        if (!unrelocated(rva, out))
+        blocks ??= readBlocks();
+        const fixups = blocks;
+        if (fixups === null || !unrelocated(rva, out))
         {
             return false;
         }
@@ -100,7 +112,7 @@ export function laidRanges(file, layout){
                 out[k - rva] = value[k - at];
             }
         };
-        for (const [pageRva, entries] of blocks)
+        for (const [pageRva, entries] of fixups)
         {
             if (pageRva >= end || pageRva + PAGE + 8 <= rva)
             {
