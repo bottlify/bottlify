@@ -256,6 +256,52 @@ test('two threads computing open the executor they want, and run at once on it',
     }
 });
 
+test('a process in a worker of its own opens the executors its threads want, as a launcher\'s'
+    + ' run with automatic cores does', async()=>{
+    // Each thread pinned to a processor past the first: the run cannot end before
+    // both opened, however slowly the machine opens a worker; one that cannot open
+    // leaves its thread on the process's own executor, and the run ends with none.
+    const executable = buildProgram(['CreateThread', 'SetThreadAffinityMask', 'ResumeThread',
+        'WaitForSingleObject', 'ExitProcess'],
+    { first: [0, 0, 0, 0], second: [0, 0, 0, 0] }, ({ call, at, start })=>{
+        /** WaitForSingleObject([slot], INFINITE) @param {string} slot */
+        const wait = slot=>[0x6a, 0xff, 0xff, 0x35, ...u32(at(slot)),
+            ...call('WaitForSingleObject')];
+        /**
+         * Made suspended, pinned to `processor`, and let go.
+         * @param {string} slot @param {number} processor
+         */
+        const pinned = (slot, processor)=>[...start(slot, CREATE_SUSPENDED),
+            0x6a, 1 << processor, 0xff, 0x35, ...u32(at(slot)), ...call('SetThreadAffinityMask'),
+            0xff, 0x35, ...u32(at(slot)), ...call('ResumeThread')];
+        return {
+            main: [...pinned('first', 1), ...pinned('second', 2), ...wait('first'),
+                ...wait('second'), 0x6a, 0x07, ...call('ExitProcess')],
+            worker: [
+                0xb9, ...u32(LOOPS), //            mov ecx, LOOPS
+                0x49, 0x75, 0xfd, //               L: dec ecx; jnz L
+                0x31, 0xc0, 0xc2, 0x04, 0x00, //   xor eax, eax; ret 4
+            ],
+        };
+    });
+    // Concurrency 2 puts the process in a worker that joined the run's memory, as
+    // the launcher runs every process; the cores are what an unnamed count gives.
+    const app = await createApp({ executable, cpu: { cores: 3, eager: false },
+        concurrency: 2 });
+    try
+    {
+        assert.equal((await app.run({ timeoutMs: 60_000 })) >>> 0, 7);
+        const tables = await app.diagnostics();
+        const cpu = (Array.isArray(tables) ? tables : []).find(table=>table.name === 'cpu');
+        assert.equal(cpu?.metrics?.executors?.length, 2, 'executors open; did not open:'
+            + ` ${JSON.stringify(cpu?.metrics?.executorsUnopened)}`);
+    }
+    finally
+    {
+        await app.dispose();
+    }
+});
+
 test('a run keeps in its store how many executors its threads opened, and the next run of the'
     + ' bundle opens as many at its start, before a thread wants one', async()=>{
     /** @type {Map<string, Uint8Array>} */
