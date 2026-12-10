@@ -674,6 +674,24 @@ test('a program\'s write to a source\'s frame survives its going out once the fr
         assert.equal(store(), 0x77, 'its own: put out and read back');
     });
 
+// A store into a source's frame not filled yet faults it in on the JavaScript tier, its
+// page placed past where the interpreter's views ended: the views are read after the
+// place, not before (a far image's BSS written first was a RangeError).
+test('a store into a source\'s frame not filled yet lands where its page lies, on the'
+    + ' JavaScript tier', async()=>{
+    const h = spaceHost({ run: await spaceRun() });
+    assert.equal(h.source(0x40000000, 0x40400000, testSource({
+        writable: Array.from({ length: 64 }, (_, k)=>0x4000 + k) })), true);
+    assert.equal(h.back(0x20000, 0x30000), true, 'the code frame');
+    // mov [0x403f0898], eax; hlt
+    h.writePhysical(0x20000, Uint8Array.of(0xa3, 0x98, 0x08, 0x3f, 0x40, 0xf4));
+    h.writeReg32('eax', 0x1234);
+    h.writeReg32('eip', 0x20000);
+    h.runSlice(100);
+    assert.equal(h.fault(), null);
+    assert.deepEqual([...h.readPhysical(0x403f0898, 2)], [0x34, 0x12]);
+});
+
 // A fill whose bytes are on their way answers 'later': the thread waits for them where its
 // source waits, outside its section, and its access then reads them.
 test('a source\'s frame whose bytes are not there yet is waited for and then read', async()=>{
