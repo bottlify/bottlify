@@ -109,3 +109,29 @@ test('with concurrency a translation batch is heard by the doorbell its worker r
         assert.ok(metrics.pacing.heard >= 1, `the worker's answers were heard: ${
             JSON.stringify(metrics.pacing)}`);
     });
+
+test('with concurrency a program parked in a message box is sent the page\'s keys and answers',
+    { timeout: 90000 }, async t=>{
+        // MessageBoxA(0, text, text, MB_YESNO), then ExitProcess(its answer).
+        const u32 = (/** @type {number} */ value)=>[0, 8, 16, 24].map(at=>(value >>> at) & 0xff);
+        const executable = buildExe({
+            imports: { 'USER32.dll': ['MessageBoxA'], 'KERNEL32.dll': ['ExitProcess'] },
+            data: { text: [...Buffer.from('Run in safe mode?'), 0] },
+            code: ({ iat, at })=>[
+                0x6a, 0x04, 0x68, ...u32(at('text')), 0x68, ...u32(at('text')), 0x6a, 0x00,
+                0xff, 0x15, ...u32(iat('MessageBoxA')),
+                0x50, 0xff, 0x15, ...u32(iat('ExitProcess')),
+            ],
+        });
+        const app = await createApp({ host: 'thread', executable, concurrency: 2,
+            cpu: { cores: 2 } });
+        t.after(()=>app.dispose());
+        // The page presses Enter while the box stands, through its link, as a person would.
+        const pressing = setInterval(()=>{
+            app.input.send({ kind: 'key', code: 'Enter', down: true });
+            app.input.send({ kind: 'key', code: 'Enter', down: false });
+        }, 100);
+        t.after(()=>clearInterval(pressing));
+        assert.equal(await app.run({ timeoutMs: 60000 }), 6,
+            'the box answered its default, Yes (IDYES)');
+    });

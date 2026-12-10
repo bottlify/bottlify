@@ -11,6 +11,7 @@
  */
 
 import { pacedYield } from '../app.js';
+import { idleSeen } from '../system/turn.js';
 
 /**
  * How long an idle engine sleeps on the doorbell before it gives its event
@@ -92,10 +93,10 @@ export function ringPacing({ inbound, macrotask, now, intervalMs,
             return yieldNow(pending);
         },
         wait({ sleep: idle, deadlineMs, wakes }){
-            // The count first: a message written after it and before the
-            // sleep makes the sleep return at once.
-            const seen = inbound.bell.seen();
-            if (drain() > 0)
+            // The count before the drain (`idleSeen`): a message written after it
+            // and before the sleep makes the sleep return at once.
+            const seen = idleSeen({ bell: inbound.bell, pump: drain });
+            if (seen === null)
             {
                 return Promise.resolve();
             }

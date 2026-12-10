@@ -22,6 +22,7 @@
 import { BELL_BYTES, Bell, LINK_BYTES, STATE_BYTES, Said, Word, lookFor }
     from './executor-channel.js';
 import { openDoorbell } from '@bottlify/cellar';
+import { idleSeen } from '../../../system/turn.js';
 import { answerStoreAsks } from './store-relay.js';
 import { reaching } from './cork-host.js';
 
@@ -471,9 +472,9 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         // Its link is pumped here, not served: its `built` is handled as it comes.
         while (!built.done())
         {
-            const seen = bell.rung();
-            link.pump();
-            if (!built.done())
+            const seen = idleSeen({ bell: { seen: bell.rung }, pump: ()=>link.pump() },
+                ()=>built.done());
+            if (seen !== null)
             {
                 await bell.waitAsync(seen, 50);
             }

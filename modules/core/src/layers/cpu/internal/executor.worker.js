@@ -22,7 +22,7 @@ import { joinedSpace } from '../../cache/module.js';
 import { createCorkHost } from './cork-host.js';
 import { startGcNudge } from './gc-nudge.js';
 import { storeClient } from './store-relay.js';
-import { nextTurn } from '../../../system/turn.js';
+import { idleSeen, nextTurn } from '../../../system/turn.js';
 import { ANSWER_BOUNDS_US, Bell, Said, Word, lookFor } from './executor-channel.js';
 import { joined } from '@bottlify/cellar';
 import { UNBROKEN_STEP, UNBROKEN_STEPS, unbrokenTable } from './unbroken.js';
@@ -294,11 +294,15 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         let run = link.takeWords();
         for (let tries = 0; run === null && !link.closed(); tries++)
         {
-            const seen = link.bell.seen();
-            run = link.takeWords();
-            if (run !== null || link.closed())
+            // What the process sent before the count is read first (`idleSeen`):
+            // a call it is waiting on would otherwise wait for a ring already rung.
+            const seen = idleSeen(link, ()=>{
+                run = link.takeWords();
+                return run !== null || link.closed();
+            });
+            if (seen === null)
             {
-                break;
+                continue;
             }
             if (tries === 0)
             {
@@ -312,7 +316,6 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
                 // translations the runtime asked for come back through it.
                 spent.asyncWaits++;
                 await link.bell.waitAsync(seen);
-                link.pump();
                 yieldedAt = performance.now();
             }
             run = link.takeWords();

@@ -6,8 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createDoorbell, openDoorbell } from '@bottlify/cellar';
-import { bellTurn, nextTurn } from './turn.js';
+import { createDoorbell, createLinkMemory, openDoorbell, openLink } from '@bottlify/cellar';
+import { bellTurn, idleSeen, nextTurn } from './turn.js';
 
 const bell = openDoorbell(createDoorbell());
 
@@ -78,4 +78,28 @@ test('a 5 ms timer comes due within a few turns of 0.1 ms of work, and no turn t
             assert.ok(timer.fired && turns < 200, `a 5 ms timer waited ${turns} turns`);
             assert.equal(timers, 0, 'no turn took a timer');
         }
+    });
+
+test('an idle wait on a link reads what came before its count and wakes for what comes after',
+    async()=>{
+        const memory = createLinkMemory({ capacity: 4096 });
+        /** @type {string[]} */
+        const heard = [];
+        const idle = openLink(memory.a, { side: { tell: (/** @type {string} */ what)=>{
+            heard.push(what);
+        } } });
+        const other = openLink(memory.b, {});
+        // Told while nobody waited: the bell rang before the count a wait starts from.
+        other.call('side', 'tell', ['early']).catch(()=>{});
+        assert.equal(idleSeen(idle), null, 'what came before is read, not waited past');
+        assert.deepEqual(heard, ['early']);
+        const seen = idleSeen(idle);
+        assert.equal(typeof seen, 'number', 'nothing waiting: a count to wait from');
+        other.call('side', 'tell', ['late']).catch(()=>{});
+        assert.notEqual(idle.bell.wait(/** @type {number} */ (seen), 1000), 'timed-out',
+            'what comes after rings past it');
+        assert.equal(idleSeen(idle, ()=>true), null, 'ready: no wait');
+        assert.deepEqual(heard, ['early', 'late']);
+        idle.close();
+        other.close();
     });
