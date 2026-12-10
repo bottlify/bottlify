@@ -1505,11 +1505,20 @@ export function createFileFunctions(host){
     /**
      * The size the filesystem currently reports for an open file. Taken by path
      * rather than remembered, because a second handle onto the same file, or a
-     * SetEndOfFile through one of them, changes it under us.
+     * SetEndOfFile through one of them, changes it under us. A volume with no
+     * size for a file still open is a loss: the call goes on as with an empty file.
      *
      * @param {{ path: string }} file
      */
-    const sizeOf = file=>files.stat(file.path)?.size ?? 0;
+    const sizeOf = file=>{
+        const size = files.stat(file.path)?.size;
+        if (size === undefined)
+        {
+            host.divergence?.('file size', `${file.path}: the volume has no size for the open file`,
+                'loss');
+        }
+        return size ?? 0;
+    };
 
     /** @param {DirectoryEntry | FileStat} entry */
     const attributesOf = entry=>fileAttributes(entry);
