@@ -5,20 +5,14 @@
  */
 
 /**
- * The client ranges an OpenGL draw reads - its indices, its vertex arrays in the
- * program's memory - that the renderer keeps in buffers of its own, so a range the
- * program has not written since it was last taken is not taken again: a static mesh
- * drawn from client memory, thousands of times a frame. A context that draws here
- * takes a range again where the engine's write watch finds it written.
- *
- * A remote context's two sides keep the same ranges: each walks one list of keys
- * (what the range is read as, its address and length) in the order the draws read
- * them, the oldest let go past `KEPT_BYTES`, and the two sides' draws read the same
- * ranges in the same order (`gpu-model.js` mirrors `gpu.js`). The recording lends a
- * range that is new or written since its last lend; the played side takes a range
- * again where the call was lent all of it, and binds its own copy otherwise. A lend
- * is held until the call is played, as any lend, so a write after a draw never
- * reaches the bytes that draw was given.
+ * The client ranges a GL draw reads - its indices, its vertex arrays - kept by the
+ * renderer in buffers of its own, taken again only where the engine's write watch
+ * finds them written: a static mesh drawn from client memory thousands of times a
+ * frame. A remote context's two sides walk one list of keys in the order the draws
+ * read them (`gpu-model.js` mirrors `gpu.js`), so both keep the same ranges; the
+ * recording lends a range new or written, the played side takes again what the call
+ * was lent whole and binds its copy otherwise. A lend is held until its call is
+ * played, so a write after a draw never reaches the bytes that draw was given.
  */
 
 /** The bytes of client ranges each side keeps, past which the least recently drawn go. */
