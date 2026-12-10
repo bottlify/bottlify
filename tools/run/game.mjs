@@ -605,6 +605,12 @@ function parse(argv){
                 return [];
             }
             const [module, offset, label, argBytes, lengths, strings] = argv[index + 1].split(':');
+            // An offset is read off a disassembly, in hex: one without its 0x
+            // was taken as decimal and the watch went to another routine.
+            if (!/^0x[0-9a-f]+$/i.test(offset ?? ''))
+            {
+                throw new Error(`--hook ${argv[index + 1]}: the offset is hex with 0x, as 0x17770`);
+            }
             return [{ module: module.toLowerCase(), offset: Number(offset), label,
                 argBytes: Number(argBytes), lengths: lengths.split(',').map(Number),
                 strings: (strings ?? '').split('+').filter(Boolean)
