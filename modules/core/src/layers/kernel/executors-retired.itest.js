@@ -197,17 +197,24 @@ test('each thread retires as many instructions on two and three executors as on 
     }
 });
 
-test('the program runs to its end when the worker of the executor its render thread is on goes',
-    { timeout: 300_000 }, async()=>{
-    // The executor's worker goes 150 ms after it is ready (`executor-lost.fixture.js`),
-    // as one a crash or the tab's memory takes. Its slice out ended with it, so the
+for (const [how, fixture, said] of /** @type {[string, string, RegExp][]} */ ([
+    // As one a crash or the tab's memory takes: its slice out ended with it, so the
     // render thread hung on it and the main thread waited for good.
+    ['goes', 'executor-lost.fixture.js', /exited \(7\)/],
+    // Its side of the link closed: the next pump of the process's side threw
+    // Fenced into the process's run, and the run stopped.
+    ['fails', 'executor-failed.fixture.js', /broken in its sleep/],
+]))
+{
+    test('the program runs to its end when the worker of the executor its render thread is on'
+        + ` ${how}`, { timeout: 300_000 }, async()=>{
         const executable = program();
         const lost = await run(executable, 2,
-            { executorWorker: new URL('../cpu/internal/executor-lost.fixture.js', import.meta.url) });
+            { executorWorker: new URL(`../cpu/internal/${fixture}`, import.meta.url) });
         assert.equal(lost.code, checksum(), 'the program ran to its end');
         assert.equal(lost.lost.length, 1, `the executor said lost once: ${lost.lost}`);
-        assert.match(lost.lost[0], /executor 1: .*exited \(7\)/);
+        assert.match(lost.lost[0], new RegExp(`executor 1: .*${said.source}`));
         assert.ok(lost.losses.some(key=>/cpu: executor 1's worker went/.test(key)),
             `a loss of the run's: ${lost.losses}`);
     });
+}

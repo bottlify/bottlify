@@ -103,7 +103,10 @@ flowchart LR
   plain loads and stores of translated code on both sides. `GetThreadContext` and
   `SetThreadContext` of a thread running on another executor answer once it has stopped there,
   their caller parked meanwhile; a context set is applied where the thread next runs, through the
-  same resume a wait's end uses.
+  same resume a wait's end uses. An executor whose worker exits or fails (an error in it says
+  why and closes its side of the link) is lost: the slice out on it ends with what its block
+  holds, its thread runs on the others, the process ends its worker, and the run keeps a loss
+  naming why. The process's side of a closed link is pumped no more, and the program goes on.
 
 **Processes.** How many processes run at once is `createApp({ concurrency })`; what 1, 2 and 4
 give is in [`core/README.md`](../core/README.md#how-many-processes). With 1, the default, the program runs on the engine

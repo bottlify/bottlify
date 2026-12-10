@@ -415,6 +415,9 @@ function bind(listen, send){
     joined({ calls: { spinMs: ()=>calls.look(), afterSend: ()=>calls.interrupt() } }).then(
         here=>serve(here.extra, here, send).catch(e=>{
             send({ type: 'failed', message: errorText(e) });
+            // Said on the link too, ahead of its close: the process reads why
+            // as it finds the link closed, before the message comes.
+            here.link.call('executor', 'failed', [errorText(e)]).catch(()=>{});
             here.link.close();
         }),
         e=>send({ type: 'failed', message: errorText(e) }));

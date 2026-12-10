@@ -266,29 +266,53 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             listener(/** @type {string} */ (lost));
         }
     };
-    // A worker that fails to load or dies before it joined fails its attach. One that
-    // dies after says nothing of its own: a slice out on it never ends, and the
-    // process waiting on the bell waited for good with its thread. Its attach says it
-    // gone in the run's memory either way.
-    worker.onLost(reason=>{
-        built.fail(new Error(reason));
+    /** Its worker ended by the process once it failed and stayed (`lose`): what `close` awaits. */
+    /** @type {Promise<void> | null} */
+    let endedHere = null;
+    /**
+     * Its worker gone or failed after it was ready, the process not ending it:
+     * no slice is taken on it again, the one out ends with `reason`. One that
+     * failed and stays is ended here, so its identity is said gone and its link's
+     * range given back; one that exited was said gone by its attach.
+     *
+     * @param {string} reason @param {boolean} exited
+     */
+    const lose = (reason, exited)=>{
         if (!ready || closing || lost !== null)
         {
             return;
         }
         lost = reason;
         failed ??= reason;
+        if (!exited)
+        {
+            endedHere = run.end(worker.raw).catch(()=>worker.terminate());
+        }
         bell.ring();
         if (!running)
         {
             tellGone();
         }
+    };
+    // A worker that fails to load or dies before it joined fails its attach. One that
+    // dies after says nothing of its own: a slice out on it never ends, and the
+    // process waiting on the bell waited for good with its thread. Its attach says it
+    // gone in the run's memory either way.
+    worker.onLost(reason=>{
+        built.fail(new Error(reason));
+        lose(reason, true);
     });
     worker.onMessage(data=>{
         if (data?.type === 'failed')
         {
-            failed = data.message;
             built.fail(new Error(data.message));
+            // Lost already, its link found closed before this came: why, said too.
+            if (lost !== null && failed !== data.message && !closing)
+            {
+                account.lost(`executor ${index} failed: ${data.message}`);
+            }
+            failed ??= data.message;
+            lose(data.message, false);
             bell.ring();
         }
         else if (data?.type === 'diagnostics')
@@ -453,6 +477,11 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                 ended: (/** @type {any} */ record)=>{
                     endFault = record;
                 },
+                // Why it failed, said just before it closes its side.
+                failed: (/** @type {string} */ message)=>{
+                    failed ??= message;
+                    lose(message, false);
+                },
                 built: ()=>built.settle(),
             }, store: storeAsks.handlers },
             calls: { words: (request, reply)=>{
@@ -467,14 +496,31 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             { cause: e });
     }
     ready = true;
+    /**
+     * Whether it is lost: its worker gone or failed, or its side of the link
+     * closed - it failed, its word on the way - which is pumped no more, since a
+     * closed side refuses every call.
+     */
+    const isLost = ()=>{
+        if (lost === null && link.closed())
+        {
+            lose(failed ?? 'it closed its link', false);
+        }
+        return lost !== null;
+    };
     try
     {
         // Its link is pumped here, not served: its `built` is handled as it comes.
+        // A side that ended is pumped no more: a closed side refuses every call.
         while (!built.done())
         {
             const seen = idleSeen({ bell: { seen: bell.rung }, pump: ()=>link.pump() },
-                ()=>built.done());
-            if (seen !== null)
+                ()=>built.done() || link.closed());
+            if (link.closed())
+            {
+                built.fail(new Error(failed ?? 'it closed its link'));
+            }
+            else if (seen !== null)
             {
                 await bell.waitAsync(seen, 50);
             }
@@ -493,7 +539,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
          * Whether a slice is out -- or it can take none, its worker gone: a
          * scheduler holding its list for a turn finds it busy, not free.
          */
-        busy: ()=>running || lost !== null,
+        busy: ()=>running || isLost(),
         /**
          * Whether an answer given to its slice halted or stopped the thread and
          * the slice's end has not been taken: the end is coming, and until it is
@@ -518,7 +564,18 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             running = true;
             Atomics.store(state, Word.RETIRED, 0);
             link.request[0] = budget;
-            link.sendWords();
+            try
+            {
+                link.sendWords();
+            }
+            catch (e){
+                // Its side closed since the scheduler found it free: the slice ends
+                // at the next step, as on a worker gone.
+                if (!isLost())
+                {
+                    throw e;
+                }
+            }
         },
         /**
          * Answers what the executor raised since the last step, if anything:
@@ -562,7 +619,8 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             }
             if (!link.answered())
             {
-                return null;
+                // Its side closed under the slice: it ends now, as for a worker gone.
+                return isLost() ? executor.step() : null;
             }
             running = false;
             ending = false;
@@ -675,8 +733,9 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         close(){
             closing = true;
             // Ended and said gone in the run's memory: its link closed, its place given back.
-            // One whose worker exited was said gone by its attach as it went.
-            return lost === null ? run.end(worker.raw) : worker.terminate();
+            // One whose worker exited was said gone by its attach as it went, one that
+            // failed by `lose`.
+            return endedHere ?? (lost === null ? run.end(worker.raw) : worker.terminate());
         },
         /** How the store's records this executor asked for crossed to it. */
         storeAnswers: ()=>({ ...storeAsks.counts }),

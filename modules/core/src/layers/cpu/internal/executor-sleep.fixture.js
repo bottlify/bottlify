@@ -1,0 +1,38 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * The executor worker as it is, broken the first time the process hands it a
+ * slice while it sleeps between slices: `go` runs when its sleep on its
+ * doorbell (`Atomics.waitAsync`) is woken, by a slice asked for. The process
+ * then holds a slice out on a worker that went or failed, its thread on it.
+ *
+ * For the gates of a lost executor (node's worker_threads only).
+ *
+ * @param {() => void} go
+ */
+export async function breakInSleep(go){
+    const waitAsync = /** @type {any} */ (Atomics).waitAsync.bind(Atomics);
+    /**
+     * @param {Int32Array} word @param {number} index @param {number} value @param {number} ms
+     */
+    const waitOrGo = (word, index, value, ms)=>{
+        const waiting = waitAsync(word, index, value, ms);
+        if (!waiting.async)
+        {
+            return waiting;
+        }
+        return { async: true, value: waiting.value.then((/** @type {string} */ how)=>{
+            if (how === 'ok')
+            {
+                go();
+            }
+            return how;
+        }) };
+    };
+    /** @type {any} */ (Atomics).waitAsync = waitOrGo;
+    await import('./executor.worker.js');
+}

@@ -788,3 +788,67 @@ test('a process that pins itself to the second processor and sleeps runs on ther
         await app.dispose();
     }
 });
+
+test('a launcher in a worker of its own whose executors fail under its threads starts its game and'
+    + ' exits, the run unbroken', { timeout: 120000 }, async t=>{
+    // Each executor's worker fails at its first slice asked while it sleeps between
+    // slices, and closes its side of the link (`executor-failed.fixture.js`): the
+    // next pump of the process's side threw Fenced into the launcher's run, and the
+    // whole run stopped. Two threads pinned past the first processor sleep 20 ms a
+    // round; the launcher waits for 40 rounds - every executor slept and failed by
+    // then - starts the game and exits.
+    const launcher = buildProgram(['CreateThread', 'SetThreadAffinityMask', 'ResumeThread',
+        'Sleep', 'CreateProcessA', 'ExitProcess'],
+    { first: [0, 0, 0, 0], second: [0, 0, 0, 0], rounds: [0, 0, 0, 0],
+        command: [...Buffer.from('C:\\game.exe'), 0],
+        startup: [...u32(68), ...new Array(64).fill(0)], info: new Array(16).fill(0) },
+    ({ call, at, start })=>{
+        /**
+         * Made suspended, pinned to `processor`, and let go.
+         * @param {string} slot @param {number} processor
+         */
+        const pinned = (slot, processor)=>[...start(slot, CREATE_SUSPENDED),
+            0x6a, 1 << processor, 0xff, 0x35, ...u32(at(slot)), ...call('SetThreadAffinityMask'),
+            0xff, 0x35, ...u32(at(slot)), ...call('ResumeThread')];
+        return {
+            main: [...pinned('first', 1), ...pinned('second', 2),
+                // L: Sleep(1); cmp dword [rounds], 40; jb L
+                0x6a, 0x01, ...call('Sleep'), 0x83, 0x3d, ...u32(at('rounds')), 40,
+                0x72, 0xef,
+                // CreateProcessA(NULL, "C:\\game.exe", ...); ExitProcess(0)
+                0x68, ...u32(at('info')), 0x68, ...u32(at('startup')),
+                0x6a, 0, 0x6a, 0, 0x6a, 0, 0x6a, 0, 0x6a, 0, 0x6a, 0,
+                0x68, ...u32(at('command')), 0x6a, 0, ...call('CreateProcessA'),
+                0x6a, 0, ...call('ExitProcess')],
+            // L: lock inc dword [rounds]; Sleep(20); jmp L
+            worker: [0xf0, 0xff, 0x05, ...u32(at('rounds')), 0x6a, 20, ...call('Sleep'),
+                0xeb, 0xef],
+        };
+    });
+    // Sleep(300); ExitProcess(9)
+    const game = buildExe({
+        imports: { 'KERNEL32.dll': ['Sleep', 'ExitProcess'] },
+        code: ({ iat })=>[0x68, ...u32(300), 0xff, 0x15, ...u32(iat('Sleep')),
+            0x6a, 9, 0xff, 0x15, ...u32(iat('ExitProcess'))],
+    });
+    const app = await createApp({ executable: launcher, imagePath: 'C:\\launcher.exe',
+        cpu: { cores: 3, eager: false, executorWorker: new URL(
+            './layers/cpu/internal/executor-failed.fixture.js', import.meta.url).href },
+        concurrency: 2,
+        storage: { load: async()=>({ files: [{ path: 'C:\\game.exe', bytes: game }] }) } });
+    t.after(()=>app.dispose());
+    /** @type {string[]} */
+    const errors = [];
+    app.on('error', (/** @type {any} */ event)=>errors.push(`${event?.reason}:`
+        + ` ${event?.error?.message ?? event?.error}`));
+    /** @type {string[]} */
+    const losses = [];
+    app.on('loss', (/** @type {any} */ event)=>losses.push(String(event?.detail ?? '')));
+    const code = await app.run({ timeoutMs: 90_000 });
+    assert.deepEqual(errors, []);
+    assert.equal(code, 9, 'the run\'s code is the game\'s');
+    // Said lost with why: at once, or after it where its link was found closed first.
+    const why = /executor (\d)(?:'s worker went \(| failed: )Error: broken in its sleep/;
+    const said = new Set(losses.map(detail=>why.exec(detail)?.[1]).filter(Boolean));
+    assert.deepEqual([...said].sort(), ['1', '2'], `both executors said lost: ${losses}`);
+});
