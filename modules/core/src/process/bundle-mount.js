@@ -621,6 +621,15 @@ function missesNamed(source, layer){
         list: ()=>source.list(),
         /** @param {string} path */
         stat: path=>source.stat(path),
+        /** @param {string} path */
+        placeOf(path){
+            const place = source.placeOf?.(path) ?? null;
+            for (const block of place?.missing ?? [])
+            {
+                /** @type {any} */ (block).layer = layer;
+            }
+            return place;
+        },
         /** @param {string} path @param {number} offset @param {number} length */
         read(path, offset, length){
             try

@@ -31,8 +31,8 @@ import {
     LDR_DLL_NOTIFICATION_REASON_LOADED, LDR_DLL_NOTIFICATION_REASON_UNLOADED, LIBRARY_ALIGN,
     LOAD_AS_DATA, LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE, LOAD_LIBRARY_AS_IMAGE_RESOURCE,
     LOAD_WITH_ALTERED_SEARCH_PATH, PAGE_SIZE, RT_MANIFEST, SYSTEM_LIBRARY_DIRECTORIES,
-    createMissingImports, exportTables, libraryCandidates, missingImportCall, moduleKeyOf,
-    pathDirectories, placeLibrary, readWholeFile, searchedDirectories,
+    createMissingImports, exportTables, libraryCandidates, missingImportCall,
+    moduleKeyOf, openImageFile, pathDirectories, placeLibrary, searchedDirectories,
     withLibraryExtension,
 } from './libraries.js';
 
@@ -681,18 +681,19 @@ export function createLibraryLoader(deps){
             if (wanted !== undefined)
             {
                 return (async()=>{
-                    const file = await readWholeFile(filesystem, deps.blocks(), wanted,
-                        undefined, code=>{
-                            if (code === 'SHARING_VIOLATION')
-                            {
-                                loadErrors.set(key, ERROR_SHARING_VIOLATION);
-                            }
-                        });
-                    if (!file)
+                    // Read by offset where it lies, never whole into a host array.
+                    const opened = await openImageFile(filesystem, deps.blocks(), wanted, code=>{
+                        if (code === 'SHARING_VIOLATION')
+                        {
+                            loadErrors.set(key, ERROR_SHARING_VIOLATION);
+                        }
+                    });
+                    if (!opened)
                     {
                         events.emit('library-missing', { name, path: wanted });
                         return 0;
                     }
+                    const file = opened.bytes;
 
                     let image;
                     try
@@ -728,7 +729,8 @@ export function createLibraryLoader(deps){
                     let mapped;
                     try
                     {
-                        mapped = loader.map(file, { base, name: region, bits: processBits });
+                        mapped = loader.map(file, { base, name: region, bits: processBits,
+                            ...opened.lies ? { lies: opened.lies } : {} });
                     }
                     catch (e){
                         const code = /** @type {any} */ (e)?.code;
@@ -1153,12 +1155,12 @@ export function createLibraryLoader(deps){
             return 0;
         }
         return (async()=>{
-            const file = await readWholeFile(filesystem, deps.blocks(), wanted, undefined, code=>{
+            const file = (await openImageFile(filesystem, deps.blocks(), wanted, code=>{
                 if (code === 'SHARING_VIOLATION')
                 {
                     loadErrors.set(key, ERROR_SHARING_VIOLATION);
                 }
-            });
+            }))?.bytes ?? null;
             let image;
             try
             {
@@ -1218,7 +1220,11 @@ export function createLibraryLoader(deps){
             });
             if (layout === 1)
             {
-                memory.writeBytes(place.base, file);
+                // The file as it is, a frame's worth at a time.
+                for (let at = 0; at < file.length; at += 0x10000)
+                {
+                    memory.writeBytes(place.base + at, file.at(at, 0x10000));
+                }
             }
             else
             {

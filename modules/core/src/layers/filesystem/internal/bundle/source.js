@@ -24,6 +24,7 @@
 
 import { ErrorCode, fsError } from '../errors.js';
 import { foldName } from '../paths.js';
+import { BLOCK_DIRECTORY } from './saved.js';
 
 /**
  * The code on the error `read` throws when it cannot be served.
@@ -55,6 +56,8 @@ export const BLOCK_MISS = 'BLOCK_MISS';
  * @property {<T>(index: number, read: (body: Uint8Array) => T) => T | undefined} with
  *     the block read in place inside `read`, brought back from the disk first
  *     where it went there; undefined where it is not here
+ * @property {string} [prefix]  its blocks' names in the cache's space of blocks
+ * @property {(index: number) => boolean} [kept]  whether a block is such a body
  */
 
 /** The path separator, named so it is not confused with an escape. */
@@ -208,6 +211,32 @@ export function createBundleSource({
                 throw miss;
             }
             return at;
+        },
+
+        /**
+         * Where a file lies in the run's cache (`FilePlace`); null where its
+         * blocks are not bodies of it.
+         *
+         * @param {string} path @returns {import('../memory-store.js').FilePlace | null}
+         */
+        placeOf(path){
+            const file = byPath.get(foldName(path));
+            if (!file || blocks.prefix === undefined || !blocks.kept)
+            {
+                return null;
+            }
+            /** @type {MissingBlock[]} */
+            const missing = [];
+            for (let index = file.firstBlock; index < file.firstBlock + file.blocks; index++)
+            {
+                if (!blocks.kept(index))
+                {
+                    const block = bundle.block(index);
+                    missing.push({ index, offset: block.offset, packed: block.packed });
+                }
+            }
+            return { space: BLOCK_DIRECTORY, prefix: blocks.prefix, firstBlock: file.firstBlock,
+                blockSize: bundle.blockSize, size: file.size, missing };
         },
 
         /**

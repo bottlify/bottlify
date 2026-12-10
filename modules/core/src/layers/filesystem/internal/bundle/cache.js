@@ -30,7 +30,7 @@
  */
 
 import { reserveFlags } from '@bottlify/cellar';
-import { blockPrefixOf } from './saved.js';
+import { BLOCK_DIRECTORY, blockPrefixOf } from './saved.js';
 
 /**
  * The run's cache as a bundle's blocks are kept in it: its reader; whether
@@ -164,9 +164,19 @@ export function createBlockCache(options){
     return {
         backed,
         reason,
+        // Within the run cache's space of blocks (`BLOCK_DIRECTORY`).
+        prefix: prefix.slice(BLOCK_DIRECTORY.length + 1),
 
         /** Whether block `index` is here, in memory or on the disk. @param {number} index */
         has: index=>unkept.has(index) || blocks.look(nameOf(index)) !== null,
+
+        /**
+         * Whether block `index` is a body of the run's cache, which any thread reads
+         * where it lies; one held here for want of room is not.
+         *
+         * @param {number} index
+         */
+        kept: index=>blocks.look(nameOf(index)) !== null,
 
         /**
          * Block `index` read in place inside `read`, brought back from the
@@ -307,6 +317,9 @@ export function createBlockCache(options){
  * @typedef {Object} BlockCache
  * @property {boolean} backed  whether blocks are kept for the next run
  * @property {string | null} reason  why not, where they are not
+ * @property {string} prefix  what its blocks are named under in the run cache's space of
+ *     blocks (`BLOCK_DIRECTORY`)
+ * @property {(index: number) => boolean} kept
  * @property {(index: number) => boolean} has
  * @property {<T>(index: number, read: (body: Uint8Array) => T) => T | undefined} with
  * @property {(index: number, length: number) => Uint8Array | null} room

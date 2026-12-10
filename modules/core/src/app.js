@@ -95,8 +95,8 @@ import { createLibraryLoader } from './process/library-loader.js';
 import { layerConfig } from './process/layer-config.js';
 import { processController } from './process/controller.js';
 import {
-    LIBRARY_ALIGN, RT_MANIFEST, exportTables, libraryCandidates, moduleKeyOf, pathDirectories,
-    placeLibrary, readWholeFile, startDirectoryOf,
+    LIBRARY_ALIGN, RT_MANIFEST, exportTables, imageLies, libraryCandidates, moduleKeyOf,
+    openImageFile, pathDirectories, placeLibrary, startDirectoryOf,
 } from './process/libraries.js';
 import { resourceOfImage } from './layers/loader/internal/resources.js';
 import { FNV_OFFSET, fnv1aString, fnv1aWord } from './system/hash.js';
@@ -871,14 +871,16 @@ export async function bytesAt(url){
  *     lacking some of it does not answer.
  * @param {{ currentDirectory?: string, path?: string[] }} [where]  The process's
  *     current directory and PATH, searched after the system directories.
- * @returns {(name: string, wanted?: any[]) => Promise<Uint8Array | null>}
+ * @returns {(name: string, wanted?: any[])
+ *     => Promise<import('./layers/loader/internal/pe.js').FileBytes | null>}
  */
 export function shippedLibraryReader(filesystem, blocks, imagePath, ours = ()=>false, where = {}){
     return async(/** @type {string} */ name, /** @type {any[]} */ wanted = [])=>{
         for (const candidate of libraryCandidates(name, imagePath, where.currentDirectory,
             { ours: ours(name, wanted), path: where.path }))
         {
-            const file = await readWholeFile(filesystem, blocks, candidate);
+            // Read by offset where it lies, never whole into a host array.
+            const file = (await openImageFile(filesystem, blocks, candidate))?.bytes ?? null;
             if (file)
             {
                 return file;
@@ -1064,7 +1066,7 @@ export async function mapShippedLibraries(options){
             if (found)
             {
                 return found.source === null ? null
-                    : await readWholeFile(filesystem, blocks, found.source);
+                    : (await openImageFile(filesystem, blocks, found.source))?.bytes ?? null;
             }
             return shipped(name, wanted);
         },
@@ -1115,7 +1117,9 @@ export async function mapShippedLibraries(options){
         // Named by the file, as a library loaded later is: the table of the
         // same name has its own region.
         const region = placeOf(name);
-        const record = loader.map(file, { base, name: region, bits });
+        const record = loader.map(file, { base, name: region, bits,
+            lies: await imageLies(filesystem, blocks, redirect(name)?.source ?? region)
+                ?? undefined });
         const { exports } = readExports(file, image);
 
         const held = {
@@ -2740,6 +2744,8 @@ async function buildApp(options){
 
     const image = loader.load(options.executable, { resolveImport, missing: missingImport,
         bits: processBits,
+        lies: await imageLies(filesystem, blocks, options.imagePath ?? 'C:\\app.exe')
+            ?? undefined,
         ...long || programLoaded.moved ? { base: programLoaded.imageBase } : {} });
     win32.imageMapped(image.base);
 

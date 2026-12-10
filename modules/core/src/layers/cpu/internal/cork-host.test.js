@@ -589,6 +589,121 @@ for (const tier of ['JavaScript', 'wasm', 'translated'])
     });
 }
 
+/**
+ * A source of frames for a test: frame `f`'s bytes all `f & 0xff`, its frames clean but
+ * those `writable` names, each fill counted by frame. `later` frames answer 'later' until
+ * their `wait` is called.
+ *
+ * @param {{ writable?: number[], later?: number[] }} [options]
+ */
+function testSource({ writable = [], later = [] } = {}){
+    /** @type {Map<number, number>} */
+    const fills = new Map();
+    const waiting = new Set(later);
+    return {
+        fills,
+        fill: (/** @type {number} */ frame, /** @type {Uint8Array} */ bytes)=>{
+            if (waiting.has(frame))
+            {
+                return /** @type {const} */ ('later');
+            }
+            fills.set(frame, (fills.get(frame) ?? 0) + 1);
+            bytes.fill(frame & 0xff);
+            return true;
+        },
+        writable: (/** @type {number} */ frame)=>writable.includes(frame),
+        wait: (/** @type {number} */ frame)=>waiting.delete(frame),
+    };
+}
+
+// A range backed by a source - an image mapped from its file - is read a frame at a time as
+// it is touched, never before; a clean frame let go of is filled again, one the host or the
+// program made its own is kept through the page file.
+test('a source\'s frame is filled when first touched, and an untouched one never', async()=>{
+    const h = spaceHost({ run: await spaceRun() });
+    const source = testSource();
+    assert.equal(h.source(0x40000000, 0x40040000, source), true);
+    assert.equal(source.fills.size, 0, 'nothing read as it is mapped');
+    assert.deepEqual([...h.readPhysical(0x40020010, 2)], [0x02, 0x02]);
+    assert.deepEqual([...source.fills], [[0x4002, 1]], 'the frame touched alone');
+    assert.equal(h.source(0x40030000, 0x40050000, testSource()), false,
+        'a range with a frame backed already is refused');
+});
+
+test('a clean frame of a source let go of is filled again, one written is kept as its own',
+    async()=>{
+        const pageFile = testPageFile();
+        const h = spaceHost({ pageFile, run: await spaceRun() });
+        const source = testSource({ writable: [0x4001] });
+        assert.equal(h.source(0x40000000, 0x40030000, source), true);
+        h.readPhysical(0x40000000, 1);
+        h.readPhysical(0x40010000, 1);
+        h.writePhysical(0x40020008, Uint8Array.of(0x5a));
+        const frames = h.frames();
+        frames.evictNow(0x40000000, 0x30000);
+        frames.settle();
+        assert.deepEqual([...pageFile.out.keys()].length, 2,
+            'the writable frame and the one the host wrote put out, the clean one dropped');
+        assert.deepEqual([...h.readPhysical(0x40000000, 1), ...h.readPhysical(0x40020008, 1),
+            ...h.readPhysical(0x40020009, 1)], [0x00, 0x5a, 0x02], 'each as it was left');
+        assert.deepEqual([...source.fills], [[0x4000, 2], [0x4001, 1], [0x4002, 1]],
+            'only the clean frame filled again');
+    });
+
+// A program's write to a clean page is its own only once it made the page writable
+// (VirtualProtect, `own`): before, the page is the file's, filled again as it was.
+test('a program\'s write to a source\'s frame survives its going out once the frame is owned',
+    async()=>{
+        const pageFile = testPageFile();
+        const h = spaceHost({ pageFile, run: await spaceRun() });
+        assert.equal(h.back(0x20000, 0x30000), true, 'the code frame');
+        // mov byte [0x40000008], 0x77; hlt
+        h.writePhysical(0x20000, Uint8Array.of(0xc6, 0x05, 0x08, 0, 0, 0x40, 0x77, 0xf4));
+        const store = ()=>{
+            h.writeReg32('eip', 0x20000);
+            h.runSlice(1000);
+            assert.equal(h.halted(), true);
+            assert.equal(h.fault(), null);
+            h.frames().evictNow(0x40000000, 0x10000);
+            h.frames().settle();
+            return h.readPhysical(0x40000008, 1)[0];
+        };
+        assert.equal(h.source(0x40000000, 0x40010000, testSource()), true);
+        assert.equal(store(), 0x00, 'a clean frame goes back to its source\'s bytes');
+        h.own(0x40000000, 0x40001000);
+        assert.equal(store(), 0x77, 'its own: put out and read back');
+    });
+
+// A store into a source's frame not filled yet faults it in on the JavaScript tier, its
+// page placed past where the interpreter's views ended: the views are read after the
+// place, not before (a far image's BSS written first was a RangeError).
+test('a store into a source\'s frame not filled yet lands where its page lies, on the'
+    + ' JavaScript tier', async()=>{
+    const h = spaceHost({ run: await spaceRun() });
+    assert.equal(h.source(0x40000000, 0x40400000, testSource({
+        writable: Array.from({ length: 64 }, (_, k)=>0x4000 + k) })), true);
+    assert.equal(h.back(0x20000, 0x30000), true, 'the code frame');
+    // mov [0x403f0898], eax; hlt
+    h.writePhysical(0x20000, Uint8Array.of(0xa3, 0x98, 0x08, 0x3f, 0x40, 0xf4));
+    h.writeReg32('eax', 0x1234);
+    h.writeReg32('eip', 0x20000);
+    h.runSlice(100);
+    assert.equal(h.fault(), null);
+    assert.deepEqual([...h.readPhysical(0x403f0898, 2)], [0x34, 0x12]);
+});
+
+// A fill whose bytes are on their way answers 'later': the thread waits for them where its
+// source waits, outside its section, and its access then reads them.
+test('a source\'s frame whose bytes are not there yet is waited for and then read', async()=>{
+    const h = spaceHost({ run: await spaceRun() });
+    const source = testSource({ later: [0x4001] });
+    assert.equal(h.source(0x40000000, 0x40020000, source), true);
+    assert.deepEqual([...h.readPhysical(0x40010004, 1)], [0x01]);
+    assert.deepEqual([...source.fills], [[0x4001, 1]]);
+    assert.equal(h.frames().figures().fillLater, 1, 'once on its way, not lost');
+    assert.equal(h.frames().figures().fillFailed, 0);
+});
+
 // A program's word about its memory goes to the space's frames, whole frames only: a
 // discard reads zeros after, an offer taken back keeps its bytes, a frame's other pages
 // keep theirs.

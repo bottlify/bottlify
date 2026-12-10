@@ -884,6 +884,23 @@ export function createFilesystemModule(){
                 },
 
                 /**
+                 * Where the file at `path` lies in the run's cache, read there in place by
+                 * any thread (the tree's `placeOf`): its bundle blocks' names, and those
+                 * not there yet. Null for a file the program wrote, or kept elsewhere.
+                 *
+                 * @param {string} path
+                 * @returns {import('./internal/memory-store.js').FilePlace | null}
+                 */
+                placeOf(path){
+                    if (!live())
+                    {
+                        return null;
+                    }
+                    const { tree, components } = locate(path);
+                    return tree.placeOf?.(components) ?? null;
+                },
+
+                /**
                  * The full path `path` reaches, as the volume spells it, every
                  * junction on the way taken; the last name is not followed.
                  *

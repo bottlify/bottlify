@@ -1,0 +1,355 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * An image laid out from its file a range at a time, on any thread: the layout is
+ * plain data (the loader makes it from the headers, `imageLayout`), so a thread that
+ * cannot parse an image - an executor - fills a frame of it as the one that mapped it
+ * does, reading the file where it lies in the run's cache (`bodiesFile`).
+ */
+
+/** A page of the image: a relocation block covers one. */
+const PAGE = 0x1000;
+
+/**
+ * A file read by offset: `read` fills `into` with its bytes at `offset`, zeros past its
+ * end, and answers false where they are not here yet (a block of a bundle on its way);
+ * `wait`, where there is one, waits a bounded time for what a read answered false for
+ * and answers whether there was any.
+ *
+ * @typedef {{ length: number, read: (offset: number, into: Uint8Array) => boolean,
+ *     wait?: () => boolean }} FileReader
+ */
+
+/**
+ * An image laid out at `base`: `runs` of the file ([rva, file offset, length]), zeros
+ * elsewhere; moved by `delta`, fixed up from `relocations` and its ImageBase (`width`
+ * bytes at `imageBaseAt`) made `base`; `writable` the rvas the program may write.
+ *
+ * @typedef {{ base: number, size: number, runs: [number, number, number][],
+ *     delta: number, relocations: { address: number, size: number } | null,
+ *     imageBaseAt: number, width: 4 | 8, writable: [number, number][] }} LaidLayout
+ */
+
+/**
+ * Any range of a laid-out image, read from its file by offset, its fixups applied as
+ * Windows applies them when a page is read in (one cut by the range's edge completed
+ * from the file). False where the file's bytes are not here yet; the relocations are
+ * read and checked at once, and throw where they are not here or of a kind no loader
+ * knows.
+ *
+ * @param {FileReader} file @param {LaidLayout} layout
+ * @returns {(rva: number, out: Uint8Array) => boolean}
+ */
+export function laidRanges(file, layout){
+    const { size, runs, delta } = layout;
+    /** @param {number} rva @param {Uint8Array} out */
+    const unrelocated = (rva, out)=>{
+        out.fill(0);
+        let here = true;
+        for (const [at, offset, length] of runs)
+        {
+            const from = Math.max(rva, at);
+            const to = Math.min(rva + out.length, at + length, size);
+            if (from < to)
+            {
+                here = file.read(offset + from - at, out.subarray(from - rva, to - rva)) && here;
+            }
+        }
+        return here;
+    };
+    const blocks = delta === 0 || layout.relocations === null ? []
+        : relocationBlocks(layout.relocations, (rva, out)=>{
+            if (!unrelocated(rva, out))
+            {
+                throw Object.assign(new Error('the relocations of the image are not here yet'),
+                    { code: 'LATER' });
+            }
+        });
+    const step = BigInt(delta);
+    return (rva, out)=>{
+        if (!unrelocated(rva, out))
+        {
+            return false;
+        }
+        if (delta === 0)
+        {
+            return true;
+        }
+        const end = rva + out.length;
+        let here = true;
+        /** @param {number} at @param {number} width @param {(value: bigint) => bigint} change */
+        const fix = (at, width, change)=>{
+            if (at >= end || at + width <= rva)
+            {
+                return;
+            }
+            const value = new Uint8Array(8);
+            here = unrelocated(at, value.subarray(0, width)) && here;
+            for (let k = Math.max(at, rva); k < Math.min(at + width, end); k++)
+            {
+                value[k - at] = out[k - rva];
+            }
+            const view = new DataView(value.buffer);
+            view.setBigUint64(0, change(view.getBigUint64(0, true)), true);
+            for (let k = Math.max(at, rva); k < Math.min(at + width, end); k++)
+            {
+                out[k - rva] = value[k - at];
+            }
+        };
+        for (const [pageRva, entries] of blocks)
+        {
+            if (pageRva >= end || pageRva + PAGE + 8 <= rva)
+            {
+                continue;
+            }
+            const read = new Uint8Array(entries[1]);
+            here = unrelocated(entries[0], read) && here;
+            for (let k = 0; k + 1 < read.length; k += 2)
+            {
+                const entry = read[k] | read[k + 1] << 8;
+                const type = entry >> 12;
+                const at = pageRva + (entry & 0x0fff);
+                if (type === 3)
+                {
+                    fix(at, 4, value=>BigInt.asUintN(32, value + step));
+                }
+                else if (type === 10)
+                {
+                    fix(at, 8, value=>BigInt.asUintN(64, value + step));
+                }
+            }
+        }
+        if (layout.imageBaseAt >= 0)
+        {
+            fix(layout.imageBaseAt, layout.width, ()=>BigInt(layout.base));
+        }
+        return here;
+    };
+}
+
+/**
+ * The relocation blocks of an image to be moved, each [page RVA, [entries' RVA,
+ * their length]], checked whole as `applyRelocations` checks them.
+ *
+ * @param {{ address: number, size: number }} directory
+ * @param {(rva: number, out: Uint8Array) => void} read  the image unrelocated
+ * @returns {[number, [number, number]][]}
+ */
+function relocationBlocks(directory, read){
+    /** @type {[number, [number, number]][]} */
+    const blocks = [];
+    const head = new Uint8Array(8);
+    const view = new DataView(head.buffer);
+    for (let block = directory.address; block < directory.address + directory.size;)
+    {
+        read(block, head);
+        const [pageRva, blockSize] = [view.getUint32(0, true), view.getUint32(4, true)];
+        if (blockSize === 0)
+        {
+            break;
+        }
+        const entries = new Uint8Array(Math.max(0, blockSize - 8));
+        read(block + 8, entries);
+        for (let k = 0; k + 1 < entries.length; k += 2)
+        {
+            const type = entries[k + 1] >> 4;
+            if (type !== 0 && type !== 3 && type !== 10)
+            {
+                throw new Error(`unsupported relocation type ${type}`);
+            }
+        }
+        blocks.push([pageRva, [block + 8, entries.length]]);
+        block += blockSize;
+    }
+    return blocks;
+}
+
+/**
+ * A laid-out image as frames backed by its file (the cpu layer's `RangeSource`): each
+ * 64 KiB frame filled by `laidRanges`, 'later' where the file's bytes are not here yet.
+ * A frame with a page the program may write, or one shared with what follows the image,
+ * is its own from its first fill; the rest are clean, filled again when they come back.
+ *
+ * @param {FileReader} file @param {LaidLayout} layout
+ */
+export function laidSource(file, layout){
+    const range = laidRanges(file, layout);
+    const { base } = layout;
+    const end = base + layout.size;
+    /** @type {Set<number>} */
+    const writable = new Set();
+    /** @param {number} from @param {number} to */
+    const mark = (from, to)=>{
+        for (let frame = Math.floor(from / 0x10000); frame < Math.ceil(to / 0x10000); frame++)
+        {
+            writable.add(frame);
+        }
+    };
+    if (end % 0x10000 !== 0)
+    {
+        mark(end - 1, end);
+    }
+    for (const [from, to] of layout.writable)
+    {
+        mark(base + from, base + to);
+    }
+    return {
+        /** @param {number} frame @param {Uint8Array} bytes */
+        fill: (frame, bytes)=>(range(frame * 0x10000 - base, bytes) ? true
+            : /** @type {const} */ ('later')),
+        /** @param {number} frame */
+        writable: frame=>writable.has(frame),
+        wait: ()=>file.wait?.() === true,
+    };
+}
+
+/**
+ * Where a file lies in the run's cache: bodies of its space `space` named `prefix` and
+ * their block number from `firstBlock`, each `blockSize` bytes of the file but its last.
+ *
+ * @typedef {{ space: string, prefix: string, firstBlock: number, blockSize: number,
+ *     size: number }} BodiesPlace
+ */
+
+/**
+ * An image mapped from a file, as plain data every thread of its process reads: how it
+ * is laid out and where its file lies in the run's cache.
+ *
+ * @typedef {{ layout: LaidLayout, place: BodiesPlace }} MappedFile
+ */
+
+/** @param {number} value  a whole number below 2^53, written as two words */
+const low = value=>value % 2 ** 32 | 0;
+/** @param {number} value */
+const high = value=>Math.floor(value / 2 ** 32) | 0;
+/** @param {Int32Array} words @param {number} at */
+const whole = (words, at)=>(words[at] >>> 0) + (words[at + 1] >>> 0) * 2 ** 32;
+
+/**
+ * Writes `image` into `words` from `at`, as words any thread reads back (`readMapped`):
+ * how many it took, or -1 where it does not fit in `room` and nothing is written.
+ *
+ * @param {Int32Array} words @param {number} at @param {number} room @param {MappedFile} image
+ */
+export function writeMapped(words, at, room, image){
+    const { layout, place } = image;
+    const text = place.space + place.prefix;
+    /** @type {number[]} */
+    const numbers = [low(layout.base), high(layout.base), layout.size,
+        low(layout.base - layout.delta), high(layout.base - layout.delta),
+        layout.relocations?.address ?? -1, layout.relocations?.size ?? 0, layout.imageBaseAt,
+        layout.width, layout.runs.length, ...layout.runs.flat(), layout.writable.length,
+        ...layout.writable.flat(), place.firstBlock, place.blockSize, low(place.size),
+        high(place.size), place.space.length, text.length];
+    const length = numbers.length + Math.ceil(text.length / 2);
+    if (length > room)
+    {
+        return -1;
+    }
+    words.set(numbers, at);
+    for (let k = 0; k < text.length; k += 2)
+    {
+        words[at + numbers.length + (k >>> 1)] = text.charCodeAt(k)
+            | (k + 1 < text.length ? text.charCodeAt(k + 1) << 16 : 0);
+    }
+    return length;
+}
+
+/**
+ * The image `writeMapped` wrote into `words` from `at`.
+ *
+ * @param {Int32Array} words @param {number} at @returns {MappedFile}
+ */
+export function readMapped(words, at){
+    let k = at;
+    const base = whole(words, k);
+    const size = words[k + 2];
+    const imageBase = whole(words, k + 3);
+    const address = words[k + 5];
+    const relocations = address < 0 ? null : { address, size: words[k + 6] };
+    const imageBaseAt = words[k + 7];
+    const width = /** @type {4 | 8} */ (words[k + 8]);
+    k += 9;
+    /** @type {[number, number, number][]} */
+    const runs = [];
+    for (let count = words[k++]; count > 0; count--, k += 3)
+    {
+        runs.push([words[k], words[k + 1], words[k + 2]]);
+    }
+    /** @type {[number, number][]} */
+    const writable = [];
+    for (let count = words[k++]; count > 0; count--, k += 2)
+    {
+        writable.push([words[k], words[k + 1]]);
+    }
+    const [firstBlock, blockSize] = [words[k], words[k + 1]];
+    const fileSize = whole(words, k + 2);
+    const spaceLength = words[k + 4];
+    const textLength = words[k + 5];
+    k += 6;
+    let text = '';
+    for (let c = 0; c < textLength; c++)
+    {
+        text += String.fromCharCode((words[k + (c >>> 1)] >>> ((c & 1) * 16)) & 0xffff);
+    }
+    return {
+        layout: { base, size, runs, delta: base - imageBase, relocations, imageBaseAt, width,
+            writable },
+        place: { space: text.slice(0, spaceLength), prefix: text.slice(spaceLength), firstBlock,
+            blockSize, size: fileSize },
+    };
+}
+
+/**
+ * A file read where it lies in the run's cache (`BodiesPlace`), on any thread: a body
+ * not there answers false, and `wait` asks `warm` to bring back the last one missing.
+ *
+ * @param {{ with: <T>(key: string, read: (body: Uint8Array) => T,
+ *     options?: { wait?: boolean }) => T | undefined }} reader  the place's space
+ * @param {BodiesPlace} place
+ * @param {(name: string) => boolean} [warm]
+ * @returns {FileReader}
+ */
+export function bodiesFile(reader, place, warm){
+    const { prefix, firstBlock, blockSize, size } = place;
+    /** @type {string | null} */
+    let missing = null;
+    return {
+        length: size,
+        read(offset, into){
+            into.fill(0);
+            const end = Math.min(size, offset + into.length);
+            let here = true;
+            for (let at = Math.max(0, offset); at < end;)
+            {
+                const block = Math.floor(at / blockSize);
+                const to = Math.min(end, (block + 1) * blockSize);
+                const name = `${prefix}${firstBlock + block}`;
+                const read = reader.with(name, body=>{
+                    into.set(body.subarray(at - block * blockSize, to - block * blockSize),
+                        at - offset);
+                    return true;
+                }, { wait: true });
+                if (read !== true)
+                {
+                    missing = name;
+                    here = false;
+                }
+                at = to;
+            }
+            return here;
+        },
+        // Cellar gap: no wait for a body by name, replace with the reader's wait for a
+        // name when it exists. Until then a body is made present before its image is
+        // mapped (decisions.md A297, `imageLies`) and a cold one asked back of the thread that can.
+        wait(){
+            const name = missing;
+            missing = null;
+            return name !== null && warm !== undefined && warm(name);
+        },
+    };
+}

@@ -49,12 +49,13 @@ import { foldName } from '../../../system/text.js';
 /**
  * @typedef {Object} Dependency
  * @property {string} name    As an import descriptor spells it.
- * @property {Uint8Array} file  The raw bytes read from the volume.
+ * @property {Uint8Array | import('./pe.js').FileBytes} file  The file read from the volume,
+ *     by offset.
  */
 
 /**
  * @param {Object} options
- * @param {Uint8Array} options.entry   The executable.
+ * @param {Uint8Array | import('./pe.js').FileBytes} options.entry   The executable.
  * @param {string} [options.entryName]
  *        The executable's file name. A library that imports from the program
  *        names it, and is bound to the program already there: Windows looks in
@@ -62,7 +63,7 @@ import { foldName } from '../../../system/text.js';
  *        planned as a library would have the program's own startup run as its
  *        DllMain.
  * @param {(name: string, wanted: import('./pe.js').ImportEntry[]) =>
- *     Promise<Uint8Array | null>} options.readLibrary
+ *     Promise<Uint8Array | import('./pe.js').FileBytes | null>} options.readLibrary
  *        Finds a library beside the program and reads it, or answers null when
  *        there is no such file. Asynchronous because the volume may have to
  *        fetch it; this runs before the first guest instruction, so it may wait.
@@ -106,7 +107,7 @@ export async function planDependencies(options){
      * a library the program brought for it has to be mapped by then -- or
      * its slots are bound to nothing while the file sits beside the program.
      *
-     * @param {Uint8Array} file
+     * @param {Uint8Array | import('./pe.js').FileBytes} file
      * @returns {{ dll: string, entries: import('./pe.js').ImportEntry[], delayed: boolean }[]}
      */
     const importsOf = file=>{
@@ -121,7 +122,7 @@ export async function planDependencies(options){
      * from it that are forwarded: what Windows' loader loads to snap such an
      * import ("LIB.Name", "LIB.#7"), so they are planned before it.
      *
-     * @param {Uint8Array} file
+     * @param {Uint8Array | import('./pe.js').FileBytes} file
      * @param {import('./pe.js').ImportEntry[]} wanted
      * @param {boolean} delayed
      * @returns {{ dll: string, entries: import('./pe.js').ImportEntry[], delayed: boolean }[]}

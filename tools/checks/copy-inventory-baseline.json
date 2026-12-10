@@ -85,6 +85,9 @@
   "src/layers/cpu/internal/context.js": {
    "block into block (.set)": 4
   },
+  "src/system/laid-image.js": {
+   "block into block (.set)": 1
+  },
   "src/layers/cpu/internal/cork-host.js": {
    "block into block (.set)": 9,
    "block into a JS array (Array.from)": 1,
@@ -551,7 +554,8 @@
    "host -> guest (writeMemory)": 1
   },
   "src/layers/loader/internal/image.js": {
-   "host -> guest (writeMemory)": 2
+   "block into block (.set)": 1,
+   "host -> guest (writeMemory)": 1
   },
   "src/layers/loader/internal/synth.js": {
    "block into block (.set)": 7,
@@ -2126,6 +2130,9 @@
   },
   "src/process/beside.js": {
    "cloned to another thread (postMessage)": 2
+  },
+  "src/process/libraries.js": {
+   "block into block (.set)": 2
   },
   "src/process/image-resources.js": {
    "block into block (.set)": 1

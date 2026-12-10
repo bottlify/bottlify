@@ -18,6 +18,7 @@
  * The same file runs under a page's `Worker` and Node's `worker_threads`.
  */
 
+import { joinedSpace } from '../../cache/module.js';
 import { createCorkHost } from './cork-host.js';
 import { startGcNudge } from './gc-nudge.js';
 import { storeClient } from './store-relay.js';
@@ -169,6 +170,11 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         onLoss: (/** @type {string} */ detail)=>{
             across('lost', [detail]);
         },
+        // The images its process mapped are read here, where their files lie in the run's
+        // cache; a cold body is brought back by the process, which reaches the keeper.
+        cacheSpace: cache ? (/** @type {string} */ name)=>joinedSpace(cache, name).space : null,
+        warmBody: (/** @type {string} */ space, /** @type {string} */ key)=>
+            across('warm', [space, key]) === true,
         cork: { ...config.cork,
             ...store === true && storeRelay !== null ? { store: storeRelay.store } : {},
             ...kept === null ? {} : { kept } } });

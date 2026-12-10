@@ -58,6 +58,7 @@ const SECTION_MEM_WRITE = 0x80000000;
 /**
  * @typedef {Object} PeImage
  * @property {32 | 64} bits            PE32 (i386) or PE32+ (x86-64).
+ * @property {number} peOffset         Where the PE signature is (e_lfanew).
  * @property {number} imageBase        Preferred load address.
  * @property {number} entryPointRva
  * @property {number} timeDateStamp    The linker's build timestamp, from the COFF header.
@@ -142,18 +143,62 @@ export function imageKind(bytes){
  * image mapped into a process is parsed this way; `wide` is for reading one
  * that is not mapped (its resources, its version, its imports).
  *
- * @param {Uint8Array} bytes
+ * @param {Uint8Array | FileBytes} bytes
  * @param {{ wide?: boolean, bits?: 32 | 64 }} [options]
  * @returns {PeImage}
  */
 export function parsePe(bytes, { wide = false, bits: processBits } = {}){
-    const image = parseHeaders(bytes, wide || processBits !== undefined);
+    const image = parseHeaders(headersOf(bytes), wide || processBits !== undefined);
     if (processBits !== undefined && image.bits !== processBits)
     {
         throw Object.assign(new Error(`${image.bits === 64 ? 'an x86-64' : 'an i386'} image`
             + ` does not load into a ${processBits}-bit process`), { code: 'BAD_EXE_FORMAT' });
     }
     return image;
+}
+
+/**
+ * A file read by offset where it lies: `at` answers `length` bytes from `offset`, fewer
+ * past its end; `length` is its size. Bytes of the host's own are one (`fileBytes`); a
+ * file of the volume read in place another, with no host array the size of the file.
+ *
+ * @typedef {{ length: number, at: (offset: number, length: number) => Uint8Array }} FileBytes
+ */
+
+/**
+ * A file as `FileBytes`, bytes of the host's own read where they are.
+ *
+ * @param {Uint8Array | FileBytes} file @returns {FileBytes}
+ */
+export const fileBytes = file=>(file instanceof Uint8Array ? { length: file.length,
+    at: (offset, length)=>file.subarray(offset, offset + length) } : file);
+
+/** The most of a file read for its headers: the DOS stub, the PE headers, the section table. */
+const HEADERS_MOST = 0x10000;
+
+/**
+ * The bytes of a file its headers lie in: itself where it is the host's, else as many as
+ * its PE header, optional header and section table reach.
+ *
+ * @param {Uint8Array | FileBytes} file @returns {Uint8Array}
+ */
+function headersOf(file){
+    if (file instanceof Uint8Array)
+    {
+        return file;
+    }
+    const head = file.at(0, 0x400);
+    if (head.length < 0x40)
+    {
+        return head;
+    }
+    const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
+    const peOffset = view.getUint32(0x3c, true);
+    const coff = file.at(peOffset + 4, 20);
+    const counts = new DataView(coff.buffer, coff.byteOffset, coff.byteLength);
+    const end = coff.length < 20 ? peOffset + 0xf8
+        : peOffset + 24 + counts.getUint16(16, true) + counts.getUint16(2, true) * 40;
+    return file.at(0, Math.min(Math.max(end, 0x400), HEADERS_MOST));
 }
 
 /**
@@ -234,6 +279,7 @@ function parseHeaders(bytes, wide){
     const characteristics = view.getUint16(coff + 18, true);
     return {
         bits,
+        peOffset,
         imageBase: bits === 64 ? wideField(optional + 24) : view.getUint32(optional + 28, true),
         entryPointRva: view.getUint32(optional + 16, true),
         // Fourth COFF field, right after the two the machine check already
@@ -317,7 +363,7 @@ function holdsNoAddress(characteristics, entryPointRva, sections, directories){
  * an image whose ILT is absent — some linkers omit it — is read through its IAT
  * instead, before anything has overwritten it.
  *
- * @param {Uint8Array} bytes  The raw file (not the mapped image).
+ * @param {Uint8Array | FileBytes} bytes  The raw file (not the mapped image).
  * @param {PeImage} image
  * @returns {ImportedDll[]}
  */
@@ -328,15 +374,16 @@ export function readImports(bytes, image){
         return [];
     }
 
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const file = fileBytes(bytes);
+    const view = { getUint32: (/** @type {number} */ at)=>u32At(file, at) };
     const fileOffset = (/** @type {number} */ rva)=>rvaToFileOffset(image, rva);
 
     // A thunk is a pointer: eight bytes in PE32+, its ordinal flag the top bit.
     const width = image.bits === 64 ? 8 : 4;
     /** @param {number} at @returns {{ zero: boolean, ordinal: boolean, low: number }} */
     const thunkAt = at=>{
-        const low = view.getUint32(at, true);
-        const high = width === 8 ? view.getUint32(at + 4, true) : 0;
+        const low = view.getUint32(at);
+        const high = width === 8 ? view.getUint32(at + 4) : 0;
         return width === 8
             ? { zero: low === 0 && high === 0, ordinal: (high & 0x80000000) !== 0, low }
             : { zero: low === 0, ordinal: (low & 0x80000000) !== 0, low };
@@ -345,9 +392,9 @@ export function readImports(bytes, image){
     const result = [];
     for (let descriptor = fileOffset(directory.address); ; descriptor += 20)
     {
-        const iltRva = view.getUint32(descriptor, true);
-        const nameRva = view.getUint32(descriptor + 12, true);
-        const iatRva = view.getUint32(descriptor + 16, true);
+        const iltRva = view.getUint32(descriptor);
+        const nameRva = view.getUint32(descriptor + 12);
+        const iatRva = view.getUint32(descriptor + 16);
         if (iltRva === 0 && nameRva === 0 && iatRva === 0)
         {
             break;
@@ -372,13 +419,13 @@ export function readImports(bytes, image){
             {
                 // IMAGE_IMPORT_BY_NAME: a hint word followed by a zero-terminated name.
                 entries.push({
-                    name: nameAt(bytes, fileOffset(thunk.low & 0x7fffffff) + 2),
+                    name: nameAt(file, fileOffset(thunk.low & 0x7fffffff) + 2),
                     ordinal: null,
                     iatRva: iatRva + i * width,
                 });
             }
         }
-        result.push({ dll: nameAt(bytes, fileOffset(nameRva)), entries });
+        result.push({ dll: nameAt(file, fileOffset(nameRva)), entries });
     }
     return result;
 }
@@ -524,11 +571,12 @@ export function parseExportDirectory(read, directory){
 /**
  * Reads the export directory out of the raw file (`parseExportDirectory`).
  *
- * @param {Uint8Array} bytes  The raw file (not the mapped image).
+ * @param {Uint8Array | FileBytes} bytes  The raw file (not the mapped image).
  * @param {PeImage} image
  * @returns {{ name: string | null, exports: ExportedName[], refused: string | null }}
  */
 export function readExports(bytes, image){
+    const file = fileBytes(bytes);
     return parseExportDirectory((rva, length)=>{
         let at;
         try
@@ -539,8 +587,7 @@ export function readExports(bytes, image){
             return null;
         }
         // A read may end past the section's bytes in the file but not past the file.
-        return at + length <= bytes.length ? bytes.subarray(at, at + length)
-            : at < bytes.length ? bytes.subarray(at) : null;
+        return at < file.length ? file.at(at, length) : null;
     }, image.directories[DIR_EXPORT]);
 }
 
@@ -684,20 +731,21 @@ export function relocateImage(mapped, image, base, length){
  * holds what the unpacker writes there at run time; read through the file
  * offset, it was the next section's bytes or past the end of the file.
  *
- * @param {Uint8Array} bytes  The raw file.
+ * @param {Uint8Array | FileBytes} bytes  The raw file.
  * @param {PeImage} image @param {number} rva @param {number} length
  * @returns {Uint8Array}
  */
 export function readMapped(bytes, image, rva, length){
+    const file = fileBytes(bytes);
     const out = new Uint8Array(length);
     const section = image.sections.find(each=>rva >= each.virtualAddress
         && rva < each.virtualAddress + Math.max(each.virtualSize, each.rawSize));
     const at = rvaToFileOffset(image, rva);
-    const end = Math.min(bytes.length,
-        section ? section.rawOffset + section.rawSize : bytes.length);
+    const end = Math.min(file.length,
+        section ? section.rawOffset + section.rawSize : file.length);
     if (at < end)
     {
-        out.set(bytes.subarray(at, Math.min(end, at + length)));
+        out.set(file.at(at, Math.min(end, at + length) - at));
     }
     return out;
 }
@@ -727,13 +775,28 @@ export function rvaToFileOffset(image, rva){
     throw new Error(`RVA 0x${rva.toString(16)} is outside every section`);
 }
 
+/** The longest import name read. */
+const NAME_MOST = 4096;
+
 /**
- * @param {Uint8Array} bytes
- * @param {number} offset
- * @returns {string}
+ * The zero-terminated name at `offset`, read a piece at a time.
+ *
+ * @param {FileBytes} file @param {number} offset @returns {string}
  */
-function nameAt(bytes, offset){
-    let end = offset;
-    while (end < bytes.length && bytes[end] !== 0) end++;
-    return utf8.decode(bytes.subarray(offset, end));
+function nameAt(file, offset){
+    for (let length = 64; ; length *= 4)
+    {
+        const text = file.at(offset, length);
+        const end = text.indexOf(0);
+        if (end >= 0 || text.length < length || length >= NAME_MOST)
+        {
+            return utf8.decode(text.subarray(0, end < 0 ? text.length : end));
+        }
+    }
 }
+
+/** The dword at `offset`, zero past the file's end. @param {FileBytes} file @param {number} offset */
+const u32At = (file, offset)=>{
+    const word = file.at(offset, 4);
+    return word.length < 4 ? 0 : (word[0] | word[1] << 8 | word[2] << 16 | word[3] << 24) >>> 0;
+};

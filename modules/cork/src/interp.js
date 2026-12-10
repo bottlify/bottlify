@@ -775,7 +775,8 @@ export class BlockMemory {
             let value = 0;
             for (let i = size - 1; i >= 0; i--)
             {
-                value = value * 256 + this.ramBytes[this.place((address + i) >>> 0)];
+                const at = this.place((address + i) >>> 0);
+                value = value * 256 + this.ramBytes[at];
             }
             return value;
         }
@@ -801,11 +802,13 @@ export class BlockMemory {
             let byte;
             if ((this.pageFlags[at >>> 12] & PageFlag.INACCESSIBLE) === 0)
             {
-                byte = this.ramBytes[this.place(at)];
+                const place = this.place(at);
+                byte = this.ramBytes[place];
             }
             else if (this.readThrough.some(([from, to])=>at >= from && at < to))
             {
-                byte = this.ramBytes[this.place(this.wrapped(at))];
+                const place = this.place(this.wrapped(at));
+                byte = this.ramBytes[place];
             }
             else
             {
@@ -849,24 +852,29 @@ export class BlockMemory {
      * @param {number} address @param {number} size @param {number} value
      */
     poke(address, size, value){
+        // The place first: a frame faulted in on the way may lie past the views it
+        // made again (`fit`), so the views are read after it.
         if (this.crossesFrame(address, size))
         {
             for (let i = 0; i < size; i++)
             {
-                this.ramBytes[this.place((address + i) >>> 0)] = value >>> (8 * i) & 0xff;
+                const at = this.place((address + i) >>> 0);
+                this.ramBytes[at] = value >>> (8 * i) & 0xff;
             }
+            return;
         }
-        else if (size === 1)
+        const at = this.place(address);
+        if (size === 1)
         {
-            this.ramBytes[this.place(address)] = value;
+            this.ramBytes[at] = value;
         }
         else if (size === 2)
         {
-            this.view.setUint16(this.ramBase + this.place(address), value, true);
+            this.view.setUint16(this.ramBase + at, value, true);
         }
         else
         {
-            this.view.setUint32(this.ramBase + this.place(address), value, true);
+            this.view.setUint32(this.ramBase + at, value, true);
         }
     }
 
