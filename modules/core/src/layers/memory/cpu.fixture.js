@@ -19,7 +19,7 @@ export const cpuForMemory = raw=>({
     pageAccess: ()=>false,
     back: ()=>true,
     hint: ()=>true,
-    source: ()=>false,
+    mapFile: ()=>false,
     own: ()=>{},
     unback: ()=>{},
     ramHeld: ()=>Infinity,

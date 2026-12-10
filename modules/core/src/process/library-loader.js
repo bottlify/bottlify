@@ -31,8 +31,8 @@ import {
     LDR_DLL_NOTIFICATION_REASON_LOADED, LDR_DLL_NOTIFICATION_REASON_UNLOADED, LIBRARY_ALIGN,
     LOAD_AS_DATA, LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE, LOAD_LIBRARY_AS_IMAGE_RESOURCE,
     LOAD_WITH_ALTERED_SEARCH_PATH, PAGE_SIZE, RT_MANIFEST, SYSTEM_LIBRARY_DIRECTORIES,
-    createMissingImports, exportTables, libraryCandidates, missingImportCall, moduleKeyOf,
-    pathDirectories, placeLibrary, readWholeFile, searchedDirectories,
+    createMissingImports, exportTables, imageLies, libraryCandidates, missingImportCall,
+    moduleKeyOf, pathDirectories, placeLibrary, readWholeFile, searchedDirectories,
     withLibraryExtension,
 } from './libraries.js';
 
@@ -728,7 +728,9 @@ export function createLibraryLoader(deps){
                     let mapped;
                     try
                     {
-                        mapped = loader.map(file, { base, name: region, bits: processBits });
+                        const lies = await imageLies(filesystem, deps.blocks(), wanted);
+                        mapped = loader.map(file, { base, name: region, bits: processBits,
+                            ...lies ? { lies } : {} });
                     }
                     catch (e){
                         const code = /** @type {any} */ (e)?.code;

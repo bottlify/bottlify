@@ -591,6 +591,46 @@ export async function readWholeFile(filesystem, blocks, path, piece = WHOLE_READ
     }
 }
 
+/** How many times an image's blocks are fetched before it is mapped by writing it instead. */
+const PRESENT_TRIES = 4;
+
+/**
+ * Where an image's file lies in the run's cache, its frames read from there as they
+ * are touched, every block fetched first (decisions.md A297). Null where it does not
+ * lie there (a file the program wrote) or its blocks did not stay: the image is written.
+ *
+ * @param {any} filesystem @param {any} blocks  the bundle's fetcher, or null
+ * @param {string} path
+ * @returns {Promise<import('../system/laid-image.js').BodiesPlace | null>}
+ */
+export async function imageLies(filesystem, blocks, path){
+    for (let tries = 0; tries < PRESENT_TRIES; tries++)
+    {
+        /** @type {import('../layers/filesystem/internal/memory-store.js').FilePlace | null} */
+        let place;
+        try
+        {
+            place = filesystem.placeOf?.(path) ?? null;
+        }
+        catch {
+            return null;
+        }
+        if (place === null || (place.missing.length > 0 && !blocks))
+        {
+            return null;
+        }
+        if (place.missing.length === 0)
+        {
+            const { space, prefix, firstBlock, blockSize, size } = place;
+            return { space, prefix, firstBlock, blockSize, size };
+        }
+        // Cellar gap: no wait for a body by name, replace with a fill that answers
+        // 'later' and the reader's wait for the name when it exists.
+        await blocks.fetch(place.missing);
+    }
+    return null;
+}
+
 /**
  * Where a library goes.
  *

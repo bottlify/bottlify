@@ -2900,3 +2900,16 @@ it ran on another executor a second time: in Doom 3's demo 78 % of one layout's 
 104 698) were translated under the other as well, guest code 3.48 times over against 2.0 inside a
 layout. The owner's ruling (2026-12-04): the translations' weight decides, not their speed. A
 process of one executor keeps its own layout as before. *2026-12-04.*
+
+**A297. Temporary: an image's bundle blocks are fetched before its frames are mapped.** An image
+mapped from a bundle file is backed by the file where its blocks lie in the run's cache, each frame
+filled as it is first touched, on whichever executor touches it (`system/laid-image.js`,
+`mapFile`). A fill whose block is not there may answer `later`, and the thread should then wait for
+the block where it comes; no thread can wait for a body of the cache by name yet, and a process on
+the engine's own thread cannot block while the fetch it waits on runs there. So every block the
+image needs is fetched and committed on the process's thread before its frames are mapped
+(`imageLies`), and an executor that finds a block gone cold asks the process to bring it back. A
+file whose blocks do not all stay, or one the program wrote, is written where it is mapped, as
+before. This goes once Cellar's reader waits for a body by name and cork restarts a faulting
+instruction precisely (for the engine's own thread): then a fill answers `later` and the frame's
+thread waits for its block, and nothing is fetched ahead. *2026-12-10.*

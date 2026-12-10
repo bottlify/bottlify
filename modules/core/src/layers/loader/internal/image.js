@@ -6,6 +6,7 @@
 
 import { bufferPort } from '../../../system/port.js';
 import { DIR_BASERELOC, parsePe, readImports, relocateImage, spaceOf } from './pe.js';
+import { laidRanges, laidSource } from '../../../system/laid-image.js';
 
 /**
  * Turning a parsed PE into a laid-out image, where it is mapped: zeroed,
@@ -50,7 +51,8 @@ const align = (value, to)=>Math.ceil(value / to) * to;
  * @overload
  * @param {Uint8Array} file
  * @param {{ resolveImport: Resolver, base?: number, missing?: Resolver, wide?: boolean,
- *     bits?: 32 | 64, place: Place }} options
+ *     bits?: 32 | 64, place: Place, lies?: import('../../../system/laid-image.js').BodiesPlace }}
+ *     options
  * @returns {LoadedImage}
  */
 /** @typedef {(dll: string, name: string | null, ordinal: number | null) => number | null} Resolver */
@@ -67,10 +69,14 @@ const align = (value, to)=>Math.ceil(value / to) * to;
  *        [options.missing]  Where a call to an import nothing claims should land.
  * @param {Place} [options.place]  Where it is mapped (`mapImage`): without one,
  *        in bytes of the host's own, answered as `bytes`.
+ * @param {import('../../../system/laid-image.js').BodiesPlace} [options.lies]  Where its
+ *        file lies in the run's cache (`mapImage`).
  * @returns {LoadedImage}
  */
-export function buildImage(file, { resolveImport, base, missing, wide = false, bits, place }){
-    const mapped = place ? mapImage(file, base, { wide, bits, place })
+export function buildImage(file, { resolveImport, base, missing, wide = false, bits, place,
+    lies })
+{
+    const mapped = place ? mapImage(file, base, { wide, bits, place, lies })
         : mapImage(file, base, { wide, bits });
     // Taken before binding writes over them: what the file left in the IAT is
     // in the mapping only until then.
@@ -104,9 +110,12 @@ export function importSlots(mapped){
 /**
  * Where an image of `size` bytes is mapped at `base`, asked once its headers
  * are read and before a byte of it is written: the region made, and the port
- * and address it lies at answered.
+ * and address it lies at answered. Given `image`, where its file lies in the run's
+ * cache, the region may be backed by the file itself (`sourced`): nothing is written.
  *
- * @typedef {(base: number, size: number) => import('./pe.js').ImageSpace} Place
+ * @typedef {(base: number, size: number,
+ *     image?: import('../../../system/laid-image.js').MappedFile)
+ *     => import('./pe.js').ImageSpace & { sourced?: boolean }} Place
  */
 
 /**
@@ -132,8 +141,9 @@ const hostBytes = (_base, size)=>({ guest: bufferPort(new Uint8Array(size)), at:
  *
  * `wide`: a 64-bit (PE32+) image is taken; `bits`: only an image of the
  * process's machine (`parsePe`); `place`: where it is mapped, bytes of the
- * host's own without one, answered as `bytes`. A file that is no image it can
- * lay out throws with code BAD_EXE_FORMAT.
+ * host's own without one, answered as `bytes`; `lies`: where its file lies in the
+ * run's cache, so its frames may be read from there as they are touched. A file that is
+ * no image it can lay out throws with code BAD_EXE_FORMAT.
  *
  * @overload
  * @param {Uint8Array} file @param {number} [base]
@@ -143,12 +153,14 @@ const hostBytes = (_base, size)=>({ guest: bufferPort(new Uint8Array(size)), at:
 /**
  * @overload
  * @param {Uint8Array} file @param {number | undefined} base
- * @param {{ wide?: boolean, bits?: 32 | 64, place: Place }} options
+ * @param {{ wide?: boolean, bits?: 32 | 64, place: Place,
+ *     lies?: import('../../../system/laid-image.js').BodiesPlace }} options
  * @returns {Laid}
  */
 /**
  * @param {Uint8Array} file @param {number} [base]
- * @param {{ wide?: boolean, bits?: 32 | 64, place?: Place }} [options]
+ * @param {{ wide?: boolean, bits?: 32 | 64, place?: Place,
+ *     lies?: import('../../../system/laid-image.js').BodiesPlace }} [options]
  * @returns {Laid & { bytes?: Uint8Array }}
  */
 export function mapImage(file, base, options = {}){
@@ -197,9 +209,10 @@ function refuseMalformed(image){
  * `mapImage`'s work, any failure of it thrown as it came.
  *
  * @param {Uint8Array} file @param {number | undefined} base
- * @param {{ wide?: boolean, bits?: 32 | 64, place?: Place }} options
+ * @param {{ wide?: boolean, bits?: 32 | 64, place?: Place,
+ *     lies?: import('../../../system/laid-image.js').BodiesPlace }} options
  */
-function layOut(file, base, { wide = false, bits, place = hostBytes } = {}){
+function layOut(file, base, { wide = false, bits, place = hostBytes, lies } = {}){
     const image = parsePe(file, { wide, bits });
     const loadBase = base ?? image.imageBase;
 
@@ -215,7 +228,34 @@ function layOut(file, base, { wide = false, bits, place = hostBytes } = {}){
     refuseMalformed(image);
 
     const size = image.sizeOfImage;
-    const { guest, at } = place(loadBase, size);
+    const { guest, at, sourced = false } = place(loadBase, size, lies === undefined ? undefined
+        : { layout: imageLayout(image, loadBase, file.length), place: lies });
+    if (!sourced)
+    {
+        writeImage(file, image, loadBase, guest, at);
+    }
+    return {
+        base: loadBase,
+        entryPoint: loadBase + image.entryPointRva,
+        // Where it is the host's own, its bytes: a caller with no engine reads them.
+        ...place === hostBytes ? { bytes: guest.view(at, size) } : {},
+        file,
+        image,
+        guest,
+        at,
+        size,
+    };
+}
+
+/**
+ * An image laid out by writing it where it is mapped, relocated: where the memory does
+ * not back it by its file.
+ *
+ * @param {Uint8Array} file @param {import('./pe.js').PeImage} image @param {number} loadBase
+ * @param {import('../../../system/port.js').Port} guest @param {number} at
+ */
+function writeImage(file, image, loadBase, guest, at){
+    const size = image.sizeOfImage;
     // Zeroed first: everything not backed by file bytes - BSS tails, gaps
     // between sections, the slack inside the header page - must read as zero,
     // exactly as a fresh mapping would, whatever the memory held before.
@@ -253,233 +293,74 @@ function layOut(file, base, { wide = false, bits, place = hostBytes } = {}){
     }
 
     relocateImage({ guest, at }, image, loadBase, size);
-
-    return {
-        base: loadBase,
-        entryPoint: loadBase + image.entryPointRva,
-        // Where it is the host's own, its bytes: a caller with no engine reads them.
-        ...place === hostBytes ? { bytes: guest.view(at, size) } : {},
-        file,
-        image,
-        guest,
-        at,
-        size,
-    };
 }
 
-/**
- * A file read by offset: `read` fills `into` with its bytes at `offset`, zeros past its
- * end, and answers false where they are not here yet (a block of a bundle on its way);
- * `wait`, where there is one, waits a bounded time for what a read answered false for
- * and answers whether there was any.
- *
- * @typedef {{ length: number, read: (offset: number, into: Uint8Array) => boolean,
- *     wait?: () => boolean }} FileReader
- */
+/** @typedef {import('../../../system/laid-image.js').FileReader} FileReader */
 
 /**
- * Any range of an image as `layOut` maps it at `base`, read from its file by offset,
- * its fixups applied as Windows applies them when a page is read in (one cut by the
- * edge completed from the file). False where the file's bytes are not here yet; the
- * relocations are read and checked at once.
+ * An image's layout at `base` as plain data (`LaidLayout`), which any thread fills a
+ * frame of from the file (`laidRanges`): the runs of file bytes `layOut` writes, its
+ * relocations, its ImageBase, its writable sections. Refused as `layOut` refuses.
  *
- * @param {FileReader} file @param {import('./pe.js').PeImage} image @param {number} base
- * @returns {(rva: number, out: Uint8Array) => boolean}
+ * @param {import('./pe.js').PeImage} image @param {number} base @param {number} length
+ *     the file's
+ * @returns {import('../../../system/laid-image.js').LaidLayout}
  */
-export function imageRanges(file, image, base){
+export function imageLayout(image, base, length){
     refuseMalformed(image);
     const size = image.sizeOfImage;
     const flat = image.sectionAlignment < PAGE;
-    /** [rva, file offset, length] of each run of file bytes, in the order `layOut` writes them. */
-    const runs = [[0, 0, Math.min(flat ? size : image.sizeOfHeaders, file.length)]];
+    const alignment = image.sectionAlignment || PAGE;
+    /** @type {[number, number, number][]} */
+    const runs = [[0, 0, Math.min(flat ? size : image.sizeOfHeaders, length)]];
     for (const section of image.sections)
     {
         if (section.rawSize === 0 || section.rawOffset === 0)
         {
             continue;
         }
-        const stored = Math.max(0, Math.min(section.rawSize, file.length - section.rawOffset));
-        const extent = align(section.virtualSize || section.rawSize,
-            image.sectionAlignment || PAGE);
+        const stored = Math.max(0, Math.min(section.rawSize, length - section.rawOffset));
+        const extent = align(section.virtualSize || section.rawSize, alignment);
         runs.push([section.virtualAddress, section.rawOffset,
             Math.max(0, Math.min(stored, extent, size - section.virtualAddress))]);
     }
-    /** @param {number} rva @param {Uint8Array} out */
-    const unrelocated = (rva, out)=>{
-        out.fill(0);
-        let here = true;
-        for (const [at, offset, length] of runs)
-        {
-            const from = Math.max(rva, at);
-            const to = Math.min(rva + out.length, at + length, size);
-            if (from < to)
-            {
-                here = file.read(offset + from - at, out.subarray(from - rva, to - rva)) && here;
-            }
-        }
-        return here;
-    };
     const delta = base - image.imageBase;
-    const blocks = delta === 0 ? [] : relocationBlocks(image, (rva, out)=>{
-        if (!unrelocated(rva, out))
-        {
-            throw Object.assign(new Error('the relocations of the image are not here yet'),
-                { code: 'LATER' });
-        }
-    });
-    return (rva, out)=>{
-        if (!unrelocated(rva, out))
-        {
-            return false;
-        }
-        if (delta === 0)
-        {
-            return true;
-        }
-        const end = rva + out.length;
-        let here = true;
-        /** @param {number} at @param {number} width @param {(value: bigint) => bigint} change */
-        const fix = (at, width, change)=>{
-            if (at >= end || at + width <= rva)
-            {
-                return;
-            }
-            const value = new Uint8Array(8);
-            here = unrelocated(at, value.subarray(0, width)) && here;
-            for (let k = Math.max(at, rva); k < Math.min(at + width, end); k++)
-            {
-                value[k - at] = out[k - rva];
-            }
-            const view = new DataView(value.buffer);
-            view.setBigUint64(0, change(view.getBigUint64(0, true)), true);
-            for (let k = Math.max(at, rva); k < Math.min(at + width, end); k++)
-            {
-                out[k - rva] = value[k - at];
-            }
-        };
-        const step = BigInt(delta);
-        for (const [pageRva, entries] of blocks)
-        {
-            if (pageRva >= end || pageRva + PAGE + 8 <= rva)
-            {
-                continue;
-            }
-            const read = new Uint8Array(entries[1]);
-            here = unrelocated(entries[0], read) && here;
-            for (let k = 0; k + 1 < read.length; k += 2)
-            {
-                const entry = read[k] | read[k + 1] << 8;
-                const type = entry >> 12;
-                const at = pageRva + (entry & 0x0fff);
-                if (type === 3)
-                {
-                    fix(at, 4, value=>BigInt.asUintN(32, value + step));
-                }
-                else if (type === 10)
-                {
-                    fix(at, 8, value=>BigInt.asUintN(64, value + step));
-                }
-            }
-        }
-        // The header's ImageBase made `base`, as `relocateImage` leaves a moved image.
-        const head = new Uint8Array(4);
-        here = unrelocated(0x3c, head) && here;
-        const optional = new DataView(head.buffer).getUint32(0, true) + 24;
-        if (size >= 0x40 && optional + 32 <= size)
-        {
-            fix(optional + (image.bits === 64 ? 24 : 28), image.bits === 64 ? 8 : 4,
-                ()=>BigInt(base));
-        }
-        return here;
-    };
-}
-
-/**
- * An image at `base` as frames backed by its file (the cpu layer's `RangeSource`),
- * each filled as `layOut` lays it out. A frame the program may write - a writable
- * section's, a flat image's, or one shared with what follows the image - is its own
- * from its first fill; the rest are clean, filled again when they come back.
- *
- * @param {FileReader} file @param {import('./pe.js').PeImage} image @param {number} base
- */
-export function imageSource(file, image, base){
-    const range = imageRanges(file, image, base);
-    const end = base + image.sizeOfImage;
-    const alignment = image.sectionAlignment || PAGE;
-    /** @type {Set<number>} */
-    const writable = new Set();
-    for (let frame = Math.floor(base / 0x10000); frame < Math.ceil(end / 0x10000); frame++)
-    {
-        if (image.sectionAlignment < PAGE || (frame + 1) * 0x10000 > end)
-        {
-            writable.add(frame);
-        }
-    }
-    for (const section of image.sections.filter(each=>each.writable))
-    {
-        const from = base + section.virtualAddress;
-        const to = from + align(section.virtualSize || section.rawSize, alignment);
-        for (let frame = Math.floor(from / 0x10000); frame < Math.ceil(to / 0x10000); frame++)
-        {
-            writable.add(frame);
-        }
-    }
-    return {
-        /** @param {number} frame @param {Uint8Array} bytes */
-        fill: (frame, bytes)=>(range(frame * 0x10000 - base, bytes) ? true
-            : /** @type {const} */ ('later')),
-        /** @param {number} frame */
-        writable: frame=>writable.has(frame),
-        wait: ()=>file.wait?.() === true,
-    };
-}
-
-/**
- * The relocation blocks of an image to be moved, each [page RVA, [entries' RVA,
- * their length]], checked whole as `applyRelocations` checks them.
- *
- * @param {import('./pe.js').PeImage} image
- * @param {(rva: number, out: Uint8Array) => void} read  the image unrelocated
- * @returns {[number, [number, number]][]}
- */
-function relocationBlocks(image, read){
     const directory = image.directories[DIR_BASERELOC];
-    if (!directory || directory.size === 0)
+    if (delta !== 0 && (!directory || directory.size === 0) && !image.relocatable
+        && image.relocsStripped !== false)
     {
-        if (image.relocatable || image.relocsStripped === false)
-        {
-            return [];
-        }
         throw new Error('image has no relocation directory and cannot be loaded away from its'
             + ' ImageBase');
     }
-    /** @type {[number, [number, number]][]} */
-    const blocks = [];
-    const head = new Uint8Array(8);
-    const view = new DataView(head.buffer);
-    for (let block = directory.address; block < directory.address + directory.size;)
-    {
-        read(block, head);
-        const [pageRva, blockSize] = [view.getUint32(0, true), view.getUint32(4, true)];
-        if (blockSize === 0)
-        {
-            break;
-        }
-        const entries = new Uint8Array(Math.max(0, blockSize - 8));
-        read(block + 8, entries);
-        for (let k = 0; k + 1 < entries.length; k += 2)
-        {
-            const type = entries[k + 1] >> 4;
-            if (type !== 0 && type !== 3 && type !== 10)
-            {
-                throw new Error(`unsupported relocation type ${type}`);
-            }
-        }
-        blocks.push([pageRva, [block + 8, entries.length]]);
-        block += blockSize;
-    }
-    return blocks;
+    // The header's ImageBase, where the optional header lies in the image.
+    const optional = image.peOffset + 24;
+    return { base, size, runs, delta,
+        relocations: directory && directory.size > 0 ? { ...directory } : null,
+        imageBaseAt: size >= 0x40 && optional + 32 <= size
+            ? optional + (image.bits === 64 ? 24 : 28) : -1,
+        width: image.bits === 64 ? 8 : 4,
+        writable: flat ? [[0, size]] : image.sections.filter(each=>each.writable)
+            .map(each=>[each.virtualAddress,
+                each.virtualAddress + align(each.virtualSize || each.rawSize, alignment)]) };
 }
+
+/**
+ * Any range of an image as `layOut` maps it at `base`, read from its file by offset
+ * (`laidRanges` of its `imageLayout`).
+ *
+ * @param {FileReader} file @param {import('./pe.js').PeImage} image @param {number} base
+ * @returns {(rva: number, out: Uint8Array) => boolean}
+ */
+export const imageRanges = (file, image, base)=>laidRanges(file,
+    imageLayout(image, base, file.length));
+
+/**
+ * An image at `base` as frames backed by its file (`laidSource` of its `imageLayout`).
+ *
+ * @param {FileReader} file @param {import('./pe.js').PeImage} image @param {number} base
+ */
+export const imageSource = (file, image, base)=>laidSource(file,
+    imageLayout(image, base, file.length));
 
 /**
  * Writes resolved addresses into an already-mapped image's IAT.

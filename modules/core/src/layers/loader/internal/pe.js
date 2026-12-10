@@ -58,6 +58,7 @@ const SECTION_MEM_WRITE = 0x80000000;
 /**
  * @typedef {Object} PeImage
  * @property {32 | 64} bits            PE32 (i386) or PE32+ (x86-64).
+ * @property {number} peOffset         Where the PE signature is (e_lfanew).
  * @property {number} imageBase        Preferred load address.
  * @property {number} entryPointRva
  * @property {number} timeDateStamp    The linker's build timestamp, from the COFF header.
@@ -234,6 +235,7 @@ function parseHeaders(bytes, wide){
     const characteristics = view.getUint16(coff + 18, true);
     return {
         bits,
+        peOffset,
         imageBase: bits === 64 ? wideField(optional + 24) : view.getUint32(optional + 28, true),
         entryPointRva: view.getUint32(optional + 16, true),
         // Fourth COFF field, right after the two the machine check already

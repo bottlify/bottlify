@@ -85,6 +85,9 @@
   "src/layers/cpu/internal/context.js": {
    "block into block (.set)": 4
   },
+  "src/system/laid-image.js": {
+   "block into block (.set)": 1
+  },
   "src/layers/cpu/internal/cork-host.js": {
    "block into block (.set)": 9,
    "block into a JS array (Array.from)": 1,

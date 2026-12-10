@@ -316,24 +316,27 @@ export function createMemoryModule(){
                     }
                     // In a space backed by frames a region is the guest's from when it
                     // is declared, all of it: held before anything is written there or
-                    // the program reaches it - by its source where it has one (an image
-                    // read from its file as it is touched). A reservation, an arena its
-                    // allocator holds block by block, or a span nothing may touch holds
-                    // nothing.
+                    // the program reaches it - an image from its file as it is touched,
+                    // where it can be (`image`, the cpu layer's `mapFile`; `sourced` on
+                    // the answer). A reservation, an arena its allocator holds block by
+                    // block, or a span nothing may touch holds nothing.
                     const end = region.base + region.size;
-                    if (/** @type {any} */ (cpu).backsByFrame() === true
+                    const framed = /** @type {any} */ (cpu).backsByFrame() === true
                         && region?.kind !== RegionKind.RESERVED && region?.kind !== RegionKind.ARENA
-                        && region?.access !== Access.NONE
-                        && (region.source ? /** @type {any} */ (cpu).source(region.base, end,
-                            region.source) : /** @type {any} */ (cpu).back(region.base, end))
-                            === false)
+                        && region?.access !== Access.NONE;
+                    const sourced = framed && region.image !== undefined
+                        && /** @type {any} */ (cpu).mapFile(region.base, end, region.image) === true;
+                    if (framed && !sourced
+                        && /** @type {any} */ (cpu).back(region.base, end) === false)
                     {
                         throw Object.assign(new Error(`memory: the guest's memory cannot hold`
                             + ` ${region.name}`), { code: 'MACHINE_MEMORY' });
                     }
-                    const made = state.regions.register(region);
+                    const declared = { ...region };
+                    delete declared.image;
+                    const made = state.regions.register(declared);
                     publish();
-                    return made;
+                    return { ...made, sourced };
                 },
                 /** @param {string} name */
                 unregister: name=>{

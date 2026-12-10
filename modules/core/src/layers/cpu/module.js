@@ -910,8 +910,10 @@ export function createCpuModule(){
                         // does not fit; one refused even so is a loss. An
                         // executor asks both across its link (`createRemoteExecutor`).
                         memoryRoom: cache.room, onMemoryRefused: memoryRefused,
-                        // A space's cold frames go to the run's cache (`pageFile`).
-                        pageFile: cache.pageFile, onLoss: loss });
+                        // A space's cold frames go to the run's cache (`pageFile`), and
+                        // an image mapped from a file is read where it lies there.
+                        pageFile: cache.pageFile, onLoss: loss,
+                        cacheSpace: (/** @type {string} */ name)=>cache.space(name) });
                     for (const listener of growListeners)
                     {
                         state.host.onGrow?.(listener);
@@ -956,7 +958,9 @@ export function createCpuModule(){
                             store: hostConfig.cork?.store ?? null,
                             cache: { join: cache.join, space: cache.space(STORE_SPACE) },
                             account: { room: cache.room, refused: memoryRefused,
-                                pageFile: cache.pageFile, lost: loss },
+                                pageFile: cache.pageFile, lost: loss,
+                                warm: (space, key)=>cache.space(space).with(key, ()=>true,
+                                    { wait: true }) === true },
                             storeFailed: loss,
                             config: { ...hostConfig, cork } }).then(remote=>{
                             if (lending === null)
@@ -1315,13 +1319,14 @@ export function createCpuModule(){
                  */
                 hint: (kind, from, to)=>state.host?.hint?.(kind, from, to) ?? true,
                 /**
-                 * Backs [from, to) with a source (`CorkHost.source`): each frame filled by
-                 * it when first touched. False where the memory backs no frame by one.
+                 * Maps [from, to) as an image read from its file where it lies in the
+                 * run's cache, on every executor (`CorkHost.mapFile`). False where the
+                 * memory cannot, and nothing is backed.
                  *
                  * @param {number} from @param {number} to
-                 * @param {import('./internal/cork-host.js').RangeSource} source
+                 * @param {import('./internal/cork-host.js').MappedFile} image
                  */
-                source: (from, to, source)=>state.host?.source?.(from, to, source) === true,
+                mapFile: (from, to, image)=>state.host?.mapFile?.(from, to, image) === true,
                 /**
                  * A source's frames touching [from, to) made the program's own
                  * (`CorkHost.own`).

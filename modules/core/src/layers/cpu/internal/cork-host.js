@@ -37,6 +37,7 @@ import { captureBlockContext, restoreBlockContext } from './context.js';
 import { createPorts } from './ports.js';
 import { createQuiet } from './quiet.js';
 import { markGuest, ownedMemory } from '../../../system/buffers.js';
+import { bodiesFile, laidSource, readMapped, writeMapped } from '../../../system/laid-image.js';
 
 /**
  * How a guest's memory is counted in the run's account: by its length where
@@ -161,6 +162,16 @@ const hex = (value, width = 8)=>(value >>> 0).toString(16).padStart(width, '0');
 const WAIT_ROOM_MS = 50;
 
 /**
+ * The images a space's process mapped from files (`mapFile`), in its own range past the
+ * pages it keeps closed: a generation word, then a slot an image - its serial (0 free)
+ * and its description in words (`writeMapped`) - so every executor of the
+ * process gives its own opening of the frames the image's source before it touches one.
+ */
+const IMAGE_SLOTS = 128;
+const IMAGE_SLOT_BYTES = 2048;
+const IMAGES_BYTES = 64 + IMAGE_SLOTS * IMAGE_SLOT_BYTES;
+
+/**
  * What a range of a space's frames is made from (Cellar's `FrameSource`), and `wait`:
  * where a fill answered 'later', waits a bounded time for the bytes it wanted, outside
  * the thread's section, and answers whether there were any to wait for.
@@ -168,6 +179,8 @@ const WAIT_ROOM_MS = 50;
  * @typedef {import('@bottlify/cellar').FrameSource
  *     & { wait?: (frame: number) => boolean }} RangeSource
  */
+
+/** @typedef {import('../../../system/laid-image.js').MappedFile} MappedFile */
 
 /**
  * A thread's section of a space's quiet (Cellar's): inside it the thread may keep a
@@ -342,6 +355,12 @@ export const reaching = (memory, end)=>{
  * @property {import('@bottlify/cellar').PageFile | null} [pageFile]  Where a space's cold
  *     frames go and come back from (the run's cache's keeper, here or across its link);
  *     none: no frame of this thread's goes out or comes back
+ * @property {((name: string) => { with: <T>(key: string, read: (body: Uint8Array) => T,
+ *     options?: { wait?: boolean }) => T | undefined }) | null} [cacheSpace]  A space of the
+ *     run's cache by its name, read in place: where an image mapped from a file is read
+ *     (`mapFile`)
+ * @property {(space: string, key: string) => boolean} [warmBody]  A cold body of a space
+ *     brought back by the thread that can (an executor's, across its link to the process)
  * @property {(detail: string) => void} [onLoss]  Says what the guest lost (a frame that
  *     could not come back); without it the loss throws
  * @property {'length' | 'given'} [guestCharge]  How the guest's memory is counted
@@ -647,6 +666,8 @@ export function createCorkHost(config){
     const spaceTop = long && spaced ? space : 2 ** 32;
     const spaceFrames = spaceTop / 0x10000;
     const keptClosedBytes = spaceFrames * 16 / 8;
+    /** What the process keeps in its own range past its tables: those bits, its images. */
+    const keptBytes = keptClosedBytes + IMAGES_BYTES;
     /**
      * The space's frames' head (Cellar's `openFrames`) and its threads' quiet words, the
      * last pages of the process's own range: a slot of quiet for each thread of the run.
@@ -663,7 +684,7 @@ export function createCorkHost(config){
         && corkConfig?.lowBlock !== false;
     const lowPages = lowWanted ? Math.ceil(tables / 65536) : 0;
     /** The bytes of the process's own range: its first executor's pages, the others', their record. */
-    const slotBytes = !spaced ? 0 : (pagesFor(own, past + keptClosedBytes)
+    const slotBytes = !spaced ? 0 : (pagesFor(own, past + keptBytes)
         + (executors - 1) * executorPages + sharedPages + lowPages + framesPages) * 65536;
     /**
      * Where the process's own range begins: a run of frames its first executor takes.
@@ -777,7 +798,7 @@ export function createCorkHost(config){
      */
     const keptAt = stateAt === undefined ? -1 : own.tables + past;
     const firstPages = growing ? Math.ceil((own.tables + past) / 65536)
-        : pagesFor(own, past + (keptAt < 0 ? 0 : keptClosedBytes));
+        : pagesFor(own, past + (keptAt < 0 ? 0 : keptBytes));
     const fixedPages = firstPages + (executors - 1) * executorPages + sharedPages + lowPages;
     const lowLayout = lowWanted
         ? ownLayout({ ...layoutOptions, stateAt, codeBase: 0, tablesAt: firstPages * 65536 })
@@ -1170,6 +1191,9 @@ export function createCorkHost(config){
         pageFile: config.pageFile ?? null, prefix: `frames/${framesAt / 65536}/` });
     const keptClosed = mapped ? new Int32Array(reaching(memory, keptAt + keptClosedBytes),
         keptAt, keptClosedBytes / 4) : null;
+    /** The images' words (`IMAGE_SLOTS`), where the memory is a space. */
+    const images = mapped ? new Int32Array(reaching(memory, keptAt + keptBytes),
+        keptAt + keptClosedBytes, IMAGES_BYTES / 4) : null;
     /** Whether the program closed a page of a frame not backed. @param {number} page */
     const keptShut = page=>(Atomics.load(/** @type {Int32Array} */ (keptClosed), page >>> 5)
         & (1 << (page & 31))) !== 0;
@@ -1221,6 +1245,7 @@ export function createCorkHost(config){
      */
     const faultIn = frame=>{
         const opened = /** @type {NonNullable<typeof frames>} */ (frames);
+        syncImages();
         for (;;)
         {
             const answer = opened.fault(frame);
@@ -1253,7 +1278,8 @@ export function createCorkHost(config){
      * their end, the source, and their frames still clean - a host write makes one its
      * program's own first (`owning`), as a write makes a page of an image a private copy.
      *
-     * @type {Map<number, { end: number, source: RangeSource, clean: Set<number> }>}
+     * @type {Map<number, { end: number, source: RangeSource, clean: Set<number>,
+     *     slot?: number }>}
      */
     const sourced = new Map();
     /** The source frame `frame` is backed by, or null. @param {number} frame */
@@ -1408,6 +1434,125 @@ export function createCorkHost(config){
         openBacked(first, end);
         return true;
     };
+    /** Where image slot `slot` begins in `images`. @param {number} slot */
+    const slotWord = slot=>16 + slot * (IMAGE_SLOT_BYTES / 4);
+    /**
+     * Image slot `slot` as it was published (`mapFile`): its serial and description;
+     * null where it is free or was written again while read.
+     *
+     * @param {number} slot @returns {{ serial: number, image: MappedFile } | null}
+     */
+    const readSlot = slot=>{
+        const words = /** @type {Int32Array} */ (images);
+        const at = slotWord(slot);
+        const serial = Atomics.load(words, at);
+        if (serial === 0)
+        {
+            return null;
+        }
+        const image = readMapped(words, at + 1);
+        return Atomics.load(words, at) === serial ? { serial, image } : null;
+    };
+    /**
+     * An image's frames filled as it is laid out, its file read where it lies in the
+     * run's cache, on whichever executor faults.
+     *
+     * @param {MappedFile} image
+     */
+    const fileSource = image=>{
+        const named = image.place.space;
+        const reader = spaces.get(named)
+            ?? spaces.set(named, /** @type {NonNullable<typeof bodies>} */ (bodies)(named))
+                .get(named);
+        return laidSource(bodiesFile(/** @type {NonNullable<typeof reader>} */ (reader),
+            image.place, config.warmBody && (key=>config.warmBody?.(named, key) === true)),
+        image.layout);
+    };
+    const bodies = config.cacheSpace ?? null;
+    /** The spaces of the run's cache images are read from, by name. @type {Map<string, any>} */
+    const spaces = new Map();
+    /**
+     * Maps the image `image` describes over [from, to) as frames filled from its file
+     * (`sourceRange`), and publishes it for the process's other executors (`syncImages`).
+     * False where the memory is no space, the run's cache is not here, its slots are
+     * full or its description too long for one, or the frames could not be backed.
+     *
+     * @param {number} from @param {number} to @param {MappedFile} image
+     */
+    const mapFile = (from, to, image)=>{
+        const words = images;
+        if (words === null || bodies === null)
+        {
+            return false;
+        }
+        let slot = 0;
+        while (slot < IMAGE_SLOTS && Atomics.load(words, slotWord(slot)) !== 0)
+        {
+            slot++;
+        }
+        // Written before its serial: a slot is read only once its serial is not 0.
+        const at = slotWord(slot);
+        if (slot === IMAGE_SLOTS || writeMapped(words, at + 1, IMAGE_SLOT_BYTES / 4 - 1, image) < 0
+            || !sourceRange(from, to, fileSource(image)))
+        {
+            return false;
+        }
+        Atomics.store(words, at, Atomics.add(words, 1, 1) + 1);
+        Atomics.add(words, 0, 1);
+        /** @type {NonNullable<ReturnType<typeof sourced.get>>} */ (
+            sourced.get(frameOf(from))).slot = slot;
+        return true;
+    };
+    /** The images' generation an executor last gave its opening, and theirs by serial. */
+    let imagesSeen = 0;
+    /** @type {Map<number, number>} */
+    const knownImages = new Map();
+    /**
+     * On an executor past the process's own, gives its opening of the frames the source
+     * of each image the process mapped since it last looked, and forgets those gone: a
+     * function does not cross threads, the description in the process's range does.
+     */
+    const syncImages = ()=>{
+        if (executor === 0 || images === null || bodies === null
+            || Atomics.load(images, 0) === imagesSeen)
+        {
+            return;
+        }
+        imagesSeen = Atomics.load(images, 0);
+        /** @type {Set<number>} */
+        const now = new Set();
+        for (let slot = 0; slot < IMAGE_SLOTS; slot++)
+        {
+            const one = Atomics.load(images, slotWord(slot)) === 0 ? null : readSlot(slot);
+            if (one === null)
+            {
+                continue;
+            }
+            now.add(one.serial);
+            if (knownImages.has(one.serial))
+            {
+                continue;
+            }
+            const { base, size } = one.image.layout;
+            const first = frameOf(base);
+            const end = Math.ceil((base + size) / 0x10000);
+            const source = fileSource(one.image);
+            if (/** @type {NonNullable<typeof frames>} */ (frames).source(first * 0x10000,
+                (end - first) * 0x10000, source) === 'ok')
+            {
+                sourced.set(first, { end, source, clean: new Set() });
+                knownImages.set(one.serial, first);
+            }
+        }
+        for (const [serial, first] of knownImages)
+        {
+            if (!now.has(serial))
+            {
+                sourced.delete(first);
+                knownImages.delete(serial);
+            }
+        }
+    };
     /**
      * The threads' stacks pinned (`pinStack`), by their low end: the high one. A
      * region adds a stack's delta checking its bounds alone (decisions.md B13), so
@@ -1439,6 +1584,11 @@ export function createCorkHost(config){
             if (first >= Math.ceil(from / 0x10000) && range.end <= Math.floor(to / 0x10000))
             {
                 sourced.delete(first);
+                if (range.slot !== undefined && images !== null)
+                {
+                    Atomics.store(images, slotWord(range.slot), 0);
+                    Atomics.add(images, 0, 1);
+                }
             }
         }
         unmapBacked(Math.ceil(from / 0x10000), Math.floor(to / 0x10000), frame=>{
@@ -3946,6 +4096,14 @@ export function createCorkHost(config){
          * @param {number} from @param {number} to @param {RangeSource} source
          */
         source: (from, to, source)=>mapped && sourceRange(from, to, source),
+        /**
+         * Maps [from, to), whole frames none backed yet, as an image read from its file
+         * where it lies in the run's cache, on every executor (`mapFile`). False where
+         * it cannot, and nothing is backed.
+         *
+         * @param {number} from @param {number} to @param {MappedFile} image
+         */
+        mapFile: (from, to, image)=>mapped && mapFile(from, to, image),
         /**
          * Makes a source's frames touching [from, to) their program's own (`owning`): a
          * page of an image made writable (VirtualProtect) is the program's private copy.
