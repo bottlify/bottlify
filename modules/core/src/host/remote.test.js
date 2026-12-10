@@ -769,10 +769,11 @@ test('the page reads the journal, the frames and the phases through the keeper',
     assert.deepEqual(app.levels, ['debug']);
     assert.equal(remote.traffic().request, crossed + 1);
 
-    // The keeper was handed the block and asked; the page decoded nothing.
-    assert.ok(keeper.sent.some((/** @type {any} */ message)=>message.type === 'attach'));
-    assert.ok(keeper.sent.some((/** @type {any} */ message)=>
-        message.type === 'request' && message.name === 'recent'));
+    // The keeper was handed the block and the link it is asked on; the page decoded
+    // nothing, and asked nothing by message.
+    assert.ok(keeper.sent.some((/** @type {any} */ message)=>message.type === 'attach'
+        && message.link));
+    assert.deepEqual(keeper.sent.map((/** @type {any} */ message)=>message.type), ['attach']);
     await remote.dispose();
 });
 

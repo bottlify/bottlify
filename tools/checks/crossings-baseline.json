@@ -55,13 +55,6 @@
     "reason": "the one 'open' message to the graphics worker"
    }
   },
-  "core/src/host/keeper.js": {
-   "postMessage": {
-    "count": 5,
-    "repeating": 4,
-    "reason": "per log poll (200 ms) a batch to each subscriber, per page read an answer: structured records and answers (a binary log protocol over a Cellar channel would replace them); the 'lost' notice once"
-   }
-  },
   "core/src/host/opfs-trace.js": {
    "JSON.stringify": {
     "count": 1,
@@ -102,9 +95,9 @@
   },
   "core/src/host/remote.js": {
    "postMessage": {
-    "count": 4,
-    "repeating": 1,
-    "reason": "per keeper request; once a run each: start and run, a journal block attached"
+    "count": 3,
+    "repeating": 0,
+    "reason": "once a run each: start and run, a journal block attached to the keeper (the first with its link)"
    }
   },
   "core/src/host/serve.js": {

@@ -26,13 +26,14 @@
  *
  * It is deliberately not a transport for the writer: a record never crosses as
  * a message on the way in. `attach` hands over memory, and the keeper reads it
- * where the engine wrote it. The `feed` message exists only for an origin
- * without shared memory, where the block cannot cross and the page relays what
- * the engine answered; there the records arrive as one batch per poll, never
- * one message per record.
+ * where the engine wrote it. The page's reads come on a Cellar link the engine
+ * placed in the run's memory, its end handed with the run's first block
+ * (`page-link.js`).
  */
 
+import { openLink } from '@bottlify/cellar';
 import { createLogReader } from '../layers/log/reader.js';
+import { linkable } from './page-link.js';
 
 /** How often the keeper reads what the engine has written since its last look. */
 export const MIRROR_MS = 200;
@@ -53,15 +54,16 @@ const POLL_ROUNDS = 16;
  * @typedef {Object} KeeperOptions
  * @property {number} [capacity]   Records of history kept.
  * @property {number} [intervalMs] The poll clock; `MIRROR_MS` by default. `0`
- *     runs no timer: a `{ type: 'poll', id }` message polls once on request,
- *     which a test drives so it never races a clock.
+ *     runs no timer: a `keeper.poll` call on the link polls once and answers
+ *     when it is done, which a test drives so it never races a clock.
  * @property {number} [limit]      Records one round may carry.
  */
 
 /**
- * Serves the keeper over a port: a worker's global scope, a `MessagePort`, or
+ * Serves the keeper over a port, which hands it each block (`attach`) and the
+ * run's link its reads come on: a worker's global scope, a `MessagePort`, or
  * anything shaped like either. With a timer it polls itself; with
- * `intervalMs: 0` it polls only when a `poll` message or a read asks it to.
+ * `intervalMs: 0` it polls only when a `poll` call or a read asks it to.
  *
  * @param {KeeperPort} port
  * @param {KeeperOptions} [options]
@@ -88,14 +90,6 @@ export function serveKeeper(port, options = {}){
      */
     let history = [];
 
-    /**
-     * A subscriber: the topics and level it wants, and where its batches go.
-     * The sink is the port; a batch is posted, never a record.
-     *
-     * @type {Map<number, { topics: Set<string> | null, level: number }>}
-     */
-    const subscribers = new Map();
-
     /** @param {import('../layers/log/internal/journal.js').FormattedRecord[]} records */
     const append = records=>{
         history = history.concat(records);
@@ -106,30 +100,9 @@ export function serveKeeper(port, options = {}){
     };
 
     /**
-     * Hands every subscriber the records this batch that it asked for, as one
-     * message each. A topic set of null means every category.
-     *
-     * @param {import('../layers/log/internal/journal.js').FormattedRecord[]} records
-     */
-    const deliver = records=>{
-        for (const [id, subscriber] of subscribers)
-        {
-            const batch = subscriber.level >= 5 && subscriber.topics === null
-                ? records
-                : records.filter(record=>record.level <= subscriber.level
-                    && (subscriber.topics === null
-                        || subscriber.topics.has(record.category)));
-            if (batch.length > 0)
-            {
-                port.postMessage({ type: 'records', id, records: batch });
-            }
-        }
-    };
-
-    /**
      * Reads the current block forward as far as it can go in one look, keeping
-     * the records and telling the subscribers. This is the only place the
-     * block is read; the timer, a `poll` message, an `attach` and the journal
+     * the records. This is the only place the block is read; the timer, a
+     * `poll` call, an `attach` and the journal
      * reads all come through here, and what they answer is what it kept.
      */
     const poll = ()=>{
@@ -144,14 +117,12 @@ export function serveKeeper(port, options = {}){
             if (answer.lost > 0)
             {
                 lost += answer.lost;
-                port.postMessage({ type: 'lost', count: answer.lost });
             }
             if (answer.records.length === 0)
             {
                 break;
             }
             append(answer.records);
-            deliver(answer.records);
             if (answer.records.length < limit)
             {
                 break;
@@ -261,50 +232,35 @@ export function serveKeeper(port, options = {}){
                 poll();
                 return;
             }
-            case 'poll':
-            {
-                // The manual clock a test drives with `intervalMs: 0`. It
-                // answers when the poll is done, so the caller knows the
-                // block was read rather than guessing at a timer.
-                poll();
-                if (message.id !== undefined)
-                {
-                    port.postMessage({ type: 'polled', id: message.id });
-                }
-                return;
-            }
-            case 'request':
-            {
-                try
-                {
-                    port.postMessage({ type: 'answer', id: message.id,
-                        value: answer(message.name, message.args ?? []) });
-                }
-                catch (e){
-                    port.postMessage({ type: 'answer', id: message.id,
-                        error: { message: /** @type {any} */ (e)?.message ?? String(e) } });
-                }
-                return;
-            }
-            case 'subscribe':
-            {
-                const topics = message.topics === '*' || message.topics === undefined
-                    || message.topics === null
-                    ? null
-                    : new Set(Array.isArray(message.topics) ? message.topics : [message.topics]);
-                subscribers.set(message.id, { topics,
-                    level: Number(message.level ?? 5) });
-                return;
-            }
-            case 'unsubscribe':
-                subscribers.delete(message.id);
-                return;
             default:
                 return;
         }
     };
 
-    port.onmessage = ({ data })=>receive(data);
+    /**
+     * The page's end of the keeper's link, opened at the first block that hands it:
+     * the page's reads (`keeper.request`) and a test's manual clock (`keeper.poll`).
+     *
+     * @type {import('@bottlify/cellar').Link | null}
+     */
+    let link = null;
+    const handlers = { keeper: {
+        /** @param {string} name @param {unknown[]} args */
+        request: (name, args)=>linkable(answer(name, args ?? [])),
+        poll: ()=>{
+            poll();
+        },
+    } };
+    port.onmessage = ({ data })=>{
+        if (data?.type === 'attach' && data.link)
+        {
+            // A run's link: the one before it is let go of, with its run.
+            link?.close();
+            link = openLink(data.link, handlers);
+            link.serve().catch(()=>{});
+        }
+        receive(data);
+    };
 
     const timer = intervalMs > 0 ? setInterval(poll, intervalMs) : null;
 
@@ -315,6 +271,7 @@ export function serveKeeper(port, options = {}){
                 clearInterval(timer);
             }
             port.onmessage = null;
+            link?.close();
         },
         poll,
     };

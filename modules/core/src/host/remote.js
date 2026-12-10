@@ -27,6 +27,7 @@ import { createDomInput } from '../layers/input/dom.js';
 import { serveKeeper, MIRROR_CAPACITY } from './keeper.js';
 import { frameDrops } from '../frame-drops.js';
 import { openPageEnd } from './page-link.js';
+import { openLink } from '@bottlify/cellar';
 
 /**
  * A file of the exit as the worker sent it, in the volume's pieces, with the
@@ -240,15 +241,22 @@ export async function createRemoteApp(wiring){
     // reader and polls nothing. Every read below is a request to it, and the
     // memory the engine publishes crosses to it as a share, not a copy.
     const keeper = openKeeper(givenKeeper);
-    let keeperId = 0;
-    /** @type {Map<number, { resolve: (value: any) => void, reject: (e: Error) => void }>} */
-    const keeperPending = new Map();
-    /** Subscriptions this page has made, by id, for records as they arrive. */
-    /** @type {Map<number, (records: any[]) => void>} */
-    const subscriptions = new Map();
     /** The block of the current process, for a consumer wanting its own reader. */
     /** @type {any} */
     let latestLog = null;
+    /**
+     * The run's link to the keeper (`page-link.js`): the page's end, and the
+     * keeper's, handed to it with the run's first block. What is asked before
+     * it waits for it, in order.
+     *
+     * @type {import('@bottlify/cellar').Link | null}
+     */
+    let keeperLink = null;
+    /** @type {import('@bottlify/cellar').LinkEnd | null} */
+    let keeperEnd = null;
+    /** @type {((link: import('@bottlify/cellar').Link) => void)[]} */
+    const beforeKeeper = [];
+    let keeperGone = false;
 
     /**
      * @param {string} name
@@ -256,43 +264,25 @@ export async function createRemoteApp(wiring){
      * @returns {Promise<any>}
      */
     const ask = (name, args = [])=>new Promise((resolve, reject)=>{
-        if (gone)
+        if (gone || keeperGone)
         {
             reject(new Error(`${name}: the keeper is gone`));
             return;
         }
-        const id = ++keeperId;
-        keeperPending.set(id, { resolve, reject });
-        keeper.port.postMessage({ type: 'request', id, name, args });
+        /** @param {import('@bottlify/cellar').Link} link */
+        const go = link=>{
+            link.call('keeper', 'request', [name, args]).then(resolve, e=>reject(keeperGone
+                ? new Error(`${name}: the log keeper was disposed`) : e));
+        };
+        if (keeperLink)
+        {
+            go(keeperLink);
+        }
+        else
+        {
+            beforeKeeper.push(go);
+        }
     });
-
-    keeper.port.onmessage = (/** @type {{ data: any }} */ { data })=>{
-        if (data.type === 'answer')
-        {
-            const waiting = keeperPending.get(data.id);
-            if (!waiting)
-            {
-                return;
-            }
-            keeperPending.delete(data.id);
-            if (data.error)
-            {
-                waiting.reject(rebuild(data.error));
-            }
-            else
-            {
-                waiting.resolve(data.value);
-            }
-            return;
-        }
-        if (data.type === 'records')
-        {
-            subscriptions.get(data.id)?.(data.records);
-            return;
-        }
-        // A `lost` message is information for whoever subscribed; the total is
-        // read back through a `lost` request when a caller asks for stats.
-    };
 
     /** @param {string} name @param {unknown} payload */
     const told = (name, payload)=>{
@@ -351,6 +341,15 @@ export async function createRemoteApp(wiring){
             {
                 use(link);
             }
+            keeperLink?.close();
+            const toKeeper = openLink(message.keeper.a, {});
+            toKeeper.serve().catch(()=>{});
+            keeperLink = toKeeper;
+            keeperEnd = message.keeper.b;
+            for (const go of beforeKeeper.splice(0))
+            {
+                go(toKeeper);
+            }
         }
     };
     worker.onerror = (/** @type {any} */ event)=>{
@@ -389,7 +388,8 @@ export async function createRemoteApp(wiring){
 
     // The first block, handed to the keeper.
     latestLog = started.log;
-    keeper.port.postMessage({ type: 'attach', memory: started.log, sequenceBase: 0 });
+    keeper.port.postMessage({ type: 'attach', memory: started.log, sequenceBase: 0,
+        link: keeperEnd });
     const capacity = options.log?.capacity || MIRROR_CAPACITY;
 
     /** What an exit left behind, once there has been one. @type {any} */
@@ -750,13 +750,9 @@ export async function createRemoteApp(wiring){
             // The keeper is this side's to end, whatever the engine does: its
             // port is closed so a thread-hosted one stops polling, and every
             // request still waiting on it is refused rather than left hanging.
-            keeper.port.onmessage = null;
+            keeperGone = true;
+            keeperLink?.close();
             keeper.close();
-            for (const [id, waiting] of keeperPending)
-            {
-                keeperPending.delete(id);
-                waiting.reject(new Error('the log keeper was disposed'));
-            }
         },
     };
 }

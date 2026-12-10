@@ -426,7 +426,8 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
         const memory = placePageLink(run);
         pageLink?.close();
         pageLink = openEngineEnd(memory.a, linkHandlers);
-        post({ type: 'page-link', end: memory.b });
+        // And the page's link to its log keeper, both ends the page's to hand on.
+        post({ type: 'page-link', end: memory.b, keeper: placePageLink(run) });
         for (const [name, payload] of toldEarly.splice(0))
         {
             pageLink.event(name, payload);

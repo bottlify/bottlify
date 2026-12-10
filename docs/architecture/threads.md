@@ -76,8 +76,9 @@ flowchart LR
   engine sleeps on its bell. `start` is posted, the link being made inside it, and so is `run`,
   whose exit files are moved to the page rather than copied (a link copies bytes). The canvas is
   handed over once (`transferControlToOffscreen`), and from then on only the engine draws into it.
-- **Engine → log keeper.** Shared memory only: the keeper looks into the ring every 200 ms. Without
-  `SharedArrayBuffer` the page forwards the records to it as messages.
+- **Engine → log keeper.** Shared memory only: the keeper looks into the ring every 200 ms. The
+  page reads the keeper's history over a Cellar link the engine places in the run's memory beside
+  the page's; the keeper is handed its end with the run's first journal block (`host/keeper.js`).
 - **Engine ⇄ graphics.** Each Direct3D 7, 8, 9, 10 (with 11, which shares its device) and OpenGL
   root has two rings in shared memory of its own, one each way (`remote/ring.js`). Calls are
   written into the ring as they are made, a batch a record, and read there by the graphics thread;

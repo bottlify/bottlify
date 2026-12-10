@@ -2188,12 +2188,9 @@
   "src/layers/graphics/webgpu/internal/fake-device.js": {
    "block copied (new TypedArray)": 3
   },
-  "src/host/keeper.js": {
-   "cloned to another thread (postMessage)": 5
-  },
   "src/host/remote.js": {
    "block into block (.set)": 1,
-   "cloned to another thread (postMessage)": 4
+   "cloned to another thread (postMessage)": 3
   },
   "src/host/graphics-worker.js": {
    "cloned to another thread (postMessage)": 1

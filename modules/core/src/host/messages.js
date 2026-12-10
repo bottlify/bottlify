@@ -140,22 +140,19 @@
  */
 
 /**
- * The page's end of the run's link (`page-link.js`), placed in the run's memory
- * as it is made, posted once a run: what the engine tells the page (`page.event`,
- * a name and a payload) comes on it.
- *
+ * The run's links (`page-link.js`), posted once a run: the page's end of the
+ * engine's, and both ends of its keeper's (`b` handed on with the first block).
  * @typedef {Object} PageLinkMessage
  * @property {'page-link'} type
  * @property {import('@bottlify/cellar').LinkEnd} end
+ * @property {ReturnType<typeof import('@bottlify/cellar').createLinkMemory>} keeper
  */
 
 /**
  * The next block of the log, posted when a process is replaced. The journal's
  * sequence is continuous across a replacement, so the page forwards this to
  * its keeper as an `attach` and the history it already holds resolves cursors
- * taken before the swap. Only a shared block is worth sending: a copy would
- * never move again, and on an origin without shared memory the page relays the
- * engine's own answers to the keeper instead.
+ * taken before the swap.
  *
  * @typedef {Object} LogMemoryMessage
  * @property {'log-memory'} type
@@ -171,21 +168,12 @@
  * the engine, because only the thread keeping a record can be told what to
  * keep.
  *
- * To the keeper:
- *   { type: 'attach', memory, sequenceBase }  a block to read from now on --
- *       the first at start, the next after every replacement.
- *   { type: 'request', id, name, args }       one log read, answered by id.
- *   { type: 'subscribe', id, topics, level }  records of those topics at that
- *       level or above, as batches.
- *   { type: 'unsubscribe', id }
- *   { type: 'feed', records, next, lost }     records the page relayed from
- *       the engine, only where there is no shared memory to read.
- *
- * From the keeper:
- *   { type: 'answer', id, value } or { type: 'answer', id, error }
- *   { type: 'records', id, records }          a batch per poll per subscriber,
- *       never one message per record.
- *   { type: 'lost', count }                   a poll found the ring lapped.
+ * To the keeper, posted:
+ *   { type: 'attach', memory, sequenceBase, link }  a block to read from now on
+ *       -- the first at start, with the run's link's end (`link`), the next
+ *       after every replacement.
+ * On the link: `keeper.request(name, args)`, one log read answered with its
+ * value or its failure, and `keeper.poll()`, a test's manual clock.
  */
 
 /**
