@@ -54,7 +54,14 @@
  * @typedef {{ frames: number, fps: number, medianMs: number, low1: number,
  *     low01: number, worstMs: number[], drops: Drop[],
  *     byCause: Record<string, number>, gpu: string, gc: string }} DropReport
+ *
+ * @typedef {{ notMeasured: string, worstMs: number[], drops: Drop[],
+ *     byCause: Record<string, number>, gpu: string, gc: string }} NoDrops
  */
+
+/** Why a report of no frame with a time has no rates. */
+export const NO_TIMED_FRAME = 'not measured: no frame with a time - none was presented, or the'
+    + ' process that presents could not be read';
 
 /** A frame longer than this missed a 60 Hz display's refresh. */
 const MISSED_MS = 1000 / 60;
@@ -99,7 +106,7 @@ const partsOf = frame=>{
 
 /**
  * @param {FrameLike[]} frames  Oldest first, as `app.log.frames` answers them.
- * @returns {DropReport}
+ * @returns {DropReport | NoDrops}
  */
 export function frameDrops(frames){
     const gpu = frames.some(frame=>frame.notes?.gfxGpuMs !== undefined)
@@ -109,8 +116,8 @@ export function frameDrops(frames){
     const timed = frames.filter(frame=>frame.ms > 0);
     if (timed.length === 0)
     {
-        return { frames: 0, fps: 0, medianMs: 0, low1: 0, low01: 0, worstMs: [], drops: [],
-            byCause: {}, gpu, gc };
+        // Said, with no rate at all: a rate of 0 reads as a run that stopped.
+        return { notMeasured: NO_TIMED_FRAME, worstMs: [], drops: [], byCause: {}, gpu, gc };
     }
     const ascending = timed.map(frame=>frame.ms).sort((one, two)=>one - two);
     const descending = [...ascending].reverse();

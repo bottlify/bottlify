@@ -228,6 +228,15 @@ function fakeApp({ capacity = 4096 } = {}){
             /** @param {number} address @param {number} length */
             read: (address, length)=>Uint8Array.from({ length }, (_, i)=>(address + i) & 0xff),
             modules: ()=>[{ name: 'GAME.EXE', base: 0x400000, size: 0x1000 }],
+            /** What the process that presents answered, as a test sets it. @type {any} */
+            presenting: null,
+            /** @param {'frames' | 'profile'} read @param {number} arg */
+            presentingLog: async(read, arg)=>{
+                app.debug.asked.push([read, arg]);
+                return app.debug.presenting?.[read] ?? null;
+            },
+            /** @type {any[]} */
+            asked: [],
         },
         dispose(){
             app.disposed++;
@@ -777,6 +786,28 @@ test('the page reads the journal, the frames and the phases through the keeper',
     await remote.dispose();
 });
 
+test('with concurrency the frames, drops and profile are the presenting process\'s, and where'
+    + ' none presents they are not measured, never zeros', async()=>{
+    const { remote, app } = await connect({ concurrency: 2 });
+    // The run's block holds a frame of the system's own: not what is read.
+    app.frame();
+    const game = [1, 2, 3].map(index=>({ index, ms: 16, byKind: { guest: 10, host: 4 } }));
+    app.debug.presenting = { frames: game, profile: { frames: 3, phases: [] } };
+    assert.deepEqual(await remote.log.frames(8), game);
+    const drops = /** @type {any} */ (await remote.log.drops(100));
+    assert.equal(drops.fps, 1000 / 16, 'the rate of the game\'s frames');
+    assert.equal((await remote.log.profile(2)).frames, 3);
+    assert.deepEqual(app.debug.asked, [['frames', 8], ['frames', 100], ['profile', 2]]);
+
+    app.debug.presenting = null;
+    assert.deepEqual(await remote.log.frames(8), []);
+    const none = /** @type {any} */ (await remote.log.drops());
+    assert.match(none.notMeasured, /^not measured/);
+    assert.equal('fps' in none, false);
+    assert.match((await remote.log.profile()).notMeasured, /^not measured/);
+    await remote.dispose();
+});
+
 test('the log block is handed over once, in the answer that starts the program', async()=>{
     const { remote, app } = await connect();
     app.write('one');
@@ -817,7 +848,9 @@ test('a rebuilt process hands the keeper the next block', async()=>{
 test('diagnostics cross as they are, less what a clone refuses, whole or one layer', async()=>{
     const { remote } = await connect();
     const layers = await remote.diagnostics();
-    assert.equal(layers.length, 2);
+    assert.equal(layers.length, 3);
+    assert.deepEqual(layers[2], { name: 'page-link', status: 'ready',
+        metrics: { eventsLost: 0, lastLost: '' } }, 'and the events the page link lost');
     assert.equal(layers[0].metrics.instructions, 5);
     assert.equal('ring' in layers[0].metrics, false, 'a function is left out');
     assert.deepEqual(layers[0].metrics.tail, Uint8Array.of(1, 2), 'bytes stay bytes');

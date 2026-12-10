@@ -25,7 +25,7 @@
 
 import { createDomInput } from '../layers/input/dom.js';
 import { serveKeeper, MIRROR_CAPACITY } from './keeper.js';
-import { frameDrops } from '../frame-drops.js';
+import { NO_TIMED_FRAME, frameDrops } from '../frame-drops.js';
 import { openPageEnd } from './page-link.js';
 import { openLink } from '@bottlify/cellar';
 
@@ -283,6 +283,26 @@ export async function createRemoteApp(wiring){
             beforeKeeper.push(go);
         }
     });
+
+    /**
+     * The frames or the profile of the process that presents, one read for
+     * `frames`, `drops` and `profile`. With concurrency each process keeps its
+     * own in its worker and the run's block holds none, so the engine asks the
+     * process that presents (`presentingLog`); otherwise the keeper reads them
+     * from the run's block. Null where no process has a frame to read.
+     *
+     * @param {'frames' | 'profile'} read @param {number} arg
+     * @returns {Promise<any>}
+     */
+    const presenting = async(read, arg)=>{
+        if ((options.concurrency ?? 1) > 1)
+        {
+            return request('debug.presentingLog', [read, arg]);
+        }
+        const answer = await ask(read, [arg]);
+        const none = read === 'frames' ? answer?.length === 0 : answer?.frames === 0;
+        return none ? null : answer;
+    };
 
     /** @param {string} name @param {unknown} payload */
     const told = (name, payload)=>{
@@ -585,16 +605,17 @@ export async function createRemoteApp(wiring){
             ],
 
             /** @param {number} [worst] */
-            profile: worst=>ask('profile', [worst]),
+            profile: async worst=>(await presenting('profile', worst ?? 5))
+                ?? { notMeasured: NO_TIMED_FRAME },
             /** @param {number} [count] */
-            frames: count=>ask('frames', [count]),
+            frames: async count=>(await presenting('frames', count ?? 240)) ?? [],
             /**
              * The last `count` frames' drops, each told why, and the rates of
              * the slowest frames (`frame-drops.js`), read on this thread.
              *
              * @param {number} [count]
              */
-            drops: async count=>frameDrops(await ask('frames', [count ?? 1000])),
+            drops: async count=>frameDrops((await presenting('frames', count ?? 1000)) ?? []),
             /** @param {string} layer */
             counters: layer=>ask('counters', [layer]),
             /**

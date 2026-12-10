@@ -15,6 +15,18 @@ import assert from 'node:assert/strict';
 import { frameDrops } from './frame-drops.js';
 
 /**
+ * A report of frames that have times: its rates, never a not-measured one.
+ *
+ * @param {import('./frame-drops.js').FrameLike[]} frames
+ * @returns {import('./frame-drops.js').DropReport}
+ */
+const measured = frames=>{
+    const report = frameDrops(frames);
+    assert.ok(!('notMeasured' in report), 'frames with times are measured');
+    return report;
+};
+
+/**
  * An ordinary frame: 10 ms of the guest, 4 of ours, 2 parked, a million
  * instructions, a few interpreted, one module instantiated.
  *
@@ -49,7 +61,7 @@ test('each drop is named by the part of the frame that grew past the ordinary on
     {
         frames[index] = { ...frame(change), index };
     }
-    const report = frameDrops(frames);
+    const report = measured(frames);
     assert.equal(report.frames, 200);
     assert.equal(report.medianMs, 16);
     assert.equal(report.gpu, 'not measured', 'the record carries no GPU time');
@@ -69,7 +81,7 @@ test('the mean rate, the slowest 1% and 0.1% as rates, and the worst frames', ()
         ...Array.from({ length: 9 }, ()=>frame({ ms: 50 })),
         frame({ ms: 200 }),
     ];
-    const report = frameDrops(frames);
+    const report = measured(frames);
     assert.equal(report.fps.toFixed(3), (1000 * 1000 / (9900 + 450 + 200)).toFixed(3));
     assert.equal(report.low1, 1000 / ((9 * 50 + 200) / 10), 'the slowest ten frames');
     assert.equal(report.low01, 5, 'the slowest frame alone');
@@ -78,9 +90,14 @@ test('the mean rate, the slowest 1% and 0.1% as rates, and the worst frames', ()
 });
 
 test('no frames is no report, not zeros dressed as one', ()=>{
-    const report = frameDrops([]);
-    assert.equal(report.frames, 0);
-    assert.deepEqual(report.drops, []);
+    for (const frames of [[], [{ ms: 0, byKind: {} }]])
+    {
+        const report = /** @type {any} */ (frameDrops(frames));
+        assert.match(report.notMeasured, /^not measured/);
+        assert.equal('fps' in report || 'frames' in report || 'medianMs' in report, false,
+            'no rate or count of 0 that reads as a stopped run');
+        assert.deepEqual(report.drops, []);
+    }
 });
 
 test('a frame twice the median that a 60 Hz display would not miss is no drop', ()=>{
@@ -108,7 +125,7 @@ test('a frame parked on the graphics worker is named by what the worker spent it
     {
         frames[index] = { ...drawn(change), index };
     }
-    const report = frameDrops(frames);
+    const report = measured(frames);
     assert.equal(report.gpu, 'measured', 'the frames carry the worker\'s GPU time');
     assert.deepEqual(report.drops.map(drop=>[drop.index, drop.cause]),
         cases.map(([index, , cause])=>[index, cause]));
@@ -118,9 +135,9 @@ test('translating on the engine\'s thread is translation, and an unread heap is 
     const frames = Array.from({ length: 100 }, (_, index)=>({ ...frame(), index }));
     frames[50] = { ...frame({ ms: 60, byKind: { guest: 54, host: 4 },
         notes: { interpreted: 100, translateMs: 40 } }), index: 50 };
-    const report = frameDrops(frames);
+    const report = measured(frames);
     assert.deepEqual(report.drops.map(drop=>drop.cause), ['translation']);
     assert.equal(report.gc, 'measured', 'these frames carry the heap');
-    const unread = frameDrops(frames.map(one=>({ ...one, notes: { interpreted: 100 } })));
+    const unread = measured(frames.map(one=>({ ...one, notes: { interpreted: 100 } })));
     assert.equal(unread.gc, 'not measured', 'a worker\'s frames do not');
 });

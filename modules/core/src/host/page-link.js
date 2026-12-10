@@ -12,7 +12,7 @@
  * but `start` go on it.
  */
 
-import { createLinkMemory, linkBytes, openLink } from '@bottlify/cellar';
+import { LinkClosed, createLinkMemory, linkBytes, openLink } from '@bottlify/cellar';
 
 /** Each way's ring: events are a few hundred bytes, a frame's a few dozen. */
 const PAGE_LINK_BYTES = 256 << 10;
@@ -103,21 +103,42 @@ export const linkable = (value, depth = 0)=>{
 
 /**
  * The engine's end: `event` tells the page, never waiting for it; `handlers`
- * answer what the page asks and tells (`engine.request`, `engine.input`,
- * `engine.visibility`).
+ * answer the page's `engine.request`, `input` and `visibility`. An event the
+ * link refuses is lost, counted (`figures`) and said once (`said`); one
+ * refused because the link closed is not: its run is over.
  *
  * @param {import('@bottlify/cellar').LinkEnd} end
  * @param {Record<string, Record<string, (...args: any[]) => unknown>>} handlers
+ * @param {(text: string) => void} [said]
  */
-export function openEngineEnd(end, handlers){
+export function openEngineEnd(end, handlers, said = ()=>{}){
     const link = openLink(end, handlers);
     link.serve().catch(()=>{});
+    const figures = { eventsLost: 0, lastLost: '' };
+    /** @param {string} name @param {unknown} e */
+    const lost = (name, e)=>{
+        if (e instanceof LinkClosed)
+        {
+            return;
+        }
+        figures.eventsLost++;
+        figures.lastLost = `${name}: ${e instanceof Error ? e.message : String(e)}`;
+        if (figures.eventsLost === 1)
+        {
+            said(`an event to the page was lost (${figures.lastLost}); the rest are counted`
+                + ' in the page-link table');
+        }
+    };
     return {
         link,
         /** @param {string} name @param {unknown} payload */
         event(name, payload){
-            link.call('page', 'event', [name, linkable(payload)]).catch(()=>{});
+            // Cellar gap: no one-way tell on a link, replace with it when it exists.
+            // An event is a call whose answer nobody needs, and a burst of answers
+            // not yet read is what the link refuses events for.
+            link.call('page', 'event', [name, linkable(payload)]).catch(e=>lost(name, e));
         },
+        figures: ()=>({ ...figures }),
         close: ()=>link.close(),
     };
 }

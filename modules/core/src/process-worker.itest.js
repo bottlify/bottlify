@@ -298,7 +298,17 @@ test('a tool reads the frames and the memory of a program in a worker of its own
         t.after(()=>app.dispose());
         let most = 0;
         let header = '';
+        // The run's own readers of frames ask the process that presents: here the
+        // one in its worker, never the system's none.
+        let presented = 0;
+        let profiled = 0;
         const looking = setInterval(async()=>{
+            const read = await Promise.resolve(app.debug.presentingLog('frames', 50))
+                .catch(()=>null);
+            presented = Math.max(presented, Array.isArray(read) ? read.length : 0);
+            const profile = await Promise.resolve(app.debug.presentingLog('profile', 3))
+                .catch(()=>null);
+            profiled = Math.max(profiled, profile?.frames ?? 0);
             for (const one of await app.debug.processes())
             {
                 const frames = await Promise.resolve(app.debug.framesOf(one.id, 50))
@@ -318,6 +328,8 @@ test('a tool reads the frames and the memory of a program in a worker of its own
         assert.equal(await app.run({ timeoutMs: 90_000 }), 0);
         clearInterval(looking);
         assert.ok(most > 0, 'its frames were read while it ran');
+        assert.ok(presented > 0 && profiled > 0,
+            `the presenting process's frames (${presented}) and profile (${profiled}) were read`);
         assert.equal(header, 'MZ', 'its image was read while it ran');
     });
 

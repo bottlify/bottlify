@@ -277,6 +277,9 @@ export async function serveProcess(start, here, handlers){
         // tool reads of a slow frame, from the worker that made it.
         frames: (/** @type {number} */ count)=>(app ? plainOf(()=>app.log.frames(count),
             ()=>null) : null),
+        // Its phase profile over those frames, read the same way.
+        profile: (/** @type {number} */ worst)=>(app ? plainOf(()=>app.log.profile(worst),
+            ()=>null) : null),
         // Bytes of its memory: what a tool reads of a loop a profile named.
         read: (/** @type {number} */ address, /** @type {number} */ length)=>
             (app ? app.debug.read(address, length) : null),

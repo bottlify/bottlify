@@ -40,3 +40,28 @@ test('what the engine tells reaches the page in order on the run\'s link, a valu
     assert.deepEqual(heard[3][1], { name: 'Error', message: 'gone' });
     assert.deepEqual(heard[4][1], { samples: [0.5] });
 });
+
+test('an event the link refuses is lost and said once, not swallowed; one after the link closed'
+    + ' is not', async()=>{
+    const run = await createMemory({ memory: { hot: 4 << 20 } });
+    /** @type {string[]} */
+    const said = [];
+    // No page end opened: no answer comes, and past the calls a side keeps
+    // waiting for their answers the link refuses the next.
+    const engine = openEngineEnd(placePageLink(run).a, {}, text=>said.push(text));
+    for (let i = 0; i < 4200; i++)
+    {
+        engine.event('e', 0);
+    }
+    await new Promise(resolve=>setTimeout(resolve, 10));
+    const lost = engine.figures().eventsLost;
+    assert.ok(lost > 0, 'the refused events are counted');
+    assert.equal(said.length, 1, 'and said once');
+    assert.match(said[0], /lost/);
+    engine.close();
+    await new Promise(resolve=>setTimeout(resolve, 10));
+    assert.equal(engine.figures().eventsLost, lost, 'what the close fails is not a loss');
+    engine.event('after', 0);
+    await new Promise(resolve=>setTimeout(resolve, 10));
+    assert.equal(engine.figures().eventsLost, lost);
+});

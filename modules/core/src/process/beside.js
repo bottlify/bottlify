@@ -107,6 +107,36 @@ export function processesBeside(deps){
                     throw new Error(`no process ${id} stands`);
                 },
                 /**
+                 * The frames (`read` 'frames', `arg` how many) or the profile
+                 * ('profile', `arg` how many worst) of the process that presents:
+                 * of the run's processes standing, the one with the most frames
+                 * among its last 240, the later one where two have as many. Where a
+                 * launcher started the game, the game's. Null where none has a
+                 * frame to read.
+                 *
+                 * @param {'frames' | 'profile'} read @param {number} [arg]
+                 */
+                presentingLog: async(read, arg)=>{
+                    const first = { frames: (/** @type {number} */ count)=>
+                        firstProcess().log.frames(count),
+                    profile: (/** @type {number} */ worst)=>firstProcess().log.profile(worst) };
+                    /** @type {{ frames: (count: number) => any, profile: (worst: number) => any }
+                     *     | null} */
+                    let presenting = null;
+                    let most = 0;
+                    for (const one of [first, ...standingAcross, ...standingBeside])
+                    {
+                        const frames = await Promise.resolve()
+                            .then(()=>one.frames(PRESENTING_FRAMES)).catch(()=>null);
+                        if (Array.isArray(frames) && frames.length > 0 && frames.length >= most)
+                        {
+                            most = frames.length;
+                            presenting = one;
+                        }
+                    }
+                    return presenting ? presenting[read](/** @type {number} */ (arg)) : null;
+                },
+                /**
                  * Bytes of a process's memory by its id, the first's, one
                  * running beside it or one in a worker of its own (asked across
                  * its link): an OVERLAPPED a program polls, a buffer it waits
@@ -391,6 +421,7 @@ export function processesBeside(deps){
                 ready: built.promise,
                 diagnostics: ()=>report('diagnostics', []),
                 frames: (/** @type {number} */ count)=>report('frames', [count]),
+                profile: (/** @type {number} */ worst)=>report('profile', [worst]),
                 read: (/** @type {number} */ address, /** @type {number} */ length)=>
                     report('read', [address, length]),
                 standing: (/** @type {number} */ journal)=>report('standing', [journal]) };
@@ -1031,6 +1062,7 @@ export function processesBeside(deps){
             const listed = { id: request.id, image: request.imagePath, beside: /** @type {true} */ (true),
                 diagnostics: ()=>line.current.diagnostics(),
                 frames: (/** @type {number} */ count)=>line.current.log.frames(count),
+                profile: (/** @type {number} */ worst)=>line.current.log.profile(worst),
                 read: (/** @type {number} */ address, /** @type {number} */ length)=>
                     line.current.debug.read(address, length),
                 hook: (/** @type {number} */ address, /** @type {any} */ how)=>
@@ -1235,6 +1267,9 @@ function settled(){
     });
     return { promise, settle };
 }
+
+/** The last frames a process is weighed by for which presents (`presentingLog`): the profiler's ring. */
+const PRESENTING_FRAMES = 240;
 
 /** What a process Windows found no memory for ends with (STATUS_NO_MEMORY). */
 const STATUS_NO_MEMORY = 0xc0000017;

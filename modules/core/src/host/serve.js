@@ -425,7 +425,16 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
     const linkPage = run=>{
         const memory = placePageLink(run);
         pageLink?.close();
-        pageLink = openEngineEnd(memory.a, linkHandlers);
+        pageLink = openEngineEnd(memory.a, linkHandlers, text=>{
+            if (app)
+            {
+                app.log.write('error', 'page-link', text);
+            }
+            else
+            {
+                console.error(text);
+            }
+        });
         // And the page's link to its log keeper, both ends the page's to hand on.
         post({ type: 'page-link', end: memory.b, keeper: placePageLink(run) });
         for (const [name, payload] of toldEarly.splice(0))
@@ -802,7 +811,9 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
          * @param {string} [layer]
          */
         diagnostics: layer=>{
-            const tables = app.diagnostics(layer);
+            // With the page link's, which only this side holds: the events it lost.
+            const tables = [...app.diagnostics(layer), ...pageLink
+                ? [{ name: 'page-link', status: 'ready', metrics: pageLink.figures() }] : []];
             return plain(layer === undefined
                 ? tables
                 : tables.filter((/** @type {{ name: string }} */ table)=>table.name === layer));
