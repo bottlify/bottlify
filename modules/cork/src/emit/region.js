@@ -55,7 +55,8 @@ import {
 import { emitInstruction, profileCall } from './integer.js';
 import { copyLoopOf, emitCopyAtOnce, emitIndexedCopyAtOnce, indexedCopyOf } from './copy-loop.js';
 import {
-    addUndoHelper, armFixed, copyPlan, emitGroupChecks, emitStaleExit, emitStreamWindow, planBlock,
+    addUndoHelper, armFixed, copyPlan, emitGroupChecks, emitStaleExit, emitStreamWindow,
+    fixedFrameMiss, planBlock,
     planLoop, planRegion, ramAlways, readsWrapped, registersChanged, stackWindow,
     HOST_OPS, MADE, RARE, FAR, FIXED_FRAME_MISS, FRAME_REACH, STACK_FRAME_MISS,
 } from './memory.js';
@@ -68,7 +69,7 @@ import { Mechanism, STACK_SLACK, Tables, blockProfileAt, blockSlot, hashSlotsOf,
     mmuAt as mmuFrom, tablesSize, transferTargetAt, usedSlot }
     from '../runtime/layout.js';
 import { PageFlag } from '../runtime/pages.js';
-import { FRAME_CHECK, FRAME_ENTRY_BITS } from '@bottlify/cellar';
+import { FRAME_ENTRY_BITS } from '@bottlify/cellar';
 import { ANY_TOP } from '../runtime/entries.js';
 
 /** `i64.add`, the one 64-bit operation a profiling run's counts take. */
@@ -1301,6 +1302,8 @@ export class RegionEmitter {
         this.fixedNext = -1;
         /** By frame, the delta local of a frame the code addresses fixed (`fixedFrameDelta`). @type {Map<number, number>} */
         this.fixedFrames = new Map();
+        /** By frame, the pages its fixed accesses reach (`fixedFrameMiss`). @type {Map<number, Set<number>>} */
+        this.fixedPages = new Map();
         /** Locals made at their first use, by use and type (`lazyLocal`). @type {Map<string, number>} */
         this.lazyLocals = new Map();
         /** @type {Map<number, number>} */
@@ -1816,9 +1819,12 @@ export class RegionEmitter {
      * The local the delta of frame `frame` is kept in, for accesses whose address
      * the code fixes (`armFixed`): loaded where the registers are (`loadState`).
      *
-     * @param {number} frame
+     * @param {number} frame @param {number[]} pages  the pages the access reaches
      */
-    fixedFrameDelta(frame){
+    fixedFrameDelta(frame, pages){
+        const reached = this.fixedPages.get(frame) ?? new Set();
+        pages.forEach(page=>reached.add(page));
+        this.fixedPages.set(frame, reached);
         let local = this.fixedFrames.get(frame);
         if (local === undefined)
         {
@@ -2746,7 +2752,8 @@ export class RegionEmitter {
             }
             if (kind === 'frames')
             {
-                // Each delta without the entry's bits, their CHECK gathered for `fixedCheck`.
+                // Each delta without the entry's bits; whether one may not be taken, gathered
+                // for `fixedCheck`.
                 const bits = this.lazyLocal(ValType.i32, 'fixedBits');
                 b.i32const(0).localSet(bits);
                 for (const [frame, local] of this.fixedFrames)
@@ -2755,16 +2762,18 @@ export class RegionEmitter {
                     {
                         // A memory64's: the whole delta, its frame's high half added.
                         b.i32const(frame * 8).load('i64', { offset: /** @type {any} */ (this.frames).at })
-                            .localTee(local).op(I64.wrap).i32const(FRAME_CHECK).op(I32.and)
-                            .localGet(bits).op(I32.or).localSet(bits);
+                            .localSet(local);
+                        fixedFrameMiss(this, local, this.fixedPages.get(frame) ?? []);
+                        b.localGet(bits).op(I32.or).localSet(bits);
                         b.localGet(local).i64const(BigInt(~FRAME_ENTRY_BITS)).op(I64.and)
                             .i64const(BigInt(Math.floor(frame / 0x10000) * 2 ** 32)).op(I64.add)
                             .localSet(local);
                         continue;
                     }
                     b.i32const(frame * 4).load('i32', { offset: /** @type {any} */ (this.frames).at })
-                        .localTee(local).i32const(FRAME_CHECK).op(I32.and)
-                        .localGet(bits).op(I32.or).localSet(bits);
+                        .localSet(local);
+                    fixedFrameMiss(this, local, this.fixedPages.get(frame) ?? []);
+                    b.localGet(bits).op(I32.or).localSet(bits);
                     b.localGet(local).i32const(~FRAME_ENTRY_BITS).op(I32.and).localSet(local);
                 }
                 piece(at, start);

@@ -464,16 +464,20 @@ for (const bits of /** @type {const} */ ([32, 64]))
         view.setUint32(mmuAt(layout) + 3 * 4, 0x10000 | FRAME_CHECK | FRAME_CLOSED, true);
         view.setUint32(layout.ramBase + 0x40004, 0x12345678, true);
         view.setUint32(layout.eip, pc, true);
+        // CLOSED alone, the address's own page open: read in place through the delta.
+        assert.equal(translatedRead(memory, layout, bits, pc)() & 0xff, Exit.HALT);
+        assert.equal(view.getUint32(layout.regs, true), 0x12345678);
+        // Its page closed: the region leaves before it, and the fallback faults there.
+        view.setUint32(layout.regs, 0, true);
+        view.setUint32(layout.eip, pc, true);
+        bytes[pageFlagsAt(layout) + (address >>> 12)] = PageFlag.INACCESSIBLE;
         const miss = translatedRead(memory, layout, bits, pc)();
         assert.equal(miss >>> 8, FIXED_FRAME_MISS);
         assert.equal(view.getUint32(layout.eip, true), pc);
         const fallback = translatedRead(memory, layout, bits, pc, 2);
-        assert.equal(fallback() & 0xff, Exit.HALT);
-        assert.equal(view.getUint32(layout.regs, true), 0x12345678);
-        view.setUint32(layout.eip, pc, true);
-        bytes[pageFlagsAt(layout) + (address >>> 12)] = PageFlag.INACCESSIBLE;
         assert.equal(fallback() & 0xff, Exit.FAULT);
         assert.equal(view.getUint32(layout.eip, true), pc);
+        assert.equal(view.getUint32(layout.regs, true), 0);
     });
 
     test(`return from a host trap rechecks the fixed frame at the resumed PC (${bits})`, ()=>{
@@ -486,7 +490,8 @@ for (const bits of /** @type {const} */ ([32, 64]))
             0x8b, 0x04, 0x25, ...le(address), 0xf4], layout.ramBase + pc);
         view.setUint32(layout.eip, pc, true);
         const enter = translatedRead(memory, layout, bits, pc, 0, ()=>{
-            view.setUint32(mmuAt(layout) + 3 * 4, FRAME_CHECK | FRAME_CLOSED, true);
+            // Trimmed while the trap ran: the frame's delta is no place to read.
+            view.setUint32(mmuAt(layout) + 3 * 4, FRAME_CHECK | FRAME_TRIMMED, true);
             return 0;
         });
         const exit = enter();

@@ -27,7 +27,7 @@ import { Tables, spaceBits, wrappedAddress } from '../runtime/layout.js';
 
 export { wrappedAddress };
 import { PageFlag, STORE_FLAGS } from '../runtime/pages.js';
-import { FRAME_CHECK, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED }
+import { FRAME_CHECK, FRAME_CLOSED, FRAME_ENTRY_BITS, FRAME_OUT, FRAME_SEAM, FRAME_TRIMMED }
     from '@bottlify/cellar';
 import { I32, I64 } from './flags.js';
 import { Exit, Local } from './region.js';
@@ -76,7 +76,11 @@ export const RARE = 6;
 
 /** Frame assumptions are used only by the one-memory layouts. */
 export const STACK_FRAME_MISS = 7;
-export const FIXED_FRAME_MISS = 0x107;
+/**
+ * Below `FAR`, as every vector but a far exit's: at 0x107 a space read it as a far
+ * exit to its block 0xff, and a region's RIP went there.
+ */
+export const FIXED_FRAME_MISS = 8;
 
 /**
  * The vector of an untranslated exit to a target in another 4 GiB block of a
@@ -87,7 +91,7 @@ export const FIXED_FRAME_MISS = 0x107;
  * exit from `FAR` on is one. The runtime puts it back into RIP, and the host
  * enters the other block's runtime there.
  */
-export const FAR = 8;
+export const FAR = 9;
 
 /**
  * Whether an instruction that only reads is left untested, its address wrapped
@@ -2369,7 +2373,10 @@ export function emitGroupChecks(e, checks, at = -1){
             const delta = e.frameDelta(group.origin ?? group);
             const first = found.has(delta) ? e.lazyLocal(deltaType(e.layout), 'runDelta')
                 : delta;
-            checkedWindow(e, group.width, first, true);
+            // A window whose pages are tested below need not leave for a closed page
+            // elsewhere in its frame; one of reads alone tests them with its frame.
+            checkedWindow(e, group.width, first, true,
+                group.framesOnly === true ? 'test' : 'tested');
             if (first !== delta)
             {
                 b.localGet(first).localGet(delta).op(e.layout.entryBytes === 8 ? I64.ne : I32.ne)
@@ -2748,7 +2755,7 @@ export function emitStreamWindow(e, streams, turns, forward = false, ranges = []
                 b.op(I32.geU).op(I32.or);
                 if (e.frames !== null)
                 {
-                    streamFrame(e, stream, width);
+                    streamFrame(e, stream, width, 'leave');
                     b.op(I32.or);
                 }
                 continue;
@@ -2796,7 +2803,7 @@ export function emitStreamWindow(e, streams, turns, forward = false, ranges = []
         b.i32const(bits).op(I32.and).op(I32.or);
         if (e.frames !== null)
         {
-            streamFrame(e, stream, width);
+            streamFrame(e, stream, width, 'tested');
             b.op(I32.or);
         }
     }
@@ -2925,14 +2932,15 @@ function seamExit(e, size, counted, whole){
  * frames (`planLoop`'s turns), so its two ends' entries the same mean one run.
  *
  * @param {E} e @param {Stream} stream @param {number} width
+ * @param {ClosedPages} pages
  */
-function streamFrame(e, stream, width){
+function streamFrame(e, stream, width, pages){
     if (width > FRAME_REACH)
     {
         throw new Error(`emit: a stream window of ${width} bytes, past what one frame's entry`
             + ' vouches for');
     }
-    checkedWindow(e, width, e.frameDelta(stream), true);
+    checkedWindow(e, width, e.frameDelta(stream), true, pages);
 }
 
 /**
@@ -2941,27 +2949,61 @@ function streamFrame(e, stream, width){
  */
 export const FRAME_REACH = 0x10000;
 
-/** @param {E} e @param {number} width @param {boolean | number} whole */
+/**
+ * Of an access whose pages were tested (`checkAccess`).
+ *
+ * @param {E} e @param {number} width @param {boolean | number} whole
+ */
 function framesApart(e, width, whole){
-    checkedWindow(e, width, e.lazyLocal(deltaType(e.layout), 'runDelta'), whole);
+    checkedWindow(e, width, e.lazyLocal(deltaType(e.layout), 'runDelta'), whole, 'tested');
 }
 
 /**
+ * How a window takes a frame with a closed page, whose entry has CHECK with CLOSED its
+ * one reason, and whose open pages are read in place (Cellar's frame-table): `tested`,
+ * the caller tests the window's pages after; `test`, they are tested here, the window
+ * lying in two pages; `leave`, the window leaves, its pages tested nowhere.
+ *
+ * @typedef {'tested' | 'test' | 'leave'} ClosedPages
+ */
+
+/**
  * Pushes whether `width` bytes from `addr` may not take the first frame's entry,
- * which goes into `first` without its bits: it has CHECK, or SEAM and the bytes
- * run past the frame's end (`FRAME_SEAM`). An entry with neither bit, the
- * common one, is one test.
+ * which goes into `first` without its bits: it has CHECK (but for a closed page
+ * elsewhere in the frame, as `pages` says), or SEAM and the bytes run past the
+ * frame's end. A window that left for any closed page of its frame (a heap's top,
+ * committed in part) left at every entry, its loop run on the interpreter.
  *
  * @param {E} e @param {number} width @param {number} first
- * @param {boolean | number} [whole]  where the address is held (`pageIndex`)
+ * @param {boolean | number} [whole]  where the address is held @param {ClosedPages} [pages]
  */
-function checkedWindow(e, width, first, whole = false){
+function checkedWindow(e, width, first, whole = false, pages = 'leave'){
     const { b } = e;
     frameSlot(e, whole);
     loadEntry(e).localTee(first);
     entryLow(e).i32const(FRAME_CHECK | FRAME_SEAM).op(I32.and);
     b.unlikely().if(ValType.i32);
-    entryOf(e, first).i32const(FRAME_CHECK).op(I32.and);
+    if (pages === 'leave')
+    {
+        entryOf(e, first).i32const(FRAME_CHECK).op(I32.and);
+    }
+    else
+    {
+        // CHECK for any reason but CLOSED alone: paged out, trimmed, not mapped.
+        entryOf(e, first).i32const(FRAME_CHECK | FRAME_CLOSED | FRAME_OUT | FRAME_TRIMMED)
+            .op(I32.and).i32const(FRAME_CHECK | FRAME_CLOSED).op(I32.ne);
+        entryOf(e, first).i32const(FRAME_CHECK).op(I32.and).op(I32.and);
+        if (pages === 'test')
+        {
+            // Or a closed page under the window, which its first and last bytes lie in.
+            entryOf(e, first).i32const(FRAME_CHECK).op(I32.and);
+            pageIndex(e, 0, whole);
+            loadFlags(e, pageFlagsAt(e.layout), 'i32_8u');
+            pageIndex(e, width - 1, whole);
+            loadFlags(e, pageFlagsAt(e.layout), 'i32_8u').op(I32.or)
+                .i32const(PageFlag.INACCESSIBLE).op(I32.and).op(I32.and).op(I32.or);
+        }
+    }
     if (width > 1)
     {
         entryOf(e, first).i32const(1).op(I32.shrU).i32const(1).op(I32.and);
@@ -3086,8 +3128,45 @@ export function armFixed(e, address, size){
         && (address & 0xffff) <= 0x10000 - size)
     {
         // A RIP-relative address of a code block past 4 GiB names a frame past 65 535.
-        e.frames.armed = e.fixedFrameDelta(Math.floor(address / 0x10000));
+        const page = (/** @type {number} */ at)=>(e.space !== null
+            ? Math.floor(at / 4096) & spacePagesMask(e.layout) : Math.floor(at / 4096));
+        e.frames.armed = e.fixedFrameDelta(Math.floor(address / 0x10000),
+            [page(address), page(address + size - 1)]);
     }
+}
+
+/**
+ * Pushes whether a frame the code addresses fixed, its entry in `local`, may not be
+ * taken: CHECK for any reason but CLOSED alone, or a closed page among `pages`, the
+ * pages its fixed accesses reach. A fixed read where reads go untested tests no page
+ * of its own, so these are tested where its delta is loaded; a frame that held one
+ * closed page elsewhere left every region addressing it at its entry.
+ *
+ * @param {E} e @param {number} local @param {Iterable<number>} pages
+ */
+export function fixedFrameMiss(e, local, pages){
+    const { b } = e;
+    // The pages looked at only under CHECK: the common entry is one test.
+    entryOf(e, local).i32const(FRAME_CHECK).op(I32.and);
+    b.unlikely().if(ValType.i32);
+    entryOf(e, local).i32const(FRAME_CHECK | FRAME_CLOSED | FRAME_OUT | FRAME_TRIMMED)
+        .op(I32.and).i32const(FRAME_CHECK | FRAME_CLOSED).op(I32.ne);
+    let first = true;
+    for (const page of pages)
+    {
+        b.i32const(page);
+        loadFlags(e, pageFlagsAt(e.layout), 'i32_8u');
+        if (!first)
+        {
+            b.op(I32.or);
+        }
+        first = false;
+    }
+    if (!first)
+    {
+        b.i32const(PageFlag.INACCESSIBLE).op(I32.and).op(I32.or);
+    }
+    b.else().i32const(0).end();
 }
 
 /**

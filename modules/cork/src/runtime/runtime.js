@@ -121,7 +121,8 @@ export function createCorkRuntime(env){
     let missesInserted = 0;
     /** @type {Record<number, keyof typeof untranslatedBy>} */
     const VECTOR_NAMES = { 0: 'bare', [HELD]: 'held', [PRECISION]: 'precision', [SHAPE]: 'shape',
-        [RANGE]: 'range', [MADE]: 'made', [RARE]: 'rare' };
+        [RANGE]: 'range', [MADE]: 'made', [RARE]: 'rare', [STACK_FRAME_MISS]: 'stackFrame',
+        [FIXED_FRAME_MISS]: 'fixedFrame' };
     /** Whether the layout is a space's past 4 GiB, whose blocks a run may leave between (`FAR`). */
     const wide = layout.space !== undefined;
     /** @type {import('../../../core/src/layers/cpu/engine.js').ExitRecord} */
