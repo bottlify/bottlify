@@ -160,7 +160,16 @@
  * @property {number} sequenceBase
  */
 
-/** @typedef {AnswerMessage | PageLinkMessage | LogMemoryMessage} FromEngine */
+/**
+ * An event holding shared memory, which the link would copy (`holdsShared`):
+ * posted, so the page holds the memory itself.
+ * @typedef {Object} SharedEventMessage
+ * @property {'event'} type
+ * @property {string} name
+ * @property {unknown} payload
+ */
+
+/** @typedef {AnswerMessage | PageLinkMessage | LogMemoryMessage | SharedEventMessage} FromEngine */
 
 /*
  * The keeper's own wire, spoken between the page and `log.worker.js`. Only the

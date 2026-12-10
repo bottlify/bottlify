@@ -22,7 +22,7 @@
 
 import { PAGE_YIELD_MS, pagePacing } from '../app.js';
 import { blobFetcher, rangeFetcher } from '../bundle-fetch.js';
-import { linkable, openEngineEnd, placePageLink } from './page-link.js';
+import { holdsShared, linkable, openEngineEnd, placePageLink } from './page-link.js';
 import { ringPacing } from './ring-pacing.js';
 import { createFrameClock } from './frame-clock.js';
 import { openGraphicsWorker } from './graphics-worker.js';
@@ -408,7 +408,12 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
     const toldEarly = [];
     /** @param {string} name @param {unknown} payload */
     const emit = (name, payload)=>{
-        if (pageLink)
+        // Shared memory crosses by message, as itself: a link would copy it (`holdsShared`).
+        if (holdsShared(payload))
+        {
+            postAsItIs(port, { type: 'event', name, payload });
+        }
+        else if (pageLink)
         {
             pageLink.event(name, payload);
         }

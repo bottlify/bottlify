@@ -350,6 +350,12 @@ export async function createRemoteApp(wiring){
             }
             return;
         }
+        if (message.type === 'event')
+        {
+            // One holding shared memory, posted so it arrives as that memory.
+            told(message.name, message.payload);
+            return;
+        }
         if (message.type === 'page-link')
         {
             // The run's link, placed in its memory: what the engine tells comes on it,

@@ -50,6 +50,36 @@ const crossable = value=>{
 };
 
 /**
+ * Whether `value` holds shared memory (a SharedArrayBuffer, a view of one, a
+ * WebAssembly.Memory), which a link would carry as a dead copy: a process's
+ * track table, which the page's worklet reads as the process writes it.
+ * Cellar gap: the codec carries no shared memory nor a range naming it; such an
+ * event is posted, replace with a link value of a range when it exists.
+ *
+ * @param {unknown} value @param {number} [depth] @returns {boolean}
+ */
+export const holdsShared = (value, depth = 0)=>{
+    if (value === null || typeof value !== 'object' || depth > 16)
+    {
+        return false;
+    }
+    if (typeof SharedArrayBuffer === 'function' && value instanceof SharedArrayBuffer)
+    {
+        return true;
+    }
+    if (ArrayBuffer.isView(value))
+    {
+        return typeof SharedArrayBuffer === 'function'
+            && value.buffer instanceof SharedArrayBuffer;
+    }
+    if (typeof WebAssembly === 'object' && value instanceof WebAssembly.Memory)
+    {
+        return true;
+    }
+    return Object.values(value).some(field=>holdsShared(field, depth + 1));
+};
+
+/**
  * A value as a link carries it: as it is, or, where the codec would refuse it,
  * made plain - a typed array its numbers, an Error its name, message and own
  * fields, another object its own fields (a `toJSON` one's answer), a function

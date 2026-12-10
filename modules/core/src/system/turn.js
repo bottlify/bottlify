@@ -34,14 +34,10 @@ export const nextTurn = typeof setImmediate === 'function'
     ? ()=>new Promise(immediate) : bellTurn;
 
 /**
- * The count an idle wait on a link's bell starts from, taken before the link is
- * pumped and `ready` asked: what arrived before the count is read now, and what
- * arrives after it rings past it. Null where the pump handled something or
- * `ready` holds - there is nothing to wait for. Every idle wait on a link's
- * bell starts here; a count taken after the pump, or no pump, loses a wake.
- *
- * Cellar gap: a link has no wait that cannot lose a wake; replace with it when
- * it exists.
+ * The count every idle wait on a link's bell starts from, taken before the pump
+ * and `ready`: what came before it is read now, what comes after rings past it.
+ * Null where the pump handled something or `ready` holds: no wait to make.
+ * Cellar gap: no link wait that cannot lose a wake; replace with it when it exists.
  *
  * @param {{ bell: { seen: () => number }, pump: () => number }} link
  * @param {() => boolean} [ready]

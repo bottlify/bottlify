@@ -559,6 +559,24 @@ test('a DOM event captured on the page is scaled by the frame the worker present
     await remote.dispose();
 });
 
+test('an event holding shared memory reaches the page as that memory, not a copy of it', async()=>{
+    const { remote, app } = await connect();
+    /** @type {any[]} */
+    const seen = [];
+    remote.on('sound-table', (/** @type {any} */ payload)=>seen.push(payload));
+    await settled();
+    // A process's track table, which the page's worklet reads as the process writes it.
+    const table = new Uint8Array(new SharedArrayBuffer(16));
+    app.emit('sound-table', { id: 3, table });
+    await settled();
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].id, 3);
+    assert.ok(seen[0].table.buffer instanceof SharedArrayBuffer, 'still shared memory');
+    table[5] = 42;
+    assert.equal(seen[0].table[5], 42, 'the same memory: written there, read here');
+    await remote.dispose();
+});
+
 test('a subscribed event reaches the page with its bytes intact', async()=>{
     const { remote, app } = await connect();
     /** @type {any[]} */

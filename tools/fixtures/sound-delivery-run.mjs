@@ -21,11 +21,14 @@
 
 import { MessageChannel, Worker, parentPort, workerData } from 'node:worker_threads';
 import { fileURLToPath } from 'node:url';
+import { buildSync } from 'esbuild';
 import { createApp } from '../../modules/core/src/index.js';
 import { RATE, TONE_HZ, directSoundTone, waveOutTone, wasapiTone } from './tone-program.mjs';
 
-const WORKLET = fileURLToPath(new URL('../../modules/core/src/layers/audio/output/worklet.js',
-    import.meta.url));
+/** worklet.js with what it imports, one script as the build ships it: it imports mix.js. */
+const WORKLET = buildSync({ entryPoints: [fileURLToPath(new URL(
+    '../../modules/core/src/layers/audio/output/worklet.js', import.meta.url))],
+bundle: true, write: false, format: 'iife', target: 'es2022' }).outputFiles[0].text;
 
 /** A game's frame on the main thread, in rounds of the busy loop. */
 const HEAVY_FRAME = 10_000_000;
@@ -61,7 +64,6 @@ function listen(app, seconds){
     const worker = new Worker(`
         const { workerData, receiveMessageOnPort } = require('node:worker_threads');
         const vm = require('node:vm');
-        const { readFileSync } = require('node:fs');
         let registered = null;
         class AudioWorkletProcessor {
             constructor(){ this.port = { onmessage: null, postMessage(){} }; }
@@ -70,7 +72,7 @@ function listen(app, seconds){
             registerProcessor: (name, cls)=>{ registered = cls; },
             Atomics, Math, Float32Array, Int32Array, Uint8Array, ArrayBuffer, SharedArrayBuffer,
             sampleRate: ${RATE} });
-        vm.runInContext(readFileSync(workerData.worklet, 'utf8'), context);
+        vm.runInContext(workerData.worklet, context);
         const processor = new registered({
             processorOptions: { table: workerData.table, channels: 2 } });
         const heard = new Float32Array(workerData.heard);
