@@ -543,9 +543,6 @@ const isDepthFormat = format=>FORMAT_INFO[format] !== undefined && FORMAT_INFO[f
  *     Told of a storage a buffer moved off (`storages.js`), by a device that
  *     records for one drawing elsewhere: what was lent of it is claimed before
  *     the program may write there again.
- * @property {(work: () => any) => any} [whileStill]  Runs `work` as one pause of
- *     the program's (`whileStill`), for a device that records: what it compares of
- *     guest memory in the pause it compares once.
  */
 
 /**
@@ -574,7 +571,7 @@ export function createDirect3D9(options = {}){
         free: giveBack, divergence, dumpDraws, dumpEvery, liveDump, maxDraws, skipTexture,
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frameQueued, renderedElsewhere,
         occlusionCounted, countsInGuest, storeCount,
-        drawsFrom, leftStorage, whileStill, rectangleBump, drawsNothing,
+        drawsFrom, leftStorage, rectangleBump, drawsNothing,
         watchWrites, keepConstantBlocks, verifyDynamic, texelCache, scratches, holds,
         ...caps
     } = options;
@@ -587,7 +584,7 @@ export function createDirect3D9(options = {}){
         liveDump, maxDraws, skipTexture,
         probeTexture, fog, mips, driverRules, onDeviceLost, gamma, frameQueued, renderedElsewhere,
         occlusionCounted, countsInGuest, storeCount,
-        drawsFrom, leftStorage, whileStill, rectangleBump, drawsNothing,
+        drawsFrom, leftStorage, rectangleBump, drawsNothing,
         watchWrites, keepConstantBlocks, verifyDynamic, texelCache, scratches, holds,
     };
     if (backend && !guest)
@@ -2757,19 +2754,11 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
          * @returns {number} how many calls were made
          */
         commands(records, objects = []){
-            renderer?.pause(true);
-            try
-            {
-                return runCommands(/** @type {any} */ (device), records, objects, (name, hr)=>report(
-                    `commands:${name}`, name === 'commands'
-                        ? 'a command ring held a record its routines could not have written'
-                        : `${name} made in the guest was answered D3D_OK; the device answers ${
-                            hr.toString(16)}`));
-            }
-            finally
-            {
-                renderer?.pause(false);
-            }
+            return runCommands(/** @type {any} */ (device), records, objects, (name, hr)=>report(
+                `commands:${name}`, name === 'commands'
+                    ? 'a command ring held a record its routines could not have written'
+                    : `${name} made in the guest was answered D3D_OK; the device answers ${
+                        hr.toString(16)}`));
         },
 
         BeginScene(){
@@ -2795,20 +2784,6 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
 
         get inScene(){
             return inScene;
-        },
-
-        /**
-         * Runs `work` -- the calls a host entry makes before the program runs
-         * again -- as one pause, so that a recording compares a dynamic
-         * buffer's bytes once in it rather than at its unlock and again at
-         * each draw from it. Not a D3D method.
-         *
-         * @template T
-         * @param {() => T} work
-         * @returns {T}
-         */
-        whileStill(work){
-            return services.whileStill ? services.whileStill(work) : work();
         },
 
         /**

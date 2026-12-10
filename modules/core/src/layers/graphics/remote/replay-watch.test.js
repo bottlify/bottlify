@@ -387,3 +387,118 @@ test('a buffer a draw read is drawn as it was at the draw, though the program wr
             `drawn as it was at the draw (watched ${watched})`);
     }
 });
+
+test('a dynamic buffer another thread writes between two draws of one call, or of two calls'
+    + ' around an unlock, is sent for the second draw as written then', async()=>{
+    // The program's other threads run while a call is recorded or a host entry
+    // makes its calls, and write where the next draw reads, apart from what the
+    // last one read (a NOOVERWRITE append): what was sent before is not what it reads.
+    for (const how of ['call', 'unlock'])
+    {
+        const shared = await sharedGuest({ ramBytes: 1 << 16 });
+        /** @type {Uint8Array[][]} */
+        const seen = [[]];
+        /** What another thread does between the two draws of `DrawTwice`. */
+        let between = ()=>{};
+        const twice = (/** @type {any} */ services)=>{
+            const device = toy(seen)(services);
+            return Object.assign(device, {
+                /** @param {any} buffer @param {number[]} first @param {number[]} second */
+                DrawTwice(buffer, first, second){
+                    device.Draw(buffer, first[0], first[1]);
+                    if (services.backend === undefined)
+                    {
+                        between();
+                    }
+                    return device.Draw(buffer, second[0], second[1]);
+                },
+            });
+        };
+        // The draw check stands for the played side: what it was sent, compared
+        // with what each draw reads (the fixture's played side reads in place).
+        const services = { allocate: ()=>0x1000, guest: shared.guest,
+            watchWrites: shared.watchWrites, checkDraws: ()=>1 };
+        const played = playedDirect3D(twice, { ...deviceRooms(), ...services,
+            writeBack: nothingWrittenBack, backend: {}, borrower: shared.borrower });
+        const { sender, pump } = carriedTo(played, { lending: shared.lent, held: true });
+        const root = recordedDirect3D(twice, { ...deviceRooms(), ...services,
+            holdPages: shared.holdPages }, sender);
+        /** @type {{ buffer?: any }} */
+        const out = {};
+        assert.equal(root.CreateBuffer(0x3000, out), D3D_OK);
+        const buffer = out.buffer;
+        /** A store of another thread's into the buffer. @param {number} value @param {number} from @param {number} to */
+        const store = (value, from, to)=>{
+            shared.writing(0x1000 + from, to - from);
+            shared.ram.fill(value, 0x1000 + from, 0x1000 + to);
+        };
+        store(7, 0, 0x3000);
+        const first = [0x100, 0x1200];
+        const second = [0x2400, 0x2c00];
+        if (how === 'call')
+        {
+            between = ()=>store(9, second[0], second[1]);
+            assert.equal(root.DrawTwice(buffer, first, second), D3D_OK);
+        }
+        else
+        {
+            assert.equal(root.Draw(buffer, first[0], first[1]), D3D_OK);
+            /** @type {{ pBits?: number }} */
+            const locked = {};
+            assert.equal(buffer.Lock(locked), D3D_OK);
+            store(8, 0x1800, 0x2000);
+            assert.equal(buffer.Unlock(), D3D_OK);
+            store(9, second[0], second[1]);
+            assert.equal(root.Draw(buffer, second[0], second[1]), D3D_OK);
+        }
+        sender.flush();
+        pump();
+        assert.equal(seen[0].length, 2, `${how}: both draws played`);
+        const [check] = sender.drawChecks();
+        assert.equal(check.draws, 2, `${how}: both draws checked`);
+        assert.equal(check.stale, 0, `${how}: ${JSON.stringify(check.samples[0])}`);
+    }
+});
+
+test('a draw of a range the draw before it sent lends nothing more, and what another thread wrote'
+    + ' between them is lent again', async()=>{
+    // A mesh drawn in several passes from a buffer its pages share with the
+    // next mesh: the pages it covers in part were lent again by every pass.
+    const shared = await sharedGuest({ ramBytes: 1 << 16 });
+    /** @type {Uint8Array[][]} */
+    const seen = [[]];
+    const services = { allocate: ()=>0x1000, guest: shared.guest,
+        watchWrites: shared.watchWrites, checkDraws: ()=>1 };
+    const played = playedDirect3D(toy(seen), { ...deviceRooms(), ...services,
+        writeBack: nothingWrittenBack, backend: {}, borrower: shared.borrower });
+    const { sender } = carriedTo(played, { lending: shared.lent });
+    const root = recordedDirect3D(toy(seen), { ...deviceRooms(), ...services,
+        holdPages: shared.holdPages }, sender);
+    /** @type {{ buffer?: any }} */
+    const out = {};
+    assert.equal(root.CreateBuffer(0x3000, out), D3D_OK);
+    const buffer = out.buffer;
+    /** @param {number} value @param {number} from @param {number} to */
+    const store = (value, from, to)=>{
+        shared.writing(0x1000 + from, to - from);
+        shared.ram.fill(value, 0x1000 + from, 0x1000 + to);
+    };
+    /** What a draw of the mesh lends. */
+    const draw = ()=>{
+        const before = sender.lentBy().dynamic ?? 0;
+        assert.equal(root.Draw(buffer, 0x100, 0x1200), D3D_OK);
+        return (sender.lentBy().dynamic ?? 0) - before;
+    };
+    store(1, 0, 0x3000);
+    assert.equal(draw(), 0x3000, 'all of it at its first draw');
+    store(2, 0x100, 0x1200);
+    assert.equal(draw(), 0x1100, 'the mesh as written');
+    assert.equal(draw(), 0, 'a second pass: nothing');
+    assert.equal(draw(), 0, 'and a third');
+    store(3, 0x400, 0x500);
+    assert.equal(draw(), 0xf00, 'the page another thread wrote, of what the mesh reaches');
+    assert.equal(draw(), 0, 'then nothing again');
+    const [check] = sender.drawChecks();
+    assert.equal(check.draws, 6);
+    assert.equal(check.stale, 0, JSON.stringify(check.samples[0]));
+});

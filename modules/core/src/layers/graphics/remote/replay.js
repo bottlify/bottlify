@@ -24,7 +24,7 @@
  */
 
 import { OP, SECTION, SERVICE_REF, WAIT, createReader, createSite } from './wire.js';
-import { createCompared, pageMarksOf, writtenSpans }
+import { pageMarksOf, writtenSpans }
     from '../webgpu/internal/changed.js';
 import { createDrawCheck } from './draw-check.js';
 import { createInPlace } from './in-place.js';
@@ -57,9 +57,8 @@ const PURE_GETTERS = new Set([
     'GetPresentParameters', 'GetGammaRamp',
     // Not Direct3D's: what the shadow block's routines check a call against,
     // read back after every entry of the host's -- 222 thousand sends in four
-    // minutes of one title, each played for nothing -- and a pause the host's
-    // entry runs its calls in.
-    'ringState', 'whileStill',
+    // minutes of one title, each played for nothing.
+    'ringState',
     // Direct3D 10's: which interfaces an object has, asked whenever the seam
     // hands one out, and whether a map waits for a copy into the resource --
     // never, on a device with no renderer, whose map is the played one's.
@@ -477,7 +476,7 @@ const sharedNow = ()=>performance.timeOrigin + performance.now();
  *     read: (address: number, length: number) => void, outward: (value: any) => any,
  *     drawsFrom: (buffer: any, from: number, to: number) => void,
  *     claim: (address: number, length: number) => void,
- *     still: <T>(work: () => T) => T, twin: (work: () => void) => void,
+ *     twin: (work: () => void) => void,
  *     adopt: (object: object) => void }}
  *     `allocated` and `freed` are told every allocation the recorded device
  *     makes and gives back, `writing` every write it is about to make into guest
@@ -489,8 +488,7 @@ const sharedNow = ()=>performance.timeOrigin + performance.now();
  *     rather than through its locks -- every read, whose bytes the played
  *     device is sent ahead of the call; `drawsFrom` the bytes of a dynamic
  *     buffer a draw reads, of which what the program wrote since they were
- *     last sent goes ahead of the call; `still` runs `work` as one pause of the
- *     program's, in which a range compared by one call is not compared by the next;
+ *     last sent goes ahead of the call;
  *     `twin` runs `work`, writes the call makes that its played twin makes in its own
  *     memory the same, and sends none of them;
  *     `outward` is a value of the device's
@@ -732,8 +730,8 @@ export function createRecording(options){
     const sentOf = new WeakMap();
     /**
      * Each storage of a buffer that has more than one (`d3d8/storages.js`)
-     * as a key of its own for `sentOf` and `compared`: what was sent and
-     * compared of one is not what the played side holds of another. A buffer
+     * as a key of its own for `sentOf`: what was sent of one is not what the
+     * played side holds of another. A buffer
      * on the storage it was made with is its own key.
      *
      * @type {WeakMap<object, Map<number, object>>}
@@ -762,19 +760,6 @@ export function createRecording(options){
     };
     /** What the current call's draws read of dynamic buffers that had changed. @type {{ address: number, bytes: Uint8Array }[] | null} */
     let drawn = null;
-    /**
-     * What the current call's draws compared: the program does not run until
-     * the call is done -- a run of the command ring among them -- so a range
-     * is compared once in it, however many draws read it.
-     */
-    const compared = createCompared();
-    /**
-     * How deep in pauses that span several calls (`still`): while in one, the
-     * program does not run between the calls either -- a host entry's buffers
-     * settled, then its command ring played -- and what one call compared
-     * stays compared for the next.
-     */
-    let still = 0;
     /**
      * What of `[from, to)` the played side may not have: with the engine's
      * write watch, the pages written since they were last sent, as they are
@@ -1699,17 +1684,9 @@ export function createRecording(options){
                             {
                                 return rangeFrom(range);
                             }
-                            // In a pause (`still`) counted compared, so that the
-                            // draws after the unlock find it done. Outside one, what
-                            // the last call compared is not what the program left.
-                            const open = still > 0 ? compared.take(key, from, to)
-                                : [from, to];
                             /** @type {{ address: number, bytes: Uint8Array }[]} */
                             const into = [];
-                            for (let part = 0; part < open.length; part += 2)
-                            {
-                                changedIn(sent, open[part], open[part + 1], into);
-                            }
+                            changedIn(sent, from, to, into);
                             return into;
                         })
                         : sentWhole(target, ranges);
@@ -1720,10 +1697,6 @@ export function createRecording(options){
             writes = null;
             reads = null;
             drawn = null;
-            if (depth === 0 && still === 0)
-            {
-                compared.clear();
-            }
             depth++;
             let result;
             let failed = true;
@@ -2182,29 +2155,7 @@ export function createRecording(options){
             }
         },
         claim: (address, length)=>claim(address, length),
-        writing: (address, length)=>{
-            // What the device writes is no longer what was compared.
-            if (still > 0)
-            {
-                compared.clear();
-            }
-            claim(address, length);
-        },
-        still(work){
-            if (still === 0)
-            {
-                compared.clear();
-            }
-            still++;
-            try
-            {
-                return work();
-            }
-            finally
-            {
-                still--;
-            }
-        },
+        writing: (address, length)=>claim(address, length),
         settled(){
             return unanswered.size === 0 ? null
                 : Promise.allSettled([...unanswered]).then(()=>{});
@@ -2260,7 +2211,6 @@ export function createRecording(options){
                 {
                     sentOf.set(key, { base, length: buffer.length, watch,
                         dirty: pageMarksOf(base, buffer.length) });
-                    compared.take(key, 0, buffer.length);
                 }
                 (drawn ??= []).push({ address: whole ? base : base + from, bytes });
                 const now = checking();
@@ -2269,12 +2219,11 @@ export function createRecording(options){
                     first: true });
                 return;
             }
-            const open = compared.take(key, from, to);
+            // The watch at every draw, however recently the range was sent:
+            // the program's other threads write while a call or a host entry
+            // runs, and reading the watch only takes its marks.
             const before = drawn?.length ?? 0;
-            for (let part = 0; part < open.length; part += 2)
-            {
-                changedIn(sent, open[part], open[part + 1], drawn ??= []);
-            }
+            changedIn(sent, from, to, drawn ??= []);
             const now = checking();
             if (now)
             {
@@ -2286,9 +2235,7 @@ export function createRecording(options){
                     now.sent(one.address, one.bytes);
                 }
                 now.drew(base + from, to - from, { buffer: buffer.length, from, to,
-                    compared: open.length === 0 ? 'before' : open.length === 2
-                        && open[0] === from && open[1] === to ? 'now' : 'part',
-                    watched: true, still, dirty: sent.dirty.size });
+                    watched: true, dirty: sent.dirty.size });
             }
         },
         read(address, length){

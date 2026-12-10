@@ -337,9 +337,6 @@ function isTransformType(type){
  *     the program may write there again.
  * @property {boolean} [renderedElsewhere]  the device records for one that draws in
  *     another thread, which makes the GPU's copies there
- * @property {(work: () => any) => any} [whileStill]  Runs `work` as one pause of
- *     the program's (`whileStill`), for a device that records: what it compares of
- *     guest memory in the pause it compares once.
  */
 
 /**
@@ -456,7 +453,7 @@ export function createDirect3D8(options = {}){
         free: giveBack, dumpDraws, dumpEvery, liveDump, maxDraws, divergence, skipTexture,
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frameQueued, drawsFrom,
         occlusionCounted, leftStorage,
-        whileStill, rectangleBump, renderedElsewhere, watchWrites, verifyDynamic, texelCache,
+        rectangleBump, renderedElsewhere, watchWrites, verifyDynamic, texelCache,
         scratches, holds,
         ...caps
     } = options;
@@ -468,7 +465,7 @@ export function createDirect3D8(options = {}){
         free: giveBack, dumpDraws, dumpEvery, liveDump, maxDraws, divergence, skipTexture,
         probeTexture, fog, mips, nanProbe, driverRules, onDeviceLost, gamma, frameQueued, drawsFrom,
         occlusionCounted, leftStorage,
-        whileStill, rectangleBump, renderedElsewhere, watchWrites, verifyDynamic, texelCache,
+        rectangleBump, renderedElsewhere, watchWrites, verifyDynamic, texelCache,
         scratches, holds,
     };
     if (backend && !guest)
@@ -1939,19 +1936,11 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
          * @returns {number} how many calls were made
          */
         commands(records, objects = []){
-            renderer?.pause(true);
-            try
-            {
-                return D3D8_COMMANDS.runCommands(device, records, objects, (name, hr)=>reportOnce(
-                    `commands:${name}`, name === 'commands'
-                        ? 'a command ring held a record its routines could not have written'
-                        : `${name} made in the guest was answered D3D_OK; the device answers ${
-                            hr.toString(16)}`));
-            }
-            finally
-            {
-                renderer?.pause(false);
-            }
+            return D3D8_COMMANDS.runCommands(device, records, objects, (name, hr)=>reportOnce(
+                `commands:${name}`, name === 'commands'
+                    ? 'a command ring held a record its routines could not have written'
+                    : `${name} made in the guest was answered D3D_OK; the device answers ${
+                        hr.toString(16)}`));
         },
 
         /** What a live view reads once a frame (`figures.js`). Null without a backend. */
@@ -1999,20 +1988,6 @@ function createDeviceObject(parameters, caps, behaviourFlags, services, identity
 
         get inScene(){
             return inScene;
-        },
-
-        /**
-         * Runs `work` -- the calls a host entry makes before the program runs
-         * again -- as one pause, so that a recording compares a dynamic
-         * buffer's bytes once in it rather than at its unlock and again at
-         * each draw from it. Not a D3D method.
-         *
-         * @template T
-         * @param {() => T} work
-         * @returns {T}
-         */
-        whileStill(work){
-            return services.whileStill ? services.whileStill(work) : work();
         },
 
         /**

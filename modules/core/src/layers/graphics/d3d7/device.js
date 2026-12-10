@@ -1347,19 +1347,11 @@ export function createDirect3D7(ddraw, services = {}){
              * @param {Uint8Array} records @param {readonly any[]} [objects]
              */
             commands(records, objects = []){
-                renderer?.pause(true);
-                try
-                {
-                    return D3D7_COMMANDS.runCommands(device, records, objects, (name, hr)=>
-                        services.divergence?.('IDirect3DDevice7::commands', name === 'commands'
-                            ? 'a command ring held a record its routines could not have written'
-                            : `${name} made in the guest was answered D3D_OK; the device answers ${
-                                hr.toString(16)}`));
-                }
-                finally
-                {
-                    renderer?.pause(false);
-                }
+                return D3D7_COMMANDS.runCommands(device, records, objects, (name, hr)=>
+                    services.divergence?.('IDirect3DDevice7::commands', name === 'commands'
+                        ? 'a command ring held a record its routines could not have written'
+                        : `${name} made in the guest was answered D3D_OK; the device answers ${
+                            hr.toString(16)}`));
             },
 
             /**

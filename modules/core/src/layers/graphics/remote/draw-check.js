@@ -14,8 +14,7 @@
  * sent of each guest page and which of its bytes were, and at each draw
  * compares what the draw reads in guest memory now, after the draw's own
  * sends, against it. A byte that differs is one the draw would take stale: a
- * write the watch did not report, a range compared once in a pause the
- * program did not keep. The guest's memory is read at the draw, as the host
+ * write the watch did not report. The guest's memory is read at the draw, as the host
  * plays it; a program that wrote a range again after the draw was recorded,
  * which Direct3D does not let it, would show here too.
  */

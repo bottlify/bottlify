@@ -352,7 +352,7 @@
  "modules/core/src/layers/graphics/webgpu/internal/astc.js": 1,
  "modules/core/src/layers/graphics/webgpu/internal/bindings.js": 3,
  "modules/core/src/layers/graphics/webgpu/internal/buffers.js": 2,
- "modules/core/src/layers/graphics/webgpu/internal/changed.js": 3,
+ "modules/core/src/layers/graphics/webgpu/internal/changed.js": 2,
  "modules/core/src/layers/graphics/webgpu/internal/compose.js": 1,
  "modules/core/src/layers/graphics/webgpu/internal/depth.js": 1,
  "modules/core/src/layers/graphics/webgpu/internal/fake-device.js": 3,

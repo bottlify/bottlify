@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PageMarks, changedSpans, createCompared, pageMarksOf, writtenSpans } from './changed.js';
+import { PageMarks, changedSpans, pageMarksOf, writtenSpans } from './changed.js';
 
 /**
  * The same answer byte by byte: every changed byte is in a span, and a span
@@ -93,52 +93,6 @@ test('equal runs answer no span; one change answers one span around it', ()=>{
     assert.deepEqual(changedSpans(a, b), [1000, 1012], 'near changes are one span, in words');
     a[3000] = 1;
     assert.deepEqual(changedSpans(a, b), [1000, 1012, 3000, 3004], 'far ones are two');
-});
-
-test('a range is compared once in a pause, and each draw takes only what is new of its own', ()=>{
-    const compared = createCompared();
-    const a = {};
-    const b = {};
-    assert.deepEqual(compared.take(a, 100, 200), [100, 200]);
-    assert.deepEqual(compared.take(a, 100, 200), [], 'the same range again: nothing');
-    assert.deepEqual(compared.take(a, 150, 300), [200, 300], 'the part past it');
-    assert.deepEqual(compared.take(a, 0, 400), [0, 100, 300, 400], 'both sides of it');
-    assert.deepEqual(compared.take(a, 50, 350), []);
-    assert.deepEqual(compared.take(b, 120, 130), [120, 130], 'another buffer is its own');
-    assert.deepEqual(compared.take(a, 600, 700), [600, 700]);
-    assert.deepEqual(compared.take(a, 500, 650), [500, 600], 'a gap before a range');
-    compared.clear();
-    assert.deepEqual(compared.take(a, 100, 200), [100, 200], 'a new pause compares again');
-});
-
-test('the ranges taken are exactly what was not taken before, against a byte map', ()=>{
-    let seed = 11;
-    const random = ()=>{
-        seed = (seed * 1103515245 + 12345) >>> 0;
-        return seed / 0x100000000;
-    };
-    const compared = createCompared();
-    const key = {};
-    const seen = new Uint8Array(2000);
-    for (let round = 0; round < 3000; round++)
-    {
-        const from = Math.floor(random() * 1900);
-        const to = from + 1 + Math.floor(random() * 100);
-        const open = compared.take(key, from, to);
-        const expected = new Uint8Array(2000);
-        for (let at = from; at < to; at++)
-        {
-            expected[at] = seen[at] ? 0 : 1;
-            seen[at] = 1;
-        }
-        const got = new Uint8Array(2000);
-        for (let index = 0; index < open.length; index += 2)
-        {
-            assert.ok(open[index] < open[index + 1], 'a range is not empty');
-            got.fill(1, open[index], open[index + 1]);
-        }
-        assert.deepEqual(got, expected, `round ${round}: [${from}, ${to}) took ${open}`);
-    }
 });
 
 test('an equal run of whole eight-word blocks ends a span as the words one by one would', ()=>{
@@ -233,55 +187,47 @@ test('page marks answer every question a set of the same pages does, over seeded
 });
 
 /**
- * `writtenSpans` as it was with a set of pages, asking it of every page in
- * the range: the reference the page marks are held to.
+ * `writtenSpans` byte by byte, the reference the page marks are held to: a
+ * byte is unsent from a write to its page until a range sends it, and a range
+ * sends each run of unsent bytes it reaches.
  *
  * @param {{ watch: { take: (address: number, length: number) => number[] },
- *     dirty: Set<number> }} tracked
+ *     unsent: Uint8Array }} tracked
  * @param {number} base @param {number} length @param {number} from @param {number} to
  */
-const spansAskingEachPage = (tracked, base, length, from, to)=>{
+const spansByByte = (tracked, base, length, from, to)=>{
     if (to <= from)
     {
         return [];
     }
     for (const page of tracked.watch.take(base + from, to - from))
     {
-        tracked.dirty.add(page);
+        tracked.unsent.fill(1, Math.max(0, page * 4096 - base),
+            Math.min(length, (page + 1) * 4096 - base));
     }
     /** @type {number[]} */
     const spans = [];
-    if (tracked.dirty.size === 0)
+    for (let at = from; at < to; at++)
     {
-        return spans;
-    }
-    const last = (base + to - 1) >>> 12;
-    for (let page = (base + from) >>> 12; page <= last; page++)
-    {
-        if (!tracked.dirty.has(page))
+        if (tracked.unsent[at] === 0)
         {
             continue;
         }
-        let end = page;
-        while (end < last && tracked.dirty.has(end + 1))
+        let end = at;
+        while (end < to && tracked.unsent[end] === 1)
         {
             end++;
         }
-        const lo = Math.max(from, page * 4096 - base);
-        const hi = Math.min(to, (end + 1) * 4096 - base);
-        spans.push(lo, hi);
-        for (let done = page; done <= end; done++)
-        {
-            if (Math.max(0, done * 4096 - base) >= lo
-                && Math.min(length, (done + 1) * 4096 - base) <= hi)
-            {
-                tracked.dirty.delete(done);
-            }
-        }
-        page = end;
+        spans.push(at, end);
+        tracked.unsent.fill(0, at, end);
+        at = end;
     }
     return spans;
 };
+
+/** Whether a page has a byte not sent. @param {Uint8Array} unsent @param {number} base @param {number} page */
+const unsentOn = (unsent, base, page)=>unsent.subarray(Math.max(0, page * 4096 - base),
+    Math.max(0, (page + 1) * 4096 - base)).includes(1);
 
 /**
  * A write watch over a buffer's pages fed the same writes as another: what
@@ -314,7 +260,7 @@ const pagesWatch = (base, length)=>{
     };
 };
 
-test('written spans with page marks are those of a set asked page by page, over seeded draws',
+test('written spans with page marks are the unsent bytes a draw reaches, over seeded draws',
     ()=>{
         for (let seed = 1; seed <= 60; seed++)
         {
@@ -328,8 +274,8 @@ test('written spans with page marks are those of a set asked page by page, over 
             const one = pagesWatch(base, length);
             const two = pagesWatch(base, length);
             const marked = { watch: one.watch, dirty: pageMarksOf(base, length, !dynamic) };
-            const asked = { watch: two.watch, dirty: new Set(dynamic ? []
-                : Array.from({ length: pageCount }, (_, at)=>firstPage + at)) };
+            const asked = { watch: two.watch,
+                unsent: new Uint8Array(length).fill(dynamic ? 0 : 1) };
             for (let step = 0; step < 200; step++)
             {
                 for (let writes = below(4); writes > 0; writes--)
@@ -341,13 +287,13 @@ test('written spans with page marks are those of a set asked page by page, over 
                 const from = below(length);
                 const to = Math.min(length, from + 1 + below(below(3) === 0 ? length : 20000));
                 assert.deepEqual(writtenSpans(marked, base, length, from, to),
-                    spansAskingEachPage(asked, base, length, from, to),
+                    spansByByte(asked, base, length, from, to),
                     `seed ${seed} step ${step}: [${from}, ${to}) of ${length} at ${base}`);
-                assert.equal(marked.dirty.size, asked.dirty.size);
             }
             for (let page = firstPage; page < firstPage + pageCount; page++)
             {
-                assert.equal(marked.dirty.has(page), asked.dirty.has(page));
+                assert.equal(marked.dirty.has(page), unsentOn(asked.unsent, base, page),
+                    `seed ${seed}: page ${page}`);
             }
         }
     });
