@@ -8,16 +8,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 /**
- * The thread's turns, as `scheduler.yield` hands them out: each a promise the
- * test settles, so what happens between two is the test's to see. Set before
- * the ring is loaded, which takes the scheduler it finds.
+ * The thread's turns, as `setImmediate` hands them out to `nextTurn`: each one
+ * the test runs, so what happens between two is the test's to see. Taken over
+ * only while the test looks.
  *
  * @type {(() => void)[]}
  */
 const turns = [];
-/** @type {any} */ (globalThis).scheduler = {
-    yield: ()=>new Promise(resolve=>turns.push(()=>resolve(undefined))),
-};
 const { KIND, createRingMemory, openRingIn, openRingOut } = await import('./ring.js');
 
 /** Lets every promise settled so far run its reactions. */
@@ -32,8 +29,13 @@ test('a ring served takes one record a task: the thread\'s other tasks run betwe
     + ' turn is waited for after the last', async t=>{
     const memory = createRingMemory({ capacity: 64 << 10 });
     const out = openRingOut(memory);
+    const immediate = globalThis.setImmediate;
+    /** @type {any} */ (globalThis).setImmediate = (/** @type {() => void} */ run)=>{
+        turns.push(run);
+    };
     // Open, a ring's waits keep the process alive: closed however the test ends.
     t.after(()=>{
+        globalThis.setImmediate = immediate;
         out.close();
         turns.splice(0).forEach(turn=>turn());
     });

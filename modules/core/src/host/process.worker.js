@@ -32,6 +32,7 @@ import { recordsIn } from '../layers/cpu/internal/translation-store.js';
 import { ringPacing } from './ring-pacing.js';
 import { traceOpfsRejections } from './opfs-trace.js';
 import { portEnd } from '../layers/graphics/remote/connect.js';
+import { openShown } from '../layers/graphics/remote/shown.js';
 import { plainEvent } from '../system/events-across.js';
 import { handedFiles } from '../system/inherited-files.js';
 import { remoteCache } from '../process/run-cache.js';
@@ -71,7 +72,8 @@ const heapNow = ()=>{
  * The pictures of this process's surfaces, sent on `port` for the thread with
  * the GPU to show: each written into memory held in the run's cache (`hold`),
  * whose view the message carries for that thread to read in place, and let go
- * of at its answer, which is not waited on - this thread blocks while it idles.
+ * of once that thread says it took it (`shown.js`), read at the next frame -
+ * this thread blocks while it idles.
  * A frame in flight is held under the lowest free `frame/<n>`, so a run of
  * frames names as many as are in flight at once, not one each; the room a
  * shown one let go of is the keeper's again at the next hold. One with no
@@ -82,22 +84,38 @@ const heapNow = ()=>{
  * @param {(detail: string) => void} lost
  */
 export const sendFrames = (port, hold, lost)=>{
-    /** The frames sent and not yet shown, the oldest first. @type {{ slot: number, release: () => void }[]} */
+    /**
+     * The frames sent and not yet seen shown, the oldest first.
+     *
+     * @type {{ slot: number, release: () => void, serial: number }[]}
+     */
     const shown = [];
     /** @type {{ slot: number, release: () => void, bytes: Uint8Array } | null} */
     let writing = null;
     let frameIndex = 0;
     let refused = 0;
+    /** Where the showing thread says the last frame it took. @type {import('../layers/graphics/remote/shown.js').Shown | null} */
+    let shownBy = null;
     port.onmessage = ({ data })=>{
-        if (data?.type === 'shown')
+        if (data?.type === 'showing')
         {
-            shown.shift()?.release();
+            shownBy = openShown(data.buffer, data.at);
+        }
+    };
+    /** Lets go of the frames the showing thread took. */
+    const letGoShown = ()=>{
+        const taken = shownBy?.serial() ?? 0;
+        const at = shown.findIndex(frame=>shownBy === null || ((taken - frame.serial) | 0) < 0);
+        for (const frame of shown.splice(0, at < 0 ? shown.length : at))
+        {
+            frame.release();
         }
     };
     return {
         /** @param {number} length @returns {Uint8Array | null} */
         bytes: length=>{
             writing?.release();
+            letGoShown();
             let slot = 0;
             while (shown.some(frame=>frame.slot === slot))
             {
@@ -115,11 +133,16 @@ export const sendFrames = (port, hold, lost)=>{
         /** @param {{ pixels: Uint8Array, width: number, height: number, bytesPerRow: number,
          *     format: string }} frame */
         send: frame=>{
-            shown.push(/** @type {NonNullable<typeof writing>} */ (writing));
+            frameIndex++;
+            shown.push({ ...(/** @type {NonNullable<typeof writing>} */ (writing)),
+                serial: frameIndex });
             writing = null;
-            port.postMessage({ type: 'frame', ...frame, frameIndex: ++frameIndex });
+            port.postMessage({ type: 'frame', ...frame, frameIndex, serial: frameIndex });
         },
-        figures: ()=>({ held: shown.length, refused }),
+        figures: ()=>{
+            letGoShown();
+            return { held: shown.length, refused };
+        },
     };
 };
 

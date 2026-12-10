@@ -299,16 +299,9 @@
   },
   "core/src/layers/graphics/remote/connect.js": {
    "postMessage": {
-    "count": 7,
-    "repeating": 2,
-    "reason": "generic port wrapper, cache-join messages, per-frame 'shown' ack (K15c); the rest setup, start, memory growth"
-   }
-  },
-  "core/src/layers/graphics/remote/ring.js": {
-   "postMessage": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "MessageChannel yield per scheduler turn"
+    "count": 6,
+    "repeating": 0,
+    "reason": "once each: the port wrapper a process's way in posts through, the backend's names, where frames are said taken, a root made, the guest's memory grown, frames asked as bytes"
    }
   },
   "core/src/layers/graphics/remote/wire.js": {
@@ -322,7 +315,7 @@
    "postMessage": {
     "count": 20,
     "repeating": 3,
-    "reason": "per-frame 'frame' messages (K15c); the rest open, lost, refused, snap, dump, pick, captured"
+    "reason": "per frame sent, one in flight: a picture is an ImageBitmap, which only a message carries, and frames as bytes or counted go the same way; the rest open, lost, refused, snap, dump, pick, captured"
    }
   },
   "core/src/layers/graphics/vulkan/fixture.js": {

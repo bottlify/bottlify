@@ -26,7 +26,7 @@ test('a report that cannot be read as data says why, rather than nothing', ()=>{
 });
 
 test('a process\'s frames are held in the run\'s cache, read in place by the run\'s thread, '
-    + 'and let go of as its answers come back; one with no room is said', async t=>{
+    + 'and let go of once it says it took them; one with no room is said', async t=>{
     const channel = new MessageChannel();
     /** @type {Uint8Array[]} */
     const written = [];

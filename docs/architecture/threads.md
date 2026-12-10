@@ -81,9 +81,11 @@ flowchart LR
   root has two rings in shared memory of its own, one each way (`remote/ring.js`). Calls are
   written into the ring as they are made, a batch a record, and read there by the graphics thread;
   back come the answers to calls only the renderer knows, the presents it played and what it says
-  of itself. Neither side ever waits for room: what finds none waits on its side in order. Messages
-  carry only what a ring cannot: the frame as an `ImageBitmap`, the guest's memory grown, the run
-  cache's one memory once, and a root's making.
+  of itself. Neither side ever waits for room: what finds none waits on its side in order. The
+  engine says each frame it took in the run's memory and rings a Cellar doorbell the graphics
+  thread waits on while a frame is in flight (`remote/shown.js`). Messages carry only what a
+  ring cannot: the frame as an `ImageBitmap`, the guest's memory grown, the run cache's one
+  memory once, and a root's making.
 - **Engine ⇄ translation.** Regions missing from the store go one way; module bytes and an already
   compiled `WebAssembly.Module` come back.
 - **Engine → AudioWorklet.** No messages at all. The voice table lives in shared memory: the page
