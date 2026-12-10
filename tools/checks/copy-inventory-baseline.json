@@ -2162,7 +2162,6 @@
    "block into block (.set)": 1
   },
   "src/app.js": {
-   "cloned to another thread (postMessage)": 1,
    "block copied (.slice)": 1,
    "block into a JS array ([...])": 2,
    "host -> guest (writeMemory)": 11,

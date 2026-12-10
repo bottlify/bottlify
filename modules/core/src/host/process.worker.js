@@ -24,7 +24,7 @@
  * run's next process), or `{ type: 'failed', message, diagnostics }`.
  */
 
-import { createApp, createMacrotask } from '../app.js';
+import { createApp } from '../app.js';
 import { joined } from '@bottlify/cellar';
 import { remoteSystem } from '../system-link.js';
 import { remoteStore } from '../layers/cpu/internal/store-link.js';
@@ -371,9 +371,9 @@ export async function serveProcess(start, here, handlers){
                     records ? recordsIn(cacheReader, records) : null)
                     : options.cork?.config?.store,
                 doorbell: { posted, bell: link.bell.memory } } },
-            pacing: ringPacing({ inbound: { bell: link.bell, drain: link.pump },
-                macrotask: createMacrotask(), now: ()=>performance.now(), intervalMs: YIELD_MS,
-                posted }),
+            pacing: (/** @type {() => Promise<void>} */ macrotask)=>ringPacing({
+                inbound: { bell: link.bell, drain: link.pump }, macrotask,
+                now: ()=>performance.now(), intervalMs: YIELD_MS, posted }),
         });
         // Its image lies in its memory now: the file it was handed is let go
         // of here and in the message it came in (decision A13).

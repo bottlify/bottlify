@@ -86,6 +86,9 @@
  *           The run's memory as this thread opened it (Cellar's `createMemory`,
  *           `openMemory`): its accounts, its cache, its links, and in a space a 32-bit
  *           process's frames and tables: set by the run.
+ * @property {() => Promise<void>} [turn]
+ *           A turn of this thread's event loop, a wait on a doorbell of the run's
+ *           memory (`system/turn.js`): set by the run.
  * @property {number} [memoryHolder]
  *           The holder of both accounts a process in a worker of its own holds
  *           what it takes on, claimed by its parent: set by the run.
@@ -284,12 +287,14 @@
  *           Called with the guest's instruction pointer at every turn boundary.
  *           This is the only view of what a program is doing between host calls,
  *           which is where a program that fails on its own computed state fails.
- * @property {RunPacing} [pacing]
+ * @property {RunPacing | ((turn: () => Promise<void>) => RunPacing)} [pacing]
  *     How the run loop gives the thread away, and how it waits when the guest
  *     has nothing to run. The default is a page's: it cannot block, so it
  *     yields when something is pending or a few milliseconds have passed,
  *     and looks again on a short timer. A host on a thread of its own waits
- *     for the next event instead; see `RunPacing`.
+ *     for the next event instead; see `RunPacing`. A function is handed the
+ *     run's turn of the thread's event loop, a wait on a doorbell of the run's
+ *     memory, and makes the pacing over it.
  * @property {string} [imagePath]    What the program believes it was loaded from.
  * @property {string} [commandLine]
  *           What the program believes it was started with. argv[0] ends at the

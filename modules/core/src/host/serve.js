@@ -20,7 +20,7 @@
  * worker at all; `engine.worker.js` is the two lines that bind it to a real one.
  */
 
-import { PAGE_YIELD_MS, createMacrotask, pagePacing } from '../app.js';
+import { PAGE_YIELD_MS, pagePacing } from '../app.js';
 import { blobFetcher, rangeFetcher } from '../bundle-fetch.js';
 import { createInboundReader } from './inbound.js';
 import { ringPacing } from './ring-pacing.js';
@@ -347,7 +347,6 @@ export function plain(value, within = new Set()){
 export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, now }){
     const adapters = gpu ?? /** @type {any} */ (globalThis.navigator)?.gpu;
     const clock = now ?? (()=>performance.now());
-    const breathe = createMacrotask();
     // The page counts what it posts in a shared word, so a loop between
     // turns can tell that a message is waiting without giving up the thread
     // to find out. Absent -- a starter that sends none, as a test's does --
@@ -621,20 +620,23 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
              * With concurrency, ring pacing where the page wrote a ring;
              * otherwise the page's pacing, with the signal word in both: a
              * message the page posted is seen between two turns rather than at
-             * the next timed yield.
+             * the next timed yield. Made over the app's turn of the event loop
+             * (`createApp`'s `pacing`).
              *
              * @param {import('@bottlify/cellar').RingMemory | undefined} ring
+             * @returns {(macrotask: () => Promise<void>) => any}
              */
             const pacingFor = ring=>{
                 if (ring)
                 {
-                    inboundReader = createInboundReader(ring, receive);
-                    watchInbound(inboundReader);
-                    return ringPacing({ inbound: inboundReader, macrotask: breathe, now: clock,
+                    const reader = createInboundReader(ring, receive);
+                    inboundReader = reader;
+                    watchInbound(reader);
+                    return macrotask=>ringPacing({ inbound: reader, macrotask, now: clock,
                         intervalMs: threaded ? WORKER_YIELD_MS : PAGE_YIELD_MS, posted });
                 }
-                return pagePacing({ macrotask: breathe, hidden: ()=>hidden, now: clock, signalled,
-                    yieldMs: threaded ? WORKER_YIELD_MS : undefined });
+                return macrotask=>pagePacing({ macrotask, hidden: ()=>hidden, now: clock,
+                    signalled, yieldMs: threaded ? WORKER_YIELD_MS : undefined });
             };
             // What the translation worker raises and rings after each batch it
             // posts, where the engine is fed through the ring: the batch is
@@ -954,7 +956,6 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
     return {
         close(){
             port.onmessage = null;
-            breathe.close();
             closed = true;
             // The ring closed: its watch is woken to see it is over, and the
             // page writes nothing more into it.

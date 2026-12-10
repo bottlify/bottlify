@@ -6,11 +6,6 @@
     "count": 5,
     "repeating": 0,
     "reason": "error message, startup fingerprint, call-trace argument text, startup options"
-   },
-   "postMessage": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per park where there is no setImmediate (a browser): a message to this thread itself, to take a turn of its event loop - no other thread"
    }
   },
   "core/src/bundle-in-place.js": {

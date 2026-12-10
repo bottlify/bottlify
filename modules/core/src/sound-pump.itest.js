@@ -13,7 +13,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createApp, createMacrotask, pagePacing } from './app.js';
+import { createApp, pagePacing } from './app.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 
 /** The loop's clock: a turn's worth of milliseconds. */
@@ -43,13 +43,13 @@ test('a program that turns the loop over and over is pumped for sound a few time
     // fitted into a millisecond of wall time. The page's pacing, as a run
     // without one of its own gets, on that clock.
     let turns = 0;
-    const breathe = createMacrotask();
-    t.after(()=>breathe.close());
-    const paced = pagePacing({ macrotask: breathe, hidden: ()=>false, now: ()=>turns * TURN_MS });
-    const pacing = { ...paced, yield: (/** @type {any} */ pending)=>{
-        turns++;
-        return paced.yield(pending);
-    } };
+    const pacing = (/** @type {() => Promise<void>} */ macrotask)=>{
+        const paced = pagePacing({ macrotask, hidden: ()=>false, now: ()=>turns * TURN_MS });
+        return { ...paced, yield: (/** @type {any} */ pending)=>{
+            turns++;
+            return paced.yield(pending);
+        } };
+    };
     const app = await createApp({ executable: program, imagePath: 'C:\\spin.exe',
         pacing });
     t.after(()=>app.dispose());
