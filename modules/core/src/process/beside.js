@@ -414,9 +414,31 @@ export function processesBeside(deps){
             /** @param {string} method @param {any[]} args */
             const report = (method, args)=>(link ? link.call('report', method, args)
                 : Promise.resolve(null));
+            let inputDropped = false;
             const asked = { image: request.imagePath, id: request.id,
                 get link(){
                     return link;
+                },
+                /**
+                 * The page's input for it, as the run routes it. Before its link
+                 * is made, or after it went, the input is dropped, said once.
+                 *
+                 * @param {any} event @param {{ width: number, height: number } | null} size
+                 */
+                input: (event, size)=>{
+                    if (!link)
+                    {
+                        if (!inputDropped)
+                        {
+                            inputDropped = true;
+                            events.emit('divergence', { api: 'input',
+                                detail: `input for process ${request.id} dropped: it has no link`
+                                    + ' (gone or still starting)' });
+                        }
+                        return false;
+                    }
+                    link.call('input', 'send', [event, size]).catch(()=>{});
+                    return true;
                 },
                 ready: built.promise,
                 diagnostics: ()=>report('diagnostics', []),

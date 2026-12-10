@@ -377,7 +377,8 @@ test('another executor\'s translator keeps its regions in the run\'s store throu
 test('a process whose executor\'s store answers fill the link while it sleeps between slices goes'
     + ' on: the executor reads what came before its sleep', async()=>{
     // The process in a worker: blocked for good, it would hold this thread too.
-    const worker = new Worker(new URL('./executor-idle.fixture.js', import.meta.url));
+    const worker = new Worker(new URL('./executor-idle.fixture.js', import.meta.url),
+        { workerData: { engineUrl: new URL('../../../../../cork/src/index.js', import.meta.url).href } });
     try
     {
         const said = await Promise.race([

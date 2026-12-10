@@ -4569,6 +4569,8 @@ export async function createApp(options){
      * @type {Set<{ image: string, id: number, link: import('@bottlify/cellar').Link,
      *     diagnostics: () => Promise<any>,
      *     frames: (count: number) => Promise<any[] | null>,
+     *     profile: (worst: number) => Promise<any>,
+     *     input: (event: any, size: { width: number, height: number } | null) => boolean,
      *     read: (address: number, length: number) => Promise<Uint8Array | null>,
      *     standing: (journal: number) => Promise<{ image: string, diagnostics: any }[]
      *         | null> }>}
@@ -4635,8 +4637,7 @@ export async function createApp(options){
                 if (process)
                 {
                     moved(event, null);
-                    process.link.call('input', 'send', [event, null]).catch(()=>{});
-                    return true;
+                    return process.input(event, null);
                 }
                 moved(event, machineInput);
                 return machineInput.send(event);

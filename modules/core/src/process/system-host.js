@@ -235,7 +235,8 @@ const CALLS_OFF = Object.freeze({
  *     translationStore: any, reader: import('@bottlify/cellar').Reader | null,
  *     now: () => number,
  *     across: () => { image: string, id: number, ready?: Promise<void>,
- *         link: ReturnType<typeof import('@bottlify/cellar').openLink> }[],
+ *         link: ReturnType<typeof import('@bottlify/cellar').openLink>,
+ *         input: (event: any, size: { width: number, height: number } | null) => boolean }[],
  *     libraries: () => string[],
  *     home: import('../layers/filesystem/internal/bundle/cache.js').BlocksHome }} deps
  *     `across`: the processes standing in workers, oldest first; `libraries`:
@@ -401,9 +402,8 @@ export async function buildSystemHost(deps){
                     return false;
                 }
                 const process = standing.find(each=>each.id === target) ?? standing.at(-1);
-                process?.link.call('input', 'send', [event, viewport
-                    ? { width: viewport.width, height: viewport.height } : null]).catch(()=>{});
-                return Boolean(process);
+                return process ? process.input(event, viewport
+                    ? { width: viewport.width, height: viewport.height } : null) : false;
             },
             poll: ()=>{},
             // The page's half has the keyboard's field; this thread has no page.

@@ -12,14 +12,15 @@
  * for good. Posts `done` once the program halted, or the error.
  */
 
-import { parentPort } from 'node:worker_threads';
-import * as engine from '../../../../../cork/src/index.js';
+import { parentPort, workerData } from 'node:worker_threads';
 import { createCorkHost } from './cork-host.js';
 import { createRemoteExecutor } from './executor.js';
 import { testAccount, testAccountCalls, testRun } from '../testing.fixture.js';
 import { LINK_BYTES } from './executor-channel.js';
 
-const ENGINE_URL = new URL('../../../../../cork/src/index.js', import.meta.url).href;
+// The translator by the URL the test hands over: core's own code imports no engine package.
+const ENGINE_URL = /** @type {string} */ (workerData.engineUrl);
+const engine = await import(ENGINE_URL);
 const CODE = 0x20000;
 const CONFIG = { memoryBudget: testAccount(), memorySize: 4 << 20, trapPort: 0xb077,
     entryVector: 0x7000, initialStack: 0x300000, closedBelow: 0x10000, executors: 2,
