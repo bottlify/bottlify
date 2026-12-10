@@ -28,6 +28,7 @@ import { serveKeeper, MIRROR_CAPACITY } from './keeper.js';
 import { createRingMemory } from '@bottlify/cellar';
 import { frameDrops } from '../frame-drops.js';
 import { INBOUND_BYTES, createInboundWriter } from './inbound.js';
+import { openPageEnd } from './page-link.js';
 
 /**
  * A file of the exit as the worker sent it, in the volume's pieces, with the
@@ -132,7 +133,8 @@ export async function createRemoteApp(wiring){
     // counts the waits asleep on it, as a doorbell's does.
     const signal = new Int32Array(new SharedArrayBuffer(8));
     /** What crossed the port, by kind: the cost of the page's own tooling, counted. */
-    const traffic = { input: 0, request: 0, visibility: 0, answer: 0, event: 0, 'log-memory': 0 };
+    const traffic = { input: 0, request: 0, visibility: 0, answer: 0, event: 0, 'log-memory': 0,
+        'page-link': 0 };
     // With concurrency, the channel processes side by side are fed through:
     // input and visibility written into a ring rung on the signal word, which
     // the engine reads between turns.
@@ -274,6 +276,22 @@ export async function createRemoteApp(wiring){
         // read back through a `lost` request when a caller asks for stats.
     };
 
+    /** The run's link to the engine (`page-link.js`). @type {import('@bottlify/cellar').Link | null} */
+    let pageLink = null;
+    /** @param {string} name @param {unknown} payload */
+    const told = (name, payload)=>{
+        traffic.event++;
+        if (name === 'frame')
+        {
+            const shown = /** @type {import('./messages.js').FramePayload} */ (payload);
+            frame = { width: shown.width, height: shown.height };
+            frames = shown.presented;
+        }
+        for (const handler of handlers.get(name) ?? [])
+        {
+            handler(payload);
+        }
+    };
     worker.onmessage = (/** @type {{ data: import('./messages.js').FromEngine }} */ { data })=>{
         const message = data;
         traffic[message.type]++;
@@ -306,18 +324,11 @@ export async function createRemoteApp(wiring){
             }
             return;
         }
-        if (message.type === 'event')
+        if (message.type === 'page-link')
         {
-            if (message.name === 'frame')
-            {
-                const payload = /** @type {import('./messages.js').FramePayload} */ (message.payload);
-                frame = { width: payload.width, height: payload.height };
-                frames = payload.presented;
-            }
-            for (const handler of handlers.get(message.name) ?? [])
-            {
-                handler(message.payload);
-            }
+            // The run's link, placed in its memory: what the engine tells comes on it.
+            pageLink?.close();
+            pageLink = openPageEnd(message.end, told);
         }
     };
     worker.onerror = (/** @type {any} */ event)=>{
@@ -722,6 +733,8 @@ export async function createRemoteApp(wiring){
             finally
             {
                 abandon(new Error('the engine was disposed'));
+                pageLink?.close();
+                pageLink = null;
             }
             // The keeper is this side's to end, whatever the engine does: its
             // port is closed so a thread-hosted one stops polling, and every

@@ -138,7 +138,7 @@
    "postMessage": {
     "count": 3,
     "repeating": 2,
-    "reason": "per answer to a page request and per event the page subscribed to (structured values, one each); the JSON fallback where a clone refuses a value"
+    "reason": "per answer to a page request (structured values, one each); the JSON fallback where a clone refuses a value; the page's link handed once a run"
    }
   },
   "core/src/host/speaker.js": {

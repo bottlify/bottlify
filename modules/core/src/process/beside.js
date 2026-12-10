@@ -1248,7 +1248,8 @@ const STATUS_NO_MEMORY = 0xc0000017;
 const SYSTEM_OPTIONS = new Set(['system', 'relay', 'pacing', 'device', 'bundle', 'storage',
     'discs', 'files', 'seed', 'events', 'spawned', 'logSinks', 'watchImport', 'hooks',
     'executable', 'inheritedFiles', 'startup', 'graphics', 'audio', 'cork', 'log',
-    'com', 'memoryCredit', 'memoryHolder', 'run', 'turn']);
+    'com', 'memoryCredit', 'memoryHolder', 'run', 'turn',
+    'onRunMemory']);
 
 /**
  * A value as it crosses to another thread's start: data -- numbers, strings,

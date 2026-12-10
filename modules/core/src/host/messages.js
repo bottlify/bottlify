@@ -14,9 +14,10 @@
  * Three kinds go in. A request is answered, by id, with a result or a failure.
  * An input event and a visibility change are not: they are the two streams
  * that have no answer worth waiting for, and an id per pointer move is a
- * message and a map entry for nothing. Two kinds come out: the answer to a
- * request, and an event the page subscribed to (or `frame`, which is always
- * sent because the page's cursor and viewport depend on it).
+ * message and a map entry for nothing. Out come the answer to a request and,
+ * on the run's link (`page-link.js`), an event the page subscribed to (or
+ * `frame`, which is always told because the page's cursor and viewport depend
+ * on it).
  */
 
 /**
@@ -170,10 +171,13 @@
  */
 
 /**
- * @typedef {Object} EventMessage
- * @property {'event'} type
- * @property {string} name
- * @property {unknown} payload
+ * The page's end of the run's link (`page-link.js`), placed in the run's memory
+ * as it is made, posted once a run: what the engine tells the page (`page.event`,
+ * a name and a payload) comes on it.
+ *
+ * @typedef {Object} PageLinkMessage
+ * @property {'page-link'} type
+ * @property {import('@bottlify/cellar').LinkEnd} end
  */
 
 /**
@@ -190,7 +194,7 @@
  * @property {number} sequenceBase
  */
 
-/** @typedef {AnswerMessage | EventMessage | LogMemoryMessage} FromEngine */
+/** @typedef {AnswerMessage | PageLinkMessage | LogMemoryMessage} FromEngine */
 
 /*
  * The keeper's own wire, spoken between the page and `log.worker.js`. Only the

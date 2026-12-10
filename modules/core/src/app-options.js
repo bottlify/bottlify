@@ -86,6 +86,9 @@
  *           The run's memory as this thread opened it (Cellar's `createMemory`,
  *           `openMemory`): its accounts, its cache, its links, and in a space a 32-bit
  *           process's frames and tables: set by the run.
+ * @property {(run: import('@bottlify/cellar').MemoryHandle) => void} [onRunMemory]
+ *           Told the run's memory once it is made, before anything is built in it:
+ *           where a starter places what it shares with the page.
  * @property {() => Promise<void>} [turn]
  *           A turn of this thread's event loop, a wait on a doorbell of the run's
  *           memory (`system/turn.js`): set by the run.

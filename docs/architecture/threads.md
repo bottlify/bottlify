@@ -73,8 +73,10 @@ flowchart LR
   increments a signal word in shared memory, so the engine notices the message right away, between
   two turns of the scheduler, rather than at its next scheduled pause. Where processes run at once,
   input and visibility go through a ring in shared memory instead, read between two turns, and
-  requests are still posted. The canvas is handed over once (`transferControlToOffscreen`), and
-  from then on only the engine draws into it.
+  requests are still posted. What the engine tells the page (`frame` and the events it
+  subscribed to) goes on a Cellar link the engine places in the run's memory as the run's memory
+  is made and hands the page once (`host/page-link.js`). The canvas is handed over once
+  (`transferControlToOffscreen`), and from then on only the engine draws into it.
 - **Engine → log keeper.** Shared memory only: the keeper looks into the ring every 200 ms. Without
   `SharedArrayBuffer` the page forwards the records to it as messages.
 - **Engine ⇄ graphics.** Each Direct3D 7, 8, 9, 10 (with 11, which shares its device) and OpenGL

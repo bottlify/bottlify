@@ -3838,6 +3838,8 @@ export async function createApp(options){
     // The run's memory (`runMemoryOf`), which a process of the run is handed.
     const runGiven = options.run;
     const run = runGiven ?? await runMemoryOf(options);
+    // What a starter shares with the page lies there too (`serve.js`'s link).
+    options.onRunMemory?.(run);
     // This thread's turns of its event loop wait on a doorbell of the run's memory
     // (`turn.js`), placed for the run's life; a starter's pacing given as a function
     // is made over them, once, for every machine of the run on this thread.

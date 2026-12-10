@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { createMemory } from '@bottlify/cellar';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRemoteApp } from './remote.js';
@@ -361,6 +362,8 @@ async function connect(options = {}, { journal, duringBuild, on, ...deps } = {})
         now: ()=>0,
         ...deps,
         createApp: async appOptions=>{
+            // The run's memory, which the page's link is placed in, as `createApp` makes it.
+            appOptions.onRunMemory?.(await createMemory({ memory: { hot: 4 << 20 } }));
             // A pacing given as a function is made over the run's turn, as `createApp` does.
             const given = typeof appOptions.pacing === 'function'
                 ? { ...appOptions, pacing: appOptions.pacing(()=>Promise.resolve()) } : appOptions;

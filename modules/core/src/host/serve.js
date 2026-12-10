@@ -23,6 +23,7 @@
 import { PAGE_YIELD_MS, pagePacing } from '../app.js';
 import { blobFetcher, rangeFetcher } from '../bundle-fetch.js';
 import { createInboundReader } from './inbound.js';
+import { openEngineEnd, placePageLink } from './page-link.js';
 import { ringPacing } from './ring-pacing.js';
 import { createFrameClock } from './frame-clock.js';
 import { openGraphicsWorker } from './graphics-worker.js';
@@ -449,8 +450,41 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
     const gpuErrors = new Map();
     /** @param {import('./messages.js').FromEngine} message */
     const post = message=>port.postMessage(message);
+    /**
+     * The run's link to the page (`page-link.js`), from the moment the run's
+     * memory is made; what is told before waits for it, in order.
+     *
+     * @type {ReturnType<typeof openEngineEnd> | null}
+     */
+    let pageLink = null;
+    /** @type {[string, unknown][]} */
+    const toldEarly = [];
     /** @param {string} name @param {unknown} payload */
-    const emit = (name, payload)=>postAsItIs(port, { type: 'event', name, payload });
+    const emit = (name, payload)=>{
+        if (pageLink)
+        {
+            pageLink.event(name, payload);
+        }
+        else
+        {
+            toldEarly.push([name, payload]);
+        }
+    };
+    /**
+     * Places the page's link in a run's memory and hands the page its end, once.
+     *
+     * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number }} run
+     */
+    const linkPage = run=>{
+        const memory = placePageLink(run);
+        pageLink?.close();
+        pageLink = openEngineEnd(memory.a);
+        post({ type: 'page-link', end: memory.b });
+        for (const [name, payload] of toldEarly.splice(0))
+        {
+            pageLink.event(name, payload);
+        }
+    };
     /**
      * Whether the volume went to the page with the exit's answer: its bytes
      * are the page's now, and a read here would find them detached.
@@ -661,6 +695,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             });
             app = await createApp({
                 ...rest,
+                onRunMemory: linkPage,
                 audio: rest.audio ? soundOptions : undefined,
                 win32: { ...rest.win32, network: transport ?? rest.win32?.network },
                 pacing,
@@ -811,6 +846,8 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             app = null;
             started = null;
             await ending?.dispose();
+            pageLink?.close();
+            pageLink = null;
             drawing?.terminate();
             drawing = null;
             transport?.dispose?.();
@@ -956,6 +993,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
     return {
         close(){
             port.onmessage = null;
+            pageLink?.close();
             closed = true;
             // The ring closed: its watch is woken to see it is over, and the
             // page writes nothing more into it.
