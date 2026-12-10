@@ -269,7 +269,13 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
     /** The fences sent, and the last the played side reached. */
     let fences = 0;
     let fenced = 0;
-    /** @type {Map<number, (reply: any, parts?: { queued?: number, held?: number, back?: number }) => void>} */
+    /**
+     * The calls waiting for an answer, by serial: settled by it, or failed
+     * with the played side when it stops.
+     *
+     * @type {Map<number, { settle: (reply: any, parts?: { queued?: number, held?: number,
+     *     back?: number }) => void, fail: (error: Error) => void }>}
+     */
     const waiting = new Map();
     let presents = 0;
     /** Closed by this side (`close`): nothing it is told is handed on after. */
@@ -409,9 +415,9 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         {
             case 'answer':
             {
-                const resolve = waiting.get(message.serial);
+                const call = waiting.get(message.serial);
                 waiting.delete(message.serial);
-                resolve?.({ answer: message.answer, outs: message.outs ?? [],
+                call?.settle({ answer: message.answer, outs: message.outs ?? [],
                     counts: message.counts }, {
                     queued: message.queued, held: message.held,
                     back: typeof message.at === 'number' ? shared() - message.at : undefined });
@@ -465,12 +471,32 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 on.lost?.();
                 break;
             case 'failed':
-                failure = String(message.message);
-                hear();
-                on.failed?.(failure);
+                stop(String(message.message));
                 break;
             default:
                 break;
+        }
+    };
+    /**
+     * The played side has stopped, or what it says can no longer be read: said
+     * once, and every call waiting for it fails with it rather than waiting
+     * for an answer that will not come.
+     *
+     * @param {string} message
+     */
+    const stop = message=>{
+        failure ??= message;
+        hear();
+        on.failed?.(failure);
+        const error = new Error(`remote: the played device stopped: ${failure}`);
+        for (const call of waiting.values())
+        {
+            call.fail(error);
+        }
+        waiting.clear();
+        while (held.length > 0)
+        {
+            /** @type {{ release: () => void }} */ (held.shift()).release();
         }
     };
     /** What the played side says back reads into values of their own: they outlive the record. */
@@ -483,7 +509,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
     });
     if (serve)
     {
-        back.serve();
+        back.serve().catch(e=>stop(`what it said back could not be read: ${e?.message ?? e}`));
     }
 
     return {
@@ -518,9 +544,12 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
                 recordEnded();
                 flush();
                 const since = now();
-                return new Promise(resolve=>waiting.set(number, (reply, parts)=>{
-                    waited(name, since, parts);
-                    resolve(reply);
+                return new Promise((resolve, reject)=>waiting.set(number, {
+                    settle: (reply, parts)=>{
+                        waited(name, since, parts);
+                        resolve(reply);
+                    },
+                    fail: reject,
                 }));
             }
             if (wait !== WAIT.ANSWER)

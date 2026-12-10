@@ -409,7 +409,10 @@ export function createWriter({ place = null, unplaced = ()=>{}, strings: most = 
                 value(member, refOf, depth + 1, memberSite(site, index));
                 index++;
             }
-            if (fits && index === keys.length)
+            // A member that took a new shape is defined again with its owner:
+            // the reader reads a flat owner by the shapes its members had when
+            // the owner was defined.
+            if (fits && index === keys.length && shaped.length === knownShapes)
             {
                 return false;
             }

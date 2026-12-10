@@ -369,6 +369,26 @@ function ringed(t, methods){
     return { sent, receiver, call };
 }
 
+test('a reply that cannot be read stops the played side for the sender: the call waiting fails'
+    + ' and it is said, rather than the reading ending and the call waiting for ever', async t=>{
+    const rings = { calls: createRingMemory({ capacity: 16 << 10 }),
+        replies: createRingMemory({ capacity: 16 << 10 }) };
+    /** @type {string[]} */
+    const failed = [];
+    const sent = createSender({ rings, later: ()=>{},
+        on: { failed: message=>failed.push(message) } });
+    t.after(()=>sent.close());
+    sent.writer.u8(0x55);
+    const answer = sent.called(WAIT.ANSWER, 'LockRect');
+    // A record of no value the reader knows: the first byte is not a tag.
+    const back = openRingOut(rings.replies, { strings: SAID_STRINGS });
+    back.writer.u8(0xa0);
+    back.publish(KIND.VALUE, 0);
+    await assert.rejects(answer, /the played device stopped: what it said back could not be read/);
+    assert.equal(failed.length, 1);
+    assert.throws(()=>sent.called(WAIT.NONE, 'SetRenderState'), /the played device stopped/);
+});
+
 test('a waited call answered later fills a copy of its arguments, and the batches after it are'
     + ' played meanwhile as they were sent', async t=>{
     /** @type {(() => void)[]} */

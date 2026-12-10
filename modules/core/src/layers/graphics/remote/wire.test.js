@@ -187,6 +187,41 @@ test('a structure from one place goes by its shape, flat while it holds numbers 
     assert.ok(sizes[7] <= sizes[1] + 8, 'and flat again once the place is given its shape back');
 });
 
+test('a flat structure whose member changes shape under the same keys reads back as it went', ()=>{
+    // A message whose keys stay while one of its structures gains a member: the
+    // played side's figures as a frame adds a count. Sent flat after that with
+    // the shape it had when it was flat, it read the member by its old shape,
+    // and what followed it in the record as values of no kind.
+    const writer = createWriter();
+    const site = createSite();
+    const values = [
+        { times: { replay: 1, read: 2 }, count: 3 },
+        { times: { replay: 1, read: 2, back: 4 }, count: 5 },
+        { times: { replay: 6, read: 7, back: 8 }, count: 9 },
+        { times: { replay: 10, read: 11, back: 12 }, count: 13 },
+        { times: { replay: 14 }, count: 15 },
+        { times: { replay: 16 }, count: 17 },
+    ];
+    for (const value of values)
+    {
+        writer.u8(OP.CALL);
+        writer.u32(0);
+        writer.string('presented');
+        writer.u8(2);
+        writer.value(value, ()=>undefined, 0, site);
+        writer.value('after', ()=>undefined);
+        writer.u8(0);
+        writer.u8(WAIT.NONE);
+    }
+    /** @type {any[][]} */
+    const read = [];
+    const { buffer, length } = writer.give();
+    createReader({ ref: number=>number, service: ()=>null }).read(buffer, call=>{
+        read.push(/** @type {any[]} */ (call.a));
+    }, length);
+    assert.deepEqual(read, values.map(value=>[value, 'after']));
+});
+
 /** A seeded generator. @param {number} seed */
 function seeded(seed){
     let s = seed >>> 0;
@@ -244,7 +279,7 @@ function seededBatches(seed){
     };
     /** @param {number} depth @returns {any} */
     const anyValue = depth=>{
-        switch (pick(depth > 2 ? 9 : 13))
+        switch (pick(depth > 2 ? 9 : 14))
         {
             case 0: return number();
             case 1: return pick(1 << 20);
@@ -259,6 +294,9 @@ function seededBatches(seed){
             case 10: return { x: number(), y: number(), w: pick(64), h: pick(64) };
             case 11: return { Diffuse: { r: number(), g: number(), b: number(), a: 1 },
                 Range: number(), Type: pick(3) };
+            // The same keys, a member that gains and loses one of its own.
+            case 12: return { times: pick(2) === 0 ? { replay: number(), read: number() }
+                : { replay: number(), read: number(), back: number() }, count: pick(9) };
             default: return { name: `text ${pick(12)}`, inner: anyValue(depth + 1),
                 count: pick(9) };
         }

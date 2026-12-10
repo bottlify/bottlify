@@ -36,7 +36,8 @@ flowchart TB
   waits on the engine's side with everything after it. The graphics thread plays each batch where
   it lies and gives its room back at once, a batch a task of its event loop, so the GPU's answers
   run between two; the arguments of a waited call are copied first, as its answer may fill them
-  later. Resource bytes ride in the same batch. For a Direct3D buffer that is what the program
+  later. A graphics thread that stops, or says something the engine cannot read, fails every
+  call waiting for it, said in the journal, rather than leaving the program's thread parked. Resource bytes ride in the same batch. For a Direct3D buffer that is what the program
   wrote between `Lock` and `Unlock`; for a texture, everything written up to the next call that
   may read it. Where the program's RAM lies in the run's memory (a process in a
   space) and the memory layer holds pages, no root copies any of it (Direct3D 7 to 11, OpenGL):
