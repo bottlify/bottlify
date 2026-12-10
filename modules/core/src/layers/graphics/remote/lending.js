@@ -86,6 +86,9 @@ export const placeLending = run=>createLendingMemory({ memory: run.memory,
  * @property {(address: number, length: number) => number} lend
  *     a slot for the range, or -1 when no slot or no room in the stash is
  *     free or the range is not whole in the memory: then the bytes go as before
+ * @property {(address: number, length: number) => number[]} pieces  the range as runs
+ *     of frames that lie together in the memory, an address and a length each: what
+ *     `lend` takes whole
  * @property {(slot: number) => boolean} settled  whether the played side is done
  *     with a lend: one load, nothing claimed
  * @property {() => boolean} unsent
@@ -158,6 +161,26 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             const slot = lender.lend(ramAt + at, length);
             unsent = true;
             return slot;
+        },
+        pieces(address, length){
+            if (table === null)
+            {
+                return [address, length];
+            }
+            const pieces = [];
+            const end = address + length;
+            let from = address;
+            const last = Math.floor((end - 1) / 0x10000);
+            for (let frame = Math.floor(address / 0x10000) + 1; frame <= last; frame++)
+            {
+                if (frameDelta(table, frame) !== frameDelta(table, frame - 1))
+                {
+                    pieces.push(from, frame * 0x10000 - from);
+                    from = frame * 0x10000;
+                }
+            }
+            pieces.push(from, end - from);
+            return pieces;
         },
         settled: slot=>lender.settled(slot),
         unsent: ()=>unsent,

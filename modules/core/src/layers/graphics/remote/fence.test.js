@@ -27,18 +27,29 @@ import { portOver } from '../../memory/pointers.fixture.js';
 import { createBorrower, createLender } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
 import { whileWaiting } from '@bottlify/cellar';
+import { createWriteStamps } from './write-stamps.js';
 
 /**
  * A program's OpenGL over a recorded root and a played one on one thread, its
  * memory a RAM in a run's memory, the played side's batches played when the
  * program asks (`play`).
  *
- * @param {{ remote?: boolean, holdsWait?: boolean }} [options]  `remote` false: the
- *     contexts draw themselves, no played side, the reference; `holdsWait` false: a
- *     write over a held page goes on at once, as a program's would with no lock
+ * @param {{ remote?: boolean, holdsWait?: boolean, apart?: number, watch?: boolean }} [options]
+ *     `remote` false: the contexts draw themselves, no played side, the reference;
+ *     `holdsWait` false: a write over a held page goes on at once, as a program's would
+ *     with no lock; `apart`, a frame placed apart from the one before it; `watch`, the
+ *     engine's write watch over the program's writes (`watchWrites`)
  */
-async function harness({ remote = true, holdsWait = true } = {}){
-    const { run, ram: bytes, lending, placed, borrowing } = await lendingOver(32 << 20);
+async function harness({ remote = true, holdsWait = true, apart = -1, watch = false } = {}){
+    const stamps = createWriteStamps();
+    // The frame table in the RAM's last 256 KiB, every frame where it is but `apart`,
+    // whose bytes lie a frame up from it: a space's heap over frames placed apart.
+    const { run, ram: bytes, lending, frames, placed, borrowing } = await lendingOver(32 << 20,
+        apart < 0 ? -1 : (32 << 20) - 0x40000);
+    if (apart >= 0)
+    {
+        new Int32Array(bytes.buffer, frames, 0x10000)[apart] = 0x10000;
+    }
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
     const gpu = createFakeDevice();
     const backend = createBackend({ scratches: testScratch, device: gpu.device, queue: gpu.queue,
@@ -64,7 +75,7 @@ async function harness({ remote = true, holdsWait = true } = {}){
         lost: detail=>losses.push(detail),
     });
     const lent = { lending, identity: run.identity, ramAt: bytes.byteOffset,
-        ramBytes: bytes.length };
+        ramBytes: bytes.length, frames };
     const borrower = remote ? createBorrower(lending, placed, borrowing) : null;
     /** @type {ReturnType<typeof createReceiver> | null} */
     let receiver = null;
@@ -74,6 +85,7 @@ async function harness({ remote = true, holdsWait = true } = {}){
     const opengl = createOpengl({
         guest: portOver(bytes),
         holds: roomy.api.hold,
+        watchWrites: watch ? stamps.watch : undefined,
         scratch: { allocate: (/** @type {number} */ length)=>{
             const at = next;
             next += length + 15 & ~15;
@@ -120,6 +132,33 @@ async function harness({ remote = true, holdsWait = true } = {}){
                     'no write lands on a held page');
             }
             bytes.fill(value, address, address + length);
+            stamps.mark(address, length);
+        },
+        /**
+         * The program stores `values` at `address`, as `write` does.
+         *
+         * @param {number} address @param {ArrayLike<number>} values @param {1 | 2 | 4} size
+         */
+        store(address, values, size){
+            const length = values.length * size;
+            holds.writing(address, length);
+            for (let index = 0; index < values.length; index++)
+            {
+                const at = address + index * size;
+                if (size === 4)
+                {
+                    view.setUint32(at, values[index], true);
+                }
+                else if (size === 2)
+                {
+                    view.setUint16(at, values[index], true);
+                }
+                else
+                {
+                    bytes[at] = values[index];
+                }
+            }
+            stamps.mark(address, length);
         },
         /** What the played side has been sent, played: what a thread of its own would do. */
         take: ()=>receiver?.take(),
@@ -129,6 +168,7 @@ async function harness({ remote = true, holdsWait = true } = {}){
             receiver?.take();
         },
         lentBy: ()=>/** @type {any} */ (sender).lentBy(),
+        sent: ()=>/** @type {any} */ (sender).sent(),
         close(){
             gl('wglMakeCurrent', 0, 0);
             sender?.close();
@@ -375,6 +415,7 @@ test('a range is lent as it is, the pages it lies on held; pages that cannot be 
     const lender = /** @type {import('./lending.js').Lender} */ (/** @type {unknown} */ ({
         lend: (/** @type {number} */ address, /** @type {number} */ length)=>
             lent.push([address, length]) + 6,
+        pieces: (/** @type {number} */ address, /** @type {number} */ length)=>[address, length],
         settled: ()=>false, claim: ()=>true }));
     /** @type {[number, number][]} */
     const held = [];
@@ -383,20 +424,21 @@ test('a range is lent as it is, the pages it lies on held; pages that cannot be 
             held.push([address, length]);
             return true;
         } } });
-    assert.deepEqual(locker.lendWhole(0x1800, 0x10), { address: 0x1800, length: 0x10, slot: 7 });
+    assert.deepEqual(locker.lendWhole(0x1800, 0x10), [{ address: 0x1800, length: 0x10, slot: 7 }]);
     assert.deepEqual(held, [[0x1000, 0x1000]], 'the one page it lies on');
-    assert.deepEqual(locker.lendWhole(0x1ff0, 0x20), { address: 0x1ff0, length: 0x20, slot: 8 });
+    assert.deepEqual(locker.lendWhole(0x1ff0, 0x20), [{ address: 0x1ff0, length: 0x20, slot: 8 }]);
     assert.deepEqual(held[1], [0x1000, 0x2000], 'both pages it lies across');
     assert.deepEqual(lent, [[0x1800, 0x10], [0x1ff0, 0x20]], 'lent as it is');
-    assert.equal(locker.lendWhole(0x1800, 0), null, 'nothing to lend');
+    assert.deepEqual(locker.lendWhole(0x1800, 0), [], 'nothing to lend');
     const refused = createLocker({ lender, pages: { hold: ()=>false } });
-    assert.equal(refused.lendWhole(0, 1 << 20), null, 'pages that cannot be held are copied');
+    assert.deepEqual(refused.lendWhole(0, 1 << 20), [], 'pages that cannot be held are not lent');
     assert.equal(lent.length, 2, 'and not lent: a lend never sent would hold the stash');
 });
 
 // In a space a lend's pages lie where the frame table puts them: the reader reads them
-// there, and the lender lends no span whose frames lie apart.
-test('a lend is read where the frame table puts its pages, and frames apart are not lent',
+// there, and a range over frames apart is lent as one lend a run of frames that lie
+// together - refused whole, its call was fenced (a glBufferData of a heap block).
+test('a lend is read where the frame table puts its pages, and frames apart are lent apart',
     async()=>{
         const { run, ram, lending, frames, placed, borrowing } = await lendingOver(0x80000,
             0x40000);
@@ -410,11 +452,17 @@ test('a lend is read where the frame table puts its pages, and frames apart are 
         const borrower = createBorrower(lending, placed, borrowing);
         const locker = createLocker({ lender, pages: { hold: ()=>true } });
         const lent = locker.lendWhole(0x10000, 0x8000);
-        assert.notEqual(lent, null, 'one frame lent');
-        const { slot } = /** @type {{ slot: number }} */ (lent);
+        assert.equal(lent.length, 1, 'one frame, one lend');
+        const { slot } = lent[0];
         assert.deepEqual([...borrower.begin(slot, 0x10000, 4)], [7, 7, 7, 7], 'read where it lies');
         borrower.done(slot);
-        assert.equal(locker.lendWhole(0x1c000, 0x8000), null, 'two frames apart copied');
+        ram.fill(7, 0x30000, 0x40000);
+        ram.fill(9, 0x20000, 0x30000);
+        const apart = locker.lendWhole(0x1c000, 0x8000);
+        assert.deepEqual(apart.map(({ address, length })=>[address, length]),
+            [[0x1c000, 0x4000], [0x20000, 0x4000]], 'a lend each frame');
+        assert.deepEqual([...borrower.begin(apart[0].slot, 0x1c000, 4)], [7, 7, 7, 7]);
+        assert.deepEqual([...borrower.begin(apart[1].slot, 0x20000, 4)], [9, 9, 9, 9]);
     });
 
 test('a write the played side never reads for is let through after the wait, said as a loss',
@@ -516,6 +564,26 @@ async()=>{
     assert.deepEqual(runs[1], runs[0]);
 });
 
+test('glBufferData from a block over frames placed apart lends the part in each frame where it'
+    + ' lies, and its call waits for nothing', async()=>{
+    const h = await harness({ apart: 2 });
+    try
+    {
+        const source = 0x10000 + 0x8000;
+        h.gl('glGenBuffersARB', 1, 0x3800);
+        h.gl('glBindBufferARB', GL.ARRAY_BUFFER, h.view.getUint32(0x3800, true));
+        h.gl('glBufferDataARB', GL.ARRAY_BUFFER, 0x10000, source, GL.STATIC_DRAW);
+        h.play();
+        assert.equal(h.sent().fences, 0, 'no fence');
+        assert.equal(h.lentBy().buffers, 0x10000, 'all of it lent');
+        assert.deepEqual(h.losses, []);
+    }
+    finally
+    {
+        h.close();
+    }
+});
+
 test('a texture a display list holds is the source as it was at the list\'s compile, the source'
     + ' written over after it', async()=>{
     /** @type {string[][]} */
@@ -551,4 +619,311 @@ test('a texture a display list holds is the source as it was at the list\'s comp
     assert.equal(runs[0].length, 1);
     assert.ok(Buffer.from(runs[0][0], 'base64').every(byte=>byte === 0x41));
     assert.deepEqual(runs[1], runs[0]);
+});
+
+/**
+ * What each draw of the frames submitted so far drew, but the frame's showing: every
+ * vertex it reached, by the bytes of each vertex buffer slot at the index the draw
+ * read, as the buffers hold them now - a draw given bytes that a later write changed
+ * in place shows it.
+ *
+ * @param {Awaited<ReturnType<typeof harness>>} h
+ * @returns {string[][]}
+ */
+const drawnVertices = h=>{
+    /** @type {any} */
+    let pipeline = null;
+    /** @type {any} */
+    let index = null;
+    /** @type {Map<number, { buffer: any, offset: number }>} */
+    const slots = new Map();
+    /** @type {string[][]} */
+    const draws = [];
+    /** @param {number} vertex */
+    const vertexBytes = vertex=>(pipeline?.descriptor?.vertex?.buffers ?? []).map(
+        (/** @type {any} */ layout, /** @type {number} */ slot)=>{
+            const bound = slots.get(slot);
+            const at = (bound?.offset ?? 0) + vertex * layout.arrayStride;
+            return Buffer.from(bound?.buffer.bytes?.subarray(at, at + layout.arrayStride) ?? [])
+                .toString('hex');
+        }).join('/');
+    for (const call of h.gpu.calls)
+    {
+        if (call.op === 'setPipeline')
+        {
+            pipeline = call.pipeline;
+        }
+        else if (call.op === 'setVertexBuffer')
+        {
+            slots.set(call.slot, { buffer: call.buffer, offset: call.offset ?? 0 });
+        }
+        else if (call.op === 'setIndexBuffer')
+        {
+            index = call;
+        }
+        else if (call.op === 'drawIndexed')
+        {
+            const [count, , first, base] = call.args;
+            const size = index.format === 'uint32' ? 4 : 2;
+            const view = new DataView(index.buffer.bytes.buffer, index.buffer.bytes.byteOffset);
+            draws.push(Array.from({ length: count }, (_, at)=>{
+                const where = index.offset + (first + at) * size;
+                return vertexBytes(base + (size === 4 ? view.getUint32(where, true)
+                    : view.getUint16(where, true)));
+            }));
+        }
+        else if (call.op === 'draw' && pipeline?.descriptor?.label !== 'gl:show')
+        {
+            const [count, , first] = call.args;
+            draws.push(Array.from({ length: count }, (_, at)=>vertexBytes(first + at)));
+        }
+    }
+    return draws;
+};
+
+/** Client arrays a test draws from: indices, and four float2 vertices. */
+const INDICES = 0x200000;
+const VERTICES = 0x210000;
+const TRIANGLES = [0, 1, 2, 2, 1, 3];
+const TURNED = [3, 1, 2, 2, 1, 0];
+
+/**
+ * The client arrays a test draws from, set and stored.
+ *
+ * @param {Awaited<ReturnType<typeof harness>>} h
+ */
+const clientArrays = h=>{
+    h.store(VERTICES, [0, 0, 0x3f800000, 0, 0, 0x3f800000, 0x3f800000, 0x3f800000], 4);
+    h.store(INDICES, TRIANGLES, 2);
+    h.gl('glEnableClientState', GL.VERTEX_ARRAY);
+    h.gl('glVertexPointer', 2, GL.FLOAT, 0, VERTICES);
+};
+
+/** @param {Awaited<ReturnType<typeof harness>>} h */
+const drawClient = h=>h.gl('glDrawElements', GL.TRIANGLES, 6, GL.UNSIGNED_SHORT, INDICES);
+
+/**
+ * The frame swapped and played, and waited for until the device was given it: its
+ * pipelines are made in promises.
+ *
+ * @param {Awaited<ReturnType<typeof harness>>} h
+ */
+const finish = async h=>{
+    const submitted = h.gpu.count('submit');
+    h.gl('wglSwapBuffers', 0x900d);
+    h.play();
+    for (let turn = 0; turn < 1000 && h.gpu.count('submit') === submitted; turn++)
+    {
+        await new Promise(resolve=>setTimeout(resolve, 0));
+        h.play();
+    }
+    assert.ok(h.gpu.count('submit') > submitted, 'the frame reached the device');
+};
+
+test('two draws from client arrays the program has not written since lend them once',
+    async()=>{
+        const h = await harness({ watch: true });
+        try
+        {
+            clientArrays(h);
+            drawClient(h);
+            drawClient(h);
+            await finish(h);
+            assert.equal(h.lentBy().arrays, TRIANGLES.length * 2 + 4 * 8,
+                'the indices and the vertices lent once');
+            const drawn = drawnVertices(h);
+            assert.equal(drawn.length, 2);
+            assert.deepEqual(drawn[1], drawn[0], 'the second draw drew what the first did');
+            assert.deepEqual(h.losses, []);
+        }
+        finally
+        {
+            h.close();
+        }
+    });
+
+test('a write between two draws from client indices lends them again, and the second draw'
+    + ' reads the new ones', async()=>{
+    const h = await harness({ watch: true });
+    try
+    {
+        clientArrays(h);
+        drawClient(h);
+        h.store(INDICES, TURNED, 2);
+        drawClient(h);
+        await finish(h);
+        assert.equal(h.lentBy().arrays, TRIANGLES.length * 2 * 2 + 4 * 8,
+            'the indices lent again, the vertices once');
+        const [before, after] = drawnVertices(h);
+        assert.equal(after[0], before[5], 'the second draw starts at the first one\'s last vertex');
+        assert.notDeepEqual(after, before);
+        assert.deepEqual(h.losses, []);
+    }
+    finally
+    {
+        h.close();
+    }
+});
+
+test('a write right after a draw from kept client indices leaves what that draw drew',
+    async()=>{
+        const h = await harness({ watch: true });
+        try
+        {
+            clientArrays(h);
+            drawClient(h);
+            await finish(h);
+            const lent = h.lentBy().arrays;
+            const [first] = drawnVertices(h);
+            h.gpu.reset();
+            drawClient(h);
+            assert.equal(h.lentBy().arrays, lent, 'kept: nothing lent');
+            // Before the played side has played it, and in its frame.
+            h.store(INDICES, TURNED, 2);
+            drawClient(h);
+            await finish(h);
+            const [kept, turned] = drawnVertices(h);
+            assert.deepEqual(kept, first, 'the kept draw drew the indices it was given');
+            assert.equal(turned[0], first[5], 'the next draw the new ones');
+            assert.deepEqual(h.losses, []);
+        }
+        finally
+        {
+            h.close();
+        }
+    });
+
+/**
+ * A seeded program of draws from client arrays and buffer objects, the program
+ * writing its arrays and the buffers' sources between them: every vertex its draws
+ * drew, in order. `alone`: each draw a frame of its own, submitted before the next
+ * call - the reference, where no write can reach a draw not yet submitted.
+ *
+ * @param {Awaited<ReturnType<typeof harness>>} h @param {number} seed
+ * @param {boolean} [alone]
+ * @returns {Promise<string[]>}
+ */
+async function seededDraws(h, seed, alone = false){
+    let state = seed;
+    const next = (/** @type {number} */ below)=>{
+        state = (Math.imul(state, 1103515245) + 12345) >>> 0;
+        return (state >>> 8) % below;
+    };
+    const VERTEX_COUNT = 16;
+    // Two vertex arrays and four index lists in client memory, one of them 32-bit.
+    const arrays = [0x220000, 0x221000];
+    /** @type {{ at: number, type: number, size: 2 | 4 }[]} */
+    const lists = [{ at: 0x230000, type: GL.UNSIGNED_SHORT, size: 2 },
+        { at: 0x230040, type: GL.UNSIGNED_SHORT, size: 2 },
+        { at: 0x231000, type: GL.UNSIGNED_INT, size: 4 },
+        { at: 0x232000, type: GL.UNSIGNED_SHORT, size: 2 }];
+    const COUNT = 6;
+    const vertices = ()=>Array.from({ length: VERTEX_COUNT * 2 },
+        ()=>(0x3f000000 + next(0x800000)) >>> 0);
+    for (const at of arrays)
+    {
+        h.store(at, vertices(), 4);
+    }
+    for (const list of lists)
+    {
+        h.store(list.at, Array.from({ length: COUNT }, ()=>next(VERTEX_COUNT)), list.size);
+    }
+    h.gl('glGenBuffersARB', 1, 0x3800);
+    const buffer = h.view.getUint32(0x3800, true);
+    const staging = 0x240000;
+    h.store(staging, vertices(), 4);
+    h.gl('glBindBufferARB', GL.ARRAY_BUFFER, buffer);
+    h.gl('glBufferDataARB', GL.ARRAY_BUFFER, VERTEX_COUNT * 8, staging, GL.DYNAMIC_DRAW);
+    h.gl('glBindBufferARB', GL.ARRAY_BUFFER, 0);
+    h.gl('glEnableClientState', GL.VERTEX_ARRAY);
+    /** @type {string[]} */
+    const drawn = [];
+    const swap = async()=>{
+        await finish(h);
+        // Two draws the renderer joined into one draw the same vertices.
+        drawn.push(...drawnVertices(h).flat());
+        h.gpu.reset();
+    };
+    for (let frame = 0; frame < 4; frame++)
+    {
+        for (let step = 0; step < 24; step++)
+        {
+            if (alone)
+            {
+                await swap();
+            }
+            const what = next(10);
+            if (what < 5)
+            {
+                const fromBuffer = next(4) === 0;
+                h.gl('glBindBufferARB', GL.ARRAY_BUFFER, fromBuffer ? buffer : 0);
+                h.gl('glVertexPointer', 2, GL.FLOAT, 0, fromBuffer ? 0 : arrays[next(2)]);
+                h.gl('glBindBufferARB', GL.ARRAY_BUFFER, 0);
+                h.gl('glShadeModel', next(5) === 0 ? GL.FLAT : GL.SMOOTH);
+                const list = lists[next(lists.length)];
+                h.gl('glDrawElements', next(4) === 0 ? GL.TRIANGLE_STRIP : GL.TRIANGLES, COUNT,
+                    list.type, list.at);
+            }
+            else if (what < 6)
+            {
+                h.gl('glVertexPointer', 2, GL.FLOAT, 0, arrays[next(2)]);
+                h.gl('glDrawArrays', GL.TRIANGLES, next(4), 6);
+            }
+            else if (what < 8)
+            {
+                const list = lists[next(lists.length)];
+                h.store(list.at + next(COUNT) * list.size, [next(VERTEX_COUNT)], list.size);
+            }
+            else if (what < 9)
+            {
+                h.store(arrays[next(2)] + next(VERTEX_COUNT * 2) * 4,
+                    [(0x3f000000 + next(0x800000)) >>> 0], 4);
+            }
+            else
+            {
+                h.store(staging + next(VERTEX_COUNT) * 8, vertices().slice(0, 2), 4);
+                h.gl('glBindBufferARB', GL.ARRAY_BUFFER, buffer);
+                h.gl('glBufferSubDataARB', GL.ARRAY_BUFFER, 0, VERTEX_COUNT * 8, staging);
+                h.gl('glBindBufferARB', GL.ARRAY_BUFFER, 0);
+            }
+        }
+        await swap();
+    }
+    return drawn;
+}
+
+// The gate of the kept client ranges: a draw binding a range the played side kept,
+// lent once until written, draws what a draw handed every range draws.
+test('seeded draws from client arrays and buffers written between them draw the same, kept or'
+    + ' handed over at every draw, as each drawn alone', async()=>{
+    for (let seed = 1; seed <= 12; seed++)
+    {
+        /** @type {string[][]} */
+        const runs = [];
+        /** @type {number[]} */
+        const arrays = [];
+        for (const arm of [{ remote: false, watch: true, alone: true },
+            { remote: true, watch: false }, { remote: true, watch: true }])
+        {
+            const h = await harness(arm);
+            try
+            {
+                runs.push(await seededDraws(h, seed, arm.alone));
+                assert.deepEqual(h.losses, [], `seed ${seed}: nothing lost`);
+                if (arm.remote)
+                {
+                    arrays.push(h.lentBy().arrays ?? 0);
+                }
+            }
+            finally
+            {
+                h.close();
+            }
+        }
+        assert.ok(runs[0].length > 0, `seed ${seed} drew`);
+        assert.deepEqual(runs[1], runs[0], `seed ${seed}: handed over every draw, as drawn alone`);
+        assert.deepEqual(runs[2], runs[0], `seed ${seed}: kept, as drawn alone`);
+        assert.ok(arrays[1] < arrays[0], `seed ${seed}: kept ranges lent less`
+            + ` (${arrays[1]} of ${arrays[0]} bytes)`);
+    }
 });

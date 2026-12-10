@@ -41,6 +41,11 @@ const SPILL_SWAPS = 60;
  * @property {boolean} [compressedTextures]
  * @property {boolean} [astcTextures]
  * @property {import('./gpu.js').GpuServices['texelCache']} [texelCache]
+ * @property {import('./kept-ranges.js').Keep} [keep]  the client ranges a remote
+ *     root's side keeps (`GlContextOptions.keep`)
+ * @property {((address: number, length: number) => ({ take: (address: number,
+ *     length: number) => number[] } | null)) | null} [watchWrites]  the engine's write
+ *     watch, which a recorded root lends client ranges by
  * @property {(name: string, length: number) => import('../../cache/scratch.js').Held} [holds]
  *     memory its contexts hold for an object's life (`GlContextOptions.holds`)
  * @property {boolean} [dumpDraws]
@@ -160,6 +165,7 @@ export function createOpenglRoot(services){
                 raster: services.raster,
                 keepPrimitives: services.keepPrimitives,
                 holds: services.holds,
+                keep: services.keep,
             });
             groups.add(context.shareGroup);
             if (!drawsOn)
