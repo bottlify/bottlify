@@ -14,9 +14,9 @@
 
 import { readFileSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
-import { markSeams } from '@bottlify/cellar';
+import { markFrameClosed, markSeams } from '@bottlify/cellar';
 import {
-    PAGE, Tables, frameTableOf, ownLayout, pageFlagsAt, pagesFor, tablesSize,
+    PAGE, Tables, frameTableOf, nullFrameOf, ownLayout, pageFlagsAt, pagesFor, tablesSize,
 } from '../runtime/layout.js';
 import { memory64 as memory64Of } from '../wasm/features.js';
 import { PageFlag, readableFrameOffset } from '../runtime/pages.js';
@@ -88,7 +88,9 @@ export function fill(seed, size){
  *     makeRunner?: MakeRunner | null, ramSize?: number, closed?: number[], space?: number,
  *     high?: number, codeHigh?: number, processors?: number, lowBlock?: boolean,
  *     tierHot?: number, features?: Record<string, boolean>, apart?: number,
- *     unmapped?: boolean, memory64?: boolean }} [options]
+ *     unmapped?: boolean, memory64?: boolean, framesClosed?: boolean }} [options]
+ *     `framesClosed`: each area's frame with a page closed has CHECK and CLOSED, as a host
+ *     keeps one (`closeFrames`);
  *     `memory64`: with `space`, the memory a memory64 (Cellar's `address` 'i64', 8-byte
  *     entries) and everything in it - the state page, the tables, each area's frames -
  *     placed past 4 GiB (`PAST`); `processors`: the layout's (the first executor's, with the
@@ -112,7 +114,8 @@ export function fill(seed, size){
 export function machine({ config = {}, trapPort = undefined, tiered = false,
     makeRunner = null, ramSize = CORPUS.codeAt + 0x100000, closed = [], space = undefined,
     high = 0, codeHigh = 0, processors = 1, lowBlock = false, tierHot = 1,
-    features = undefined, apart = undefined, unmapped = false, memory64 = false } = {})
+    features = undefined, apart = undefined, unmapped = false, memory64 = false,
+    framesClosed = false } = {})
 {
     /** Where a memory64 puts what a memory32 has from 0. */
     const shift = memory64 ? PAST : 0;
@@ -171,6 +174,11 @@ export function machine({ config = {}, trapPort = undefined, tiered = false,
         const code = [0, CORPUS.codeSize, (CORPUS.codeAt + codeHigh) % 2 ** 32 + shift,
             CORPUS.codeAt + codeHigh];
         mapPieces(memory, layout, [code, ...open]);
+    }
+    if (framesClosed)
+    {
+        closeFrames(memory, layout, flags, [[0, CORPUS.codeSize, 0, CORPUS.codeAt + codeHigh],
+            ...open]);
     }
     /** The writes to ports other than the trap port, each port and value. @type {number[][]} */
     const writes = [];
@@ -256,6 +264,33 @@ function mapPieces(memory, layout, pieces){
             }
         }
         markSeams(table, Math.floor(address / PAGE) - 1, Math.floor((address + size - 1) / PAGE));
+    }
+}
+
+/**
+ * Raises CHECK and CLOSED on each frame of the areas with a page closed, as a host
+ * keeps a frame its owner closed a page of (`markFrameClosed`): an access through
+ * such a frame's entry takes its delta less the entry's low 16 bits.
+ *
+ * @param {WebAssembly.Memory} memory
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @param {Uint8Array} flags  the page flags
+ * @param {[number, number, number, number][]} pieces  as `mapPieces` takes them
+ */
+function closeFrames(memory, layout, flags, pieces){
+    const table = frameTableOf(memory, layout);
+    for (const [, size, , address] of pieces)
+    {
+        for (let frame = Math.floor(address / PAGE); frame <= Math.floor((address + size - 1)
+            / PAGE); frame++)
+        {
+            const first = frame * (PAGE / 4096);
+            if (flags.subarray(first, first + PAGE / 4096)
+                .some(flag=>(flag & PageFlag.INACCESSIBLE) !== 0))
+            {
+                markFrameClosed(table, nullFrameOf(layout), frame, true);
+            }
+        }
     }
 }
 
@@ -684,7 +719,7 @@ export function run(m, translated, budget = 7){
  *     makeRunner?: MakeRunner | null, ramSize?: number, closed?: number[], space?: number,
  *     high?: number, codeHigh?: number, processors?: number, lowBlock?: boolean,
  *     tierHot?: number, features?: Record<string, boolean>, apart?: number,
- *     unmapped?: boolean, memory64?: boolean }} [options]
+ *     unmapped?: boolean, memory64?: boolean, framesClosed?: boolean }} [options]
  *     `budget`: each translated run's; `closed` both machines'; the rest the translated
  *     machine's (`machine`)
  */
@@ -695,7 +730,7 @@ export function compare(cases, { budget = 7, ...options } = {}){
     // interpreter's answer is the same over either (runtime64-space.itest.js).
     const interpretedMachine = machine({ closed: options.closed, space: options.space,
         high: options.high, codeHigh: options.codeHigh, apart: options.apart,
-        unmapped: options.unmapped });
+        unmapped: options.unmapped, framesClosed: options.framesClosed });
     /** @type {string[]} */
     const failures = [];
     let exits = 0;

@@ -58,3 +58,11 @@ test('long mode\'s rep movs and rep stos run a page at once as an element at a t
         assert.ok(stats.translated > stats.interpreted, JSON.stringify(stats));
     }
 }));
+
+test('long mode\'s rep movs and rep stos in a frame with a closed page leave what an element at'
+    + ' a time leaves: the frame\'s delta the entry less its low 16 bits', ifRoom(()=>{
+    const cases = Array.from({ length: 600 }, (_, i)=>program(POOL, 0x61a0 + i, 4 + i % 13));
+    const { failures, stats } = compare(cases, { budget: 100000, framesClosed: true });
+    assert.deepEqual(failures.slice(0, 20), [], `${failures.length} differences`);
+    assert.ok(stats.translated > stats.interpreted, JSON.stringify(stats));
+}));

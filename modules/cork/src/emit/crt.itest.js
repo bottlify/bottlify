@@ -25,6 +25,8 @@ import { fingerprint, maskedFingerprint, QUICK_BYTES } from '../helpers.js';
 import { PageFlag } from '../runtime/pages.js';
 import { formRegion } from '../region.js';
 import { CRT_BODIES, CRT_DICTIONARY } from '../crt-dictionary.js';
+import { markFrameClosed } from '@bottlify/cellar';
+import { mmuAt, mmuBytes, nullFrameOf } from '../runtime/layout.js';
 
 const PROGRAM = 0x8000;
 const FUNCTION = 0x9000;
@@ -218,6 +220,15 @@ function run(c, helpers, whole = false){
         else
         {
             m.pages.markRange(at, length, flag);
+        }
+        if (flag === PageFlag.INACCESSIBLE)
+        {
+            // A page closed is its frame's CHECK and CLOSED too, as a host keeps them.
+            const frames = new Int32Array(m.memory.buffer, mmuAt(m.layout), mmuBytes(m.layout) / 4);
+            for (let frame = at >>> 16; frame <= (at + length - 1) >>> 16; frame++)
+            {
+                markFrameClosed(frames, nullFrameOf(m.layout), frame, true);
+            }
         }
     }
     ['ebx', 'ebp', 'esi', 'edi'].forEach((name, i)=>m.setReg(name, c.regs[i]));
