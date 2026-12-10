@@ -289,15 +289,41 @@ const holdsPage = (base, length, page, low, high)=>Math.max(0, page * 4096 - bas
     && Math.min(length, (page + 1) * 4096 - base) <= high;
 
 /**
+ * Adds `[low, high)` to a page's parts sent (sorted, apart, flat), and
+ * answers whether they now hold all of `[start, end)`, the page's in the buffer.
+ *
+ * @param {number[]} parts @param {number} low @param {number} high
+ * @param {number} start @param {number} end
+ */
+const sentOver = (parts, low, high, start, end)=>{
+    let at = 0;
+    while (at < parts.length && parts[at + 1] < low)
+    {
+        at += 2;
+    }
+    let cut = at;
+    while (cut < parts.length && parts[cut] <= high)
+    {
+        low = Math.min(low, parts[cut]);
+        high = Math.max(high, parts[cut + 1]);
+        cut += 2;
+    }
+    parts.splice(at, cut - at, low, high);
+    return parts.length === 2 && parts[0] <= start && parts[1] >= end;
+};
+
+/**
  * The parts of a buffer's `[from, to)` on pages its write watch says were
  * written since they were last taken: what is sent or uploaded of them as it
  * is, with no comparison, since a write the watch saw is all a comparison
- * could have found. A page the range covers only in part is taken from the
- * watch but kept in `dirty` until a later range covers all of it the buffer
- * holds.
+ * could have found. A page the range covers only in part stays in `dirty`,
+ * with what of it was sent in `parts`, until all of it the buffer holds was
+ * sent; a range that reaches it again sends only the rest, and a write the
+ * watch says of it makes all of it unsent again. A page put in `dirty` other
+ * than by the watch must have no parts.
  *
  * @param {{ watch: { take: (address: number, length: number) => number[] },
- *     dirty: PageMarks }} tracked
+ *     dirty: PageMarks, parts?: Map<number, number[]> }} tracked
  * @param {number} base @param {number} length  the buffer's
  * @param {number} from @param {number} reach  what a draw names of it, which may run past
  *     its end (MinIndex and NumVertices as the program gave them): cut there, since
@@ -311,9 +337,11 @@ export function writtenSpans(tracked, base, length, from, reach){
         return [];
     }
     const dirty = tracked.dirty;
+    const parts = tracked.parts ??= new Map();
     for (const page of tracked.watch.take(base + from, to - from))
     {
         dirty.add(page);
+        parts.delete(page);
     }
     /** @type {number[]} */
     const spans = [];
@@ -329,14 +357,66 @@ export function writtenSpans(tracked, base, length, from, reach){
         const end = clear < 0 ? last : clear - 1;
         const low = Math.max(from, page * 4096 - base);
         const high = Math.min(to, (end + 1) * 4096 - base);
-        spans.push(low, high);
-        // Only its first and last pages can be held in part: those stay
-        // marked, and the rest are sent.
+        // The run less what was sent of its pages since they were written.
+        let at = low;
+        if (parts.size > 0)
+        {
+            const sent = [...parts.keys()].filter(key=>key >= page && key <= end)
+                .sort((one, two)=>one - two);
+            for (const key of sent)
+            {
+                const held = /** @type {number[]} */ (parts.get(key));
+                for (let index = 0; index < held.length; index += 2)
+                {
+                    if (held[index] > at && at < high)
+                    {
+                        spans.push(at, Math.min(held[index], high));
+                    }
+                    at = Math.max(at, held[index + 1]);
+                }
+            }
+        }
+        if (at < high)
+        {
+            spans.push(at, high);
+        }
+        // Only its first and last pages can be held in part: those keep what
+        // was sent of them, and the rest are sent whole.
         const sentFrom = holdsPage(base, length, page, low, high) ? page : page + 1;
         const sentTo = holdsPage(base, length, end, low, high) ? end : end - 1;
         if (sentFrom <= sentTo)
         {
             dirty.take(sentFrom, sentTo);
+            if (parts.size > 0)
+            {
+                for (const key of [...parts.keys()])
+                {
+                    if (key >= sentFrom && key <= sentTo)
+                    {
+                        parts.delete(key);
+                    }
+                }
+            }
+        }
+        for (const part of new Set([page, end]))
+        {
+            if (part >= sentFrom && part <= sentTo)
+            {
+                continue;
+            }
+            const start = Math.max(0, part * 4096 - base);
+            const stop = Math.min(length, (part + 1) * 4096 - base);
+            let held = parts.get(part);
+            if (!held)
+            {
+                held = [];
+                parts.set(part, held);
+            }
+            if (sentOver(held, Math.max(low, start), Math.min(high, stop), start, stop))
+            {
+                dirty.take(part, part);
+                parts.delete(part);
+            }
         }
         page = end < last ? dirty.find(end + 1, last, true) : -1;
     }

@@ -459,3 +459,46 @@ test('a dynamic buffer another thread writes between two draws of one call, or o
         assert.equal(check.stale, 0, `${how}: ${JSON.stringify(check.samples[0])}`);
     }
 });
+
+test('a draw of a range the draw before it sent lends nothing more, and what another thread wrote'
+    + ' between them is lent again', async()=>{
+    // A mesh drawn in several passes from a buffer its pages share with the
+    // next mesh: the pages it covers in part were lent again by every pass.
+    const shared = await sharedGuest({ ramBytes: 1 << 16 });
+    /** @type {Uint8Array[][]} */
+    const seen = [[]];
+    const services = { allocate: ()=>0x1000, guest: shared.guest,
+        watchWrites: shared.watchWrites, checkDraws: ()=>1 };
+    const played = playedDirect3D(toy(seen), { ...deviceRooms(), ...services,
+        writeBack: nothingWrittenBack, backend: {}, borrower: shared.borrower });
+    const { sender } = carriedTo(played, { lending: shared.lent });
+    const root = recordedDirect3D(toy(seen), { ...deviceRooms(), ...services,
+        holdPages: shared.holdPages }, sender);
+    /** @type {{ buffer?: any }} */
+    const out = {};
+    assert.equal(root.CreateBuffer(0x3000, out), D3D_OK);
+    const buffer = out.buffer;
+    /** @param {number} value @param {number} from @param {number} to */
+    const store = (value, from, to)=>{
+        shared.writing(0x1000 + from, to - from);
+        shared.ram.fill(value, 0x1000 + from, 0x1000 + to);
+    };
+    /** What a draw of the mesh lends. */
+    const draw = ()=>{
+        const before = sender.lentBy().dynamic ?? 0;
+        assert.equal(root.Draw(buffer, 0x100, 0x1200), D3D_OK);
+        return (sender.lentBy().dynamic ?? 0) - before;
+    };
+    store(1, 0, 0x3000);
+    assert.equal(draw(), 0x3000, 'all of it at its first draw');
+    store(2, 0x100, 0x1200);
+    assert.equal(draw(), 0x1100, 'the mesh as written');
+    assert.equal(draw(), 0, 'a second pass: nothing');
+    assert.equal(draw(), 0, 'and a third');
+    store(3, 0x400, 0x500);
+    assert.equal(draw(), 0xf00, 'the page another thread wrote, of what the mesh reaches');
+    assert.equal(draw(), 0, 'then nothing again');
+    const [check] = sender.drawChecks();
+    assert.equal(check.draws, 6);
+    assert.equal(check.stale, 0, JSON.stringify(check.samples[0]));
+});

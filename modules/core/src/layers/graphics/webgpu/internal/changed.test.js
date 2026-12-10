@@ -187,55 +187,47 @@ test('page marks answer every question a set of the same pages does, over seeded
 });
 
 /**
- * `writtenSpans` as it was with a set of pages, asking it of every page in
- * the range: the reference the page marks are held to.
+ * `writtenSpans` byte by byte, the reference the page marks are held to: a
+ * byte is unsent from a write to its page until a range sends it, and a range
+ * sends each run of unsent bytes it reaches.
  *
  * @param {{ watch: { take: (address: number, length: number) => number[] },
- *     dirty: Set<number> }} tracked
+ *     unsent: Uint8Array }} tracked
  * @param {number} base @param {number} length @param {number} from @param {number} to
  */
-const spansAskingEachPage = (tracked, base, length, from, to)=>{
+const spansByByte = (tracked, base, length, from, to)=>{
     if (to <= from)
     {
         return [];
     }
     for (const page of tracked.watch.take(base + from, to - from))
     {
-        tracked.dirty.add(page);
+        tracked.unsent.fill(1, Math.max(0, page * 4096 - base),
+            Math.min(length, (page + 1) * 4096 - base));
     }
     /** @type {number[]} */
     const spans = [];
-    if (tracked.dirty.size === 0)
+    for (let at = from; at < to; at++)
     {
-        return spans;
-    }
-    const last = (base + to - 1) >>> 12;
-    for (let page = (base + from) >>> 12; page <= last; page++)
-    {
-        if (!tracked.dirty.has(page))
+        if (tracked.unsent[at] === 0)
         {
             continue;
         }
-        let end = page;
-        while (end < last && tracked.dirty.has(end + 1))
+        let end = at;
+        while (end < to && tracked.unsent[end] === 1)
         {
             end++;
         }
-        const lo = Math.max(from, page * 4096 - base);
-        const hi = Math.min(to, (end + 1) * 4096 - base);
-        spans.push(lo, hi);
-        for (let done = page; done <= end; done++)
-        {
-            if (Math.max(0, done * 4096 - base) >= lo
-                && Math.min(length, (done + 1) * 4096 - base) <= hi)
-            {
-                tracked.dirty.delete(done);
-            }
-        }
-        page = end;
+        spans.push(at, end);
+        tracked.unsent.fill(0, at, end);
+        at = end;
     }
     return spans;
 };
+
+/** Whether a page has a byte not sent. @param {Uint8Array} unsent @param {number} base @param {number} page */
+const unsentOn = (unsent, base, page)=>unsent.subarray(Math.max(0, page * 4096 - base),
+    Math.max(0, (page + 1) * 4096 - base)).includes(1);
 
 /**
  * A write watch over a buffer's pages fed the same writes as another: what
@@ -268,7 +260,7 @@ const pagesWatch = (base, length)=>{
     };
 };
 
-test('written spans with page marks are those of a set asked page by page, over seeded draws',
+test('written spans with page marks are the unsent bytes a draw reaches, over seeded draws',
     ()=>{
         for (let seed = 1; seed <= 60; seed++)
         {
@@ -282,8 +274,8 @@ test('written spans with page marks are those of a set asked page by page, over 
             const one = pagesWatch(base, length);
             const two = pagesWatch(base, length);
             const marked = { watch: one.watch, dirty: pageMarksOf(base, length, !dynamic) };
-            const asked = { watch: two.watch, dirty: new Set(dynamic ? []
-                : Array.from({ length: pageCount }, (_, at)=>firstPage + at)) };
+            const asked = { watch: two.watch,
+                unsent: new Uint8Array(length).fill(dynamic ? 0 : 1) };
             for (let step = 0; step < 200; step++)
             {
                 for (let writes = below(4); writes > 0; writes--)
@@ -295,13 +287,13 @@ test('written spans with page marks are those of a set asked page by page, over 
                 const from = below(length);
                 const to = Math.min(length, from + 1 + below(below(3) === 0 ? length : 20000));
                 assert.deepEqual(writtenSpans(marked, base, length, from, to),
-                    spansAskingEachPage(asked, base, length, from, to),
+                    spansByByte(asked, base, length, from, to),
                     `seed ${seed} step ${step}: [${from}, ${to}) of ${length} at ${base}`);
-                assert.equal(marked.dirty.size, asked.dirty.size);
             }
             for (let page = firstPage; page < firstPage + pageCount; page++)
             {
-                assert.equal(marked.dirty.has(page), asked.dirty.has(page));
+                assert.equal(marked.dirty.has(page), unsentOn(asked.unsent, base, page),
+                    `seed ${seed}: page ${page}`);
             }
         }
     });
