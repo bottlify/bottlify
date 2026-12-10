@@ -214,8 +214,13 @@ export function createCommandReader(deps){
         && ram.byteLength >= Math.max(blockAt + SHADOW.SIZE, ringAt + bytes);
     const ramWords = inPlace ? new Int32Array(ram.buffer, ram.byteOffset, ram.byteLength >>> 2)
         : null;
-    /** The place of an address in the block or the ring. @param {number} address */
-    const placeOf = address=>(address >= ring ? ringAt + (address - ring)
+    /**
+     * The place of an address in the block or the ring, by which of the two holds it:
+     * the ring's pages may lie below the block's.
+     *
+     * @param {number} address
+     */
+    const placeOf = address=>(address >= ring && address < ring + bytes ? ringAt + (address - ring)
         : blockAt + (address - block));
     /** @param {number} address */
     const wordAt = address=>(ramWords !== null

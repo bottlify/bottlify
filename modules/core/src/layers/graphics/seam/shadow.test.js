@@ -1484,3 +1484,43 @@ test('a take reads the block and the ring where the frame table puts them in the
     reader.take();
     assert.deepEqual(slots, [7, 8, 9, 10], 'the records where they lie');
 });
+
+// The ring's pages are allocated after the block's, which puts them above it only where the
+// allocator hands out rising addresses: a block above its ring is read at the block's place
+// too, not as if it lay past the ring's.
+test('with the RAM shared, a block that lies above its ring is read at the block\'s own place',
+    ()=>{
+        const memory = new Uint8Array(new SharedArrayBuffer(0x80000));
+        const words = new DataView(memory.buffer);
+        const [ring, block] = [0x2000, 0x40000];
+        // Each placed elsewhere in the RAM, as the frame table may put them.
+        const places = new Map([[block, 0x60000], [ring, 0x10000]]);
+        /** @type {number[]} */
+        const slots = [];
+        const reader = createCommandReader({
+            block, ring,
+            shared: ()=>memory,
+            placedRun: address=>/** @type {number} */ (places.get(address)),
+            guest: portOver(memory),
+            take: records=>{
+                const taken = new Uint32Array(records.buffer, records.byteOffset,
+                    records.byteLength >>> 2);
+                for (let i = 0; i < taken.length; i += 2)
+                {
+                    slots.push(taken[i]);
+                }
+                return taken.length / 2;
+            },
+            refuse: detail=>assert.fail(detail),
+        });
+        for (let at = 0; at < 24; at += 8)
+        {
+            words.setUint32(0x10000 + at + COMMAND.SLOT, 5 + at, true);
+            words.setUint32(0x10000 + at + COMMAND.BYTES, 8, true);
+        }
+        words.setUint32(0x60000 + SHADOW.COMMAND_HEAD, 24, true);
+        assert.equal(reader.queued(), 3);
+        reader.take();
+        assert.deepEqual(slots, [5, 13, 21]);
+        assert.equal(words.getUint32(0x60000 + SHADOW.COMMAND_HEAD, true), 24);
+    });
