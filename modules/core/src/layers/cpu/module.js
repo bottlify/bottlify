@@ -400,7 +400,7 @@ export function createCpuModule(){
              *          awaited: (() => boolean) | null,
              *          trapTimed: ((ms: number) => void) | null,
              *          remoteFigures: Map<number, any>, executorsRefused: string | null,
-             *          executorsLost: string[], lostRemotes: any[],
+             *          executorsLost: string[], executorsUnopened: string[], lostRemotes: any[],
              *          writes: { host: any, clock: ReturnType<typeof createWriteClock> } | null,
              *          learned: { store: any, opened: number } | null,
              *          nudge: ReturnType<typeof startGcNudge> | null, store: any, engine: any }}
@@ -439,6 +439,9 @@ export function createCpuModule(){
                 // and the executors themselves, whose blocks still hold the
                 // thread each ran last.
                 executorsLost: [],
+                // Why each executor that did not open did not: its threads take
+                // turns on the others, and a reading of the cpu says so.
+                executorsUnopened: [],
                 lostRemotes: [],
                 // The store the executors this bundle's threads opened are kept in,
                 // and the most it holds, once read: none in a run that opens them all.
@@ -694,8 +697,9 @@ export function createCpuModule(){
                 }, (/** @type {any} */ error)=>{
                     state.opening.delete(index);
                     state.unopened.add(index);
-                    log.warn('cpu', `executor ${index} did not open:`
-                        + ` ${error?.message ?? error}`);
+                    const why = String(error?.message ?? error);
+                    state.executorsUnopened.push(why);
+                    log.warn('cpu', `executor ${index} did not open: ${why}`);
                 }));
                 return true;
             };
@@ -2102,6 +2106,7 @@ export function createCpuModule(){
                 metrics: {
                     executorsRefused: instance.executorsRefused,
                     executorsLost: instance.executorsLost,
+                    executorsUnopened: instance.executorsUnopened,
                     // The executors asked for and not open yet, by index: a worker
                     // takes some tens of milliseconds to open, and more on a busy
                     // machine, so one asked for at a run's start may still be
