@@ -34,6 +34,7 @@
 
 import { RingClosed, createRingMemory, openRing, ringBytes } from '@bottlify/cellar';
 import { createWriter } from './wire.js';
+import { nextTurn } from '../../../system/turn.js';
 
 export { createRingMemory };
 
@@ -77,43 +78,6 @@ const HEAD = 16;
 const SLACK = HEAD + 4;
 /** The least room a writer asks for in place; a batch that finds no more goes on in its own buffer. */
 const LEAST_ROOM = 4 << 10;
-
-/**
- * A turn of the thread's event loop, for what waits for one: its other
- * tasks -- the GPU's answers, a frame to hand on -- run before it ends.
- * `scheduler.yield` where there is one; a message to the thread itself
- * elsewhere, over one channel made when first asked for, which keeps a Node
- * process alive only while a turn is waited for.
- *
- * @type {() => Promise<unknown>}
- */
-const nextTask = typeof (/** @type {any} */ (globalThis).scheduler?.yield) === 'function'
-    ? ()=>/** @type {any} */ (globalThis).scheduler.yield()
-    : (()=>{
-        /** @type {(() => void)[]} */
-        const waiting = [];
-        /** @type {MessageChannel | null} */
-        let channel = null;
-        return ()=>new Promise(resolve=>{
-            if (!channel)
-            {
-                channel = new MessageChannel();
-                const listening = /** @type {any} */ (channel.port1);
-                listening.onmessage = ()=>{
-                    waiting.shift()?.();
-                    // Node keeps a process alive for a port listened to: only
-                    // while a turn is waited for.
-                    if (waiting.length === 0)
-                    {
-                        listening.unref?.();
-                    }
-                };
-            }
-            /** @type {any} */ (channel.port1).ref?.();
-            waiting.push(()=>resolve(undefined));
-            channel.port2.postMessage(0);
-        });
-    })();
 
 /**
  * Where the body of the record whose room the ring gave at `room` begins.
@@ -550,7 +514,7 @@ export function openRingIn(memory, take){
                 {
                     if (!held && ring.held() > 0)
                     {
-                        await nextTask();
+                        await nextTurn(ring.bell);
                     }
                     continue;
                 }

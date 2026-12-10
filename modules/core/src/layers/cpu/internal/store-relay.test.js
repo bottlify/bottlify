@@ -4,11 +4,41 @@
  * See LICENSE for details
  */
 
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { KEPT_OPTIONS, KEPT_SPACE, STORE_SPACE, answerStoreAsks, storeClient }
     from './store-relay.js';
 import { testCache } from '../../cache/testing.fixture.js';
+import { createLinkMemory, openLink } from '@bottlify/cellar';
+
+/** The links opened here, closed once the tests end: a link served keeps node alive. */
+const links = /** @type {import('@bottlify/cellar').Link[]} */ ([]);
+after(()=>links.forEach(link=>link.close()));
+
+/**
+ * An executor's link to its process on this thread, both sides served: the
+ * process's answers the store's handlers, and `crossed` keeps what each `get`
+ * answered.
+ *
+ * @param {ReturnType<typeof answerStoreAsks>} answerer
+ */
+function linked(answerer){
+    /** @type {any[]} */
+    const crossed = [];
+    const memory = createLinkMemory();
+    const process = openLink(memory.a, { store: { ...answerer.handlers,
+        get: async(/** @type {string} */ key, /** @type {boolean} */ fixed)=>{
+            const got = await answerer.handlers.get(key, fixed);
+            crossed.push(got);
+            return got;
+        } } });
+    const executor = openLink(memory.b, {});
+    links.push(process, executor);
+    process.serve().catch(()=>{});
+    executor.serve().catch(()=>{});
+    const client = storeClient((method, args)=>executor.call('store', method, args));
+    return { client, crossed };
+}
 
 /** A store holding `records`, counting its lookups. @param {Record<string, Uint8Array>} records */
 function countedStore(records){
@@ -32,34 +62,20 @@ function countedStore(records){
 }
 
 /**
- * A process and `count` executors on one thread: each executor's messages go
- * to the process's answerer for it, and back; what crossed back is kept.
+ * A process and `count` executors on one thread, each over a link of its own.
  *
  * @param {import('../engine.js').TranslationStore} store @param {number} count
  * @param {Awaited<ReturnType<typeof testCache>> | null} made
  */
 function wired(store, count, made){
     return Array.from({ length: count }, ()=>{
-        /** @type {any[]} */
-        const crossed = [];
-        /** @type {ReturnType<typeof storeClient>} */
-        let client;
-        /** @type {(message: any) => void} */
-        let tell = ()=>{};
         // The keeper's memory and root, as the run's `join` hands them a thread.
         const keeper = /** @type {any} */ (made?.keeper);
-        const joined = made === null ? null
-            : { shared: keeper.shared };
         const answerer = answerStoreAsks({ store,
             space: made === null ? undefined : made.space(STORE_SPACE),
-            post: message=>{
-                crossed.push(message);
-                tell(message);
-            },
             failed: detail=>assert.fail(detail) });
-        client = storeClient(message=>answerer.answer(message));
-        tell = message=>client.take(message);
-        client.join(joined);
+        const { client, crossed } = linked(answerer);
+        client.join(made === null ? null : { shared: keeper.shared });
         return { client, answerer, crossed };
     });
 }
@@ -85,9 +101,7 @@ test('a batch module two executors read in place is laid once in the run\'s cach
     assert.deepEqual(one, { length: MODULE.length, shared: true }, 'read in the run\'s cache');
     assert.deepEqual(two, one);
     assert.deepEqual(asked, ['m/1'], 'the store read once, for the first executor');
-    const sent = first.crossed.filter(message=>message.bytes);
-    assert.equal(sent.length, 0, 'no bytes crossed to an executor');
-    assert.deepEqual(first.crossed.map(message=>message.cached), [true]);
+    assert.deepEqual(first.crossed, [true], 'laid, no bytes crossed to an executor');
     assert.deepEqual(second.crossed, [], 'the second executor did not ask the process');
     assert.equal(second.client.counts.cacheHits, 1);
     assert.equal(first.answerer.counts.cachedBytes, MODULE.length);
@@ -126,7 +140,7 @@ test('without the run\'s cache, a module read in place crosses to each executor 
         assert.deepEqual(await second.client.store.withRecord?.('m/1', record=>[...record]),
             [...MODULE]);
         assert.deepEqual(asked, ['m/1', 'm/1']);
-        assert.equal(first.crossed[0].bytes.length, MODULE.length);
+        assert.equal(first.crossed[0].length, MODULE.length);
     });
 
 test('a module the cache has no room for crosses, and a record the store has not is a miss',
@@ -136,7 +150,7 @@ test('a module the cache has no room for crosses, and a record the store has not
         const [first] = wired(store, 1, made);
         assert.deepEqual(await first.client.store.withRecord?.('m/1', looked),
             { length: MODULE.length, shared: false });
-        assert.equal(first.crossed[0].cached, undefined);
+        assert.ok(first.crossed[0] instanceof Uint8Array, 'its bytes crossed');
         assert.equal(first.client.counts.copied, 1);
         assert.equal(await first.client.store.withRecord?.('m/2', looked), null);
     });
@@ -145,33 +159,50 @@ test('a relay that lays records for its executors over a store or a space that c
     + 'them is refused as it is made, not left to copy', async()=>{
     const made = await testCache();
     const space = made.space(STORE_SPACE);
-    const post = ()=>{};
     const failed = ()=>{};
     /** @type {import('../engine.js').TranslationStore} */
     const copying = { get: async()=>null, put: async()=>{} };
-    assert.throws(()=>answerStoreAsks({ store: copying, space, post, failed }), /layRecord/);
+    assert.throws(()=>answerStoreAsks({ store: copying, space, failed }), /layRecord/);
     const { store } = countedStore({});
     const { fill, ...unfilled } = space;
     void fill;
-    assert.throws(()=>answerStoreAsks({ store, space: /** @type {any} */ (unfilled), post,
-        failed }), /fill/);
+    assert.throws(()=>answerStoreAsks({ store, space: /** @type {any} */ (unfilled), failed }),
+        /fill/);
     // Without the run's cache there is nothing to lay.
-    answerStoreAsks({ store: copying, post, failed });
+    answerStoreAsks({ store: copying, failed });
 });
 
-test('a put and an addition hand their buffer across, the whole of one; a part of one is copied',
-    ()=>{
-        /** @type {[any, any[] | undefined][]} */
-        const sent = [];
-        const { store } = storeClient((message, transfer)=>sent.push([message, transfer]));
-        const record = new Uint8Array([1, 2, 3]);
-        const blocks = new Uint8Array([4, 5]);
-        const part = new Uint8Array(8).subarray(2, 4);
-        store.put('r/1', record);
-        store.append?.('blocks', blocks);
-        store.append?.('blocks', part);
-        assert.deepEqual(sent.map(([, transfer])=>transfer),
-            [[record.buffer], [blocks.buffer], []]);
+test('a put, an addition, a touch and a function kept reach the process across the link',
+    async()=>{
+        /** @type {any[]} */
+        const reached = [];
+        const answerer = answerStoreAsks({ failed: detail=>assert.fail(detail),
+            kept: entries=>reached.push(['keep', entries]),
+            store: { get: async()=>null,
+                put: async(key, bytes, options)=>{
+                    reached.push(['put', key, [...bytes], options]);
+                },
+                append: async(key, bytes)=>{
+                    reached.push(['append', key, [...bytes]]);
+                },
+                touch: key=>{
+                    reached.push(['touch', key]);
+                } } });
+        const made = await testCache();
+        const { client } = linked(answerer);
+        client.join({ shared: /** @type {any} */ (made.keeper).shared });
+        client.store.put('r/1', Uint8Array.of(1, 2, 3), { needs: 'sse2' });
+        client.store.append?.('blocks', new Uint8Array(8).subarray(2, 4).fill(5));
+        client.store.touch?.('r/1');
+        client.kept()?.space.put('f1', Uint8Array.of(9));
+        for (let turn = 0; turn < 50 && reached.length < 4; turn++)
+        {
+            await new Promise(resolve=>setTimeout(resolve, 1));
+        }
+        assert.deepEqual(reached.map(one=>one.length === 2 && one[0] === 'keep'
+            ? ['keep', one[1].map((/** @type {any} */ entry)=>[entry.name, [...entry.bytes]])]
+            : one), [['put', 'r/1', [1, 2, 3], { needs: 'sse2' }], ['append', 'blocks', [5, 5]],
+            ['touch', 'r/1'], ['keep', [['f1', [9]]]]]);
     });
 
 test('the translator\'s functions stay in the run\'s cache however long idle; others go', async()=>{
@@ -191,7 +222,9 @@ test('an executor reads the functions the run kept in place, and sends each it k
     const keeper = /** @type {any} */ (made.keeper);
     /** @type {any[]} */
     const sent = [];
-    const client = storeClient((message, transfer)=>sent.push({ message, transfer }));
+    const client = storeClient(async(method, args)=>{
+        sent.push({ method, args });
+    });
     assert.equal(client.kept(), null, 'none before the executor is joined');
     client.join({ shared: keeper.shared });
     const kept = /** @type {import('../engine.js').KeptStore} */ (client.kept());
@@ -200,21 +233,17 @@ test('an executor reads the functions the run kept in place, and sends each it k
     assert.deepEqual(kept.space.with('f1', body=>[...body]), [1, 2, 3], 'read in place');
     const bytes = Uint8Array.of(9, 9);
     assert.equal(kept.space.put('f2', bytes), true);
-    assert.deepEqual(sent.map(one=>one.message), [{ type: 'kept',
-        entries: [{ name: 'f2', bytes }] }], 'sent to the process, not put here');
-    assert.deepEqual(sent[0].transfer, [bytes.buffer], 'its buffer handed over');
+    assert.deepEqual(sent, [{ method: 'keep', args: ['f2', bytes] }],
+        'sent to the process, not put here');
     // A worker joined through the executor is handed the cache the executor was.
     const joined = /** @type {any} */ (kept.join?.());
     assert.ok(joined.shared.memory instanceof WebAssembly.Memory);
-    assert.equal(client.take({ type: 'cache', message: {} }), false, 'no message from the cache');
 });
 
 test('a record the store did not write or read is said, and a read that failed is answered as none',
     async()=>{
         /** @type {string[]} */
         const said = [];
-        /** @type {any[]} */
-        const crossed = [];
         const answerer = answerStoreAsks({
             store: {
                 get: async()=>{
@@ -224,29 +253,22 @@ test('a record the store did not write or read is said, and a read that failed i
                     throw new Error('no room');
                 },
             },
-            post: message=>crossed.push(message),
             failed: detail=>said.push(detail),
         });
-        answerer.answer({ method: 'put', key: 'k1', bytes: Uint8Array.of(1) });
-        answerer.answer({ id: 7, method: 'get', key: 'k2' });
+        answerer.handlers.put('k1', Uint8Array.of(1));
+        assert.equal(await answerer.handlers.get('k2', false), null);
         await new Promise(resolve=>setTimeout(resolve, 0));
         assert.deepEqual(said, ['the translation store did not write k1: no room',
             'the translation store could not read k2: the file is gone']);
-        assert.deepEqual(crossed, [{ type: 'store', id: 7, bytes: null }]);
     });
 
 test('a record asked to be read in place of a relay with no cache to lay it in is said, '
     + 'and answered as none', async()=>{
     /** @type {string[]} */
     const said = [];
-    /** @type {any[]} */
-    const crossed = [];
     const { store } = countedStore({ 'm/1': MODULE });
-    const answerer = answerStoreAsks({ store, post: message=>crossed.push(message),
-        failed: detail=>said.push(detail) });
-    answerer.answer({ id: 3, method: 'get', key: 'm/1', fixed: true });
-    await new Promise(resolve=>setTimeout(resolve, 0));
+    const answerer = answerStoreAsks({ store, failed: detail=>said.push(detail) });
+    assert.equal(await answerer.handlers.get('m/1', true), null);
     assert.equal(said.length, 1);
     assert.match(said[0], /could not read m\/1/);
-    assert.deepEqual(crossed, [{ type: 'store', id: 3, bytes: null }]);
 });

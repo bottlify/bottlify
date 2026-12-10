@@ -17,12 +17,10 @@
  * the cursor stay where they are.
  *
  * Messages to the worker:
- *   { type: 'shown', at, serial }    the program's thread has shown the frame `serial`;
- *                                    the next goes when the one sent last has. `at`
- *                                    when it said so, on the clock both read (`sharedNow`)
- *   { type: 'showing', word }        an Int32Array over shared memory where the program's
- *                                    thread writes the `serial` of each frame it shows,
- *                                    before it answers `shown`: read at each present
+ *   { type: 'showing', buffer, at }  where the program's thread says which frame it
+ *                                    took last (`shown.js`): the next goes once the one
+ *                                    sent last was, read at each present and waited on
+ *                                    while a frame is in flight
  *   { type: 'open', frames, capture } `frames` 'bitmap' sends each presented
  *                                    frame back as a picture, 'pixels' as its
  *                                    bytes read back, 'count' says only that
@@ -99,6 +97,7 @@ import { trackDevice } from '../webgpu/ledger.js';
 import { createCapture } from './capture.js';
 import { SAID_STRINGS, createReceiver, sharedNow } from './channel.js';
 import { KIND, openRingOut } from './ring.js';
+import { openShown } from './shown.js';
 import { createBorrower, placeOf } from './lending.js';
 import { playedDirect3D } from './direct3d.js';
 import { QUERY, storeCount as storeCountIn } from '../seam/block.js';
@@ -323,23 +322,23 @@ export function serveGraphics(scope, deps){
     /** The frames sent so far: each goes with its number, which its showing answers with. */
     let sent = 0;
     /**
-     * Where the thread that shows the frames writes the number of the last
-     * one it showed, when it shares memory with this worker (`showing`).
-     * Its answer is a message, which waits behind every batch that came
-     * before it: a worker playing a heavy scene read it 5.5 ms late on
-     * average and replaced a third of its frames meanwhile. A present reads
-     * the word instead and sends at once when the frame before was shown.
+     * Where the thread that shows the frames says the last one it took
+     * (`showing`). A present reads it and sends at once when the frame before
+     * was shown; a message answer waited behind every batch before it, 5.5 ms
+     * late on average on a heavy scene.
      *
-     * @type {Int32Array | null}
+     * @type {import('./shown.js').Shown | null}
      */
-    let shownWord = null;
+    let shownBy = null;
+    /** Whether a wait on its bell is out. */
+    let watching = false;
     /** Frames presented that a newer one replaced before they were sent. */
     let dropped = 0;
     /**
-     * The `shown` answers and how long each took to come back: one frame
-     * goes at a time, so the way there, the showing and this way back
-     * together bound the frames shown a second, however many are drawn.
-     * `early` counts the frames the shared word let go before their answer.
+     * The frames seen shown by the wait on the bell and how long each took to
+     * be said shown: one frame goes at a time, so the way there, the showing
+     * and this way back together bound the frames shown a second, however
+     * many are drawn. `early` counts the frames a present let go first.
      */
     const back = { count: 0, ms: 0, maxMs: 0, early: 0 };
     /** @param {Slot} surface @param {number} serial */
@@ -349,8 +348,43 @@ export function serveGraphics(scope, deps){
             back: { count: back.count, ms: Math.round(back.ms * 100) / 100,
                 maxMs: Math.round(back.maxMs * 100) / 100, early: back.early } };
     };
-    /** Whether the frame sent last has been shown, as the shared word says. */
-    const shownAlready = ()=>shownWord !== null && ((Atomics.load(shownWord, 0) - sent) | 0) >= 0;
+    /** Whether the frame sent last has been shown. */
+    const shownAlready = ()=>shownBy !== null && ((shownBy.serial() - sent) | 0) >= 0;
+
+    /**
+     * Waits on the showing thread's bell while a frame is in flight, and sends
+     * the newest presented meanwhile once it was shown.
+     */
+    const watchShown = async()=>{
+        if (watching)
+        {
+            return;
+        }
+        watching = true;
+        try
+        {
+            for (let by = shownBy; sending && by !== null; by = shownBy)
+            {
+                const seen = by.bell.seen();
+                if (shownAlready())
+                {
+                    const took = Math.max(0, sharedNow() - by.time());
+                    back.count++;
+                    back.ms += took;
+                    back.maxMs = Math.max(back.maxMs, took);
+                    letGoHeld();
+                    sending = false;
+                    opened?.then(({ device })=>send(device), ()=>{});
+                    break;
+                }
+                await by.bell.waitAsync(seen);
+            }
+        }
+        finally
+        {
+            watching = false;
+        }
+    };
 
     /**
      * A presented frame, kept to be sent back: at once when the frame before
@@ -438,6 +472,7 @@ export function serveGraphics(scope, deps){
         sending = true;
         sent = (sent + 1) | 0;
         const serial = sent;
+        watchShown();
         if (frames === 'pixels')
         {
             readPixels(device, { surface, frameIndex: surface.frameIndex, serial });
@@ -1036,27 +1071,14 @@ export function serveGraphics(scope, deps){
                 frames = data.frames;
                 break;
             case 'showing':
-                shownWord = data.word instanceof Int32Array ? data.word : null;
+            {
+                // A wait on the bell before goes on with this one.
+                const before = shownBy;
+                shownBy = openShown(data.buffer, data.at);
+                before?.bell.ring();
+                watchShown();
                 break;
-            case 'shown':
-                if (typeof data.at === 'number')
-                {
-                    const took = Math.max(0, sharedNow() - data.at);
-                    back.count++;
-                    back.ms += took;
-                    back.maxMs = Math.max(back.maxMs, took);
-                }
-                // The answer for a frame before the one sent last: the shared
-                // word let that one go already, and the one in flight is not
-                // shown yet.
-                if (typeof data.serial === 'number' && data.serial !== sent)
-                {
-                    break;
-                }
-                letGoHeld();
-                sending = false;
-                opened?.then(({ device })=>send(device), ()=>{});
-                break;
+            }
             case 'root':
                 takeRoot(data, ownEnds, ownRoots);
                 break;
@@ -1231,6 +1253,12 @@ export function serveGraphics(scope, deps){
         }
     };
     return {
+        /** Lets go of the showing thread's bell: a wait on it holds a node thread alive. */
+        close(){
+            const before = shownBy;
+            shownBy = null;
+            before?.bell.ring();
+        },
         /** The roots open now, over every way in. */
         roots: ()=>rootsOpen,
         /** What the backend's scratches hold in the run's cache. */

@@ -12,6 +12,7 @@ import { deviceRooms, roomy } from '../../cache/testing.fixture.js';
 const roomyHold = roomy.api.space('worker-rooms').hold;
 import { serveGraphics } from './worker.js';
 import { createSender, sharedNow } from './channel.js';
+import { SHOWN_BYTES, openShown } from './shown.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory, placeRing } from './ring.js';
 import { recordedDirect3D } from './direct3d.js';
 import { D3DISSUE, D3DQUERYTYPE, createDirect3D9 } from '../d3d9/device.js';
@@ -122,6 +123,19 @@ const settle = async(turns = 20)=>{
     }
 };
 
+/**
+ * Where a showing thread says which frame it took, handed to the worker as the
+ * program's thread hands it (`shown.js`): `take` says frame `serial` taken.
+ *
+ * @param {any} scope
+ */
+const showingTo = scope=>{
+    const buffer = new SharedArrayBuffer(SHOWN_BYTES);
+    const shown = openShown(buffer, 0, true);
+    scope.onmessage({ data: { type: 'showing', buffer, at: 0 } });
+    return (/** @type {number} */ serial, at = sharedNow())=>shown.show(serial, at);
+};
+
 test('a root whose rings were placed in the run\'s memory gives them back when it ends', async()=>{
     const { run, borrowing } = await lendingOver();
     /** @type {any} */
@@ -155,7 +169,7 @@ test('the worker sends one frame at a time, the newest, and counts those replace
         /** @type {any} */
         const scope = { postMessage: (/** @type {any} */ message)=>posted.push(message),
             onmessage: null };
-        serveGraphics(scope, { hold: roomyHold, run: joined,
+        const served = serveGraphics(scope, { hold: roomyHold, run: joined,
             gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
                 requestDevice: async()=>gpu.device }) },
             canvas: (width, height)=>Object.assign(gpu.canvas, { width, height,
@@ -163,6 +177,7 @@ test('the worker sends one frame at a time, the newest, and counts those replace
         });
         scope.onmessage({ data: { type: 'open', frames: 'bitmap' } });
         await settle();
+        const take = showingTo(scope);
         const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
         const d3d = recordedDirect3D(createDirect3D9, recording(), sender);
         /** @type {{ device?: any }} */
@@ -187,22 +202,23 @@ test('the worker sends one frame at a time, the newest, and counts those replace
             assert.equal(first.serial, 1, 'numbered, for its answer to name');
             assert.equal(typeof first.sentAt, 'number', 'it says when it went');
             assert.ok(first.waitedMs >= 0 && first.waitedMs <= sharedNow() - first.sentAt + 1e3);
-            assert.deepEqual(first.back, { count: 0, ms: 0, maxMs: 0, early: 0 }, 'no answer yet');
-            scope.onmessage({ data: { type: 'shown', at: sharedNow() - 5 } });
+            assert.deepEqual(first.back, { count: 0, ms: 0, maxMs: 0, early: 0 }, 'none taken yet');
+            take(first.serial, sharedNow() - 5);
             await settle();
             assert.equal(frames().length, 2, 'the next once it was');
             assert.equal(frames()[1].frameIndex > frames()[0].frameIndex + 1, true,
                 'the newest of those presented meanwhile');
             assert.equal(frames()[1].dropped, 1, 'the one it replaced counted');
-            assert.equal(frames()[1].back.count, 1, 'the answer timed on its way back');
+            assert.equal(frames()[1].back.count, 1, 'the taking timed on its way back');
             assert.ok(frames()[1].back.ms >= 5 && frames()[1].back.maxMs === frames()[1].back.ms);
-            scope.onmessage({ data: { type: 'shown' } });
+            take(frames()[1].serial);
             await settle();
             assert.equal(frames().length, 2, 'and nothing more until another is presented');
         }
         finally
         {
             sender.close();
+            served.close();
         }
     });
 
@@ -218,7 +234,7 @@ async function presentingWorker(){
     /** @type {any} */
     const scope = { postMessage: (/** @type {any} */ message)=>posted.push(message),
         onmessage: null };
-    serveGraphics(scope, { hold: roomyHold, run: joined,
+    const served = serveGraphics(scope, { hold: roomyHold, run: joined,
         gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
             requestDevice: async()=>gpu.device }) },
         canvas: (width, height)=>Object.assign(gpu.canvas, { width, height,
@@ -226,6 +242,7 @@ async function presentingWorker(){
     });
     scope.onmessage({ data: { type: 'open', frames: 'bitmap' } });
     await settle();
+    const take = showingTo(scope);
     const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
     const d3d = recordedDirect3D(createDirect3D9, recording(), sender);
     /** @type {{ device?: any }} */
@@ -236,6 +253,7 @@ async function presentingWorker(){
     let drawn = 0;
     return {
         scope,
+        take,
         frames: ()=>posted.filter(message=>message.type === 'frame'),
         present: async()=>{
             out.device.BeginScene();
@@ -247,37 +265,31 @@ async function presentingWorker(){
         },
         close: ()=>{
             sender.close();
+            served.close();
         },
     };
 }
 
-test('a frame the shared word says was shown lets the next go at its present, not at its answer',
+test('a frame said taken lets the newest presented meanwhile go, at once and with no present',
     async()=>{
-        // The answer is a message, which waits on a busy worker behind every
-        // batch that came before it; the word is read at the present.
         const worker = await presentingWorker();
-        const word = new Int32Array(new SharedArrayBuffer(4));
-        worker.scope.onmessage({ data: { type: 'showing', word } });
         try
         {
             await worker.present();
             await worker.present();
-            assert.equal(worker.frames().length, 1, 'none while the word says it is unshown');
-            Atomics.store(word, 0, 1);
-            await worker.present();
-            assert.equal(worker.frames().length, 2, 'at the present after the word said it was');
+            assert.equal(worker.frames().length, 1, 'none while the one sent is not taken');
+            worker.take(1);
+            await settle();
+            assert.equal(worker.frames().length, 2, 'the bell lets the next go');
             const second = worker.frames()[1];
             assert.equal(second.serial, 2);
-            assert.equal(second.dropped, 1, 'the newest went, the one it replaced counted');
-            assert.equal(second.back.early, 1, 'and said to have gone before its answer');
-            worker.scope.onmessage({ data: { type: 'shown', at: sharedNow(), serial: 1 } });
-            await settle();
+            assert.equal(second.dropped, 0, 'the one presented meanwhile');
+            assert.equal(second.back.count, 1, 'its taking timed');
             await worker.present();
-            assert.equal(worker.frames().length, 2,
-                'the first one\'s answer, come late, lets nothing go while the second is unshown');
-            worker.scope.onmessage({ data: { type: 'shown', at: sharedNow(), serial: 2 } });
-            await settle();
-            assert.equal(worker.frames().length, 3, 'the second one\'s answer does');
+            assert.equal(worker.frames().length, 2, 'none while the second is not taken');
+            worker.take(2);
+            await worker.present();
+            assert.equal(worker.frames().length, 3, 'a present after the taking sends its own');
         }
         finally
         {
@@ -285,84 +297,65 @@ test('a frame the shared word says was shown lets the next go at its present, no
         }
     });
 
-test('frames go one at a time with the shared word as with answers alone, and at once when shown',
-    async()=>{
-        // The second way a frame learns it may go, beside the answer: seeded
-        // schedules of presents, of the showing thread taking a frame (and
-        // writing the word) and of its answers arriving, down both. Neither
-        // may send a frame while the one before is unshown; with the word, a
-        // present that finds every frame sent shown sends its own at once.
-        /** @param {number} seed */
-        const seeded = seed=>{
-            let state = seed;
-            /** @param {number} n */
-            return n=>{
-                state ^= state << 13;
-                state ^= state >>> 17;
-                state ^= state << 5;
-                return (state >>> 0) % n;
-            };
+test('frames go one at a time, each as soon as the one before was taken', async()=>{
+    // Seeded schedules of presents and of the showing thread taking the frame
+    // in flight: no frame goes while the one before is untaken, and a frame
+    // presented meanwhile goes once it is.
+    /** @param {number} seed */
+    const seeded = seed=>{
+        let state = seed;
+        /** @param {number} n */
+        return n=>{
+            state ^= state << 13;
+            state ^= state >>> 17;
+            state ^= state << 5;
+            return (state >>> 0) % n;
         };
-        for (const seed of [1, 2, 3, 4, 5, 6, 7, 8])
+    };
+    for (const seed of [1, 2, 3, 4, 5, 6, 7, 8])
+    {
+        const below = seeded(seed);
+        const worker = await presentingWorker();
+        /** The serial of the last frame the showing thread took. */
+        let taken = 0;
+        /** Whether a frame was presented since the last one sent. */
+        let fresh = false;
+        try
         {
-            for (const shared of [false, true])
+            for (let step = 0; step < 40; step++)
             {
-                const below = seeded(seed);
-                const worker = await presentingWorker();
-                const word = shared ? new Int32Array(new SharedArrayBuffer(4)) : null;
-                if (word)
+                const sentBefore = worker.frames().length;
+                if (below(2) === 0)
                 {
-                    worker.scope.onmessage({ data: { type: 'showing', word } });
-                }
-                /** The serial of the last frame the showing thread took. */
-                let shown = 0;
-                /** @type {number[]} */
-                const answers = [];
-                const where = `seed ${seed}, ${shared ? 'with' : 'without'} the word`;
-                try
-                {
-                    for (let step = 0; step < 40; step++)
+                    await worker.present();
+                    fresh = worker.frames().length === sentBefore;
+                    if (taken === sentBefore)
                     {
-                        const choice = below(3);
-                        const sentBefore = worker.frames().length;
-                        if (choice === 0)
-                        {
-                            await worker.present();
-                            if (word && shown === sentBefore)
-                            {
-                                assert.equal(worker.frames().length, sentBefore + 1,
-                                    `${where}, step ${step}: a present after the word said the last`
-                                    + ' frame was shown sends its own');
-                            }
-                        }
-                        else if (choice === 1 && shown < sentBefore)
-                        {
-                            shown = worker.frames()[shown].serial;
-                            if (word)
-                            {
-                                Atomics.store(word, 0, shown);
-                            }
-                            answers.push(shown);
-                        }
-                        else if (choice === 2 && answers.length > 0)
-                        {
-                            worker.scope.onmessage({ data: { type: 'shown', at: sharedNow(),
-                                serial: answers.shift() } });
-                            await settle();
-                        }
-                        const sent = worker.frames();
-                        assert.ok(sent.length <= shown + 1,
-                            `${where}, step ${step}: a frame went before the last was shown`);
-                        sent.forEach((frame, index)=>assert.equal(frame.serial, index + 1, where));
+                        assert.equal(worker.frames().length, sentBefore + 1,
+                            `seed ${seed}, step ${step}: a present with every frame taken sends`);
                     }
                 }
-                finally
+                else if (taken < sentBefore)
                 {
-                    worker.close();
+                    taken = worker.frames()[taken].serial;
+                    worker.take(taken);
+                    await settle();
+                    assert.equal(worker.frames().length, sentBefore + (fresh ? 1 : 0),
+                        `seed ${seed}, step ${step}: the frame waiting goes once it is taken`);
+                    fresh = false;
                 }
+                const sent = worker.frames();
+                assert.ok(sent.length <= taken + 1,
+                    `seed ${seed}, step ${step}: a frame went before the last was taken`);
+                sent.forEach((frame, index)=>assert.equal(frame.serial, index + 1));
             }
         }
-    });
+        finally
+        {
+            worker.close();
+        }
+    }
+});
 
 test('counting, the worker says every frame presented, without its picture', async()=>{
     // A run on a device that draws nothing measures the engine alone; its
@@ -512,7 +505,7 @@ test('told to, the worker sends its frames as bytes from then on', async()=>{
     /** @type {any} */
     const scope = { postMessage: (/** @type {any} */ message)=>posted.push(message),
         onmessage: null };
-    serveGraphics(scope, { hold: roomyHold, run: joined,
+    const served = serveGraphics(scope, { hold: roomyHold, run: joined,
         gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
             requestDevice: async()=>gpu.device }) },
         canvas: (width, height)=>Object.assign(gpu.canvas, { width, height,
@@ -520,6 +513,7 @@ test('told to, the worker sends its frames as bytes from then on', async()=>{
     });
     scope.onmessage({ data: { type: 'open', frames: 'bitmap' } });
     await settle();
+    const take = showingTo(scope);
     const keeper = await lentKeeper(scope);
     const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {} });
     const d3d = recordedDirect3D(createDirect3D9, recording(), sender);
@@ -541,21 +535,22 @@ test('told to, the worker sends its frames as bytes from then on', async()=>{
         await draw(0xff000001);
         assert.ok(frames()[0].bitmap, 'a picture first');
         scope.onmessage({ data: { type: 'frames', frames: 'pixels' } });
-        scope.onmessage({ data: { type: 'shown' } });
+        take(frames()[0].serial);
         await draw(0xff000002);
         assert.equal(frames().length, 2);
         assert.equal(frames()[1].bitmap, undefined);
         assert.ok(frames()[1].pixels instanceof Uint8Array, 'then bytes');
         assert.equal(frames()[1].width, 8);
-        // Read before its answer: shown, its memory is the next frame's.
+        // Read before it is said taken: taken, its memory is the next frame's.
         const second = frames()[1].pixels[0];
-        scope.onmessage({ data: { type: 'shown' } });
+        take(frames()[1].serial);
         await draw(0xff000003);
         assert.equal(frames().length, 3);
         assert.deepEqual([second, frames()[2].pixels[0]], [2, 3], 'each frame its own picture');
         assert.equal((await keeper.under()).bodies, 1, 'the frame in flight held');
-        scope.onmessage({ data: { type: 'shown', serial: frames()[2].serial } });
-        assert.equal((await keeper.under()).bodies, 0, 'answered, their memory let go of');
+        take(frames()[2].serial);
+        await settle();
+        assert.equal((await keeper.under()).bodies, 0, 'taken, their memory let go of');
         const readBacks = gpu.of('createBuffer').filter((/** @type {any} */ call)=>
             (call.descriptor.usage & 1) !== 0);
         assert.equal(readBacks.length, 1, 'frames of one size read back through one buffer');
@@ -563,6 +558,7 @@ test('told to, the worker sends its frames as bytes from then on', async()=>{
     finally
     {
         sender.close();
+        served.close();
         await keeper.close();
     }
 });
@@ -760,7 +756,7 @@ test('each process\'s frames keep a slot of their own, say whose they are, and a
         /** @type {any} */
         const scope = { postMessage: (/** @type {any} */ message)=>posted.push(message),
             onmessage: null };
-        serveGraphics(scope, { hold: roomyHold, run: joined,
+        const served = serveGraphics(scope, { hold: roomyHold, run: joined,
             gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
                 requestDevice: async()=>gpu.device }) },
             canvas: (width, height)=>Object.assign(gpu.canvas, { width, height,
@@ -768,6 +764,7 @@ test('each process\'s frames keep a slot of their own, say whose they are, and a
         });
         scope.onmessage({ data: { type: 'open', frames: 'bitmap' } });
         await settle();
+        const take = showingTo(scope);
         /** @type {ReturnType<typeof createSender>[]} */
         const senders = [];
         /** @param {number} source @param {number} size */
@@ -802,12 +799,12 @@ test('each process\'s frames keep a slot of their own, say whose they are, and a
             await draw(first);
             assert.deepEqual(frames().map(frame=>frame.source), [0x100],
                 'one in flight, whoever presents');
-            scope.onmessage({ data: { type: 'shown' } });
+            take(frames()[0].serial);
             await settle();
             assert.equal(frames()[1].source, 0x200,
                 'the other process\'s next, though the first presented since');
             assert.equal(frames()[1].bitmap.width, 16, 'from its own slot');
-            scope.onmessage({ data: { type: 'shown' } });
+            take(frames()[1].serial);
             await settle();
             assert.equal(frames()[2].source, 0x100, 'then the first\'s newest');
             assert.equal(frames()[2].dropped, 1, 'the one of its own it replaced counted');
@@ -818,6 +815,7 @@ test('each process\'s frames keep a slot of their own, say whose they are, and a
             {
                 sender.close();
             }
+            served.close();
         }
     });
 

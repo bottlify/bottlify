@@ -59,7 +59,9 @@ import { createCallRepeats } from './call-repeats.js';
 import { withConcurrency } from './concurrency.js';
 import { SHARED_MODULE_BYTES, withHeldModules } from './layers/cpu/internal/store-link.js';
 import { runSharedCharge } from './layers/cpu/internal/cork-host.js';
-import { createMemory, openAccount } from '@bottlify/cellar';
+import { createDoorbell, createMemory, doorbellBytes, openAccount, openDoorbell }
+    from '@bottlify/cellar';
+import { nextTurn } from './system/turn.js';
 import { PROGRAMS_LIBRARY, WINDOWS_DIRECTORY } from './layers/win32/programs/table.js';
 import { RUN_ONCE_ROUTINE } from './layers/win32/programs/functions.js';
 import { frameworkNeeded } from './layers/win32/mscoree/need.js';
@@ -133,92 +135,6 @@ const hashText = (hash, text)=>fnv1aWord(text.length, fnv1aString(text, hash));
  * the next run and quit as the copy.
  */
 export const runProcessId = ()=>0x400 + 8 * Math.floor(Math.random() * ((0x2000 - 0x400) / 8));
-
-/**
- * A yield to the macrotask queue, so everything the host has queued gets a turn.
- *
- * Everything means the host's timers too, which is why Node yields through
- * `setImmediate` and not through a port. Node hands a port's messages over at
- * least a thousand at a time in one pass of its event loop, running the
- * microtasks after each, and a loop that posts its next yield from those
- * microtasks stays inside the pass: a thousand turns go by before a timer
- * fires, a file read or a fetch answers, another port -- a worker's --
- * delivers a message, or a module the translator compiled for hot code is
- * installed, so the engine interprets. Measured: a loop of half-millisecond
- * turns yielding through a port saw a 3 ms interval fire three times in two
- * seconds, and through an immediate six hundred and sixty times. An immediate
- * set from inside an immediate runs on the next pass, and every pass looks at
- * the timers and polls for I/O.
- *
- * Elsewhere through a message channel rather than a timer, and the difference
- * is not small: a browser clamps a zero timeout to four milliseconds and more
- * once they nest, so a loop yielding that way pays the clamp every time --
- * measured at eight milliseconds a yield and fifteen seconds in one run, larger
- * than the emulation it was interrupting. A channel message is delivered on
- * the same macrotask turn without the clamp, and a browser schedules it beside
- * its timers rather than ahead of them: in Chromium, on a page and in a
- * worker, a 3 ms timer came at most 9 ms late with 4 ms of work between two
- * yields, and about 3 ms late with half a millisecond.
- *
- * A timer is still the fallback, because this file has to run in a worker, in a
- * page and under a test runner, and not all of them have a channel.
- *
- * The ports are the machine's for as long as it runs, so the yield carries its
- * own `close`: an open port is a live handle, and a host that counts them --
- * Node does, and will not exit while one is open -- never sees the end of a
- * process that only dropped its reference to it.
- *
- * @returns {(() => Promise<void>) & { close: () => void }}
- */
-export function createMacrotask(){
-    if (typeof setImmediate === 'function')
-    {
-        // Nothing to close: an immediate holds the process open only until it
-        // runs, and whoever is mid-yield is answered when it does.
-        /** @param {(value?: any) => void} resolve */
-        const park = resolve=>{
-            setImmediate(resolve);
-        };
-        return Object.assign(()=>new Promise(park), { close: ()=>{} });
-    }
-    if (typeof MessageChannel !== 'function')
-    {
-        /** @param {(value?: any) => void} resolve */
-        const park = resolve=>{
-            setTimeout(resolve, 0);
-        };
-        return Object.assign(()=>new Promise(park), { close: ()=>{} });
-    }
-    const channel = new MessageChannel();
-    /** @type {(() => void)[]} */
-    const waiting = [];
-    // One channel for the life of the process rather than one per yield: a
-    // channel is a pair of ports the host has to keep, and making one per turn
-    // is the cost this was meant to remove.
-    channel.port1.onmessage = ()=>waiting.shift()?.();
-    channel.port1.start?.();
-    // The promise's executor made once, not once a yield.
-    /** @param {(value?: any) => void} resolve */
-    const park = resolve=>{
-        waiting.push(/** @type {() => void} */ (resolve));
-        channel.port2.postMessage(0);
-    };
-    return Object.assign(
-        ()=>new Promise(park),
-        {
-            close(){
-                channel.port1.close();
-                channel.port2.close();
-                // Whoever was mid-yield is owed an answer: the port that would
-                // have delivered it is gone, and a caller left awaiting it
-                // would hold the run loop open for ever.
-                while (waiting.length > 0)
-                {
-                    waiting.shift()?.();
-                }
-            },
-        });
-}
 
 /**
  * Whether the page this is running in is out of sight.
@@ -3578,7 +3494,8 @@ async function buildApp(options){
     // at the look each turn gives them.
     kernel.hostAnsweringWith?.(()=>bridge.waitingOnHost() > idlers.value.length);
 
-    const breathe = createMacrotask();
+    /** The run's turn of this thread's event loop (`createApp`). */
+    const breathe = /** @type {() => Promise<void>} */ (options.turn);
     const jsSampler = options.sampleJs ? createJsSampler() : null;
     const pacing = options.pacing ?? pagePacing({
         macrotask: breathe,
@@ -3693,7 +3610,7 @@ async function buildApp(options){
         { reason: 'disposed' });
 
     return processController({
-        HEAP_BASE, STACK_POOL_BASE, allocateFromHeap, blocksSeen, breathe, bridge, bundleReads,
+        HEAP_BASE, STACK_POOL_BASE, allocateFromHeap, blocksSeen, bridge, bundleReads,
         clock, clockSource, core, cpu, creditClock, disposed, events, fail, filesystem, film,
         filmSoundOwedMs, findModule, foreground, glCounters, gone, guestHeld, idlers, image,
         input, installWatch, journal, jsSampler, kernel, layerTraces, leftOutAt64,
@@ -3921,7 +3838,15 @@ export async function createApp(options){
     // The run's memory (`runMemoryOf`), which a process of the run is handed.
     const runGiven = options.run;
     const run = runGiven ?? await runMemoryOf(options);
-    options = { ...options, run };
+    // This thread's turns of its event loop wait on a doorbell of the run's memory
+    // (`turn.js`), placed for the run's life; a starter's pacing given as a function
+    // is made over them, once, for every machine of the run on this thread.
+    const turnBell = openDoorbell(createDoorbell({ memory: run.memory,
+        at: run.place(doorbellBytes()) }));
+    /** @type {() => Promise<void>} */
+    const turn = ()=>nextTurn(turnBell).then(()=>{});
+    options = { ...options, run, turn,
+        pacing: typeof options.pacing === 'function' ? options.pacing(turn) : options.pacing };
     // The run's graphics worker joins its memory as every worker of the run does.
     if (!runGiven && options.device?.worker)
     {

@@ -1,6 +1,6 @@
 {
  "modules/core/src/app-options.js": 5,
- "modules/core/src/app.js": 41,
+ "modules/core/src/app.js": 40,
  "modules/core/src/bundle-fetch.js": 1,
  "modules/core/src/bundle-in-place.js": 6,
  "modules/core/src/bundle-node.js": 5,

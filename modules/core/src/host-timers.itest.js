@@ -24,7 +24,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from 'node:fs/promises';
-import { createApp, createMacrotask, pagePacing } from './app.js';
+import { createApp, pagePacing } from './app.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 
 /** @param {number} value */
@@ -67,10 +67,10 @@ async function runCounting(){
     // its trips to the event loop marked when it came back.
     /** @type {number[]} */
     const trips = [];
-    const breathe = createMacrotask();
-    const pacing = pagePacing({ hidden: ()=>false, macrotask: ()=>breathe().then(()=>{
-        trips.push(performance.now());
-    }) });
+    const pacing = (/** @type {() => Promise<void>} */ breathe)=>pagePacing({ hidden: ()=>false,
+        macrotask: ()=>breathe().then(()=>{
+            trips.push(performance.now());
+        }) });
     const app = await createApp({ executable: buildCountingExe(), pacing });
     const file = await open(new URL(import.meta.url), 'r');
     try
@@ -116,7 +116,6 @@ async function runCounting(){
     }
     finally
     {
-        breathe.close();
         await file.close();
         await app.dispose();
     }

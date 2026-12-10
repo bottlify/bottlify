@@ -265,7 +265,6 @@
    "block copied (.slice)": 1
   },
   "src/layers/graphics/remote/ring.js": {
-   "cloned to another thread (postMessage)": 1,
    "block into block (.set)": 2
   },
   "src/layers/graphics/remote/draw-check.js": {
@@ -347,7 +346,7 @@
    "guest -> host (readMemory)": 3
   },
   "src/layers/graphics/remote/connect.js": {
-   "cloned to another thread (postMessage)": 7,
+   "cloned to another thread (postMessage)": 6,
    "host -> guest (writeMemory)": 1
   },
   "src/layers/graphics/opengl/exports-later.js": {
@@ -2170,7 +2169,6 @@
    "block into block (.set)": 1
   },
   "src/app.js": {
-   "cloned to another thread (postMessage)": 1,
    "block copied (.slice)": 1,
    "block into a JS array ([...])": 2,
    "host -> guest (writeMemory)": 11,
@@ -2236,7 +2234,7 @@
    "block into block (.set)": 3
   },
   "src/layers/cpu/internal/executor.worker.js": {
-   "cloned to another thread (postMessage)": 5
+   "cloned to another thread (postMessage)": 4
   },
   "src/layers/graphics/d3d10/shader-fixtures.js": {
    "block into block (.set)": 1,

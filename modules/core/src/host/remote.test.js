@@ -361,8 +361,11 @@ async function connect(options = {}, { journal, duringBuild, on, ...deps } = {})
         now: ()=>0,
         ...deps,
         createApp: async appOptions=>{
-            built = appOptions;
-            app.options = appOptions;
+            // A pacing given as a function is made over the run's turn, as `createApp` does.
+            const given = typeof appOptions.pacing === 'function'
+                ? { ...appOptions, pacing: appOptions.pacing(()=>Promise.resolve()) } : appOptions;
+            built = given;
+            app.options = given;
             // What `buildApp` does for real: emit before the `start` request's
             // answer is even posted back, let alone before a page's `on()` for
             // that name can run.

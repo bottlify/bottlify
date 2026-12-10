@@ -10,6 +10,7 @@ import { connectGraphicsWorker } from './connect.js';
 import { SAID_STRINGS, createSender, sharedNow } from './channel.js';
 import { KIND, createRingMemory, openRingIn, openRingOut } from './ring.js';
 import { WAIT } from './wire.js';
+import { SHOWN_BYTES, openShown } from './shown.js';
 import { openGraphicsWorker } from '../../../host/graphics-worker.js';
 import { openRunCache } from '../../../process/run-cache.js';
 import { portOver } from '../../memory/pointers.fixture.js';
@@ -159,7 +160,7 @@ test('a frame the worker sends back is presented as one drawn here, its texture 
     assert.ok(device.calls.includes('destroy'));
 });
 
-test('a frame\'s way from the worker is timed: waiting there, coming here, shown, answered',
+test('a frame\'s way from the worker is timed: waiting there, coming here, shown, said taken',
     ()=>{
         const worker = fakeWorker();
         const end = connectIn({ worker, device: fakeDevice(), presentTo: ()=>{} });
@@ -176,48 +177,39 @@ test('a frame\'s way from the worker is timed: waiting there, coming here, shown
         assert.ok((handoff?.thereMs ?? 0) >= 7, 'from when it went to when it came');
         assert.ok((handoff?.showMs ?? -1) >= 0);
         assert.deepEqual(handoff?.back, { count: 1, ms: 2, maxMs: 2 });
-        const answers = worker.posted.filter(message=>message.type === 'shown');
-        assert.equal(answers.length, 2);
-        assert.ok(answers.every(message=>typeof message.at === 'number'),
-            'every answer says when it went, for the worker to time its way back');
         end.dispose();
     });
 
-test('a frame shown is written into the word the worker reads, before its answer goes', ()=>{
-    // The answer waits on a busy worker behind the batches it has yet to
-    // play; the word is read at its next present.
-    const worker = fakeWorker();
-    const end = connectIn({ worker, device: fakeDevice(), presentTo: ()=>{} });
-    try
-    {
-        const given = worker.posted.filter(message=>message.type === 'showing');
-        assert.equal(given.length, 1, 'given once, as the worker is joined');
-        const { word } = given[0];
-        assert.ok(word instanceof Int32Array && word.buffer instanceof SharedArrayBuffer);
-        /** @type {number[]} */
-        const read = [];
-        const post = worker.postMessage;
-        worker.postMessage = (/** @type {any} */ message)=>{
-            if (message.type === 'shown')
-            {
-                read.push(Atomics.load(word, 0));
-            }
-            post.call(worker, message);
-        };
-        worker.answer({ type: 'frame', pixels: new Uint8Array(256 * 2), bytesPerRow: 256,
-            width: 2, height: 2, frameIndex: 4, format: 'bgra8unorm', serial: 7 });
-        assert.deepEqual(read, [7], 'the word says it before the answer goes');
-        assert.equal(worker.posted.at(-1).serial, 7, 'and the answer names the frame');
-        const second = connectIn({ worker, device: fakeDevice(), presentTo: ()=>{} });
-        assert.equal(worker.posted.filter(message=>message.type === 'showing').length, 1,
-            'a second process on the worker shares the word, as it shares the picture');
-        second.dispose();
-    }
-    finally
-    {
-        end.dispose();
-    }
-});
+test('a frame shown is said taken where the worker reads it, its bell rung, and nothing posted',
+    ()=>{
+        const worker = fakeWorker();
+        const end = connectIn({ worker, device: fakeDevice(), presentTo: ()=>{} });
+        try
+        {
+            const given = worker.posted.filter(message=>message.type === 'showing');
+            assert.equal(given.length, 1, 'given once, as the worker is joined');
+            const { buffer, at } = given[0];
+            assert.ok(buffer instanceof SharedArrayBuffer);
+            const shown = openShown(buffer, at);
+            const rung = shown.bell.seen();
+            const before = worker.posted.length;
+            const now = sharedNow();
+            worker.answer({ type: 'frame', pixels: new Uint8Array(256 * 2), bytesPerRow: 256,
+                width: 2, height: 2, frameIndex: 4, format: 'bgra8unorm', serial: 7 });
+            assert.equal(shown.serial(), 7, 'the frame named');
+            assert.ok(shown.time() >= now, 'and when');
+            assert.notEqual(shown.bell.seen(), rung, 'the bell rung');
+            assert.equal(worker.posted.length, before, 'no message');
+            const second = connectIn({ worker, device: fakeDevice(), presentTo: ()=>{} });
+            assert.equal(worker.posted.filter(message=>message.type === 'showing').length, 1,
+                'a second process on the worker shares the place, as it shares the picture');
+            second.dispose();
+        }
+        finally
+        {
+            end.dispose();
+        }
+    });
 
 test('a frame the worker counted is presented with no picture, and nothing is drawn', ()=>{
     const worker = fakeWorker();
@@ -229,8 +221,6 @@ test('a frame the worker counted is presented with no picture, and nothing is dr
     worker.answer({ type: 'frame', frameIndex: 9, source: 3 });
     assert.deepEqual(shown, [{ surface: null, frameIndex: 9, source: 3 }]);
     assert.deepEqual(device.calls, [], 'no texture made or written');
-    assert.deepEqual(worker.posted.filter(message=>message.type === 'shown').length, 1,
-        'and the worker told it was taken');
     end.dispose();
 });
 
@@ -254,7 +244,7 @@ test('a picture this thread\'s device refuses has the worker send bytes from the
         assert.equal(shown.length, 0, 'the refused frame is not shown');
         assert.ok(closed, 'and its picture is given back');
         const told = worker.posted.filter(message=>message.type !== 'showing');
-        assert.deepEqual(told.map(message=>message.type), ['frames', 'shown']);
+        assert.deepEqual(told.map(message=>message.type), ['frames']);
         assert.equal(told[0].frames, 'pixels');
         worker.answer({ type: 'frame', pixels: new Uint8Array(256 * 2), bytesPerRow: 256,
             width: 2, height: 2, frameIndex: 2, format: 'bgra8unorm' });
@@ -274,19 +264,22 @@ test('two processes on one graphics worker show its frame once, and say so once'
         presentTo: ()=>shown.push(who), lost: ()=>lost++ });
     const parent = connect('parent');
     const child = connect('child');
+    const [{ buffer, at }] = worker.posted.filter(message=>message.type === 'showing');
+    const taken = openShown(buffer, at);
     /** @param {number} frameIndex */
     const frame = frameIndex=>worker.answer({ type: 'frame', pixels: new Uint8Array(256 * 2),
-        bytesPerRow: 256, width: 2, height: 2, frameIndex, format: 'bgra8unorm' });
+        bytesPerRow: 256, width: 2, height: 2, frameIndex, format: 'bgra8unorm',
+        serial: frameIndex });
+    const rung = taken.bell.seen();
     frame(1);
     assert.deepEqual(shown, ['child'], 'the newest process shows it, the other does not');
-    assert.equal(worker.posted.filter(message=>message.type === 'shown').length, 1,
-        'the worker is told once, so it sends the next once');
+    assert.equal(taken.bell.seen() - rung, 1, 'the worker is told once, so it sends the next once');
     worker.answer({ type: 'lost', reason: 'unknown' });
     assert.equal(lost, 2, 'every process loses what it drew there');
     child.dispose();
     frame(2);
     assert.deepEqual(shown, ['child', 'parent'], 'once the child is gone the parent shows them');
-    assert.equal(worker.posted.filter(message=>message.type === 'shown').length, 2);
+    assert.equal(taken.serial(), 2);
     parent.dispose();
     frame(3);
     assert.equal(shown.length, 2, 'nothing listens once both are gone');
@@ -498,7 +491,7 @@ test('the guest\'s RAM goes only to a root that lends from it, and a root lends 
     }
 });
 
-test('a root\'s rings and the worker\'s shown-frame word lie in the run\'s memory, the rings\''
+test('a root\'s rings and where frames are said taken lie in the run\'s memory, the rings\''
     + ' places sent for the worker to give back', async()=>{
     const worker = fakeWorker();
     const { run, ram, frames } = await lendingOver(0x50000, 0x10000);
@@ -524,7 +517,8 @@ test('a root\'s rings and the worker\'s shown-frame word lie in the run\'s memor
             'a ring is a range of the run\'s');
         assert.deepEqual(root.places, [root.rings.calls.control.byteOffset,
             root.rings.replies.control.byteOffset]);
-        assert.ok(inRun(showing.word), 'and so is the word');
+        assert.ok(inRun(new Uint8Array(showing.buffer, showing.at, SHOWN_BYTES)),
+            'and so is where frames are said taken');
         assert.ok(used() > before);
     }
     finally

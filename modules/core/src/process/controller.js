@@ -53,7 +53,7 @@ const DIVERGENCES_KEPT = 128;
  */
 export function processController(deps){
     const {
-        HEAP_BASE, STACK_POOL_BASE, allocateFromHeap, blocksSeen, breathe, bridge, bundleReads,
+        HEAP_BASE, STACK_POOL_BASE, allocateFromHeap, blocksSeen, bridge, bundleReads,
         clock, clockSource, core, cpu, creditClock, disposed, events, fail, filesystem, film,
         filmSoundOwedMs, findModule, foreground, glCounters, gone, guestHeld, idlers, image,
         input, installWatch, journal, jsSampler, kernel, layerTraces, leftOutAt64,
@@ -1512,7 +1512,6 @@ export function processController(deps){
             {
                 blocks()?.stop();
             }
-            breathe.close();
             jsSampler?.stop();
             return core.dispose().then(async()=>{
                 // The machine is gone once its store's last records are

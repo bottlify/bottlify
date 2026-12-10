@@ -138,7 +138,8 @@ flowchart TB
   process in a worker of its own (`host/process.worker.js` `sendFrames`), or the graphics
   worker's frames where the page cannot take a picture from it - is written into memory held in
   the run's cache, and the message carries the view of it, which the thread that shows it reads
-  in place onto its device; its answer (`shown`) lets the hold go, and the cache takes the room
+  in place onto its device; that thread then says the frame taken in the run's memory and rings
+  a Cellar doorbell (`remote/shown.js`), which lets the hold go, and the cache takes the room
   back. One with no room there is not sent, and is a loss (`unsent` in the presenter's report). A Direct3D 8 or 9 frame's uniform arena, which its
   draws take their blocks from and its replay reads, is memory held in the run's cache
   (`d3d8/render.js` `createUniformArena`, `cache/scratch.js` `hold`), one hold a generation:

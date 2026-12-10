@@ -22,6 +22,7 @@ import { joinedSpace } from '../../cache/module.js';
 import { createCorkHost } from './cork-host.js';
 import { startGcNudge } from './gc-nudge.js';
 import { storeClient } from './store-relay.js';
+import { nextTurn } from '../../../system/turn.js';
 import { ANSWER_BOUNDS_US, Bell, Said, Word, lookFor } from './executor-channel.js';
 import { joined } from '@bottlify/cellar';
 import { UNBROKEN_STEP, UNBROKEN_STEPS, unbrokenTable } from './unbroken.js';
@@ -144,7 +145,8 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     cache }, here, send)
 {
     const link = here.link;
-    storeRelay?.join(cache);
+    storeRelay = storeClient((method, args)=>link.call('store', method, args));
+    storeRelay.join(cache);
     const engine = await import(engineUrl);
     // The run's cache the translator keeps its functions in, read here in place.
     const kept = storeRelay?.kept() ?? null;
@@ -278,27 +280,12 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     });
     // Its host stands, its state block laid out: the process may put a thread on it.
     link.call('executor', 'built', []).catch(()=>{});
-    // A turn of the event loop that waits for no timer: node's setImmediate,
-    // or a message to itself. Not the message in node: its first message event
-    // loads its fetch, http2 and TLS modules, 50 ms the first thread placed here
-    // lost in its first chain.
-    /** @type {() => Promise<void>} */
-    let yieldTurn;
-    if (typeof setImmediate === 'function')
-    {
-        yieldTurn = ()=>new Promise(resolve=>setImmediate(resolve));
-    }
-    else
-    {
-        const ping = new MessageChannel();
-        /** @type {(() => void) | null} */
-        let pinged = null;
-        ping.port1.onmessage = ()=>pinged?.();
-        yieldTurn = ()=>new Promise(resolve=>{
-            pinged = /** @type {() => void} */ (resolve);
-            ping.port2.postMessage(0);
-        });
-    }
+    // A turn of the event loop that waits for no timer (`turn.js`), and the
+    // store's answers it let in taken from the link.
+    const yieldTurn = async()=>{
+        await nextTurn(link.bell);
+        link.pump();
+    };
     let yieldedAt = performance.now();
     spent.startedAt = yieldedAt;
     for (;;)
@@ -325,6 +312,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
                 // translations the runtime asked for come back through it.
                 spent.asyncWaits++;
                 await link.bell.waitAsync(seen);
+                link.pump();
                 yieldedAt = performance.now();
             }
             run = link.takeWords();
@@ -420,7 +408,6 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
  * @param {(message: any, transfer?: any[]) => void} send
  */
 function bind(listen, send){
-    storeRelay = storeClient(send);
     // Before its own listener: the process's attach is the first message (Cellar's `joined`).
     joined({ calls: { spinMs: ()=>calls.look(), afterSend: ()=>calls.interrupt() } }).then(
         here=>serve(here.extra, here, send).catch(e=>{
@@ -429,11 +416,7 @@ function bind(listen, send){
         }),
         e=>send({ type: 'failed', message: errorText(e) }));
     listen(data=>{
-        if (storeRelay?.take(data))
-        {
-            // An answer of the store's, or a message of the run's cache.
-        }
-        else if (data?.type === 'translator')
+        if (data?.type === 'translator')
         {
             const adapter = portTranslator(data.port);
             lent.set(data.token, adapter);

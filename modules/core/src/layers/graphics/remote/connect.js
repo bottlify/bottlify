@@ -17,6 +17,7 @@ import { createSender, sharedNow } from './channel.js';
 import { CALLS_BYTES, REPLIES_BYTES, placeRing } from './ring.js';
 import { mayWait } from '@bottlify/cellar';
 import { placeLending } from './lending.js';
+import { SHOWN_BYTES, openShown } from './shown.js';
 import { recordedDirect3D } from './direct3d.js';
 import { recordedDirect3D7 } from './d3d7.js';
 import { recordedOpengl } from './opengl.js';
@@ -307,27 +308,18 @@ const showing = connections=>{
 };
 
 /**
- * The word a graphics worker reads to know that a frame it sent was shown, a
- * place of the run's memory; none where the worker cannot be told (it then
- * waits for each answer). Held for this thread's life: the worker may read it
- * until it is told another, so it goes back with the thread's close.
+ * Where this thread says which frame of a sender it took (`shown.js`), a place
+ * of the run's memory handed to the sender once. Held for this thread's life:
+ * the sender may read it until it is told another.
  *
  * @param {{ postMessage: (message: any) => void }} worker
  * @param {RunMemory} run
- * @returns {Int32Array | null}
  */
-const shownWordFor = (worker, run)=>{
-    const at = run.place(4);
-    const word = new Int32Array(run.memory.buffer, at, 1);
-    try
-    {
-        worker.postMessage({ type: 'showing', word });
-    }
-    catch {
-        run.give(at);
-        return null;
-    }
-    return word;
+const shownFor = (worker, run)=>{
+    const at = run.place(SHOWN_BYTES);
+    const buffer = /** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (run.memory.buffer));
+    worker.postMessage({ type: 'showing', buffer, at });
+    return openShown(buffer, at, true);
 };
 
 /**
@@ -345,22 +337,19 @@ function join(worker, connection, run){
     {
         /** @type {Connection[]} */
         const connections = [];
-        const word = shownWordFor(worker, run);
+        const shown = shownFor(worker, run);
         /** @param {{ data: any }} event */
         const listener = ({ data })=>{
             switch (data?.type)
             {
                 case 'frame':
                     showing(connections)?.frame(data);
-                    // Read at the worker's next present: the answer may wait
-                    // there behind every batch it has yet to play.
-                    if (word && typeof data.serial === 'number')
-                    {
-                        Atomics.store(word, 0, data.serial);
-                    }
-                    // The worker sends the next once this one is on this thread's queue,
+                    // The sender sends the next once this one is on this thread's queue,
                     // and lets go of the memory a frame sent as bytes was held in.
-                    worker.postMessage({ type: 'shown', at: sharedNow(), serial: data.serial });
+                    if (typeof data.serial === 'number')
+                    {
+                        shown.show(data.serial, sharedNow());
+                    }
                     break;
                 case 'lost':
                     for (const each of [...connections])
@@ -427,9 +416,9 @@ function join(worker, connection, run){
  *     SharedArrayBuffer, which the worker then writes such pixels into itself; asked
  *     when a root is made, once the machine has memory
  * @param {RunMemory} options.run  the run's memory (`runMemoryOf`): every root's rings and
- *     the worker's shown-frame word are placed there; where the RAM lies in it, as a
- *     process in a space has it, a Direct3D 8 or 9 or an OpenGL root lends from it, its
- *     lending placed there too (`lending.js`)
+ *     where the sender learns its frames were shown (`shown.js`) are placed there; where
+ *     the RAM lies in it, as a process in a space has it, a Direct3D 8 or 9 or an OpenGL
+ *     root lends from it, its lending placed there too (`lending.js`)
  * @param {(listener: () => void) => void} [options.memoryGrown]  told each time the
  *     guest's memory grows (the memory layer's `onGrow`): a root that lends from it is
  *     sent the longer view, ahead of any batch that may lend from what it gained

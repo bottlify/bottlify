@@ -7,8 +7,8 @@
 /**
  * The run's translation store as another executor of a process reaches it:
  * the process holds the store, the executor's translator asks it across the
- * executor's worker (`answerStoreAsks` on the process's side, `storeClient` on
- * the executor's).
+ * executor's Cellar link (`answerStoreAsks`'s handlers on the process's side,
+ * `storeClient` on the executor's).
  *
  * A record looked up crosses as a copy to the executor that asked for it. A
  * record whose bytes never change under its key - a batch's module, named by
@@ -36,37 +36,22 @@ export const KEPT_SPACE = 'cork';
 export const KEPT_OPTIONS = Object.freeze({ idle: /** @type {const} */ ('stay') });
 
 /**
- * What goes across with bytes the sender no longer needs: their buffer, where
- * they are the whole of one that is not shared; nothing otherwise, and they
- * are copied.
- *
- * @param {Uint8Array} bytes @returns {ArrayBuffer[]}
- */
-const handedOver = bytes=>(bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0
-    && bytes.byteLength === bytes.buffer.byteLength ? [bytes.buffer] : []);
-
-/**
- * What an executor's translator asks of the store. `fixed`: a record it reads in
- * place (`withRecord`), whose bytes never change under its key.
- *
- * @typedef {{ id?: number, method: string, key: string, bytes?: Uint8Array,
- *     options?: { needs?: string }, fixed?: boolean }} StoreAsk
- */
-
-/**
- * The process's side: each ask of one executor answered through `post`. A
- * record looked up is answered with a copy (the store may keep the bytes it
- * read), or, `fixed` - asked only by an executor joined to the run's cache -
- * laid into the cache's `space` from where the store reads it (`withRecord`)
- * and answered `cached`; one put or touched is the store's from here on.
+ * The process's side: the link's handlers (target `store`) that answer one
+ * executor. A record looked up (`get`) is answered with a copy (the store may
+ * keep the bytes it read), or, `fixed` - asked only by an executor joined to
+ * the run's cache - laid into the cache's `space` from where the store reads
+ * it (`withRecord`) and answered `true`; one put or touched is the store's
+ * from here on, and a function the executor's translator keeps (`keep`) goes
+ * to `kept`.
  *
  * @param {{ store: import('../engine.js').TranslationStore | null,
  *     space?: import('../../cache/module.js').CacheSpace,
- *     post: (message: any) => void, failed: (detail: string) => void }} options
+ *     kept?: (entries: { name: string, bytes: Uint8Array }[]) => void,
+ *     failed: (detail: string) => void }} options
  *     `failed`: a record the store did not write, or could not read - the
  *     executor translates the region again, and the run is told (a loss)
  */
-export function answerStoreAsks({ store, space, post, failed }){
+export function answerStoreAsks({ store, space, kept, failed }){
     // A relay that lays records for its executors lays every one: a store that cannot
     // is refused here, not copied for them.
     if (space !== undefined && store !== null && (typeof store.layRecord !== 'function'
@@ -82,15 +67,6 @@ export function answerStoreAsks({ store, space, post, failed }){
     };
     /** How the records asked for crossed, by way. */
     const counts = { cached: 0, cachedBytes: 0, copied: 0, copiedBytes: 0 };
-    /** @param {StoreAsk} ask @param {Uint8Array | null} bytes */
-    const send = (ask, bytes)=>{
-        if (bytes)
-        {
-            counts.copied++;
-            counts.copiedBytes += bytes.length;
-        }
-        post({ type: 'store', id: ask.id, bytes });
-    };
     /**
      * A record as the store hands it: a copy, the caller's own.
      *
@@ -120,69 +96,77 @@ export function answerStoreAsks({ store, space, post, failed }){
     };
     return {
         counts,
-        /** @param {StoreAsk} ask */
-        answer(ask){
-            if (store === null)
-            {
-                if (ask.method === 'get')
+        handlers: {
+            /**
+             * A record: its bytes, null for none, or `true` where it was laid in the
+             * run's cache for an ask `fixed`. A read that failed is answered as none -
+             * the executor translates the region itself - and said.
+             *
+             * @param {string} key @param {boolean} fixed
+             * @returns {Promise<Uint8Array | null | true>}
+             */
+            get: async(key, fixed)=>{
+                if (store === null)
                 {
-                    post({ type: 'store', id: ask.id, bytes: null });
+                    return null;
                 }
-                return;
-            }
-            if (ask.method === 'put' && ask.bytes instanceof Uint8Array)
-            {
-                Promise.resolve(store.put(ask.key, ask.bytes, ask.options))
-                    .catch(said(`did not write ${ask.key}`));
-                return;
-            }
-            if (ask.method === 'append' && ask.bytes instanceof Uint8Array)
-            {
-                Promise.resolve(store.append?.(ask.key, ask.bytes))
-                    .catch(said(`did not append to ${ask.key}`));
-                return;
-            }
-            if (ask.method === 'touch')
-            {
-                store.touch?.(ask.key);
-                return;
-            }
-            // A fixed ask with no space to lay it in is a broken executor, said as a failed read.
-            const read = ask.fixed === true
-                ? lay(store, /** @type {NonNullable<typeof space>} */ (space), ask.key)
-                : copyOf(store, ask.key);
-            // An answer to an executor closed meanwhile goes nowhere.
-            // A read that failed is answered as none - the executor translates
-            // the region itself - and said; one the answer failed to cross, said.
-            Promise.resolve(read).catch(said(`could not read ${ask.key}`))
-                .then(got=>{
-                    if (typeof got !== 'number')
+                // A fixed ask with no space to lay it in is a broken executor, said as a
+                // failed read.
+                const got = await Promise.resolve(fixed === true
+                    ? lay(store, /** @type {NonNullable<typeof space>} */ (space), key)
+                    : copyOf(store, key)).catch(said(`could not read ${key}`));
+                if (typeof got !== 'number')
+                {
+                    if (got)
                     {
-                        send(ask, got);
-                        return;
+                        counts.copied++;
+                        counts.copiedBytes += got.length;
                     }
-                    counts.cached++;
-                    counts.cachedBytes += got;
-                    post({ type: 'store', id: ask.id, cached: true });
-                })
-                .catch(said(`read ${ask.key}, and its answer did not cross`));
+                    return got ?? null;
+                }
+                counts.cached++;
+                counts.cachedBytes += got;
+                return true;
+            },
+            /** @param {string} key @param {Uint8Array} bytes @param {any} [options] */
+            put(key, bytes, options){
+                if (store !== null)
+                {
+                    Promise.resolve(store.put(key, bytes, options ?? undefined))
+                        .catch(said(`did not write ${key}`));
+                }
+            },
+            /** @param {string} key @param {Uint8Array} bytes */
+            append(key, bytes){
+                Promise.resolve(store?.append?.(key, bytes))
+                    .catch(said(`did not append to ${key}`));
+            },
+            /** @param {string} key */
+            touch(key){
+                store?.touch?.(key);
+            },
+            /** @param {string} name @param {Uint8Array} bytes */
+            keep(name, bytes){
+                kept?.([{ name, bytes }]);
+            },
         },
     };
 }
 
 /**
  * The executor's side: the store its translator is given (`store`), which
- * asks through `send`, and what it is told back (`take`). The run's cache,
- * where the process joined the executor to it, is read through `joinedSpace`
- * once the executor starts (`join`).
+ * calls the process's handlers (`answerStoreAsks`) through `call`, its link's
+ * `call` to target `store`. The run's cache, where the process joined the
+ * executor to it, is read through `joinedSpace` once the executor starts
+ * (`join`).
  *
- * @param {(message: any, transfer?: any[]) => void} send
+ * @param {(method: string, args: any[]) => Promise<any>} call
  */
-export function storeClient(send){
-    /** The answers awaited, by the ask's id.
-     * @type {Map<number, (bytes: Uint8Array | null, cached: boolean) => void>} */
-    const answers = new Map();
-    let asks = 0;
+export function storeClient(call){
+    /** A call whose answer is not waited for. @param {string} method @param {any[]} args */
+    const tell = (method, args)=>{
+        call(method, args).catch(()=>{});
+    };
     /** @type {ReturnType<typeof joinedSpace> | null} */
     let cache = null;
     /**
@@ -202,26 +186,28 @@ export function storeClient(send){
      * @param {(bytes: Uint8Array | null, cached: boolean) => T} answer
      * @returns {Promise<T>}
      */
-    const ask = (key, fixed, answer)=>new Promise((done, failed)=>{
-        const id = ++asks;
-        answers.set(id, (bytes, cached)=>{
-            try
+    const ask = (key, fixed, answer)=>call('get', [key, fixed])
+        // A link closed meanwhile is a miss: the region is translated here.
+        .catch(()=>null)
+        .then(got=>{
+            if (got === true)
             {
-                done(answer(bytes, cached));
+                // Laid in the run's cache for this ask: read there. Gone already
+                // (let go under the cache's budget) is a miss, formed here.
+                counts.cachePut++;
             }
-            catch (e){
-                failed(e);
+            else if (got)
+            {
+                counts.copied++;
             }
+            return answer(got === true ? null : got, got === true);
         });
-        send({ type: 'store', id, method: 'get', key, ...fixed ? { fixed: true } : {} });
-    });
 
     /**
      * The run's translation store as this executor reaches it: through the
-     * process, which holds it and its index. A lookup is answered on the
-     * process's event loop, a turn or a few later, and the runtime interprets
-     * meanwhile as it does while any store answers late; a record goes and is
-     * not waited on.
+     * process, which holds it and its index. A lookup is answered when the
+     * process next pumps the link, and the runtime interprets meanwhile as it
+     * does while any store answers late; a record goes and is not waited on.
      *
      * @type {import('../engine.js').TranslationStore}
      */
@@ -243,17 +229,17 @@ export function storeClient(send){
                 ? /** @type {NonNullable<typeof cache>} */ (cache).space.with(key, read) ?? null
                 : bytes === null ? null : read(bytes)));
         },
-        // The bytes of a put or an addition are the store's from the call on
-        // (`TranslationStore`): one that is the whole of its buffer goes without a copy.
+        // Cellar gap: a link value's bytes are copied into the ring and out again, where a
+        // transfer moved them; replace with bytes handed over in place when the link has it.
         put(key, bytes, options){
-            send({ type: 'store', method: 'put', key, bytes, options }, handedOver(bytes));
+            tell('put', [key, bytes, options]);
             return Promise.resolve();
         },
         append(key, bytes){
-            send({ type: 'store', method: 'append', key, bytes }, handedOver(bytes));
+            tell('append', [key, bytes]);
             return Promise.resolve();
         },
-        touch: key=>send({ type: 'store', method: 'touch', key }),
+        touch: key=>tell('touch', [key]),
     };
 
     return {
@@ -286,38 +272,13 @@ export function storeClient(send){
                 space: {
                     with: (name, take)=>read.space.with(name, take),
                     put(name, bytes){
-                        send({ type: 'kept', entries: [{ name, bytes }] }, handedOver(bytes));
+                        tell('keep', [name, bytes]);
                         return true;
                     },
                 },
                 prefix: `${KEPT_SPACE}/`,
                 join: ()=>joined,
             };
-        },
-        /**
-         * A message from the process meant for the store: an answer. False for any other.
-         *
-         * @param {any} data
-         */
-        take(data){
-            if (data?.type !== 'store')
-            {
-                return false;
-            }
-            const asked = answers.get(data.id);
-            answers.delete(data.id);
-            if (data.cached === true)
-            {
-                // Laid in the run's cache for this ask: read there. Gone already
-                // (let go under the cache's budget) is a miss, formed here.
-                counts.cachePut++;
-            }
-            else if (data.bytes)
-            {
-                counts.copied++;
-            }
-            asked?.(data.bytes ?? null, data.cached === true);
-            return true;
         },
     };
 }

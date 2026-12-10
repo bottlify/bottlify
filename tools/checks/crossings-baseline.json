@@ -6,11 +6,6 @@
     "count": 5,
     "repeating": 0,
     "reason": "error message, startup fingerprint, call-trace argument text, startup options"
-   },
-   "postMessage": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per park where there is no setImmediate (a browser): a message to this thread itself, to take a turn of its event loop - no other thread"
    }
   },
   "core/src/bundle-in-place.js": {
@@ -170,15 +165,15 @@
   "core/src/layers/cpu/internal/executor.js": {
    "postMessage": {
     "count": 2,
-    "repeating": 2,
-    "reason": "the worker's post (a browser's or node's, one per run): per region an executor asks of the store, its bytes (a Cellar channel would carry them); once each: start, cache segments, a translator lent, diagnostics"
+    "repeating": 0,
+    "reason": "the worker's post (a browser's or node's, one per run), once each: start, cache segments, a translator lent and recalled, diagnostics; the store goes over the executor's link"
    }
   },
   "core/src/layers/cpu/internal/executor.worker.js": {
    "postMessage": {
-    "count": 5,
-    "repeating": 2,
-    "reason": "per translate request and reply through a lent pool worker's port: a compiled WebAssembly.Module only a message carries; per yield where there is no setImmediate (a browser): a message to itself; once each: ready, failed, diagnostics, a lend's end"
+    "count": 4,
+    "repeating": 1,
+    "reason": "per translate request through a lent pool worker's port: a compiled WebAssembly.Module only a message carries; once each: failed, diagnostics, a lend's end"
    }
   },
   "core/src/layers/filesystem/internal/bundle/format.js": {
@@ -299,16 +294,9 @@
   },
   "core/src/layers/graphics/remote/connect.js": {
    "postMessage": {
-    "count": 7,
-    "repeating": 2,
-    "reason": "generic port wrapper, cache-join messages, per-frame 'shown' ack (K15c); the rest setup, start, memory growth"
-   }
-  },
-  "core/src/layers/graphics/remote/ring.js": {
-   "postMessage": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "MessageChannel yield per scheduler turn"
+    "count": 6,
+    "repeating": 0,
+    "reason": "once each: the port wrapper a process's way in posts through, the backend's names, where frames are said taken, a root made, the guest's memory grown, frames asked as bytes"
    }
   },
   "core/src/layers/graphics/remote/wire.js": {
@@ -322,7 +310,7 @@
    "postMessage": {
     "count": 20,
     "repeating": 3,
-    "reason": "per-frame 'frame' messages (K15c); the rest open, lost, refused, snap, dump, pick, captured"
+    "reason": "per frame sent, one in flight: a picture is an ImageBitmap, which only a message carries, and frames as bytes or counted go the same way; the rest open, lost, refused, snap, dump, pick, captured"
    }
   },
   "core/src/layers/graphics/vulkan/fixture.js": {

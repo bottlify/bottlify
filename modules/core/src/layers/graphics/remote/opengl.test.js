@@ -508,10 +508,11 @@ test('OpenGL frames whose calls cross a root\'s rings draw as the contexts thems
         const direct = await framesThrough();
         const played = await framesThrough(acrossRings);
         // The same calls; where among them a pipeline built in a promise lands, and so
-        // the numbers the GPU's objects get, is the rings' turns, which lending moves
-        // (a batch with a lend goes sooner).
+        // the number every GPU object after it gets, is the rings' turns, which lending
+        // and the event loop's order move: an object is compared by its kind.
         const asked = (/** @type {string} */ frame)=>JSON.parse(frame)
             .map((/** @type {any} */ call)=>JSON.stringify(call)
+                .replace(/"([A-Za-z]+)-\d+"/g, '"$1"')
                 .replace(/(createBuffer|createRenderPipeline|createBindGroup|shaderModule|pass)-\d+/g,
                     '$1'))
             .sort();
