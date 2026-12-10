@@ -5,15 +5,11 @@
  */
 
 /**
- * A turn of the thread's event loop: its other tasks - timers, messages from
- * other threads, the GPU's answers - run before the promise settles.
- *
- * Node's `setImmediate` where there is one: an immediate set from inside an
- * immediate runs on the next pass, and every pass looks at the timers and
- * polls for I/O. Elsewhere an async wait on a Cellar doorbell of the thread's,
- * which it rings itself: its waking is a task, neither clamped as a nested
- * zero timeout is (4 ms and more in a browser) nor a message. A ring by
- * anyone else meanwhile only ends the turn sooner.
+ * A turn of the thread's event loop: its timers, messages and GPU answers run
+ * before the promise settles. Node's `setImmediate` where there is one (each
+ * pass looks at the timers and polls I/O); elsewhere an async wait on a Cellar
+ * doorbell the thread rings itself, whose waking is a task, neither clamped as
+ * a nested zero timeout is nor a message.
  */
 
 /** @param {(value?: any) => void} resolve */

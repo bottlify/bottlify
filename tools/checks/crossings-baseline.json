@@ -170,15 +170,15 @@
   "core/src/layers/cpu/internal/executor.js": {
    "postMessage": {
     "count": 2,
-    "repeating": 2,
-    "reason": "the worker's post (a browser's or node's, one per run): per region an executor asks of the store, its bytes (a Cellar channel would carry them); once each: start, cache segments, a translator lent, diagnostics"
+    "repeating": 0,
+    "reason": "the worker's post (a browser's or node's, one per run), once each: start, cache segments, a translator lent and recalled, diagnostics; the store goes over the executor's link"
    }
   },
   "core/src/layers/cpu/internal/executor.worker.js": {
    "postMessage": {
-    "count": 5,
-    "repeating": 2,
-    "reason": "per translate request and reply through a lent pool worker's port: a compiled WebAssembly.Module only a message carries; per yield where there is no setImmediate (a browser): a message to itself; once each: ready, failed, diagnostics, a lend's end"
+    "count": 4,
+    "repeating": 1,
+    "reason": "per translate request through a lent pool worker's port: a compiled WebAssembly.Module only a message carries; once each: failed, diagnostics, a lend's end"
    }
   },
   "core/src/layers/filesystem/internal/bundle/format.js": {

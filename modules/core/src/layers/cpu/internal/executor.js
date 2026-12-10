@@ -232,10 +232,14 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
      * there: null where the process reaches no cache.
      */
     const joined = cache?.join() ?? null;
-    /** What the executor's translator asks of the run's store (`store-relay.js`). */
+    /**
+     * What the executor's translator asks of the run's store across the link
+     * (`store-relay.js`), and the functions it emitted, kept by the process's
+     * translator, which writes the run's cache, for every thread of the run.
+     */
     const storeAsks = answerStoreAsks({ store,
         space: joined === null ? undefined : cache?.space,
-        post: message=>worker.post(message), failed: storeFailed });
+        kept: entries=>host.cork().keepHanded?.(entries), failed: storeFailed });
     /** Whether it joined the run (`attach`): a worker lost before is its attach's failure. */
     let ready = false;
     /**
@@ -289,16 +293,6 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         {
             asked.get(data.id)?.(data.value);
             asked.delete(data.id);
-        }
-        else if (data?.type === 'store')
-        {
-            storeAsks.answer(data);
-        }
-        else if (data?.type === 'kept')
-        {
-            // Functions its translator emitted, kept by the process's translator,
-            // which writes the run's cache, for every thread of the run.
-            host.cork().keepHanded?.(data.entries);
         }
     });
     const own = /** @type {Uint8Array} */ (host.block());
@@ -455,7 +449,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                     endFault = record;
                 },
                 built: ()=>built.settle(),
-            } },
+            }, store: storeAsks.handlers },
             calls: { words: (request, reply)=>{
                 trapped = request[0] >>> 0;
                 reply[0] = answerAround(raiseTrapped);

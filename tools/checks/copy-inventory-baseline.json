@@ -2228,7 +2228,7 @@
    "block into block (.set)": 3
   },
   "src/layers/cpu/internal/executor.worker.js": {
-   "cloned to another thread (postMessage)": 5
+   "cloned to another thread (postMessage)": 4
   },
   "src/layers/graphics/d3d10/shader-fixtures.js": {
    "block into block (.set)": 1,
