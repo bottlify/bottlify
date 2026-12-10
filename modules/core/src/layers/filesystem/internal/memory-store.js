@@ -35,6 +35,17 @@ import { grainsOf } from '@bottlify/cellar';
  */
 
 /**
+ * Where a file of a bundle lies in the run's cache, for a thread that reads it
+ * there in place (an image's frames): its blocks are bodies of the cache's space of
+ * blocks (`BLOCK_DIRECTORY`) named `prefix` and their index, each `blockSize` bytes of
+ * the file but its last (`BodiesPlace`). `missing`: those
+ * not bodies of the cache now, to fetch first.
+ *
+ * @typedef {import('../../../system/laid-image.js').BodiesPlace
+ *     & { missing: { index: number, offset: number, packed: number }[] }} FilePlace
+ */
+
+/**
  * A read-only backing store. `list` is called once, when a drive is mounted:
  * the overlay indexes it and does not ask again, so a store that changes behind
  * the overlay's back is out of contract.
@@ -51,6 +62,8 @@ import { grainsOf } from '@bottlify/cellar';
  *           its own, which an export of the volume carries while the program
  *           has not written it: a session's (`session-source.js`). A bundle keeps
  *           none - it is fetched by digest, never uploaded.
+ * @property {(path: string) => FilePlace | null} [placeOf]
+ *           Where a file lies in the run's cache, read there in place: a bundle's.
  */
 
 /**

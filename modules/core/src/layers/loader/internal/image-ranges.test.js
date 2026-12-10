@@ -1,0 +1,194 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * The gate between an image laid out whole the plain way (`layOutWhole`)
+ * and made a range at a time from its file (`imageRanges`, what a frame backed
+ * by the file is filled with). Every image the tests carry, at its own base and
+ * moved, made in frames in any order and in ranges whose edges cut fixups.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { parsePe } from './pe.js';
+import { imageRanges, imageSource, mapImage } from './image.js';
+import { random, syntheticImage } from './synthetic-image.fixture.js';
+import { layOutWhole } from './lay-out-whole.fixture.js';
+
+/**
+ * A file in bytes of the test's own, read by offset.
+ *
+ * @param {Uint8Array} file @returns {import('./image.js').FileReader}
+ */
+const bytesReader = file=>({
+    length: file.length,
+    read: (offset, into)=>{
+        const piece = file.subarray(Math.min(offset, file.length), offset + into.length);
+        into.set(piece);
+        into.fill(0, piece.length);
+        return true;
+    },
+});
+
+
+const FIXTURES = new URL('../../../../test/fixtures/', import.meta.url);
+const images = [...readdirSync(FIXTURES).filter(name=>/\.(exe|dll)$/i.test(name))
+    .map(name=>({ name, file: new Uint8Array(readFileSync(new URL(name, FIXTURES))) })),
+...Array.from({ length: 20 }, (_, seed)=>syntheticImage(seed + 1))];
+
+/** @param {import('./pe.js').PeImage} image */
+const basesOf = image=>[image.imageBase, image.imageBase + 0x130000,
+    ...image.bits === 64 ? [image.imageBase + 2 ** 33] : []];
+
+test('an image made a frame at a time, in any order, is the image laid out whole', ()=>{
+    assert.ok(images.length >= 20, 'the fixtures are found');
+    let moved = 0;
+    for (const { name, file } of images)
+    {
+        const image = parsePe(file, { wide: true });
+        for (const base of basesOf(image))
+        {
+            /** @type {Uint8Array} */
+            let whole;
+            try
+            {
+                whole = layOutWhole(file, base);
+            }
+            catch {
+                // Refused whole, refused in ranges too.
+                const made = ()=>imageRanges(bytesReader(file), image, base)(0, new Uint8Array(16));
+                assert.throws(made, `${name} at 0x${base.toString(16)}`);
+                assert.throws(()=>mapImage(file, base, { wide: true }), name);
+                continue;
+            }
+            moved += base === image.imageBase ? 0 : 1;
+            assert.deepEqual(mapImage(file, base, { wide: true }).bytes, whole,
+                `${name} at 0x${base.toString(16)}: mapped as written`);
+            const range = imageRanges(bytesReader(file), image, base);
+            const frames = Math.ceil(whole.length / 0x10000);
+            const next = random(frames);
+            const order = [...Array(frames).keys()].sort(()=>next() - 0.5);
+            for (const frame of order)
+            {
+                const out = new Uint8Array(0x10000).fill(0xcc);
+                range(frame * 0x10000, out);
+                const expected = new Uint8Array(0x10000);
+                expected.set(whole.subarray(frame * 0x10000, (frame + 1) * 0x10000));
+                assert.deepEqual(out, expected,
+                    `${name} at 0x${base.toString(16)}, frame ${frame}`);
+            }
+        }
+    }
+    assert.ok(moved >= 20, 'images are moved, not only mapped at their base');
+});
+
+test('a range whose edge cuts a fixup reads it as the whole image does', ()=>{
+    for (const { name, file } of images)
+    {
+        const image = parsePe(file, { wide: true });
+        const base = basesOf(image).at(-1) ?? 0;
+        let whole;
+        try
+        {
+            whole = layOutWhole(file, base);
+        }
+        catch {
+            continue;
+        }
+        const range = imageRanges(bytesReader(file), image, base);
+        const next = random(whole.length);
+        for (let k = 0; k < 64; k++)
+        {
+            const at = Math.floor(next() * whole.length);
+            const out = new Uint8Array(1 + Math.floor(next() * 7));
+            range(at, out);
+            const expected = new Uint8Array(out.length);
+            expected.set(whole.subarray(at, at + out.length));
+            assert.deepEqual(out, expected,
+                `${name}: ${out.length} bytes at rva 0x${at.toString(16)}`);
+        }
+    }
+});
+
+test('a frame of an image reads only its own part of the file', ()=>{
+    const { name, file } = images
+        .map(each=>({ ...each, image: parsePe(each.file, { wide: true }) }))
+        .filter(({ image })=>image.sizeOfImage > 0x20000)
+        .sort((a, b)=>b.image.sizeOfImage - a.image.sizeOfImage)[0];
+    const image = parsePe(file, { wide: true });
+    /** @type {[number, number][]} */
+    const reads = [];
+    const reader = bytesReader(file);
+    const range = imageRanges({ length: file.length, read: (offset, into)=>{
+        reads.push([offset, into.length]);
+        return reader.read(offset, into);
+    } }, image, image.imageBase + 0x10000 * 0x13);
+    reads.length = 0;
+    const frame = Math.floor(image.sizeOfImage / 0x10000 / 2);
+    range(frame * 0x10000, new Uint8Array(0x10000));
+    // What the frame holds, the relocation blocks and the header's word naming the
+    // optional header: nothing else of the file.
+    const directory = image.directories[5];
+    const fileOf = (/** @type {number} */ rva)=>{
+        const section = image.sections.find(each=>rva >= each.virtualAddress
+            && rva < each.virtualAddress + Math.max(each.virtualSize, each.rawSize));
+        return section ? section.rawOffset + rva - section.virtualAddress : rva;
+    };
+    const allowed = [[fileOf(frame * 0x10000) - 8, fileOf(frame * 0x10000) + 0x10000 + 8],
+        [fileOf(directory.address), fileOf(directory.address) + directory.size], [0, 0x400]];
+    for (const [offset, length] of reads)
+    {
+        assert.ok(allowed.some(([from, to])=>offset >= from && offset + length <= to),
+            `${name}: frame ${frame} read ${length} bytes at 0x${offset.toString(16)}`);
+    }
+    assert.ok(reads.length > 0);
+});
+
+// The frames' source over an image: each frame's fill is the laid-out image's frame, at 32
+// and 64 bits, at its base and moved; a fill whose file bytes are not here answers 'later'
+// and the same fill once they are reads right.
+test('an image\'s source fills its frames as the image laid out whole, later where its bytes'
+    + ' are on their way', ()=>{
+    for (const bits of [32, 64])
+    {
+        const { name, file } = images.find(each=>parsePe(each.file, { wide: true }).bits === bits
+            && parsePe(each.file, { wide: true }).sizeOfImage > 0x20000) ?? assert.fail(`${bits}`);
+        const image = parsePe(file, { wide: true });
+        const base = basesOf(image).at(-1) ?? 0;
+        const whole = layOutWhole(file, base);
+        const reader = bytesReader(file);
+        let away = false;
+        let waited = 0;
+        const source = imageSource({ length: file.length,
+            read: (offset, into)=>(offset < 0x400 || !away) && reader.read(offset, into),
+            wait: ()=>{
+                waited++;
+                away = false;
+                return true;
+            } }, image, base);
+        // The relocations were read as it was made: past the headers, nothing is here.
+        away = true;
+        const first = base / 0x10000;
+        const frame = first + 1;
+        const out = new Uint8Array(0x10000);
+        assert.equal(source.fill(frame, out), 'later', `${name}: its bytes on their way`);
+        assert.equal(source.wait(), true);
+        assert.equal(waited, 1);
+        for (let at = first; at < first + Math.ceil(whole.length / 0x10000); at++)
+        {
+            assert.equal(source.fill(at, out), true);
+            const expected = new Uint8Array(0x10000);
+            expected.set(whole.subarray((at - first) * 0x10000, (at - first + 1) * 0x10000));
+            assert.deepEqual(out, expected, `${name} (${bits}-bit), frame ${at - first}`);
+        }
+        const last = first + Math.ceil(whole.length / 0x10000) - 1;
+        assert.equal(source.writable(last), whole.length % 0x10000 !== 0,
+            'the frame the image shares with what follows it is the program\'s');
+        assert.equal(image.sections.some(each=>each.writable), [...Array(last - first + 1)
+            .keys()].some(k=>source.writable(first + k)), 'a writable section\'s frames');
+    }
+});

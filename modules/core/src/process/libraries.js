@@ -545,6 +545,26 @@ export const WHOLE_READ_BYTES = 16 * 1024 * 1024;
 export async function readWholeFile(filesystem, blocks, path, piece = WHOLE_READ_BYTES,
     refused = undefined)
 {
+    /** @type {Uint8Array | null} */
+    let bytes = null;
+    const read = await walkFile(filesystem, blocks, path, piece, (chunk, at, size)=>{
+        bytes ??= new Uint8Array(size);
+        bytes.set(chunk, at);
+    }, refused);
+    return read === null ? null : (bytes ?? new Uint8Array(0)).subarray(0, read);
+}
+
+/**
+ * A file read through, a piece at a time, each piece handed to `put` where it lies,
+ * waiting for what is not here yet (a bundle's blocks fetched); how many bytes it had,
+ * or null where it was not opened.
+ *
+ * @param {any} filesystem @param {any} blocks @param {string} path @param {number} piece
+ * @param {(chunk: Uint8Array, at: number, size: number) => void} put
+ * @param {(code: string | undefined) => void} [refused]
+ * @returns {Promise<number | null>}
+ */
+async function walkFile(filesystem, blocks, path, piece, put, refused){
     let handle;
     try
     {
@@ -558,14 +578,16 @@ export async function readWholeFile(filesystem, blocks, path, piece = WHOLE_READ
     try
     {
         const size = filesystem.size(handle);
-        const bytes = new Uint8Array(size);
         let at = 0;
         while (at < size)
         {
-            let chunk;
+            let read;
             try
             {
-                chunk = filesystem.read(handle, Math.min(size - at, piece));
+                // A handle moves by what a read answers, and a miss answers nothing.
+                const chunk = filesystem.read(handle, Math.min(size - at, piece));
+                put(chunk, at, size);
+                read = chunk.length;
             }
             catch (e){
                 const miss = /** @type {any} */ (e);
@@ -576,19 +598,108 @@ export async function readWholeFile(filesystem, blocks, path, piece = WHOLE_READ
                 await blocks.fetch(miss.blocks);
                 continue;
             }
-            if (chunk.length === 0)
+            if (read === 0)
             {
                 break;
             }
-            bytes.set(chunk, at);
-            at += chunk.length;
+            at += read;
         }
-        return bytes.subarray(0, at);
+        return at;
     }
     finally
     {
         filesystem.close(handle);
     }
+}
+
+/**
+ * The most an image's file is read at once to make it here (`openImageFile`): under a
+ * read a volume in another thread answers in bytes of its own (`volume-link.js`).
+ */
+const PRESENT_PIECE = 512 * 1024;
+
+/**
+ * An image's file read by offset where it lies (`FileBytes`), all of it here first, and
+ * where it lies in the run's cache (`imageLies`): no host array the size of the file.
+ * Null where it is not opened (`refused` told why).
+ *
+ * @param {any} filesystem @param {any} blocks  the bundle's fetcher, or null
+ * @param {string} path @param {(code: string | undefined) => void} [refused]
+ * @returns {Promise<{ bytes: import('../layers/loader/internal/pe.js').FileBytes,
+ *     lies: import('../system/laid-image.js').BodiesPlace | null } | null>}
+ */
+export async function openImageFile(filesystem, blocks, path, refused){
+    let handle;
+    try
+    {
+        handle = filesystem.open(path, { shareDelete: true });
+    }
+    catch (e){
+        refused?.(/** @type {any} */ (e)?.code);
+        return null;
+    }
+    const size = filesystem.size(handle);
+    filesystem.close(handle);
+    const lies = await imageLies(filesystem, blocks, path);
+    if (lies === null && await walkFile(filesystem, blocks, path, PRESENT_PIECE, ()=>{}) === null)
+    {
+        return null;
+    }
+    return { lies, bytes: { length: size, at: (offset, length)=>{
+        const opened = filesystem.open(path, { shareDelete: true });
+        try
+        {
+            const out = new Uint8Array(Math.max(0, Math.min(length, size - offset)));
+            filesystem.seek(opened, offset);
+            filesystem.readInto(opened, out.length, (/** @type {Uint8Array} */ bytes,
+                /** @type {number} */ at)=>out.set(bytes, at));
+            return out;
+        }
+        finally
+        {
+            filesystem.close(opened);
+        }
+    } } };
+}
+
+/** How many times an image's blocks are fetched before it is mapped by writing it instead. */
+const PRESENT_TRIES = 4;
+
+/**
+ * Where an image's file lies in the run's cache, its frames read from there as they
+ * are touched, every block fetched first (decisions.md A297). Null where it does not
+ * lie there (a file the program wrote) or its blocks did not stay: the image is written.
+ *
+ * @param {any} filesystem @param {any} blocks  the bundle's fetcher, or null
+ * @param {string} path
+ * @returns {Promise<import('../system/laid-image.js').BodiesPlace | null>}
+ */
+export async function imageLies(filesystem, blocks, path){
+    for (let tries = 0; tries < PRESENT_TRIES; tries++)
+    {
+        /** @type {import('../layers/filesystem/internal/memory-store.js').FilePlace | null} */
+        let place;
+        try
+        {
+            place = filesystem.placeOf?.(path) ?? null;
+        }
+        catch {
+            return null;
+        }
+        if (place === null || (place.missing.length > 0 && !blocks))
+        {
+            return null;
+        }
+        if (place.missing.length === 0)
+        {
+            const { space, prefix, firstBlock, blockSize, size } = place;
+            return { space, prefix, firstBlock, blockSize, size };
+        }
+        // Cellar gap: no wait for a body by name, replace with a fill that answers
+        // 'later' and the reader's wait for the name when it exists.
+        await blocks.fetch(place.missing);
+    }
+    return null;
 }
 
 /**

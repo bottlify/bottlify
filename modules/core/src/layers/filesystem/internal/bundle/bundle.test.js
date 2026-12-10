@@ -28,6 +28,7 @@ import { INDEX_FILES, readSaved } from '@bottlify/cellar/advanced';
 import { openRunCache } from '../../../../process/run-cache.js';
 import { STORE_FOLDER } from '../../../cache/store.js';
 import { putBlock } from './cache.fixture.js';
+import { bodiesFile } from '../../../../system/laid-image.js';
 
 
 const BLOCK_SIZE = 1024;
@@ -276,6 +277,34 @@ test('a read that cannot be served names exactly the blocks it needs', async()=>
     same(retry.source.read('Game\\Ramp.dat', 512, 1536),
         CONTENT['Game\\Ramp.dat'].subarray(512, 2048));
 });
+
+// An image's frames read its file where it lies in the run's cache, on any thread: the
+// source says where (the space of blocks, the blocks' names, their size) and which of
+// them are not bodies there yet, and the file read from those names is the file.
+test('a file\'s place in the run\'s cache names its blocks, and those not there yet',
+    async()=>{
+        const { bundle } = await mount();
+        const file = bundle.find('Game\\Ramp.dat');
+        assert.ok(file);
+        const partial = await mount({ resident: [file.firstBlock] });
+        const place = partial.source.placeOf?.('Game\\Ramp.dat');
+        assert.ok(place);
+        assert.deepEqual(place.missing.map(block=>block.index),
+            [file.firstBlock + 1, file.firstBlock + 2]);
+        const whole = await mount();
+        const there = whole.source.placeOf?.('Game\\Ramp.dat');
+        assert.ok(there);
+        assert.deepEqual(there.missing, []);
+        assert.equal(there.space, 'blocks');
+        // The space's bodies by key, as the cache keeps them by block.
+        const reader = bodiesFile({ with: (key, read)=>(key.startsWith(there.prefix)
+            ? whole.cache.with(Number(key.slice(there.prefix.length)), read) : undefined) },
+        there);
+        const out = new Uint8Array(there.size);
+        assert.equal(reader.read(0, out), true);
+        same(out, CONTENT['Game\\Ramp.dat']);
+        assert.equal(whole.source.placeOf?.('Nowhere.dat'), null);
+    });
 
 test('a miss reports every absent block, not just the first', async()=>{
     const { bundle } = await mount();

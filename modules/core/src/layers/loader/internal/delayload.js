@@ -56,7 +56,7 @@ const MAX_NAME = 512;
 /**
  * Reads the delay-load directory.
  *
- * @param {Uint8Array} bytes  The raw file (not the mapped image).
+ * @param {Uint8Array | import('./pe.js').FileBytes} bytes  The raw file (not the mapped image).
  * @param {import('./pe.js').PeImage} image
  * @returns {DelayLoadedDll[]}
  */

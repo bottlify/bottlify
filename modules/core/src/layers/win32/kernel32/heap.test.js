@@ -1548,7 +1548,10 @@ test('a loaded image answers each section\'s protection, and keeps what VirtualP
         const base = 0x400000;
         const headers = imageHeaders(0x5000, [[0x1000, 0x1000, 0x60000020],
             [0x3000, 0x1800, 0xc0000040]]);
-        const host = regionHost([{ base, size: 0x5000, kind: 'image' }]);
+        /** @type {number[][]} */
+        const owned = [];
+        const host = { ...regionHost([{ base, size: 0x5000, kind: 'image' }]),
+            own: (/** @type {number} */ from, /** @type {number} */ to)=>owned.push([from, to]) };
         host.bytes.set(headers.subarray(0, 0x1000), base);
         const fns = createHeapFunctions(host);
         const buffer = host.arena.base;
@@ -1570,6 +1573,8 @@ test('a loaded image answers each section\'s protection, and keeps what VirtualP
         assert.deepEqual(query(base + 0x1000).slice(3, 5), [0x1000, 0x80]);
         assert.equal(fns.VirtualProtect.handler([base + 0x1000, 0x10, 0x20, buffer + 0x40]), 1);
         assert.equal(view.getUint32(buffer + 0x40, true), 0x80, 'what it was given, a copy');
+        assert.deepEqual(owned, [[base + 0x1000, base + 0x2000]],
+            'made writable, the page becomes a private copy; made read-only, nothing');
         assert.equal(fns.VirtualProtect.handler([base + 0x1000, 0x10, 0x04, buffer + 0x40]), 1);
         assert.deepEqual(query(base + 0x1000).slice(3, 5), [0x1000, 0x08]);
         assert.equal(fns.VirtualProtect.handler([base + 0x4000, 0x2000, 0x04, buffer + 0x40]),

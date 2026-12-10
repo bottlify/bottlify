@@ -123,5 +123,16 @@ export function createUnionSource(sources){
             const owner = owners.get(foldName(path));
             return owner && !owner.directory ? owner.store.kept?.(owner.path) ?? null : null;
         },
+
+        /**
+         * Where the winning source's file lies in the run's cache (`placeOf`), null
+         * where it does not.
+         *
+         * @param {string} path
+         */
+        placeOf(path){
+            const owner = owners.get(foldName(path));
+            return owner && !owner.directory ? owner.store.placeOf?.(owner.path) ?? null : null;
+        },
     };
 }

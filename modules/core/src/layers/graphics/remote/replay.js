@@ -162,6 +162,12 @@ function partOf(args){
  */
 const MOVES_OUT_OF = new Set(['UpdateTexture', 'UpdateSurface']);
 
+/**
+ * The slot a call's record gives a range it reads that could not be lent: its
+ * played side reads it in place, the call fenced. Past every lend's number (2^49).
+ */
+const READ_IN_PLACE = 2 ** 52;
+
 /** D3DPOOL_SYSTEMMEM, the same number in both versions of the API. */
 const D3DPOOL_SYSTEMMEM = 2;
 
@@ -509,27 +515,39 @@ export function createRecording(options){
      * @param {{ address: number, bytes: Uint8Array }[]} ranges
      * @param {{ address: number, length: number, slot: number }[]} into
      * @param {string} kind  what they are, for the transport's figures
+     * @returns {boolean} whether every range was lent whole
      */
     const lendHeld = (ranges, into, kind)=>{
         let bytes = 0;
+        let whole = true;
         for (const range of ranges)
         {
-            const one = locker.lendWhole(range.address, range.bytes.length);
-            if (one)
+            const pieces = locker.lendWhole(range.address, range.bytes.length);
+            let lent = 0;
+            for (const one of pieces)
             {
                 into.push(one);
-                bytes += one.length;
-                checking()?.sent(range.address, range.bytes);
+                lent += one.length;
+            }
+            bytes += lent;
+            if (lent < range.bytes.length)
+            {
+                whole = false;
+                refused();
+                // Told to a call's played side: it reads the range in place, fenced.
+                into.push({ address: range.address, length: range.bytes.length,
+                    slot: READ_IN_PLACE });
             }
             else
             {
-                refused();
+                checking()?.sent(range.address, range.bytes);
             }
         }
         if (bytes > 0)
         {
             transport.lent?.(kind, bytes);
         }
+        return whole;
     };
     /**
      * A range that could not be lent - no slot or stash room, pages that cannot be
@@ -564,28 +582,45 @@ export function createRecording(options){
      */
     const lentAhead = (address, length, kind)=>{
         /** @type {{ address: number, length: number, slot: number }[]} */
-        const lent = [];
-        lendHeld([{ address, bytes: guest.view(address, length) }], lent, kind);
-        if (lent.length === 0)
+        let lent = [];
+        if (!lendHeld([{ address, bytes: guest.view(address, length) }], lent, kind))
         {
-            // No record is open here: the played side catches up, which frees the
-            // stash and slots it read, and the range is lent again. Refused still
-            // (past the stash, pages that cannot be held), the next call fences.
+            // No record is open here: what was lent goes, the played side catches up,
+            // which frees the stash and slots it read, and the range is lent again.
+            // Refused still (past the stash, pages that cannot be held), the next
+            // call fences.
+            writeLent(lent);
+            lent = [];
             fenceDue = false;
             transport.fence();
-            lendHeld([{ address, bytes: guest.view(address, length) }], lent, kind);
+            if (!lendHeld([{ address, bytes: guest.view(address, length) }], lent, kind))
+            {
+                transport.lost?.(`${kind}: ${length} bytes at 0x${address.toString(16)} could`
+                    + ' not be lent even with the played side caught up: read unguarded by the'
+                    + ' next call');
+            }
         }
-        if (lent.length === 0)
+        writeLent(lent);
+    };
+    /**
+     * Lends made outside any call, as a record of their own.
+     *
+     * @param {{ address: number, length: number, slot: number }[]} lent
+     */
+    const writeLent = lent=>{
+        const ahead = lent.filter(one=>one.slot !== READ_IN_PLACE);
+        if (ahead.length === 0)
         {
-            transport.lost?.(`${kind}: ${length} bytes at 0x${address.toString(16)} could not`
-                + ' be lent even with the played side caught up: read unguarded by the next call');
             return;
         }
         writer.u8(OP.LENT);
-        writer.u32(1);
-        writer.address(lent[0].address);
-        writer.u32(lent[0].length);
-        writer.whole(lent[0].slot);
+        writer.u32(ahead.length);
+        for (const { address, length, slot } of ahead)
+        {
+            writer.address(address);
+            writer.u32(length);
+            writer.whole(slot);
+        }
         transport.recorded();
     };
     // On from the start, or switched on and off as the program runs: the
@@ -1059,33 +1094,9 @@ export function createRecording(options){
             {
                 continue;
             }
-            const one = locker.lendWhole(address, extent);
-            if (one)
-            {
-                lent.push(one);
-                transport.lent?.('unlocked', extent);
-                checking()?.sent(address, guest.view(address, extent));
-            }
-            else
-            {
-                refused();
-            }
+            lendHeld([{ address, bytes: guest.view(address, extent) }], lent, 'unlocked');
         }
-        if (lent.length > 0)
-        {
-            writer.u8(OP.LENT);
-            writer.u32(lent.length);
-            for (const { address, length, slot } of lent)
-            {
-                writer.address(address);
-                writer.u32(length);
-                writer.whole(slot);
-            }
-        }
-        if (lent.length > 0)
-        {
-            transport.recorded();
-        }
+        writeLent(lent);
     };
 
     /**
@@ -2335,6 +2346,8 @@ const viewsInto = (value, buffer)=>{
  * @property {(slot: number, address: number, length: number) => void} take  read through
  *     for the call
  * @property {(slot: number) => void} done  the call played: the lend given back
+ * @property {(address: number, length: number) => void} inPlace  a range the call reads
+ *     that could not be lent, read in place: the call was fenced
  * @property {(slot: number, address: number, length: number) => void} ahead  a lend made
  *     ahead of the call that reads it, whichever that is: read where the memory is read
  */
@@ -2612,6 +2625,12 @@ export function createPlayer({ root, lend }){
             const lent = /** @type {Float64Array} */ (call.lent);
             for (let at = 0; at < lentCount * 3; at += 3)
             {
+                if (lent[at + 2] === READ_IN_PLACE)
+                {
+                    /** @type {NonNullable<typeof lend>} */ (lend).inPlace(lent[at],
+                        lent[at + 1]);
+                    continue;
+                }
                 /** @type {NonNullable<typeof lend>} */ (lend).take(lent[at + 2], lent[at],
                     lent[at + 1]);
             }
@@ -2626,7 +2645,10 @@ export function createPlayer({ root, lend }){
             {
                 for (let at = 0; at < lentCount * 3; at += 3)
                 {
-                    /** @type {NonNullable<typeof lend>} */ (lend).done(lent[at + 2]);
+                    if (lent[at + 2] !== READ_IN_PLACE)
+                    {
+                        /** @type {NonNullable<typeof lend>} */ (lend).done(lent[at + 2]);
+                    }
                 }
             }
             holdAsCounted(call.t, target);
@@ -2778,6 +2800,8 @@ const withBuffers = (call, answer)=>(call.m === 'diagnostics' && answer && watch
  *     the process's width
  * @property {(address: number, length: number) => { take: (from: number, bytes: number)
  *     => number[] }} watch
+ * @property {(address: number, length: number) => boolean} lent  whether the call being
+ *     played was lent all of a range, or reads it in place fenced
  * @property {(bytes: number) => number} allocate  the address the recorded device got
  * @property {(address: number) => void} free
  */
@@ -2817,11 +2841,13 @@ export function playedInPlace(make, { write, borrower, pointerSize = 4 }){
     const root = make({
         guest: createPort(memory, pointerSize),
         watch: memory.watch,
+        lent: memory.lentWhole,
         allocate: ()=>/** @type {ReturnType<typeof createPlayer>} */ (player).allocate(),
         free: ()=>{},
     });
     const live = createPlayer({ root, lend: {
         ahead: memory.ahead,
+        inPlace: memory.inPlace,
         take: (slot, address, length)=>memory.lend(address,
             borrower.begin(slot, address, length)),
         done: slot=>borrower.done(slot),

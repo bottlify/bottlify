@@ -958,6 +958,19 @@ export function createOverlay({
         },
 
         /**
+         * Where a file lies in the run's cache, read there in place (the source's
+         * `placeOf`): null for one the program wrote, or a source keeps elsewhere.
+         *
+         * @param {string[]} components
+         * @returns {import('./memory-store.js').FilePlace | null}
+         */
+        placeOf(components){
+            const node = mustFind(components);
+            return !node.directory && !node.inWritable && node.inSource && source
+                ? source.placeOf?.(node.sourcePath) ?? null : null;
+        },
+
+        /**
          * A file's whole contents, shared rather than copied where the store
          * can: what one process wrote goes to the next as the same bytes.
          *

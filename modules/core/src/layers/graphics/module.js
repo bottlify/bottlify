@@ -983,6 +983,7 @@ export function createGraphicsModule(){
                     // every buffer object's store, which a recorded context keeps
                     // too: it answers the program's reads of it.
                     holds,
+                    watchWrites: services.watchWrites,
                     presenter: ()=>state.shown,
                     frameQueued,
                     // The same per-draw account the Direct3D 8 device takes, on

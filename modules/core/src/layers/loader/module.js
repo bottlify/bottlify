@@ -180,9 +180,10 @@ export function createLoaderModule(){
              * @param {string} name @param {number} access
              * @returns {import('./internal/image.js').Place}
              */
-            const placeIn = (name, access)=>(base, size)=>{
-                memory.register({ name, base, size, kind: memory.RegionKind.IMAGE, access });
-                return { guest: memory.port(), at: base };
+            const placeIn = (name, access)=>(base, size, image)=>{
+                const made = memory.register({ name, base, size, kind: memory.RegionKind.IMAGE,
+                    access, ...image ? { image } : {} });
+                return { guest: memory.port(), at: base, sourced: made?.sourced === true };
             };
 
             /**
@@ -233,16 +234,19 @@ export function createLoaderModule(){
                  * @param {string} [options.name]  Region name, for diagnostics.
                  * @param {32 | 64} [options.bits]  The process's machine; an image
                  *     of the other is refused (`parsePe`). i386 when not given.
+                 * @param {import('../../system/laid-image.js').BodiesPlace} [options.lies]
+                 *     Where its file lies in the run's cache: its frames read from there as
+                 *     they are touched, where the memory can.
                  * @returns {{ base: number, entryPoint: number, unresolved: string[],
                  *     unbound: { rva: number, value: number }[] }}
                  *     `unbound`: each import's IAT slot as the file left it, for the
                  *     caller that wants them once; the loader keeps no copy
                  */
-                load(file, { resolveImport, base, missing, name = 'image', bits = 32 }){
+                load(file, { resolveImport, base, missing, name = 'image', bits = 32, lies }){
                     // Phase 1 maps the image as one span with the widest access its
                     // sections ask for. Per-section permissions arrive when the
                     // loader stops being the only thing writing here.
-                    const image = buildImage(file, { resolveImport, base, missing, bits,
+                    const image = buildImage(file, { resolveImport, base, missing, bits, lies,
                         place: placeIn(name, memory.Access.READ_WRITE_EXECUTE) });
                     // Both tables. A delay-load slot left as the linker wrote it is
                     // resolved by the program's own helper, which walks an export
@@ -274,10 +278,12 @@ export function createLoaderModule(){
                  * @param {number} [options.base]
                  * @param {string} [options.name]
                  * @param {32 | 64} [options.bits]  The process's machine, as `load`'s.
+                 * @param {import('../../system/laid-image.js').BodiesPlace} [options.lies]
+                 *     As `load`'s.
                  * @returns {any} the mapped image, to be handed back to `bind`
                  */
-                map(file, { base, name = 'image', bits = 32 }){
-                    const image = mapImage(file, base, { bits,
+                map(file, { base, name = 'image', bits = 32, lies }){
+                    const image = mapImage(file, base, { bits, lies,
                         place: placeIn(name, memory.Access.READ_WRITE_EXECUTE) });
 
                     const record = { base: image.base, entryPoint: image.entryPoint,

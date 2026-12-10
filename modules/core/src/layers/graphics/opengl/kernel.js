@@ -50,6 +50,8 @@
  * @property {Record<string, import('./matrix.js').MatrixStack>} stacks
  * @property {(mode: number, vertices: any[], assembled?: string) => void} drawVertices
  * @property {((request: import('./gpu.js').DrawRequest) => boolean) | null} drawArrays
+ * @property {import('./kept-ranges.js').Keep | null} keep  the client ranges the side
+ *           that draws keeps (`GlContextOptions.keep`), null where none are kept
  *           A draw straight from the arrays, when a renderer takes them as
  *           they lie: true when it did, false when the vertices are to be
  *           assembled here instead. Null in a build that draws on the processor.

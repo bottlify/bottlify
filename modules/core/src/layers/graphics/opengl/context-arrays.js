@@ -26,7 +26,7 @@ import { SIZED_FORMATS, TEX } from './formats.js';
 import { clientBytes, transferError, unpackToStorage } from './texture-transfer.js';
 import { TEXTURE_COORDS } from './state.js';
 import { CLIENT_BITS, queriesSavedBy } from './attributes.js';
-import { drawsGeometryInput, expandMode } from './gpu-layout.js';
+import { drawsGeometryInput, expandMode, indicesAsTheyLie } from './gpu-layout.js';
 import { TESS, tessellationTakes } from './context-tessellation.js';
 
 /** The conventional arrays after the position, in the order a draw reads them. */
@@ -669,8 +669,7 @@ export function installArrayCalls(context, kernel){
             return false;
         }
         refusal = 'refused';
-        /** @type {{ bytes: Uint8Array, type: number,
-         *           buffer: import('./objects.js').BufferObject | null, offset: number } | null} */
+        /** @type {import('./gpu.js').DrawRequest['indices']} */
         let indices = null;
         if (indexed)
         {
@@ -694,8 +693,16 @@ export function installArrayCalls(context, kernel){
             const bufferObject = !(indexed.indices instanceof Uint8Array) && bound !== 0
                 ? kernel.shareGroup().buffers.objects.get(bound) ?? null
                 : null;
-            indices = { bytes: read(base, length), type: indexed.type,
-                buffer: bufferObject, offset: base };
+            // Client indices the renderer keeps by their range (`keep`): it takes them
+            // where they lie once it has taken the draw.
+            const kept = kernel.keep !== null && bound === 0 && length > 0
+                && !(indexed.indices instanceof Uint8Array)
+                && indicesAsTheyLie(mode, indexed.type, base,
+                    record(GL.SHADE_MODEL).values[0] === GL.FLAT,
+                    record(GL.PROVOKING_VERTEX).values[0] === GL.LAST_VERTEX_CONVENTION,
+                    kernel.side.glslExecutable?.()?.linked);
+            indices = { bytes: kept ? null : read(base, length), type: indexed.type,
+                buffer: bufferObject, offset: base, length };
         }
         return kernel.drawArrays({
             mode,
@@ -710,6 +717,7 @@ export function installArrayCalls(context, kernel){
             captured,
             lock: locked,
             read: readGuest,
+            keep: kernel.keep,
             bufferObject,
         });
     }

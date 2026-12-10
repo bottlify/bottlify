@@ -341,7 +341,7 @@ function ringed(t, methods){
     // These calls read no guest memory: a lend would be a mistake of the test's.
     const unlent = ()=>assert.fail('no call here reads guest memory');
     const player = createPlayer({ root: { refCount: 1, ...methods },
-        lend: { ahead: unlent, take: unlent, done: unlent } });
+        lend: { ahead: unlent, take: unlent, done: unlent, inPlace: unlent } });
     const sent = createSender({ rings, later: ()=>{} });
     const receiver = createReceiver({ played: /** @type {any} */ (player), rings });
     // Open rings keep their waits, and the process, alive: closed however the test ends.
