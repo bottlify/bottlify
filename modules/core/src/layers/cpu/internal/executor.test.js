@@ -14,6 +14,7 @@
  */
 
 import { test } from 'node:test';
+import { Worker } from 'node:worker_threads';
 import assert from 'node:assert/strict';
 import { createCorkHost } from './cork-host.js';
 import { createBell, createRemoteExecutor } from './executor.js';
@@ -371,6 +372,27 @@ test('another executor\'s translator keeps its regions in the run\'s store throu
     assert.equal(warm.figures?.cacheMisses, 0, 'nothing translated again');
     assert.equal(asked.puts, puts, 'nothing stored again');
     assert.deepEqual(warm.outcome, cold.outcome, 'and it ran the same');
+});
+
+test('a process whose executor\'s store answers fill the link while it sleeps between slices goes'
+    + ' on: the executor reads what came before its sleep', async()=>{
+    // The process in a worker: blocked for good, it would hold this thread too.
+    const worker = new Worker(new URL('./executor-idle.fixture.js', import.meta.url));
+    try
+    {
+        const said = await Promise.race([
+            new Promise(resolve=>worker.once('message', resolve)),
+            new Promise(resolve=>setTimeout(()=>resolve({ error: 'the process stopped: no'
+                + ' answer in 60 s' }), 60_000)),
+        ]);
+        assert.equal(/** @type {any} */ (said).error, undefined);
+        assert.ok(/** @type {any} */ (said).asked > 0, 'its store was asked');
+        assert.equal(/** @type {any} */ (said).done, true, 'the program halted');
+    }
+    finally
+    {
+        await worker.terminate();
+    }
 });
 
 test('a store on one executor into code another translated reaches the other\'s next slice',
