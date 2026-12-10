@@ -5,9 +5,9 @@
  */
 
 /**
- * The run loop's pacing with `concurrency` above 1, the engine's side of
- * `inbound.js`: kept apart from it because the page loads that one, and this
- * one reaches into the engine.
+ * The run loop's pacing with `concurrency` above 1, over a link's bell and
+ * pump: the page's (`page-link.js`) on the engine's thread, a process's on its
+ * worker.
  */
 
 import { pacedYield } from '../app.js';

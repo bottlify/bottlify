@@ -8,7 +8,8 @@
  * The link between the page and the engine's thread, a Cellar link placed in
  * the run's memory as the run's memory is made (`createApp`'s `onRunMemory`),
  * its page end handed over once (`page-link`). What the engine tells the page
- * (`page.event`) goes on it.
+ * (`page.event`) and every request, input and visibility change of the page's
+ * but `start` go on it.
  */
 
 import { createLinkMemory, linkBytes, openLink } from '@bottlify/cellar';
@@ -56,7 +57,7 @@ const crossable = value=>{
  *
  * @param {unknown} value @param {number} [depth] @returns {unknown}
  */
-const linkable = (value, depth = 0)=>{
+export const linkable = (value, depth = 0)=>{
     if (crossable(value))
     {
         return value;
@@ -72,6 +73,12 @@ const linkable = (value, depth = 0)=>{
     if (ArrayBuffer.isView(value) && !(value instanceof DataView))
     {
         return Array.from(/** @type {ArrayLike<number>} */ (/** @type {unknown} */ (value)));
+    }
+    // Cellar gap: the codec carries no Map or Set, which a clone did; until it does
+    // one crosses as an array of its entries.
+    if (value instanceof Map || value instanceof Set)
+    {
+        return linkable([...value], depth + 1);
     }
     if (typeof (/** @type {any} */ (value)).toJSON === 'function')
     {
@@ -95,12 +102,15 @@ const linkable = (value, depth = 0)=>{
 };
 
 /**
- * The engine's end: `event` tells the page, never waiting for it.
+ * The engine's end: `event` tells the page, never waiting for it; `handlers`
+ * answer what the page asks and tells (`engine.request`, `engine.input`,
+ * `engine.visibility`).
  *
  * @param {import('@bottlify/cellar').LinkEnd} end
+ * @param {Record<string, Record<string, (...args: any[]) => unknown>>} handlers
  */
-export function openEngineEnd(end){
-    const link = openLink(end, {});
+export function openEngineEnd(end, handlers){
+    const link = openLink(end, handlers);
     link.serve().catch(()=>{});
     return {
         link,

@@ -16,7 +16,7 @@ test('what the engine tells reaches the page in order on the run\'s link, a valu
     const inRun = memory.a.words.buffer === run.memory.buffer
         && memory.a.out.data.buffer === run.memory.buffer;
     assert.ok(inRun, 'the link lies in the run\'s memory');
-    const engine = openEngineEnd(memory.a);
+    const engine = openEngineEnd(memory.a, {});
     // Told before the page opened its end: kept in the ring until it does.
     engine.event('early', { n: 1 });
     /** @type {[string, unknown][]} */

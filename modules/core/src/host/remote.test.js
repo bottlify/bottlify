@@ -362,11 +362,10 @@ async function connect(options = {}, { journal, duringBuild, on, ...deps } = {})
         now: ()=>0,
         ...deps,
         createApp: async appOptions=>{
-            // The run's memory, which the page's link is placed in, as `createApp` makes it.
-            appOptions.onRunMemory?.(await createMemory({ memory: { hot: 4 << 20 } }));
-            // A pacing given as a function is made over the run's turn, as `createApp` does.
-            const given = typeof appOptions.pacing === 'function'
-                ? { ...appOptions, pacing: appOptions.pacing(()=>Promise.resolve()) } : appOptions;
+            // The run's memory, which the page's link is placed in, and what the
+            // starter makes over it, as `createApp` does.
+            const given = { ...appOptions, ...appOptions.onRunMemory?.(
+                await createMemory({ memory: { hot: 4 << 20 } }), ()=>Promise.resolve()) };
             built = given;
             app.options = given;
             // What `buildApp` does for real: emit before the `start` request's
@@ -823,7 +822,7 @@ test('diagnostics cross as they are, less what a clone refuses, whole or one lay
     assert.deepEqual(layers[0].metrics.tail, Uint8Array.of(1, 2), 'bytes stay bytes');
     assert.equal(layers[0].metrics.texels.byteLength, 4096, 'large ones too, uncut');
     assert.deepEqual(layers[0].metrics.handle, {}, 'an object with nothing of its own is empty');
-    assert.deepEqual(layers[0].metrics.pages, new Map([[1, 2]]));
+    assert.deepEqual(layers[0].metrics.pages, [[1, 2]], 'a Map as its entries (a Cellar gap)');
     const one = await remote.diagnostics('audio');
     assert.deepEqual(one, [{ name: 'audio', metrics: { tracks: 2 } }]);
     assert.deepEqual(await remote.diagnostics('nothing'), []);
@@ -882,13 +881,22 @@ test('the page starts, reads and stops the account of where the guest ran', asyn
 });
 
 test('visibility reaches the engine as pacing, never as an event', async()=>{
-    const { remote, app, built, worker } = await connect();
-    assert.equal(built().pageHidden(), false);
-    worker.postMessage({ type: 'visibility', hidden: true });
-    await settled();
-    assert.equal(built().pageHidden(), true);
-    assert.equal(app.sent.length, 0);
-    await remote.dispose();
+    // A page out of sight, told on the run's link as the page starts.
+    const page = /** @type {any} */ (globalThis).document;
+    /** @type {any} */ (globalThis).document = { hidden: true, addEventListener(){},
+        removeEventListener(){} };
+    try
+    {
+        const { remote, app, built } = await connect();
+        await settled();
+        assert.equal(built().pageHidden(), true);
+        assert.equal(app.sent.length, 0);
+        await remote.dispose();
+    }
+    finally
+    {
+        /** @type {any} */ (globalThis).document = page;
+    }
 });
 
 test('disposing rejects whatever was still waiting and leaves the worker to the caller', async()=>{
@@ -925,12 +933,14 @@ test('a watch spec names libraries whole or by ordinal', ()=>{
     assert.equal(watch('c.dll', '_Name@12', 9), null);
 });
 
-test('the page counts what it posts, and the worker sees it between two turns', async()=>{
+test('what the page tells on its link the worker sees between two turns', async()=>{
     const nothing = { suspended: 0, fetching: 0, idlers: 0, spun: 0 };
     let clock = 0;
     const now = ()=>clock;
 
     const same = await connect({}, { now });
+    // The page's end opened, its first record taken by the engine's serve.
+    await settled();
     assert.equal(same.built().pacing.yield(nothing), null);
     clock = PAGE_YIELD_MS;
     assert.ok(same.built().pacing.yield(nothing),
@@ -939,6 +949,7 @@ test('the page counts what it posts, and the worker sees it between two turns', 
 
     clock = 0;
     const looks = await connect({}, { threaded: true, now });
+    await settled();
     clock = PAGE_YIELD_MS;
     assert.equal(looks.built().pacing.yield(nothing), null,
         "a worker holds its thread past the page's interval");
@@ -948,13 +959,13 @@ test('the page counts what it posts, and the worker sees it between two turns', 
 
     clock = 0;
     const { remote, built } = await connect({}, { threaded: true, now });
+    await settled();
     const pacing = built().pacing;
     assert.equal(typeof pacing.yield, 'function');
     assert.equal(pacing.yield(nothing), null, 'nothing posted since start');
     remote.input.send({ kind: 'key', code: 'KeyA', down: true });
-    // Seen before the event loop has delivered the message: that is the point
-    // of the shared word.
-    assert.ok(pacing.yield(nothing), 'the post is visible at once');
+    // Seen by the link's bell before the event loop has served the link.
+    assert.ok(pacing.yield(nothing), 'the input is visible at once');
     assert.equal(pacing.yield(nothing), null, 'and counted once');
     await settled();
     await remote.dispose();

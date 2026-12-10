@@ -7,16 +7,26 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
-import { createRingMemory } from '@bottlify/cellar';
-import { createInboundReader, createInboundWriter } from './inbound.js';
+import { createLinkMemory, openLink } from '@bottlify/cellar';
 import { ringPacing } from './ring-pacing.js';
 
-/** @param {any[]} received */
+/**
+ * The engine's end of a page's link (`page-link.js`) paced over, what the page
+ * tells kept in `received`; `page` its other end, opened on this thread.
+ *
+ * @param {any[]} received
+ */
 function pacingOver(/** @type {any[]} */ received, deps = {}){
-    const memory = createRingMemory({ capacity: 4096 });
+    const memory = createLinkMemory({ capacity: 4096 });
+    const engine = openLink(memory.a, { engine: {
+        input: (/** @type {any} */ event)=>received.push({ type: 'input', event }),
+        visibility: (/** @type {boolean} */ hidden)=>received.push({ type: 'visibility', hidden }),
+    } });
+    /** @type {import('@bottlify/cellar').Link | null} */
+    let page = null;
     let macrotasks = 0;
     const pacing = ringPacing({
-        inbound: createInboundReader(memory, message=>received.push(message)),
+        inbound: { bell: engine.bell, drain: ()=>engine.pump() },
         macrotask: ()=>{
             macrotasks++;
             return new Promise(resolve=>setImmediate(resolve));
@@ -25,7 +35,8 @@ function pacingOver(/** @type {any[]} */ received, deps = {}){
         intervalMs: 4,
         ...deps,
     });
-    return { memory, pacing, macrotasks: ()=>macrotasks };
+    return { memory, pacing, macrotasks: ()=>macrotasks,
+        page: ()=>(page ??= openLink(memory.b, {})) };
 }
 
 const idle = { timer: true, sleep: true, deadlineMs: null, wakes: [] };
@@ -52,16 +63,15 @@ test('an idle engine sleeps on the doorbell and a write from another thread wake
         });
         const writer = new Worker(`
             const { workerData } = require('node:worker_threads');
-            import(workerData.inbound).then(({ createInboundWriter })=>{
-                const ring = createInboundWriter(workerData.memory);
+            import(workerData.cellar).then(({ openLink })=>{
+                const link = openLink(workerData.end, {});
                 while (Atomics.load(workerData.asleep, 0) < 2)
                 {
                     Atomics.wait(workerData.asleep, 0, Atomics.load(workerData.asleep, 0), 1000);
                 }
-                ring.send({ type: 'input', event: { kind: 'key', code: 'KeyQ' } },
-                    ()=>{ throw new Error('posted'); });
+                link.call('engine', 'input', [{ kind: 'key', code: 'KeyQ' }]).catch(()=>{});
             });`, { eval: true, workerData: {
-            inbound: new URL('./inbound.js', import.meta.url).href, memory, asleep } });
+            cellar: import.meta.resolve('@bottlify/cellar'), end: memory.b, asleep } });
         while (received.length === 0)
         {
             await pacing.wait(idle);
@@ -112,13 +122,13 @@ test('a sleep ends at the guest\'s own deadline, and a message already written i
     + ' slept through', ()=>{
     /** @type {any[]} */
     const received = [];
-    const { memory, pacing } = pacingOver(received);
+    const { page, pacing } = pacingOver(received);
     const started = performance.now();
     pacing.wait({ ...idle, deadlineMs: 15 });
     const slept = performance.now() - started;
     assert.ok(slept >= 14, `${slept.toFixed(1)} ms: to the deadline, not short of it`);
     assert.equal(pacing.counts().woken, 0, 'the deadline ended it: nothing rang');
-    createInboundWriter(memory).send({ type: 'visibility', hidden: true }, ()=>{});
+    page().call('engine', 'visibility', [true]).catch(()=>{});
     pacing.wait({ ...idle, deadlineMs: 1000 });
     assert.equal(pacing.counts().slept, 1, 'the record was there: no sleep');
     assert.deepEqual(received, [{ type: 'visibility', hidden: true }]);

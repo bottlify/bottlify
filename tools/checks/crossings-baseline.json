@@ -55,23 +55,6 @@
     "reason": "the one 'open' message to the graphics worker"
    }
   },
-  "core/src/host/inbound.js": {
-   "JSON.stringify": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per input or visibility message: ring record encoded as JSON"
-   },
-   "JSON.parse": {
-    "count": 1,
-    "repeating": 1,
-    "reason": "per inbound ring record on drain"
-   },
-   "new TextEncoder": {
-    "count": 1,
-    "repeating": 0,
-    "reason": "module top level, made once"
-   }
-  },
   "core/src/host/keeper.js": {
    "postMessage": {
     "count": 5,
@@ -120,8 +103,8 @@
   "core/src/host/remote.js": {
    "postMessage": {
     "count": 4,
-    "repeating": 2,
-    "reason": "per message sent to the worker, per keeper request; attach once"
+    "repeating": 1,
+    "reason": "per keeper request; once a run each: start and run, a journal block attached"
    }
   },
   "core/src/host/serve.js": {
@@ -137,8 +120,8 @@
    },
    "postMessage": {
     "count": 3,
-    "repeating": 2,
-    "reason": "per answer to a page request (structured values, one each); the JSON fallback where a clone refuses a value; the page's link handed once a run"
+    "repeating": 0,
+    "reason": "once a run each: the answers to start and run (its exit files moved, a Cellar gap), the page's link handed, a journal block; the JSON fallback where a clone refuses a value"
    }
   },
   "core/src/host/speaker.js": {

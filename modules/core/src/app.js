@@ -3838,17 +3838,15 @@ export async function createApp(options){
     // The run's memory (`runMemoryOf`), which a process of the run is handed.
     const runGiven = options.run;
     const run = runGiven ?? await runMemoryOf(options);
-    // What a starter shares with the page lies there too (`serve.js`'s link).
-    options.onRunMemory?.(run);
     // This thread's turns of its event loop wait on a doorbell of the run's memory
-    // (`turn.js`), placed for the run's life; a starter's pacing given as a function
-    // is made over them, once, for every machine of the run on this thread.
+    // (`turn.js`), placed for the run's life. What a starter makes over the run's
+    // memory and that turn - the page's link, the pacing - is made once, for every
+    // machine of the run on this thread (`onRunMemory`).
     const turnBell = openDoorbell(createDoorbell({ memory: run.memory,
         at: run.place(doorbellBytes()) }));
     /** @type {() => Promise<void>} */
     const turn = ()=>nextTurn(turnBell).then(()=>{});
-    options = { ...options, run, turn,
-        pacing: typeof options.pacing === 'function' ? options.pacing(turn) : options.pacing };
+    options = { ...options, run, turn, ...options.onRunMemory?.(run, turn) };
     // The run's graphics worker joins its memory as every worker of the run does.
     if (!runGiven && options.device?.worker)
     {

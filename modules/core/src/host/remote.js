@@ -25,9 +25,7 @@
 
 import { createDomInput } from '../layers/input/dom.js';
 import { serveKeeper, MIRROR_CAPACITY } from './keeper.js';
-import { createRingMemory } from '@bottlify/cellar';
 import { frameDrops } from '../frame-drops.js';
-import { INBOUND_BYTES, createInboundWriter } from './inbound.js';
 import { openPageEnd } from './page-link.js';
 
 /**
@@ -128,36 +126,44 @@ export async function createRemoteApp(wiring){
     let nextId = 1;
     /** @type {Map<number, { resolve: (value: any) => void, reject: (e: Error) => void }>} */
     const pending = new Map();
-    // One shared word, added to before every post, so the worker can tell a
-    // message is waiting without yielding to find out; the word after it
-    // counts the waits asleep on it, as a doorbell's does.
-    const signal = new Int32Array(new SharedArrayBuffer(8));
-    /** What crossed the port, by kind: the cost of the page's own tooling, counted. */
+    /** What crossed, by kind: the cost of the page's own tooling, counted. */
     const traffic = { input: 0, request: 0, visibility: 0, answer: 0, event: 0, 'log-memory': 0,
         'page-link': 0 };
-    // With concurrency, the channel processes side by side are fed through:
-    // input and visibility written into a ring rung on the signal word, which
-    // the engine reads between turns.
-    const inbound = (options.concurrency ?? 1) > 1
-        ? createRingMemory({ capacity: INBOUND_BYTES,
-            bell: { buffer: /** @type {SharedArrayBuffer} */ (signal.buffer), index: 0 } })
-        : null;
-    const inboundWriter = inbound ? createInboundWriter(inbound) : null;
-    /** @param {any} message @param {any[]} [handOver] */
+    /** @param {import('./messages.js').RequestMessage} message @param {any[]} [handOver] */
     const send = (message, handOver)=>{
-        traffic[/** @type {keyof typeof traffic} */ (message.type)]++;
-        const post = ()=>{
-            Atomics.add(signal, 0, 1);
-            worker.postMessage(message, handOver);
-        };
-        if (inboundWriter)
+        traffic.request++;
+        worker.postMessage(message, handOver);
+    };
+    /**
+     * The run's link to the engine (`page-link.js`), once the engine placed it;
+     * what is asked or told before then waits for it, in order.
+     *
+     * @type {import('@bottlify/cellar').Link | null}
+     */
+    let pageLink = null;
+    /** @type {((link: import('@bottlify/cellar').Link) => void)[]} */
+    const beforeLink = [];
+    /** @param {(link: import('@bottlify/cellar').Link) => void} use */
+    const onLink = use=>{
+        if (pageLink)
         {
-            inboundWriter.send(message, post);
+            use(pageLink);
         }
         else
         {
-            post();
+            beforeLink.push(use);
         }
+    };
+    /**
+     * Tells the engine on the link, waiting for nothing.
+     *
+     * @param {'input' | 'visibility'} kind @param {unknown} value
+     */
+    const tell = (kind, value)=>{
+        traffic[kind]++;
+        onLink(link=>{
+            link.call('engine', kind, [value]).catch(()=>{});
+        });
     };
     /**
      * Subscribed before the start, for what the engine tells while it starts
@@ -187,11 +193,21 @@ export async function createRemoteApp(wiring){
             reject(new Error(`${method}: the worker is gone (${goneWhy})`));
             return;
         }
+        // `start` and `run` are posted (`serve.js`); every other goes on the link.
+        if (method !== 'start' && method !== 'run')
+        {
+            traffic.request++;
+            onLink(link=>{
+                link.call('engine', 'request', [method, args]).then(value=>{
+                    traffic.answer++;
+                    resolve(value);
+                }, e=>reject(gone ? new Error(`${method}: ${goneWhy}`) : e));
+            });
+            return;
+        }
         const id = nextId++;
         pending.set(id, { resolve, reject });
-        /** @type {import('./messages.js').RequestMessage} */
-        const message = { type: 'request', id, method, args };
-        send(message, handOver);
+        send({ type: 'request', id, method, args }, handOver);
     });
 
     /** @param {import('./messages.js').Failure} failure */
@@ -216,6 +232,8 @@ export async function createRemoteApp(wiring){
             pending.delete(id);
             waiting.reject(why);
         }
+        // What waits on the link fails with it.
+        pageLink?.close();
     };
 
     // The log keeper: a worker that owns the log, so this thread holds no
@@ -276,8 +294,6 @@ export async function createRemoteApp(wiring){
         // read back through a `lost` request when a caller asks for stats.
     };
 
-    /** The run's link to the engine (`page-link.js`). @type {import('@bottlify/cellar').Link | null} */
-    let pageLink = null;
     /** @param {string} name @param {unknown} payload */
     const told = (name, payload)=>{
         traffic.event++;
@@ -326,9 +342,15 @@ export async function createRemoteApp(wiring){
         }
         if (message.type === 'page-link')
         {
-            // The run's link, placed in its memory: what the engine tells comes on it.
+            // The run's link, placed in its memory: what the engine tells comes on it,
+            // and what was asked and told before it goes now, in order.
             pageLink?.close();
-            pageLink = openPageEnd(message.end, told);
+            const link = openPageEnd(message.end, told);
+            pageLink = link;
+            for (const use of beforeLink.splice(0))
+            {
+                use(link);
+            }
         }
     };
     worker.onerror = (/** @type {any} */ event)=>{
@@ -342,21 +364,16 @@ export async function createRemoteApp(wiring){
     let stopWatching = null;
     if (page && typeof page.addEventListener === 'function')
     {
-        const tell = ()=>{
-            /** @type {import('./messages.js').VisibilityMessage} */
-            const message = { type: 'visibility', hidden: Boolean(page.hidden) };
-            send(message);
-        };
-        tell();
-        page.addEventListener('visibilitychange', tell);
-        stopWatching = ()=>page.removeEventListener('visibilitychange', tell);
+        const tellSeen = ()=>tell('visibility', Boolean(page.hidden));
+        tellSeen();
+        page.addEventListener('visibilitychange', tellSeen);
+        stopWatching = ()=>page.removeEventListener('visibilitychange', tellSeen);
     }
 
     const offscreen = canvas?.transferControlToOffscreen?.() ?? canvas ?? null;
     /** @type {import('./messages.js').Started} */
     const started = await request('start',
-        [{ ...options, signal: signal.buffer, inbound: inbound ?? undefined },
-            offscreen],
+        [options, offscreen],
         [...transfer, ...(offscreen && offscreen !== canvas ? [offscreen] : [])]);
 
     // The engine subscribed for what was asked before the start: an event it
@@ -660,11 +677,7 @@ export async function createRemoteApp(wiring){
                 dom = createDomInput({
                     canvas: viewport,
                     pointerLock: mode?.pointerLock ?? false,
-                    send: event=>{
-                        /** @type {import('./messages.js').InputMessage} */
-                        const message = { type: 'input', event };
-                        send(message);
-                    },
+                    send: event=>tell('input', event),
                     // The page's canvas is a placeholder once its control is
                     // transferred, and its size attributes stay where the
                     // page left them; the frame's size is what the worker said.
@@ -680,9 +693,7 @@ export async function createRemoteApp(wiring){
             },
             /** @param {import('../layers/input/router.js').HostInputEvent} event */
             send(event){
-                /** @type {import('./messages.js').InputMessage} */
-                const message = { type: 'input', event };
-                send(message);
+                tell('input', event);
             },
             poll: ()=>dom?.poll(),
             showKeyboard: ()=>dom?.showKeyboard() ?? false,
