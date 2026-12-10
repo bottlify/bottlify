@@ -1037,35 +1037,94 @@ export function regionAtLevel(region, level, width, height){
  * @returns {number}
  */
 export function packBits(format, colour){
-    const a = (colour >>> 24) & 0xff;
-    const r = (colour >>> 16) & 0xff;
-    const g = (colour >>> 8) & 0xff;
-    const b = colour & 0xff;
+    return packerOf(format)(colour);
+}
+
+/** @param {number} c */
+const packR5G6B5 = c=>((c >>> 8) & 0xf800) | ((c >>> 5) & 0x07e0) | ((c >>> 3) & 0x001f);
+/** @param {number} c */
+const packA1R5G5B5 = c=>((c >>> 16) & 0x8000) | ((c >>> 9) & 0x7c00) | ((c >>> 6) & 0x03e0)
+    | ((c >>> 3) & 0x001f);
+/** @param {number} c */
+const packA4R4G4B4 = c=>((c >>> 16) & 0xf000) | ((c >>> 12) & 0x0f00) | ((c >>> 8) & 0x00f0)
+    | ((c >>> 4) & 0x000f);
+/** @param {number} c */
+const packA8 = c=>c >>> 24;
+// Luminance is the colour: the red byte stands in for it, the same way a
+// sample replicates it into the channels it fills.
+/** @param {number} c */
+const packL8 = c=>(c >>> 16) & 0xff;
+/** @param {number} c */
+const packA8L8 = c=>((c >>> 16) & 0xff) | ((c >>> 16) & 0xff00);
+/** @param {number} c */
+const packA4L4 = c=>((c >>> 24) & 0xf0) | ((c >>> 20) & 0x0f);
+// The 32-bit layouts, and a format with no layout here, which still gets a
+// pixel of its own width so that a row packed from it is the row's length.
+/** @param {number} c */
+const packWhole = c=>c >>> 0;
+
+/**
+ * `packBits` for one format, chosen once: a loop over a surface's pixels
+ * calls it rather than finding the format again for each of them.
+ *
+ * @param {number} format
+ * @returns {(colour: number) => number}
+ */
+function packerOf(format){
     switch (format)
     {
         case D3DFMT.R5G6B5:
-            return ((r >>> 3) << 11) | ((g >>> 2) << 5) | (b >>> 3);
+            return packR5G6B5;
         case D3DFMT.X1R5G5B5:
         case D3DFMT.A1R5G5B5:
-            return ((a >>> 7) << 15) | ((r >>> 3) << 10) | ((g >>> 3) << 5) | (b >>> 3);
+            return packA1R5G5B5;
         case D3DFMT.A4R4G4B4:
         case D3DFMT.X4R4G4B4:
-            return ((a >>> 4) << 12) | ((r >>> 4) << 8) | ((g >>> 4) << 4) | (b >>> 4);
+            return packA4R4G4B4;
         case D3DFMT.A8:
-            return a;
-        // Luminance is the colour: the red byte stands in for it, the same
-        // way a sample replicates it into the channels it fills.
+            return packA8;
         case D3DFMT.L8:
-            return r;
+            return packL8;
         case D3DFMT.A8L8:
-            return r | (a << 8);
+            return packA8L8;
         case D3DFMT.A4L4:
-            return ((a >>> 4) << 4) | (r >>> 4);
-        // The 32-bit layouts, and a format with no layout here, which still
-        // gets a pixel of its own width so that a row packed from it is the
-        // row's length and nothing else.
+            return packA4L4;
         default:
-            return ((a << 24) | (r << 16) | (g << 8) | b) >>> 0;
+            return packWhole;
+    }
+}
+
+/**
+ * `count` pixels of four bytes, blue first, at `from` in `bgra`, packed in
+ * the format's own layout into `into` at `to`. `into` may be `bgra` itself
+ * with `to` at or before `from`: a pixel is read before its bytes are
+ * written, and those never reach the next pixel's.
+ *
+ * @param {number} format @param {Uint8Array} bgra @param {number} from
+ * @param {Uint8Array} into @param {number} to @param {number} count
+ */
+export function packPixels(format, bgra, from, into, to, count){
+    const pack = packerOf(format);
+    const width = FORMAT_INFO[format]?.bytesPerPixel ?? 4;
+    for (let x = 0; x < count; x++)
+    {
+        const at = from + x * 4;
+        const bits = pack(((bgra[at + 3] << 24) | (bgra[at + 2] << 16) | (bgra[at + 1] << 8)
+            | bgra[at]) >>> 0);
+        const out = to + x * width;
+        into[out] = bits;
+        if (width > 1)
+        {
+            into[out + 1] = bits >>> 8;
+            if (width > 2)
+            {
+                into[out + 2] = bits >>> 16;
+                if (width > 3)
+                {
+                    into[out + 3] = bits >>> 24;
+                }
+            }
+        }
     }
 }
 
@@ -1104,6 +1163,7 @@ export function packColour(format, colour){
  * Pixels read back off the GPU -- four bytes each, blue first, or a wide
  * format's half floats or 32-bit floats, the surface's whole extent -- into
  * the surface's guest bytes, packed the way its format lays a pixel out.
+ * The read-back is the caller's to give up: it is packed where it lies.
  *
  * @param {Surface} surface
  * @param {Uint8Array} pixels
@@ -1148,21 +1208,17 @@ export function writePixels(surface, pixels, guest){
         guest.setBytes(surface.base, pixels);
         return;
     }
-    const row = new Uint8Array(pitch);
+    // Packed in place, row after row: a packed row at its pitch is never
+    // longer than four bytes a pixel, so it never reaches a row not read yet.
+    // Then one write: a read-back the program waits on is one range of guest
+    // memory for whoever is told of writes, not a message a row.
+    const rowBytes = desc.Width * bytesPerPixel;
     for (let y = 0; y < desc.Height; y++)
     {
-        for (let x = 0; x < desc.Width; x++)
-        {
-            const at = (y * desc.Width + x) * 4;
-            const bits = packBits(desc.Format, ((pixels[at + 3] << 24) | (pixels[at + 2] << 16)
-                | (pixels[at + 1] << 8) | pixels[at]) >>> 0);
-            for (let byte = 0; byte < bytesPerPixel; byte++)
-            {
-                row[x * bytesPerPixel + byte] = (bits >>> (byte * 8)) & 0xff;
-            }
-        }
-        guest.setBytes(surface.base + y * pitch, row);
+        packPixels(desc.Format, pixels, y * desc.Width * 4, pixels, y * pitch, desc.Width);
+        pixels.fill(0, y * pitch + rowBytes, (y + 1) * pitch);
     }
+    guest.setBytes(surface.base, pixels.subarray(0, pitch * desc.Height));
 }
 
 /**

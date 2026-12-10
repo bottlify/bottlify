@@ -8,13 +8,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deviceRooms } from '../../cache/testing.fixture.js';
 import {
-    D3DCUBEMAP_FACE, D3DERR_INVALIDCALL, D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3D_OK, blockAligned,
-    offsetOfRect, pitchedRows, surfaceBytes, surfacePitch, tightRows,
+    D3DCUBEMAP_FACE, D3DERR_INVALIDCALL, D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3D_OK, FORMAT_INFO,
+    blockAligned, offsetOfRect, pitchedRows, surfaceBytes, surfacePitch, tightRows,
 } from './constants.js';
 import { createDirect3D9 } from './device.js';
 import {
-    createReferenceCount, createSurface, createTexture, createVolumeTexture, packColour,
-    rectMoveOf, writePixels,
+    createReferenceCount, createSurface, createTexture, createVolumeTexture, packBits, packColour,
+    packPixels, rectMoveOf, writePixels,
 } from './resources.js';
 import { SURFACE_TYPE } from './validity.js';
 import { fromHalf, toHalf } from '../../../system/floats.js';
@@ -828,11 +828,13 @@ for (const { format, name, pack } of [
         });
         // Every channel distinct in every pixel, so a swapped byte or a row
         // written at the wrong pitch changes what arrives.
-        const pixels = Uint8Array.from({ length: width * height * 4 },
+        const given = Uint8Array.from({ length: width * height * 4 },
             (_, i)=>(i * 37 + 11) & 0xff);
+        // The read-back is given up to the call, which packs it where it lies.
+        const pixels = given.slice();
         /** @type {{ address: number, bytes: Uint8Array }[]} */
         const writes = [];
-        writePixels(surface, pixels,
+        writePixels(surface, given,
             writesTo((address, bytes)=>writes.push({ address, bytes: bytes.slice() })));
 
         const pitch = surfacePitch(format, width);
@@ -874,6 +876,59 @@ test('writePixels hands a four-byte read-back to guest memory whole, not a view 
     // surface's bytes already: one write of it, and nothing copied in between.
     assert.equal(handed.length, 1);
     assert.equal(handed[0], pixels);
+});
+
+test('writePixels hands a packed read-back to guest memory in one write, rows at the pitch', ()=>{
+    // A program that locks its back buffer every frame waits for this write,
+    // and a write a row was a message a row to the program's thread.
+    const width = 5;
+    const height = 4;
+    const pitch = surfacePitch(D3DFMT.R5G6B5, width);
+    const surface = createSurface({
+        type: SURFACE_TYPE.RENDER_TARGET, width, height, format: D3DFMT.R5G6B5,
+        pool: D3DPOOL.DEFAULT, usage: 0, base: 0x4000, lockable: true,
+        count: createReferenceCount(),
+    });
+    const pixels = Uint8Array.from({ length: width * height * 4 }, (_, i)=>(i * 53 + 7) & 0xff);
+    const expected = new Uint8Array(pitch * height);
+    for (let i = 0; i < width * height; i++)
+    {
+        const at = i * 4;
+        const bits = packBits(D3DFMT.R5G6B5, ((pixels[at + 3] << 24) | (pixels[at + 2] << 16)
+            | (pixels[at + 1] << 8) | pixels[at]) >>> 0);
+        const out = Math.floor(i / width) * pitch + (i % width) * 2;
+        expected[out] = bits & 0xff;
+        expected[out + 1] = bits >>> 8;
+    }
+    /** @type {{ address: number, bytes: Uint8Array }[]} */
+    const handed = [];
+    writePixels(surface, pixels,
+        writesTo((address, bytes)=>handed.push({ address, bytes: bytes.slice() })));
+    assert.equal(handed.length, 1);
+    assert.equal(handed[0].address, 0x4000);
+    assert.deepEqual([...handed[0].bytes], [...expected]);
+});
+
+test('packPixels packs each format a read-back is packed into as packBits does', ()=>{
+    const colours = [0x00000000, 0xffffffff, 0x80402010, 0x7f3fc1e3, 0x12345678, 0xfedcba98];
+    const bgra = new Uint8Array(colours.length * 4);
+    colours.forEach((colour, i)=>new DataView(bgra.buffer).setUint32(i * 4, colour, true));
+    for (const format of [D3DFMT.R5G6B5, D3DFMT.X1R5G5B5, D3DFMT.A1R5G5B5, D3DFMT.A4R4G4B4,
+        D3DFMT.X4R4G4B4, D3DFMT.A8, D3DFMT.L8, D3DFMT.A8L8, D3DFMT.A4L4,
+        D3DFMT.A8R8G8B8, D3DFMT.X8R8G8B8])
+    {
+        const width = FORMAT_INFO[format].bytesPerPixel;
+        const packed = new Uint8Array(colours.length * width);
+        packPixels(format, bgra, 0, packed, 0, colours.length);
+        colours.forEach((colour, i)=>{
+            const bits = packBits(format, colour);
+            for (let byte = 0; byte < width; byte++)
+            {
+                assert.equal(packed[i * width + byte], (bits >>> (byte * 8)) & 0xff,
+                    `format ${format}, colour ${colour.toString(16)}, byte ${byte}`);
+            }
+        });
+    }
 });
 
 test('a volume texture is made and locks by the pool and usage it was made with', ()=>{

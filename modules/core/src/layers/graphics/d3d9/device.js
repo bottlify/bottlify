@@ -67,7 +67,7 @@ import { createDefaultStageStates } from '../d3d8/stagestates.js';
 import { createDefaultRenderStates } from './renderstates.js';
 import {
     HeldBindings, chainBytes, countedBuffer, createPriority, createReferenceCount, createSurface,
-    createTexture, createVideoMemory, createVolumeTexture, packBits, packColour, rectMoveOf,
+    createTexture, createVideoMemory, createVolumeTexture, packColour, packPixels, rectMoveOf,
     regionAtLevel, volumeUpdate, writeFrontBuffer, writePixels,
 } from './resources.js';
 import {
@@ -461,7 +461,7 @@ export const DISPLAY_MODE_FORMATS = new Set(/** @type {number[]} */ ([D3DFMT.X8R
     D3DFMT.R5G6B5]));
 /**
  * The colour formats StretchRect converts between in guest bytes, each
- * pixel through its D3DCOLOR (`expandTexels`, `packBits`).
+ * pixel through its D3DCOLOR (`expandTexels`, `packPixels`).
  */
 const CONVERTED = new Set(/** @type {number[]} */ ([D3DFMT.A8R8G8B8, D3DFMT.X8R8G8B8, D3DFMT.R5G6B5, D3DFMT.A1R5G5B5,
     D3DFMT.X1R5G5B5, D3DFMT.A4R4G4B4, D3DFMT.X4R4G4B4]));
@@ -2181,15 +2181,7 @@ function createDeviceObject(parameters, caps, services, identity, extended = fal
         {
             const at = source.base + (rect.top + y) * pitchOf(from) + rect.left * fromBytes;
             const bgra = expandTexels(from.Format, guest.view(at, width * fromBytes), width);
-            for (let x = 0; x < width; x++)
-            {
-                const bits = packBits(to.Format, ((bgra[x * 4 + 3] << 24) | (bgra[x * 4 + 2] << 16)
-                    | (bgra[x * 4 + 1] << 8) | bgra[x * 4]) >>> 0);
-                for (let byte = 0; byte < toBytes; byte++)
-                {
-                    row[x * toBytes + byte] = (bits >>> (byte * 8)) & 0xff;
-                }
-            }
+            packPixels(to.Format, bgra, 0, row, 0, width);
             guest.setBytes(destination.base + (point.y + y) * pitchOf(to) + point.x * toBytes, row);
         }
         return true;
