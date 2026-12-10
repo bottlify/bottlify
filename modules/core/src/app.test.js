@@ -652,8 +652,8 @@ test('a library missing beside the program is read from system32', async()=>{
     }, await logHost());
     const read = shippedLibraryReader(filesystem, null, IMAGE);
 
-    assert.deepEqual([.../** @type {Uint8Array} */ (await read('d3dx9_26.dll'))],
-        [1, 2, 3, 4]);
+    const found = await read('d3dx9_26.dll');
+    assert.deepEqual([...found?.at(0, found.length) ?? []], [1, 2, 3, 4]);
     assert.equal(await read('nothing.dll'), null);
 });
 
@@ -666,7 +666,8 @@ test('a file beside the program still wins over system32', async()=>{
         }) } },
     }, await logHost());
     const read = shippedLibraryReader(filesystem, null, IMAGE);
-    assert.deepEqual([.../** @type {Uint8Array} */ (await read('d3dx9_26.dll'))], [9]);
+    const found = await read('d3dx9_26.dll');
+    assert.deepEqual([...found?.at(0, found.length) ?? []], [9]);
 });
 
 test('an import the engine answers is its own over a file in system32, not over one beside',

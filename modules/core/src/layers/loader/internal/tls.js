@@ -31,7 +31,7 @@
  * mapped at, exactly as it does with every other address in this tree.
  */
 
-import { DIR_BASERELOC, rvaToFileOffset } from './pe.js';
+import { DIR_BASERELOC, fileBytes, rvaToFileOffset } from './pe.js';
 
 const DIR_TLS = 9;
 
@@ -56,23 +56,23 @@ const MAX_CALLBACKS = 64;
  * `length` bytes from `rva` as the mapped image holds them: what the file
  * has behind a section, and zeroes past its raw data or past its end.
  *
- * @param {Uint8Array} bytes @param {import('./pe.js').PeImage} image
- * @param {number} rva @param {number} length
+ * @param {Uint8Array | import('./pe.js').FileBytes} bytes
+ * @param {import('./pe.js').PeImage} image @param {number} rva @param {number} length
  */
 function mappedBytes(bytes, image, rva, length){
+    const file = fileBytes(bytes);
     const out = new Uint8Array(length);
     const section = image.sections.find(each=>rva >= each.virtualAddress
         && rva < each.virtualAddress + Math.max(each.virtualSize, each.rawSize));
     if (!section)
     {
         // The headers, mapped as the file has them.
-        out.set(bytes.subarray(rva, Math.min(rva + length, image.sizeOfHeaders, bytes.length)));
+        out.set(file.at(rva, Math.max(0, Math.min(length, image.sizeOfHeaders - rva))));
         return out;
     }
     const within = rva - section.virtualAddress;
     const backed = section.rawOffset === 0 ? 0 : Math.max(0, section.rawSize - within);
-    const from = section.rawOffset + within;
-    out.set(bytes.subarray(from, Math.min(from + Math.min(length, backed), bytes.length)));
+    out.set(file.at(section.rawOffset + within, Math.min(length, backed)));
     return out;
 }
 
@@ -87,7 +87,7 @@ function mappedBytes(bytes, image, rva, length){
  * image is always moved (it asks for 0x140000000), so the first such read
  * faulted.
  *
- * @param {Uint8Array} bytes  The raw file (not the mapped image).
+ * @param {Uint8Array | import('./pe.js').FileBytes} bytes  The raw file (not the mapped image).
  * @param {import('./pe.js').PeImage} image
  * @param {(rva: number, length: number) => Uint8Array} [mapped]  The image as
  *     mapped and relocated, by RVA; without it the template is the file's.

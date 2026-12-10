@@ -19,7 +19,8 @@ import { createCorkHost } from './layers/cpu/internal/cork-host.js';
 import * as engine from '../../cork/src/index.js';
 import { testAccount } from './layers/cpu/testing.fixture.js';
 import { parsePe } from './layers/loader/internal/pe.js';
-import { imageLayout, mapImage } from './layers/loader/internal/image.js';
+import { imageLayout } from './layers/loader/internal/image.js';
+import { layOutWhole } from './layers/loader/internal/lay-out-whole.fixture.js';
 import { syntheticImage } from './layers/loader/internal/synthetic-image.fixture.js';
 
 const RAM = 64 << 20;
@@ -67,7 +68,7 @@ for (const seed of [2, 3])
             const image = parsePe(file, { wide: true });
             const base = 0x40000000;
             assert.notEqual(base, image.imageBase, 'moved');
-            const whole = mapImage(file, base, { wide: true }).bytes;
+            const whole = layOutWhole(file, base);
             const run = await createMemory({ memory: { hot: RAM } });
             const { reads, cacheSpace } = blocksOf(file);
             const first = host({ run, cacheSpace });

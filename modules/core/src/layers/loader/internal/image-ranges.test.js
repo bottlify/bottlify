@@ -5,7 +5,7 @@
  */
 
 /**
- * The gate between the two ways an image is mapped: laid out whole (`mapImage`)
+ * The gate between an image laid out whole the plain way (`layOutWhole`)
  * and made a range at a time from its file (`imageRanges`, what a frame backed
  * by the file is filled with). Every image the tests carry, at its own base and
  * moved, made in frames in any order and in ranges whose edges cut fixups.
@@ -17,6 +17,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { parsePe } from './pe.js';
 import { imageRanges, imageSource, mapImage } from './image.js';
 import { random, syntheticImage } from './synthetic-image.fixture.js';
+import { layOutWhole } from './lay-out-whole.fixture.js';
 
 /**
  * A file in bytes of the test's own, read by offset.
@@ -55,15 +56,18 @@ test('an image made a frame at a time, in any order, is the image laid out whole
             let whole;
             try
             {
-                whole = mapImage(file, base, { wide: true }).bytes;
+                whole = layOutWhole(file, base);
             }
             catch {
                 // Refused whole, refused in ranges too.
                 const made = ()=>imageRanges(bytesReader(file), image, base)(0, new Uint8Array(16));
                 assert.throws(made, `${name} at 0x${base.toString(16)}`);
+                assert.throws(()=>mapImage(file, base, { wide: true }), name);
                 continue;
             }
             moved += base === image.imageBase ? 0 : 1;
+            assert.deepEqual(mapImage(file, base, { wide: true }).bytes, whole,
+                `${name} at 0x${base.toString(16)}: mapped as written`);
             const range = imageRanges(bytesReader(file), image, base);
             const frames = Math.ceil(whole.length / 0x10000);
             const next = random(frames);
@@ -90,7 +94,7 @@ test('a range whose edge cuts a fixup reads it as the whole image does', ()=>{
         let whole;
         try
         {
-            whole = mapImage(file, base, { wide: true }).bytes;
+            whole = layOutWhole(file, base);
         }
         catch {
             continue;
@@ -155,7 +159,7 @@ test('an image\'s source fills its frames as the image laid out whole, later whe
             && parsePe(each.file, { wide: true }).sizeOfImage > 0x20000) ?? assert.fail(`${bits}`);
         const image = parsePe(file, { wide: true });
         const base = basesOf(image).at(-1) ?? 0;
-        const whole = mapImage(file, base, { wide: true }).bytes;
+        const whole = layOutWhole(file, base);
         const reader = bytesReader(file);
         let away = false;
         let waited = 0;

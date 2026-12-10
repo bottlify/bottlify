@@ -22,7 +22,7 @@
  * no NUL after them. Reading it as a C string runs into the next name.
  */
 
-import { parsePe, rvaToFileOffset } from './pe.js';
+import { fileBytes, parsePe, rvaToFileOffset } from './pe.js';
 import { foldName } from '../../../system/text.js';
 
 const DIR_RESOURCE = 2;
@@ -83,15 +83,23 @@ const TYPE_NAMES = new Map([
  */
 
 /**
- * The bytes a directory is read from, and where an RVA lies in them: the raw
- * file by its sections, or a mapped image at the RVA itself.
+ * How a directory is read, and where an RVA lies in what is read: the raw file by its
+ * sections, in bytes of the host's own or read by offset where it lies, or a mapped
+ * image at the RVA itself.
  *
- * @param {Uint8Array | MappedImage} source
+ * @param {Uint8Array | import('./pe.js').FileBytes | MappedImage} source
  * @param {import('./pe.js').PeImage} image
  */
-const layoutOf = (source, image)=>(ArrayBuffer.isView(source)
-    ? { bytes: source, at: (/** @type {number} */ rva)=>rvaToFileOffset(image, rva) }
-    : { bytes: source.mapped, at: (/** @type {number} */ rva)=>rva });
+const layoutOf = (source, image)=>{
+    if (source instanceof Uint8Array || !('mapped' in source))
+    {
+        const file = fileBytes(source);
+        return { read: file.at, at: (/** @type {number} */ rva)=>rvaToFileOffset(image, rva) };
+    }
+    const { mapped } = source;
+    return { read: (/** @type {number} */ offset, /** @type {number} */ length)=>
+        mapped.subarray(offset, offset + length), at: (/** @type {number} */ rva)=>rva };
+};
 
 /**
  * One resource, found.
@@ -124,7 +132,8 @@ const layoutOf = (source, image)=>(ArrayBuffer.isView(source)
  * named is that language alone (Wine's kernel32 resource tests,
  * test_find_resource).
  *
- * @param {Uint8Array | MappedImage} bytes  The raw file, or the image as mapped.
+ * @param {Uint8Array | import('./pe.js').FileBytes | MappedImage} bytes  The raw file,
+ *     or the image as mapped.
  * @param {import('./pe.js').PeImage} image
  * @param {number | string} type
  * @param {number | string} name
@@ -202,7 +211,8 @@ function numbered(key){
  * A slot whose length is zero holds no string. That is how a gap in a range of
  * identifiers is stored, so it is absence rather than an empty string.
  *
- * @param {Uint8Array | MappedImage} bytes  The raw file, or the image as mapped.
+ * @param {Uint8Array | import('./pe.js').FileBytes | MappedImage} bytes  The raw file,
+ *     or the image as mapped.
  * @param {import('./pe.js').PeImage} image
  * @param {number} id
  * @param {number | string | null} [language]
@@ -228,8 +238,7 @@ export function loadString(bytes, image, id, language = null){
         // not hold, as a packed image does until its own code unpacks it.
         return null;
     }
-    return stringInBundle(layout.bytes.subarray(at, at + found.size),
-        wanted & STRINGS_PER_BUNDLE - 1);
+    return stringInBundle(layout.read(at, found.size), wanted & STRINGS_PER_BUNDLE - 1);
 }
 
 /**
@@ -275,7 +284,8 @@ export function stringInBundle(bundle, slot){
  * not load a string either has none, or has them somewhere this reader is not
  * looking, and a listing says which without guessing.
  *
- * @param {Uint8Array | MappedImage} bytes  The raw file, or the image as mapped.
+ * @param {Uint8Array | import('./pe.js').FileBytes | MappedImage} bytes  The raw file,
+ *     or the image as mapped.
  * @param {import('./pe.js').PeImage} image
  * @returns {ListedResource[]}
  */
@@ -332,7 +342,7 @@ export function listResources(bytes, image){
  * bound once and the walk never has to remember which of its numbers are
  * relative to what.
  *
- * @param {Uint8Array | MappedImage} source
+ * @param {Uint8Array | import('./pe.js').FileBytes | MappedImage} source
  * @param {import('./pe.js').PeImage} image
  */
 function openTree(source, image){
@@ -342,14 +352,16 @@ function openTree(source, image){
         return null;
     }
 
-    const { bytes, at: offsetOf } = layoutOf(source, image);
+    const { read, at: offsetOf } = layoutOf(source, image);
+    // The directory alone: what it names lies past it and is read when it is wanted.
+    const bytes = read(offsetOf(directory.address), directory.size);
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const base = offsetOf(directory.address);
+    const base = 0;
     const limit = directory.size;
 
     /** A node outside the directory is a malformed image, not a resource. */
     const within = (/** @type {number} */ offset, /** @type {number} */ span)=>
-        offset >= 0 && offset + span <= limit && base + offset + span <= bytes.length;
+        offset >= 0 && offset + span <= limit && offset + span <= bytes.length;
 
     /**
      * The entries of one directory node, in file order: named first, then id.
@@ -472,7 +484,8 @@ function openTree(source, image){
  * as the loader takes an assembly's manifest out of its DLL -- or null for a
  * file that is not an image or has none.
  *
- * @param {Uint8Array | null} file @param {number} type @param {number | null} id
+ * @param {Uint8Array | import('./pe.js').FileBytes | null} file @param {number} type
+ * @param {number | null} id
  * @returns {Uint8Array | null}
  */
 export function resourceOfImage(file, type, id){
@@ -497,8 +510,7 @@ export function resourceOfImage(file, type, id){
         {
             return null;
         }
-        const at = rvaToFileOffset(image, found.rva);
-        return file.slice(at, at + found.size);
+        return fileBytes(file).at(rvaToFileOffset(image, found.rva), found.size).slice();
     }
     catch {
         return null;

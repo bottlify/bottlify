@@ -5,7 +5,7 @@
  */
 
 import { bufferPort } from '../../../system/port.js';
-import { DIR_BASERELOC, parsePe, readImports, relocateImage, spaceOf } from './pe.js';
+import { DIR_BASERELOC, fileBytes, parsePe, readImports, spaceOf } from './pe.js';
 import { laidRanges, laidSource } from '../../../system/laid-image.js';
 
 /**
@@ -32,8 +32,8 @@ const align = (value, to)=>Math.ceil(value / to) * to;
  * @property {import('../../../system/port.js').Port} guest  The port it lies on.
  * @property {number} at            Where its first byte is on that port.
  * @property {number} size          Its length, SizeOfImage.
- * @property {Uint8Array} file      The bytes it was read from; a directory that
- *                                  is read by file offset needs them.
+ * @property {Uint8Array | import('./pe.js').FileBytes} file  What it was read from; a
+ *                                  directory that is read by file offset reads it.
  * @property {import('./pe.js').PeImage} image
  * @property {{ rva: number, value: number }[]} unbound  Each import's IAT
  *                                  slot as the file left it, before binding.
@@ -42,14 +42,14 @@ const align = (value, to)=>Math.ceil(value / to) * to;
 
 /**
  * @overload
- * @param {Uint8Array} file
+ * @param {Uint8Array | import('./pe.js').FileBytes} file
  * @param {{ resolveImport: Resolver, base?: number, missing?: Resolver, wide?: boolean,
  *     bits?: 32 | 64 }} options
  * @returns {LoadedImage & { bytes: Uint8Array }}
  */
 /**
  * @overload
- * @param {Uint8Array} file
+ * @param {Uint8Array | import('./pe.js').FileBytes} file
  * @param {{ resolveImport: Resolver, base?: number, missing?: Resolver, wide?: boolean,
  *     bits?: 32 | 64, place: Place, lies?: import('../../../system/laid-image.js').BodiesPlace }}
  *     options
@@ -57,7 +57,7 @@ const align = (value, to)=>Math.ceil(value / to) * to;
  */
 /** @typedef {(dll: string, name: string | null, ordinal: number | null) => number | null} Resolver */
 /**
- * @param {Uint8Array} file  Raw executable bytes.
+ * @param {Uint8Array | import('./pe.js').FileBytes} file  The executable, read by offset.
  * @param {Object} options
  * @param {(dll: string, name: string | null, ordinal: number | null) => number | null}
  *        options.resolveImport
@@ -103,7 +103,7 @@ export function importSlots(mapped){
  * A mapped image as binding reads and writes it: its file, its headers, and
  * where it lies - a port and an address, or bytes of the host's own.
  *
- * @typedef {{ file: Uint8Array, image: import('./pe.js').PeImage, bytes?: Uint8Array,
+ * @typedef {{ file: Uint8Array | import('./pe.js').FileBytes, image: import('./pe.js').PeImage, bytes?: Uint8Array,
  *     guest?: import('../../../system/port.js').Port, at?: number }} Mapped
  */
 
@@ -121,7 +121,7 @@ export function importSlots(mapped){
 /**
  * An image laid out: where it is and where it lies.
  *
- * @typedef {{ base: number, entryPoint: number, file: Uint8Array,
+ * @typedef {{ base: number, entryPoint: number, file: Uint8Array | import('./pe.js').FileBytes,
  *     image: import('./pe.js').PeImage, guest: import('../../../system/port.js').Port,
  *     at: number, size: number }} Laid
  */
@@ -146,19 +146,19 @@ const hostBytes = (_base, size)=>({ guest: bufferPort(new Uint8Array(size)), at:
  * no image it can lay out throws with code BAD_EXE_FORMAT.
  *
  * @overload
- * @param {Uint8Array} file @param {number} [base]
+ * @param {Uint8Array | import('./pe.js').FileBytes} file @param {number} [base]
  * @param {{ wide?: boolean, bits?: 32 | 64 }} [options]
  * @returns {Laid & { bytes: Uint8Array }}
  */
 /**
  * @overload
- * @param {Uint8Array} file @param {number | undefined} base
+ * @param {Uint8Array | import('./pe.js').FileBytes} file @param {number | undefined} base
  * @param {{ wide?: boolean, bits?: 32 | 64, place: Place,
  *     lies?: import('../../../system/laid-image.js').BodiesPlace }} options
  * @returns {Laid}
  */
 /**
- * @param {Uint8Array} file @param {number} [base]
+ * @param {Uint8Array | import('./pe.js').FileBytes} file @param {number} [base]
  * @param {{ wide?: boolean, bits?: 32 | 64, place?: Place,
  *     lies?: import('../../../system/laid-image.js').BodiesPlace }} [options]
  * @returns {Laid & { bytes?: Uint8Array }}
@@ -208,11 +208,12 @@ function refuseMalformed(image){
 /**
  * `mapImage`'s work, any failure of it thrown as it came.
  *
- * @param {Uint8Array} file @param {number | undefined} base
+ * @param {Uint8Array | import('./pe.js').FileBytes} given @param {number | undefined} base
  * @param {{ wide?: boolean, bits?: 32 | 64, place?: Place,
  *     lies?: import('../../../system/laid-image.js').BodiesPlace }} options
  */
-function layOut(file, base, { wide = false, bits, place = hostBytes, lies } = {}){
+function layOut(given, base, { wide = false, bits, place = hostBytes, lies } = {}){
+    const file = fileBytes(given);
     const image = parsePe(file, { wide, bits });
     const loadBase = base ?? image.imageBase;
 
@@ -239,7 +240,7 @@ function layOut(file, base, { wide = false, bits, place = hostBytes, lies } = {}
         entryPoint: loadBase + image.entryPointRva,
         // Where it is the host's own, its bytes: a caller with no engine reads them.
         ...place === hostBytes ? { bytes: guest.view(at, size) } : {},
-        file,
+        file: given,
         image,
         guest,
         at,
@@ -248,51 +249,29 @@ function layOut(file, base, { wide = false, bits, place = hostBytes, lies } = {}
 }
 
 /**
- * An image laid out by writing it where it is mapped, relocated: where the memory does
- * not back it by its file.
+ * An image laid out by writing it where it is mapped, a frame at a time as a frame
+ * backed by its file is filled (`laidRanges`): where the memory does not back it by its
+ * file. Nothing the size of the file or the image is made.
  *
- * @param {Uint8Array} file @param {import('./pe.js').PeImage} image @param {number} loadBase
- * @param {import('../../../system/port.js').Port} guest @param {number} at
+ * @param {import('./pe.js').FileBytes} file @param {import('./pe.js').PeImage} image
+ * @param {number} loadBase @param {import('../../../system/port.js').Port} guest
+ * @param {number} at
  */
 function writeImage(file, image, loadBase, guest, at){
     const size = image.sizeOfImage;
-    // Zeroed first: everything not backed by file bytes - BSS tails, gaps
-    // between sections, the slack inside the header page - must read as zero,
-    // exactly as a fresh mapping would, whatever the memory held before.
-    guest.fill(at, 0, size);
-
-    // An image aligned below a page is mapped flat, as Windows maps it: the
-    // file as it is, each section at the offset it is stored at.
-    const flat = image.sectionAlignment < PAGE;
-    guest.setBytes(at, file.subarray(0, Math.min(flat ? size : image.sizeOfHeaders,
-        file.length)));
-
-    for (const section of image.sections)
+    const range = laidRanges({ length: file.length, read: (offset, into)=>{
+        const got = file.at(offset, into.length);
+        into.set(got);
+        into.fill(0, got.length);
+        return true;
+    } }, imageLayout(image, loadBase, file.length));
+    const piece = new Uint8Array(Math.min(0x10000, size));
+    for (let rva = 0; rva < size; rva += piece.length)
     {
-        // A PointerToRawData of zero means the section has no bytes in the file
-        // whatever its SizeOfRawData says, and Windows maps it zero-filled: some
-        // linkers write the BSS's size there and leave the pointer at zero.
-        if (section.rawSize === 0 || section.rawOffset === 0)
-        {
-            continue; // pure BSS: already zero
-        }
-        const source = file.subarray(section.rawOffset, section.rawOffset + section.rawSize);
-        // A section takes its virtual size in the image, to the next section
-        // boundary -- its raw size when the virtual one is zero -- and its raw
-        // data past that is not mapped: a self-extractor keeps its archive in
-        // the raw data of a resource section a few pages long and reads it
-        // from the file.
-        const extent = align(section.virtualSize || section.rawSize,
-            image.sectionAlignment || PAGE);
-        const span = Math.max(0, Math.min(source.length, extent,
-            size - section.virtualAddress));
-        if (span > 0)
-        {
-            guest.setBytes(at + section.virtualAddress, source.subarray(0, span));
-        }
+        const out = piece.subarray(0, Math.min(piece.length, size - rva));
+        range(rva, out);
+        guest.setBytes(at + rva, out);
     }
-
-    relocateImage({ guest, at }, image, loadBase, size);
 }
 
 /** @typedef {import('../../../system/laid-image.js').FileReader} FileReader */

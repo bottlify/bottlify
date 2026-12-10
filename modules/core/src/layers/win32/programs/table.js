@@ -24,7 +24,7 @@
  */
 
 import { synthesiseProgram } from '../../loader/internal/synth.js';
-import { parsePe, rvaToFileOffset } from '../../loader/internal/pe.js';
+import { fileBytes, parsePe, rvaToFileOffset } from '../../loader/internal/pe.js';
 import { findResource } from '../../loader/internal/resources.js';
 import { versionStringOf } from '../version/functions.js';
 import { runMsiexec } from './msiexec.js';
@@ -113,7 +113,7 @@ const RT_VERSION = 16;
  * The image the engine runs in place of an executable it knows by its version
  * block (`PROGRAMS_IN_PLACE`), or null for every other.
  *
- * @param {Uint8Array} executable
+ * @param {Uint8Array | import('../../loader/internal/pe.js').FileBytes} executable
  * @returns {Uint8Array | null}
  */
 export function programInPlaceOf(executable){
@@ -123,7 +123,7 @@ export function programInPlaceOf(executable){
         const image = parsePe(executable, { wide: true });
         const found = findResource(executable, image, RT_VERSION, 1);
         const at = found ? rvaToFileOffset(image, found.rva) : -1;
-        block = found && at >= 0 ? executable.subarray(at, at + found.size) : null;
+        block = found && at >= 0 ? fileBytes(executable).at(at, found.size) : null;
     }
     catch {
         return null;
