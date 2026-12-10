@@ -71,7 +71,8 @@ async function runCounting(){
         macrotask: ()=>breathe().then(()=>{
             trips.push(performance.now());
         }) });
-    const app = await createApp({ executable: buildCountingExe(), pacing });
+    const app = await createApp({ executable: buildCountingExe(),
+        onRunMemory: (_run, breathe)=>({ pacing: pacing(breathe) }) });
     const file = await open(new URL(import.meta.url), 'r');
     try
     {

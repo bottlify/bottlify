@@ -1,0 +1,135 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * The link between the page and the engine's thread, a Cellar link placed in
+ * the run's memory as the run's memory is made (`createApp`'s `onRunMemory`),
+ * its page end handed over once (`page-link`). What the engine tells the page
+ * (`page.event`) and every request, input and visibility change of the page's
+ * but `start` go on it.
+ */
+
+import { createLinkMemory, linkBytes, openLink } from '@bottlify/cellar';
+
+/** Each way's ring: events are a few hundred bytes, a frame's a few dozen. */
+const PAGE_LINK_BYTES = 256 << 10;
+
+/**
+ * The link's memory, placed in the run's memory for the run's life.
+ *
+ * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number }} run
+ */
+export const placePageLink = run=>createLinkMemory({ capacity: PAGE_LINK_BYTES,
+    memory: run.memory, at: run.place(linkBytes({ capacity: PAGE_LINK_BYTES })) });
+
+/**
+ * Whether Cellar's codec carries `value` as it is: undefined, null, booleans,
+ * numbers, strings, bytes, and arrays and plain objects of them.
+ *
+ * @param {unknown} value @returns {boolean}
+ */
+const crossable = value=>{
+    if (value === null || typeof value !== 'object')
+    {
+        return typeof value !== 'function' && typeof value !== 'symbol'
+            && typeof value !== 'bigint';
+    }
+    if (value instanceof Uint8Array)
+    {
+        return true;
+    }
+    if (Array.isArray(value))
+    {
+        return value.every(crossable);
+    }
+    return Object.getPrototypeOf(value) === Object.prototype
+        && Object.values(value).every(crossable);
+};
+
+/**
+ * A value as a link carries it: as it is, or, where the codec would refuse it,
+ * made plain - a typed array its numbers, an Error its name, message and own
+ * fields, another object its own fields (a `toJSON` one's answer), a function
+ * or symbol nothing - as a structured clone's refusal fell back to before.
+ *
+ * @param {unknown} value @param {number} [depth] @returns {unknown}
+ */
+export const linkable = (value, depth = 0)=>{
+    if (crossable(value))
+    {
+        return value;
+    }
+    if (typeof value === 'bigint')
+    {
+        return Number(value);
+    }
+    if (value === null || typeof value !== 'object' || depth > 16)
+    {
+        return undefined;
+    }
+    if (ArrayBuffer.isView(value) && !(value instanceof DataView))
+    {
+        return Array.from(/** @type {ArrayLike<number>} */ (/** @type {unknown} */ (value)));
+    }
+    // Cellar gap: the codec carries no Map or Set, which a clone did; until it does
+    // one crosses as an array of its entries.
+    if (value instanceof Map || value instanceof Set)
+    {
+        return linkable([...value], depth + 1);
+    }
+    if (typeof (/** @type {any} */ (value)).toJSON === 'function')
+    {
+        return linkable((/** @type {any} */ (value)).toJSON(), depth + 1);
+    }
+    if (Array.isArray(value))
+    {
+        return value.map(item=>linkable(item, depth + 1) ?? null);
+    }
+    /** @type {Record<string, unknown>} */
+    const plain = value instanceof Error ? { name: value.name, message: value.message } : {};
+    for (const [key, field] of Object.entries(value))
+    {
+        const made = linkable(field, depth + 1);
+        if (made !== undefined)
+        {
+            plain[key] = made;
+        }
+    }
+    return plain;
+};
+
+/**
+ * The engine's end: `event` tells the page, never waiting for it; `handlers`
+ * answer what the page asks and tells (`engine.request`, `engine.input`,
+ * `engine.visibility`).
+ *
+ * @param {import('@bottlify/cellar').LinkEnd} end
+ * @param {Record<string, Record<string, (...args: any[]) => unknown>>} handlers
+ */
+export function openEngineEnd(end, handlers){
+    const link = openLink(end, handlers);
+    link.serve().catch(()=>{});
+    return {
+        link,
+        /** @param {string} name @param {unknown} payload */
+        event(name, payload){
+            link.call('page', 'event', [name, linkable(payload)]).catch(()=>{});
+        },
+        close: ()=>link.close(),
+    };
+}
+
+/**
+ * The page's end: each event handed to `event`.
+ *
+ * @param {import('@bottlify/cellar').LinkEnd} end
+ * @param {(name: string, payload: unknown) => void} event
+ */
+export function openPageEnd(end, event){
+    const link = openLink(end, { page: { event } });
+    link.serve().catch(()=>{});
+    return link;
+}

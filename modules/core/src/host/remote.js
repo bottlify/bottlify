@@ -25,9 +25,9 @@
 
 import { createDomInput } from '../layers/input/dom.js';
 import { serveKeeper, MIRROR_CAPACITY } from './keeper.js';
-import { createRingMemory } from '@bottlify/cellar';
 import { frameDrops } from '../frame-drops.js';
-import { INBOUND_BYTES, createInboundWriter } from './inbound.js';
+import { openPageEnd } from './page-link.js';
+import { openLink } from '@bottlify/cellar';
 
 /**
  * A file of the exit as the worker sent it, in the volume's pieces, with the
@@ -127,35 +127,44 @@ export async function createRemoteApp(wiring){
     let nextId = 1;
     /** @type {Map<number, { resolve: (value: any) => void, reject: (e: Error) => void }>} */
     const pending = new Map();
-    // One shared word, added to before every post, so the worker can tell a
-    // message is waiting without yielding to find out; the word after it
-    // counts the waits asleep on it, as a doorbell's does.
-    const signal = new Int32Array(new SharedArrayBuffer(8));
-    /** What crossed the port, by kind: the cost of the page's own tooling, counted. */
-    const traffic = { input: 0, request: 0, visibility: 0, answer: 0, event: 0, 'log-memory': 0 };
-    // With concurrency, the channel processes side by side are fed through:
-    // input and visibility written into a ring rung on the signal word, which
-    // the engine reads between turns.
-    const inbound = (options.concurrency ?? 1) > 1
-        ? createRingMemory({ capacity: INBOUND_BYTES,
-            bell: { buffer: /** @type {SharedArrayBuffer} */ (signal.buffer), index: 0 } })
-        : null;
-    const inboundWriter = inbound ? createInboundWriter(inbound) : null;
-    /** @param {any} message @param {any[]} [handOver] */
+    /** What crossed, by kind: the cost of the page's own tooling, counted. */
+    const traffic = { input: 0, request: 0, visibility: 0, answer: 0, event: 0, 'log-memory': 0,
+        'page-link': 0 };
+    /** @param {import('./messages.js').RequestMessage} message @param {any[]} [handOver] */
     const send = (message, handOver)=>{
-        traffic[/** @type {keyof typeof traffic} */ (message.type)]++;
-        const post = ()=>{
-            Atomics.add(signal, 0, 1);
-            worker.postMessage(message, handOver);
-        };
-        if (inboundWriter)
+        traffic.request++;
+        worker.postMessage(message, handOver);
+    };
+    /**
+     * The run's link to the engine (`page-link.js`), once the engine placed it;
+     * what is asked or told before then waits for it, in order.
+     *
+     * @type {import('@bottlify/cellar').Link | null}
+     */
+    let pageLink = null;
+    /** @type {((link: import('@bottlify/cellar').Link) => void)[]} */
+    const beforeLink = [];
+    /** @param {(link: import('@bottlify/cellar').Link) => void} use */
+    const onLink = use=>{
+        if (pageLink)
         {
-            inboundWriter.send(message, post);
+            use(pageLink);
         }
         else
         {
-            post();
+            beforeLink.push(use);
         }
+    };
+    /**
+     * Tells the engine on the link, waiting for nothing.
+     *
+     * @param {'input' | 'visibility'} kind @param {unknown} value
+     */
+    const tell = (kind, value)=>{
+        traffic[kind]++;
+        onLink(link=>{
+            link.call('engine', kind, [value]).catch(()=>{});
+        });
     };
     /**
      * Subscribed before the start, for what the engine tells while it starts
@@ -185,11 +194,21 @@ export async function createRemoteApp(wiring){
             reject(new Error(`${method}: the worker is gone (${goneWhy})`));
             return;
         }
+        // `start` and `run` are posted (`serve.js`); every other goes on the link.
+        if (method !== 'start' && method !== 'run')
+        {
+            traffic.request++;
+            onLink(link=>{
+                link.call('engine', 'request', [method, args]).then(value=>{
+                    traffic.answer++;
+                    resolve(value);
+                }, e=>reject(gone ? new Error(`${method}: ${goneWhy}`) : e));
+            });
+            return;
+        }
         const id = nextId++;
         pending.set(id, { resolve, reject });
-        /** @type {import('./messages.js').RequestMessage} */
-        const message = { type: 'request', id, method, args };
-        send(message, handOver);
+        send({ type: 'request', id, method, args }, handOver);
     });
 
     /** @param {import('./messages.js').Failure} failure */
@@ -214,21 +233,30 @@ export async function createRemoteApp(wiring){
             pending.delete(id);
             waiting.reject(why);
         }
+        // What waits on the link fails with it.
+        pageLink?.close();
     };
 
     // The log keeper: a worker that owns the log, so this thread holds no
     // reader and polls nothing. Every read below is a request to it, and the
     // memory the engine publishes crosses to it as a share, not a copy.
     const keeper = openKeeper(givenKeeper);
-    let keeperId = 0;
-    /** @type {Map<number, { resolve: (value: any) => void, reject: (e: Error) => void }>} */
-    const keeperPending = new Map();
-    /** Subscriptions this page has made, by id, for records as they arrive. */
-    /** @type {Map<number, (records: any[]) => void>} */
-    const subscriptions = new Map();
     /** The block of the current process, for a consumer wanting its own reader. */
     /** @type {any} */
     let latestLog = null;
+    /**
+     * The run's link to the keeper (`page-link.js`): the page's end, and the
+     * keeper's, handed to it with the run's first block. What is asked before
+     * it waits for it, in order.
+     *
+     * @type {import('@bottlify/cellar').Link | null}
+     */
+    let keeperLink = null;
+    /** @type {import('@bottlify/cellar').LinkEnd | null} */
+    let keeperEnd = null;
+    /** @type {((link: import('@bottlify/cellar').Link) => void)[]} */
+    const beforeKeeper = [];
+    let keeperGone = false;
 
     /**
      * @param {string} name
@@ -236,44 +264,40 @@ export async function createRemoteApp(wiring){
      * @returns {Promise<any>}
      */
     const ask = (name, args = [])=>new Promise((resolve, reject)=>{
-        if (gone)
+        if (gone || keeperGone)
         {
             reject(new Error(`${name}: the keeper is gone`));
             return;
         }
-        const id = ++keeperId;
-        keeperPending.set(id, { resolve, reject });
-        keeper.port.postMessage({ type: 'request', id, name, args });
+        /** @param {import('@bottlify/cellar').Link} link */
+        const go = link=>{
+            link.call('keeper', 'request', [name, args]).then(resolve, e=>reject(keeperGone
+                ? new Error(`${name}: the log keeper was disposed`) : e));
+        };
+        if (keeperLink)
+        {
+            go(keeperLink);
+        }
+        else
+        {
+            beforeKeeper.push(go);
+        }
     });
 
-    keeper.port.onmessage = (/** @type {{ data: any }} */ { data })=>{
-        if (data.type === 'answer')
+    /** @param {string} name @param {unknown} payload */
+    const told = (name, payload)=>{
+        traffic.event++;
+        if (name === 'frame')
         {
-            const waiting = keeperPending.get(data.id);
-            if (!waiting)
-            {
-                return;
-            }
-            keeperPending.delete(data.id);
-            if (data.error)
-            {
-                waiting.reject(rebuild(data.error));
-            }
-            else
-            {
-                waiting.resolve(data.value);
-            }
-            return;
+            const shown = /** @type {import('./messages.js').FramePayload} */ (payload);
+            frame = { width: shown.width, height: shown.height };
+            frames = shown.presented;
         }
-        if (data.type === 'records')
+        for (const handler of handlers.get(name) ?? [])
         {
-            subscriptions.get(data.id)?.(data.records);
-            return;
+            handler(payload);
         }
-        // A `lost` message is information for whoever subscribed; the total is
-        // read back through a `lost` request when a caller asks for stats.
     };
-
     worker.onmessage = (/** @type {{ data: import('./messages.js').FromEngine }} */ { data })=>{
         const message = data;
         traffic[message.type]++;
@@ -306,17 +330,25 @@ export async function createRemoteApp(wiring){
             }
             return;
         }
-        if (message.type === 'event')
+        if (message.type === 'page-link')
         {
-            if (message.name === 'frame')
+            // The run's link, placed in its memory: what the engine tells comes on it,
+            // and what was asked and told before it goes now, in order.
+            pageLink?.close();
+            const link = openPageEnd(message.end, told);
+            pageLink = link;
+            for (const use of beforeLink.splice(0))
             {
-                const payload = /** @type {import('./messages.js').FramePayload} */ (message.payload);
-                frame = { width: payload.width, height: payload.height };
-                frames = payload.presented;
+                use(link);
             }
-            for (const handler of handlers.get(message.name) ?? [])
+            keeperLink?.close();
+            const toKeeper = openLink(message.keeper.a, {});
+            toKeeper.serve().catch(()=>{});
+            keeperLink = toKeeper;
+            keeperEnd = message.keeper.b;
+            for (const go of beforeKeeper.splice(0))
             {
-                handler(message.payload);
+                go(toKeeper);
             }
         }
     };
@@ -331,21 +363,16 @@ export async function createRemoteApp(wiring){
     let stopWatching = null;
     if (page && typeof page.addEventListener === 'function')
     {
-        const tell = ()=>{
-            /** @type {import('./messages.js').VisibilityMessage} */
-            const message = { type: 'visibility', hidden: Boolean(page.hidden) };
-            send(message);
-        };
-        tell();
-        page.addEventListener('visibilitychange', tell);
-        stopWatching = ()=>page.removeEventListener('visibilitychange', tell);
+        const tellSeen = ()=>tell('visibility', Boolean(page.hidden));
+        tellSeen();
+        page.addEventListener('visibilitychange', tellSeen);
+        stopWatching = ()=>page.removeEventListener('visibilitychange', tellSeen);
     }
 
     const offscreen = canvas?.transferControlToOffscreen?.() ?? canvas ?? null;
     /** @type {import('./messages.js').Started} */
     const started = await request('start',
-        [{ ...options, signal: signal.buffer, inbound: inbound ?? undefined },
-            offscreen],
+        [options, offscreen],
         [...transfer, ...(offscreen && offscreen !== canvas ? [offscreen] : [])]);
 
     // The engine subscribed for what was asked before the start: an event it
@@ -361,7 +388,8 @@ export async function createRemoteApp(wiring){
 
     // The first block, handed to the keeper.
     latestLog = started.log;
-    keeper.port.postMessage({ type: 'attach', memory: started.log, sequenceBase: 0 });
+    keeper.port.postMessage({ type: 'attach', memory: started.log, sequenceBase: 0,
+        link: keeperEnd });
     const capacity = options.log?.capacity || MIRROR_CAPACITY;
 
     /** What an exit left behind, once there has been one. @type {any} */
@@ -649,11 +677,7 @@ export async function createRemoteApp(wiring){
                 dom = createDomInput({
                     canvas: viewport,
                     pointerLock: mode?.pointerLock ?? false,
-                    send: event=>{
-                        /** @type {import('./messages.js').InputMessage} */
-                        const message = { type: 'input', event };
-                        send(message);
-                    },
+                    send: event=>tell('input', event),
                     // The page's canvas is a placeholder once its control is
                     // transferred, and its size attributes stay where the
                     // page left them; the frame's size is what the worker said.
@@ -669,9 +693,7 @@ export async function createRemoteApp(wiring){
             },
             /** @param {import('../layers/input/router.js').HostInputEvent} event */
             send(event){
-                /** @type {import('./messages.js').InputMessage} */
-                const message = { type: 'input', event };
-                send(message);
+                tell('input', event);
             },
             poll: ()=>dom?.poll(),
             showKeyboard: ()=>dom?.showKeyboard() ?? false,
@@ -722,17 +744,15 @@ export async function createRemoteApp(wiring){
             finally
             {
                 abandon(new Error('the engine was disposed'));
+                pageLink?.close();
+                pageLink = null;
             }
             // The keeper is this side's to end, whatever the engine does: its
             // port is closed so a thread-hosted one stops polling, and every
             // request still waiting on it is refused rather than left hanging.
-            keeper.port.onmessage = null;
+            keeperGone = true;
+            keeperLink?.close();
             keeper.close();
-            for (const [id, waiting] of keeperPending)
-            {
-                keeperPending.delete(id);
-                waiting.reject(new Error('the log keeper was disposed'));
-            }
         },
     };
 }

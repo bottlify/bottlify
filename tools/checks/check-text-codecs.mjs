@@ -31,7 +31,6 @@ const MADE = /new Text(?:De|En)coder\(/g;
 const LEFT = Object.freeze({
     'process/bundle-mount.js': 1,
     'process/image-resources.js': 1,
-    'host/inbound.js': 1,
     'layers/graphics/remote/wire.js': 1,
     'layers/graphics/remote/capture.js': 1,
     'layers/win32/msvcrt/mbcs.js': 1,

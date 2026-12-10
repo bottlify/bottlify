@@ -11,12 +11,12 @@
  * imports the other, which is what keeps the protocol one thing rather than
  * two descriptions that drift.
  *
- * Three kinds go in. A request is answered, by id, with a result or a failure.
- * An input event and a visibility change are not: they are the two streams
- * that have no answer worth waiting for, and an id per pointer move is a
- * message and a map entry for nothing. Two kinds come out: the answer to a
- * request, and an event the page subscribed to (or `frame`, which is always
- * sent because the page's cursor and viewport depend on it).
+ * `start` is posted, and answered by message with the run's link
+ * (`page-link.js`) handed over before its answer. Everything else goes on that
+ * link: a request (`engine.request`, answered with a result or a failure),
+ * input and visibility (`engine.input`, `engine.visibility`, never waited
+ * for), and what the engine tells the page (`page.event`; `frame` is always
+ * told, because the page's cursor and viewport depend on it).
  */
 
 /**
@@ -49,19 +49,10 @@
  *     watch?: { libraries: Record<string, number[] | null>, strings: number[] },
  *     hooks?: HookSpec[],
  *     collectOnExit?: boolean,
- *     signal?: SharedArrayBuffer,
- *     inbound?: import('@bottlify/cellar').RingMemory,
  *     network?: { module: string, url: string, room: string, token?: string },
  *     files?: { path: string, bytes: Uint8Array }[],
  *     discs?: { image: Blob | Uint8Array, letter?: string }[],
  * }} StartOptions
- */
-
-/*
- * `inbound` is the channel from the page with `concurrency` (`inbound.js`): a
- * ring in shared memory, rung on the `signal` word, that input, visibility
- * and the requests handing nothing over are written into instead of posted.
- * The engine reads it between turns, and sleeps on the word when idle.
  */
 
 /*
@@ -83,12 +74,6 @@
  * back instead, for an adapter that loses `mapAsync` once a WebGPU canvas
  * context exists anywhere (headless SwiftShader does). `false` draws them on
  * the engine's thread, as every other API draws.
- */
-
-/*
- * `signal` is one shared word the page adds to before every message it posts,
- * so the worker's loop can see between two turns that something is waiting
- * for it without handing its thread to the event loop to find out.
  */
 
 /**
@@ -133,22 +118,7 @@
  * @property {unknown[]} args
  */
 
-/**
- * @typedef {Object} InputMessage
- * @property {'input'} type
- * @property {import('../layers/input/router.js').HostInputEvent} event
- */
-
-/**
- * Whether anybody is looking. Engine pacing, not something the guest is told:
- * a hidden page's timers are clamped, and the run loop waits differently.
- *
- * @typedef {Object} VisibilityMessage
- * @property {'visibility'} type
- * @property {boolean} hidden
- */
-
-/** @typedef {RequestMessage | InputMessage | VisibilityMessage} ToEngine */
+/** @typedef {RequestMessage} ToEngine */
 
 /**
  * A failure as it travels: an Error does not carry its own properties across
@@ -170,19 +140,19 @@
  */
 
 /**
- * @typedef {Object} EventMessage
- * @property {'event'} type
- * @property {string} name
- * @property {unknown} payload
+ * The run's links (`page-link.js`), posted once a run: the page's end of the
+ * engine's, and both ends of its keeper's (`b` handed on with the first block).
+ * @typedef {Object} PageLinkMessage
+ * @property {'page-link'} type
+ * @property {import('@bottlify/cellar').LinkEnd} end
+ * @property {ReturnType<typeof import('@bottlify/cellar').createLinkMemory>} keeper
  */
 
 /**
  * The next block of the log, posted when a process is replaced. The journal's
  * sequence is continuous across a replacement, so the page forwards this to
  * its keeper as an `attach` and the history it already holds resolves cursors
- * taken before the swap. Only a shared block is worth sending: a copy would
- * never move again, and on an origin without shared memory the page relays the
- * engine's own answers to the keeper instead.
+ * taken before the swap.
  *
  * @typedef {Object} LogMemoryMessage
  * @property {'log-memory'} type
@@ -190,7 +160,7 @@
  * @property {number} sequenceBase
  */
 
-/** @typedef {AnswerMessage | EventMessage | LogMemoryMessage} FromEngine */
+/** @typedef {AnswerMessage | PageLinkMessage | LogMemoryMessage} FromEngine */
 
 /*
  * The keeper's own wire, spoken between the page and `log.worker.js`. Only the
@@ -198,21 +168,12 @@
  * the engine, because only the thread keeping a record can be told what to
  * keep.
  *
- * To the keeper:
- *   { type: 'attach', memory, sequenceBase }  a block to read from now on --
- *       the first at start, the next after every replacement.
- *   { type: 'request', id, name, args }       one log read, answered by id.
- *   { type: 'subscribe', id, topics, level }  records of those topics at that
- *       level or above, as batches.
- *   { type: 'unsubscribe', id }
- *   { type: 'feed', records, next, lost }     records the page relayed from
- *       the engine, only where there is no shared memory to read.
- *
- * From the keeper:
- *   { type: 'answer', id, value } or { type: 'answer', id, error }
- *   { type: 'records', id, records }          a batch per poll per subscriber,
- *       never one message per record.
- *   { type: 'lost', count }                   a poll found the ring lapped.
+ * To the keeper, posted:
+ *   { type: 'attach', memory, sequenceBase, link }  a block to read from now on
+ *       -- the first at start, with the run's link's end (`link`), the next
+ *       after every replacement.
+ * On the link: `keeper.request(name, args)`, one log read answered with its
+ * value or its failure, and `keeper.poll()`, a test's manual clock.
  */
 
 /**

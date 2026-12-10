@@ -69,14 +69,16 @@ flowchart LR
   R -->|"SAB: the program's memory,<br/>channel words"| X
 ```
 
-- **Page ⇄ engine.** Requests and input go by `postMessage`. Along with each message the page
-  increments a signal word in shared memory, so the engine notices the message right away, between
-  two turns of the scheduler, rather than at its next scheduled pause. Where processes run at once,
-  input and visibility go through a ring in shared memory instead, read between two turns, and
-  requests are still posted. The canvas is handed over once (`transferControlToOffscreen`), and
-  from then on only the engine draws into it.
-- **Engine → log keeper.** Shared memory only: the keeper looks into the ring every 200 ms. Without
-  `SharedArrayBuffer` the page forwards the records to it as messages.
+- **Page ⇄ engine.** As the run's memory is made, the engine places a Cellar link in it and hands
+  the page its end, once (`host/page-link.js`). Every request but `start` and `run`, input,
+  visibility, and what the engine tells the page (`frame` and the events it subscribed to) go on
+  it. The engine reads it between two turns of the scheduler; where processes run at once an idle
+  engine sleeps on its bell. `start` is posted, the link being made inside it, and so is `run`,
+  whose exit files are moved to the page rather than copied (a link copies bytes). The canvas is
+  handed over once (`transferControlToOffscreen`), and from then on only the engine draws into it.
+- **Engine → log keeper.** Shared memory only: the keeper looks into the ring every 200 ms. The
+  page reads the keeper's history over a Cellar link the engine places in the run's memory beside
+  the page's; the keeper is handed its end with the run's first journal block (`host/keeper.js`).
 - **Engine ⇄ graphics.** Each Direct3D 7, 8, 9, 10 (with 11, which shares its device) and OpenGL
   root has two rings in shared memory of its own, one each way (`remote/ring.js`). Calls are
   written into the ring as they are made, a batch a record, and read there by the graphics thread;

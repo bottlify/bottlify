@@ -25,22 +25,6 @@
     "reason": "the process's posted-batch word, 4 bytes: task 6"
    }
   },
-  "modules/core/src/host/remote.js": {
-   "createRingMemory()": {
-    "count": 1,
-    "reason": "the inbound input ring over the signal word, INBOUND_BYTES: task 6"
-   },
-   "new SharedArrayBuffer": {
-    "count": 1,
-    "reason": "the page-side signal word, 8 bytes: task 6"
-   }
-  },
-  "modules/core/src/host/serve.js": {
-   "new SharedArrayBuffer": {
-    "count": 1,
-    "reason": "the serving engine's posted-batch word, 4 bytes: task 6"
-   }
-  },
   "modules/core/src/layers/cpu/internal/cork-host.js": {
    "new SharedArrayBuffer": {
     "count": 1,

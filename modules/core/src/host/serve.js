@@ -22,7 +22,7 @@
 
 import { PAGE_YIELD_MS, pagePacing } from '../app.js';
 import { blobFetcher, rangeFetcher } from '../bundle-fetch.js';
-import { createInboundReader } from './inbound.js';
+import { linkable, openEngineEnd, placePageLink } from './page-link.js';
 import { ringPacing } from './ring-pacing.js';
 import { createFrameClock } from './frame-clock.js';
 import { openGraphicsWorker } from './graphics-worker.js';
@@ -347,67 +347,15 @@ export function plain(value, within = new Set()){
 export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, now }){
     const adapters = gpu ?? /** @type {any} */ (globalThis.navigator)?.gpu;
     const clock = now ?? (()=>performance.now());
-    // The page counts what it posts in a shared word, so a loop between
-    // turns can tell that a message is waiting without giving up the thread
-    // to find out. Absent -- a starter that sends none, as a test's does --
-    // the loop yields on a short clock instead.
-    /** @type {Int32Array | null} */
-    let signal = null;
-    let signalSeen = 0;
-    const signalled = ()=>{
-        if (!signal)
-        {
-            return false;
-        }
-        const count = Atomics.load(signal, 0);
-        if (count === signalSeen)
-        {
-            return false;
-        }
-        signalSeen = count;
-        return true;
-    };
+    /**
+     * Whether the page sent something since the last look, taken now: its link
+     * pumped between two turns (input, visibility and the start of a request
+     * handled here), and the loop yields after it for what they began.
+     */
+    const signalled = ()=>(pageLink?.link.pump() ?? 0) > 0;
     const contextOf = screenOf ?? ((/** @type {any} */ canvas)=>canvas.getContext('webgpu'));
     /** @type {any} */
     let app = null;
-    /**
-     * The ring from the page with `concurrency`, read between turns, before
-     * each posted message and as the page rings its bell (`watchInbound`).
-     *
-     * @type {ReturnType<typeof createInboundReader> | null}
-     */
-    let inboundReader = null;
-    /** Whether the engine's port was closed: the ring's watch ends. */
-    let closed = false;
-    /**
-     * Reads the ring each time the page rings its bell, on this thread's event
-     * loop. With concurrency every program stands in a worker of its own and
-     * this thread runs none, so no turn boundary comes to read it at: read
-     * only before a posted message, the pointer's motion waited for the page's
-     * next request and reached the program in one burst, which its window's
-     * queue folded into a single WM_MOUSEMOVE. Where Atomics.waitAsync is
-     * missing the ring is looked at on the worker's yield interval instead.
-     *
-     * @param {ReturnType<typeof createInboundReader>} reader
-     */
-    const watchInbound = reader=>{
-        if (typeof (/** @type {any} */ (Atomics).waitAsync) !== 'function')
-        {
-            const timer = setInterval(()=>(closed ? clearInterval(timer) : reader.drain()),
-                WORKER_YIELD_MS);
-            return;
-        }
-        const look = ()=>{
-            if (closed)
-            {
-                return;
-            }
-            const seen = reader.bell.seen();
-            reader.drain();
-            reader.bell.waitAsync(seen).then(look);
-        };
-        look();
-    };
     /** The relay transport opened for the run, closed with it. @type {any} */
     let transport = null;
     let hidden = false;
@@ -449,8 +397,43 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
     const gpuErrors = new Map();
     /** @param {import('./messages.js').FromEngine} message */
     const post = message=>port.postMessage(message);
+    /**
+     * The run's link to the page (`page-link.js`), from the moment the run's
+     * memory is made; what is told before waits for it, in order.
+     *
+     * @type {ReturnType<typeof openEngineEnd> | null}
+     */
+    let pageLink = null;
+    /** @type {[string, unknown][]} */
+    const toldEarly = [];
     /** @param {string} name @param {unknown} payload */
-    const emit = (name, payload)=>postAsItIs(port, { type: 'event', name, payload });
+    const emit = (name, payload)=>{
+        if (pageLink)
+        {
+            pageLink.event(name, payload);
+        }
+        else
+        {
+            toldEarly.push([name, payload]);
+        }
+    };
+    /**
+     * Places the page's link in a run's memory and hands the page its end, once.
+     *
+     * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number }} run
+     */
+    const linkPage = run=>{
+        const memory = placePageLink(run);
+        pageLink?.close();
+        pageLink = openEngineEnd(memory.a, linkHandlers);
+        // And the page's link to its log keeper, both ends the page's to hand on.
+        post({ type: 'page-link', end: memory.b, keeper: placePageLink(run) });
+        for (const [name, payload] of toldEarly.splice(0))
+        {
+            pageLink.event(name, payload);
+        }
+        return pageLink;
+    };
     /**
      * Whether the volume went to the page with the exit's answer: its bytes
      * are the page's now, and a read here would find them detached.
@@ -560,8 +543,6 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             viewport = canvas ?? viewport;
             framesAtStart = frameClock.count();
             presented.length = 0;
-            signal = options.signal ? new Int32Array(options.signal) : null;
-            signalSeen = signal ? Atomics.load(signal, 0) : 0;
             const opened = viewport ? await openDevice(options) : null;
             device = opened?.device ?? null;
             const adapter = opened?.adapter ?? { vendor: '', architecture: '', description: '' };
@@ -571,9 +552,8 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                 throw Object.assign(new Error('the canvas would not give a WebGPU context'),
                     { reason: 'gpu' });
             }
-            const { bundle, storage, watch, hooks, device: knobs, signal: word, network: relay,
-                inbound, ...rest } = options;
-            void word;
+            const { bundle, storage, watch, hooks, device: knobs, network: relay,
+                ...rest } = options;
             const { graphicsWorker = true, ...deviceKnobs } = knobs ?? {};
             const returned = graphicsWorker === 'pixels' ? 'pixels' : 'bitmap';
             // One a start that failed left behind goes before the run's own.
@@ -617,34 +597,32 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             }
             const soundOptions = rest.audio ?? {};
             /**
-             * With concurrency, ring pacing where the page wrote a ring;
-             * otherwise the page's pacing, with the signal word in both: a
-             * message the page posted is seen between two turns rather than at
-             * the next timed yield. Made over the app's turn of the event loop
-             * (`createApp`'s `pacing`).
+             * What rests on the run's memory, made as it is: the page's link, and
+             * the pacing over it - with concurrency a ring pacing that waits on the
+             * link's bell, which the translation worker rings too after each batch
+             * it posts; otherwise the page's, which yields as the bell moves.
              *
-             * @param {import('@bottlify/cellar').RingMemory | undefined} ring
-             * @returns {(macrotask: () => Promise<void>) => any}
+             * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number }} run
+             * @param {() => Promise<void>} turn
              */
-            const pacingFor = ring=>{
-                if (ring)
+            const onRunMemory = (run, turn)=>{
+                const { link } = linkPage(run);
+                if ((rest.concurrency ?? 1) <= 1)
                 {
-                    const reader = createInboundReader(ring, receive);
-                    inboundReader = reader;
-                    watchInbound(reader);
-                    return macrotask=>ringPacing({ inbound: reader, macrotask, now: clock,
-                        intervalMs: threaded ? WORKER_YIELD_MS : PAGE_YIELD_MS, posted });
+                    return { pacing: pagePacing({ macrotask: turn, hidden: ()=>hidden, now: clock,
+                        signalled, yieldMs: threaded ? WORKER_YIELD_MS : undefined }) };
                 }
-                return macrotask=>pagePacing({ macrotask, hidden: ()=>hidden, now: clock,
-                    signalled, yieldMs: threaded ? WORKER_YIELD_MS : undefined });
+                const posted = { buffer: /** @type {SharedArrayBuffer} */ (
+                    /** @type {unknown} */ (run.memory.buffer)), index: run.place(4) / 4 };
+                return {
+                    pacing: ringPacing({ inbound: { bell: link.bell, drain: ()=>link.pump() },
+                        macrotask: turn, now: clock,
+                        intervalMs: threaded ? WORKER_YIELD_MS : PAGE_YIELD_MS, posted }),
+                    cork: { ...rest.cork,
+                        config: { ...rest.cork?.config,
+                            doorbell: { posted, bell: link.bell.memory } } },
+                };
             };
-            // What the translation worker raises and rings after each batch it
-            // posts, where the engine is fed through the ring: the batch is
-            // taken at the next turn rather than at the next timed yield.
-            const posted = inbound ? { buffer: new SharedArrayBuffer(4), index: 0 } : null;
-            const pacing = pacingFor(inbound);
-            const doorbell = posted && inboundReader
-                ? { posted, bell: inboundReader.bell.memory } : null;
             /**
              * A layer read as the bundle is, its preload told as its own: the
              * bundle's (`bundle.layers`) and a run's with no bundle (`layers`).
@@ -661,11 +639,10 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             });
             app = await createApp({
                 ...rest,
+                onRunMemory,
                 audio: rest.audio ? soundOptions : undefined,
                 win32: { ...rest.win32, network: transport ?? rest.win32?.network },
-                pacing,
-                cork: doorbell
-                    ? { ...rest.cork, config: { ...rest.cork?.config, doorbell } } : rest.cork,
+
                 bundle: bundle ? {
                     ...bundle,
                     fetch: bundle.file ? blobFetcher(bundle.file)
@@ -891,75 +868,84 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
     };
 
     /**
-     * What the page sent, posted or written into the inbound ring: one
-     * handler, so the two channels cannot answer differently.
+     * A page's request, by method: `debug.<name>` is the engine's
+     * `app.debug.<name>`, whatever it is, written once there.
      *
-     * @param {import('./messages.js').ToEngine} message
+     * @param {string} name @param {unknown[]} args
      */
-    const receive = async message=>{
-        switch (message.type)
-        {
-            case 'input':
-                app?.input.send(message.event);
-                return;
-            case 'visibility':
-                hidden = message.hidden;
-                return;
-            case 'request':
-            {
-                // `debug.<name>` is the engine's `app.debug.<name>`, whatever
-                // it is: a debugging aid is written once, there, and a page
-                // reaches it as it is.
-                const debugName = message.method.startsWith('debug.')
-                    ? message.method.slice('debug.'.length) : null;
-                const method = methods[message.method] ?? (debugName !== null
-                    ? (/** @type {any[]} */ ...args)=>{
-                        const aid = /** @type {any} */ (app)?.debug?.[debugName];
-                        if (typeof aid !== 'function')
-                        {
-                            throw new Error(`no such debugging aid: ${debugName}`);
-                        }
-                        return aid(...args);
-                    }
-                    : undefined);
-                try
+    const handle = async(name, args)=>{
+        const debugName = name.startsWith('debug.') ? name.slice('debug.'.length) : null;
+        const method = methods[name] ?? (debugName !== null
+            ? (/** @type {any[]} */ ...given)=>{
+                const aid = /** @type {any} */ (app)?.debug?.[debugName];
+                if (typeof aid !== 'function')
                 {
-                    if (!method)
-                    {
-                        throw new Error(`no such method: ${message.method}`);
-                    }
-                    if (!app && message.method !== 'start' && message.method !== 'dispose')
-                    {
-                        throw new Error(`${message.method}: nothing has been started`);
-                    }
-                    const result = await method(...message.args);
-                    const moving = message.method === 'run'
-                        ? buffersUnder(/** @type {any} */ (result).files) : [];
-                    volumeMoved = postAsItIs(port, { type: 'answer', id: message.id, result },
-                        moving) || volumeMoved;
+                    throw new Error(`no such debugging aid: ${debugName}`);
                 }
-                catch (e){
-                    post({ type: 'answer', id: message.id, error: describe(e) });
-                }
-                return;
+                return aid(...given);
             }
-            default:
-                return;
+            : undefined);
+        if (!method)
+        {
+            throw new Error(`no such method: ${name}`);
         }
+        if (!app && name !== 'start' && name !== 'dispose')
+        {
+            throw new Error(`${name}: nothing has been started`);
+        }
+        return method(...args);
     };
-    port.onmessage = (/** @type {{ data: import('./messages.js').ToEngine }} */ { data })=>{
-        // What the page wrote into the ring before it posted this comes first.
-        inboundReader?.drain();
-        return receive(data);
+    /**
+     * What the page asks and tells on the run's link (`page-link.js`): a request,
+     * answered with its result or its failure as `describe` gives it, input, and
+     * whether the page is seen.
+     */
+    const linkHandlers = { engine: {
+        /** @param {string} name @param {unknown[]} args */
+        request: async(name, args)=>{
+            try
+            {
+                return linkable(await handle(name, args));
+            }
+            catch (e){
+                const failure = describe(e);
+                throw Object.assign(new Error(failure.message), failure);
+            }
+        },
+        /** @param {import('../layers/input/router.js').HostInputEvent} event */
+        input: event=>{
+            app?.input.send(event);
+        },
+        /** @param {boolean} pageHidden */
+        visibility: pageHidden=>{
+            hidden = pageHidden;
+        },
+    } };
+    // `start` is posted, the page's link being made inside it, and `run`, whose exit
+    // files are moved to the page rather than copied. Cellar gap: a link copies a
+    // value's bytes; replace `run`'s message with the link once it hands bytes over.
+    port.onmessage = async(/** @type {{ data: import('./messages.js').ToEngine }} */ { data })=>{
+        if (data?.type !== 'request')
+        {
+            return;
+        }
+        try
+        {
+            const result = await handle(data.method, data.args);
+            const moving = data.method === 'run'
+                ? buffersUnder(/** @type {any} */ (result).files) : [];
+            volumeMoved = postAsItIs(port, { type: 'answer', id: data.id, result }, moving)
+                || volumeMoved;
+        }
+        catch (e){
+            post({ type: 'answer', id: data.id, error: describe(e) });
+        }
     };
 
     return {
         close(){
             port.onmessage = null;
-            closed = true;
-            // The ring closed: its watch is woken to see it is over, and the
-            // page writes nothing more into it.
-            inboundReader?.close();
+            pageLink?.close();
         },
     };
 }
