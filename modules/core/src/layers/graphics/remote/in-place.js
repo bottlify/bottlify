@@ -62,6 +62,9 @@ export function createInPlace({ spanAt, forward, begin, done }){
     let lent = [];
     /** Whether a call is being played: what it writes, the recorded one wrote too. */
     let playing = false;
+    /** Ranges the call being played reads in place, not lent: an address and a length each. */
+    /** @type {number[]} */
+    let unlent = [];
 
 
     /**
@@ -211,9 +214,59 @@ export function createInPlace({ spanAt, forward, begin, done }){
             waiting.push(slot, at, length);
             stamps.mark(at, length);
         },
+        /**
+         * A range the call about to be played reads in place, not lent: it was fenced.
+         *
+         * @param {number} address @param {number} length
+         */
+        inPlace(address, length){
+            unlent.push(wholeAddress(address), length);
+        },
+        /**
+         * Whether the call being played was handed all of a range: lent, in pieces or
+         * whole, or read in place where it could not be.
+         *
+         * @param {number} signed @param {number} length
+         */
+        lentWhole(signed, length){
+            const address = wholeAddress(signed);
+            if (waiting.length > 0)
+            {
+                beginOver(address, length);
+            }
+            const end = address + length;
+            // Each range that holds the next byte not yet found carries it on.
+            for (let at = address, moved = true; moved;)
+            {
+                moved = false;
+                for (const one of lent)
+                {
+                    const to = one.address + one.bytes.length;
+                    if (one.address <= at && to > at)
+                    {
+                        at = to;
+                        moved = true;
+                    }
+                }
+                for (let index = 0; index < unlent.length; index += 2)
+                {
+                    if (unlent[index] <= at && unlent[index] + unlent[index + 1] > at)
+                    {
+                        at = unlent[index] + unlent[index + 1];
+                        moved = true;
+                    }
+                }
+                if (at >= end)
+                {
+                    return true;
+                }
+            }
+            return false;
+        },
         /** The call played: what it read of the lends given back. */
         unlend(){
             lent = [];
+            unlent = [];
             for (const slot of begun)
             {
                 done(slot);

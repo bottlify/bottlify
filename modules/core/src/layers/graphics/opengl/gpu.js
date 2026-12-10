@@ -60,8 +60,8 @@ import { decodeS3tc } from './texture.js';
 import { rootKeyOf } from './texture-views.js';
 import {
     CANONICAL_LAYOUT, clientReads, drawsGeometryInput, expandIndices, geometryOrder,
-    instanceElements, isList, lastProvoking, lockedFor, packVertices, planLayout, scanIndices,
-    topologyOf, vertexRange,
+    indicesAsTheyLie, instanceElements, isList, lastProvoking, lockedFor, packVertices, planLayout,
+    scanIndices, topologyOf, vertexRange,
 } from './gpu-layout.js';
 import { createGlGeometry } from './gpu-geometry.js';
 import { TESS_DRAW_ENTRIES, createGlTessellation } from './gpu-tessellation.js';
@@ -445,10 +445,14 @@ function describeCensus(texture){
  * @property {number} mode
  * @property {number} first
  * @property {number} count
- * @property {{ bytes: Uint8Array, type: number,
- *              buffer: import('./objects.js').BufferObject | null, offset: number } | null} indices
+ * @property {{ bytes: Uint8Array | null, type: number,
+ *              buffer: import('./objects.js').BufferObject | null, offset: number,
+ *              length?: number } | null} indices
+ *     `bytes` null: client indices taken through `keep` at `offset`, `length` bytes
  * @property {readonly import('./gpu-layout.js').ArrayRequest[]} arrays
  * @property {(address: number, length: number) => Uint8Array} read   client memory
+ * @property {import('./kept-ranges.js').Keep | null} [keep]  client ranges the
+ *     side that draws keeps (`kept-ranges.js`); null where it reads them each draw
  * @property {(name: number) => import('./objects.js').BufferObject | undefined} bufferObject
  * @property {{ first: number, count: number, epoch: number } | null} [lock]
  *     GL_EXT_compiled_vertex_array's locked range, while the arrays are locked
@@ -778,7 +782,7 @@ export function createGpuRenderer(services){
         blits: 0, mipmaps: 0,
         // An index list's (min, max) scan and widened copy: built fresh, or
         // reused because the buffer it came from has not been written since.
-        indexScansBuilt: 0, indexScansReused: 0,
+        indexScansBuilt: 0, indexScansReused: 0, keptUploads: 0, keptReused: 0,
         // Two draws joined into the one draw call their combined range reads
         // exactly as.
         merged: 0,
@@ -4605,7 +4609,7 @@ export function createGpuRenderer(services){
     const scannedIndicesFor = (indices, count)=>{
         if (!indices.buffer)
         {
-            return scanIndices(indices.bytes, indices.type, count);
+            return scanIndices(/** @type {Uint8Array} */ (indices.bytes), indices.type, count);
         }
         const cached = indexScanCache.get(indices.buffer);
         if (cached && cached.version === indices.buffer.version && cached.type === indices.type
@@ -4615,12 +4619,77 @@ export function createGpuRenderer(services){
             return cached.scanned;
         }
         stats.indexScansBuilt++;
-        const scanned = scanIndices(indices.bytes, indices.type, count);
+        const scanned = scanIndices(/** @type {Uint8Array} */ (indices.bytes), indices.type,
+            count);
         indexScanCache.set(indices.buffer, {
             version: indices.buffer.version, type: indices.type, offset: indices.offset,
             count, scanned,
         });
         return scanned;
+    };
+
+    /** An empty source, for a kept range's buffer between its uploads. */
+    const NO_BYTES = new Uint8Array(0);
+    /**
+     * A client range kept in a buffer of its own (`kept-ranges.js`): `bytes`, where
+     * the call was handed them, uploaded there; the buffer a draw binds. A draw not yet
+     * submitted that read the buffer has it renamed, so it keeps the bytes it was given.
+     *
+     * @param {import('./kept-ranges.js').KeptRange} entry
+     * @param {Uint8Array | null} bytes
+     * @returns {{ gpu: any, offset: number } | null}  null where nothing is kept
+     */
+    const keptCopy = (entry, bytes)=>{
+        if (bytes)
+        {
+            if (!entry.buffer)
+            {
+                const buffer = backend.createDynamicBuffer({ size: entry.length,
+                    usage: BufferUsage.VERTEX | BufferUsage.INDEX | BufferUsage.STORAGE
+                        | BufferUsage.COPY_DST,
+                    label: 'gl-kept-client-range', keep: false,
+                    source: ()=>entry.source });
+                entry.buffer = buffer;
+                entry.drop = ()=>backend.releaseDynamicBuffer?.(buffer);
+            }
+            entry.source = bytes;
+            entry.buffer.unlock(entry.buffer.lock(0, entry.length, backend.LockFlags.NONE));
+            entry.source = NO_BYTES;
+            stats.keptUploads++;
+        }
+        else
+        {
+            stats.keptReused++;
+        }
+        if (!entry.buffer)
+        {
+            return null;
+        }
+        entry.buffer.markRead();
+        return { gpu: entry.buffer.gpu, offset: 0 };
+    };
+
+    /**
+     * A draw's kept client indices: the range taken where the call was handed it, or
+     * bound from the copy kept, with the lowest and highest index it names.
+     *
+     * @param {DrawRequest} request
+     * @returns {{ scanned: import('./gpu-layout.js').ScannedIndices,
+     *     bound: { gpu: any, offset: number } } | null}
+     */
+    const keptIndices = request=>{
+        const indices = /** @type {NonNullable<DrawRequest['indices']>} */ (request.indices);
+        const { bytes, entry } = /** @type {NonNullable<DrawRequest['keep']>} */ (request.keep)(
+            `i${indices.type}`, indices.offset, indices.length ?? 0);
+        if (bytes)
+        {
+            const scanned = scanIndices(bytes, indices.type, request.count);
+            entry.scanned = { indices: /** @type {any} */ (null), format: scanned.format,
+                min: scanned.min,
+                max: scanned.max };
+        }
+        const bound = keptCopy(entry, bytes);
+        return bound ? { scanned: entry.scanned, bound } : null;
     };
 
     /**
@@ -4657,7 +4726,6 @@ export function createGpuRenderer(services){
             stats.fallbacks++;
             return false;
         }
-        const scanned = request.indices ? scannedIndicesFor(request.indices, request.count) : null;
         if (request.count === 0)
         {
             return true;
@@ -4667,6 +4735,17 @@ export function createGpuRenderer(services){
             return false;
         }
         const drawn = scene();
+        // Past the refusals, as the model takes them (`gpu-model.js`): both sides keep
+        // the same ranges.
+        const keptList = request.indices?.bytes === null ? keptIndices(request) : null;
+        if (request.indices?.bytes === null && !keptList)
+        {
+            lose(`a draw's indices at 0x${request.indices.offset.toString(16)} were neither`
+                + ' handed over nor kept');
+            return true;
+        }
+        const scanned = keptList ? keptList.scanned
+            : request.indices ? scannedIndicesFor(request.indices, request.count) : null;
         // A geometry shader reads each primitive's vertices whole, adjacent
         // ones included, in the order it takes them.
         const geometryLayout = drawn.programs.glsl?.linked.geometryLayout ?? null;
@@ -4698,6 +4777,13 @@ export function createGpuRenderer(services){
             ? geometryOrder(request.mode, request.count) : provoking;
         const list = tessLayout ? true : geometryLayout ? order === null : provoking ? false
             : isList(request.mode);
+        if (keptList && !indicesAsTheyLie(request.mode, /** @type {number} */ (request.indices?.type),
+            /** @type {number} */ (request.indices?.offset), !!drawn.flat, !!drawn.lastProvokes,
+            glsl))
+        {
+            lose('a draw of kept indices needed them reordered, which a kept copy cannot be');
+            return true;
+        }
         const expanded = list ? null : geometryLayout || provoking
             ? reordered(/** @type {Uint32Array} */ (order), scanned ? scanned.indices : null)
             : /** @type {Uint32Array} */ (expandIndices(request.mode,
@@ -4739,6 +4825,18 @@ export function createGpuRenderer(services){
                 copies.set(key, copy);
                 return copy;
             }
+            if (read && request.keep)
+            {
+                const { bytes, entry } = request.keep('v', read.at, read.length);
+                const bound = keptCopy(entry, bytes);
+                if (bound)
+                {
+                    return bound;
+                }
+                lose(`a draw's vertices at 0x${read.at.toString(16)} were neither handed over`
+                    + ' nor kept');
+                return scratchVertices.write(request.read(read.at, read.length));
+            }
             if (read)
             {
                 return scratchVertices.write(request.read(read.at, read.length));
@@ -4751,7 +4849,11 @@ export function createGpuRenderer(services){
         });
         /** @type {{ gpu: any, offset: number, format: string, count: number } | null} */
         let indices = null;
-        if (scanned && list)
+        if (keptList)
+        {
+            indices = { ...keptList.bound, format: keptList.scanned.format, count: request.count };
+        }
+        else if (scanned && list)
         {
             indices = { ...scratchIndices.write(scanned.indices), format: scanned.format,
                 count: scanned.indices.length };

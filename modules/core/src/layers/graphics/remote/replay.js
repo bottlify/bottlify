@@ -162,6 +162,12 @@ function partOf(args){
  */
 const MOVES_OUT_OF = new Set(['UpdateTexture', 'UpdateSurface']);
 
+/**
+ * The slot a call's record gives a range it reads that could not be lent: its
+ * played side reads it in place, the call fenced. Past every lend's number (2^49).
+ */
+const READ_IN_PLACE = 2 ** 52;
+
 /** D3DPOOL_SYSTEMMEM, the same number in both versions of the API. */
 const D3DPOOL_SYSTEMMEM = 2;
 
@@ -528,6 +534,9 @@ export function createRecording(options){
             {
                 whole = false;
                 refused();
+                // Told to a call's played side: it reads the range in place, fenced.
+                into.push({ address: range.address, length: range.bytes.length,
+                    slot: READ_IN_PLACE });
             }
             else
             {
@@ -599,13 +608,14 @@ export function createRecording(options){
      * @param {{ address: number, length: number, slot: number }[]} lent
      */
     const writeLent = lent=>{
-        if (lent.length === 0)
+        const ahead = lent.filter(one=>one.slot !== READ_IN_PLACE);
+        if (ahead.length === 0)
         {
             return;
         }
         writer.u8(OP.LENT);
-        writer.u32(lent.length);
-        for (const { address, length, slot } of lent)
+        writer.u32(ahead.length);
+        for (const { address, length, slot } of ahead)
         {
             writer.address(address);
             writer.u32(length);
@@ -2336,6 +2346,8 @@ const viewsInto = (value, buffer)=>{
  * @property {(slot: number, address: number, length: number) => void} take  read through
  *     for the call
  * @property {(slot: number) => void} done  the call played: the lend given back
+ * @property {(address: number, length: number) => void} inPlace  a range the call reads
+ *     that could not be lent, read in place: the call was fenced
  * @property {(slot: number, address: number, length: number) => void} ahead  a lend made
  *     ahead of the call that reads it, whichever that is: read where the memory is read
  */
@@ -2613,6 +2625,12 @@ export function createPlayer({ root, lend }){
             const lent = /** @type {Float64Array} */ (call.lent);
             for (let at = 0; at < lentCount * 3; at += 3)
             {
+                if (lent[at + 2] === READ_IN_PLACE)
+                {
+                    /** @type {NonNullable<typeof lend>} */ (lend).inPlace(lent[at],
+                        lent[at + 1]);
+                    continue;
+                }
                 /** @type {NonNullable<typeof lend>} */ (lend).take(lent[at + 2], lent[at],
                     lent[at + 1]);
             }
@@ -2627,7 +2645,10 @@ export function createPlayer({ root, lend }){
             {
                 for (let at = 0; at < lentCount * 3; at += 3)
                 {
-                    /** @type {NonNullable<typeof lend>} */ (lend).done(lent[at + 2]);
+                    if (lent[at + 2] !== READ_IN_PLACE)
+                    {
+                        /** @type {NonNullable<typeof lend>} */ (lend).done(lent[at + 2]);
+                    }
                 }
             }
             holdAsCounted(call.t, target);
@@ -2779,6 +2800,8 @@ const withBuffers = (call, answer)=>(call.m === 'diagnostics' && answer && watch
  *     the process's width
  * @property {(address: number, length: number) => { take: (from: number, bytes: number)
  *     => number[] }} watch
+ * @property {(address: number, length: number) => boolean} lent  whether the call being
+ *     played was lent all of a range, or reads it in place fenced
  * @property {(bytes: number) => number} allocate  the address the recorded device got
  * @property {(address: number) => void} free
  */
@@ -2818,11 +2841,13 @@ export function playedInPlace(make, { write, borrower, pointerSize = 4 }){
     const root = make({
         guest: createPort(memory, pointerSize),
         watch: memory.watch,
+        lent: memory.lentWhole,
         allocate: ()=>/** @type {ReturnType<typeof createPlayer>} */ (player).allocate(),
         free: ()=>{},
     });
     const live = createPlayer({ root, lend: {
         ahead: memory.ahead,
+        inPlace: memory.inPlace,
         take: (slot, address, length)=>memory.lend(address,
             borrower.begin(slot, address, length)),
         done: slot=>borrower.done(slot),

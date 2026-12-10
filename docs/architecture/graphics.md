@@ -59,7 +59,12 @@ flowchart TB
   the call itself, so whatever a call read goes ahead of it - lent the same way where the RAM
   lies in the run's memory: texels, buffer data and the client arrays a draw reaches, each range
   as it is, the call's record carrying its address, length and lend slot (the wire's `LENT`
-  section), read by the worker in place for the call and then marked done. A hold
+  section), read by the worker in place for the call and then marked done. A draw's client
+  indices and vertex ranges are kept by the renderer in buffers of its own, by their range
+  (`opengl/kept-ranges.js`): the recording lends one again only where the engine's write watch
+  finds it written since its last lend, and the worker binds its copy otherwise; both sides keep
+  the same ranges, walking one list in the order the draws read them. A range that could not be
+  lent goes in the record as read in place (`READ_IN_PLACE`), the call fenced. A hold
   (`holdPages`, `memory/internal/page-holds.js`) is over once its lend is settled
   (`lender.settled`, one load); a store of the program's into a held page before that - its own
   data beside the range included - on any executor, or a host write over one, claims the lend

@@ -16,6 +16,7 @@
  */
 
 import { createRecording, playedInPlace } from './replay.js';
+import { playedKeep, recordedKeep } from '../opengl/kept-ranges.js';
 import { createPort, observed } from '../../../system/port.js';
 
 /** The calls whose answers only the renderer has: what it says of itself, and the pixels it drew. */
@@ -76,6 +77,9 @@ export function recordedOpengl(factory, services, transport, holdPages){
         // What the played context writes in its own memory the same: a map's
         // bytes, the store's, which the played map writes there too.
         twin: (/** @type {() => void} */ work)=>(recording ? recording.twin(work) : work()),
+        // The client ranges a draw reads, lent once until written.
+        keep: guest && recordedKeep(guest, services.watchWrites,
+            (address, length)=>recording?.read(address, length)),
         allocate: allocate && ((/** @type {number} */ bytes)=>{
             // A refusal too: the played context is given the same answer.
             const address = allocate(bytes);
@@ -119,6 +123,7 @@ export function playedOpengl(factory, services){
         ...services,
         model: false,
         guest: memory.guest,
+        keep: playedKeep(memory.guest, memory.lent),
         allocate: memory.allocate,
         free: memory.free,
     }), { write: services.writeBack, pointerSize: services.pointerSize,

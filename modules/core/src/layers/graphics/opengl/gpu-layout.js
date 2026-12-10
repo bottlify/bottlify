@@ -392,6 +392,26 @@ export function isList(mode){
 }
 
 /**
+ * Whether a draw's indices go to the device as they lie, read by nothing on the
+ * processor but their lowest and highest: a list, no flat value turning each
+ * primitive round, no geometry or tessellation stage, 16- or 32-bit indices on their
+ * own alignment. Both sides of a remote context ask it the same, so the one that
+ * draws can bind a copy it kept (`kept-ranges.js`).
+ *
+ * @param {number} mode @param {number} type @param {number} address
+ * @param {boolean} flat  GL_FLAT shading @param {boolean} lastProvokes
+ * @param {{ geometryLayout?: unknown, tessEvaluation?: unknown,
+ *     varyings: { interpolation?: string }[] } | null | undefined} linked  the GLSL
+ *     program's link, if one is current
+ */
+export function indicesAsTheyLie(mode, type, address, flat, lastProvokes, linked){
+    const size = type === GL.UNSIGNED_INT ? 4 : type === GL.UNSIGNED_SHORT ? 2 : 0;
+    return size > 0 && address % size === 0 && isList(mode) && !linked?.geometryLayout
+        && !linked?.tessEvaluation && !(lastProvokes && (flat
+            || !!linked?.varyings.some(varying=>varying.interpolation === 'flat')));
+}
+
+/**
  * The list indices a mode makes of `count` vertices numbered from zero: the
  * triangles of a strip, fan, quad, quad strip or polygon, or the segments of a
  * line strip or loop. A list mode is returned as null, its vertices being in
