@@ -21,11 +21,6 @@
  * derived views, and answers every read this page makes. Nothing a reader does
  * reaches the engine's thread, and this thread holds no reader and no poll of
  * its own: it is a relay between whoever calls `app.log.*` and the keeper.
- *
- * Where the origin has no shared memory the block cannot cross, and the page
- * relays the engine's own `log.drain` answers to the keeper instead, so the
- * history is still the keeper's and this thread never keeps the log either.
- * `log.reading()` says which of the two a run ended up on.
  */
 
 import { createDomInput } from '../layers/input/dom.js';

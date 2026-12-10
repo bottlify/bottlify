@@ -14,17 +14,45 @@ import { openGraphicsWorker } from '../../../host/graphics-worker.js';
 import { openRunCache } from '../../../process/run-cache.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { lendingOver } from './lending.fixture.js';
-import { createMemory } from '@bottlify/cellar';
-
-/** The run's memory every root's rings are placed in. */
-const testRun = await createMemory({ memory: { hot: 64 << 20 } });
 
 /**
- * A connection whose roots place their rings in `testRun`.
+ * The run's memory every root's rings and lending are placed in, and the RAM it
+ * lends from with its frame table, as a process in a space has them.
+ */
+const testRun = await lendingOver(0x50000, 0x10000, 16);
+/** What a test's roots placed and gave back: once each, whichever connection ends first. */
+const givenBack = new Set();
+
+/**
+ * A connection whose roots lend from `testRun`, as the engine's do (a root lends or
+ * is not made). Its dispose gives back its roots' lendings, as the worker would.
  *
  * @param {Omit<Parameters<typeof connectGraphicsWorker>[0], 'run'>} options
  */
-const connectIn = options=>connectGraphicsWorker({ run: testRun, ...options });
+const connectIn = options=>{
+    const end = connectGraphicsWorker({ run: testRun.run, sharedMemory: ()=>testRun.ram,
+        framesAt: ()=>testRun.frames, holdPages: ()=>true, ...options });
+    const dispose = end.dispose;
+    end.dispose = ()=>{
+        dispose();
+        const worker = /** @type {any} */ (options.worker);
+        for (const root of worker?.posted?.filter((/** @type {any} */ one)=>one.type === 'root')
+            ?? [])
+        {
+            // The lending only: a ring's place may still be read by this side's reader,
+            // which the worker's end, not this one, lets go of.
+            for (const at of root.lending ? [root.lending.lending.at] : [])
+            {
+                if (!givenBack.has(at))
+                {
+                    givenBack.add(at);
+                    testRun.run.give(at);
+                }
+            }
+        }
+    };
+    return end;
+};
 
 /** A program's memory of its own, for a root that records. */
 const programMemory = ()=>portOver(new Uint8Array(1 << 16));
@@ -361,27 +389,6 @@ test('a frame the worker\'s GPU refused is said, with how often it was', ()=>{
     end.dispose();
 });
 
-test('what each root\'s mirror holds of the program\'s memory is summed, and not measured while'
-    + ' one has not said', async t=>{
-    const worker = fakeWorker();
-    const end = connectIn({ worker });
-    const services = { guest: portOver(new Uint8Array(0x10000)),
-        gamma: { applies: ()=>true, set(){} } };
-    const factory = (/** @type {any} */ given)=>({ given });
-    end.root('d3d9', factory, services);
-    end.root('d3d8', factory, services);
-    const roots = worker.posted.filter(posted=>posted.type === 'root');
-    // Let go of whatever an assertion leaves: open rings would hold the test's thread.
-    t.after(()=>end.dispose());
-    assert.equal(end.diagnostics().mirrored, null, 'nothing said yet: not measured');
-    tell(roots[0], { type: 'diagnostics', diagnostics: { mirrored: { held: 3 * 65536 } } });
-    await delivered();
-    assert.equal(end.diagnostics().mirrored, null, 'one root has not said: not measured');
-    tell(roots[1], { type: 'diagnostics', diagnostics: { mirrored: { held: 65536 } } });
-    await delivered();
-    assert.equal(end.diagnostics().mirrored, 4 * 65536);
-});
-
 test('the worker\'s phase totals are summed over the roots that said them', async()=>{
     const worker = fakeWorker();
     const end = connectIn({ worker });
@@ -459,32 +466,46 @@ test('a root goes without a frame bound where the run named none', ()=>{
     }
 });
 
-test('the guest\'s RAM goes only to a root that lends from it', async()=>{
-    const worker = fakeWorker();
-    const { run, ram, frames } = await lendingOver(0x50000, 0x10000);
-    const end = connectGraphicsWorker({ worker, sharedMemory: ()=>ram, run,
-        framesAt: ()=>frames });
+test('the guest\'s RAM goes only to a root that lends from it, and a root lends only where the'
+    + ' memory layer holds pages', async()=>{
+    // Room in the run for two lendings beside the fixture's and the rings of four roots.
+    const { run, ram, frames } = await lendingOver(0x50000, 0x10000, 3);
     const services = { vertexShaderVersion: { major: 2, minor: 0 },
         guest: portOver(new Uint8Array(0x10000)), gamma: { applies: ()=>true, set(){} } };
-    end.root('opengl', ()=>({}), services);
-    end.root('d3d9', ()=>({}), services);
-    const [opengl, d3d9] = worker.posted.filter(posted=>posted.type === 'root');
-    // JavaScriptCore counts a buffer a thread holds in that thread's heap and
-    // lets garbage grow by as much before it collects it whole.
-    assert.equal(opengl.memory, null, 'a root that does not lend is not handed the RAM');
-    assert.equal(opengl.lending, null);
-    assert.ok(d3d9.lending, 'Direct3D 9 lends');
-    assert.equal(d3d9.memory, ram, 'and is handed the RAM it lends from');
-    end.dispose();
+    for (const holds of [false, true])
+    {
+        const worker = fakeWorker();
+        const end = connectGraphicsWorker({ worker, sharedMemory: ()=>ram, run,
+            framesAt: ()=>frames, holdPages: holds ? ()=>true : undefined });
+        for (const api of /** @type {const} */ (['opengl', 'd3d9']))
+        {
+            if (!holds)
+            {
+                // Nothing to lend through: the root is refused, said, and copies nothing.
+                assert.throws(()=>end.root(api, ()=>({}), services), /lends what its calls/);
+                continue;
+            }
+            end.root(api, ()=>({}), services);
+        }
+        for (const root of worker.posted.filter(posted=>posted.type === 'root'))
+        {
+            // JavaScriptCore counts a buffer a thread holds in that thread's heap and
+            // lets garbage grow by as much before it collects it whole.
+            assert.ok(root.memory === (holds ? ram : null), `${root.api}: the RAM where it lends`);
+            assert.equal(Boolean(root.lending), holds, `${root.api} lends where pages are held`);
+        }
+        end.dispose();
+    }
 });
 
 test('a root\'s rings and the worker\'s shown-frame word lie in the run\'s memory, the rings\''
     + ' places sent for the worker to give back', async()=>{
     const worker = fakeWorker();
-    const { run } = await lendingOver();
+    const { run, ram, frames } = await lendingOver(0x50000, 0x10000);
     const used = ()=>run.figures().places.small.used + run.figures().places.runBytes;
     const before = used();
-    const end = connectGraphicsWorker({ worker, run });
+    const end = connectGraphicsWorker({ worker, run, sharedMemory: ()=>ram, framesAt: ()=>frames,
+        holdPages: ()=>true });
     end.root('d3d9', ()=>({}), { vertexShaderVersion: { major: 2, minor: 0 },
         guest: portOver(new Uint8Array(0x10000)), gamma: { applies: ()=>true, set(){} } });
     const [root] = worker.posted.filter(posted=>posted.type === 'root');
@@ -561,12 +582,13 @@ test('a root that keeps something in the run\'s cache owns names of its own ther
 test('a lending root is told of the guest\'s memory grown by message and marked among its batches;'
     + ' the process gone, every root\'s rings are closed', async t=>{
     const worker = fakeWorker();
-    const over = await lendingOver(0x50000, 0x10000);
+    const over = await lendingOver(0x50000, 0x10000, 2);
     let ram = over.ram;
     /** @type {(() => void)[]} */
     const growth = [];
     const end = connectGraphicsWorker({ worker, sharedMemory: ()=>ram, run: over.run,
-        framesAt: ()=>over.frames, memoryGrown: listener=>growth.push(listener) });
+        framesAt: ()=>over.frames, memoryGrown: listener=>growth.push(listener),
+        holdPages: ()=>true });
     // Open rings would hold the test's thread, whatever an assertion leaves.
     t.after(()=>worker.posted.filter(posted=>posted.type === 'root').forEach(root=>{
         openRingOut(root.rings.calls).close();
@@ -584,8 +606,10 @@ test('a lending root is told of the guest\'s memory grown by message and marked 
         grew();
     }
     const told = worker.posted.filter(posted=>posted.type === 'memory');
-    assert.deepEqual(told.map(({ root, memory, number })=>({ root, memory, number })),
-        [{ root: roots[0].id, memory: ram, number: 1 }], 'the lending root, the longer view');
+    // Compared by identity: a failed deep compare would print the whole run's memory.
+    const seen = told.map(({ root, memory, number })=>({ root, longer: memory === ram, number }));
+    assert.deepEqual(seen, roots.map(root=>({ root: root.id, longer: true, number: 1 })),
+        'every root lends: each told, the longer view');
     /** @type {number[][]} */
     const records = [];
     const calls = openRingIn(roots[0].rings.calls, (kind, buffer, start, length, number)=>{

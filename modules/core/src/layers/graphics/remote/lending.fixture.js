@@ -7,19 +7,25 @@
 /**
  * A run's memory for a test of lending (Cellar's `createMemory`): a RAM of
  * `ramBytes` placed in it, and a lending placed beside it, as a process in a
- * space has both (`lending.js`); room for one lending more. `borrowing` is a second
+ * space has both (`lending.js`); room for `more` lendings more. `borrowing` is a second
  * thread's opening of it, the borrower's.
  */
 
 import { createMemory, openMemory } from '@bottlify/cellar';
-import { STASH_BYTES, placeLending, placeOf } from './lending.js';
+import { STASH_BYTES, createBorrower, placeLending, placeOf } from './lending.js';
+import { createPageHolds } from '../../memory/internal/page-holds.js';
+import { portOver } from '../../memory/pointers.fixture.js';
+import { createPort, observed } from '../../../system/port.js';
+import { createWriteStamps } from './write-stamps.js';
 
 /**
  * @param {number} [ramBytes]
  * @param {number} [tableAt]  where in the RAM a frame table lies, -1 for none
+ * @param {number} [more]  the lendings it has room for beside its own
  */
-export async function lendingOver(ramBytes = 1 << 16, tableAt = -1){
-    const run = await createMemory({ memory: { hot: ramBytes + 2 * STASH_BYTES + (8 << 20) } });
+export async function lendingOver(ramBytes = 1 << 16, tableAt = -1, more = 1){
+    const run = await createMemory({ memory: { hot: ramBytes + (1 + more) * STASH_BYTES
+        + (8 << 20) } });
     const at = run.place(ramBytes);
     const lending = placeLending(run);
     const ram = new Uint8Array(run.memory.buffer, at, ramBytes);
@@ -31,4 +37,92 @@ export async function lendingOver(ramBytes = 1 << 16, tableAt = -1){
     };
     // The played side's own part of the run, as a graphics thread joined to it has.
     return { run, ram, lending, frames, placed, borrowing: openMemory(run.memory) };
+}
+
+/**
+ * A program's memory as a test's recording and played root share it, as a process
+ * in a space and its graphics thread do: the RAM in a run's memory (`lendingOver`),
+ * the memory layer's holds over it with no processor behind them, a port whose
+ * writes wait on the holds first, as the program's and the host's do, what a
+ * sender lends through (`createSender({ lending })`), the played side's borrower,
+ * `writing` for a test that stores into the RAM itself, the engine's write watch
+ * over every store made either way (`watchWrites`), and `another` root's lending.
+ *
+ * @param {Object} [options]
+ * @param {number} [options.ramBytes]
+ * @param {number} [options.base]  the guest address of the RAM's first byte
+ * @param {4 | 8} [options.pointerSize]
+ * @param {number} [options.more]  lendings it has room for beside its own
+ * @param {(detail: string) => void} [options.lost]  a store that waited for a read that
+ *     did not end in time; absent, the test fails
+ */
+export async function sharedGuest({ ramBytes = 16 << 20, base = 0, pointerSize = 4, more = 1,
+    lost = detail=>{
+        throw new Error(detail);
+    } } = {})
+{
+    const over = await lendingOver(ramBytes, -1, more);
+    const { ram, run, lending } = over;
+    const holds = createPageHolds({ close: ()=>true, open: ()=>{}, lost });
+    const raw = portOver(ram, {}, pointerSize, base);
+    const stamps = createWriteStamps();
+    /** A store: after the holds over it, and seen by the watch. @param {number} address @param {number} length */
+    const writing = (address, length)=>{
+        holds.writing(address, length);
+        stamps.mark(address, length);
+    };
+    return {
+        ...over,
+        holds,
+        raw,
+        /** The program's memory: a write waits on the holds over it first. */
+        guest: createPort(observed(raw, { writing }), pointerSize),
+        /** The engine's write watch (`watchWrites`): the pages stored to, by either way. */
+        watchWrites: stamps.watch,
+        /** The memory layer's hold (`holdPages`). @type {import('./fence.js').PageHold['hold']} */
+        holdPages: (address, length, until)=>holds.hold(address, length, until),
+        /** The sender's lending (`createSender({ lending })`). */
+        lent: { lending, identity: run.identity, ramAt: ram.byteOffset, ramBytes: ram.length,
+            base },
+        borrower: createBorrower(lending, address=>ram.byteOffset + address - base,
+            over.borrowing),
+        /**
+         * Another root's lending in the same run, as each root has its own (`connect.js`):
+         * what its sender lends through and its played side's borrower. One of the run's
+         * `more` lendings.
+         */
+        another(){
+            const placed = placeLending(run);
+            return { lent: { lending: placed, identity: run.identity, ramAt: ram.byteOffset,
+                ramBytes: ram.length, base },
+            borrower: createBorrower(placed, address=>ram.byteOffset + address - base,
+                over.borrowing) };
+        },
+        /** A store of the test's own into the RAM, after the holds over it. */
+        writing,
+    };
+}
+
+/**
+ * What a test's root lends through where the program's process lies in a space over a
+ * run's memory (cork's `space`, `run`): a lending placed in that run, the frame table at
+ * `frames` saying where an address lies, no holds (a test that plays each call where it
+ * is made has no store between a lend and its read), and `write` for what the played
+ * side writes back. The shape `loopbackDirect3D` takes.
+ *
+ * @param {Awaited<ReturnType<typeof createMemory>>} run
+ * @param {number} frames  the frame table's place in the run's memory
+ * @param {(address: number, bytes: Uint8Array) => void} write
+ */
+export function spaceLending(run, frames, write){
+    const lending = placeLending(run);
+    const whole = new Uint8Array(run.memory.buffer);
+    return {
+        lent: { lending, identity: run.identity, frames },
+        borrower: createBorrower(lending, (address, length)=>placeOf(whole, frames, 0,
+            address, length), openMemory(run.memory)),
+        /** @type {import('./fence.js').PageHold['hold']} */
+        holdPages: ()=>true,
+        raw: { setBytes: write },
+    };
 }

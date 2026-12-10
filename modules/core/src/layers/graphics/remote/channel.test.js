@@ -338,8 +338,10 @@ const turns = async(count = 4)=>{
 function ringed(t, methods){
     const rings = { calls: createRingMemory({ capacity: 16 << 10 }),
         replies: createRingMemory({ capacity: 16 << 10 }) };
-    const player = createPlayer({ root: { refCount: 1, ...methods }, ship: ()=>{},
-        read: ()=>new Uint8Array(0) });
+    // These calls read no guest memory: a lend would be a mistake of the test's.
+    const unlent = ()=>assert.fail('no call here reads guest memory');
+    const player = createPlayer({ root: { refCount: 1, ...methods },
+        lend: { ahead: unlent, take: unlent, done: unlent, inPlace: unlent } });
     const sent = createSender({ rings, later: ()=>{} });
     const receiver = createReceiver({ played: /** @type {any} */ (player), rings });
     // Open rings keep their waits, and the process, alive: closed however the test ends.

@@ -419,17 +419,10 @@ export function settledAfter(shadow, call){
  *     the host's lock of it, with the box the guest's named or none
  * @property {() => number} unlock
  * @property {boolean} hostLocked
- * @property {boolean} lends  its bytes may be lent to the graphics worker by a recording
- *     that lends (`ShadowDevice.lendsMemory`): a draw may read it, or a twin copies from it
- * @property {number} base  where its bytes are, which the recording is asked about
- *     (`ShadowDevice.lendsAt`)
+ * @property {number} base  where its bytes are
  * @property {boolean} slow  the guest never locks it: compressed, or a target
  *
  * @typedef {Object} ShadowDevice
- * @property {boolean} [lendsMemory]  a recording for the graphics worker that lends what is
- *     unlocked rather than copying it (`remote/replay.js`)
- * @property {(address: number) => boolean} [lendsAt]  whether that recording lends what is
- *     unlocked at an address, or copies it (a small allocation); absent, it lends all
  * @property {(state: number, out: { value?: number }) => number} GetRenderState
  * @property {(type: number, out: { matrix?: ArrayLike<number> }) => number} GetTransform
  * @property {(stage: number, type: number, out: { value?: number }) => number
@@ -548,8 +541,8 @@ export function createShadow(deps){
     /**
      * The host's buffer locks by what sent them past the routine: the buffer
      * already locked, a lock for reading, a lock but NOOVERWRITE alone under
-     * a draw the ring held (`pending`) or, with none, over what was unlocked
-     * on a lending device (`lent`), and any other case (the device's lock
+     * a draw the ring held (`pending`) or, with none, while the host holds
+     * a lock of it (`lent`, the block's word), and any other case (the device's lock
      * busy, a bad range, no block).
      */
     const hostLocks = { locked: 0, readonly: 0, pending: 0, lent: 0, other: 0 };
@@ -568,14 +561,12 @@ export function createShadow(deps){
      * The host's level locks, as `hostLocks` the buffers': a level with no
      * block yet (the first two of each, and a cube's face), one the guest
      * never locks (`slow`), one a device context is held on (`busy`), one
-     * locked already (`held`), one whose bytes may be lent (`lent`, and of
-     * those `lentPending`, under a draw the ring held too), one a draw the
-     * ring held may sample (`pending`), and any other case. By kind too
+     * locked already (`held`), one a draw the ring held may sample
+     * (`pending`), and any other case. By kind too
      * (`hostLevelKinds`: width x height, format, usage, pool), for the most
      * frequent few.
      */
-    const hostLevelLocks = { unplaced: 0, slow: 0, busy: 0, held: 0, lent: 0, lentPending: 0,
-        pending: 0, other: 0 };
+    const hostLevelLocks = { unplaced: 0, slow: 0, busy: 0, held: 0, pending: 0, other: 0 };
     /** @type {Map<string, number>} */
     const hostLevelKinds = new Map();
     /** The textures with a block. @type {WeakMap<object, { block: number }>} */
@@ -908,25 +899,12 @@ export function createShadow(deps){
     };
 
     /**
-     * What was just unlocked on the host may be lent to the graphics worker:
-     * the guest's next lock that may write over it comes to the host.
-     *
-     * @param {number} block
-     */
-    const markLent = block=>{
-        if (device.lendsMemory === true)
-        {
-            guest.set32(block + BUFFER.LENT, 1);
-        }
-    };
-
-    /**
      * Whether the host holds a lock of the buffer the guest may let go of:
      * the host's unlock reads the bytes only when it next looks, so until
      * then a lock that may write over them -- a DISCARD or one with neither
      * flag, in place -- comes to the host, which lets its own go first, or
-     * moves the buffer off them. Said as what was lent is (`LENT`), which the
-     * routine already treats so; a device that lends keeps it set.
+     * moves the buffer off them. Said in the block's `LENT` word, which the
+     * routine treats so.
      *
      * @param {number} block @param {boolean} held
      */
@@ -935,30 +913,19 @@ export function createShadow(deps){
         {
             guest.set32(block + BUFFER.LENT, 1);
         }
-        else if (device.lendsMemory !== true)
+        else
         {
             guest.set32(block + BUFFER.LENT, 0);
         }
     };
 
     /**
-     * Whether a recording may lend a level's bytes, as it decides: a level it
-     * copies instead is the guest's to lock.
-     *
-     * @param {ShadowLevel} entry
-     */
-    const lentLevel = entry=>device.lendsMemory === true && entry.lends
-        && device.lendsAt?.(entry.base) !== false;
-
-    /**
      * Whether a level's locks are the host's: a level the guest cannot lock,
-     * one a device context is held on, and one whose bytes a recording may
-     * lend to the graphics worker (`ShadowLevel.lends`), which only the
-     * host's lock claims back before the program writes over them.
+     * and one a device context is held on.
      *
      * @param {ShadowLevel} entry
      */
-    const levelFlags = entry=>(entry.slow || busyFamilies.has(entry.family) || lentLevel(entry)
+    const levelFlags = entry=>(entry.slow || busyFamilies.has(entry.family)
         ? FLAG_SLOW_PATH : 0);
 
     /**
@@ -1175,7 +1142,6 @@ export function createShadow(deps){
                     + ' the buffer refuses it');
             }
             guest.fill(block + BUFFER.FROM, 0, 12);
-            markLent(block);
             settled.sent++;
         }
         if (entry.hostLocked && !locked)
@@ -1327,7 +1293,6 @@ export function createShadow(deps){
         if (entry.buffer.Lock(from, to - from, {}, replayedFlags(flags)) === 0)
         {
             entry.buffer.Unlock();
-            markLent(block);
         }
         // Replayed before the run, as the lock in place has to be.
         if ((flags & (D3DLOCK_DISCARD | LOCK_IN_PLACE)) !== 0)
@@ -1556,14 +1521,6 @@ export function createShadow(deps){
             }
         }
         guest.set32(block + BUFFER.LOCKED, locked ? 1 : 0);
-        // Never cleared: a lock claims only its own range, and what was
-        // lent elsewhere in the buffer may still be unread.
-        // ponytail: a lending device's DISCARD and plain locks all come to the host; clear
-        // it after a lock of the whole buffer if those traps show up in a profile.
-        if (!locked)
-        {
-            markLent(block);
-        }
         noteHostHolds(block, locked);
     };
 
@@ -1925,7 +1882,7 @@ export function createShadow(deps){
          *
          * @param {ShadowLevel['level']} level
          * @param {{ family: object, lock: ShadowLevel['lock'], unlock: ShadowLevel['unlock'],
-         *     locked: boolean, lends: boolean, slow: boolean, base: number,
+         *     locked: boolean, slow: boolean, base: number,
          *     rowPitch: number, slicePitch: number, width: number, height: number,
          *     depth: number, texelBytes: number, sampled: boolean,
          *     texture?: ShadowTexture, index?: number }} info
@@ -1943,7 +1900,7 @@ export function createShadow(deps){
                 }
                 /** @type {ShadowLevel} */
                 const entry = { level, family: info.family, lock: info.lock, unlock: info.unlock,
-                    hostLocked: info.locked, lends: info.lends, slow: info.slow, base: info.base };
+                    hostLocked: info.locked, slow: info.slow, base: info.base };
                 const words = new Uint32Array(LEVEL.SIZE / 4);
                 words[LEVEL.FLAGS / 4] = levelFlags(entry);
                 words[LEVEL.BASE / 4] = info.base;
@@ -2116,13 +2073,8 @@ export function createShadow(deps){
                 : entry.slow ? 'slow'
                     : busyFamilies.has(entry.family) ? 'busy'
                         : held ? 'held'
-                            : lentLevel(entry) ? 'lent'
-                                : pending ? 'pending' : 'other';
+                            : pending ? 'pending' : 'other';
             hostLevelLocks[why]++;
-            if (why === 'lent' && pending)
-            {
-                hostLevelLocks.lentPending++;
-            }
             if (hostLevelKinds.size < 64 || hostLevelKinds.has(kind))
             {
                 hostLevelKinds.set(kind, (hostLevelKinds.get(kind) ?? 0) + 1);
@@ -2454,12 +2406,10 @@ export const levelIndex = args=>(args.length === 3 ? null : args.length === 4 ? 
  * replays the guest's through. A level of a texture is reached by its index,
  * once; a surface of its own is its own level.
  *
- * @param {{ shadowOf: (object: any) => (ReturnType<typeof createShadow> | null | undefined),
- *     twinCopies: boolean }} seam  `twinCopies`: the version's played device copies an
- *     update out of the source's bytes as they were sent (Direct3D 8's), so a level
- *     in system memory is lent too
+ * @param {{ shadowOf: (object: any) => (ReturnType<typeof createShadow> | null | undefined) }}
+ *     seam
  */
-export function createLevelLocks({ shadowOf, twinCopies }){
+export function createLevelLocks({ shadowOf }){
     /** Each texture's levels the host has reached, by index. @type {WeakMap<object, any[]>} */
     const reached = new WeakMap();
     /** Levels the host has locked once. @type {WeakSet<object>} */
@@ -2519,7 +2469,6 @@ export function createLevelLocks({ shadowOf, twinCopies }){
         return {
             base: level.base, rowPitch, slicePitch: rowPitch * Height, width: Width,
             height: Height, depth: Depth, texelBytes: whole ? format.bytesPerPixel : 0, sampled,
-            lends: sampled || twinCopies,
             slow: !whole || (Usage & (D3DUSAGE.RENDERTARGET | D3DUSAGE.DEPTHSTENCIL)) !== 0,
         };
     };

@@ -5,11 +5,12 @@
  */
 
 /**
- * The recorder's gate for buffers it compares through a write watch
- * (`watchWrites`) beside the same recorder comparing every byte: seeded runs
- * of stores, locks and draws over dynamic buffers that share pages, played
- * through both. What each played draw reads is what the program left in its
- * memory, on both paths, and the watched one compares no more than the other.
+ * The recorder's gate for buffers it lends by what a write watch (`watchWrites`)
+ * says was written, beside the same recorder lending every range a draw reads:
+ * seeded runs of stores, locks and draws over dynamic buffers that share pages,
+ * played through both over the program's memory read in place. What each played
+ * draw reads is what the program left in its memory, on both paths, and the
+ * watched one lends no more than the other.
  */
 
 import { test } from 'node:test';
@@ -18,7 +19,7 @@ import { deviceRooms } from '../../cache/testing.fixture.js';
 import { playedDirect3D, recordedDirect3D } from './direct3d.js';
 import { carriedTo, nothingWrittenBack } from './ring-fixtures.js';
 import { D3D_OK } from '../d3d9/constants.js';
-import { portOver } from '../../memory/pointers.fixture.js';
+import { sharedGuest } from './lending.fixture.js';
 
 /** A seeded generator. @param {number} seed */
 function random(seed){
@@ -32,8 +33,7 @@ function random(seed){
 /**
  * A root with buffers and a draw that reads a range of one: the recorded side
  * tells the recording what it draws from (`drawsFrom`) where the buffers are
- * dynamic, the played side reads its memory, which has only what the
- * recording sent.
+ * dynamic, the played side reads the program's memory where it lies.
  *
  * @param {Uint8Array[][]} seen  the played draws' bytes, pushed to the last list
  * @param {boolean} [dynamic]
@@ -127,10 +127,11 @@ function watches(){
  * @param {((step: number) => number) | null} [checking]  the draw check's switch at each step
  *     (`checkDraws`): how many times it was turned on, 0 while off
  */
-function run(seed, watched, dynamic = true, checking = null){
+async function run(seed, watched, dynamic = true, checking = null){
     const next = random(seed);
     let turn = 0;
-    const ram = new Uint8Array(1 << 20);
+    const shared = await sharedGuest({ ramBytes: 1 << 20 });
+    const ram = shared.ram;
     let free = 0x1000;
     const engine = watches();
     const services = {
@@ -140,18 +141,17 @@ function run(seed, watched, dynamic = true, checking = null){
             free += bytes;
             return at;
         },
-        // Read in place where the engine's memory is: what the recording
-        // keeps it copies when the call is finished, before the program runs again.
-        guest: portOver(ram),
+        guest: shared.guest,
         ...(watched ? { watchWrites: engine.watchWrites } : {}),
         ...(checking ? { checkDraws: ()=>turn } : {}),
     };
     /** @type {Uint8Array[][]} */
     const seen = [];
-    const played = playedDirect3D(toy(seen, dynamic),
-        { ...deviceRooms(), ...services, writeBack: nothingWrittenBack, backend: {} });
-    const { sender } = carriedTo(played);
-    const root = recordedDirect3D(toy(seen, dynamic), { ...deviceRooms(), ...services }, sender);
+    const played = playedDirect3D(toy(seen, dynamic), { ...deviceRooms(), ...services,
+        writeBack: nothingWrittenBack, backend: {}, borrower: shared.borrower });
+    const { sender } = carriedTo(played, { lending: shared.lent });
+    const root = recordedDirect3D(toy(seen, dynamic), { ...deviceRooms(), ...services,
+        holdPages: shared.holdPages }, sender);
     const buffers = [0x1800, 0x1800, 0x900, 0x5000].map(length=>{
         /** @type {{ buffer?: any }} */
         const out = {};
@@ -162,6 +162,7 @@ function run(seed, watched, dynamic = true, checking = null){
     const store = buffer=>{
         const length = 1 + next(Math.min(600, buffer.length));
         const at = buffer.base + next(buffer.length - length + 1);
+        shared.writing(at, length);
         for (let byte = 0; byte < length; byte++)
         {
             ram[at + byte] = next(256);
@@ -201,36 +202,36 @@ function run(seed, watched, dynamic = true, checking = null){
             draws.push({ read: read[0], held: ram.slice(buffer.base + from, buffer.base + to) });
         }
     }
-    const shipped = sender.shippedBytes();
-    return { draws, compared: shipped.compared, unlocked: shipped.buffers,
+    const lent = sender.lentBy();
+    return { draws, dynamic: lent.dynamic ?? 0, unlocked: lent.unlocked ?? 0,
         checks: sender.drawChecks() };
 }
 
-test('a draw from buffers compared through the write watch reads what the program wrote, as one '
-    + 'compared in full does', ()=>{
+test('a draw from buffers lent by the write watch reads what the program wrote, as one lending'
+    + ' what each draw reads does', async()=>{
     for (let seed = 1; seed <= 12; seed++)
     {
-        const full = run(seed, false);
-        const watched = run(seed, true);
+        const full = await run(seed, false);
+        const watched = await run(seed, true);
         assert.equal(watched.draws.length, full.draws.length);
         watched.draws.forEach((draw, index)=>{
             assert.deepEqual(draw.read, draw.held, `seed ${seed}, draw ${index}: watched`);
             assert.deepEqual(full.draws[index].read, full.draws[index].held,
-                `seed ${seed}, draw ${index}: compared in full`);
+                `seed ${seed}, draw ${index}: lent in full`);
         });
-        assert.ok(watched.compared <= full.compared,
-            `seed ${seed}: ${watched.compared} bytes compared watched, ${full.compared} in full`);
+        assert.ok(watched.dynamic <= full.dynamic,
+            `seed ${seed}: ${watched.dynamic} bytes lent watched, ${full.dynamic} in full`);
     }
 });
 
-test('an unlock of a buffer sent whole before sends what was written since, watched, and a draw '
-    + 'reads what the program wrote, as one sending every unlock whole does', ()=>{
+test('an unlock of a buffer lent whole before lends what was written since, watched, and a draw '
+    + 'reads what the program wrote, as one lending every unlock whole does', async()=>{
     let sent = 0;
     let whole = 0;
     for (let seed = 1; seed <= 12; seed++)
     {
-        const full = run(seed, false, false);
-        const watched = run(seed, true, false);
+        const full = await run(seed, false, false);
+        const watched = await run(seed, true, false);
         assert.equal(watched.draws.length, full.draws.length);
         watched.draws.forEach((draw, index)=>{
             assert.deepEqual(draw.read, draw.held, `seed ${seed}, draw ${index}: watched`);
@@ -248,7 +249,8 @@ test('an unlock of a buffer sent whole before sends what was written since, watc
 });
 
 test('a draw check switched on as the program runs compares from then on, finds nothing stale in '
-    + 'a recording that sends what it should, and starts afresh each time it is turned on', ()=>{
+    + 'a recording that sends what it should, and starts afresh each time it is turned on',
+async()=>{
     // `app.debug.checkDraws`, turned on once a fault shows: what was sent
     // before is unknown to it, never stale, and what was sent while it was
     // off is unknown to the next one, which a check kept across would read
@@ -257,7 +259,7 @@ test('a draw check switched on as the program runs compares from then on, finds 
     {
         for (const watched of [false, true])
         {
-            const { checks } = run(seed, watched, true,
+            const { checks } = await run(seed, watched, true,
                 step=>(step < 150 ? 0 : step < 300 ? 1 : step < 450 ? 0 : 2));
             assert.equal(checks.length, 2, `seed ${seed}: one check each time it was turned on`);
             for (const check of checks)
@@ -270,10 +272,11 @@ test('a draw check switched on as the program runs compares from then on, finds 
     }
 });
 
-test('a buffer moved between storages of its own is sent whole once a storage, then what was '
-    + 'written since, and a draw reads the storage it was made after', ()=>{
+test('a buffer moved between storages of its own is lent whole once a storage, then what was '
+    + 'written since, and a draw reads the storage it was made after', async()=>{
     const LENGTH = 0x4000;
-    const ram = new Uint8Array(1 << 20);
+    const shared = await sharedGuest({ ramBytes: 1 << 20 });
+    const ram = shared.ram;
     let free = 0x1000;
     const engine = watches();
     const services = {
@@ -282,7 +285,7 @@ test('a buffer moved between storages of its own is sent whole once a storage, t
             free += bytes;
             return at;
         },
-        guest: portOver(ram),
+        guest: shared.guest,
         watchWrites: engine.watchWrites,
     };
     /** @type {Uint8Array[][]} */
@@ -314,10 +317,11 @@ test('a buffer moved between storages of its own is sent whole once a storage, t
             return D3D_OK;
         },
     });
-    const played = playedDirect3D(twoStorages,
-        { ...deviceRooms(), ...services, writeBack: nothingWrittenBack, backend: {} });
-    const { sender } = carriedTo(played);
-    const root = recordedDirect3D(twoStorages, { ...deviceRooms(), ...services }, sender);
+    const played = playedDirect3D(twoStorages, { ...deviceRooms(), ...services,
+        writeBack: nothingWrittenBack, backend: {}, borrower: shared.borrower });
+    const { sender } = carriedTo(played, { lending: shared.lent });
+    const root = recordedDirect3D(twoStorages, { ...deviceRooms(), ...services,
+        holdPages: shared.holdPages }, sender);
     /** @type {{ buffer?: any }} */
     const out = {};
     assert.equal(root.CreateBuffer(out), D3D_OK);
@@ -325,17 +329,18 @@ test('a buffer moved between storages of its own is sent whole once a storage, t
     const [first, second] = buffer.storages;
     /** @param {number} at @param {number} value */
     const store = (at, value)=>{
+        shared.writing(at, 16);
         ram.fill(value, at, at + 16);
         engine.stored(at, 16);
     };
     /** What a draw sends and reads. */
     const draw = ()=>{
-        const before = sender.shippedBytes().dynamic ?? 0;
+        const before = sender.lentBy().dynamic ?? 0;
         seen.push([]);
         assert.equal(root.Draw(buffer), D3D_OK);
         assert.deepEqual(seen[seen.length - 1][0], ram.slice(buffer.base, buffer.base + LENGTH),
             'the draw reads the storage the buffer is on, as the program left it');
-        return (sender.shippedBytes().dynamic ?? 0) - before;
+        return (sender.lentBy().dynamic ?? 0) - before;
     };
     store(first + 0x100, 1);
     assert.equal(draw(), LENGTH, 'the first storage, whole at its first draw');
@@ -349,40 +354,36 @@ test('a buffer moved between storages of its own is sent whole once a storage, t
     assert.equal(draw(), 0, 'and on the second: nothing written since');
 });
 
-test('a watched buffer\'s first draw sends all of it read where it lies, not copied out first',
-    ()=>{
-        // Without a watch the bytes are kept to compare against, so they are
-        // the recording's own; with one, the call's record copies them.
-        for (const watched of [true, false])
-        {
-            const ram = new Uint8Array(1 << 16);
-            const engine = watches();
-            /** @type {number[]} */
-            const copied = [];
-            const services = {
-                allocate: ()=>0x1000,
-                guest: portOver(ram, {
-                    readBytes: (at, length)=>{
-                        copied.push(length);
-                        return ram.slice(at, at + length);
-                    },
-                }),
-                ...(watched ? { watchWrites: engine.watchWrites } : {}),
-            };
-            /** @type {Uint8Array[][]} */
-            const seen = [[]];
-            const played = playedDirect3D(toy(seen),
-                { ...deviceRooms(), ...services, writeBack: nothingWrittenBack, backend: {} });
-            const { sender } = carriedTo(played);
-            const root = recordedDirect3D(toy(seen), { ...deviceRooms(), ...services }, sender);
-            /** @type {{ buffer?: any }} */
-            const out = {};
-            assert.equal(root.CreateBuffer(0x3000, out), D3D_OK);
-            ram.fill(7, 0x1000, 0x4000);
-            assert.equal(root.Draw(out.buffer, 0x100, 0x200), D3D_OK);
-            ram.fill(9, 0x1000, 0x4000);
-            assert.deepEqual([...seen[0][0]], Array(0x100).fill(7), 'drawn as it was at the draw');
-            assert.equal(copied.includes(0x3000), !watched,
-                watched ? 'read in place' : 'kept to compare against, so copied');
-        }
-    });
+test('a buffer a draw read is drawn as it was at the draw, though the program writes it before'
+    + ' the draw is played, watched or not', async()=>{
+    for (const watched of [true, false])
+    {
+        const shared = await sharedGuest({ ramBytes: 1 << 16 });
+        const engine = watches();
+        const services = {
+            allocate: ()=>0x1000,
+            guest: shared.guest,
+            ...(watched ? { watchWrites: engine.watchWrites } : {}),
+        };
+        /** @type {Uint8Array[][]} */
+        const seen = [[]];
+        const played = playedDirect3D(toy(seen), { ...deviceRooms(), ...services,
+            writeBack: nothingWrittenBack, backend: {}, borrower: shared.borrower });
+        const { sender, pump } = carriedTo(played, { lending: shared.lent, held: true });
+        const root = recordedDirect3D(toy(seen), { ...deviceRooms(), ...services,
+            holdPages: shared.holdPages }, sender);
+        /** @type {{ buffer?: any }} */
+        const out = {};
+        assert.equal(root.CreateBuffer(0x3000, out), D3D_OK);
+        shared.writing(0x1000, 0x3000);
+        shared.ram.fill(7, 0x1000, 0x4000);
+        assert.equal(root.Draw(out.buffer, 0x100, 0x200), D3D_OK);
+        // Before the draw is played: the store waits on the pages the draw's lend holds.
+        shared.writing(0x1000, 0x3000);
+        shared.ram.fill(9, 0x1000, 0x4000);
+        sender.flush();
+        pump();
+        assert.deepEqual([...seen[0][0]], Array(0x100).fill(7),
+            `drawn as it was at the draw (watched ${watched})`);
+    }
+});

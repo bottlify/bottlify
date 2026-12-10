@@ -43,6 +43,7 @@
  * them a program actually wanted.
  */
 
+import { localKeep } from './kept-ranges.js';
 import { GL, PFD, WGL, WIN32_ERROR } from './constants.js';
 import {
     EXTENSION_WORDS, GL_EXTENSIONS, GL_VERSIONS, PENDING_VERSION_FUNCTIONS,
@@ -482,6 +483,9 @@ const LIST_TYPES = new Map([
  *           Indices of uncompressed uploads whose texels the diagnostics carry.
  * @property {boolean} [compressedTextures]
  * @property {boolean} [astcTextures]
+ * @property {import('./root.js').OpenglRootServices['watchWrites']} [watchWrites]  the
+ *     engine's write watch: a remote root lends a client range a draw reads again only
+ *     once it is written (`kept-ranges.js`)
  * @property {(name: string, length: number) => import('../../cache/scratch.js').Held} [holds]
  *     memory held in the run's cache for an object's life, on a root drawn on this thread
  * @property {import('./gpu.js').GpuServices['texelCache']} [texelCache]  the names in the
@@ -578,6 +582,9 @@ export function createOpengl(services){
         astcTextures: services.astcTextures,
         texelCache: services.texelCache,
         holds: services.holds,
+        watchWrites: services.watchWrites,
+        // A remote root's sides make their own (`remote/opengl.js`).
+        keep: guest && !services.remote ? localKeep(guest, services.watchWrites) : undefined,
         dumpDraws: services.dumpDraws,
         maxDraws: services.maxDraws,
         skipTexture: services.skipTexture,

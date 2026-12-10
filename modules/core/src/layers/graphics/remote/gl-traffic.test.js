@@ -20,30 +20,27 @@ const STILL = 1 << 20;
 const DYNAMIC = 64 << 10;
 const CLIENT = 3 * 8 * 1024;
 
-test('the bytes a GL call reads of the program\'s memory are counted under what it read them for',
-    async()=>{
-        const traffic = await glTraffic({ textures: TEXTURES, frames: FRAMES });
-        assert.deepEqual(traffic.readsBy, {
-            texels: TEXTURES / 2 * (RGBA_LEVEL + DXT5_LEVEL),
-            buffers: STILL + FRAMES * DYNAMIC,
-            mapped: FRAMES * DYNAMIC,
-            arrays: FRAMES * CLIENT,
-        });
-        assert.equal(traffic.shipped.reads, Object.values(traffic.readsBy)
-            .reduce((sum, bytes)=>sum + bytes, 0));
+test('the bytes a GL call reads of the program\'s memory are lent, counted under what it read'
+    + ' them for', async()=>{
+    const traffic = await glTraffic({ textures: TEXTURES, frames: FRAMES });
+    assert.deepEqual(traffic.lentBy, {
+        texels: TEXTURES / 2 * (RGBA_LEVEL + DXT5_LEVEL),
+        buffers: STILL + FRAMES * DYNAMIC,
+        mapped: FRAMES * DYNAMIC,
+        arrays: FRAMES * CLIENT,
     });
-
+});
 test('a map sends none of the store it writes into the mapping: the played map writes the same',
     async()=>{
         const traffic = await glTraffic({ textures: 0, frames: FRAMES });
-        assert.equal(traffic.shipped.writes, 0);
+        assert.equal(traffic.lentBy.writes ?? 0, 0);
         const map = traffic.methods.find(method=>method.name === 'glMapBufferARB');
         assert.ok(map && map.count === FRAMES, 'every frame maps');
         assert.ok(map.bytes < FRAMES * 256, `the maps' records carry no store: ${map.bytes} bytes`);
-        // A frame sends what the program gave it and the calls, nothing more.
+        // A frame sends its calls and where its data lies, none of the data.
         for (const bytes of traffic.frameBytes)
         {
-            assert.ok(bytes < traffic.frameDataBytes + 4096,
+            assert.ok(bytes < 4096,
                 `a frame of ${traffic.frameDataBytes} bytes of data sent ${bytes}`);
         }
     });
@@ -119,32 +116,23 @@ test('a load into a cache with a ceiling under a level stays within the in-fligh
     }
 });
 
-test('lent where they lie, a level\'s texels and buffer data leave the batches: the load\'s bytes'
-    + ' are its calls, a frame\'s are its dynamic data and arrays', async()=>{
-    const copied = await glTraffic({ textures: 16, frames: 2 });
-    const lent = await glTraffic({ textures: 16, frames: 2, lend: true });
-    assert.ok(copied.loadBytes >= copied.uploadedBytes, 'copied, the load carries its data');
-    assert.ok(lent.loadBytes < 16 << 10, `lent, the load carries ${lent.loadBytes} bytes`);
-    // The load's data, and each frame's update of its dynamic buffer (64 KB).
-    assert.equal((lent.lentBy.texels ?? 0) + (lent.lentBy.buffers ?? 0),
-        lent.uploadedBytes + 2 * (64 << 10));
-    assert.equal(lent.readsBy.texels ?? 0, 0);
-    // The dynamic buffer's update is lent too; the mapped bytes and the client arrays are not.
-    assert.ok(lent.frameBytes.every(bytes=>bytes < copied.frameBytes[0] - (32 << 10)),
-        `${lent.frameBytes} against ${copied.frameBytes}`);
-});
-
+test('a level\'s texels and buffer data leave the batches: the load\'s bytes are its calls',
+    async()=>{
+        const lent = await glTraffic({ textures: 16, frames: 2 });
+        assert.ok(lent.loadBytes < 16 << 10, `the load carries ${lent.loadBytes} bytes`);
+        // The load's data, and each frame's update of its dynamic buffer (64 KB).
+        assert.equal((lent.lentBy.texels ?? 0) + (lent.lentBy.buffers ?? 0),
+            lent.uploadedBytes + 2 * (64 << 10));
+    });
 test('after a level\'s uploads, before any draw, the worker holds the texels of none of its'
     + ' textures but the last one given, and the batches carried none', async()=>{
     /** @type {any} */
     let held = null;
-    const traffic = await glTraffic({ textures: 16, frames: 1, lend: true,
+    await glTraffic({ textures: 16, frames: 1,
         loaded: diagnostics=>{
             held = diagnostics()?.heldTexels;
         } });
     // The last texture given, a DXT5 level, waits for the program to go on.
     assert.equal(held.undrawnBytes, 0);
     assert.ok(held.undrawn <= 1 && held.undrawnBlockBytes <= 256 * 256, JSON.stringify(held));
-    assert.equal(traffic.readsBy.texels ?? 0, 0);
-    assert.equal(traffic.readsBy.buffers ?? 0, 0);
 });

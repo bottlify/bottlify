@@ -2155,7 +2155,7 @@ test('a texture level lock that reaches the host is counted by what sent it ther
         lock();
         unlock();
         assert.deepEqual(h.seam.shadow()?.hostLevelLocks, { unplaced: 2, slow: 0, busy: 0,
-            held: 1, lent: 0, lentPending: 0, pending: 1, other: 1 });
+            held: 1, pending: 1, other: 1 });
         assert.deepEqual(h.seam.shadow()?.hostLevelKinds,
             { [`8x4 ${D3DFMT.A8R8G8B8} u0 p${D3DPOOL.MANAGED}`]: 4, unreached: 1 },
             'a level the host has not reached yet is not reached for the count');

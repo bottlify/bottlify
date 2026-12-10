@@ -51,6 +51,8 @@ import {
 import { createDirect3D8 } from '../d3d8/device.js';
 import { createDirect3D9 } from '../d3d9/device.js';
 import { loopbackDirect3D } from '../remote/loopback.js';
+import { spaceLending } from '../remote/lending.fixture.js';
+import { createMemory } from '@bottlify/cellar';
 import { withPointers } from '../../memory/pointers.fixture.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
@@ -151,8 +153,24 @@ const D3D8 = {
  * or the device recorded and played as a graphics worker plays it.
  *
  * @typedef {{ guestCode: boolean, guestTraps?: string[], ringRoom?: boolean,
- *     recorded?: boolean }} Options
+ *     recorded?: Awaited<ReturnType<typeof createMemory>>[] }} Options  `recorded`, the
+ *     runs' memories the processes recorded for a graphics worker lie in, one taken a
+ *     process (`recordedRuns`)
  */
+
+/**
+ * The runs' memories `count` recorded processes lie in, one each.
+ *
+ * @param {number} count
+ */
+const recordedRuns = async count=>{
+    const runs = [];
+    for (let made = 0; made < count; made++)
+    {
+        runs.push(await createMemory({ memory: { hot: 128 << 20 } }));
+    }
+    return runs;
+};
 
 /**
  * A process on the real processor with one version's library: the bridge's
@@ -163,10 +181,19 @@ const D3D8 = {
  * @param {Version} version @param {Options} options
  */
 function machine(version, options){
+    // Recorded, the process lies in a space over a run's memory, as a process does: what
+    // the device hands its twin is lent there and read in place.
+    const space = options.recorded?.shift() ?? null;
     const host = createCorkHost({ memoryBudget: testAccount(),
         memorySize: 64 * 1024 * 1024, trapPort: 0xb077, entryVector: ENTRY,
-        initialStack: STACK, engine: cork, cork: { sliceMs: Infinity },
+        initialStack: STACK, engine: cork,
+        ...space ? { space: 2 ** 31, run: space, cork: { sliceMs: Infinity, hashSlots: 1 << 16 } }
+            : { cork: { sliceMs: Infinity } },
     });
+    if (space)
+    {
+        assert.equal(host.back(0, 0x3000000), true, 'the RAM the program uses, backed');
+    }
     host.writePhysical(ENTRY, new Uint8Array(u32(PROGRAM)));
     /** @param {number} at @param {number} value */
     const writeU32 = (at, value)=>host.writePhysical(at, new Uint8Array(u32(value >>> 0)));
@@ -238,9 +265,10 @@ function machine(version, options){
     const libraries = createGraphicsLibraries({
         scratches: testScratch,
         graphics: {
-            create: ()=>(options.recorded
+            create: ()=>(space
                 ? loopbackDirect3D(version.factory,
-                    { ...deviceRooms(), divergence, guest: services.guest })
+                    { ...deviceRooms(), divergence, guest: services.guest },
+                    spaceLending(space, host.framesAt(), services.writeMemory))
                 : version.factory({ divergence })),
             available: ()=>false,
             adapter: ()=>({ vendor: 'nvidia', architecture: 'ampere', description: '' }),
@@ -1175,16 +1203,17 @@ test('a level only ever described is described in the guest from the second call
     }
 });
 
-test('a device recorded for a graphics worker answers its getters as the device does', ()=>{
-    // The recorded device answers plain getters on the program's side and the
-    // shadow mirrors through it: what it answers must be what a device the
-    // program held itself would.
-    for (const version of [D3D9, D3D8])
-    {
-        passed(version, gate(version, { guestCode: true, recorded: true }, SEEDS.slice(0, 8),
-            LENGTH, KNOWN));
-    }
-});
+test('a device recorded for a graphics worker answers its getters as the device does',
+    async()=>{
+        // The recorded device answers plain getters on the program's side and the
+        // shadow mirrors through it: what it answers must be what a device the
+        // program held itself would.
+        for (const version of [D3D9, D3D8])
+        {
+            passed(version, gate(version, { guestCode: true, recorded: await recordedRuns(8) },
+                SEEDS.slice(0, 8), LENGTH, KNOWN));
+        }
+    });
 
 /**
  * A program written out rather than drawn: the setup, then `steps`. What the
@@ -1318,7 +1347,7 @@ test('the gate, the ring kept as traps and with no room for one', ()=>{
     assert.deepEqual(wrong, []);
 });
 
-test('a device recorded for a graphics worker hands out its targets in the guest', ()=>{
+test('a device recorded for a graphics worker hands out its targets in the guest', async()=>{
     // What a program does about every copy it makes onto whatever it draws
     // into: the target asked for and given back, the back buffer held all
     // along; and the depth surface, held after its first. The recording
@@ -1330,7 +1359,7 @@ test('a device recorded for a graphics worker hands out its targets in the guest
         const again = surface=>Array.from({ length: 6 }, ()=>[...acquire(version, surface),
             step(`${surface}.Release`, m=>m.release(surface))]).flat();
         const { found, divergences: refused, guest } = differences(version,
-            { guestCode: true, recorded: true },
+            { guestCode: true, recorded: await recordedRuns(1) },
             [...setup(version), ...again('current'), ...acquire(version, 'depth'),
                 ...again('depth')]);
         assert.deepEqual([...found, ...refused], [], version.dll);

@@ -341,12 +341,10 @@ export function processesBeside(deps){
          *
          * @type {{ worker: import('../host/process-worker.js').ProcessWorker | null,
          *     sound: { giveBack: () => void } | null, shown: { dispose: () => void } | null,
-         *     display: MessageChannel | null, asked: any, holder?: number, attached: boolean,
-         *     cache: { shared: any, segments: (SharedArrayBuffer | null)[],
-         *         leave: () => void } | null }}
+         *     display: MessageChannel | null, asked: any, holder?: number, attached: boolean }}
          */
         const held = { worker: null, sound: null, shown: null, display: null, asked: null,
-            cache: null, attached: false };
+            attached: false };
         /** The code it exited with, once it has. @type {number | null} */
         let ended = null;
         try
@@ -379,11 +377,8 @@ export function processesBeside(deps){
             const worker = await openProcessWorker();
             held.worker = worker;
             lending.worker = worker;
-            // The run's cache as the process reads it there, the segments the
-            // keeper makes and lets go told to it as they come.
-            const joined = runCache.join((/** @type {any} */ message)=>
-                worker.post({ type: 'cache', message }));
-            held.cache = joined;
+            // The run's cache as the process reads it there: one memory, handed once.
+            const joined = runCache.join();
             // The page's input reaches it as the run routes it (`routedInput`).
             // Listed from its start; asked nothing before its worker joined.
             /** @param {string} method @param {any[]} args */
@@ -475,7 +470,7 @@ export function processesBeside(deps){
                     // The run's foreground window, focus and captured window,
                     // read where the run keeps them.
                     windowCells: system.windows?.cells ?? null,
-                    cache: { shared: joined.shared, segments: joined.segments },
+                    cache: { shared: joined.shared },
                     // Where the run's store keeps its records in that cache, if it does.
                     records: translationStore?.records ?? null,
                     options: {
@@ -553,7 +548,6 @@ export function processesBeside(deps){
                 // Ended and said gone in the run's memory, its link closed, where it was
                 // attached; its attach ended it otherwise.
                 ()=>(held.attached ? options.run.end(held.worker?.raw) : held.worker?.terminate()),
-                ()=>held.cache?.leave(),
                 // A worker ended without saying so: what it held goes with it.
                 ()=>{
                     if (held.holder !== undefined)

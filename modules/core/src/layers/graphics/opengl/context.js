@@ -309,6 +309,9 @@ const NOTHING_KEPT = Object.freeze(/** @type {{ mode: number, vertices: any[] }[
  *           Where the processor path hands the levels no draw samples to the texel
  *           store (`processor-levels.js`), shared by the root's contexts; absent,
  *           nothing moves.
+ * @property {import('./kept-ranges.js').Keep} [keep]
+ *           The client ranges the side that draws keeps by their range, where its
+ *           twin elsewhere draws (`kept-ranges.js`).
  * @property {(name: string, length: number) => import('../../cache/scratch.js').Held} [holds]
  *           Memory held in the run's cache for as long as what keeps it lives: the
  *           RGBA a level's data or blocks make for the processor's rasteriser, which
@@ -564,6 +567,7 @@ export function createGlContext(options = {}){
         // device's vertex stage lights it (`wgsl.js` lightingFunction), where
         // assembling and lighting each vertex here held the program's thread
         // on every draw.
+        keep: options.keep ?? null,
         drawArrays: gpu
             ? request=>(compiling || !attached
                 ? false

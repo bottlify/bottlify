@@ -573,6 +573,18 @@ export function openRingIn(memory, take){
             serving = false;
         },
 
+        /** The doorbell's count, read before a `drain` that `wait` follows. */
+        seen: ()=>ring.bell.seen(),
+
+        /**
+         * Blocks until a record may have come since `seen`, `timeoutMs` at most, serving
+         * what the thread serves meanwhile (Cellar's `whileWaiting`): for a thread that
+         * may block.
+         *
+         * @param {number} seen @param {number} timeoutMs
+         */
+        wait: (seen, timeoutMs)=>ring.bell.wait(seen, timeoutMs),
+
         /** Whether a record is kept past its taking, or written and not taken yet. */
         unread: ()=>held || ring.held() > 0,
 
