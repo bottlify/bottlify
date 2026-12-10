@@ -213,6 +213,8 @@ const EMITTED = {
     201: 'f3d1b640b6021d11',
     // A bulk copy's or a helper's frame delta the entry less its low 16 bits, not two.
     202: '8af9d8fc82899bb4',
+    // A window or a global in a frame with a closed page tests its pages, not leaves.
+    203: '3f3c8f607ae7b1e2',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

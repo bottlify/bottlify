@@ -173,7 +173,9 @@ reads, which do not test their page, are not made to test from then on.
   whose next frame lies elsewhere has its SEAM bit up, so an access across its end goes to the
   interpreter. The format is Cellar's (`frame-table.js`): an entry with CHECK says why in its low
   half (a closed page, paged out, trimmed), so every path takes its delta as `deltaOf`, the entry
-  less its low 16 bits. A frame paged out or trimmed is read on no tier: translated code and the
+  less its low 16 bits. A closed page keeps the rest of its frame translated: a block's window
+  or an address the code fixes in such a frame tests its own pages, and leaves only where one of
+  them is closed. A frame paged out or trimmed is read on no tier: translated code and the
   wasm interpreter leave at the access, and the JS interpreter asks the host to bring the frame
   back (`frameAway`) before it reads. Outside
   precise mode reads of a mapped frame are not checked until the program first touches a page it

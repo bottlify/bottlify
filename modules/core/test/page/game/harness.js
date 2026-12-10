@@ -1384,7 +1384,17 @@ async function standingOf(app, journal = 0){
                     x: window.x, y: window.y, width: window.width, height: window.height })),
             cpu: { recent: (cpu.recent ?? []).slice(-4), top: (cpu.samples?.top ?? []).slice(0, 8),
                 traps: cpu.traps, trapCapacity: cpu.trapCapacity,
-                machineMemory: cpu.machineMemory ?? null, tabMemory: cpu.tabMemory ?? null },
+                machineMemory: cpu.machineMemory ?? null, tabMemory: cpu.tabMemory ?? null,
+                // Where a child's instructions ran, which the report gives of the
+                // facade's process alone: two looks make a window's rates.
+                instructions: cpu.instructions ?? null,
+                cork: cpu.cork ? {
+                    translatedShare: cpu.cork.translatedShare, retired: cpu.cork.retired,
+                    interpreted: cpu.cork.interpreted,
+                    interpretedByScript: cpu.cork.interpretedByScript,
+                    forcedSteps: cpu.cork.forcedSteps, forcedAt: cpu.cork.forcedAt,
+                    exits: cpu.cork.exits, untranslatedBy: cpu.cork.untranslatedBy,
+                } : null },
             com: win32.com ?? null,
             ...entries ? { journal: entries } : {},
         };
