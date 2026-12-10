@@ -96,6 +96,11 @@ Doom 3's demo (bundle 3f84befac918afe335547b36) on this VM unless said.
 - **The table's address held in an imported global** (2026-12-03, same stand): the fast path
   went from 8 instructions to 5 (`lsr, add lsl #2, ldr, tst, b.ne`), the totals did not move
   (tree 2 097 to 2 088, vm 4 173 to 4 184): the register it takes costs what it saves.
+- **A bulk copy four bytes off in a frame with a closed page** (2026-12-10, Warcraft III's MPQ
+  tables, `emit/closed-frame.itest.js`): `lookUpFrame`, which the `rep` bulk paths, the C runtime
+  calls and the x87 state saves take, used the entry less its low two bits; a frame with a page
+  closed (a reservation committed in part) carries CHECK and CLOSED, so every copy landed four
+  bytes up. It takes the entry less its low 16 bits now (Cellar's `deltaOf`).
 
 ## The contract
 

@@ -4396,3 +4396,20 @@ test('a file opened with SECURITY_ATTRIBUTES is inheritable as it asks, at eithe
         assert.equal(marked(0x2000, 0), 0, `${pointerSize * 8}-bit: a descriptor is not the flag`);
     }
 });
+
+test('an open file the volume has no size for is said as a loss, not taken as empty', ()=>{
+    /** @type {{ api: string, detail: string, severity?: string }[]} */
+    const said = [];
+    const { files, fns, open } = setup({ divergence: (
+        /** @type {string} */ api, /** @type {string} */ detail, /** @type {string} */ severity)=>
+        said.push({ api, detail, severity }) });
+    const handle = open('C:\\GAME\\SIZE.DAT', CREATE_ALWAYS);
+    const anyFiles = /** @type {any} */ (files);
+    const stat = anyFiles.stat;
+    anyFiles.stat = (/** @type {string} */ path)=>(path.endsWith('SIZE.DAT') ? null : stat(path));
+    fns.GetFileSize.handler([handle, 0]);
+    fns.SetFilePointer.handler([handle, 0, 0, FILE_END]);
+    assert.equal(said.length, 2, 'each call that needed the size says it had none');
+    assert.ok(said.every(({ detail, severity })=>severity === 'loss'
+        && detail.includes('C:\\GAME\\SIZE.DAT')), JSON.stringify(said));
+});

@@ -211,6 +211,8 @@ const EMITTED = {
     // The same code: 201 is for a memory64's i64 accesses and 8-byte entries, and a
     // RIP-relative window of a code block past 4 GiB taken at its place in the space.
     201: 'f3d1b640b6021d11',
+    // A bulk copy's or a helper's frame delta the entry less its low 16 bits, not two.
+    202: '8af9d8fc82899bb4',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

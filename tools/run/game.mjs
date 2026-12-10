@@ -605,6 +605,12 @@ function parse(argv){
                 return [];
             }
             const [module, offset, label, argBytes, lengths, strings] = argv[index + 1].split(':');
+            // An offset is read off a disassembly, in hex: one without its 0x
+            // was taken as decimal and the watch went to another routine.
+            if (!/^0x[0-9a-f]+$/i.test(offset ?? ''))
+            {
+                throw new Error(`--hook ${argv[index + 1]}: the offset is hex with 0x, as 0x17770`);
+            }
             return [{ module: module.toLowerCase(), offset: Number(offset), label,
                 argBytes: Number(argBytes), lengths: lengths.split(',').map(Number),
                 strings: (strings ?? '').split('+').filter(Boolean)
@@ -1296,9 +1302,10 @@ function describe(result, context, calls, symbols){
     {
         const line = kind === 'unimplemented'
             ? `${payload.import}: not implemented, answered with nothing`
-            : kind === 'divergence' ? `${payload.api}: ${payload.detail}`
+            : kind === 'divergence' || kind === 'loss' ? `${payload.api}: ${payload.detail}`
                 : `${kind}: ${JSON.stringify(payload).slice(0, 300)}`;
-        const failed = kind === 'unimplemented'
+        // A loss is something the program made that did not happen.
+        const failed = kind === 'unimplemented' || kind === 'loss'
             || /E_NOTIMPL|refused|not implemented|not supported|error X\d/i.test(line);
         const into = failed ? errors : notes;
         into.set(line, (into.get(line) ?? 0) + 1);

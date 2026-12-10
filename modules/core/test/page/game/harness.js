@@ -613,9 +613,9 @@ export function bundleStoreOptions(request){
 export function listen(app, collected){
     // Each shader the program compiled, source and bytecode, for the driver
     // to write out beside the report.
-    // Every divergence, in a list of its own: the events' cap is spent on the
-    // libraries a program loads first, and what it was refused later was lost.
-    for (const name of ['divergence', 'unimplemented', 'warning'])
+    // Every divergence and loss, in a list of its own: the events' cap is spent on
+    // the libraries a program loads first, and what it was refused later was lost.
+    for (const name of ['divergence', 'loss', 'unimplemented', 'warning'])
     {
         app.on(name, (/** @type {any} */ payload)=>{
             if (collected.divergences.length < LIMITS.divergences)

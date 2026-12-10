@@ -147,7 +147,8 @@ test('an indexed byte copy loop run whole leaves what the interpreter leaves', i
     const all = cases(700);
     for (const budget of [7, 300, 100000])
     {
-        const { failures, exits, stats } = compare(all, { budget, closed: [Number(CLOSED)] });
+        const { failures, exits, stats } = compare(all, { budget, closed: [Number(CLOSED)],
+            framesClosed: budget === 300 });
         assert.deepEqual(failures.slice(0, 10), [], `budget ${budget}: ${failures.length} differ`);
         assert.ok(exits > all.length / 3, `${exits} ran to their exit`);
         assert.ok(stats.translated > stats.interpreted, JSON.stringify(stats));

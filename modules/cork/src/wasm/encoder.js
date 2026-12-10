@@ -26,6 +26,8 @@
  * skips the section.
  */
 
+import { FRAME_ENTRY_BITS } from '@bottlify/cellar';
+
 /** Value types, by their byte. */
 export const ValType = Object.freeze({
     i32: 0x7f, i64: 0x7e, f32: 0x7d, f64: 0x7c, v128: 0x7b, funcref: 0x70,
@@ -752,7 +754,9 @@ export class Body {
     }
 
     /**
-     * The address on the stack with its frame's delta added, looked up.
+     * The address on the stack with its frame's delta added, looked up. The entry
+     * less its low 16 bits (Cellar's `deltaOf`): a frame with a closed page carries
+     * CHECK and CLOSED, and less its low two bits it was four bytes off.
      *
      * @param {NonNullable<Body['frames']>} frames @param {number} displacement
      */
@@ -772,11 +776,12 @@ export class Body {
         }
         if (this.memory64 === null)
         {
-            return this.frameSlot().load('i32', { offset: frames.at }).i32const(-4).byte(0x71)
-                .byte(0x6a);
+            return this.frameSlot().load('i32', { offset: frames.at }).i32const(~FRAME_ENTRY_BITS)
+                .byte(0x71).byte(0x6a);
         }
         // i64.and, i64.add
-        this.frameSlot().load('i64', { offset: frames.at }).i64const(-4n).byte(0x83).byte(0x7c);
+        this.frameSlot().load('i64', { offset: frames.at }).i64const(BigInt(~FRAME_ENTRY_BITS))
+            .byte(0x83).byte(0x7c);
         return this.space === null || this.space.low ? this
             : this.localGet(this.space.whole).i64const(HIGH_HALF).byte(0x83).byte(0x7c);
     }
