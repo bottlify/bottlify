@@ -129,6 +129,36 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
     const table = frames < 0 ? null : tableAt(lending.memory.buffer, frames, entryBytes);
     let unsent = false;
     let closed = false;
+    /**
+     * Lends refused, by why: past the stash (`tooLarge`), not whole in the memory
+     * (`unplaced`), every slot out (`noSlot`), the stash's free room short of the
+     * length (`noRoom`), room enough but none in one piece or a frame that would not
+     * pin (`scattered`); and, summed over the lender's refusals, the lends out and the
+     * stash bytes they keep (`outAtRefusal`, `keptAtRefusal`), the lends hidden in
+     * the stash so far (`stashedAtRefusal`) and the lengths refused (`refusedBytes`).
+     */
+    const refusals = { tooLarge: 0, unplaced: 0, noSlot: 0, noRoom: 0, scattered: 0,
+        outAtRefusal: 0, keptAtRefusal: 0, stashedAtRefusal: 0, refusedBytes: 0 };
+    /** The lender's refusal of `length` bytes, told by its figures then. @param {number} length */
+    const refusedBy = length=>{
+        const figures = lender.figures();
+        refusals.outAtRefusal += figures.outstanding;
+        refusals.keptAtRefusal += STASH_BYTES - figures.stashFree;
+        refusals.stashedAtRefusal += figures.stashed;
+        refusals.refusedBytes += length;
+        if (figures.outstanding >= LEND_SLOTS)
+        {
+            refusals.noSlot++;
+        }
+        else if (figures.stashFree < length)
+        {
+            refusals.noRoom++;
+        }
+        else
+        {
+            refusals.scattered++;
+        }
+    };
     /** A claim's wait past its limit said as a loss; anything else thrown on. @param {unknown} e */
     const timedOut = e=>{
         if (!(e instanceof LendTimedOut))
@@ -151,14 +181,23 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
     };
     return {
         lend(address, length){
-            const at = length <= 0 || length > STASH_BYTES ? -1
-                : table === null ? (address - base + length <= ramBytes ? address - base : -1)
-                    : placeIn(table, base, address, length);
+            if (length <= 0 || length > STASH_BYTES)
+            {
+                refusals.tooLarge++;
+                return -1;
+            }
+            const at = table === null ? (address - base + length <= ramBytes ? address - base : -1)
+                : placeIn(table, base, address, length);
             if (at < 0)
             {
+                refusals.unplaced++;
                 return -1;
             }
             const slot = lender.lend(ramAt + at, length);
+            if (slot < 0)
+            {
+                refusedBy(length);
+            }
             unsent = true;
             return slot;
         },
@@ -219,7 +258,7 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
                 lender.close();
             }
         },
-        diagnostics: ()=>lender.figures(),
+        diagnostics: ()=>({ ...lender.figures(), ...refusals }),
     };
 }
 

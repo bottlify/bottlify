@@ -254,3 +254,18 @@ test('8-byte entries of a memory64 place a span past 4 GiB, and a span across fr
     table[3] |= BigInt(FRAME_CHECK);
     assert.equal(placeOf(memory, 0, 0, 3 * 0x10000 + 16, 16, 8), -1, 'a frame with CHECK');
 });
+
+test('a lend refused is counted by why: past the stash, not in the memory, no stash room left',
+    async()=>{
+        const { lender } = await pair(24 << 20);
+        assert.equal(lender.lend(0, STASH_BYTES + 1), -1);
+        assert.equal(lender.lend((24 << 20) - 8, 16), -1);
+        // Each lend keeps stash room for its bytes until it is done: the stash runs out.
+        assert.ok(lender.lend(0, 12 << 20) >= 0);
+        assert.equal(lender.lend(12 << 20, 8 << 20), -1);
+        const figures = lender.diagnostics();
+        assert.deepEqual([figures.tooLarge, figures.unplaced, figures.noRoom, figures.noSlot],
+            [1, 1, 1, 0]);
+        assert.equal(figures.outAtRefusal, 1, 'the one lend out when it was refused');
+        assert.equal(figures.refusedBytes, 8 << 20);
+    });

@@ -2284,6 +2284,8 @@ export function createHarness(canvas, how = {}){
             // the calls whose records the batches hold, heaviest first.
             shippedToWorker: graphics.worker?.shipped ?? null,
             callsToWorker: graphics.worker?.calls ?? null,
+            // What the lenders lent and refused, by why (`lending.js`), summed over the roots.
+            lentToWorker: graphics.worker?.lent ?? null,
             // A diagnostic's (`checkDraws`): draws whose bytes the worker had otherwise.
             drawChecks: graphics.worker?.drawChecks ?? null,
             // The frames' way from the worker to the screen and the holds for

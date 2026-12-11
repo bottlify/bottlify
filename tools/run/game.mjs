@@ -1458,6 +1458,20 @@ function describe(result, context, calls, symbols){
                 say(`      guest memory in them: ${Object.entries(graphics.shippedToWorker)
                     .map(([kind, count])=>`${kind} ${count}`).join(', ')}`);
             }
+            const lent = graphics.lentToWorker;
+            if (lent)
+            {
+                const lenderRefusals = lent.noSlot + lent.noRoom + lent.scattered;
+                const each = (/** @type {number} */ sum)=>(lenderRefusals > 0
+                    ? (sum / lenderRefusals).toFixed(0) : '-');
+                say(`      lends: ${lent.lent} made, ${lent.stashed} hidden in the stash by a`
+                    + ` claim, ${lent.refused} the lender refused; refused by why: no slot`
+                    + ` ${lent.noSlot}, no stash room ${lent.noRoom}, room only in pieces or no pin`
+                    + ` ${lent.scattered}, past the stash ${lent.tooLarge}, not whole in the memory`
+                    + ` ${lent.unplaced}; at a refusal on average ${each(lent.outAtRefusal)} lends`
+                    + ` out keeping ${each(lent.keptAtRefusal)} stash bytes,`
+                    + ` ${each(lent.refusedBytes)} bytes asked`);
+            }
             if (graphics.callsToWorker)
             {
                 const heaviest = graphics.callsToWorker.split(' | ').slice(0, 8);
