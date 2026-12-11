@@ -28,44 +28,58 @@ import { createWriteStamps } from './write-stamps.js';
  */
 export function createInPlace({ spanAt, forward, begin, done }){
     const stamps = createWriteStamps();
-    /** Lends made ahead of the call that reads them, not begun: a slot, an address, a length each. @type {number[]} */
-    const waiting = [];
+    /** Lends made ahead of the call that reads them, not begun, by the pages they reach. */
+    const waiting = createPageIndex();
+    /**
+     * The same, by address and length: a lend made again supersedes the one before it.
+     *
+     * @type {Map<string, Range & { slot: number }>}
+     */
+    const waitingAt = new Map();
+    /** The order lends were made ahead in: a later one is newer. */
+    let made = 0;
     /** The lends begun for the call being played, done once it is. @type {number[]} */
     let begun = [];
     /**
-     * The waiting lends `[address, address + length)` reaches, begun for this call.
-     *
-     * @param {number} address @param {number} length
-     */
-    const beginOver = (address, length)=>{
-        for (let at = 0; at < waiting.length;)
-        {
-            const from = waiting[at + 1];
-            const bytes = waiting[at + 2];
-            if (address < from + bytes && address + length > from)
-            {
-                const slot = waiting[at];
-                waiting.splice(at, 3);
-                lent.push({ address: from, bytes: begin(slot, from, bytes) });
-                begun.push(slot);
-                continue;
-            }
-            at += 3;
-        }
-    };
-    /**
      * What the call being played was lent or sent, read there rather than in the
-     * RAM: a lend in place or in the stash, or bytes a batch carried.
+     * RAM: a lend in place or in the stash, or bytes a batch carried. The newest
+     * that reaches a range decides, found by the pages it reaches.
      *
      * @type {{ address: number, bytes: Uint8Array }[]}
      */
     let lent = [];
+    const lentAt = createPageIndex();
+    /** Ranges the call being played reads in place, not lent. */
+    const unlent = createPageIndex();
     /** Whether a call is being played: what it writes, the recorded one wrote too. */
     let playing = false;
-    /** Ranges the call being played reads in place, not lent: an address and a length each. */
-    /** @type {number[]} */
-    let unlent = [];
 
+    /**
+     * Bytes lent for this call: the lend's, and where it is in `lent`.
+     *
+     * @param {number} address @param {Uint8Array} bytes
+     */
+    const addLent = (address, bytes)=>{
+        lentAt.add({ address, length: bytes.length, order: lent.length });
+        lent.push({ address, bytes });
+    };
+    /**
+     * The waiting lends `[address, address + length)` reaches, begun for this call in
+     * the order they were made.
+     *
+     * @param {number} address @param {number} length
+     */
+    const beginOver = (address, length)=>{
+        const reached = /** @type {(Range & { slot: number })[]} */ (waiting.overlapping(address,
+            length)).sort((a, b)=>a.order - b.order);
+        for (const one of reached)
+        {
+            waiting.remove(one);
+            waitingAt.delete(`${one.address}:${one.length}`);
+            addLent(one.address, begin(one.slot, one.address, one.length));
+            begun.push(one.slot);
+        }
+    };
 
     /**
      * The bytes where they lie: a lend's, or the RAM's; null where they lie in
@@ -74,20 +88,18 @@ export function createInPlace({ spanAt, forward, begin, done }){
      * @param {number} address @param {number} length
      */
     const inPlace = (address, length)=>{
-        if (waiting.length > 0)
+        if (waiting.size > 0)
         {
             beginOver(address, length);
         }
-        // The newest that reaches the range decides: a later lend's bytes are later.
-        for (let index = lent.length - 1; index >= 0; index--)
+        const newest = lentAt.overlapping(address, length).reduce((most, one)=>(most && most.order
+            > one.order ? most : one), /** @type {Range | null} */ (null));
+        if (newest)
         {
-            const one = lent[index];
-            if (address < one.address + one.bytes.length && address + length > one.address)
-            {
-                return address >= one.address && address + length <= one.address
-                    + one.bytes.length ? one.bytes.subarray(address - one.address,
-                        address - one.address + length) : null;
-            }
+            const one = lent[newest.order];
+            return address >= one.address && address + length <= one.address
+                + one.bytes.length ? one.bytes.subarray(address - one.address,
+                    address - one.address + length) : null;
         }
         return spanAt(address, length);
     };
@@ -104,11 +116,13 @@ export function createInPlace({ spanAt, forward, begin, done }){
         for (let copied = 0; copied < length;)
         {
             const at = address + copied;
-            const take = Math.min(0x1000 - at % 0x1000, length - copied);
-            const bytes = inPlace(at, take) ?? pieceOf(at, take);
-            if (bytes)
+            const take = Math.min(PAGE - at % PAGE, length - copied);
+            const whole = inPlace(at, take);
+            /** @type {[Uint8Array, number][]} */
+            const pieces = whole ? [[whole, 0]] : piecesOf(at, take);
+            for (const [bytes, offset] of pieces)
             {
-                out.set(bytes, copied);
+                out.set(bytes, copied + offset);
             }
             copied += take;
         }
@@ -116,27 +130,24 @@ export function createInPlace({ spanAt, forward, begin, done }){
     };
 
     /**
-     * Bytes within one page that a lend covers only in part: byte by byte.
+     * Bytes within one page that lends cover only in part, as views laid in order: the
+     * RAM, then each lend over it, oldest first, so the newest decides each byte.
      *
      * @param {number} address @param {number} length
+     * @returns {[Uint8Array, number][]}  each view and its offset in the range
      */
-    const pieceOf = (address, length)=>{
-        const out = new Uint8Array(length);
-        let found = false;
-        for (let index = 0; index < length; index++)
+    const piecesOf = (address, length)=>{
+        const ram = spanAt(address, length);
+        /** @type {[Uint8Array, number][]} */
+        const pieces = ram ? [[ram, 0]] : [];
+        for (const { order } of lentAt.overlapping(address, length).sort((a, b)=>a.order - b.order))
         {
-            const byte = inPlace(address + index, 1);
-            if (byte)
-            {
-                out[index] = byte[0];
-                found = true;
-            }
+            const one = lent[order];
+            const from = Math.max(address, one.address);
+            const to = Math.min(address + length, one.address + one.bytes.length);
+            pieces.push([one.bytes.subarray(from - one.address, to - one.address), from - address]);
         }
-        if (!found)
-        {
-            return null;
-        }
-        return out;
+        return pieces;
     };
 
     /** @param {number} signed @param {number} length */
@@ -190,7 +201,7 @@ export function createInPlace({ spanAt, forward, begin, done }){
          */
         lend(address, bytes){
             const at = wholeAddress(address);
-            lent.push({ address: at, bytes });
+            addLent(at, bytes);
             stamps.mark(at, bytes.length);
         },
         /**
@@ -201,17 +212,18 @@ export function createInPlace({ spanAt, forward, begin, done }){
          */
         ahead(slot, address, length){
             const at = wholeAddress(address);
-            for (let index = 0; index < waiting.length; index += 3)
+            const key = `${at}:${length}`;
+            const before = waitingAt.get(key);
+            if (before)
             {
-                if (waiting[index + 1] === at && waiting[index + 2] === length)
-                {
-                    begin(waiting[index], at, length);
-                    done(waiting[index]);
-                    waiting.splice(index, 3);
-                    break;
-                }
+                begin(before.slot, at, length);
+                done(before.slot);
+                waiting.remove(before);
+                waitingAt.delete(key);
             }
-            waiting.push(slot, at, length);
+            const one = { slot, address: at, length, order: made++ };
+            waiting.add(one);
+            waitingAt.set(key, one);
             stamps.mark(at, length);
         },
         /**
@@ -222,7 +234,7 @@ export function createInPlace({ spanAt, forward, begin, done }){
          */
         inPlace(address, length){
             const at = wholeAddress(address);
-            unlent.push(at, length);
+            unlent.add({ address: at, length, order: 0 });
             stamps.mark(at, length);
         },
         /**
@@ -233,43 +245,31 @@ export function createInPlace({ spanAt, forward, begin, done }){
          */
         lentWhole(signed, length){
             const address = wholeAddress(signed);
-            if (waiting.length > 0)
+            if (waiting.size > 0)
             {
                 beginOver(address, length);
             }
             const end = address + length;
-            // Each range that holds the next byte not yet found carries it on.
-            for (let at = address, moved = true; moved;)
+            let at = address;
+            // The ranges that reach it, by where they start: each that holds the next
+            // byte not yet found carries it on.
+            const reaching = [...lentAt.overlapping(address, length),
+                ...unlent.overlapping(address, length)].sort((a, b)=>a.address - b.address);
+            for (const one of reaching)
             {
-                moved = false;
-                for (const one of lent)
+                if (one.address > at)
                 {
-                    const to = one.address + one.bytes.length;
-                    if (one.address <= at && to > at)
-                    {
-                        at = to;
-                        moved = true;
-                    }
+                    break;
                 }
-                for (let index = 0; index < unlent.length; index += 2)
-                {
-                    if (unlent[index] <= at && unlent[index] + unlent[index + 1] > at)
-                    {
-                        at = unlent[index] + unlent[index + 1];
-                        moved = true;
-                    }
-                }
-                if (at >= end)
-                {
-                    return true;
-                }
+                at = Math.max(at, one.address + one.length);
             }
-            return false;
+            return at >= end;
         },
         /** The call played: what it read of the lends given back. */
         unlend(){
             lent = [];
-            unlent = [];
+            lentAt.clear();
+            unlent.clear();
             for (const slot of begun)
             {
                 done(slot);
@@ -305,5 +305,97 @@ export function createInPlace({ spanAt, forward, begin, done }){
         fillBytes: (address, value, length)=>writeMade(ownWrite, wholeAddress(address), length,
             chunk=>void chunk.fill(value)),
         watch: stamps.watch,
+    };
+}
+
+const PAGE = 4096;
+
+/** @typedef {{ address: number, length: number, order: number }} Range */
+
+/**
+ * Ranges found by the pages they reach: what overlaps a range is looked up a page
+ * at a time, never by a walk over every range held. A read costs its pages, not
+ * the lends outstanding.
+ */
+function createPageIndex(){
+    /** @type {Map<number, Set<Range>>} */
+    const pages = new Map();
+    let size = 0;
+    /**
+     * @param {number} address @param {number} length @param {(page: number) => void} visit
+     */
+    const each = (address, length, visit)=>{
+        const last = Math.floor((address + length - 1) / PAGE);
+        for (let page = Math.floor(address / PAGE); page <= last; page++)
+        {
+            visit(page);
+        }
+    };
+    return {
+        get size(){
+            return size;
+        },
+        /** @param {Range} range */
+        add(range){
+            size++;
+            each(range.address, range.length, page=>{
+                const held = pages.get(page);
+                if (held)
+                {
+                    held.add(range);
+                }
+                else
+                {
+                    pages.set(page, new Set([range]));
+                }
+            });
+        },
+        /** @param {Range} range */
+        remove(range){
+            size--;
+            each(range.address, range.length, page=>{
+                const held = pages.get(page);
+                held?.delete(range);
+                if (held?.size === 0)
+                {
+                    pages.delete(page);
+                }
+            });
+        },
+        /**
+         * The ranges `[address, address + length)` overlaps, each once.
+         *
+         * @param {number} address @param {number} length
+         * @returns {Range[]}
+         */
+        overlapping(address, length){
+            if (size === 0)
+            {
+                return [];
+            }
+            const first = Math.floor(address / PAGE);
+            if (first === Math.floor((address + length - 1) / PAGE))
+            {
+                // One page: each range is in its set once.
+                return [...pages.get(first) ?? []].filter(range=>address < range.address
+                    + range.length && address + length > range.address);
+            }
+            /** @type {Set<Range>} */
+            const found = new Set();
+            each(address, length, page=>{
+                for (const range of pages.get(page) ?? [])
+                {
+                    if (address < range.address + range.length && address + length > range.address)
+                    {
+                        found.add(range);
+                    }
+                }
+            });
+            return [...found];
+        },
+        clear(){
+            pages.clear();
+            size = 0;
+        },
     };
 }

@@ -231,3 +231,167 @@ test('a write below 4 GiB is not one at the same place above it', ()=>{
         [Math.floor(high / 4096), Math.floor(high / 4096) + 1]);
     assert.deepEqual(lowWatch.take(low, 0x200), []);
 });
+
+test('a read of a texture whose pages lends cover in part costs a page, not a byte, while many'
+    + ' lends wait elsewhere', ()=>{
+    // The shape a game made: hundreds of small lends made ahead and not read, and a texture
+    // update reading 2 MiB whose pages lends begun for the call cover in part.
+    const base = 0x1000_0000;
+    const pages = 512;
+    const ram = new Uint8Array((pages + 512) * 4096).map((_, at)=>at & 0xff);
+    let spans = 0;
+    /** @type {string[]} */
+    const lends = [];
+    const memory = createInPlace({
+        spanAt: (address, bytes)=>{
+            spans++;
+            return address >= base && address + bytes <= base + ram.length
+                ? ram.subarray(address - base, address - base + bytes) : null;
+        },
+        forward: ()=>{},
+        begin: (slot, address, bytes)=>{
+            lends.push(`begin ${slot}`);
+            return new Uint8Array(bytes).fill(slot & 0xff);
+        },
+        done: slot=>void lends.push(`done ${slot}`),
+    });
+    const sizes = [16, 32, 48, 112, 368, 1392];
+    for (let at = 0; at < 800; at++)
+    {
+        memory.ahead(10_000 + at, base + (pages + 1) * 4096 + at * 512, sizes[at % sizes.length]);
+    }
+    // A lend over the middle of every eighth page of the texture, made for this call.
+    for (let page = 0; page < pages; page += 8)
+    {
+        memory.ahead(page + 1, base + page * 4096 + 0x800, 0x100);
+    }
+    spans = 0;
+    const read = memory.readBytes(base, pages * 4096);
+    assert.ok(spans <= 2 * pages, `the RAM asked ${spans} times for ${pages} pages`);
+    for (let page = 0; page < pages; page++)
+    {
+        const at = page * 4096;
+        const lent = page % 8 === 0;
+        assert.equal(read[at + 0x7ff], (at + 0x7ff) & 0xff, 'the RAM beside a lend');
+        assert.equal(read[at + 0x800], lent ? (page + 1) & 0xff : (at + 0x800) & 0xff);
+        assert.equal(read[at + 0x8ff], lent ? (page + 1) & 0xff : (at + 0x8ff) & 0xff);
+        assert.equal(read[at + 0x900], (at + 0x900) & 0xff);
+    }
+    assert.equal(lends.length, pages / 8, 'only the lends the read reached begun');
+    memory.unlend();
+    assert.equal(lends.length, pages / 4, 'and each done once played');
+});
+
+test('seeded lends, reads and calls answer as a walk over every lend and every byte does', ()=>{
+    const base = 0x2000_0000;
+    const size = 16 * 4096;
+    let seed = 0x1234567;
+    const next = (/** @type {number} */ below)=>{
+        seed = seed * 1103515245 + 12345 >>> 0;
+        return seed % below;
+    };
+    for (let round = 0; round < 40; round++)
+    {
+        const { ram, memory, lends } = inPlaceOver(base, size);
+        ram.forEach((_, at)=>void (ram[at] = next(256)));
+        // The reference: every waiting lend and every lent range walked, byte by byte.
+        /** @type {{ slot: number, address: number, length: number }[]} */
+        let waiting = [];
+        /** @type {{ address: number, bytes: Uint8Array }[]} */
+        let lent = [];
+        /** @type {[number, number][]} */
+        let unlent = [];
+        /** @type {string[]} */
+        const expected = [];
+        const begun = /** @type {number[]} */ ([]);
+        const reach = (/** @type {number} */ address, /** @type {number} */ length)=>{
+            waiting = waiting.filter(one=>{
+                if (address < one.address + one.length && address + length > one.address)
+                {
+                    expected.push(`begin ${one.slot}`);
+                    lent.push({ address: one.address, bytes: ram.slice(one.address - base,
+                        one.address - base + one.length) });
+                    begun.push(one.slot);
+                    return false;
+                }
+                return true;
+            });
+        };
+        const byteAt = (/** @type {number} */ address)=>{
+            for (let index = lent.length - 1; index >= 0; index--)
+            {
+                const one = lent[index];
+                if (address >= one.address && address < one.address + one.bytes.length)
+                {
+                    return one.bytes[address - one.address];
+                }
+            }
+            return ram[address - base];
+        };
+        let slot = 1;
+        for (let step = 0; step < 200; step++)
+        {
+            const address = base + next(size - 0x2000);
+            const length = 1 + next(next(2) ? 64 : 0x1800);
+            const kind = next(10);
+            if (kind < 4)
+            {
+                const same = waiting.findIndex(one=>one.address === address
+                    && one.length === length);
+                if (same >= 0)
+                {
+                    expected.push(`begin ${waiting[same].slot}`, `done ${waiting[same].slot}`);
+                    waiting.splice(same, 1);
+                }
+                waiting.push({ slot, address, length });
+                memory.ahead(slot++, address, length);
+            }
+            else if (kind < 5)
+            {
+                const bytes = new Uint8Array(length).fill(next(256));
+                lent.push({ address, bytes });
+                memory.lend(address, bytes);
+            }
+            else if (kind < 6)
+            {
+                unlent.push([address, length]);
+                memory.inPlace(address, length);
+            }
+            else if (kind < 8)
+            {
+                reach(address, length);
+                const want = Uint8Array.from({ length }, (_, at)=>byteAt(address + at));
+                assert.deepEqual(memory.readBytes(address, length), want, `round ${round}`);
+            }
+            else if (kind < 9)
+            {
+                reach(address, length);
+                let at = address;
+                for (let moved = true; moved && at < address + length;)
+                {
+                    moved = false;
+                    const ranges = [...lent.map(one=>[one.address, one.address + one.bytes.length]),
+                        ...unlent.map(([start, bytes])=>[start, start + bytes])];
+                    for (const [from, to] of ranges)
+                    {
+                        if (from <= at && to > at)
+                        {
+                            at = to;
+                            moved = true;
+                        }
+                    }
+                }
+                assert.equal(memory.lentWhole(address, length), at >= address + length);
+            }
+            else
+            {
+                memory.unlend();
+                expected.push(...begun.map(one=>`done ${one}`));
+                begun.length = 0;
+                lent = [];
+                unlent = [];
+            }
+            assert.deepEqual(lends, expected, `round ${round} step ${step}`);
+        }
+    }
+});
