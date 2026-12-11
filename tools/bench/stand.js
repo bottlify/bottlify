@@ -118,6 +118,15 @@ function hostOf(arm, workload, profile){
             arm.tick?.();
         },
         retired: ()=>retired,
+        /** Its frames given back to the arm's run, and what its translator took of the tab:
+         * every workload makes hosts over one run, which a space's frames would fill. */
+        done(){
+            if (arm.space)
+            {
+                host.unback(0, 16 << 20);
+            }
+            host.release?.();
+        },
         /** What the run has translated: a change means an iteration still formed. */
         formed(){
             const d = host.cork().diagnostics();
@@ -141,6 +150,7 @@ export async function workOf(arm, workload, warm, progress = undefined){
         progress?.(`work ${i + 1}/${warm}`);
     }
     const d = run.host.cork().diagnostics();
+    run.done();
     const mechanisms = Object.fromEntries(Object.entries(d.mechanisms ?? {})
         .filter(([, count])=>count !== 0).sort(([a], [b])=>(a < b ? -1 : a > b ? 1 : 0)));
     return { retired: run.retired(), eax: (run.host.readReg32('eax') >>> 0).toString(16),
@@ -255,6 +265,10 @@ export async function timeOf(arms, workload, { warm, warmMs, rounds, windowMs, n
             perVirtualMs[at].push(await window(runs[at]));
         }
         progress?.(`round ${round + 1}/${rounds}`);
+    }
+    for (const run of runs)
+    {
+        run.done();
     }
     const medians = perVirtualMs.map(values=>quantile(values, 0.5));
     const paired = perVirtualMs.map(values=>values
