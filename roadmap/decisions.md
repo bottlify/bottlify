@@ -2915,3 +2915,14 @@ gone asks it fetched again (`cache.bring`) and the access is made again at its t
 (`frameLater` in `cork-host.js`), the thread never held in a wait its own event loop must end
 (2026-12-11). This goes once Cellar's reader waits for a body by name: then a fill answers `later`
 and the frame's thread waits for its block, and nothing is fetched ahead. *2026-12-10.*
+
+**A298. A thread resumed in two turns and suspended again before each ended takes the processor at
+its next resume.** A turn is counted in retired instructions (`threads.js`), so a thread that
+suspends and resumes another in a loop meets the turn's end at the same place of its loop every
+time; where that place falls between its SuspendThread and its ResumeThread, the other thread is
+suspended at every choice and never runs, though it is ready most of the time. Windows' clock ends a
+quantum anywhere, and the thread runs. Here the thread so passed over twice (`PASSED_SUSPENDED`)
+ends the resumer's turn at its resume, ranked as one starved; an equal or higher priority only.
+Found by `executors-parked-calls.itest.js`: on one executor, three workers sleeping and taking one
+critical section while the main thread suspends and resumes each, half the runs never ended.
+*2026-12-11.*

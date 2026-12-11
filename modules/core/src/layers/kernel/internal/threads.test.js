@@ -1985,3 +1985,54 @@ test('a turn on two executors chooses without making lists, records or iterators
     });
     assert.ok(bytes < 512, `${bytes.toFixed(0)} bytes a turn`);
 });
+
+test('a ready thread another suspends and resumes, suspended at every turn\'s end, gets its turn',
+    ()=>{
+        // A quantum counted in instructions ends at the same place of a loop
+        // that suspends and resumes a thread; there, between the SuspendThread
+        // and the ResumeThread, the thread was suspended at every choice and
+        // never ran (decisions A298). The main thread resumes it and suspends it
+        // again just before each of its slices ends; a stop asked at the resume
+        // ends the slice there, as the trap that answers ResumeThread does.
+        let stopped = false;
+        /** @type {string[]} */
+        const ran = [];
+        /** @type {any} */
+        let sched = null;
+        /** @type {any} */
+        let worker = null;
+        let running = 0;
+        const cpu = { ...fakeCpu(),
+            stop: ()=>{
+                stopped = true;
+            },
+            /** @param {any} context @param {number} threadBase */
+            restoreContext: (context, threadBase)=>{
+                running = threadBase;
+            },
+            /** @param {number} max */
+            runSlice: (/** @type {number} */ max)=>{
+                stopped = false;
+                ran.push(running === 0xa000 ? 'main' : 'worker');
+                if (running === 0xa000)
+                {
+                    sched.resume(worker);
+                    if (stopped)
+                    {
+                        return max / 2;
+                    }
+                    sched.suspend(worker);
+                }
+                return max;
+            } };
+        sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
+        sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
+        worker = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'worker' });
+        sched.suspend(worker);
+        for (let turn = 0; turn < 20; turn++)
+        {
+            sched.runOnce();
+        }
+        assert.ok(ran.includes('worker'), `the worker ran in 20 turns: ${ran.join(' ')}`);
+        assert.ok(ran.indexOf('worker') <= 4, `within a few: ${ran.join(' ')}`);
+    });

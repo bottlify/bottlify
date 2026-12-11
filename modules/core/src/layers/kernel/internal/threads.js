@@ -210,6 +210,8 @@ const THREAD_PRIORITY_IDLE = -15;
 const THREAD_PRIORITY_TIME_CRITICAL = 15;
 /** Above anything a thread can ask for: what a starved thread is raised to for one turn. */
 const STARVED = 16;
+/** Turns a ready thread was resumed in and found suspended at their end before its resume ends one. */
+const PASSED_SUSPENDED = 2;
 /** MAXIMUM_SUSPEND_COUNT: how many suspensions a thread can carry at once. */
 const MAXIMUM_SUSPEND_COUNT = 127;
 
@@ -1014,6 +1016,19 @@ export function createScheduler(options){
      * @param {number} [asked]  the instructions the slice was given
      */
     const account = (next, instructions, began, from, at, asked = quantum)=>{
+        // Resumed during the slice and suspended again by its end: passed over at a
+        // choice it could have had (`resume`).
+        next.passedSuspended = 0;
+        next.resumedSinceRan = false;
+        for (let i = 0; i < threads.length; i++)
+        {
+            const other = threads[i];
+            if (other.resumedSinceRan === true && other.suspendCount > 0
+                && other.state === ThreadState.READY)
+            {
+                other.passedSuspended = (other.passedSuspended ?? 0) + 1;
+            }
+        }
         const held = wall() - began;
         const crossed = next.crossings - next.crossingsAt;
         if (instructions > 0 || crossed > 0)
@@ -3106,6 +3121,21 @@ export function createScheduler(options){
                 // passed over, and counting it would boost the thread over
                 // every other on its first turn back.
                 thread.readySince = now();
+                thread.resumedSinceRan = true;
+                // Resumed in a slice and suspended again before its end, turn after
+                // turn: a quantum counted in instructions ends at the same place of a
+                // loop that suspends and resumes it, where Windows' clock would not,
+                // and it never ran. Twice so, it takes the processor at this resume
+                // (`roadmap/decisions.md` A298).
+                if (thread.suspendCount === 0 && thread.state === ThreadState.READY
+                    && (thread.passedSuspended ?? 0) >= PASSED_SUSPENDED && inSlice
+                    && current !== null && current !== thread
+                    && absolutePriority(thread.priority) >= absolutePriority(current.priority))
+                {
+                    thread.passedSuspended = 0;
+                    thread.readySince = now() - starvation;
+                    cpu.stop();
+                }
                 noteReady(thread);
             }
             return previous;
