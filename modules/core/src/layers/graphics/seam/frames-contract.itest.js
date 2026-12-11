@@ -1059,8 +1059,9 @@ export function streaming(seed, steps, nine){
  * @param {boolean} [worker]  whether the device records for a twin that draws, as in a
  *     graphics worker
  * @param {32 | 64} [bits]  the process's width (`machine`)
+ * @param {boolean} [drained]  the rings played after every third call, as between turns
  */
-export async function play(version, guestCode, steps, worker = false, bits = 32){
+export async function play(version, guestCode, steps, worker = false, bits = 32, drained = false){
     const calls = callsOf(version);
     // Clip planes, which a Direct3D 9 device has none of until it is told it
     // has: its guest code takes a plane only below the count.
@@ -1082,9 +1083,18 @@ export async function play(version, guestCode, steps, worker = false, bits = 32)
      * the device still holds, whose move waits in the ring.
      */
     let moves = 0;
+    let drainedAfter = 0;
+    /** The rings the drains found holding records and played. */
+    let drains = 0;
     /** @param {Call} call @param {number} [readBack]  bytes of an answer to keep */
     const run = (call, readBack = 0)=>{
         const answer = m.run(call);
+        // The rings played between turns now and then, as the engine plays them:
+        // what the program sees and the GPU is given stays what it was.
+        if (drained && ++drainedAfter % 3 === 0)
+        {
+            drains += m.drain(1);
+        }
         const back = readBack > 0 ? [...m.memory.readBytes(OUT, readBack)].join(',') : '';
         answers.push(`${call.method} ${answer.eax.toString(16)} ${back}`);
         if (answer.traps.length === 0)
@@ -1577,7 +1587,7 @@ export async function play(version, guestCode, steps, worker = false, bits = 32)
     run(calls.device('EndScene'));
     run(calls.present);
     await idle(m.gpu);
-    return { answers, gpu, inGuest, done, moves, heldAcross,
+    return { answers, gpu, inGuest, done, moves, heldAcross, drains,
         storages: Object.fromEntries([...storages].map(([on, set])=>[on, set.size])),
         guestSlots: m.guestSlots() };
 }
@@ -1632,8 +1642,16 @@ const DONE_9 = ['StretchRect', 'Issue', 'GetData'];
  * `covered9` is what Direct3D 9's guest code takes in that gate alone: a
  * StretchRect only for a device that records for one drawing elsewhere.
  *
- * @type {Record<'guest' | 'worker', { arms: [string, boolean, boolean][],
- *     pairs: [string, string][], subject: string, covered9: string[] }>}
+ * An arm whose fourth word is set plays the devices' rings between calls now and
+ * then, as the engine plays them between turns (`drainRings`). A gate of such
+ * arms (`drained`) compares what the program and the GPU are given and asks
+ * nothing of the paths taken: the rings played early leave fewer draws for a
+ * lock to wait on. Each runs in a file of its own, as the run's cache of a file
+ * holds what every machine of it made.
+ *
+ * @type {Record<'guest' | 'worker' | 'guestDrained' | 'workerDrained', {
+ *     arms: [string, boolean, boolean, boolean?][], pairs: [string, string][],
+ *     subject: string, covered9: string[], drained?: boolean }>}
  */
 const GATES = {
     guest: {
@@ -1651,6 +1669,23 @@ const GATES = {
         subject: 'with the device drawing on the program\'s thread',
         covered9: ['StretchRect'],
     },
+    guestDrained: {
+        arms: [['every call a trap', false, false],
+            ['the guest code, its rings played between turns', true, false, true]],
+        pairs: [['every call a trap', 'the guest code, its rings played between turns']],
+        subject: 'with every call a trap, the rings played between turns',
+        covered9: [],
+        drained: true,
+    },
+    workerDrained: {
+        arms: [['the device recording', false, true],
+            ['the guest code recorded, its rings played between turns', true, true, true]],
+        pairs: [['the device recording',
+            'the guest code recorded, its rings played between turns']],
+        subject: 'with the device recording, the rings played between turns',
+        covered9: [],
+        drained: true,
+    },
 };
 
 /**
@@ -1662,9 +1697,9 @@ const GATES = {
  * @returns {Promise<string[]>}
  */
 async function partings(version, gate, steps, played = new Map(), bits = 32){
-    for (const [name, guestCode, worker] of gate.arms)
+    for (const [name, guestCode, worker, drained = false] of gate.arms)
     {
-        played.set(name, await play(version, guestCode, steps, worker, bits));
+        played.set(name, await play(version, guestCode, steps, worker, bits, drained));
     }
     /** @type {string[]} */
     const wrong = [];
@@ -1693,7 +1728,7 @@ async function partings(version, gate, steps, played = new Map(), bits = 32){
  * the gate takes in each family as it is built wide, and `wide` names those
  * it must hold at least.
  *
- * @param {Version} version @param {'guest' | 'worker'} which
+ * @param {Version} version @param {keyof typeof GATES} which
  * @param {{ bits?: 32 | 64, wide?: string[] }} [options]
  */
 export function frameGate(version, which, { bits = 32, wide = [] } = {}){
@@ -1704,6 +1739,9 @@ export function frameGate(version, which, { bits = 32, wide = [] } = {}){
     // The gates of the guest's buffer locks and moves say nothing in a
     // 64-bit process until its locks are built wide.
     const locks = { skip: bits === 64 && !wide.includes('Lock') };
+    // A drained gate compares the seeded programs alone: its rings played early
+    // take the paths the scenarios below are written to reach.
+    const scenario = gate.drained ? ()=>{} : test;
     test(`${named}: the GPU is given what it would be `
         + `${gate.subject}, whatever a frame locked, uploaded, bound, referenced, drew and copied`,
     async()=>{
@@ -1714,6 +1752,7 @@ export function frameGate(version, which, { bits = 32, wide = [] } = {}){
         /** @type {Map<string, number>} */
         const answered = new Map();
         let moves = 0;
+        let drains = 0;
         /** The methods the tables of the objects called hold as guest code, in its arm. */
         /** @type {Set<string>} */
         const asCode = new Set();
@@ -1722,14 +1761,19 @@ export function frameGate(version, which, { bits = 32, wide = [] } = {}){
             const steps = generate(seed, 200, callsOf(version).upUnbinds, nine);
             /** @type {Map<string, Played>} */
             const played = new Map();
-            for (const [name, guestCode, worker] of gate.arms)
+            for (const [name, guestCode, worker, drained = false] of gate.arms)
             {
-                const run = await play(version, guestCode, steps, worker, bits);
+                const run = await play(version, guestCode, steps, worker, bits, drained);
                 if (guestCode)
                 {
                     run.guestSlots.forEach(method=>asCode.add(method));
                 }
                 played.set(name, run);
+                drains += run.drains;
+                if (drained)
+                {
+                    continue;
+                }
                 moves += run.moves;
                 for (const [method, times] of run.inGuest)
                 {
@@ -1759,6 +1803,11 @@ export function frameGate(version, which, { bits = 32, wide = [] } = {}){
             }
         }
         assert.deepEqual(wrong, []);
+        if (gate.drained)
+        {
+            assert.ok(drains > 100, `the rings were played between calls (${drains})`);
+            return;
+        }
         const every = [...COVERED, ...nine ? [...COVERED_9, ...gate.covered9] : []];
         assert.deepEqual(wide.filter(method=>!asCode.has(method)), [],
             `the device's table holds these as guest code: ${JSON.stringify([...asCode])}`);
@@ -1775,7 +1824,7 @@ export function frameGate(version, which, { bits = 32, wide = [] } = {}){
         }
     });
 
-    test(`${named}: an index buffer moved off a storage the guest`
+    scenario(`${named}: an index buffer moved off a storage the guest`
         + ` wrote since the host last looked draws what was written there, ${gate.subject}`,
     locks, async()=>{
         // Indices read at each draw, a DISCARD under them that comes to the
@@ -1797,13 +1846,13 @@ export function frameGate(version, which, { bits = 32, wide = [] } = {}){
         /** @type {Map<string, Played>} */
         const played = new Map();
         assert.deepEqual(await partings(version, gate, steps, played, bits), []);
-        const guestArms = gate.arms.filter(([, guestCode])=>guestCode);
+        const guestArms = gate.arms.filter(([, guestCode, , drained])=>guestCode && !drained);
         assert.ok(guestArms.every(([name])=>(played.get(name)?.moves ?? 0) === 2),
             `the guest moved the buffer twice: ${guestArms.map(([name])=>
                 played.get(name)?.moves).join(', ')}`);
     });
 
-    test(`${named}: a buffer discarded in place and then moved under`
+    scenario(`${named}: a buffer discarded in place and then moved under`
         + ` draws has the discard made before the draws after it, ${gate.subject}`,
     locks, async()=>{
         // A DISCARD under a draw comes to the host and gives the buffer
@@ -1825,7 +1874,7 @@ export function frameGate(version, which, { bits = 32, wide = [] } = {}){
         assert.deepEqual(wrong, []);
     });
 
-    test(`${named}: a DISCARD the buffer refuses leaves it where it`
+    scenario(`${named}: a DISCARD the buffer refuses leaves it where it`
         + ` was, under draws, ${gate.subject}`, locks, async()=>{
         // The buffer has another storage the guest could move it onto, a draw
         // is in the ring, and a DISCARD past the buffer's end fails: what the
@@ -1841,7 +1890,7 @@ export function frameGate(version, which, { bits = 32, wide = [] } = {}){
         assert.deepEqual(wrong, []);
     });
 
-    test(`${named}: a lock the host took and the guest let go of`
+    scenario(`${named}: a lock the host took and the guest let go of`
         + ` keeps what it was drawn with when the guest locks again, ${gate.subject}`,
     locks, async()=>{
         // A lock with neither flag under a draw is the host's; the program
@@ -1863,7 +1912,7 @@ export function frameGate(version, which, { bits = 32, wide = [] } = {}){
         assert.deepEqual(wrong, []);
     });
 
-    test(`${named}: a buffer moved back onto a storage and written`
+    scenario(`${named}: a buffer moved back onto a storage and written`
         + ` with the bytes it held there before draws them, ${gate.subject}`, locks, async()=>{
         // Moved off its first storage, back, and off again onto the second,
         // written each time it is moved with what that storage held the time
@@ -1888,6 +1937,7 @@ export function frameGate(version, which, { bits = 32, wide = [] } = {}){
         /** @type {string[]} */
         const wrong = [];
         let moves = 0;
+        let drains = 0;
         let heldAcross = 0;
         /** The most storages the guest code handed out of each buffer in one program. */
         /** @type {Record<string, number>} */
@@ -1897,11 +1947,12 @@ export function frameGate(version, which, { bits = 32, wide = [] } = {}){
             const steps = streaming(seed, 300, nine);
             /** @type {Map<string, Played>} */
             const played = new Map();
-            for (const [name, guestCode, worker] of gate.arms)
+            for (const [name, guestCode, worker, drained = false] of gate.arms)
             {
-                const run = await play(version, guestCode, steps, worker, bits);
+                const run = await play(version, guestCode, steps, worker, bits, drained);
                 played.set(name, run);
-                if (guestCode)
+                drains += run.drains;
+                if (guestCode && !drained)
                 {
                     moves += run.moves;
                     heldAcross += run.heldAcross;
@@ -1927,6 +1978,11 @@ export function frameGate(version, which, { bits = 32, wide = [] } = {}){
             }
         }
         assert.deepEqual(wrong, []);
+        if (gate.drained)
+        {
+            assert.ok(drains > 100, `the rings were played between calls (${drains})`);
+            return;
+        }
         // Every buffer moved round all its storages, and calls into the host
         // came while a lock of a storage the device had not moved onto was held.
         assert.ok(moves > 1500, `locks handed out storages the device had not moved onto (${

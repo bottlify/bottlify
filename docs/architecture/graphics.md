@@ -192,7 +192,9 @@ flowchart TB
   wrote there. A texture's `GetSurfaceLevel` and `GetLevelDesc` and a surface's `GetDesc` read
   the pointer and the description the host published once in the texture's and the surface's
   own blocks. The host makes the ring's calls, in order, through the device's own methods on
-  its way into any method of its own (`graphics/seam/shadow.js`, `d3d8/commands.js`).
+  its way into any method of its own (`graphics/seam/shadow.js`, `d3d8/commands.js`), and
+  between the engine's turns once the ring holds 16 KiB of records (`drainRings`), so a frame
+  reaches the graphics thread in parts while the program builds it.
   With several executors the routine and the host may run on different cores, and a host that
   reorders stores (arm64) may show one core's stores to another out of order. So a routine
   lets the device's lock go with a locked instruction and publishes a record's length, its last

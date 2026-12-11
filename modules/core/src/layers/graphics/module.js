@@ -311,6 +311,13 @@ const bufferTotals = backend=>{
 const NOT_MEASURED = 'not measured';
 
 /**
+ * The bytes of records a device's command ring holds before it is played
+ * between turns (`drainRings`): a frame's draws reach the graphics worker in
+ * parts as the program makes them.
+ */
+const RING_DRAIN_BYTES = 16 << 10;
+
+/**
  * Direct3D 10's rings as one line a report prints: how often and how long
  * each was played on the host's way in, and why buffer maps reached the host.
  *
@@ -1870,6 +1877,12 @@ export function createGraphicsModule(){
                  * reach it, so the assembling caller hands this down.
                  */
                 opengl: guarded('opengl', ()=>state.seam.opengl),
+
+                /**
+                 * The Direct3D 8 and 9 command rings played where they hold
+                 * `RING_DRAIN_BYTES` or more: called between the engine's turns.
+                 */
+                drainRings: ()=>state.seam?.drainRings?.(RING_DRAIN_BYTES),
 
                 gdiDrawing: guarded('gdiDrawing', gdiDrawing),
             };

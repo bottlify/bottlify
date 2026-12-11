@@ -314,6 +314,11 @@ export function createCommandReader(deps){
         },
         /** How many calls the ring has carried. */
         taken: ()=>taken,
+        /** The bytes of records written and not taken yet. */
+        waiting(){
+            const head = readWord(block + SHADOW.COMMAND_HEAD);
+            return head > tail && head <= bytes ? head - tail : 0;
+        },
         /**
          * Whether a word of the records waiting passes `test`: an object's
          * pointer among them, which a record that binds it holds.
@@ -1675,6 +1680,24 @@ export function createShadow(deps){
             {
                 holding(syncAll);
             }
+        },
+
+        /**
+         * The ring played once it holds `least` bytes of records, at no call of
+         * the program's: between the engine's turns, so the graphics worker plays
+         * a frame while the program builds it, rather than all of it at the
+         * frame's first call that reaches the host. What the guest observes is
+         * what any host entry leaves. Answers whether it played the ring.
+         *
+         * @param {number} least
+         */
+        drain(least){
+            if (address === 0 || commandReader === null || commandReader.waiting() < least)
+            {
+                return false;
+            }
+            holding(syncAll);
+            return true;
         },
 
         /**

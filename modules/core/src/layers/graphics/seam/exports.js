@@ -239,6 +239,7 @@ const DXGI_LIBRARIES = ['D3D10.dll', 'D3D10_1.dll', 'D3D11.dll', 'DXGI.dll',
  *                       entry: (name: string) => ((args: number[]) => number) | null },
  *             diagnostics: () => any,
  *             figures: () => import('../figures.js').FrameFigures | null,
+ *             drainRings: (least: number) => number,
  *             shadow: () => any, screenHeld: () => number,
  *             presentedWindow: () => { window: number, fullscreen: boolean } | null }}
  */
@@ -990,6 +991,15 @@ export function createGraphicsLibraries(
          * @returns {import('../figures.js').FrameFigures | null}
          */
         figures: ()=>d3d8.made()?.figures() ?? d3d9.made()?.figures() ?? null,
+
+        /**
+         * The Direct3D 8 and 9 devices' command rings played where they hold
+         * `least` bytes or more, between the engine's turns: how many were played.
+         *
+         * @param {number} least
+         */
+        drainRings: least=>(d3d8.made()?.drainRings(least) ?? 0)
+            + (d3d9.made()?.drainRings(least) ?? 0),
 
         diagnostics: ()=>({
             created: [...created],

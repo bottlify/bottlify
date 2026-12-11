@@ -753,6 +753,13 @@ export function machine(version, guestCode, options = {}){
     name(root);
     return {
         run,
+        /**
+         * The devices' command rings played as the engine plays them between
+         * turns, at no call of the program's (`drainRings`).
+         *
+         * @param {number} least
+         */
+        drain: least=>libraries.drainRings(least),
         /** A pointer's bytes: where a structure's pointer field or the next out-parameter is. */
         word,
         /**

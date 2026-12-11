@@ -473,6 +473,12 @@ export function createDirect3D8Seam(
      */
     const shadows = new WeakMap();
     /**
+     * Every device's block, for the rings played between turns (`drainRings`).
+     *
+     * @type {Set<WeakRef<ReturnType<typeof createShadow>>>}
+     */
+    const drained = new Set();
+    /**
      * The shadow of the device each buffer and texture belongs to, for the
      * host's own lock and unlock to settle the guest's first, and for a
      * release to make the calls in the ring that may still name the object.
@@ -3138,6 +3144,7 @@ export function createDirect3D8Seam(
                     } },
                 });
                 shadows.set(held.device, shadow);
+                drained.add(new WeakRef(shadow));
                 held.device.guestState = ()=>shadow.address();
                 // The device's count holds what is bound at a count of zero
                 // until it is unbound, which may be a record in the ring.
@@ -3185,6 +3192,30 @@ export function createDirect3D8Seam(
         { screen, resolution, focusWindows });
 
     return {
+        /**
+         * Each device's command ring played where it holds `least` bytes or more
+         * (`createShadow` `drain`): between the engine's turns. Answers how many
+         * were played.
+         *
+         * @param {number} least
+         */
+        drainRings(least){
+            let played = 0;
+            for (const ref of drained)
+            {
+                const shadow = ref.deref();
+                if (shadow)
+                {
+                    played += shadow.drain(least) ? 1 : 0;
+                }
+                else
+                {
+                    drained.delete(ref);
+                }
+            }
+            return played;
+        },
+
         /**
          * Publishes the object Direct3DCreate8 hands back.
          *

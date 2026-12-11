@@ -64,6 +64,9 @@ export function processController(deps){
     } = deps;
     // Asked for: set after this controller is made.
     const { blocks, fetched, fetching, mainModule, mountedBlocks, paused } = deps;
+    /** The graphics layer's rings played between turns, where the build has the layer. */
+    const drainRings = core.modules.some((/** @type {{ name: string }} */ module)=>
+        module.name === 'graphics') ? core.api('graphics').drainRings ?? null : null;
     /**
      * The volume as the embedder sees it from outside: through no process's
      * view of it (a 32-bit process's file system redirection on a 64-bit
@@ -286,6 +289,16 @@ export function processController(deps){
                     journal.begin('videoTick', journal.PhaseKind.HOST);
                     showVideoFrame(win32.videoTick?.(clockSource(), filmSoundOwedMs()));
                     journal.end('videoTick');
+
+                    // And a device's command ring holding much is played now, as
+                    // a host call would play it, so a frame reaches the graphics
+                    // worker in parts as the program draws it.
+                    if (drainRings)
+                    {
+                        journal.begin('ring-drain', journal.PhaseKind.HOST);
+                        drainRings();
+                        journal.end('ring-drain');
+                    }
 
                     // And a turn is also when anything waiting for something to
                     // arrive -- a message loop with an empty queue -- gets to look

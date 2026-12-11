@@ -20,10 +20,11 @@
  * surface, of all of it or a rectangle or box, with and without a dirty
  * update, for reading, refused; dirty rectangles and boxes, refused ones
  * among them; draws, updates, and other calls reaching the host, one while a
- * lock is held. It runs through the guest routines on the processor, with
- * the host's entries made as the seams make them, and with every call made
- * on the device. A recording that lends what it sends holds the pages from
- * the program's stores itself, so the guest takes every lock either way.
+ * lock is held; and the ring played between turns, at no call. It runs
+ * through the guest routines on the processor, with the host's entries made
+ * as the seams make them, and with every call made on the device. A
+ * recording that lends what it sends holds the pages from the program's
+ * stores itself, so the guest takes every lock either way.
  */
 
 import { test } from 'node:test';
@@ -126,7 +127,7 @@ const digest = bytes=>fnv1a(bytes).toString(16);
  *         fill: number, entry: boolean }
  *     | { kind: 'dirty', on: 'system' | 'volume', box: Box | null }
  *     | { kind: 'update', on: 'system' | 'volume' }
- *     | { kind: 'draw' } | { kind: 'entry' }} Step
+ *     | { kind: 'draw' } | { kind: 'entry' } | { kind: 'drain' }} Step
  */
 
 /** The top levels' extents: two levels each. */
@@ -198,9 +199,14 @@ function generate(seed, count){
         {
             steps.push({ kind: 'update', on: next(2) === 0 ? 'system' : 'volume' });
         }
-        else
+        else if (next(2) === 0)
         {
             steps.push({ kind: 'entry' });
+        }
+        else
+        {
+            // The host plays the ring between turns, at no call of the program's.
+            steps.push({ kind: 'drain' });
         }
     }
     return steps;
@@ -732,6 +738,13 @@ function guest(version, steps){
         {
             updates.push(settledAfter(shadow, ()=>m.update(step.on)));
         }
+        else if (step.kind === 'drain')
+        {
+            if (shadow.drain(1))
+            {
+                took('drain', { hr: D3D_OK });
+            }
+        }
         else
         {
             settledAfter(shadow, ()=>D3D_OK);
@@ -768,7 +781,7 @@ test('a draw samples, and an update carries, what the program\'s texture held wh
             }
         }
         // Each path of the guest's is taken, so the gate holds it to something.
-        assert.deepEqual(Object.keys(total).sort(), ['dirty system', 'dirty volume',
+        assert.deepEqual(Object.keys(total).sort(), ['dirty system', 'dirty volume', 'drain',
             'lock managed', 'lock surface', 'lock system', 'lock volume', 'unlock managed',
             'unlock surface', 'unlock system', 'unlock volume'], version.name);
     }
