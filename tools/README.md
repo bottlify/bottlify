@@ -269,6 +269,38 @@ machine's data. Run `node tools/read/shader-diff.mjs <game-*-shaders dir> (from 
 Needs the shared browser, a GPU or a phone: no sample yet from this
 machine's data. Run `node tools/read/wav-scan.mjs <file.wav> (from live.mjs audio save)` and put what it prints here.
 
+### Which functions reach the host in each frame of a run, and which cross on one build in frames where they never cross on another?
+
+[`read/frame-calls.mjs`](read/frame-calls.mjs): `node tools/read/frame-calls.mjs <log> [--skip S] [--seconds S] [--image REGEX]; diff <base-log> <log> (logs from game.mjs --log FILE --log-times; clearLog through --control /eval where the window starts)`
+
+```
+$ frame-calls.mjs main.log --skip 40 --seconds 30
+376 frames, #377-#752 over 29.960 s; a frame 79.7 ms on average, median 70.2, longest 405.8
+
+frame  at  ms  calls  functions (count)
+#378  40.297 s  188.5  390  KERNEL32.dll!WaitForSingleObject 237, IDirectSoundBuffer8::GetCurrentPosition 66, IDirectSoundBuffer8::Lock 21, IDirectSoundBuffer8::Unlock 21, KERNEL32.dll!SetEvent 17, USER32.dll!PeekMessageA 4, USER32.dll!ShowCursor 4, USER32.dll!DispatchMessageA 3, USER32.dll!GetCursorPos 3, USER32.dll!GetForegroundWindow 3, KERNEL32.dll!ReleaseMutex 2, USER32.dll!GetWindowRect 2, USER32.dll!ScreenToClient 2, IDirect3DDevice9::UpdateTexture 1, IDirect3DSwapChain9::Present 1, IDirect3DTexture9::LockRect 1, USER32.dll!GetMessageA 1, USER32.dll!TranslateMessage 1
+...
+every function that crossed: frames it crossed in (of 376), a frame where it did (min/median/max), in all
+  IDirect3DSwapChain9::Present  376  1/1/1  376
+  KERNEL32.dll!WaitForSingleObject  374  3/109/472  42640
+  IDirectSoundBuffer8::Unlock  374  2/9/45  3650
+...
+$ frame-calls.mjs diff main.log dev.log --skip 40 --seconds 30
+main.log: 376 frames; dev.log: 44 frames
+
+crossing on dev.log in frames and never on main.log: 11
+  IDirect3DDevice9::StretchRect: 8 of 44 frames, a frame 1 (max 1), 8 in all; #51 x1, #60 x1, #62 x1, #71 x1, #74 x1, #88-#89 x1, #91 x1
+  IDirect3DDevice9::SetRenderTarget: 8 of 44 frames, a frame 1 (max 1), 8 in all; #56 x1, #66 x1, #68-#69 x1, #72 x1, #81 x1, #83-#84 x1
+  IDirect3DDevice9::SetScissorRect: 1 of 44 frames, a frame 1 (max 1), 1 in all; #55 x1
+...
+crossing on main.log in frames and never on dev.log: 6
+  IDirect3DTexture9::UnlockRect: 1 of 376 frames, a frame 1 (max 1), 1 in all; #656 x1
+crossing on both, calls a frame (over all frames) differing by a tenth and at least 0.5: 15
+  KERNEL32.dll!WaitForSingleObject: main.log 113.4, dev.log 396.7
+```
+
+From `two runs of a Direct3D 9 title's level, standing still, game.mjs --worker --graphics-worker --coi --log --log-times, the log cleared once in the level: main (cab947fe6) and dev (4b35e50c5) back to back on an M1 with 8 GB with another game's run beside them, 2026-12-11`. A frame is the calls after one present up to and with the next (Present, PresentEx, Present1, Flip, SwapBuffers). Each frame line is its index in the log, its present's time from the first present, its length in ms, its host calls in all, then every function that crossed with its count; a COM method is named by its interface where the engine declares the IID. The summary gives each function the frames it crossed in, its count a frame where it did (min/median/max) and its total. diff lists the functions that cross in the window's frames on one log and never on the other, with the frames (consecutive frames of one count joined) - what a guest routine or a ring answers on one build and the host on the other - then those on both whose calls a frame moved. Calls a frame depend on the frame's length: a build that draws slower crosses more a frame for the same work a second.
+
 ### What does a run in Node cost the translator, and where did the program stop?
 
 [`translator/launch-probe.mjs`](translator/launch-probe.mjs): `node tools/translator/launch-probe.mjs <bundle-id> [--turns N] [--series S] [--translation-store DIR] [--cork-out FILE]`
