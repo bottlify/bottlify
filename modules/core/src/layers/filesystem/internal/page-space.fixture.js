@@ -38,6 +38,7 @@ export async function pieceSpace(cacheSpace, { budget = 64 << 20,
     });
     const reader = createReader({ shared: keeper.shared,
         keeper: {
+            ownThread: true,
             reserve: keeper.reserve,
             raise: name=>keeper.raise(name),
             raiseLater: ()=>{},

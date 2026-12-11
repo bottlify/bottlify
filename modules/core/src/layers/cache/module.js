@@ -177,6 +177,7 @@ export function joinedSpace(joined, name){
     const reader = createReader({
         shared: joined.shared,
         keeper: {
+            ownThread: false,
             reserve: ()=>false,
             raise: ()=>false,
             raiseLater: ()=>{},

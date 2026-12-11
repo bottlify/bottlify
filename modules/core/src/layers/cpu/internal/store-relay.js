@@ -128,17 +128,19 @@ export function answerStoreAsks({ store, space, kept, failed }){
                 counts.cachedBytes += got;
                 return true;
             },
+            // Bytes a handler is handed lie in the link's stash until it returns
+            // (Cellar's lent bytes): what the store keeps past that is its own copy.
             /** @param {string} key @param {Uint8Array} bytes @param {any} [options] */
             put(key, bytes, options){
                 if (store !== null)
                 {
-                    Promise.resolve(store.put(key, bytes, options ?? undefined))
+                    Promise.resolve(store.put(key, bytes.slice(), options ?? undefined))
                         .catch(said(`did not write ${key}`));
                 }
             },
             /** @param {string} key @param {Uint8Array} bytes */
             append(key, bytes){
-                Promise.resolve(store?.append?.(key, bytes))
+                Promise.resolve(store?.append?.(key, bytes.slice()))
                     .catch(said(`did not append to ${key}`));
             },
             /** @param {string} key */

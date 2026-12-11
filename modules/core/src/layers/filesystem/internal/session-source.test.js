@@ -122,6 +122,7 @@ async function sessionWithRoom(t, files, room){
     t.after(()=>keeper.close());
     const reader = createReader({ shared: keeper.shared,
         keeper: {
+            ownThread: true,
             reserve: keeper.reserve,
             raise: name=>keeper.raise(name),
             raiseLater: name=>{

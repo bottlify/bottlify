@@ -138,14 +138,14 @@ const calls = { look: ()=>0, interrupt: ()=>{} };
 
 /**
  * @param {ExecutorStart} start
- * @param {import('@bottlify/cellar').MemoryHandle & { link: import('@bottlify/cellar').Link }}
+ * @param {import('@bottlify/cellar').MemoryHandle & { parent: import('@bottlify/cellar').Link }}
  *     here  the run's memory as this worker joined it, and its side of the link to the process
  * @param {(message: any, transfer?: any[]) => void} send
  */
 async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbroken, store,
     cache }, here, send)
 {
-    const link = here.link;
+    const link = here.parent;
     storeRelay = storeClient((method, args)=>link.call('store', method, args));
     storeRelay.join(cache);
     const engine = await import(engineUrl);
@@ -423,8 +423,8 @@ function bind(listen, send){
             send({ type: 'failed', message: errorText(e) });
             // Said on the link too, ahead of its close: the process reads why
             // as it finds the link closed, before the message comes.
-            here.link.call('executor', 'failed', [errorText(e)]).catch(()=>{});
-            here.link.close();
+            here.parent.call('executor', 'failed', [errorText(e)]).catch(()=>{});
+            here.parent.close();
         }),
         e=>send({ type: 'failed', message: errorText(e) }));
     listen(data=>{

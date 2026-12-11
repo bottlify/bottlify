@@ -135,7 +135,8 @@ function connection(send){
                 // A reader that asks the keeper nothing: it reads, and its
                 // runtime's thread writes.
                 const reader = createReader({ shared,
-                    keeper: { reserve: ()=>false, raise: ()=>false, raiseLater(){}, drop(){} } });
+                    keeper: { ownThread: false, reserve: ()=>false, raise: ()=>false,
+                        raiseLater(){}, drop(){} } });
                 const space = readingSpace((name, read)=>reader.with(prefix + name, read));
                 kept = { reader, space };
                 cache = keptEmitCache(space);

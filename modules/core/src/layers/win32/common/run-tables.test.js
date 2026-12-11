@@ -28,6 +28,7 @@ const counted = ()=>{
  */
 const secondProcess = cache=>createReader({ shared: cache.keeper.shared,
     keeper: {
+        ownThread: true,
         reserve: cache.keeper.reserve,
         raise: name=>cache.keeper.raise(name),
         raiseLater: ()=>{},

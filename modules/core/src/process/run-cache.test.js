@@ -30,7 +30,8 @@ const acrossOf = (run, across = run.across())=>{
 /** A reader over what `join` handed a thread. */
 const joinedReader = (/** @type {{ join: () => any }} */ run)=>createReader({
     shared: run.join().shared,
-    keeper: { reserve: ()=>false, raise: ()=>false, raiseLater: ()=>{}, drop: ()=>{} } });
+    keeper: { ownThread: false, reserve: ()=>false, raise: ()=>false, raiseLater: ()=>{},
+        drop: ()=>{} } });
 
 /** Enough names that the keeper's index makes its table larger. */
 const NAMES = 3000;

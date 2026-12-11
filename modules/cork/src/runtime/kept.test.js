@@ -41,6 +41,7 @@ async function cellarOf(budget = 8 << 20){
     const keeper = await openKeeper({ budget, segmentBytes: 1 << 20 });
     const reader = createReader({ shared: keeper.shared,
         keeper: {
+            ownThread: true,
             reserve: keeper.reserve,
             raise: name=>keeper.raise(name),
             raiseLater: name=>{
@@ -60,7 +61,8 @@ async function cellarOf(budget = 8 << 20){
         /** A reader of the same cache that asks the keeper nothing, as a worker's. */
         readOnly(){
             const other = createReader({ shared: keeper.shared,
-                keeper: { reserve: ()=>false, raise: ()=>false, raiseLater(){}, drop(){} } });
+                keeper: { ownThread: false, reserve: ()=>false, raise: ()=>false,
+                    raiseLater(){}, drop(){} } });
             return readingSpace((name, read)=>other.with(PREFIX + name, read));
         },
         join: ()=>({ shared: keeper.shared }),
@@ -276,7 +278,8 @@ test('translators on threads of their own read what the writing thread keeps, ne
             const { parentPort, workerData } = require('node:worker_threads');
             Promise.all([import(${keptUrl}), import(${cellarUrl})]).then(async([kept, cellar])=>{
                 const reader = cellar.createReader({ shared: workerData.joined.shared,
-                    keeper: { reserve: ()=>false, raise: ()=>false, raiseLater(){}, drop(){} } });
+                    keeper: { ownThread: false, reserve: ()=>false, raise: ()=>false,
+                    raiseLater(){}, drop(){} } });
                 const cache = kept.keptEmitCache(kept.readingSpace(
                     (name, read)=>reader.with('cork/' + name, read)));
                 const progress = new Int32Array(workerData.progress);

@@ -240,6 +240,8 @@ export async function openRunCache(opened = {}){
     const reader = createReader({
         shared: keeper.shared,
         keeper: {
+            // The keeper is this thread's: an urgent reserve does not wait for a pack it opens.
+            ownThread: true,
             reserve,
             raise: name=>keeper.raise(name),
             raiseLater: name=>{

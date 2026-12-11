@@ -172,7 +172,7 @@ export const plainOf = (read, failed = ()=>null)=>{
  *     display?: MessagePort | null, options: any, run?: any,
  *     windowCells?: Int32Array | null, memories?: any[],
  *     records?: string | null, cache: import('../layers/cache/module.js').Joined }} start
- * @param {import('@bottlify/cellar').MemoryHandle & { link: import('@bottlify/cellar').Link }}
+ * @param {import('@bottlify/cellar').MemoryHandle & { parent: import('@bottlify/cellar').Link }}
  *     here  the run's memory as this worker joined it, and its side of the link
  * @param {Record<string, Record<string, (...args: any[]) => any>>} handlers  what that side
  *     answers with, filled here
@@ -187,7 +187,7 @@ export const plainOf = (read, failed = ()=>null)=>{
 export async function serveProcess(start, here, handlers){
     const { volume, graphics, display, options, run, windowCells = null,
         memories = [], cache, records = null } = start;
-    const link = here.link;
+    const link = here.parent;
     /** @type {any} */
     let app = null;
     /**

@@ -23,6 +23,7 @@ export async function testCache(made = {}){
     const keeper = await openKeeper({ budget, segmentBytes, coldAfterMs, now: ()=>clock.time });
     const opened = createReader({ shared: keeper.shared,
         keeper: {
+            ownThread: true,
             reserve: keeper.reserve,
             raise: name=>keeper.raise(name),
             raiseLater: ()=>{},
