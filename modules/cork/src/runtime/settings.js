@@ -174,7 +174,9 @@ export const SETTINGS = {
             + ' engine measures its own thread\'s native stack at start (a probe recursion shaped'
             + ' like a region\'s call, once per thread) and takes what it holds with a margin,'
             + ' 256 at most; a depth named here is used as given. A call past it goes through'
-            + ' the dispatcher. (`withoutFaultingTailCalls` names 64 where it is asked for.)' },
+            + ' the dispatcher. Translated code reads it from the thread\'s state, so a'
+            + ' translation is the same on every thread. (`withoutFaultingTailCalls` names 64'
+            + ' where it is asked for.)' },
 
     // --- Debugging ---
     // Test-only: a run with the translator off, so the whole program is

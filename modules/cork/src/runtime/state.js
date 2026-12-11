@@ -14,7 +14,7 @@
  * memory. Nothing here changes after the start.
  */
 
-import { TIER_SLOT } from '../emit/region.js';
+import { CallStack, TIER_SLOT } from '../emit/region.js';
 import { MODE_64 } from '../decode/decoder.js';
 import { features as probeFeatures } from '../wasm/features.js';
 import { Body, ModuleBuilder, RANGE_IMPORT, ValType } from '../wasm/encoder.js';
@@ -105,6 +105,9 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
             + ` at ${layout.tables} + ${tablesSize(layout)}`);
     }
     closeFramesPastRam(memory, layout);
+    // The calls this thread's stack holds, in its own state where translated code reads it.
+    new DataView(memory.buffer).setInt32(layout.regs + CallStack.SHORT, CallStack.LIMIT
+        - Math.max(1, Math.min(CallStack.LIMIT, Math.trunc(settings.callDepth))), true);
     const probed = features ?? probeFeatures();
     // An arm64 host is known by its default NaN, whatever NaN the emitter makes for it.
     const found = probed.defaultNaNNegative || settings.exactNaN === true ? probed

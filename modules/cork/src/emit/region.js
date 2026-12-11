@@ -189,10 +189,13 @@ export const CallStack = Object.freeze({
     DEPTH: 2560,
     // What a returning call left of the budget, for its caller to go on with.
     BUDGET: 2564,
+    // How many calls fewer than `LIMIT` this thread's native stack holds, written by
+    // its runtime (`callDepth`): read, not compiled in, so a translation is the same
+    // on every executor whatever stack its thread has.
+    SHORT: 2568,
     STACK: 2576,
     // Deeper calls leave as any call does, so the wasm stack stays bounded: the
-    // most the stack holds, and the depth a module's calls stop at unless it is
-    // given a lower one (`callDepth`).
+    // most the stack holds, less `SHORT`.
     LIMIT: 256,
 });
 
@@ -364,8 +367,6 @@ const recordFieldsOf = layout=>{
  *     at its first look (`linkedCall`); false: through the transfer
  * @property {boolean} [crossTailCalls] false: a transfer to a region of another module leaves
  *     for the host's loop rather than tail-calling into the other instance (`finishModule`)
- * @property {number} [callDepth] with `callReturn`, how many wasm calls may wait at once: a
- *     call made deeper leaves as any call does (`callAndReturn`); `CallStack.LIMIT` at most
  * @property {boolean} [countTransfers] each transfer through the hash adds one to the
  *     tables' transfer count (a diagnostic run)
  * @property {boolean} [blockProfile] each block counts its executions in the block
@@ -436,8 +437,7 @@ const recordFieldsOf = layout=>{
  *     precise?: boolean, place?: number, profileCalls?: boolean,
  *     resume?: boolean, callReturn?: boolean, linkedCalls?: boolean,
  *     looseStacks?: boolean, atomic?: boolean, checkReads?: boolean,
- *     expansion?: ExpansionNote | null, markBlocks?: boolean, crossTailCalls?: boolean,
- *     callDepth?: number }}
+ *     expansion?: ExpansionNote | null, markBlocks?: boolean, crossTailCalls?: boolean }}
  *     [options]  expansion: told every instruction's wasm bytes as it is emitted
  *     (`tools/translator/cork-asm.mjs --expansion`), in a diagnostic build only; markBlocks: each block
  *     marked for the machine code (`blockMark`), likewise; checkReads: an
@@ -467,8 +467,7 @@ export function prepareModule(m, layout, features, memory = {},
         place = 0, profileCalls = false, resume = false, callReturn = false,
         linkedCalls = true, looseStacks = false, atomic = false,
         checkReads = false, expansion = null, markBlocks = false,
-        crossTailCalls = true,
-        callDepth = CallStack.LIMIT } = {})
+        crossTailCalls = true } = {})
 {
     const width = widthOf(layout, features);
     // A region keeps the record between regions and takes the registers a
@@ -574,7 +573,6 @@ export function prepareModule(m, layout, features, memory = {},
     if (callReturn && hashed && !undoLog)
     {
         context.callReturn = true;
-        context.callDepth = Math.max(1, Math.min(CallStack.LIMIT, Math.trunc(callDepth)));
         if (!linkedCalls)
         {
             context.linkedCalls = false;

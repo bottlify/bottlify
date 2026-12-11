@@ -271,7 +271,8 @@ reads, which do not test their page, are not made to test from then on.
     in the middle of its instruction ([`executor-channel.js`](../../modules/core/src/layers/cpu/internal/executor-channel.js)).
     Their translations are shared: made for the
     process's shared layout (`sharedLayout`), which addresses the state block and the tables from
-    two bases each instance is given, their bytes are the same on each of them, and the run's
+    two bases each instance is given, their bytes are the same on each of them - how deep a
+    thread's native stack lets wasm calls nest is read from its state, not compiled in - and the run's
     cache of emitted functions serves them all and their translators. The process's own executor
     translates for the shared layout too, so code run on several executors is translated once
     (A296); its translated code checks its interrupt word from its state base. The bases cost a

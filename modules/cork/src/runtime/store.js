@@ -21,7 +21,6 @@
 
 import { formRegion, formedWith } from '../region.js';
 import { ownSpan, stopsOf, unrunStops } from './translated-once.js';
-import { CallStack } from '../emit/region.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { cacheKey, moduleKey, packRegion, unpackRegion } from './cache.js';
 import { regionOfSummary, summaryOf } from './summary.js';
@@ -129,8 +128,6 @@ export function createStore(state){
         + (settings.callReturn === true ? 'R' : '') + (sharedMemory ? 'M' : '')
         + (settings.linkedCalls !== false ? 'L' : '')
         + (settings.crossTailCalls === false ? 'X' : '')
-        + (settings.callReturn === true && settings.callDepth !== CallStack.LIMIT
-            ? `d${settings.callDepth}` : '')
         + (settings.atomic === true ? 'A' : '')
         + `p${(settings.trapPort ?? 0).toString(16)}`;
     /**

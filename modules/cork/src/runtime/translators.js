@@ -16,7 +16,6 @@
  * the engine never waits for one.
  */
 
-import { CallStack } from '../emit/region.js';
 import { keptEmitCache, putAll } from './kept.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { spansOf } from './summary.js';
@@ -162,7 +161,6 @@ export function createTranslators(state){
         callReturn: table !== null && settings.callReturn === true,
         linkedCalls: settings.linkedCalls !== false,
         crossTailCalls: settings.crossTailCalls !== false,
-        ...(settings.callDepth === CallStack.LIMIT ? {} : { callDepth: settings.callDepth }),
         resume: resumable,
         precise: settings.precise === true,
         checkReads: rt.readsChecked,

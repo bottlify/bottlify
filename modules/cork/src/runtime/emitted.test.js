@@ -215,6 +215,8 @@ const EMITTED = {
     202: '8af9d8fc82899bb4',
     // A window or a global in a frame with a closed page tests its pages, not leaves.
     203: '3f3c8f607ae7b1e2',
+    // A call's depth limit read from the thread's state, not compiled in.
+    204: '37af6f7ec366be59',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

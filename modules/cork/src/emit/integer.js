@@ -257,8 +257,8 @@ function countApart(e){
  * ran every region in between inside the call, and the host's return stack
  * predicts the way back where the entry hash and its indirect jump did not.
  * Any other answer is an exit the state block already holds: it goes up as it
- * came, this call's entry taken off the stack. Past the module's depth
- * (`callDepth`, the stack's limit at most), or with the budget spent, the call
+ * came, this call's entry taken off the stack. Past the thread's depth
+ * (`CallStack.LIMIT` less its `SHORT`), or with the budget spent, the call
  * leaves as any call does: every call waiting below it comes back through the
  * entry hash, and the host's stack holds no more than that many calls' frames.
  *
@@ -305,8 +305,9 @@ function callAndReturn(e, next, target, mechanism){
     // comparison it ors.
     e.open('callable', EMPTY);
     e.open('plain', EMPTY);
-    atState(context, b).load('i32', { offset: depth }).localTee(Local.t1)
-        .i32const(context.callDepth ?? CallStack.LIMIT).op(I32.geU)
+    atState(context, b).load('i32', { offset: depth }).localTee(Local.t1);
+    atState(context, b).load('i32', { offset: layout.regs + CallStack.SHORT }).op(I32.add)
+        .i32const(CallStack.LIMIT).op(I32.geU)
         .unlikely().brIf(e.depthOf('plain'));
     b.localGet(Local.budget).i32const(0).op(I32.leS).unlikely().brIf(e.depthOf('plain'));
     b.br(e.depthOf('callable'));
