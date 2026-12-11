@@ -67,7 +67,8 @@ everyone's. The page flags are `INACCESSIBLE`, `HAS_CODE`, `VOLATILE`, `CLOSED`,
 a page held while the graphics worker reads it where it lies (`cork-host.js` `holdPages`), closed
 with `INACCESSIBLE` too. An access the interpreter finds there goes to the held page's handler
 (`onHeldPage`; another executor asks the process's, as for a fault), which waits the hold out and
-opens the page, and the instruction is made again - as it is wherever the page is open by the time
+opens the page, and the instruction is made again - even where another thread has held the page
+again since, whose hold the next try waits out in turn - as it is wherever the page is open by the time
 the fault is looked at, a hold another thread let go meanwhile: no fault reaches the program, and translated
 reads, which do not test their page, are not made to test from then on.
 

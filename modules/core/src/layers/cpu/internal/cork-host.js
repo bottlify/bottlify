@@ -2937,11 +2937,15 @@ export function createCorkHost(config){
         {
             return faultIn(frameOf(address));
         }
-        if ((flags.get(pageOf(address)) & PAGE_HELD) !== 0)
+        // A hold waited out is an access to make again, whatever the flags say by now:
+        // another thread may have held the page again since (the next draw's lend), and
+        // the access then waits that hold out too.
+        if ((flags.get(pageOf(address)) & PAGE_HELD) !== 0 && heldPageHandler?.(address) === true)
         {
-            heldPageHandler?.(address);
+            return true;
         }
-        // Open, or the access faults as any other: no hold is retried for good.
+        // Open, or the access faults as any other: a hold its holder does not know is
+        // not retried for good.
         return (flags.get(pageOf(address)) & PAGE_INACCESSIBLE) === 0;
     };
 

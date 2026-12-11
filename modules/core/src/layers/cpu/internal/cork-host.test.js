@@ -2016,6 +2016,47 @@ for (const bits of [32, 64])
     }
 }
 
+for (const bits of [32, 64])
+{
+    for (const translated of [false, true])
+    {
+        test(`a store into a page held again after its hold was waited out waits that hold out`
+            + ` too, then is made, ${bits}-bit, ${translated ? 'translated' : 'interpreted'}`,
+        async()=>{
+            const machine = host({ bits, memorySize: 16 << 20, cork: { translate: translated } });
+            // mov [0x100010], eax (a SIB with no base: one encoding at either width); hlt
+            load(machine, 0x20000, [0x89, 0x04, 0x25, 0x10, 0x00, 0x10, 0x00, 0xf4]);
+            machine.writeReg32('eax', 0x1234);
+            assert.equal(machine.holdPages(0x100000, 0x1000, true), true);
+            // The holder waits each hold out; the first time another thread holds the
+            // page again before the access is made again - the next draw's lend of a
+            // buffer the program is filling, on another executor.
+            let waits = 0;
+            machine.onHeldPage(()=>{
+                waits++;
+                machine.holdPages(0x100000, 0x1000, false);
+                if (waits === 1)
+                {
+                    assert.equal(machine.holdPages(0x100000, 0x1000, true), true);
+                }
+                return true;
+            });
+            if (translated)
+            {
+                machine.cork().noteHot(0x20000, 0);
+                assert.ok(await machine.cork().translatePending() >= 1);
+            }
+            for (let slice = 0; slice < 10 && !machine.halted(); slice++)
+            {
+                machine.runSlice(100);
+            }
+            assert.equal(machine.fault(), null, 'no access violation for a hold waited out');
+            assert.equal(waits, 2, 'both holds waited out');
+            assert.equal(machine.readU32(0x100010), 0x1234);
+        });
+    }
+}
+
 test('a held page the program closes stays closed when the hold ends, and a hold that is not'
     + ' let go faults as a closed page', ()=>{
     const machine = host();
