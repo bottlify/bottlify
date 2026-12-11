@@ -13,8 +13,10 @@
  *         [--warm N] [--rounds N] [--window MS] [--space GIB] [--work] [--write] [--json]
  *
  *   --roots   checkouts to compare (default this one); the first is the base
- *   --space   the last checkout's 64-bit workloads in a space of so many GiB (cork's
- *             `spaceLayout`), its frames Cellar's over one run's memory
+ *   --space   the last checkout's 64-bit workloads in a space of so many GiB and its
+ *             32-bit ones in one of 2 GiB (cork's `spaceLayout`), its frames Cellar's over
+ *             one run's memory: the same root twice, the second in a space, is what the
+ *             page table costs
  *   --work    the work alone, no time: what a gate runs (exit 1 on a difference)
  *   --write   record the last arm's work (the newest checkout) as `expected.json`, once
  *             for each translator settings a browser asks (none, an iPhone's)

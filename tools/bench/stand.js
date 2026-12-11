@@ -60,8 +60,9 @@ const letter = at=>String.fromCharCode(65 + at);
  * the translator (`withoutFaultingTailCalls`), which never change what the
  * guest computes, and what to do after each iteration (a JavaScriptCore
  * thread's nudge to collect). `space` is the GiB of a space its 64-bit workloads
- * run in (cork's `spaceLayout`, Cellar's frames of `run`, a run's memory every host
- * of the arm takes its pages from), none for the 4 GiB layout.
+ * run in, its 32-bit ones in one of 2 GiB as a 32-bit process is (cork's `spaceLayout`,
+ * Cellar's frames of `run`, a run's memory every host of the arm takes its pages from):
+ * the page table every access goes through; none for the RAM's own layout.
  * `createRunAccount` is the tree's run account, which every host of a tree
  * that has one is made in.
  * @typedef {{ createCorkHost: (options: any) => any, createRunAccount?: (sizes?: any) => any,
@@ -84,7 +85,8 @@ function hostOf(arm, workload, profile){
         engine: arm.engine, memorySize: 16 << 20, trapPort: 0xb077, entryVector: ENTRY_VECTOR,
         initialStack: 0x800000, stack: [0x700000, 0x810000],
         ...workload.bits === 64 ? { bits: 64 } : {},
-        ...workload.bits === 64 && arm.space ? { space: arm.space * 2 ** 30, run: arm.run } : {},
+        ...arm.space ? { space: workload.bits === 64 ? arm.space * 2 ** 30 : 2 ** 31,
+            run: arm.run } : {},
         // The wasm interpreter from the first instruction: its start is the
         // process's, which a page or a second host would otherwise move.
         // Translation on this thread: the virtual clock means it, and a build
@@ -93,7 +95,7 @@ function hostOf(arm, workload, profile){
         cork: { ...arm.cork, clock: 'virtual', worker: false, wasmInterpreterAfter: 0,
             ...profile ? { blockProfile: true } : {} },
     });
-    if (workload.bits === 64 && arm.space)
+    if (arm.space)
     {
         // A space's frames are given as a kernel gives them: the RAM the workload has.
         host.back(0, 16 << 20);
@@ -171,11 +173,10 @@ export function quantile(values, at){
 
 /**
  * Whether the arm's ways between regions on the workload are its own: a layout of
- * its own (a space past 4 GiB) or no predicted callees.
- * @param {Arm} arm @param {Workload} workload
+ * its own (a space) or no predicted callees.
+ * @param {Arm} arm
  */
-const waysApart = (arm, workload)=>arm.cork?.callTargets === false
-    || (workload.bits === 64 && (arm.space ?? 0) > 0);
+const waysApart = arm=>arm.cork?.callTargets === false || (arm.space ?? 0) > 0;
 
 /** @param {Work} a @param {Work} b */
 export const sameWork = (a, b)=>JSON.stringify(a) === JSON.stringify(b);
@@ -298,7 +299,7 @@ export async function runStand(arms, workloads, options){
             work.push(await workOf(arm, workload, warm, progress));
         }
         const reference = expected?.[workload.name]?.work;
-        const recorded = arms.findLastIndex(arm=>!waysApart(arm, workload));
+        const recorded = arms.findLastIndex(arm=>!waysApart(arm));
         const row = {
             name: workload.name, bits: workload.bits, work: counted ? work : null,
             // Every arm's work as the first's; and the last's as recorded (the
@@ -306,9 +307,9 @@ export async function runStand(arms, workloads, options){
             // An arm whose ways between regions are its own (another layout, no
             // predicted callees) is in neither comparison of them: it is only
             // asked to compute what the first computed.
-            same: counted ? work.every((one, at)=>(waysApart(arms[at], workload)
-                ? sameResult(one, work[0]) : sameWork(one, work[arms.findIndex(arm=>!waysApart(arm,
-                    workload))]))) : null,
+            same: counted ? work.every((one, at)=>(waysApart(arms[at])
+                ? sameResult(one, work[0])
+                : sameWork(one, work[arms.findIndex(arm=>!waysApart(arm))]))) : null,
             expected: !counted || reference === undefined || recorded < 0 ? null
                 : sameWork(work[recorded], reference),
             ...timed ? await timeOf(arms, workload, { warm, warmMs, rounds, windowMs, now,
