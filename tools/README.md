@@ -301,6 +301,21 @@ crossing on both, calls a frame (over all frames) differing by a tenth and at le
 
 From `two runs of a Direct3D 9 title's level, standing still, game.mjs --worker --graphics-worker --coi --log --log-times, the log cleared once in the level: main (cab947fe6) and dev (4b35e50c5) back to back on an M1 with 8 GB with another game's run beside them, 2026-12-11`. A frame is the calls after one present up to and with the next (Present, PresentEx, Present1, Flip, SwapBuffers). Each frame line is its index in the log, its present's time from the first present, its length in ms, its host calls in all, then every function that crossed with its count; a COM method is named by its interface where the engine declares the IID. The summary gives each function the frames it crossed in, its count a frame where it did (min/median/max) and its total. diff lists the functions that cross in the window's frames on one log and never on the other, with the frames (consecutive frames of one count joined) - what a guest routine or a ring answers on one build and the host on the other - then those on both whose calls a frame moved. Calls a frame depend on the frame's length: a build that draws slower crosses more a frame for the same work a second.
 
+### Which callers did a function's self time in a CPU profile come from - which wait a thread's sleepFor was?
+
+[`read/profile-callers.mjs`](read/profile-callers.mjs): `node tools/read/profile-callers.mjs <profile.cpuprofile> <name-regex> [depth] (a -cpu-N.cpuprofile game.mjs --cpu-profile writes beside its report)`
+
+```
+$ profile-callers.mjs game-...-cpu-0.cpuprofile '^(sleepFor|waitFor)$' 5
+28683 ms sampled
+   4232 ms  sleepFor < waitFor bell.js:369 < wait bell.js:760 < wait ring.js:550 < fence channel.js:610 < called replay.js:563
+   3542 ms  waitFor < wait bell.js:760 < wait executor.js:140 < runSharedTurn threads.js:2378 < runShared threads.js:2310 < runOnce threads.js:2777
+   1902 ms  sleepFor < waitFor bell.js:369 < claimSlot lending.js:860 < claimIn lending.js:818 < claim lending.js:1018 < claimPlace lending.js:142
+   1329 ms  sleepFor < waitFor bell.js:369 < wait bell.js:760 < wait executor.js:140 < runSharedTurn threads.js:2378 < runShared threads.js:2310
+```
+
+From `the engine thread's profile of a Direct3D 9 title's level, game.mjs --worker --graphics-worker --coi --cpu-profile 30 --cpu-profile-from 215 on dev c37245369 with the engine-wait commits, an M1 with 8 GB, 2026-12-12`. Each row is a chain of frames above the matched function, its self time there in ms of the profile's sampled time (first line). Here the engine thread spent 4.2 s of 28.7 waiting in a fence for the graphics worker (a call whose lend was refused), 4.9 s waiting for executors with nothing to run, and 1.9 s in a lend's claim from a held page: three different waits a report's 'bell.js 38 %' folds into one.
+
 ### What does a run in Node cost the translator, and where did the program stop?
 
 [`translator/launch-probe.mjs`](translator/launch-probe.mjs): `node tools/translator/launch-probe.mjs <bundle-id> [--turns N] [--series S] [--translation-store DIR] [--cork-out FILE]`

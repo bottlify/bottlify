@@ -276,6 +276,19 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/read/profile-callers.mjs",
+   "category": "read",
+   "question": "Which callers did a function's self time in a CPU profile come from - which wait a thread's sleepFor was?",
+   "command": "node tools/read/profile-callers.mjs <profile.cpuprofile> <name-regex> [depth] (a -cpu-N.cpuprofile game.mjs --cpu-profile writes beside its report)",
+   "tests": [
+    "tools/read/profile-callers.test.js"
+   ],
+   "sample": "$ profile-callers.mjs game-...-cpu-0.cpuprofile '^(sleepFor|waitFor)$' 5\n28683 ms sampled\n   4232 ms  sleepFor < waitFor bell.js:369 < wait bell.js:760 < wait ring.js:550 < fence channel.js:610 < called replay.js:563\n   3542 ms  waitFor < wait bell.js:760 < wait executor.js:140 < runSharedTurn threads.js:2378 < runShared threads.js:2310 < runOnce threads.js:2777\n   1902 ms  sleepFor < waitFor bell.js:369 < claimSlot lending.js:860 < claimIn lending.js:818 < claim lending.js:1018 < claimPlace lending.js:142\n   1329 ms  sleepFor < waitFor bell.js:369 < wait bell.js:760 < wait executor.js:140 < runSharedTurn threads.js:2378 < runShared threads.js:2310",
+   "source": "the engine thread's profile of a Direct3D 9 title's level, game.mjs --worker --graphics-worker --coi --cpu-profile 30 --cpu-profile-from 215 on dev c37245369 with the engine-wait commits, an M1 with 8 GB, 2026-12-12",
+   "read": "Each row is a chain of frames above the matched function, its self time there in ms of the profile's sampled time (first line). Here the engine thread spent 4.2 s of 28.7 waiting in a fence for the graphics worker (a call whose lend was refused), 4.9 s waiting for executors with nothing to run, and 1.9 s in a lend's claim from a held page: three different waits a report's 'bell.js 38 %' folds into one.",
+   "kind": "instrument"
+  },
+  {
    "path": "tools/translator/launch-probe.mjs",
    "category": "translator",
    "browser": false,
