@@ -59,68 +59,74 @@ const begin = host=>{
     host.writeReg32('eip', DRIVER);
 };
 
-test('code one executor ran is taken from the store by another, which forms none of it,'
-    + ' whatever stack each thread has', async()=>{
-    /** @type {Map<string, Uint8Array>} */
-    const records = new Map();
-    const store = {
-        get: async(/** @type {string} */ key)=>records.get(key) ?? null,
-        put: async(/** @type {string} */ key, /** @type {Uint8Array} */ bytes)=>{
-            records.set(key, bytes);
-        },
-    };
-    const process = createCorkHost({ ...CONFIG, engine,
-        cork: { ...CORK, store, callDepth: 100 } });
-    process.onTrap(()=>{});
-    const remote = await createRemoteExecutor({
-        storeFailed: (/** @type {string} */ detail)=>assert.fail(detail), run: testRun,
-        account: testAccountCalls, host: process, index: 1, engineUrl: ENGINE_URL,
-        config: { ...CONFIG, cork: CORK }, store, bell: createBell() });
-    try
-    {
-        for (const { at, code } of program())
+for (const worker of [false, true])
+{
+    test(`code one executor ran is taken from the store by another, which forms none of it,`
+    + ` whatever stack each thread has${worker ? ', emitted on translation workers' : ''}`,
+    async()=>{
+        /** @type {Map<string, Uint8Array>} */
+        const records = new Map();
+        const store = {
+            get: async(/** @type {string} */ key)=>records.get(key) ?? null,
+            put: async(/** @type {string} */ key, /** @type {Uint8Array} */ bytes)=>{
+                records.set(key, bytes);
+            },
+        };
+        const process = createCorkHost({ ...CONFIG, engine,
+            cork: { ...CORK, store, callDepth: 100, worker } });
+        process.onTrap(()=>{});
+        const remote = await createRemoteExecutor({
+            storeFailed: (/** @type {string} */ detail)=>assert.fail(detail), run: testRun,
+            account: testAccountCalls, host: process, index: 1, engineUrl: ENGINE_URL,
+            config: { ...CONFIG, cork: { ...CORK, worker } }, store, bell: createBell() });
+        try
         {
-            process.writePhysical(at, new Uint8Array(code));
-        }
-        // The process's own executor runs it to the end, its regions stored.
-        begin(process);
-        for (let turn = 0; turn < 100_000 && !process.halted(); turn++)
-        {
-            process.runSlice(1000);
+            for (const { at, code } of program())
+            {
+                process.writePhysical(at, new Uint8Array(code));
+            }
+            // The process's own executor runs it to the end, its regions stored.
+            begin(process);
+            for (let turn = 0; turn < 100_000 && !process.halted(); turn++)
+            {
+                process.runSlice(1000);
+                await process.cork().translatePending();
+                await settle();
+            }
+            assert.ok(process.halted());
             await process.cork().translatePending();
             await settle();
-        }
-        assert.ok(process.halted());
-        await process.cork().translatePending();
-        await settle();
-        const first = process.cork().diagnostics();
-        assert.ok(first.missNoRecord > 0, 'the first formed them');
-        assert.ok(records.size > 0, 'and stored them');
-        // The other runs the same code from its start.
-        remote.onBlock(()=>begin(process));
-        remote.start(1000);
-        for (let turn = 0; turn < 100_000; turn++)
-        {
-            const ended = remote.step();
-            if (ended !== null)
+            const first = process.cork().diagnostics();
+            assert.ok(first.missNoRecord > 0, 'the first formed them');
+            assert.ok(records.size > 0, 'and stored them');
+            // The other runs the same code from its start.
+            remote.onBlock(()=>begin(process));
+            remote.start(1000);
+            for (let turn = 0; turn < 100_000; turn++)
             {
-                assert.equal(ended.fault, null);
-                if (ended.halted)
+                const ended = remote.step();
+                if (ended !== null)
                 {
-                    break;
+                    assert.equal(ended.fault, null);
+                    if (ended.halted)
+                    {
+                        break;
+                    }
+                    remote.start(1000);
                 }
-                remote.start(1000);
+                await settle();
             }
-            await settle();
-        }
-        const second = await remote.diagnostics();
-        assert.ok(second);
-        assert.equal(second.missNoRecord, 0, `the second formed ${second.missNoRecord} regions`
+            const second = await remote.diagnostics();
+            assert.ok(second);
+            assert.equal(second.missNoRecord, 0, `the second formed ${second.missNoRecord} regions`
             + ` the first had stored (${second.cacheHits} taken from the store)`);
-        assert.ok(second.cacheHits > 0);
-    }
-    finally
-    {
-        await remote.close();
-    }
-});
+            assert.ok(second.cacheHits > 0);
+        }
+        finally
+        {
+            await remote.close();
+            // Its translation worker closed: one left open holds the test's process.
+            await process.cork().flush();
+        }
+    });
+}
