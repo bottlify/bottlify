@@ -46,12 +46,18 @@ import { isMain, number, option, REPO_ROOT } from '../lib/common.mjs';
 const CALL = /^(?:(\d+(?:\.\d+)?) )?(?:(.+?#[0-9a-f]+(?:\/\S+)?) {2})?0x[0-9a-f]+ {2}([^(\s]+)\(/;
 
 /**
- * One line of a call log, or null for a line that is not a call (a hook's answer).
+ * One line of a call log, or null for a line that is not a call (a hook's answer) or
+ * a call's parking: a call that waited is logged `= waiting` when parked and again
+ * with its answer, and is one call, read at its answer.
  *
  * @param {string} line
  * @returns {Call | null}
  */
 export function parseCall(line){
+    if (line.endsWith(' = waiting'))
+    {
+        return null;
+    }
     const match = CALL.exec(line);
     return match
         ? { time: match[1] === undefined ? null : Number(match[1]), who: match[2] ?? '',

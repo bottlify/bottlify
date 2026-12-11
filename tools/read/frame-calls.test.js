@@ -44,6 +44,18 @@ test('a line is read with or without its time and its process', ()=>{
     assert.equal(parseCall('label -> 3 "x"'), null);
 });
 
+test('a call that waited is one call: its line on parking is not read, its answer'
+    + ' is', async()=>{
+    const at = '0x005feae0  IDirect3DSwapChain9::Present(0x1, 0x0)';
+    assert.equal(parseCall(`10.0 game.exe#4/2  ${at} = waiting`), null);
+    assert.equal(parseCall(`12.0 game.exe#4/2  ${at} = 0x0 (was waiting)`)?.name,
+        'IDirect3DSwapChain9::Present');
+    const frames = await framesOf([`5.0 game.exe#4/2  ${at} = 0x0`,
+        `10.0 game.exe#4/2  ${at} = waiting`, `12.0 game.exe#4/2  ${at} = 0x0 (was waiting)`,
+        `20.0 game.exe#4/2  ${at} = 0x0`]);
+    assert.equal(frames.length, 2, 'three presents: two frames after the first');
+});
+
 test('every graphics API presents by one rule', ()=>{
     for (const name of ['IDirect3DDevice8::Present', 'IDirect3DSwapChain9::Present',
         'IDirect3DDevice9Ex::PresentEx', 'IDXGISwapChain1::Present1', 'IDirectDrawSurface7::Flip',
