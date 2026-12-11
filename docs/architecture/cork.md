@@ -21,7 +21,7 @@ kernel, and where a system call would be, a trap into the bridge fires instead (
 **Memory.** All of the program's memory is one shared `WebAssembly.Memory`. Its window is the program's address space (2 GiB, 4 GiB for a large-address-aware program);
 `memorySize` (1 GiB by default) is a limit on what the program is given of it, refused past it at
 the commit limit. A process in its space (`cpu.space`, the default where the run's memory holds
-the guests, a bottle of 16 GiB at most: a 64-bit one, and a 32-bit one of a 2 GiB space) runs on
+the guests, a bottle of 16 GiB at most: a 64-bit one, and a 32-bit one whose RAM is 2 GiB at most) runs on
 the run's memory (Cellar's `createMemory`) - a memory64 past 4 GiB, whose frame entries are 8
 bytes, a delta of the whole address, and every access of whose code takes an i64 address (the
 code's own i32 widened as the access is made, from the process's range where its layout is
@@ -42,7 +42,7 @@ in the run's cache go into the process's own range, which every executor reads b
 each fills a frame of the image itself, reading the blocks where they lie; the blocks are fetched
 before the image is mapped (decisions.md A297). A process gone ends
 its space, giving back its pages and its range to the account and to the machine's memory. Otherwise (`cpu.space:
-false`, a large-address-aware program) the memory holds only the RAM the program has been
+false`, a large-address-aware program in a bottle past 2 GiB) the memory holds only the RAM the program has been
 given and grows as it is given more, by powers of two (256 MiB at the start); cork's tables and the other executors' pages then lie in a range of the program's own
 space the process keeps from it (at the top of the libraries' space under the thread stacks, or at
 the heap's start). With four executors or more the first executor's tables stay there and the

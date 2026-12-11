@@ -415,6 +415,9 @@ function join(worker, connection, run){
  * @param {() => Uint8Array | null} [options.sharedMemory]  the guest's RAM over a
  *     SharedArrayBuffer, which the worker then writes such pixels into itself; asked
  *     when a root is made, once the machine has memory
+ * @param {() => boolean} [options.ramInRun]  whether that RAM lies in the run's memory, as
+ *     a process in a space has it: a lending lends only from the memory it lies in, so a
+ *     RAM that is a memory of its own is never lent and its roots are refused
  * @param {RunMemory} options.run  the run's memory (`runMemoryOf`): every root's rings and
  *     where the sender learns its frames were shown (`shown.js`) are placed there; where
  *     the RAM lies in it, as a process in a space has it, a Direct3D 8 or 9 or an OpenGL
@@ -436,12 +439,12 @@ function join(worker, connection, run){
  * @returns {GraphicsWorkerEnd}
  */
 export function connectGraphicsWorker(options){
-    const { worker, device, presentTo, framePlayed, guest, sharedMemory, framesAt, run,
+    const { worker, device, presentTo, framePlayed, guest, sharedMemory, framesAt, ramInRun, run,
         memoryGrown, adoptMemory, holdPages, divergence, lost,
         failed, source, maxFrameLatency, pointerSize = 4 } = options;
     /**
      * A root's lending placed in the run's memory; null, said, where it has no room: the
-     * root's bytes are then copied.
+     * root is then refused.
      *
      * @param {RunMemory} into
      */
@@ -455,12 +458,32 @@ export function connectGraphicsWorker(options){
             {
                 throw e;
             }
-            divergence?.('graphics', `${e.message}: what a root reads is copied, not lent`);
+            divergence?.('graphics', `${e.message}: nothing is lent, and the root is refused`);
             return null;
         }
     };
     /** Whether this thread may wait on the worker, which a lend's claim may have to. */
     let mayBlock = /** @type {boolean | null} */ (null);
+    /** Whether a RAM outside the run's memory was said refused: once a connection. */
+    let saidApart = false;
+    /**
+     * Whether the RAM lies where a lending placed in the run's memory reads it: a place
+     * the frame table gives is one of the memory the RAM is in, and a lend of another
+     * memory's place reads the run's bytes there. Said once where it does not.
+     */
+    const lendable = ()=>{
+        if (ramInRun?.() === true)
+        {
+            return true;
+        }
+        if (!saidApart)
+        {
+            saidApart = true;
+            divergence?.('graphics', 'the program\'s RAM is a memory of its own, not the run\'s:'
+                + ' nothing of it is lent, and a root in the graphics worker is refused', 'loss');
+        }
+        return false;
+    };
     /** @type {{ texture: any, view: any, width: number, height: number, format: string } | null} */
     let surface = null;
     /** The roots made, numbered as the worker is told of them. */
@@ -624,8 +647,8 @@ export function connectGraphicsWorker(options){
             const table = framesAt?.() ?? -1;
             // What a Direct3D 8 or 9 unlock or an OpenGL read lets the worker read, lent
             // where it lies, placed in the run's memory beside the RAM it lends from.
-            const lending = memory && table >= 0 && holdPages && (mayBlock ??= mayWait())
-                ? lendingIn(run) : null;
+            const lending = memory && table >= 0 && holdPages && lendable()
+                && (mayBlock ??= mayWait()) ? lendingIn(run) : null;
             const plain = { ...plainOf(services), pointerSize };
             worker.postMessage({ type: 'root', id, api, options: plain, rings,
                 places: [rings.calls.control.byteOffset, rings.replies.control.byteOffset],

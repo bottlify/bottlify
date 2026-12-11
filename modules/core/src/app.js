@@ -1461,10 +1461,11 @@ async function buildApp(options){
     // A space larger than the RAM (`AppOptions.cpu.space`): laid out as a growing
     // memory's, its tables past the RAM rather than in it, each frame given as it is.
     // The default wherever the run's memory holds the guests (`guestMemoryAsked`): a 64-bit
-    // process's `LONG_SPACE`, and a 32-bit one's 2 GiB space (a large-address-aware one's
-    // 4 GiB is not laid out over frames yet, `roadmap/mmu.md` B4). A space has no memory of
-    // its own to grow or not.
-    const spaced = options.cpu?.space ?? (guestMemoryAsked(options) && (long || !largeSpace));
+    // process's `LONG_SPACE`, and a 32-bit one's 2 GiB space, a large-address-aware one's
+    // 4 GiB where its RAM is 2 GiB or less, as a 32-bit space holds (`roadmap/mmu.md` B4).
+    // A space has no memory of its own to grow or not.
+    const spaced = options.cpu?.space ?? (guestMemoryAsked(options) && (long || !largeSpace
+        || (options.memorySize ?? DEFAULT_MEMORY_SIZE) <= 2 ** 31));
     // The RAM: the bottle, a 32-bit space's 2 GiB at most, a memory of the process's own
     // 4 GiB at most.
     const ramLimit = Math.min(options.memorySize ?? DEFAULT_MEMORY_SIZE,
@@ -1475,11 +1476,11 @@ async function buildApp(options){
             + ` that carries no relocations runs in a space (\`cpu.space\`), its RAM`
             + ` ${SPACE_RAM_MOST / 2 ** 30} GiB at most`);
     }
-    const askedMemory = spaced ? 2 ** 31
+    const askedMemory = spaced ? largeSpace && !long ? 2 ** 32 : 2 ** 31
         : !mayGrow ? ramLimit
             : largeSpace ? 2 ** 32 : 2 ** 31;
-    const memorySize = askedMemory > 2 ** 31 && areaFor(askedMemory) === undefined ? 2 ** 31
-        : askedMemory;
+    const memorySize = !spaced && askedMemory > 2 ** 31 && areaFor(askedMemory) === undefined
+        ? 2 ** 31 : askedMemory;
     const engineArea = areaFor(memorySize);
     const HEAP_BASE = HEAP_START + (engineArea?.inHeap ? engineArea.span : 0);
     /** Where the libraries' space ends: at the engine's range where that lies at its top. */

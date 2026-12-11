@@ -140,6 +140,36 @@ test('a memory of 4 GiB is a 64-bit Windows: a large-address-aware program past 
         assert.equal(await past.run({ timeoutMs: 60_000 }), 7, 'and nothing past 3 GiB');
     });
 
+// The graphics worker reads a program's memory where it lies in the run's memory, so a
+// process whose RAM is a memory of its own draws nothing there (`remote/connect.js`).
+for (const [name, options, top] of /** @type {[string, Record<string, any>, number][]} */ ([
+    ['a 64-bit Windows', {}, 0xfffe0000],
+    ['a 32-bit Windows started with /3GB', { machine: 'x86' }, 0xbfff0000],
+]))
+{
+    test(`on ${name} a large-address-aware program in a bottle of 2 GiB or less runs in a`
+        + ' space: its RAM pages of the run\'s memory, its addresses past 2 GiB as before',
+    { timeout: 120_000 }, async t=>{
+        for (const ram of [2 ** 30, 2 ** 31])
+        {
+            const app = await createApp({ executable: highCommit(true),
+                imagePath: 'C:\\App\\aware.exe', memorySize: ram, ...options });
+            t.after(()=>app.dispose());
+            assert.equal(await app.run({ timeoutMs: 60_000 }), 0x12345678,
+                `the page at 0x90000000 committed, written and read (${ram / MIB} MiB)`);
+            const cpu = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'cpu');
+            assert.equal(cpu?.metrics?.guestMemory?.growing, false,
+                'a space, not a growing memory');
+            await app.dispose();
+        }
+        const past = await createApp({ executable: highCommit(true, top),
+            imagePath: 'C:\\App\\aware.exe', memorySize: 2 ** 30, ...options });
+        t.after(()=>past.dispose());
+        assert.equal(await past.run({ timeoutMs: 60_000 }), 7,
+            `and nothing at 0x${top.toString(16)}, past the space Windows gives it`);
+    });
+}
+
 /**
  * A program that commits `blocks` blocks of 64 MiB anywhere, writes the last byte
  * of each, and exits with the highest block's top in MiB; 7 where one is refused.
@@ -220,8 +250,10 @@ test('the memory asked for is the program\'s RAM, a limit on what it is given, n
             '2176 MiB asked of a machine of 2 GiB: a commit refused');
         await many.dispose();
 
+        // A memory of its own, whose length is what is asked of it below.
         const fits = await createApp({ executable: commitsAnywhere(8),
-            imagePath: 'C:\\App\\fits.exe', memorySize: 2 ** 30, machine: 'amd64' });
+            imagePath: 'C:\\App\\fits.exe', memorySize: 2 ** 30, machine: 'amd64',
+            cpu: { space: false } });
         t.after(()=>fits.dispose());
         const top = await fits.run({ timeoutMs: 120_000 });
         assert.ok(top > 0 && top < 1024, `512 MiB of a machine of 1 GiB given: ends at ${top} MiB`);

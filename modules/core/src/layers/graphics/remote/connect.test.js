@@ -32,7 +32,7 @@ const givenBack = new Set();
  */
 const connectIn = options=>{
     const end = connectGraphicsWorker({ run: testRun.run, sharedMemory: ()=>testRun.ram,
-        framesAt: ()=>testRun.frames, holdPages: ()=>true, ...options });
+        framesAt: ()=>testRun.frames, ramInRun: ()=>true, holdPages: ()=>true, ...options });
     const dispose = end.dispose;
     end.dispose = ()=>{
         dispose();
@@ -469,7 +469,7 @@ test('the guest\'s RAM goes only to a root that lends from it, and a root lends 
     {
         const worker = fakeWorker();
         const end = connectGraphicsWorker({ worker, sharedMemory: ()=>ram, run,
-            framesAt: ()=>frames, holdPages: holds ? ()=>true : undefined });
+            framesAt: ()=>frames, ramInRun: ()=>true, holdPages: holds ? ()=>true : undefined });
         for (const api of /** @type {const} */ (['opengl', 'd3d9']))
         {
             if (!holds)
@@ -491,6 +491,45 @@ test('the guest\'s RAM goes only to a root that lends from it, and a root lends 
     }
 });
 
+test('a RAM that is a memory of its own, not the run\'s, is never lent: its root is refused and'
+    + ' the reason said once', async()=>{
+    // A process whose memory is its own (a growing one): the RAM and its frame table lie
+    // there, and a place the frame table gives is no place of the run's memory.
+    const { run } = await lendingOver(0x50000, 0x10000, 2);
+    const own = new WebAssembly.Memory({ initial: 8, maximum: 8, shared: true });
+    const ram = new Uint8Array(own.buffer);
+    const services = { vertexShaderVersion: { major: 2, minor: 0 },
+        guest: portOver(new Uint8Array(0x10000)), gamma: { applies: ()=>true, set(){} } };
+    for (const pointerSize of /** @type {const} */ ([4, 8]))
+    {
+        const worker = fakeWorker();
+        /** @type {string[]} */
+        const said = [];
+        const end = connectGraphicsWorker({ worker, run, sharedMemory: ()=>ram,
+            framesAt: ()=>0x10000, ramInRun: ()=>false, holdPages: ()=>true, pointerSize,
+            divergence: (api, detail)=>said.push(`${api}: ${detail}`) });
+        try
+        {
+            for (const api of /** @type {const} */ (['opengl', 'd3d8', 'd3d9']))
+            {
+                assert.throws(()=>end.root(api, ()=>({}), services), /lends what its calls/,
+                    `${api} at ${pointerSize * 8} bits`);
+            }
+            for (const root of worker.posted.filter(posted=>posted.type === 'root'))
+            {
+                assert.equal(root.lending, null, `${root.api}: nothing lent from another memory`);
+                assert.equal(root.memory, null, `${root.api}: and the RAM not sent`);
+            }
+            assert.equal(said.filter(line=>/a memory of its own/.test(line)).length, 1,
+                `said once: ${said.join('; ')}`);
+        }
+        finally
+        {
+            end.dispose();
+        }
+    }
+});
+
 test('a root\'s rings and where frames are said taken lie in the run\'s memory, the rings\''
     + ' places sent for the worker to give back', async()=>{
     const worker = fakeWorker();
@@ -498,7 +537,7 @@ test('a root\'s rings and where frames are said taken lie in the run\'s memory, 
     const used = ()=>run.figures().places.small.used + run.figures().places.runBytes;
     const before = used();
     const end = connectGraphicsWorker({ worker, run, sharedMemory: ()=>ram, framesAt: ()=>frames,
-        holdPages: ()=>true });
+        ramInRun: ()=>true, holdPages: ()=>true });
     end.root('d3d9', ()=>({}), { vertexShaderVersion: { major: 2, minor: 0 },
         guest: portOver(new Uint8Array(0x10000)), gamma: { applies: ()=>true, set(){} } });
     const [root] = worker.posted.filter(posted=>posted.type === 'root');
@@ -581,8 +620,8 @@ test('a lending root is told of the guest\'s memory grown by message and marked 
     /** @type {(() => void)[]} */
     const growth = [];
     const end = connectGraphicsWorker({ worker, sharedMemory: ()=>ram, run: over.run,
-        framesAt: ()=>over.frames, memoryGrown: listener=>growth.push(listener),
-        holdPages: ()=>true });
+        framesAt: ()=>over.frames, ramInRun: ()=>true,
+        memoryGrown: listener=>growth.push(listener), holdPages: ()=>true });
     // Open rings would hold the test's thread, whatever an assertion leaves.
     t.after(()=>worker.posted.filter(posted=>posted.type === 'root').forEach(root=>{
         openRingOut(root.rings.calls).close();

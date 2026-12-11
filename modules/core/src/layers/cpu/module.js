@@ -1287,6 +1287,7 @@ export function createCpuModule(){
                 /** @param {number} address */
                 placed: address=>started().placed?.(address) ?? address,
                 framesAt: ()=>started().framesAt?.() ?? -1,
+                ramInRun: ()=>started().ramInRun?.() === true,
                 /**
                  * Makes the guest's memory hold [from, to), which the guest is given:
                  * grown to where it grows; false where it could not.

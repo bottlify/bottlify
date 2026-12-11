@@ -471,6 +471,8 @@ accesses - a stand workload is almost nothing else.
    process with no commit left. `machine-memory.itest.js` rewritten for it: a library with no room
    is one the process's own RAM has no frame left for.
 4. A large-address-aware 32-bit program's space is 4 GiB; the RAM stays the bottle's.
+   Done for a bottle of 2 GiB or less (2026-12-11): such a program runs in a space by
+   default (`memory-growth.itest.js`); one in a larger bottle keeps the growing memory.
 5. A 64-bit process in the same model: its space the 4 GiB window and the far space through one
    table (6.5's fold), its memory the RAM; below 4 GiB the fast memory32 layout stays.
 6. Stacks as runs of contiguous frames (B13), so the stack's proof holds across a frame's edge.

@@ -652,6 +652,11 @@ export function createMemoryModule(){
                  */
                 framesAt: ()=>/** @type {any} */ (cpu).framesAt(),
                 /**
+                 * Whether the RAM lies in the run's memory, as a process in a space has
+                 * it, rather than in a memory of the process's own.
+                 */
+                ramInRun: ()=>live() && /** @type {any} */ (cpu).ramInRun() === true,
+                /**
                  * The dwords of [address, address + length) as an array over the
                  * RAM itself, for a block the engine keeps and the program only
                  * reads -- a clock it moves at every turn: a store through it is
