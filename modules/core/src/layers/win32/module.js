@@ -1207,6 +1207,20 @@ export function createWin32Module(){
 
             /** Where kernel32 put one of its routines that runs in the guest. @param {string} name */
             const kernel32Export = name=>modules.find('kernel32.dll')?.addressOf?.(name) ?? 0;
+            /**
+             * The loader lock (PEB->LoaderLock) and the guest's own routines that take and
+             * leave it; null before kernel32 is placed.
+             *
+             * @returns {import('./kernel32/thread-calls.js').LoaderLock | null}
+             */
+            const loaderLock = ()=>{
+                const address = modules.loaderLock?.() ?? 0;
+                const enter = kernel32Export('EnterCriticalSection');
+                const leave = kernel32Export('LeaveCriticalSection');
+                return address === 0 || enter === 0 || leave === 0
+                    ? null
+                    : { address, enter, leave };
+            };
             /** The C runtime image the program loaded (`CRT_IMAGES`), or null before it has one. */
             const crtImage = ()=>CRT_IMAGES.map(name=>modules.find(name)).find(Boolean) ?? null;
             /** A NUL-terminated string's units before its terminator, 1- or 2-byte units,
@@ -1479,14 +1493,7 @@ export function createWin32Module(){
                     return teb !== 0 && (memory.readU16(teb + blocks.teb.SAME_TEB_FLAGS)
                         & SKIP_THREAD_ATTACH) !== 0 ? [] : modules.threadCalls?.() ?? [];
                 },
-                loaderLock: ()=>{
-                    const address = modules.loaderLock?.() ?? 0;
-                    const enter = kernel32Export('EnterCriticalSection');
-                    const leave = kernel32Export('LeaveCriticalSection');
-                    return address === 0 || enter === 0 || leave === 0
-                        ? null
-                        : { address, enter, leave };
-                },
+                loaderLock,
             });
             /**
              * A thread ending itself, by ExitThread, by FreeLibraryAndExitThread
@@ -7345,6 +7352,31 @@ export function createWin32Module(){
                  * @returns {Promise<number>}
                  */
                 callEntryPoint: image=>callEntryPoint(image),
+
+                /**
+                 * Runs `work` with the loader lock held by `thread`, as Windows' loader
+                 * holds it across a library's load and unload: a thread starting or
+                 * ending meanwhile waits in its walk of the libraries (`thread-calls.js`).
+                 *
+                 * @template T @param {any} thread @param {() => T | Promise<T>} work
+                 * @returns {Promise<T>}
+                 */
+                underLoaderLock: async(thread, work)=>{
+                    const lock = loaderLock();
+                    if (lock === null)
+                    {
+                        return work();
+                    }
+                    await bridge.callGuest({ entry: lock.enter, args: [lock.address], thread });
+                    try
+                    {
+                        return await work();
+                    }
+                    finally
+                    {
+                        await bridge.callGuest({ entry: lock.leave, args: [lock.address], thread });
+                    }
+                },
 
                 /**
                  * The activation contexts as the loader uses them: the process

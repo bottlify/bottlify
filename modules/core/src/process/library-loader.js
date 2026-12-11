@@ -489,10 +489,12 @@ export function createLibraryLoader(deps){
         ];
         if (routines.length > 0)
         {
-            return win32.callEntryPoint({
-                routines, base: held.base, reason: DLL_PROCESS_DETACH, reserved: 0,
-                thread: kernel.currentThread(),
-            }).then(unload);
+            // Detached and unmapped under the loader lock: a thread starting or ending
+            // meanwhile is never told of a library on its way out (`thread-calls.js`).
+            const thread = kernel.currentThread();
+            return win32.underLoaderLock(thread, ()=>win32.callEntryPoint({
+                routines, base: held.base, reason: DLL_PROCESS_DETACH, reserved: 0, thread,
+            }).then(unload));
         }
         return unload();
     };
@@ -680,7 +682,9 @@ export function createLibraryLoader(deps){
             });
             if (wanted !== undefined)
             {
-                return (async()=>{
+                // Mapped, bound and attached under the loader lock: a thread starting
+                // meanwhile is told of the library only once its DllMain has run.
+                return win32.underLoaderLock(asked, async()=>{
                     // Read by offset where it lies, never whole into a host array.
                     const opened = await openImageFile(filesystem, deps.blocks(), wanted, code=>{
                         if (code === 'SHARING_VIOLATION')
@@ -1018,7 +1022,7 @@ export function createLibraryLoader(deps){
                     }
                     events.emit('library-loaded', { name, base });
                     return base;
-                })();
+                });
             }
         }
         // Under a LoadLibraryEx search, the engine's own library is the system
@@ -1042,11 +1046,11 @@ export function createLibraryLoader(deps){
             // DllMain above. Marked first, so a load the entry point itself
             // provokes does not run it twice.
             table.attached = true;
-            return bridge.callGuest({
+            return win32.underLoaderLock(asked, ()=>bridge.callGuest({
                 entry: table.entryPoint,
                 args: [table.base, DLL_PROCESS_ATTACH, 0],
                 thread: asked,
-            }).then(()=>{
+            })).then(()=>{
                 attachOrder.push(table);
                 return table.base;
             });

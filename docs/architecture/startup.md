@@ -57,7 +57,9 @@ The order matters in three places.
   Libraries' `DllMain` and TLS callbacks are the program's code too: a stub at the start of the main
   thread calls them, not the host. Every thread made later begins in a stub of its own that calls
   them with `DLL_THREAD_ATTACH` before its start routine, and with `DLL_THREAD_DETACH` when it
-  ends, under the same loader lock (`kernel32/thread-calls.js`). The process's end and the last
+  ends, under the same loader lock (`kernel32/thread-calls.js`), which `LoadLibrary` and
+  `FreeLibrary` hold across a library's load and unload (`library-loader.js`): a thread is never
+  told of a library half attached or on its way out. The process's end and the last
   `FreeLibrary` tell each image's TLS callbacks `DLL_PROCESS_DETACH` before its `DllMain`
   (`kernel32/dllentry.js`). A static import of a library found nowhere and carried by no Windows
   puts the loader's refusal in that stub's place: ExitProcess with STATUS_DLL_NOT_FOUND, nothing
