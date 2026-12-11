@@ -77,6 +77,11 @@ export function carriedTo(played, options = {}){
             sender.flush();
             after();
         } },
+        // The played side is this thread: what a fence waits for is played here.
+        fence: { value: ()=>{
+            sender.flush();
+            pump();
+        } },
     });
     return {
         /** @type {ReturnType<typeof createSender>} */

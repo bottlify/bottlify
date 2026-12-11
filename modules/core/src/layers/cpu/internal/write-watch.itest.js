@@ -24,6 +24,7 @@ import assert from 'node:assert/strict';
 import { createCorkHost } from './cork-host.js';
 import { createRemoteExecutor } from './executor.js';
 import { createWriteClock } from './write-clock.js';
+import { createPageHolds } from '../../memory/internal/page-holds.js';
 import * as engine from '../../../../../cork/src/index.js';
 import { testAccount, testAccountCalls, testRun } from '../testing.fixture.js';
 
@@ -405,4 +406,71 @@ test('a copy kept by what the watch takes while another executor stores is the m
     {
         await remote.close();
     }
+});
+
+test('a copy kept by what the watch takes stays the memory while what it took is held for a'
+    + ' reader: a store into a held page waits, is made and is taken', { timeout: 300_000 },
+async()=>{
+    const next = random(0x4e1d);
+    const host = createCorkHost({ ...CONFIG, engine });
+    host.onTrap(()=>{});
+    const holds = createPageHolds({
+        close: (address, length)=>host.holdPages(address, length, true) === true,
+        open: (address, length)=>{
+            host.holdPages(address, length, false);
+        },
+        lost: detail=>assert.fail(detail),
+    });
+    host.onHeldPage((/** @type {number} */ address)=>holds.faulted(address));
+    const clock = clockOf(host);
+    let waited = 0;
+    for (let index = 0; index < 24; index++)
+    {
+        const made = program(next);
+        host.writePhysical(CODE, new Uint8Array(made.code));
+        host.writePhysical(DATA, new Uint8Array(PAGES * 4096).map(()=>next(256)));
+        const watch = clock.watch(DATA, PAGES * 4096);
+        const copy = host.readPhysical(DATA, PAGES * 4096).slice();
+        /** The pages the last looks took, held as a lend holds them until read. */
+        const look = ()=>{
+            for (const page of watch.take(DATA, PAGES * 4096))
+            {
+                copy.set(host.readPhysical(page << 12, 4096), (page << 12) - DATA);
+                let read = next(3) === 0;
+                holds.hold(page << 12, 4096, { settled: ()=>read, wait: ()=>{
+                    waited++;
+                    read = true;
+                    return true;
+                } });
+            }
+        };
+        for (let round = 0; round < 3; round++)
+        {
+            for (const reg of REGISTERS)
+            {
+                host.writeReg32(reg, next(1 << 30));
+            }
+            host.writeReg32('ebx', DATA);
+            host.writeReg32('esp', 0x300000);
+            host.writeReg32('eip', CODE);
+            for (let turn = 0; turn < 100_000 && (turn === 0 || !host.halted()); turn++)
+            {
+                host.runSlice(1 + next(2000));
+                assert.equal(host.fault(), null, `program ${index}: no fault`);
+                look();
+                if (turn % 16 === 0)
+                {
+                    await host.cork().translatePending();
+                }
+            }
+        }
+        look();
+        holds.sweep();
+        const now = host.readPhysical(DATA, PAGES * 4096);
+        const stale = changedPages(copy, now);
+        assert.deepEqual(stale, [], `program ${index}: pages of the copy stale: `
+            + made.code.map(b=>b.toString(16)).join(' '));
+    }
+    assert.ok(waited > 0, 'stores waited on held pages');
+    assert.ok(host.cork().diagnostics().modules > 0, 'translated');
 });

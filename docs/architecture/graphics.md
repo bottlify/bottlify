@@ -80,7 +80,8 @@ flowchart TB
   the program's RAM in place (`remote/in-place.js`, made by `playedInPlace`), addressed whole as
   the wire sends an address (a 64-bit process's memory past 4 GiB is its own, not the low
   dword's) and read through the guest memory port at the process's width. It keeps only which
-  pages it was handed, for its write watch (`remote/write-stamps.js`). What it writes during a
+  pages it was handed - lent, or read in place where a call was fenced - for its write watch
+  (`remote/write-stamps.js`). What it writes during a
   call goes nowhere, as the recorded device wrote it and answered the program; what it writes
   outside one (pixels read back) is written in place by the root's `writeBack`. A root made
   without the run's memory to read from - no shared RAM, no frame table, no `holdPages` - is
