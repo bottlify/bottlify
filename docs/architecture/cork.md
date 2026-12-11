@@ -38,7 +38,9 @@ is touched, a clean one let go of with nothing written and filled again, one the
 the program makes writable (`own`) kept as the program's from then on; a fill whose bytes are not
 there yet answers `later`, and the access waits for them once outside the slice; still not there,
 the slice ends and the access is made again at the thread's next (what it waits for may come only
-through this thread's event loop, a block fetched again where the run's keeper is). An
+through this thread's event loop, a block fetched again where the run's keeper is). Made again, it
+is the whole instruction from its start: a fault on any tier leaves every register as the instruction
+found it (a push stores before its stack pointer moves). An
 image of a bundle file is mapped so (`mapFile`): its layout as plain data and where its blocks lie
 in the run's cache go into the process's own range, which every executor reads before it faults, so
 each fills a frame of the image itself, reading the blocks where they lie; the blocks are fetched

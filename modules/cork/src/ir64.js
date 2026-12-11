@@ -732,7 +732,8 @@ export function evaluate64(instruction, state){
             {
                 throw new Unsupported('enter with a nesting level', instruction.eip);
             }
-            const width = size === 2 ? 2 : 8;
+            // Its size is its operand size, not its first immediate's word.
+            const width = prefixes.operand ? 2 : 8;
             push(state.r[5] & maskOf(width), width);
             setRegister(state, 5, width, state.r[4]);
             state.r[4] = BigInt.asUintN(64, state.r[4] - read(operands[0]));

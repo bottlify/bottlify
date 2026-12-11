@@ -784,6 +784,109 @@ for (const bits of [32, 64])
     }
 }
 
+// An access made again at a later slice (`frameLater`) is the instruction made again from
+// its start: one that writes its stack and then finds its frame not back moves no register,
+// however many slices the frame takes. Each runs with its stack in a source's frame that
+// answers `later` for a few turns, on every tier, at both widths.
+{
+    const ebx = [0x44, 0x33, 0x22, 0x11];
+    /**
+     * Name, bytes, how far the stack pointer moves, and the bytes left at the old stack
+     * pointer plus an offset, where any are known.
+     *
+     * @type {Array<[string, number[], number, number, number[]]>}
+     */
+    const stacking32 = [
+        ['push ebx', [0x53], -4, -4, ebx],
+        ['push bx', [0x66, 0x53], -2, -2, ebx.slice(0, 2)],
+        ['push imm32', [0x68, 0x78, 0x56, 0x34, 0x12], -4, -4, [0x78, 0x56, 0x34, 0x12]],
+        ['call', [0xe8, 0, 0, 0, 0], -4, -4, []],
+        ['pushfd', [0x9c], -4, -4, []],
+        ['pushad', [0x60], -32, -16, ebx],
+        ['enter 8, 0', [0xc8, 0x08, 0x00, 0x00], -12, -4, []],
+        ['enter 8, 2', [0xc8, 0x08, 0x00, 0x02], -20, -4, []],
+        ['xadd [esp], ebx', [0x0f, 0xc1, 0x1c, 0x24], 0, 0, ebx],
+    ];
+    /** @type {Array<[string, number[], number, number, number[]]>} */
+    const stacking64 = [
+        ['push rbx', [0x53], -8, -8, [...ebx, 0, 0, 0, 0]],
+        ['push bx', [0x66, 0x53], -2, -2, ebx.slice(0, 2)],
+        ['push imm32', [0x68, 0x78, 0x56, 0x34, 0x12], -8, -8,
+            [0x78, 0x56, 0x34, 0x12, 0, 0, 0, 0]],
+        ['call', [0xe8, 0, 0, 0, 0], -8, -8, []],
+        ['pushfq', [0x9c], -8, -8, []],
+        ['enter 8, 0', [0xc8, 0x08, 0x00, 0x00], -16, -8, []],
+        ['xadd [rsp], ebx', [0x0f, 0xc1, 0x1c, 0x24], 0, 0, ebx],
+    ];
+    for (const bits of [32, 64])
+    {
+        for (const [name, bytes, moved, at, left] of bits === 64 ? stacking64 : stacking32)
+        {
+            for (const tier of ['JavaScript', 'wasm', 'translated'])
+            {
+                test(`${name} into a frame that comes at a later slice is made once:`
+                    + ` ${bits}-bit, ${tier} tier`, async()=>{
+                    const h = spaceHost({ run: await spaceRun(), ...bits === 64
+                        ? { bits: 64, space: SPACE_64 } : {}, cork: {
+                        wasmInterpreter: tier !== 'JavaScript', wasmInterpreterAfter: 0,
+                        hotThreshold: tier === 'translated' ? 1 : 1e9 } });
+                    assert.equal(h.back(0x20000, 0x30000), true, 'the code frame');
+                    const data = bits === 64 ? 0x300050000 : 0x40050000;
+                    const top = data + 0x100;
+                    let turns = 0;
+                    let laters = 0;
+                    const source = {
+                        fill: (/** @type {number} */ frame, /** @type {Uint8Array} */ into)=>{
+                            if (turns < 4)
+                            {
+                                laters++;
+                                return /** @type {const} */ ('later');
+                            }
+                            into.fill(0);
+                            return true;
+                        },
+                        writable: ()=>true,
+                        wait: ()=>true,
+                    };
+                    assert.equal(h.source(data, data + 0x10000, source), true);
+                    const wide = [...new Uint8Array(new BigUint64Array([BigInt(top)]).buffer)];
+                    // mov rsp/esp, top; mov ebx, 0x11223344; mov ebp, esp (a frame for enter's
+                    // nesting); <instruction>; mov ecx, 0x40; L: dec ecx; jnz L; hlt
+                    const program = [...bits === 64 ? [0x48, 0xbc, ...wide]
+                        : [0xbc, ...wide.slice(0, 4)], 0xbb, ...ebx, 0x89, 0xe5, ...bytes,
+                    0xb9, 0x40, 0, 0, 0, 0xff, 0xc9, 0x75, 0xfc, 0xf4];
+                    h.writePhysical(0x20000, Uint8Array.from(program));
+                    if (bits === 64)
+                    {
+                        h.writeReg64('rip', 0x20000n);
+                    }
+                    else
+                    {
+                        h.writeReg32('eip', 0x20000);
+                    }
+                    for (; turns < 100 && !h.halted(); turns++)
+                    {
+                        h.runSlice(1000);
+                        await h.cork().translatePending();
+                        await new Promise(resolve=>setImmediate(resolve));
+                    }
+                    assert.ok(laters > 0, 'the frame answered later');
+                    assert.equal(h.fault(), null, 'no fault reached the program');
+                    assert.equal(h.halted(), true, 'the program went on to its end');
+                    const sp = bits === 64 ? Number(h.readReg64('rsp'))
+                        : h.readReg32('esp') >>> 0;
+                    assert.equal(sp - top, moved, 'the stack pointer moved once');
+                    if (left.length > 0)
+                    {
+                        assert.deepEqual([...h.readPhysical(top + at, left.length)], left,
+                            'what it left on the stack');
+                    }
+                });
+            }
+        }
+    }
+}
+
 // A program's word about its memory goes to the space's frames, whole frames only: a
 // discard reads zeros after, an offer taken back keeps its bytes, a frame's other pages
 // keep theirs.

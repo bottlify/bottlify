@@ -311,6 +311,63 @@ test('pushf/popf, lahf/sahf, the flag instructions, enter/leave, pushad/popad', 
     assert.deepEqual([m.state.reg[0], m.state.reg[3], m.state.reg[4]], [1, 2, 0xf000]);
 });
 
+// A fault is precise: an instruction whose access faults - its first or a later one, a
+// frame not back or a page closed - leaves every register as it found them, so the host
+// may make it again from its start or hand the program its context.
+test('an access that faults leaves the registers as the instruction found them', ()=>{
+    /**
+     * Name, bytes, the registers it starts with, the range whose accesses fault, and
+     * whether only stores fault there.
+     *
+     * @type {Array<[string, number[], Record<number, number>, [number, number], boolean]>}
+     */
+    const cases = [
+        ['push ebx', [0x53], { 4: 0xf000 }, [0, 0xf000], false],
+        ['push bx', [0x66, 0x53], { 4: 0xf000 }, [0, 0xf000], false],
+        ['pushfd', [0x9c], { 4: 0xf000 }, [0, 0xf000], false],
+        ['call', [0xe8, 0, 0, 0, 0], { 4: 0xf000 }, [0, 0xf000], false],
+        ['push dword [ebx]', [0xff, 0x33], { 3: 0x2000, 4: 0xf000 }, [0, 0xf000], false],
+        ['pushad, its fifth store', [0x60], { 4: 0xf000 }, [0, 0xeff0], false],
+        ['popad, its fifth load', [0x61], { 4: 0xeff0 }, [0xf000, 0x10000], false],
+        ['enter 8, 2, its last store', [0xc8, 0x08, 0x00, 0x02], { 4: 0xf000, 5: 0xf100 },
+            [0, 0xeff8], false],
+        ['leave', [0xc9], { 4: 0xe000, 5: 0xf000 }, [0xf000, 0x10000], false],
+        ['xadd [ebx], ecx', [0x0f, 0xc1, 0x0b], { 1: 5, 3: 0x2000 }, [0x2000, 0x2004], true],
+    ];
+    for (const [name, bytes, registers, [from, to], storesOnly] of cases)
+    {
+        const m = machine();
+        m.ram.set(bytes, 0x1000);
+        for (const [index, value] of Object.entries(registers))
+        {
+            m.state.reg[Number(index)] = value;
+        }
+        const { read, write } = m.state.memory;
+        const closed = (/** @type {number} */ address, /** @type {number} */ size)=>{
+            if (address < to && address + size > from)
+            {
+                throw new Fault(14, 0x1000);
+            }
+        };
+        m.state.memory.read = (address, size)=>{
+            if (!storesOnly)
+            {
+                closed(address, size);
+            }
+            return read(address, size);
+        };
+        m.state.memory.write = (address, size, value)=>{
+            closed(address, size);
+            write(address, size, value);
+        };
+        const before = [...m.state.reg, m.state.eflags];
+        const decoded = decode(address=>m.ram[address], 0x1000);
+        assert.ok(!('refused' in decoded));
+        assert.throws(()=>evaluate(decoded, m.state), Fault, `${name} faults`);
+        assert.deepEqual([...m.state.reg, m.state.eflags], before, `${name} moved no register`);
+    }
+});
+
 test('the memory-only SSE forms and movnti have a model', ()=>{
     // cvttss2si eax, dword [0x2000] with 42.5 there: the source is memory, so
     // the xmm test alone would miss it and the model would refuse it.

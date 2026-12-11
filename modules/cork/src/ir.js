@@ -346,9 +346,11 @@ export function evaluate(instruction, state){
     const setFlags = (flags, written = instruction.flagsWritten & ~instruction.flagsUndefined)=>{
         state.eflags = (state.eflags & ~written | flags & written) >>> 0;
     };
+    /** Stores `value` below esp, then moves it: a store that faults moves nothing. */
     const push = (/** @type {number} */ value, width = size)=>{
-        state.reg[4] = (state.reg[4] - width) >>> 0;
-        state.memory.write(state.reg[4], width, value & MASK[width]);
+        const at = (state.reg[4] - width) >>> 0;
+        state.memory.write(at, width, value & MASK[width]);
+        state.reg[4] = at;
     };
     const pop = (width = size)=>{
         const value = state.memory.read(state.reg[4], width);
@@ -447,8 +449,17 @@ export function evaluate(instruction, state){
                     ? { ...operands[0], base: -1, index: -1, disp: address(operands[0]) | 0,
                         segment: 3, addressSize: /** @type {32} */ (32) }
                     : operands[0];
-                write(operands[1], a);
-                write(destination, result);
+                // The memory side first: a store that faults adds nothing.
+                if (destination.kind === 'mem')
+                {
+                    write(destination, result);
+                    write(operands[1], a);
+                }
+                else
+                {
+                    write(operands[1], a);
+                    write(destination, result);
+                }
                 setFlags(flags);
                 return;
             }
@@ -618,24 +629,35 @@ export function evaluate(instruction, state){
         }
         case 'pushad':
         {
+            // Every store before esp moves: one that faults leaves the registers.
             const esp = state.reg[4];
             for (let index = 0; index < 8; index++)
             {
-                push(index === 4 ? esp : state.reg[index], size);
+                state.memory.write((esp - (index + 1) * size) >>> 0, size,
+                    (index === 4 ? esp : state.reg[index]) & MASK[size]);
             }
+            state.reg[4] = (esp - 8 * size) >>> 0;
             return;
         }
         case 'popad':
         {
+            // Every load before a register changes: one that faults leaves them all.
+            const esp = state.reg[4];
+            /** @type {number[]} */
+            const values = [];
             for (let index = 7; index >= 0; index--)
             {
-                const value = pop(size);
+                values[index] = state.memory.read((esp + (7 - index) * size) >>> 0, size);
+            }
+            for (let index = 0; index < 8; index++)
+            {
                 if (index !== 4)
                 {
                     state.reg[index] = size === 2
-                        ? (state.reg[index] & 0xffff0000 | value) >>> 0 : value;
+                        ? (state.reg[index] & 0xffff0000 | values[index]) >>> 0 : values[index];
                 }
             }
+            state.reg[4] = (esp + 8 * size) >>> 0;
             return;
         }
         case 'pushf':
@@ -693,15 +715,19 @@ export function evaluate(instruction, state){
         case 'leave':
             // A 16-bit leave moves SP (clearing the upper half) and pops BP;
             // the default moves ESP and pops EBP.
+            // The load first: one that faults leaves esp as it was.
             if (size === 2)
             {
-                state.reg[4] = (state.reg[4] & 0xffff0000 | state.reg[5] & 0xffff) >>> 0;
-                state.reg[5] = (state.reg[5] & 0xffff0000 | pop(2)) >>> 0;
+                const at = (state.reg[4] & 0xffff0000 | state.reg[5] & 0xffff) >>> 0;
+                const value = state.memory.read(at, 2);
+                state.reg[4] = (at + 2) >>> 0;
+                state.reg[5] = (state.reg[5] & 0xffff0000 | value) >>> 0;
             }
             else
             {
-                state.reg[4] = state.reg[5];
-                state.reg[5] = pop(4);
+                const value = state.memory.read(state.reg[5], 4);
+                state.reg[4] = (state.reg[5] + 4) >>> 0;
+                state.reg[5] = value;
             }
             return;
         case 'enter':
@@ -709,23 +735,30 @@ export function evaluate(instruction, state){
             // The SDM's ENTER: a nesting level past zero copies the frame
             // pointers of the enclosing levels from the old frame, then pushes
             // the new frame's own.
+            // Every access before esp and ebp move: one that faults leaves both.
             const frame = /** @type {number} */ (operands[0].value);
             const level = /** @type {number} */ (operands[1].value) & 31;
             const width = instruction.prefixes.operand ? 2 : 4;
-            push(state.reg[5], width);
-            const frameTemp = state.reg[4];
+            let sp = state.reg[4];
+            let bp = state.reg[5];
+            const stack = (/** @type {number} */ value)=>{
+                sp = (sp - width) >>> 0;
+                state.memory.write(sp, width, value & MASK[width]);
+            };
+            stack(bp);
+            const frameTemp = sp;
             for (let i = 1; i < level; i++)
             {
-                state.reg[5] = (state.reg[5] - width) >>> 0;
-                push(state.memory.read(state.reg[5], width), width);
+                bp = (bp - width) >>> 0;
+                stack(state.memory.read(bp, width));
             }
             if (level > 0)
             {
-                push(frameTemp, width);
+                stack(frameTemp);
             }
             state.reg[5] = width === 2
                 ? (state.reg[5] & 0xffff0000 | frameTemp & 0xffff) >>> 0 : frameTemp;
-            state.reg[4] = (state.reg[4] - frame) >>> 0;
+            state.reg[4] = (sp - frame) >>> 0;
             return;
         }
         case 'loop': case 'loope': case 'loopne': case 'jecxz':
