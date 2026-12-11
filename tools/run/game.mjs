@@ -1395,7 +1395,8 @@ function describe(result, context, calls, symbols){
     say(holds ? `  page holds: ${holds.waited} stores waited, ${holds.waitedMs.toFixed(1)} ms`
         + ` in all, ${holds.maxWaitMs.toFixed(1)} ms at most, ${holds.timedOut} past their limit,`
         + ` ${holds.refused} holds refused, ${(holds.held / 1048576).toFixed(1)} MB held so far,`
-        + ` ${(holds.holding / 1024).toFixed(0)} KB now` : '  page holds: not measured');
+        + ` ${(holds.holding / 1024).toFixed(0)} KB now in ${holds.holds} holds,`
+        + ` ${holds.passed} of them passed by the reader unread` : '  page holds: not measured');
     say('');
 
     if (result.cork)
