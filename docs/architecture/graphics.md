@@ -68,7 +68,10 @@ flowchart TB
   the same ranges, walking one list in the order the draws read them. A range that could not be
   lent goes in the record as read in place (`READ_IN_PLACE`), the call fenced. A hold
   (`holdPages`, `memory/internal/page-holds.js`) is over once its lend is settled
-  (`lender.settled`, one load); a store of the program's into a held page before that - its own
+  (`lender.settled`, one load), whatever holds made before it still wait - a lend the worker
+  never reads keeps only its own pages closed - and a page opens when no hold left covers it; the
+  holds are found by the pages they cover, so a store's look costs its pages, not the holds
+  outstanding. A store of the program's into a held page before that - its own
   data beside the range included - on any executor, or a host write over one, claims the lend
   first, and a claim that waits more than 10 s on a read is a loss. Such a wait answers what its
   thread is asked meanwhile, as every blocking Cellar wait does: on the thread that holds the run

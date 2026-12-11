@@ -4083,9 +4083,9 @@ export function createCorkHost(config){
         /**
          * An access another executor of the process found held, waited out here.
          *
-         * @param {number} address
+         * @param {number} address  whole, as `reopened` has it: a far one lies past 4 GiB
          */
-        offerHeldPage: address=>heldPageHandler?.(address >>> 0) === true,
+        offerHeldPage: address=>heldPageHandler?.(address) === true,
         /**
          * Where a guest address's byte lies in `ramView`: its frame's place
          * (`roadmap/mmu.md`). A span is in one place only within a frame.

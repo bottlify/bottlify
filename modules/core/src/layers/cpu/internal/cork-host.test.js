@@ -2058,6 +2058,20 @@ for (const translated of [false, true])
     });
 }
 
+test('an access another executor found held is offered to the holder at its whole address:'
+    + ' a 64-bit one past 4 GiB is not its low dword', ()=>{
+    const machine = host({ bits: 64, memorySize: 16 << 20 });
+    /** @type {number[]} */
+    const offered = [];
+    machine.onHeldPage((/** @type {number} */ address)=>{
+        offered.push(address);
+        return true;
+    });
+    assert.equal(machine.offerHeldPage(0x7ff600005010), true);
+    assert.equal(machine.offerHeldPage(0x80001000), true);
+    assert.deepEqual(offered, [0x7ff600005010, 0x80001000]);
+});
+
 for (const bits of [32, 64])
 {
     for (const translated of [false, true])

@@ -14,6 +14,7 @@
 
 import { wholeAddress } from '../../../system/address.js';
 import { writeMade } from '../../../system/port.js';
+import { PageIndex } from '../../../system/page-index.js';
 import { createWriteStamps } from './write-stamps.js';
 
 /**
@@ -28,8 +29,12 @@ import { createWriteStamps } from './write-stamps.js';
  */
 export function createInPlace({ spanAt, forward, begin, done }){
     const stamps = createWriteStamps();
-    /** Lends made ahead of the call that reads them, not begun, by the pages they reach. */
-    const waiting = createPageIndex();
+    /**
+     * Lends made ahead of the call that reads them, not begun, by the pages they reach.
+     *
+     * @type {PageIndex<Range & { slot: number }>}
+     */
+    const waiting = new PageIndex();
     /**
      * The same, by address and length: a lend made again supersedes the one before it.
      *
@@ -48,9 +53,10 @@ export function createInPlace({ spanAt, forward, begin, done }){
      * @type {{ address: number, bytes: Uint8Array }[]}
      */
     let lent = [];
-    const lentAt = createPageIndex();
-    /** Ranges the call being played reads in place, not lent. */
-    const unlent = createPageIndex();
+    /** `lent` by the pages each reaches, its `order` where it is there. @type {PageIndex<Range>} */
+    const lentAt = new PageIndex();
+    /** Ranges the call being played reads in place, not lent. @type {PageIndex<Range>} */
+    const unlent = new PageIndex();
     /** Whether a call is being played: what it writes, the recorded one wrote too. */
     let playing = false;
 
@@ -70,8 +76,7 @@ export function createInPlace({ spanAt, forward, begin, done }){
      * @param {number} address @param {number} length
      */
     const beginOver = (address, length)=>{
-        const reached = /** @type {(Range & { slot: number })[]} */ (waiting.overlapping(address,
-            length)).sort((a, b)=>a.order - b.order);
+        const reached = waiting.overlapping(address, length).sort((a, b)=>a.order - b.order);
         for (const one of reached)
         {
             waiting.remove(one);
@@ -312,90 +317,3 @@ const PAGE = 4096;
 
 /** @typedef {{ address: number, length: number, order: number }} Range */
 
-/**
- * Ranges found by the pages they reach: what overlaps a range is looked up a page
- * at a time, never by a walk over every range held. A read costs its pages, not
- * the lends outstanding.
- */
-function createPageIndex(){
-    /** @type {Map<number, Set<Range>>} */
-    const pages = new Map();
-    let size = 0;
-    /**
-     * @param {number} address @param {number} length @param {(page: number) => void} visit
-     */
-    const each = (address, length, visit)=>{
-        const last = Math.floor((address + length - 1) / PAGE);
-        for (let page = Math.floor(address / PAGE); page <= last; page++)
-        {
-            visit(page);
-        }
-    };
-    return {
-        get size(){
-            return size;
-        },
-        /** @param {Range} range */
-        add(range){
-            size++;
-            each(range.address, range.length, page=>{
-                const held = pages.get(page);
-                if (held)
-                {
-                    held.add(range);
-                }
-                else
-                {
-                    pages.set(page, new Set([range]));
-                }
-            });
-        },
-        /** @param {Range} range */
-        remove(range){
-            size--;
-            each(range.address, range.length, page=>{
-                const held = pages.get(page);
-                held?.delete(range);
-                if (held?.size === 0)
-                {
-                    pages.delete(page);
-                }
-            });
-        },
-        /**
-         * The ranges `[address, address + length)` overlaps, each once.
-         *
-         * @param {number} address @param {number} length
-         * @returns {Range[]}
-         */
-        overlapping(address, length){
-            if (size === 0)
-            {
-                return [];
-            }
-            const first = Math.floor(address / PAGE);
-            if (first === Math.floor((address + length - 1) / PAGE))
-            {
-                // One page: each range is in its set once.
-                return [...pages.get(first) ?? []].filter(range=>address < range.address
-                    + range.length && address + length > range.address);
-            }
-            /** @type {Set<Range>} */
-            const found = new Set();
-            each(address, length, page=>{
-                for (const range of pages.get(page) ?? [])
-                {
-                    if (address < range.address + range.length && address + length > range.address)
-                    {
-                        found.add(range);
-                    }
-                }
-            });
-            return [...found];
-        },
-        clear(){
-            pages.clear();
-            size = 0;
-        },
-    };
-}
