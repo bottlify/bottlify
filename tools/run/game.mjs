@@ -1033,6 +1033,11 @@ function describeCork(cork, say){
             + ` ${o.warmed} raised ahead; ${hits} hits, ${misses} misses, ${refused} refused for`
             + ` room, ${unreadable} unreadable${brokenBy ? `, broken by ${brokenBy}` : ''};`
             + ` this run emitted ${mb(cork.moduleBytes ?? 0)} MB of modules`);
+        const shared = cork.store.sharing;
+        say(shared ? `    store sharing: ${shared.putAgain} keys put again,`
+            + ` ${shared.missedInFlight} misses of a put on its way,`
+            + ` ${shared.missedThenPut} keys missed then put,`
+            + ` ${shared.missedNeverPut} missed and never put` : '    store sharing: not measured');
     }
     if (cork.staleRegions)
     {

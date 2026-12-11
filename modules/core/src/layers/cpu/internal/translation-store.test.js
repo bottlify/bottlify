@@ -42,6 +42,24 @@ test('a record put is read back, at once and later; another key misses', async()
     run.close();
 });
 
+test('the store says whether its translators share: a key put again, a miss of a put on its way,'
+    + ' keys missed then put and missed for good', async()=>{
+    const run = await runOn(fakeOpfs().root);
+    const store = createCacheTranslationStore(run, 'game');
+    await store.put('twice', SMALL.slice());
+    await store.put('twice', SMALL.slice());
+    assert.equal(store.getNow('later'), null);
+    await store.put('later', SMALL.slice());
+    assert.equal(store.getNow('never'), null);
+    const coming = store.put('coming', LARGE.slice());
+    assert.equal(store.getNow('coming'), null, 'asked before the put was kept');
+    await coming;
+    assert.deepEqual(store.stats().sharing, { putAgain: 1, missedInFlight: 1, missedThenPut: 2,
+        missedNeverPut: 1 });
+    await store.close();
+    run.close();
+});
+
 test('a run that translates, saves and ends leaves its records to the next run on the same store',
     async()=>{
         const opfs = fakeOpfs();

@@ -37,10 +37,18 @@ import { forgetLater } from '../../cache/store.js';
  * where a call failed (`brokenBy`); `persistent`, whether what it keeps is the
  * next run's.
  *
+ * `sharing` says whether the run's translators share what they put: keys put again
+ * (a region translated twice), misses of a key whose put was on its way (asked
+ * before it was kept), and keys missed then put (translated by the one that missed,
+ * or by another after it) against those missed and never put; null in a build
+ * without diagnostics.
+ *
  * @typedef {{ records: number, bytes: number, hotBytes: number, hits: number,
  *     misses: number, puts: number, refused: number, unreadable: number,
  *     persistent: boolean, broken: boolean, brokenBy: string | null,
- *     opened: { records: number } }} StoreStats
+ *     opened: { records: number },
+ *     sharing: { putAgain: number, missedInFlight: number, missedThenPut: number,
+ *         missedNeverPut: number } | null }} StoreStats
  */
 /**
  * @typedef {TranslationStore & {
@@ -189,6 +197,20 @@ export function createCacheTranslationStore(home, name){
     /** @param {string} recordName */
     const bodyOf = recordName=>`${prefix}${recordName}`;
     const counts = { hits: 0, misses: 0, puts: 0, refused: 0, unreadable: 0 };
+    /** Each key put or missed: how often put, whether kept yet, whether missed (`sharing`).
+     * @type {Map<string, { puts: number, kept: boolean, missed: boolean }> | null} */
+    const traced = import.meta.BOTTLIFY_DIAGNOSTICS !== false ? new Map() : null;
+    const sharing = { putAgain: 0, missedInFlight: 0 };
+    /** @param {string} key */
+    const traceOf = key=>{
+        let one = traced?.get(key);
+        if (traced && one === undefined)
+        {
+            one = { puts: 0, kept: false, missed: false };
+            traced.set(key, one);
+        }
+        return one;
+    };
     let brokenBy = /** @type {string | null} */ (null);
     let closing = false;
     /**
@@ -372,6 +394,12 @@ export function createCacheTranslationStore(home, name){
             if (got === undefined)
             {
                 counts.misses++;
+                const one = traceOf(key);
+                if (one)
+                {
+                    sharing.missedInFlight += one.puts > 0 && !one.kept ? 1 : 0;
+                    one.missed = true;
+                }
                 return null;
             }
             if (got === UNREAD)
@@ -442,9 +470,20 @@ export function createCacheTranslationStore(home, name){
             {
                 return Promise.resolve();
             }
+            const one = traceOf(key);
+            if (one)
+            {
+                sharing.putAgain += one.puts > 0 ? 1 : 0;
+                one.puts++;
+                one.kept = false;
+            }
             // Framed straight into the body the cache reserves for it.
             return track(framing(bytes).then(framed=>{
                 keepWith(fileNameOf(key), framed.length, framed.write);
+                if (one)
+                {
+                    one.kept = true;
+                }
             }, e=>breakOn('a put', e)).catch(e=>breakOn('a put', e)));
         },
         /**
@@ -484,9 +523,17 @@ export function createCacheTranslationStore(home, name){
         /** What it holds and counted. @returns {StoreStats} */
         stats(){
             const held = home.under(prefix);
+            let missedThenPut = 0;
+            let missedNeverPut = 0;
+            for (const one of traced?.values() ?? [])
+            {
+                missedThenPut += one.missed && one.puts > 0 ? 1 : 0;
+                missedNeverPut += one.missed && one.puts === 0 ? 1 : 0;
+            }
             return { records: names.size, bytes: held.bytes, hotBytes: held.hotBytes, ...counts,
                 persistent: home.persistent, broken: brokenBy !== null, brokenBy,
-                opened: { ...opened } };
+                opened: { ...opened },
+                sharing: traced ? { ...sharing, missedThenPut, missedNeverPut } : null };
         },
         /**
          * Takes in a seed's records this store does not hold, before any lookup
