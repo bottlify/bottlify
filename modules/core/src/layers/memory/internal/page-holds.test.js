@@ -16,7 +16,7 @@ test('a store that waits on a held page is counted with how long it waited, and 
     const holds = createPageHolds({ close: ()=>closable, open: ()=>{},
         lost: detail=>void lost.push(detail) });
     assert.deepEqual(holds.figures(), { held: 0, waited: 0, waitedMs: 0, maxWaitMs: 0,
-        timedOut: 0, refused: 0, holding: 0, holds: 0, passed: 0 });
+        timedOut: 0, refused: 0, holding: 0, holds: 0, passed: 0, waitedBy: {} });
     let read = false;
     assert.equal(holds.hold(0x1000, 0x2000, { settled: ()=>read, wait: ()=>{
         // The reader takes a while, then is done.

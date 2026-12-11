@@ -28,6 +28,7 @@
  * @property {() => boolean} settled  whether the played side has read what is held
  * @property {() => boolean} wait     the held bytes made safe to write over: false
  *     when a read under way did not end in time
+ * @property {string} [kind]  what was lent (`transport.lent`'s kind), for the waits' count
  */
 
 /**
@@ -39,15 +40,15 @@
  * @returns {Locker}
  *
  * @typedef {Object} Locker
- * @property {(address: number, length: number) => { address: number, length: number,
- *     slot: number }[]} lendWhole
+ * @property {(address: number, length: number, kind?: string) => { address: number,
+ *     length: number, slot: number }[]} lendWhole
  *     the range lent as it lies, a lend each run of frames that lie together
  *     (`Lender.pieces`), the pages each lies on held; a piece missing where it cannot
  *     be lent or held, which the caller's call is fenced for
  */
 export function createLocker({ lender, pages }){
-    /** @param {number} address @param {number} length */
-    const lendOne = (address, length)=>{
+    /** @param {number} address @param {number} length @param {string | undefined} kind */
+    const lendOne = (address, length, kind)=>{
         const first = Math.floor(address / 4096) * 4096;
         const end = Math.ceil((address + length) / 4096) * 4096;
         let slot = -1;
@@ -55,6 +56,7 @@ export function createLocker({ lender, pages }){
         const until = {
             settled: ()=>slot < 0 || lender.settled(slot),
             wait: ()=>slot < 0 || lender.claim(address, length),
+            ...kind === undefined ? {} : { kind },
         };
         // Held first: a lend is never left unsent, which would hold the stash after it.
         if (!pages.hold(first, end - first, until))
@@ -65,7 +67,7 @@ export function createLocker({ lender, pages }){
         return slot < 0 ? null : { address, length, slot };
     };
     return {
-        lendWhole(address, length){
+        lendWhole(address, length, kind){
             /** @type {{ address: number, length: number, slot: number }[]} */
             const lent = [];
             if (length <= 0)
@@ -75,7 +77,7 @@ export function createLocker({ lender, pages }){
             const pieces = lender.pieces(address, length);
             for (let at = 0; at < pieces.length; at += 2)
             {
-                const one = lendOne(pieces[at], pieces[at + 1]);
+                const one = lendOne(pieces[at], pieces[at + 1], kind);
                 if (one)
                 {
                     lent.push(one);

@@ -123,7 +123,8 @@ let storeRelay = null;
  * up to each of `ANSWER_BOUNDS_US` and past the last: how long a look before a
  * sleep (`lookFor`) would have caught how many of them.
  */
-const spent = { startedAt: 0, slicesMs: 0, answerWaitMs: 0, idleMs: 0, slices: 0, traps: 0,
+const spent = { startedAt: 0, slicesMs: 0, answerWaitMs: 0, heldWaitMs: 0, faultWaitMs: 0,
+    held: 0, idleMs: 0, slices: 0, traps: 0,
     faults: 0, yieldMs: 0, feedMs: 0, asyncWaits: 0, inChainYieldMs: 0,
     ends: { halted: 0, stopped: 0, faulted: 0, released: 0, turned: 0, chained: 0 },
     answerWaits: new Array(ANSWER_BOUNDS_US.length + 1).fill(0), answerBoundsUs: ANSWER_BOUNDS_US };
@@ -268,13 +269,18 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     host.onHeldPage((/** @type {number} */ address)=>{
         const asked = performance.now();
         const flags = link.ask('executor', 'held', [address]);
-        noteWaited(performance.now() - asked);
+        const ms = performance.now() - asked;
+        noteWaited(ms);
+        spent.heldWaitMs += ms;
+        spent.held++;
         return (flags & Said.CLAIMED) !== 0;
     });
     host.onFault((/** @type {any} */ fault)=>{
         const asked = performance.now();
         const flags = link.ask('executor', 'fault', [fault]);
-        noteWaited(performance.now() - asked);
+        const ms = performance.now() - asked;
+        noteWaited(ms);
+        spent.faultWaitMs += ms;
         spent.faults++;
         return (flags & Said.CLAIMED) !== 0;
     });

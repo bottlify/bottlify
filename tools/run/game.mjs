@@ -1229,6 +1229,13 @@ function describe(result, context, calls, symbols){
                 + ` answer waits ${seconds(spent.answerWaitMs)} (${spent.traps} traps), idle`
                 + ` ${seconds(spent.idleMs)}; retired ${(one.retired / 1e9).toFixed(1)} G,`
                 + ` ${rate(one.retired, computing)} computing`);
+            // The answer waits by cause, and the translating its slices did themselves:
+            // what is left of `computing` is the translated code and the interpreter.
+            const translating = one.cork?.translateMs ?? null;
+            say(`      waits: held pages ${spent.heldWaitMs === undefined ? 'not measured'
+                : `${seconds(spent.heldWaitMs)} (${spent.held})`}, faults ${spent.faultWaitMs
+                === undefined ? 'not measured' : seconds(spent.faultWaitMs)}; translating in its`
+                + ` slices ${translating === null ? 'not measured' : seconds(translating)}`);
             if (from.length > 0)
             {
                 say(`      interpreted from: ${from.join(', ')}`);
@@ -1396,7 +1403,10 @@ function describe(result, context, calls, symbols){
         + ` in all, ${holds.maxWaitMs.toFixed(1)} ms at most, ${holds.timedOut} past their limit,`
         + ` ${holds.refused} holds refused, ${(holds.held / 1048576).toFixed(1)} MB held so far,`
         + ` ${(holds.holding / 1024).toFixed(0)} KB now in ${holds.holds} holds,`
-        + ` ${holds.passed} of them passed by the reader unread` : '  page holds: not measured');
+        + ` ${holds.passed} of them passed by the reader unread; waits by what was lent: ${
+            Object.entries(holds.waitedBy ?? {}).sort((a, b)=>b[1].ms - a[1].ms).map(([kind,
+                by])=>`${kind} ${by.waited} (${by.ms.toFixed(0)} ms)`).join(', ') || 'none'}`
+        : '  page holds: not measured');
     say('');
 
     if (result.cork)

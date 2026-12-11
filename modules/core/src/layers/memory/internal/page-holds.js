@@ -33,6 +33,7 @@ import { PageIndex } from '../../../system/page-index.js';
  * @typedef {Object} HoldUntil
  * @property {() => boolean} settled  whether the reader is done
  * @property {() => boolean} wait  waits for it: false when it did not finish in time
+ * @property {string} [kind]  what the reader was handed, for the waits' count by kind
  */
 
 /**
@@ -63,6 +64,8 @@ export function createPageHolds({ close, open, lost }){
      * could not be closed).
      */
     const figures = { held: 0, waited: 0, waitedMs: 0, maxWaitMs: 0, timedOut: 0, refused: 0 };
+    /** The stores that waited and their milliseconds, by what the hold lent. @type {Record<string, { waited: number, ms: number }>} */
+    const waitedBy = {};
 
     /** The hold gone, and its pages no other hold covers opened. @param {Hold} hold */
     const letGo = hold=>{
@@ -168,6 +171,9 @@ export function createPageHolds({ close, open, lost }){
                 const ms = performance.now() - started;
                 figures.waitedMs += ms;
                 figures.maxWaitMs = Math.max(figures.maxWaitMs, ms);
+                const by = waitedBy[hold.until.kind ?? 'other'] ??= { waited: 0, ms: 0 };
+                by.waited++;
+                by.ms += ms;
                 if (!done)
                 {
                     figures.timedOut++;
@@ -289,6 +295,6 @@ export function createPageHolds({ close, open, lost }){
          * waits and refusals so far.
          */
         figures: ()=>({ ...figures, holding: held.pages * 4096, holds: held.size,
-            passed: passed.size }),
+            passed: passed.size, waitedBy: structuredClone(waitedBy) }),
     };
 }

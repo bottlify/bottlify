@@ -520,7 +520,7 @@ export function createRecording(options){
         let whole = true;
         for (const range of ranges)
         {
-            const pieces = locker.lendWhole(range.address, range.bytes.length);
+            const pieces = locker.lendWhole(range.address, range.bytes.length, kind);
             let lent = 0;
             for (const one of pieces)
             {
