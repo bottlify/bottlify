@@ -349,15 +349,18 @@ test('every module let go is told to the host by its bytes (`letGo`), none twice
 
 /**
  * A program that calls a few functions once, as a load does, then runs a loop
- * over another, the loop run again and again for `frames` of the clock as a
- * level's frames are: under `coldMs` the modules the loop never enters are
- * let go, those it enters stay, and the program leaves what it leaves without.
+ * over another, the loop run again and again for `frames` as a level's frames
+ * are, each 120 000 instructions (0.12 ms of the runtime's work) and 10 ms of the
+ * clock: under `coldMs` the modules the loop never enters are let go, those it
+ * enters stay, and the program leaves what it leaves without.
  *
- * @param {Record<string, unknown>} config @param {number} frames  each 10 ms of the runtime's clock
+ * @param {Record<string, unknown>} config @param {number} frames
  * @param {number} [budget]  a slice's: one past the loop's whole run leaves no slice ending in
  *     the callee, so the runtime's loop never enters it, only the loop's tail calls do
+ * @param {number} [idleMs]  then the clock moved on so far with nothing run, the
+ *     translator's turn given, and one frame more
  */
-async function loadThenLoop(config, frames, budget = 200){
+async function loadThenLoop(config, frames, budget = 200, idleMs = 0){
     let clock = 0;
     const DRIVER = 0x2000;
     const LOOP = 0x2800;
@@ -383,8 +386,8 @@ async function loadThenLoop(config, frames, budget = 200){
         }
         load.push(0xf4);
         m.write(DRIVER, load);
-        // mov ecx, 200; L: call loopee; dec ecx; jnz L; hlt
-        const code = [0xb9, ...le32(200)];
+        // mov ecx, 20000; L: call loopee; dec ecx; jnz L; hlt
+        const code = [0xb9, ...le32(20_000)];
         const head = code.length;
         code.push(...call(LOOP + head, loopee));
         code.push(0x49, 0x0f, 0x85, ...le32(head - (code.length + 7)), 0xf4);
@@ -396,13 +399,22 @@ async function loadThenLoop(config, frames, budget = 200){
         }
         m.setReg(4, 0x80000);
         await runToHalt(m, DRIVER, { held: [], budget: 200 });
-        for (let frame = 0; frame < frames; frame++)
-        {
+        const frame = async()=>{
             m.setReg(4, 0x80000);
             await runToHalt(m, LOOP, { held: [], budget });
             clock += 10;
             // The translator's turn a frame's end gives it.
             await m.runtime.translatePending();
+        };
+        for (let at = 0; at < frames; at++)
+        {
+            await frame();
+        }
+        if (idleMs > 0)
+        {
+            clock += idleMs;
+            await m.runtime.translatePending();
+            await frame();
         }
         const d = diagnostics(m);
         return { state: [m.reg(0), m.reg(4), ...m.read(DATA, 20)], d,
@@ -416,9 +428,10 @@ async function loadThenLoop(config, frames, budget = 200){
 
 test('the modules of code the engine has not entered for `coldMs` are let go, those it'
     + ' enters stay, and the program runs as it does without', async()=>{
-    // 60 frames of 10 ms past an age of 100 ms: what the loop never runs is let go
-    // once it has not been entered for 100 ms, seen at a sweep a quarter of that apart.
-    const swept = await loadThenLoop({ coldMs: 100 }, 60);
+    // 60 frames of 0.12 ms of work past an age of 3 ms: what the loop never runs is let
+    // go once the runtime has worked 3 ms without entering it, seen at a sweep a quarter
+    // of that apart.
+    const swept = await loadThenLoop({ coldMs: 3 }, 60);
     const kept = await loadThenLoop({ coldMs: 0 }, 60);
     assert.deepEqual(swept.state, kept.state);
     assert.equal(kept.d.evictedCold, 0);
@@ -432,8 +445,18 @@ test('the modules of code the engine has not entered for `coldMs` are let go, th
         `kept for other runtimes: ${swept.d.sharedHeld.held}, without the age`
         + ` ${kept.d.sharedHeld.held}`);
     // 10 frames in, nothing has gone a whole age without an entry.
-    const early = await loadThenLoop({ coldMs: 100 }, 10);
+    const early = await loadThenLoop({ coldMs: 3 }, 10);
     assert.equal(early.d.evictedCold, 0);
+});
+
+test('a runtime left idle far past `coldMs` of the clock lets nothing go for it: its code ages'
+    + ' by its own work, and the frame after runs on what it held', async()=>{
+    const idle = await loadThenLoop({ coldMs: 3 }, 2, 200, 60_000);
+    const kept = await loadThenLoop({ coldMs: 0 }, 2, 200, 60_000);
+    assert.deepEqual(idle.state, kept.state);
+    assert.equal(idle.d.evictedCold, 0, 'nothing let go while the runtime waited');
+    assert.equal(idle.d.broughtBack, 0, 'nothing brought back');
+    assert.equal(idle.loaded, 4);
 });
 
 test('a module entered only by another module\'s tail calls, which the runtime\'s loop never'
@@ -450,7 +473,7 @@ async()=>{
             taken -= bytes;
         },
     };
-    const swept = await loadThenLoop({ coldMs: 100, charge }, 60, 1_000_000);
+    const swept = await loadThenLoop({ coldMs: 3, charge }, 60, 1_000_000);
     const kept = await loadThenLoop({ coldMs: 0 }, 60, 1_000_000);
     assert.deepEqual(swept.state, kept.state);
     assert.equal(swept.d.evictions, 5, 'the load\'s code alone let go');

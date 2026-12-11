@@ -370,9 +370,11 @@ export function engineContractProblem(engineModule, url){
  *     when asked for (0: no ceiling). Default 256 MiB; the cpu layer gives each executor's
  *     runtime its part of what the translation zone (`TRANSLATION_ZONE_BYTES`) leaves after
  *     the engine's tables (`cacheShare`). Its diagnostics say what it holds (`heldBytes`).
- * @property {number} [coldMs]  Milliseconds with none of a module's functions entered, by the
- *     host's loop or a tail call from another module, before it is let go and brought back
- *     from the store when asked for (0: never). Default 10000.
+ * @property {number} [coldMs]  Milliseconds of the runtime's own work (its translated
+ *     instructions, a million a millisecond) with none of a module's functions entered, by
+ *     the host's loop or a tail call from another module, before it is let go and brought
+ *     back from the store when asked for (0: never); an idle runtime ages nothing. Default
+ *     10000.
  * @property {{ take(bytes: number): boolean, overdraw(bytes: number): void,
  *     give(bytes: number): void } | null} [charge]
  *     Where the host bounds what its runtimes hold together (the tab's memory): each
