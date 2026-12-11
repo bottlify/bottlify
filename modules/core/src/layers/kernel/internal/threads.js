@@ -2683,6 +2683,22 @@ export function createScheduler(options){
         readyCount: readyNumber,
 
         /**
+         * Where `thread` is now, for a report: the executor it is placed on, this
+         * one's processor, or its state; and whose call is being answered.
+         *
+         * @param {any} thread
+         * @returns {string}
+         */
+        whereNow(thread){
+            const on = placed.find(one=>one.thread === thread);
+            const where = on ? `placed on executor ${on.remote.index}`
+                : thread === current ? 'current here' : String(thread?.state);
+            return onProcessor !== null && answeringOn !== null
+                ? `${where}; answering executor ${answeringOn.remote.index}'s call for`
+                    + ` ${answeringOn.thread?.name}` : where;
+        },
+
+        /**
          * The processor `thread` reads as its own: the one played by the
          * executor it runs on now -- another executor while that one holds it,
          * this one otherwise (`playPinned`).

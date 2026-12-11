@@ -206,6 +206,7 @@ export function createKernelModule(){
              *
              * @type {{ scheduler: any, sync: any, handles: any, clock: any, switcher: any,
              *          processes: any, stacks: any, disposed: boolean, resumeLog: string[],
+             *          mixedParks: string[],
              *          refreshClock: (() => void) | undefined,
              *          othersRunning: (() => boolean) | undefined,
              *          hostAnswering: (() => boolean) | undefined, readyWord: number,
@@ -236,6 +237,43 @@ export function createKernelModule(){
                 // The last parks, holds and scheduled resumes, newest last: what a
                 // thread that sits in the park loop is read by.
                 resumeLog: [],
+                // Parks made with another thread's registers (`checkRegistersOwner`).
+                mixedParks: [],
+            };
+            /**
+             * A thread parked with registers on the processor whose TEB is not its own:
+             * the call it answers is another thread's, and so is the return it keeps.
+             * A loss, said with whose registers they were; the park goes on as asked.
+             *
+             * @param {any} thread
+             */
+            const checkRegistersOwner = thread=>{
+                const teb = cpu.threadBase();
+                if (teb === (thread.tebAddress >>> 0))
+                {
+                    return;
+                }
+                const owner = state.scheduler.all().find((/** @type {any} */ one)=>
+                    (one.tebAddress >>> 0) === teb);
+                const detail = `${thread.name} parked in a call made with the registers of`
+                    + ` ${owner?.name ?? `the thread whose TEB is 0x${teb.toString(16)}`}`
+                    + ` (eip 0x${(cpu.eip() >>> 0).toString(16)},`
+                    + ` esp 0x${(cpu.readReg32('esp') >>> 0).toString(16)});`
+                    + ` ${thread.name}: ${state.scheduler.whereNow?.(thread)}`
+                    + (owner ? `, ${owner.name}: ${state.scheduler.whereNow?.(owner)}` : '');
+                state.mixedParks.push(detail);
+                if (state.mixedParks.length > 8)
+                {
+                    state.mixedParks.shift();
+                }
+                if (config?.divergence)
+                {
+                    config.divergence('kernel', detail, 'loss');
+                }
+                else
+                {
+                    log.error('kernel', detail);
+                }
             };
             /** @param {string} entry */
             const noteResume = entry=>{
@@ -665,6 +703,7 @@ export function createKernelModule(){
                  *   been taken before that `ret` ran.
                  */
                 parkThread(thread, restingStack){
+                    checkRegistersOwner(thread);
                     const esp = cpu.readReg32('esp');
                     thread.parkedReturn = readReturn(esp);
                     noteResume(`park ${thread.name}@0x${(thread.parkedReturn >= 2 ** 32
@@ -1464,6 +1503,7 @@ export function createKernelModule(){
                     // The threads' stacks are the guest's memory (`memory-zones.js`).
                     bytesHeld: { guest: { stacks: instance.stacks.diagnostics().stackBytesHeld } },
                     recentScheduled: instance.resumeLog.slice(),
+                    mixedParks: instance.mixedParks.slice(),
                     handles: instance.handles.diagnostics(),
                     sync: instance.sync.summary(),
                     // The events the guest sets, resets and takes by itself:

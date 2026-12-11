@@ -1784,6 +1784,21 @@ export function createCpuModule(){
                 captureContext: captureCurrentContext,
 
                 /**
+                 * The TEB the registers on the processor run under (FS's base, GS's in
+                 * long mode): whose registers they are.
+                 *
+                 * @returns {number}
+                 */
+                threadBase(){
+                    const host = started();
+                    const block = /** @type {Uint8Array} */ (host.block());
+                    const layout = host.blockLayout();
+                    const view = new DataView(block.buffer, block.byteOffset, block.byteLength);
+                    return layout.bits === 64 ? Number(view.getBigUint64(layout.gsBase, true))
+                        : layout.fsBase >= 0 ? view.getUint32(layout.fsBase, true) >>> 0 : 0;
+                },
+
+                /**
                  * Points a saved context at where a parked thread should carry on,
                  * with the value its blocking call is about to return.
                  *

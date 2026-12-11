@@ -39,6 +39,8 @@ function fakeCpu(esp = 0){
     return {
         ...oneExecutorCpu,
         parkAddress: ()=>PARK,
+        // Every thread these tests make has no TEB: theirs are the registers.
+        threadBase: ()=>0,
         /** @param {any} state */
         newContext: state=>({ ...state, reg32: new Int32Array(8) }),
         setContextStack: ()=>{},
@@ -516,6 +518,43 @@ test('parking a thread keeps where its stub leaves the stack, for the resume', a
     assert.equal(thread.resumeStack, 0x2ffedc);
     assert.equal(memory.words.get(0x2ffed0), PARK);
 });
+test('a thread parked with another thread\'s registers on the processor is a loss naming both',
+    async()=>{
+        // The processor's TEB says whose registers they are: a park recorded for
+        // another thread keeps that thread's return, and it resumes into a call it
+        // never made.
+        const memory = fakeMemory();
+        let teb = 0;
+        /** @type {[string, string, string?][]} */
+        const said = [];
+        const cpu = { ...fakeCpu(0x2ffed0), threadBase: ()=>teb };
+        const kernel = await kernelModule.create(
+            { stacks: { base: STACK_BASE, size: STACK_SIZE },
+                divergence: (/** @type {string} */ api, /** @type {string} */ detail,
+                    /** @type {string} */ kind)=>said.push([api, detail, kind]) },
+            /** @type {any} */ ({
+                /** @param {string} name */
+                requireApi: await withLog(name=>(name === 'cpu' ? cpu : memory)),
+                provide: ()=>{},
+            }),
+        );
+        const first = kernel.createThread({ entry: 0x00402000, name: 'first',
+            tebAddress: 0x7ffde000 });
+        const second = kernel.createThread({ entry: 0x00402000, name: 'second',
+            tebAddress: 0x7ffdd000 });
+        memory.words.set(0x2ffed0, 0x007e8166);
+        teb = first.tebAddress >>> 0;
+        kernel.parkThread(first, 0x2ffedc);
+        assert.deepEqual(said, [], 'its own registers');
+        memory.words.set(0x2ffed0, 0x007e8166);
+        kernel.parkThread(second, 0x2ffedc);
+        assert.equal(said.length, 1);
+        assert.equal(said[0][2], 'loss');
+        assert.match(said[0][1], /second parked in a call made with the registers of first/);
+        assert.deepEqual(/** @type {any} */ (kernelModule.diagnostics()).metrics.mixedParks,
+            [said[0][1]]);
+        await kernelModule.dispose();
+    });
 test('a thread parked or held in its call ends its turn there', async()=>{
     // Run on, it took its stub's `ret` into the park loop and the loop's `hlt`;
     // ended there by something else, the resume took the `ret` and neither
@@ -625,8 +664,10 @@ test('a suspended waiter is passed over by what it waits on, and a resume does n
         // the suspension lasts. And resumed, it goes back to its wait, which
         // only its object can end.
         const { kernel } = await makeKernel();
-        const first = kernel.createThread({ entry: 0x00402000, name: 'first' });
-        const second = kernel.createThread({ entry: 0x00402000, name: 'second' });
+        const first = kernel.createThread({ entry: 0x00402000, name: 'first',
+            tebAddress: 0x7ffde000 });
+        const second = kernel.createThread({ entry: 0x00402000, name: 'second',
+            tebAddress: 0x7ffdd000 });
         const event = kernel.createEvent({});
 
         assert.equal(kernel.wait(event, first), null);
