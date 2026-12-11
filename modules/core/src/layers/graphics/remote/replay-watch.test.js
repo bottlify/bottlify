@@ -20,6 +20,7 @@ import { playedDirect3D, recordedDirect3D } from './direct3d.js';
 import { carriedTo, nothingWrittenBack } from './ring-fixtures.js';
 import { D3D_OK } from '../d3d9/constants.js';
 import { sharedGuest } from './lending.fixture.js';
+import { pageMarksOf, writtenSpans } from '../webgpu/internal/changed.js';
 
 /** A seeded generator. @param {number} seed */
 function random(seed){
@@ -501,4 +502,87 @@ test('a draw of a range the draw before it sent lends nothing more, and what ano
     const [check] = sender.drawChecks();
     assert.equal(check.draws, 6);
     assert.equal(check.stale, 0, JSON.stringify(check.samples[0]));
+});
+
+test('a range a draw sends that could not be lent, read in place by the played side, is among what'
+    + ' the played memory\'s watch takes, and the draw check knows it was sent', async()=>{
+    // A played renderer keeps a copy of a dynamic buffer on the GPU and uploads
+    // what the played memory's watch says changed (`readLoose`); a range fenced
+    // and read in place was left out of that watch, and the copy drew the bytes
+    // of the lap before.
+    for (const refused of [false, true])
+    {
+        const shared = await sharedGuest({ ramBytes: 1 << 16 });
+        /** What the played root holds of the buffer, as a GPU copy kept by the watch. */
+        let held = /** @type {Uint8Array | null} */ (null);
+        /** @type {Uint8Array[][]} */
+        const seen = [[]];
+        const keeping = (/** @type {any} */ services)=>{
+            const device = toy(seen)(services);
+            if (services.backend === undefined)
+            {
+                return device;
+            }
+            /** @type {any} */
+            let tracked = null;
+            return Object.assign(device, {
+                /** @param {any} buffer @param {number} from @param {number} to */
+                Draw(buffer, from, to){
+                    if (!tracked)
+                    {
+                        tracked = { watch: services.watchWrites(buffer.base, buffer.length),
+                            dirty: pageMarksOf(buffer.base, buffer.length, true) };
+                        held = new Uint8Array(buffer.length);
+                    }
+                    const spans = writtenSpans(tracked, buffer.base, buffer.length, from, to);
+                    for (let index = 0; index < spans.length; index += 2)
+                    {
+                        held?.set(services.guest.view(buffer.base + spans[index],
+                            spans[index + 1] - spans[index]), spans[index]);
+                    }
+                    seen[seen.length - 1].push(/** @type {Uint8Array} */ (held).slice(from, to));
+                    return D3D_OK;
+                },
+            });
+        };
+        const services = { allocate: ()=>0x1000, guest: shared.guest,
+            watchWrites: shared.watchWrites, checkDraws: ()=>1 };
+        const played = playedDirect3D(keeping, { ...deviceRooms(), ...services,
+            writeBack: nothingWrittenBack, backend: {}, borrower: shared.borrower });
+        const { sender } = carriedTo(played, { lending: shared.lent });
+        const root = recordedDirect3D(keeping, { ...deviceRooms(), ...services,
+            holdPages: refused ? ()=>false : shared.holdPages }, sender);
+        /** @type {{ buffer?: any }} */
+        const out = {};
+        assert.equal(root.CreateBuffer(0x3000, out), D3D_OK);
+        const buffer = out.buffer;
+        /** @param {number} value @param {number} from @param {number} to */
+        const store = (value, from, to)=>{
+            shared.writing(0x1000 + from, to - from);
+            shared.ram.fill(value, 0x1000 + from, 0x1000 + to);
+        };
+        store(1, 0, 0x3000);
+        for (const [value, from, to] of [[2, 0x100, 0x500], [3, 0x500, 0x900], [4, 0x100, 0x900],
+            [5, 0x1f00, 0x2100]])
+        {
+            store(value, from, to);
+            seen.push([]);
+            assert.equal(root.Draw(buffer, from, to), D3D_OK);
+            sender.flush();
+            assert.deepEqual([...seen[seen.length - 1][0]], Array(to - from).fill(value),
+                `refused ${refused}: the played draw of ${from.toString(16)}..${to.toString(16)}`
+                + ' reads what the program wrote');
+        }
+        // An unlock sends what was written under it; the draw after it sends nothing more.
+        assert.equal(buffer.Lock({}), D3D_OK);
+        store(6, 0x2400, 0x2600);
+        assert.equal(buffer.Unlock(), D3D_OK);
+        seen.push([]);
+        assert.equal(root.Draw(buffer, 0x2400, 0x2600), D3D_OK);
+        sender.flush();
+        assert.deepEqual([...seen[seen.length - 1][0]], Array(0x200).fill(6),
+            `refused ${refused}: the played draw after the unlock`);
+        const [check] = sender.drawChecks();
+        assert.equal(check.stale, 0, `refused ${refused}: ${JSON.stringify(check.samples[0])}`);
+    }
 });

@@ -216,11 +216,14 @@ export function createInPlace({ spanAt, forward, begin, done }){
         },
         /**
          * A range the call about to be played reads in place, not lent: it was fenced.
+         * Watched as a lend is: its bytes are new to what the device keeps of them.
          *
          * @param {number} address @param {number} length
          */
         inPlace(address, length){
-            unlent.push(wholeAddress(address), length);
+            const at = wholeAddress(address);
+            unlent.push(at, length);
+            stamps.mark(at, length);
         },
         /**
          * Whether the call being played was handed all of a range: lent, in pieces or

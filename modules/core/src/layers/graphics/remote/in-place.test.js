@@ -75,6 +75,19 @@ test('the device\'s own writes outside a call are handed on and watched; during 
     assert.deepEqual(watch.take(base, 0x2000), [base / 4096], 'but watched, as written');
 });
 
+test('a range a call is lent or reads in place, fenced, is watched as written: the device keeps'
+    + ' no copy of it that is current', ()=>{
+    const base = 0x40000000;
+    const { memory } = inPlaceOver(base);
+    const watch = memory.watch(base, 0x4000);
+    watch.take(base, 0x4000);
+    memory.lend(base + 0x100, new Uint8Array(0x10));
+    memory.inPlace(base + 0x2ff0, 0x20);
+    memory.unlend();
+    assert.deepEqual(watch.take(base, 0x4000), [base / 4096, base / 4096 + 2, base / 4096 + 3]);
+    assert.deepEqual(watch.take(base, 0x4000), [], 'each once');
+});
+
 test('an address a bitwise operator made negative is the dword it names', ()=>{
     const base = 0x8001_0000;
     const { ram, memory, forwarded } = inPlaceOver(base);

@@ -536,10 +536,8 @@ export function createRecording(options){
                 into.push({ address: range.address, length: range.bytes.length,
                     slot: READ_IN_PLACE });
             }
-            else
-            {
-                checking()?.sent(range.address, range.bytes);
-            }
+            // Lent or read in place before the call returns, the played side has it.
+            checking()?.sent(range.address, range.bytes);
         }
         if (bytes > 0)
         {
