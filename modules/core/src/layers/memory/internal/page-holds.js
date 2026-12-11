@@ -292,9 +292,12 @@ export function createPageHolds({ close, open, lost }){
         },
         /**
          * The bytes held now, the holds out and those the reader went past; the
-         * waits and refusals so far.
+         * waits and refusals so far, and the waits by what was lent as one line (the
+         * figures stay flat: a report keeps only a flat table of a layer's).
          */
         figures: ()=>({ ...figures, holding: held.pages * 4096, holds: held.size,
-            passed: passed.size, waitedBy: structuredClone(waitedBy) }),
+            passed: passed.size, waitedBy: Object.entries(waitedBy)
+                .sort((a, b)=>b[1].ms - a[1].ms)
+                .map(([kind, by])=>`${kind} ${by.waited} (${by.ms.toFixed(0)} ms)`).join(', ') }),
     };
 }
