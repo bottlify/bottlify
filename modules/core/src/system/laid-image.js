@@ -357,7 +357,9 @@ export function bodiesFile(reader, place, warm){
         },
         // Cellar gap: no wait for a body by name, replace with the reader's wait for a
         // name when it exists. Until then a body is made present before its image is
-        // mapped (decisions.md A297, `imageLies`) and a cold one asked back of the thread that can.
+        // mapped (decisions.md A297, `imageLies`), and one cold or gone since asked back
+        // of the thread that can (`warm`): a cold one brought back now, a gone one
+        // fetched again for the access's next slice.
         wait(){
             const name = missing;
             missing = null;

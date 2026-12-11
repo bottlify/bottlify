@@ -13,7 +13,7 @@
 
 import { Codec, openBundle } from '../layers/filesystem/internal/bundle/format.js';
 import { createBlockCache, resolveBlockStore } from '../layers/filesystem/internal/bundle/cache.js';
-import { blockCacheName } from '../layers/filesystem/internal/bundle/saved.js';
+import { BLOCK_DIRECTORY, blockCacheName } from '../layers/filesystem/internal/bundle/saved.js';
 import { NOT_MEASURED } from '../memory-zones.js';
 import { BLOCK_MISS, createBundleSource } from '../layers/filesystem/internal/bundle/source.js';
 import { decompressZstd } from '../zstd.js';
@@ -25,7 +25,7 @@ import { keepOriginStorageWithin } from '../storage-budget.js';
 
 /**
  * @typedef {{ source: any, fetch: (needed: any[]) => Promise<void>,
- *     stop: () => void, ahead: () => number,
+ *     bring: (space: string, name: string) => void, stop: () => void, ahead: () => number,
  *     refetched: () => { blocks: number, bytes: number },
  *     ranges: () => { requests: number, bytes: number },
  *     decoded: () => { blocks: number, bytes: number, ms: number },
@@ -570,6 +570,12 @@ export async function mountBundle({ options, events, translationStore, home }){
             const own = needed.filter(block=>(block.layer ?? 0) === at);
             return own.length === 0 ? null : one.fetch(own);
         })).then(()=>{}),
+        bring(space, name){
+            for (const one of mounted)
+            {
+                one.bring(space, name);
+            }
+        },
         registry: bottle.registry,
         layerRegistries: Promise.all(under.map(one=>one.registry)),
         ahead: ()=>mounted.reduce((sum, one)=>sum + one.ahead(), 0),
@@ -601,6 +607,7 @@ const NO_BOTTLE = Object.freeze({
         },
     }),
     fetch: ()=>Promise.resolve(),
+    bring: ()=>{},
     stop: ()=>{},
     ahead: ()=>0,
     refetched: ()=>({ blocks: 0, bytes: 0 }),
@@ -1349,6 +1356,29 @@ async function mountOneBundle(deps){
         /** The bundle's files as a drive's read-only layer, for each machine to mount. */
         source,
         fetch: demand,
+        /**
+         * Block `name` of the cache's space of blocks fetched again as a body: one
+         * let go of for room, or held for a read the cache had no room for, which a
+         * thread reading it in place cannot read. Not waited for: the reader finds it
+         * once it is there.
+         *
+         * @param {string} space @param {string} name
+         */
+        bring(space, name){
+            const index = space === BLOCK_DIRECTORY && name.startsWith(cache.prefix)
+                ? Number(name.slice(cache.prefix.length)) : -1;
+            if (!Number.isInteger(index) || index < 0 || index >= bundle.blockCount
+                || cache.kept(index))
+            {
+                return;
+            }
+            cache.unhold(index);
+            const block = bundle.block(index);
+            demand([{ index, offset: block.offset, packed: block.packed }]).catch(e=>{
+                events.emit('loss', { api: 'bundle', detail: `block ${index} not fetched again`
+                    + ` for an image read where it lies: ${e?.message ?? e}` });
+            });
+        },
         registry,
         /** How many blocks were brought in ahead of a read, ever. */
         ahead: ()=>ahead,

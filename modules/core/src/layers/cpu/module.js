@@ -907,6 +907,22 @@ export function createCpuModule(){
                             ...settings.hostAlias ? { hostAlias: settings.hostAlias } : {} }
                             : {}),
                     };
+                    /**
+                     * A body of the run's cache an image's frame is filled from, brought
+                     * back for the thread that faulted on it: a cold one now, one no
+                     * longer there asked of whoever makes it (`cache.bring`), for a later
+                     * slice. An executor asks it across its link (`createRemoteExecutor`).
+                     *
+                     * @param {string} space @param {string} key
+                     */
+                    const warmBody = (space, key)=>{
+                        if (cache.space(space).with(key, ()=>true, { wait: true }) === true)
+                        {
+                            return true;
+                        }
+                        cache.bring(space, key);
+                        return false;
+                    };
                     state.host = createCorkHost({ ...hostConfig, engine: engineModule,
                         reused: settings.reused,
                         memoryCredit: settings.memoryCredit,
@@ -917,7 +933,7 @@ export function createCpuModule(){
                         // A space's cold frames go to the run's cache (`pageFile`), and
                         // an image mapped from a file is read where it lies there.
                         pageFile: cache.pageFile, onLoss: loss,
-                        cacheSpace: (/** @type {string} */ name)=>cache.space(name) });
+                        cacheSpace: (/** @type {string} */ name)=>cache.space(name), warmBody });
                     for (const listener of growListeners)
                     {
                         state.host.onGrow?.(listener);
@@ -962,9 +978,7 @@ export function createCpuModule(){
                             store: hostConfig.cork?.store ?? null,
                             cache: { join: cache.join, space: cache.space(STORE_SPACE) },
                             account: { room: cache.room, refused: memoryRefused,
-                                pageFile: cache.pageFile, lost: loss,
-                                warm: (space, key)=>cache.space(space).with(key, ()=>true,
-                                    { wait: true }) === true },
+                                pageFile: cache.pageFile, lost: loss, warm: warmBody },
                             storeFailed: loss,
                             config: { ...hostConfig, cork } }).then(remote=>{
                             if (lending === null)
@@ -2125,6 +2139,9 @@ export function createCpuModule(){
                     // the run holds it now, and the grows refused this process; null
                     // where the run has none (`machineMemory`).
                     machineMemory: instance.host?.machineMemory?.() ?? null,
+                    // The space's frames (Cellar's figures): resident, paged out, the
+                    // evictions that failed and the faults answered later.
+                    frames: instance.host?.framesFigures?.() ?? null,
                     // The tab's account beside it: the engine's parts and the
                     // translator's modules, which take nothing of the machine's.
                     tabMemory: instance.host?.tabMemory?.() ?? null,

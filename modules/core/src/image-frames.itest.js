@@ -175,3 +175,68 @@ test('an image whose relocations are cold when another executor first faults it 
     assert.ok(warmed.length > 0, 'the relocations were asked back');
     assert.equal(cold.size, 0, 'and came');
 });
+
+// A block of the image no longer in the run's cache comes back only through the process's
+// own event loop (a bundle's block fetched again there, `cache.bring`): the program's
+// access on the process's executor asks for it, ends its slice, and reads the frame at a
+// later one, the thread never held in a wait nothing on it can end. At both widths.
+for (const seed of [2, 3])
+{
+    const { name, file } = syntheticImage(seed);
+    test(`an image whose blocks left the run's cache is read by the program on the process's`
+        + ` executor once they are fetched again, its thread not held meanwhile: ${name}`,
+    async()=>{
+        const image = parsePe(file, { wide: true });
+        const long = image.bits === 64;
+        const base = 0x40000000;
+        const layout = imageLayout(image, base, file.length);
+        const whole = layOutWhole(file, base);
+        const run = await createMemory({ memory: { hot: RAM } });
+        /** @type {Set<string>} */
+        const gone = new Set(Array.from({ length: Math.ceil(file.length / BLOCK) },
+            (_, block)=>`f/${block}`));
+        const { cacheSpace } = blocksOf(file, gone);
+        // Asked with no turn of the event loop between: past a bound the block is handed
+        // over at once, so a thread held in the wait ends, and says it was.
+        let askedInTurn = 0;
+        let held = false;
+        /** @param {string} _space @param {string} key */
+        const warmBody = (_space, key)=>{
+            if (++askedInTurn > 20)
+            {
+                held = true;
+                return gone.delete(key);
+            }
+            setImmediate(()=>gone.delete(key));
+            return false;
+        };
+        const first = host({ run, cacheSpace, warmBody,
+            ...long ? { bits: 64, space: 2 ** 34 } : {} });
+        const place = { space: 'blocks', prefix: 'f/', firstBlock: 0, blockSize: BLOCK,
+            size: file.length };
+        assert.equal(first.mapFile(base, base + whole.length, { layout, place }), true);
+        assert.equal(first.back(0x20000, 0x30000), true, 'the code frame');
+        // mov eax, [base + 0x40]; hlt
+        first.writePhysical(0x20000, Uint8Array.of(...long ? [0x8b, 0x04, 0x25] : [0xa1],
+            0x40, 0, 0, 0x40, 0xf4));
+        if (long)
+        {
+            first.writeReg64('rip', 0x20000n);
+        }
+        else
+        {
+            first.writeReg32('eip', 0x20000);
+        }
+        for (let turns = 0; turns < 200 && !first.halted(); turns++)
+        {
+            first.runSlice(1000);
+            await new Promise(resolve=>setImmediate(resolve));
+            askedInTurn = 0;
+        }
+        assert.equal(held, false, 'the thread was never held waiting for its event loop');
+        assert.equal(first.fault(), null, 'no fault reached the program');
+        assert.equal(first.halted(), true, 'it went on to its end');
+        assert.equal(first.readReg32('eax'), new DataView(whole.buffer, whole.byteOffset)
+            .getUint32(0x40, true), 'having read the image as it is laid out');
+    });
+}

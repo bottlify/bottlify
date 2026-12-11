@@ -2910,6 +2910,8 @@ the engine's own thread cannot block while the fetch it waits on runs there. So 
 image needs is fetched and committed on the process's thread before its frames are mapped
 (`imageLies`), and an executor that finds a block gone cold asks the process to bring it back. A
 file whose blocks do not all stay, or one the program wrote, is written where it is mapped, as
-before. This goes once Cellar's reader waits for a body by name and cork restarts a faulting
-instruction precisely (for the engine's own thread): then a fill answers `later` and the frame's
-thread waits for its block, and nothing is fetched ahead. *2026-12-10.*
+before. The run's cache may still let a block go later, under room; a fill that finds its block
+gone asks it fetched again (`cache.bring`) and the access is made again at its thread's next slice
+(`frameLater` in `cork-host.js`), the thread never held in a wait its own event loop must end
+(2026-12-11). This goes once Cellar's reader waits for a body by name: then a fill answers `later`
+and the frame's thread waits for its block, and nothing is fetched ahead. *2026-12-10.*

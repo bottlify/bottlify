@@ -704,6 +704,86 @@ test('a source\'s frame whose bytes are not there yet is waited for and then rea
     assert.equal(h.frames().figures().fillFailed, 0);
 });
 
+// The bytes of a source's frame may come only through the faulting thread's own event loop
+// (a bundle's block fetched again on the process's thread, where the run's keeper is): an
+// access that waited for them once ends its slice and is made again at the next, the thread
+// never held in a wait nothing on it can end. On every tier, at both widths.
+for (const bits of [32, 64])
+{
+    for (const tier of ['JavaScript', 'wasm', 'translated'])
+    {
+        test(`a source's frame whose bytes come through its thread's event loop is read at a`
+            + ` later slice, the thread not held: ${bits}-bit, ${tier} tier`, async()=>{
+            const h = spaceHost({ run: await spaceRun(), ...bits === 64
+                ? { bits: 64, space: SPACE_64 } : {}, cork: {
+                wasmInterpreter: tier !== 'JavaScript', wasmInterpreterAfter: 0,
+                hotThreshold: tier === 'translated' ? 1 : 1e9 } });
+            assert.equal(h.back(0x20000, 0x30000), true, 'the code frame');
+            // Its bytes `frame & 0xff`: 0x05 for both.
+            const data = bits === 64 ? 0x300050000 : 0x40050000;
+            let here = false;
+            let asked = false;
+            // Waits asked with no turn of the event loop between: past a bound the bytes
+            // are handed over at once, so a thread held in the wait ends, and says it was.
+            let waitsInTurn = 0;
+            let held = false;
+            const source = {
+                fill: (/** @type {number} */ frame, /** @type {Uint8Array} */ bytes)=>{
+                    if (!here)
+                    {
+                        return /** @type {const} */ ('later');
+                    }
+                    bytes.fill(frame & 0xff);
+                    return true;
+                },
+                writable: ()=>false,
+                wait: ()=>{
+                    if (++waitsInTurn > 20)
+                    {
+                        held = true;
+                        here = true;
+                        return true;
+                    }
+                    if (!asked)
+                    {
+                        asked = true;
+                        setImmediate(()=>{
+                            here = true;
+                        });
+                    }
+                    return false;
+                },
+            };
+            assert.equal(h.source(data, data + 0x10000, source), true);
+            // The read, then a loop to get hot: mov eax, [0x40050008] (32-bit);
+            // movabs rax, data + 8; mov eax, [rax] (64-bit); then L: dec ecx; jnz L; hlt.
+            const read = bits === 64 ? [0x48, 0xb8, ...new Uint8Array(new BigUint64Array(
+                [BigInt(data + 8)]).buffer), 0x8b, 0x00] : [0xa1, 0x08, 0, 0x05, 0x40];
+            h.writePhysical(0x20000, Uint8Array.of(...read, 0xb9, 0x40, 0, 0, 0, 0xff, 0xc9,
+                0x75, 0xfc, 0xf4));
+            if (bits === 64)
+            {
+                h.writeReg64('rip', 0x20000n);
+            }
+            else
+            {
+                h.writeReg32('eip', 0x20000);
+            }
+            for (let turns = 0; turns < 100 && !h.halted(); turns++)
+            {
+                h.runSlice(1000);
+                await h.cork().translatePending();
+                await new Promise(resolve=>setImmediate(resolve));
+                waitsInTurn = 0;
+            }
+            assert.equal(held, false, 'the thread was never held waiting for its event loop');
+            assert.equal(h.fault(), null, 'no fault reached the program');
+            assert.equal(h.readReg32('eax') & 0xff, 0x05, 'the program read the frame\'s bytes');
+            assert.equal(h.halted(), true, 'and went on to its end');
+        });
+    }
+}
+
 // A program's word about its memory goes to the space's frames, whole frames only: a
 // discard reads zeros after, an offer taken back keeps its bytes, a frame's other pages
 // keep theirs.

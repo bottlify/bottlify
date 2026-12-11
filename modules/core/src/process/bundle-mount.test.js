@@ -330,3 +330,39 @@ test('a block of a file on this device that is on its way is read for the read t
         run.close();
     }
 });
+
+// A thread reading a block where it lies in the run's cache (an image's frames) finds no
+// body of it once the cache let it go: `bring` fetches it again as one, its bytes as they
+// were, and a name that is no block of the bundle asks for nothing.
+test('a block let go of by the run\'s cache is fetched again as a body when a reader in place'
+    + ' asks for it', async()=>{
+    const { file, container } = await containerOf('SSDS');
+    const { asked, fetch } = recording(container);
+    const run = await mounted(fetch);
+    try
+    {
+        assert.deepEqual(await readOf(run.bundle, 0, file.length), file);
+        const place = run.bundle.source.placeOf('game.dat');
+        const name = `${place.prefix}${place.firstBlock + 2}`;
+        const full = `${place.space}/${name}`;
+        run.run.reader.drop(full);
+        assert.equal(run.run.reader.look(full), null, 'let go of');
+        const before = asked.length;
+        run.bundle.bring(place.space, `${place.prefix}nothing`);
+        run.bundle.bring('elsewhere', name);
+        assert.equal(asked.length, before, 'no block of the bundle: nothing asked');
+        run.bundle.bring(place.space, name);
+        for (let turns = 0; turns < 100 && run.run.reader.look(full) === null; turns++)
+        {
+            await new Promise(resolve=>setTimeout(resolve, 1));
+        }
+        assert.equal(asked.length > before, true, 'asked for again');
+        assert.deepEqual(run.run.reader.with(full, (/** @type {Uint8Array} */ body)=>
+            [...body.subarray(0, 2)]), [file[2 * BLOCK], file[2 * BLOCK + 1]],
+        'a body again, its bytes as they were');
+    }
+    finally
+    {
+        run.close();
+    }
+});

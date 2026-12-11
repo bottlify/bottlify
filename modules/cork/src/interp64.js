@@ -87,6 +87,18 @@ class WindowMemory {
         return at % BLOCK + size > BLOCK ? -1 : at;
     }
 
+    /**
+     * Every block's views made again where the memory grew (`BlockMemory.fit`): a
+     * frame faulted in past where they ended is read through the views of now in
+     * whichever block it lies.
+     */
+    fit(){
+        for (const block of this.blocks)
+        {
+            block?.fit();
+        }
+    }
+
     /** The memory of the block `at` lies in. @param {number} at */
     blockOf(at){
         const high = Math.floor(at / BLOCK);
@@ -469,8 +481,9 @@ export function interpret64(state, budget, options = {}){
     const before = state.retired;
     const memory = state.blockMemory;
     // A growing memory may have grown since the last run (`fit`): a page the
-    // host opened past where the memory ended is read through the views of now.
-    memory.fit();
+    // host opened past where the memory ended is read through the views of now,
+    // in every 4 GiB block.
+    state.memory.fit();
     const space = Number(state.memory.space);
     /** @param {number} address */
     const fetch = address=>{

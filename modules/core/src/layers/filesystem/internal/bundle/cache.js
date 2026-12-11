@@ -240,6 +240,15 @@ export function createBlockCache(options){
         },
 
         /**
+         * The bytes `hold` kept for a read let go of: the block is no body of the run's
+         * cache, which a thread reading it in place (an image's frames) cannot read, and
+         * is fetched again as one.
+         *
+         * @param {number} index
+         */
+        unhold: forget,
+
+        /**
          * Memory in the run's cache for block `index` as it is stored - a
          * compressed block's packed bytes, between their arrival and their
          * decoding - let go with `release`. Null where there is none.
@@ -326,6 +335,7 @@ export function createBlockCache(options){
  * @property {(index: number) => boolean} commit
  * @property {(index: number) => void} abandon
  * @property {(index: number, bytes: Uint8Array) => void} hold
+ * @property {(index: number) => void} unhold
  * @property {(index: number, packed: number) => Uint8Array | null} packed
  * @property {(index: number) => void} release
  * @property {(index: number) => void} demanded

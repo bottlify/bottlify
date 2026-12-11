@@ -359,8 +359,10 @@ export const reaching = (memory, end)=>{
  *     options?: { wait?: boolean }) => T | undefined }) | null} [cacheSpace]  A space of the
  *     run's cache by its name, read in place: where an image mapped from a file is read
  *     (`mapFile`)
- * @property {(space: string, key: string) => boolean} [warmBody]  A cold body of a space
- *     brought back by the thread that can (an executor's, across its link to the process)
+ * @property {(space: string, key: string) => boolean} [warmBody]  A body of a space an
+ *     image's frame is filled from, brought back by the thread that can (an executor's,
+ *     across its link to the process): true where it is here now; false where it was
+ *     asked for and comes later, for the access's next slice
  * @property {(detail: string) => void} [onLoss]  Says what the guest lost (a frame that
  *     could not come back); without it the loss throws
  * @property {'length' | 'given'} [guestCharge]  How the guest's memory is counted
@@ -1236,17 +1238,22 @@ export function createCorkHost(config){
         }
     };
     /**
-     * Brings frame `frame` back where its entry says it is paged out or trimmed: true
-     * once its entry maps it, false for the access's fault. `later` is settled outside
-     * this thread's section and asked again (the room is on its way); `failed` is a loss
-     * the program then faults on.
-     *
-     * @param {number} frame
+     * Whether the guest access that faulted last found its frame not back yet and waits
+     * for it at its thread's next slice (`faultIn`), not here.
      */
-    const faultIn = frame=>{
+    let frameLater = false;
+    /**
+     * Brings frame `frame` back where it is paged out or trimmed: true once mapped, false
+     * for the access's fault; `failed` is a loss. `later` is waited for outside the section
+     * and asked again - by a guest access (`slice`) once, then left to its thread's next
+     * slice (`frameLater`): it may come only through this thread's event loop.
+     *
+     * @param {number} frame @param {boolean} [slice]
+     */
+    const faultIn = (frame, slice = false)=>{
         const opened = /** @type {NonNullable<typeof frames>} */ (frames);
         syncImages();
-        for (;;)
+        for (let waited = false; ; waited = true)
         {
             const answer = opened.fault(frame);
             if (answer === 'ok')
@@ -1260,6 +1267,11 @@ export function createCorkHost(config){
                 {
                     lose(`frame 0x${frame.toString(16)} of the space could not be brought back`);
                 }
+                return false;
+            }
+            if (slice && waited)
+            {
+                frameLater = true;
                 return false;
             }
             // A source's bytes on their way are waited for where they come; else room.
@@ -2812,7 +2824,7 @@ export function createCorkHost(config){
         });
         const state = interpreter;
         // A frame paged out or trimmed is brought back before the interpreter reads it.
-        state.frameAway = frames === null ? null : faultIn;
+        state.frameAway = frames === null ? null : (/** @type {number} */ frame)=>faultIn(frame, true);
         state.syncIn();
         state.eip = address;
         state.processor = played;
@@ -2935,7 +2947,8 @@ export function createCorkHost(config){
         }
         if (frames !== null && (ramWords[entryWord(frameOf(address))] & FRAME_AWAY) !== 0)
         {
-            return faultIn(frameOf(address));
+            // The interpreter's own look at the frame left it to the next slice already.
+            return !frameLater && faultIn(frameOf(address), true);
         }
         // A hold waited out is an access to make again, whatever the flags say by now:
         // another thread may have held the page again since (the next draw's lend), and
@@ -2981,6 +2994,14 @@ export function createCorkHost(config){
                     // still: once the hold is over the access is made again.
                     if (reopened(fault.address < 0 ? fault.address >>> 0 : fault.address))
                     {
+                        return retired;
+                    }
+                    // Its frame not back yet: the slice ends here and the access is made
+                    // again at the thread's next, the turns between let what it waits for come.
+                    if (frameLater)
+                    {
+                        frameLater = false;
+                        stopped = true;
                         return retired;
                     }
                     takeFault(PAGE_FAULT, { address: fault.address, write: fault.write === true });
@@ -3533,6 +3554,8 @@ export function createCorkHost(config){
         machineMemory: ()=>({ ...machineBudget.figures(), refusedGrows, growRefusedBecause }),
         /** The tab's account as the run holds it now: the engine's parts, the translations. */
         tabMemory: ()=>tab.figures(),
+        /** The space's frames as Cellar counts them (`Frames.figures`); null where none. */
+        framesFigures: ()=>frames?.figures() ?? null,
         /**
          * What a process taking this memory next is told of the engine's pages
          * (`CorkHostConfig.reused`'s `engine`): where they lie, and the ranges of
