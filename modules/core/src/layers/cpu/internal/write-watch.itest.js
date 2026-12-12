@@ -441,7 +441,7 @@ async()=>{
                     waited++;
                     read = true;
                     return true;
-                }, closed: ()=>false });
+                }, settled: ()=>read, closed: ()=>false });
             }
         };
         for (let round = 0; round < 3; round++)

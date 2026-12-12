@@ -674,7 +674,7 @@ export function createGraphicsModule(){
                     // Pages an OpenGL root lends where they lie, held from the
                     // program's writes until the worker has read them.
                     holdPages: (address, length, reader)=>memory.holdPages(address, length,
-                        reader) === true,
+                        reader) ?? null,
                     // The bound the run's presenter holds a device here to, for
                     // the devices that draw there.
                     maxFrameLatency: config?.maxFrameLatency,

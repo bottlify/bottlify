@@ -390,15 +390,16 @@ export function createMemoryModule(){
                 /**
                  * Holds whole pages from the program's writes, its stores on any
                  * executor and the host's, while `reader` reads them where they lie:
-                 * a write there has it claim them first, and nothing is copied. False
+                 * a write there has it claim them first, and nothing is copied. Null
                  * where they cannot be held (a page closed, past the RAM, an engine
                  * without held pages), and none is.
                  *
                  * @param {number} address @param {number} length  page-aligned
                  * @param {import('./internal/page-holds.js').PageReader} reader
-                 * @returns {boolean}
+                 * @returns {{ lend: number } | null}  the hold, told the lend it is for
                  */
-                holdPages: (address, length, reader)=>live() && holds.hold(address, length, reader),
+                holdPages: (address, length, reader)=>(live() ? holds.hold(address, length,
+                    reader) : null),
                 /**
                  * Makes the guest's memory hold [from, to), which the guest is given
                  * (the cpu layer's `back`): what gives the guest memory -- an allocator

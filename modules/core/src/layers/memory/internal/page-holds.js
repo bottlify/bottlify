@@ -22,7 +22,18 @@
  *     that reads the range in place was lent as, or null where none does
  * @property {(address: number, length: number) => boolean} claim  every lend over the
  *     range made safe to write over: false where a read did not end in time
+ * @property {(lend: number) => boolean} settled  whether a lend of its is done with:
+ *     one load, the look a closed range makes before asking `reads`
  * @property {() => boolean} closed  whether it closed: it reads nothing then
+ */
+
+/**
+ * A range closed: its reader, and the lend it was closed for once it is made (`lend`,
+ * -1 before), whose settling is the cheap look before the reader is asked; `walked`
+ * where it was walked page by page already.
+ *
+ * @typedef {{ address: number, length: number, reader: PageReader, lend: number,
+ *     walked: boolean }} Hold
  */
 
 /** Closed ranges looked at, at each hold or trapped store. */
@@ -42,11 +53,8 @@ const WALKED_PAGES = 16;
 export function createPageHolds({ close, open, lost }){
     /** Who holds pages: each asked of every page a write or a store reaches. @type {Set<PageReader>} */
     const readers = new Set();
-    /**
-     * The ranges closed and not looked at since, from `head`: an address, a length and
-     * whether it was walked page by page already (1), each.
-     */
-    let closed = /** @type {number[]} */ ([]);
+    /** The ranges closed and not looked at since, from `head`. @type {Hold[]} */
+    let closed = [];
     let head = 0;
     /**
      * Bytes held so far; stores that waited on a held page, the milliseconds they
@@ -123,17 +131,22 @@ export function createPageHolds({ close, open, lost }){
     const lookAt = (count, always = false)=>{
         for (let k = 0; k < count && head < closed.length; k++)
         {
-            const address = closed[head];
-            const length = closed[head + 1];
-            const walked = closed[head + 2];
-            head += 3;
-            if (readBy(address, length) === null)
+            const hold = closed[head++];
+            const { address, length } = hold;
+            if (hold.lend >= 0 && !hold.reader.closed() && !hold.reader.settled(hold.lend))
+            {
+                // Its own lend still out: read in place, or stashed and soon done.
+                closed.push(hold);
+            }
+            else if (readBy(address, length) === null)
             {
                 open(address, length);
             }
-            else if (length === 4096 || (walked === 1 && length > WALKED_PAGES * 4096 && !always))
+            else if (length === 4096 || (hold.walked && length > WALKED_PAGES * 4096 && !always))
             {
-                closed.push(address, length, 1);
+                hold.lend = -1;
+                hold.walked = true;
+                closed.push(hold);
             }
             else
             {
@@ -147,7 +160,8 @@ export function createPageHolds({ close, open, lost }){
                     }
                     else if (!read && from >= 0)
                     {
-                        closed.push(from, page - from, 1);
+                        closed.push({ address: from, length: page - from, reader: hold.reader,
+                            lend: -1, walked: true });
                         from = -1;
                     }
                     if (!read && page < address + length)
@@ -167,10 +181,12 @@ export function createPageHolds({ close, open, lost }){
 
     return {
         /**
-         * Holds whole pages while `reader` reads them: false when they cannot be.
+         * Holds whole pages while `reader` reads them: the hold, whose `lend` the caller
+         * sets once it lent the range, or null where they cannot be held.
          *
          * @param {number} address @param {number} length  page-aligned
          * @param {PageReader} reader
+         * @returns {Hold | null}
          */
         hold(address, length, reader){
             if (address % 4096 !== 0 || length % 4096 !== 0 || length <= 0)
@@ -183,11 +199,12 @@ export function createPageHolds({ close, open, lost }){
             if (!close(address, length))
             {
                 figures.refused++;
-                return false;
+                return null;
             }
-            closed.push(address, length, 0);
+            const hold = { address, length, reader, lend: -1, walked: false };
+            closed.push(hold);
             figures.held += length;
-            return true;
+            return hold;
         },
         /**
          * Before a host write, or before the RAM under the range is given back (a
@@ -225,14 +242,14 @@ export function createPageHolds({ close, open, lost }){
         },
         /** Every closed range looked at now. */
         sweep(){
-            lookAt((closed.length - head) / 3, true);
+            lookAt(closed.length - head, true);
         },
         /**
          * The bytes held so far and the ranges closed not looked at since; the waits
          * and refusals so far, and the waits by what was lent as one line (the figures
          * stay flat: a report keeps only a flat table of a layer's).
          */
-        figures: ()=>({ ...figures, holds: (closed.length - head) / 3,
+        figures: ()=>({ ...figures, holds: closed.length - head,
             waitedBy: Object.entries(waitedBy)
                 .sort((a, b)=>b[1].ms - a[1].ms)
                 .map(([kind, by])=>`${kind} ${by.waited} (${by.ms.toFixed(0)} ms)`).join(', ') }),

@@ -2458,7 +2458,7 @@ test('a range that cannot be lent is read before the call that reads it returns:
         // The memory layer can hold no page from here on, so nothing is lent.
         if (run.on.memory.holds)
         {
-            /** @type {any} */ (run.on.memory.holds).hold = ()=>false;
+            /** @type {any} */ (run.on.memory.holds).hold = ()=>null;
         }
         // The played side plays while the program's thread waits, as its own thread would.
         whileWaiting(run.on.meanwhile);

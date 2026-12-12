@@ -28,7 +28,7 @@ const lendsReader = ()=>{
         },
         /** @param {number} address @param {number} length @param {string} [kind] */
         lend(address, length, kind = 'other'){
-            const one = { address, length, read: false, claimed: 0, kind };
+            const one = { address, length, read: false, claimed: 0, kind, id: lends.length };
             lends.push(one);
             return one;
         },
@@ -46,6 +46,7 @@ const lendsReader = ()=>{
                 }
                 return true;
             },
+            settled: (/** @type {number} */ id)=>lends[id].read,
             closed: ()=>closed,
         },
     };
@@ -81,8 +82,12 @@ const modelled = ()=>{
 const lendHeld = (model, address, length, kind)=>{
     const first = Math.floor(address / 4096) * 4096;
     const end = Math.ceil((address + length) / 4096) * 4096;
-    assert.equal(model.holds.hold(first, end - first, model.reader), true);
-    return model.lend(address, length, kind);
+    const hold = model.holds.hold(first, end - first, model.reader);
+    assert.ok(hold);
+    const one = model.lend(address, length, kind);
+    // Told its lend, as `fence.js` tells it: the cheap look first.
+    hold.lend = one.id;
+    return one;
 };
 
 test('a store that waits on a held page is counted with how long it waited and by what was'
@@ -106,7 +111,7 @@ test('a store that waits on a held page is counted with how long it waited and b
         }
         return claim(address, length);
     };
-    assert.equal(holds.hold(0x1000, 0x2000, reader), true);
+    assert.ok(holds.hold(0x1000, 0x2000, reader));
     assert.equal(holds.figures().held, 0x2000);
     holds.writing(0x1800, 4);
     const after = holds.figures();
@@ -116,11 +121,11 @@ test('a store that waits on a held page is counted with how long it waited and b
     assert.match(after.waitedBy, /^texels 1 \(\d+ ms\)$/, 'counted by what was lent');
     // A read already done costs a store nothing.
     lend(0x3000, 0x1000).read = true;
-    assert.equal(holds.hold(0x3000, 0x1000, reader), true);
+    assert.ok(holds.hold(0x3000, 0x1000, reader));
     holds.writing(0x3000, 4);
     assert.equal(holds.figures().waited, 1);
     closable = false;
-    assert.equal(holds.hold(0x5000, 0x1000, reader), false);
+    assert.equal(holds.hold(0x5000, 0x1000, reader), null);
     assert.equal(holds.figures().refused, 1, 'a page that could not be closed');
     assert.deepEqual(lost, []);
 });

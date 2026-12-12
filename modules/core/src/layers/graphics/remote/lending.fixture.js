@@ -122,7 +122,7 @@ export function spaceLending(run, frames, write){
         borrower: createBorrower(lending, (address, length)=>placeOf(whole, frames, 0,
             address, length), openMemory(run.memory)),
         /** @type {import('./fence.js').PageHold['hold']} */
-        holdPages: ()=>true,
+        holdPages: ()=>({ lend: -1 }),
         raw: { setBytes: write },
     };
 }

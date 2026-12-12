@@ -35,7 +35,7 @@ const runBytes = new Uint8Array(lent.run.memory.buffer);
 const programMemory = ()=>portOver(runBytes);
 let heap = lent.ram.byteOffset;
 /** What a recorded root is given: the rooms, the program's memory in the run and its holds. */
-const recording = ()=>({ ...deviceRooms(), guest: programMemory(), holdPages: ()=>true,
+const recording = ()=>({ ...deviceRooms(), guest: programMemory(), holdPages: ()=>({ lend: -1 }),
     allocate: (/** @type {number} */ bytes)=>{
         const at = heap;
         heap += (bytes + 0xff) & ~0xff;

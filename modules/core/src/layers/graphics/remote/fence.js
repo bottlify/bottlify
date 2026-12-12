@@ -18,10 +18,10 @@
 /**
  * @typedef {Object} PageHold
  * @property {(address: number, length: number,
- *     reader: import('./lending.js').PageReader) => boolean} hold
+ *     reader: import('./lending.js').PageReader) => { lend: number } | null} hold
  *     the pages, whole and page-aligned, held from the program's writes while `reader`
- *     reads them; false when any of them cannot be (closed, outside the RAM), and
- *     then none is held
+ *     reads them: the hold, told the lend it is for (`lend`); null when any of them
+ *     cannot be (closed, outside the RAM), and then none is held
  */
 
 /**
@@ -49,12 +49,19 @@ export function createLocker({ lender, pages }){
         const first = Math.floor(address / 4096) * 4096;
         const end = Math.ceil((address + length) / 4096) * 4096;
         // Held first: a store between the lend and the hold would change what is lent.
-        if (!pages.hold(first, end - first, lender.reader))
+        const hold = pages.hold(first, end - first, lender.reader);
+        if (hold === null)
         {
             return null;
         }
         const slot = lender.lend(address, length, kind, ahead);
-        return slot < 0 ? null : { address, length, slot };
+        if (slot < 0)
+        {
+            return null;
+        }
+        // The hold's look at its pages is then one load until the lend is done.
+        hold.lend = slot;
+        return { address, length, slot };
     };
     return {
         lendWhole(address, length, kind, ahead = false){

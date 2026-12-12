@@ -107,7 +107,7 @@ async function harness({ remote = true, holdsWait = true, apart = -1, watch = fa
             sender = createSender({ rings, lending: lent,
                 on: { divergence: (_, detail)=>losses.push(detail) } });
             return recordedOpengl(factory, services, /** @type {any} */ (sender),
-                holdsWait ? holds.hold : ()=>true);
+                holdsWait ? holds.hold : ()=>({ lend: -1 }));
         } : undefined,
     });
     const table = /** @type {Record<string, { handler: (args: number[]) => any }>} */ (
@@ -423,7 +423,7 @@ test('a range is lent as it is, the pages it lies on held; pages that cannot be 
     const locker = createLocker({ lender,
         pages: { hold: (address, length)=>{
             held.push([address, length]);
-            return true;
+            return { lend: -1 };
         } } });
     assert.deepEqual(locker.lendWhole(0x1800, 0x10), [{ address: 0x1800, length: 0x10, slot: 7 }]);
     assert.deepEqual(held, [[0x1000, 0x1000]], 'the one page it lies on');
@@ -431,7 +431,7 @@ test('a range is lent as it is, the pages it lies on held; pages that cannot be 
     assert.deepEqual(held[1], [0x1000, 0x2000], 'both pages it lies across');
     assert.deepEqual(lent, [[0x1800, 0x10], [0x1ff0, 0x20]], 'lent as it is');
     assert.deepEqual(locker.lendWhole(0x1800, 0), [], 'nothing to lend');
-    const refused = createLocker({ lender, pages: { hold: ()=>false } });
+    const refused = createLocker({ lender, pages: { hold: ()=>null } });
     assert.deepEqual(refused.lendWhole(0, 1 << 20), [], 'pages that cannot be held are not lent');
     assert.equal(lent.length, 2, 'and not lent: a lend never sent would hold the stash');
 });
@@ -451,7 +451,7 @@ test('a lend is read where the frame table puts its pages, and frames apart are 
             ramAt: ram.byteOffset, ramBytes: ram.length, frames,
             lost: ()=>{} });
         const borrower = createBorrower(lending, placed, borrowing);
-        const locker = createLocker({ lender, pages: { hold: ()=>true } });
+        const locker = createLocker({ lender, pages: { hold: ()=>({ lend: -1 }) } });
         const lent = locker.lendWhole(0x10000, 0x8000);
         assert.equal(lent.length, 1, 'one frame, one lend');
         /** The first bytes of a lend, read. @param {number} lend */
@@ -476,7 +476,8 @@ test('a write the played side never reads for is let through after the wait, sai
         const losses = [];
         const holds = createPageHolds({ close: ()=>true, open: ()=>{},
             lost: detail=>losses.push(detail) });
-        holds.hold(0x10000, 0x4000, { reads: ()=>'texels', claim: ()=>false, closed: ()=>false });
+        holds.hold(0x10000, 0x4000, { reads: ()=>'texels', claim: ()=>false, settled: ()=>false,
+            closed: ()=>false });
         holds.writing(0x11000, 4);
         assert.equal(losses.length, 1);
         assert.match(losses[0], /did not/);
@@ -505,7 +506,8 @@ test('an access to a page whose reader is done opens it, and the ranges looked a
         });
         let read = false;
         const reader = { reads: ()=>(read ? null : 'other'),
-            claim: ()=>assert.fail('no claim of a read done'), closed: ()=>false };
+            claim: ()=>assert.fail('no claim of a read done'), settled: ()=>read,
+            closed: ()=>false };
         holds.hold(0x10000, 0x4000, reader);
         holds.hold(0x20000, 0x4000, reader);
         read = true;

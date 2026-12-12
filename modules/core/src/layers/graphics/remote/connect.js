@@ -428,7 +428,7 @@ function join(worker, connection, run){
  * @param {(address: number, length: number) => void} [options.adoptMemory]
  *     told where the worker wrote the shared RAM, which this thread takes as its own write
  * @param {(address: number, length: number,
- *     reader: import('../../memory/internal/page-holds.js').PageReader) => boolean}
+ *     reader: import('../../memory/internal/page-holds.js').PageReader) => { lend: number } | null}
  *     [options.holdPages]  the memory layer's hold of whole pages from the program's
  *     writes: an OpenGL root lends what its calls read where it lies through it
  * @param {number} [options.maxFrameLatency]  the frames a root's presents may leave the

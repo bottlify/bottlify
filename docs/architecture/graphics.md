@@ -78,7 +78,8 @@ flowchart TB
   is the lender's own index to answer (`outOver`, through `Lender.reader`), so a lend the worker
   never reads keeps only its own pages closed, and a store's look costs its pages, not the lends
   outstanding. The memory layer keeps the ranges it closed, a few looked at as each hold or
-  trapped store comes, and opens those nothing reads in place any more. A store of the program's
+  trapped store comes - first whether the range's own lend is settled (one load), the lender's
+  index asked only once it is - and opens those nothing reads in place any more. A store of the program's
   into a held page - its own data beside the range included - on any executor, or a host write
   over one, claims what reads it first, and a claim that waits more than 10 s on a read is a loss. Such a wait answers what its
   thread is asked meanwhile, as every blocking Cellar wait does: on the thread that holds the run

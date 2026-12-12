@@ -97,7 +97,8 @@ for (const how of ['unback', 'release'])
                     read = true;
                     return true;
                 },
-                closed: ()=>false }), true);
+                settled: ()=>read,
+                closed: ()=>false }) !== null, true);
             if (how === 'unback')
             {
                 memory.unback(0x400000, 0x410000);

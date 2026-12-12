@@ -551,7 +551,7 @@ test('a range a draw sends that could not be lent, read in place by the played s
             writeBack: nothingWrittenBack, backend: {}, borrower: shared.borrower });
         const { sender } = carriedTo(played, { lending: shared.lent });
         const root = recordedDirect3D(keeping, { ...deviceRooms(), ...services,
-            holdPages: refused ? ()=>false : shared.holdPages }, sender);
+            holdPages: refused ? ()=>null : shared.holdPages }, sender);
         /** @type {{ buffer?: any }} */
         const out = {};
         assert.equal(root.CreateBuffer(0x3000, out), D3D_OK);

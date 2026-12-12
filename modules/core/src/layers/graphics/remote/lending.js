@@ -269,6 +269,7 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             return readAs;
         },
         claim: (address, length)=>closed || claim(address, length),
+        settled: lend=>closed || lender.settled(lend),
         closed: ()=>closed,
     };
     return {
