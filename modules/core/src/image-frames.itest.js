@@ -283,3 +283,52 @@ for (const seed of [2, 3])
         assert.ok(asked.length > 0, 'the block was asked for again');
     });
 }
+
+// A block of the image gone from the run's cache, read by a host call on the process's own
+// executor where another thread fetches it (a process in a worker, its bundle the run's
+// thread's): the call waits for it where it stands (`bringBody`) and reads the image as it
+// is laid out, nothing lost, each block asked once and not also asked to come later.
+for (const seed of [2, 3])
+{
+    const { name, file } = syntheticImage(seed);
+    test(`a host call reading an image block another thread fetches again waits for it there:`
+        + ` ${name}`, async()=>{
+        const image = parsePe(file, { wide: true });
+        const base = 0x40000000;
+        const layout = imageLayout(image, base, file.length);
+        const whole = layOutWhole(file, base);
+        const run = await createMemory({ memory: { hot: RAM } });
+        /** @type {Set<string>} */
+        const gone = new Set();
+        const { cacheSpace, commit } = blocksOf(file, gone);
+        /** @type {string[]} */
+        const brought = [];
+        /** @type {string[]} */
+        const warmed = [];
+        /** @type {string[]} */
+        const losses = [];
+        const first = host({ run, cacheSpace, onLoss: (/** @type {string} */ detail)=>
+            losses.push(detail),
+        warmBody: (/** @type {string} */ _space, /** @type {string} */ key)=>{
+            warmed.push(key);
+            return false;
+        },
+        bringBody: (/** @type {string} */ _space, /** @type {string} */ key)=>{
+            brought.push(key);
+            commit(key);
+            return true;
+        }, ...image.bits === 64 ? { bits: 64, space: 2 ** 34 } : {} });
+        const place = { space: 'blocks', prefix: 'f/', firstBlock: 0, blockSize: BLOCK,
+            size: file.length };
+        assert.equal(first.mapFile(base, base + whole.length, { layout, place }), true);
+        for (let block = 0; block * BLOCK < file.length; block++)
+        {
+            gone.add(`f/${block}`);
+        }
+        assert.deepEqual(first.readPhysical(base, 0x1000), whole.subarray(0, 0x1000));
+        assert.deepEqual(losses, [], 'nothing lost');
+        assert.ok(brought.length > 0, 'waited for');
+        assert.deepEqual(brought, [...new Set(brought)], 'each block once');
+        assert.deepEqual(warmed, [], 'not also asked to come later');
+    });
+}

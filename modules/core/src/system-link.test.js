@@ -241,3 +241,84 @@ test('a system joined across a link says so, and the run\'s session is not its t
     // Its hive's changes are the system's to save: nothing here listens.
     assert.equal(typeof system.registry.onChanged(), 'function');
 });
+
+// A process in a worker reading an image whose block is not here: the run's thread fetches,
+// so the process waits for the block where it stands (`fetchNow`, `bringNow`) and goes on
+// once it is in - a host call that touches the image cannot end its slice to wait - and a
+// block a guest access waits for is only asked (`bring`).
+test('a process across a link waits for a block of the run\'s bundle where it stands, the'
+    + ' run\'s thread fetching it', { timeout: 30000 }, async()=>{
+    const done = new Int32Array(new SharedArrayBuffer(8));
+    /** @type {string[]} */
+    const asked = [];
+    /** @param {string} what @param {number} word */
+    const later = (what, word)=>{
+        asked.push(what);
+        return new Promise(resolve=>setTimeout(()=>{
+            Atomics.add(done, word, 1);
+            resolve(undefined);
+        }, 50));
+    };
+    const system = {
+        registry: createRegistryService(createHive()),
+        ids: { thread: 1, process: 0x2008 },
+        volume: { drives: new Map(), volumes: new Map(), writables: new Map(),
+            watchers: new Set() },
+        windows: createWindowDirectory(),
+        fileSecurity: new Map(),
+        bundle: {
+            fetch: (/** @type {any[]} */ needed)=>later(`fetch ${needed[0].index}`, 0),
+            bring: (/** @type {string} */ space, /** @type {string} */ name)=>
+                later(`bring ${space}${name}`, 1),
+        },
+    };
+    const { a, b } = createLinkMemory();
+    const link = openLink(a, systemHandlers(system));
+    const serving = link.serve();
+    try
+    {
+        const answer = await new Promise((resolve, reject)=>{
+            const worker = new Worker(`
+                const { workerData, parentPort } = require('node:worker_threads');
+                (async()=>{
+                    const [{ openLink }, { remoteSystem }] = await Promise.all([
+                        import(workerData.link), import(workerData.system)]);
+                    const link = openLink(workerData.end, {});
+                    const done = workerData.done;
+                    const system = remoteSystem((target, method, args)=>
+                        link.ask(target, method, args), {}, link);
+                    system.bundle.fetchNow([{ index: 7, offset: 0, packed: 1 }]);
+                    const fetched = Atomics.load(done, 0);
+                    system.bundle.bringNow('blocks/', 'f/3');
+                    const brought = Atomics.load(done, 1);
+                    system.bundle.bring('blocks/', 'f/4');
+                    parentPort.postMessage({ fetched, brought });
+                })().catch(e=>parentPort.postMessage({ error: String(e && e.stack || e) }));`,
+            { eval: true, workerData: { end: b, done,
+                link: import.meta.resolve('@bottlify/cellar'),
+                system: new URL('./system-link.js', import.meta.url).href } });
+            worker.once('message', message=>{
+                worker.terminate();
+                if (message.error)
+                {
+                    reject(new Error(message.error));
+                }
+                else
+                {
+                    resolve(message);
+                }
+            });
+            worker.once('error', reject);
+        });
+        assert.deepEqual(answer, { fetched: 1, brought: 1 }, 'each went on once its block was in');
+        await new Promise(resolve=>setTimeout(resolve, 100));
+        assert.deepEqual(asked, ['fetch 7', 'bring blocks/f/3', 'bring blocks/f/4'],
+            'the last only asked, not waited for');
+    }
+    finally
+    {
+        // A failure leaves no link served to keep the file from ending.
+        link.close();
+        await serving;
+    }
+});

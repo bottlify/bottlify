@@ -959,6 +959,19 @@ export function createCpuModule(){
                         cache.bring(space, key);
                         return false;
                     };
+                    /**
+                     * The same, waited for here where another thread fetches it (a process
+                     * in a worker, its bundle the run's thread's): a host call that touches
+                     * the body cannot end its slice to wait. Null where this thread's event
+                     * loop fetches it, nothing asked.
+                     *
+                     * @param {string} space @param {string} key
+                     */
+                    const bringBody = (space, key)=>{
+                        const here = ()=>cache.space(space).with(key, ()=>true, { wait: true })
+                            === true;
+                        return here() || (cache.bringNow(space, key) ? here() : null);
+                    };
                     state.host = createCorkHost({ ...hostConfig, engine: engineModule,
                         reused: settings.reused,
                         memoryCredit: settings.memoryCredit,
@@ -969,7 +982,8 @@ export function createCpuModule(){
                         // A space's cold frames go to the run's cache (`pageFile`), and
                         // an image mapped from a file is read where it lies there.
                         pageFile: cache.pageFile, onLoss: loss,
-                        cacheSpace: (/** @type {string} */ name)=>cache.space(name), warmBody });
+                        cacheSpace: (/** @type {string} */ name)=>cache.space(name), warmBody,
+                        bringBody });
                     for (const listener of growListeners)
                     {
                         state.host.onGrow?.(listener);

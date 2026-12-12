@@ -25,7 +25,7 @@ import { keepOriginStorageWithin } from '../storage-budget.js';
 
 /**
  * @typedef {{ source: any, fetch: (needed: any[]) => Promise<void>,
- *     bring: (space: string, name: string) => void, stop: () => void, ahead: () => number,
+ *     bring: (space: string, name: string) => Promise<void>, stop: () => void, ahead: () => number,
  *     refetched: () => { blocks: number, bytes: number },
  *     ranges: () => { requests: number, bytes: number },
  *     decoded: () => { blocks: number, bytes: number, ms: number },
@@ -570,12 +570,8 @@ export async function mountBundle({ options, events, translationStore, home }){
             const own = needed.filter(block=>(block.layer ?? 0) === at);
             return own.length === 0 ? null : one.fetch(own);
         })).then(()=>{}),
-        bring(space, name){
-            for (const one of mounted)
-            {
-                one.bring(space, name);
-            }
-        },
+        bring: (space, name)=>Promise.all(mounted.map(one=>one.bring(space, name)))
+            .then(()=>{}),
         registry: bottle.registry,
         layerRegistries: Promise.all(under.map(one=>one.registry)),
         ahead: ()=>mounted.reduce((sum, one)=>sum + one.ahead(), 0),
@@ -607,7 +603,7 @@ const NO_BOTTLE = Object.freeze({
         },
     }),
     fetch: ()=>Promise.resolve(),
-    bring: ()=>{},
+    bring: ()=>Promise.resolve(),
     stop: ()=>{},
     ahead: ()=>0,
     refetched: ()=>({ blocks: 0, bytes: 0 }),
@@ -1359,10 +1355,9 @@ async function mountOneBundle(deps){
         /**
          * Block `name` of the cache's space of blocks fetched again as a body: one
          * let go of for room, or held for a read the cache had no room for, which a
-         * thread reading it in place cannot read. Not waited for: the reader finds it
-         * once it is there.
+         * thread reading it in place cannot read. Settled once it is there or lost.
          *
-         * @param {string} space @param {string} name
+         * @param {string} space @param {string} name @returns {Promise<void>}
          */
         bring(space, name){
             const index = space === BLOCK_DIRECTORY && name.startsWith(cache.prefix)
@@ -1370,11 +1365,11 @@ async function mountOneBundle(deps){
             if (!Number.isInteger(index) || index < 0 || index >= bundle.blockCount
                 || cache.kept(index))
             {
-                return;
+                return Promise.resolve();
             }
             cache.unhold(index);
             const block = bundle.block(index);
-            demand([{ index, offset: block.offset, packed: block.packed }]).catch(e=>{
+            return demand([{ index, offset: block.offset, packed: block.packed }]).catch(e=>{
                 events.emit('loss', { api: 'bundle', detail: `block ${index} not fetched again`
                     + ` for an image read where it lies: ${e?.message ?? e}` });
             });

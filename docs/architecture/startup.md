@@ -93,7 +93,8 @@ Where to look in the code: `ui/src/engine/session.js` (what the launcher passes)
 [`core/src/process/`](../../modules/core/src/process/) (`module-table.js`: by name, path and base; `system-modules.js`: the engine's
 libraries made modules; `library-loader.js`: imports resolved, libraries loaded and let go at run time;
 `libraries.js`: the names a load is tried under, the directories searched, where a library is placed,
-and a library's file read by offset where it lies (`openImageFile`), never whole into a host array;
+and a library's file read by offset where it lies (`openImageFile`), never whole into a host array
+(a block it misses waited for across the link where the run's thread fetches the bundle);
 `system-host.js`: what a run's processes share, built once; `controller.js`: the object a process is
 to whoever started it; `beside.js`: the processes a run starts beside its first, each in
 a worker of its own or in this thread; `memories.js`: the guest memories of processes gone, kept for

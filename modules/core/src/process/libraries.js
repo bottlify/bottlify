@@ -619,9 +619,9 @@ async function walkFile(filesystem, blocks, path, piece, put, refused){
 const PRESENT_PIECE = 512 * 1024;
 
 /**
- * An image's file read by offset where it lies (`FileBytes`), all of it here first, and
- * where it lies in the run's cache (`imageLies`): no host array the size of the file.
- * Null where it is not opened (`refused` told why).
+ * An image's file read by offset where it lies (`FileBytes`, a block missed fetched as
+ * it reads where the bundle's fetch runs on another thread, `fetchNow`), and where it
+ * lies in the run's cache (`imageLies`). Null where it is not opened (`refused` why).
  *
  * @param {any} filesystem @param {any} blocks  the bundle's fetcher, or null
  * @param {string} path @param {(code: string | undefined) => void} [refused]
@@ -645,7 +645,8 @@ export async function openImageFile(filesystem, blocks, path, refused){
     {
         return null;
     }
-    return { lies, bytes: { length: size, at: (offset, length)=>{
+    /** @param {number} offset @param {number} length */
+    const readAt = (offset, length)=>{
         const opened = filesystem.open(path, { shareDelete: true });
         try
         {
@@ -659,6 +660,24 @@ export async function openImageFile(filesystem, blocks, path, refused){
         {
             filesystem.close(opened);
         }
+    };
+    return { lies, bytes: { length: size, at: (offset, length)=>{
+        for (let tries = 0; ; tries++)
+        {
+            try
+            {
+                return readAt(offset, length);
+            }
+            catch (e){
+                const miss = /** @type {any} */ (e);
+                if (miss?.code !== 'BLOCK_MISS' || typeof blocks?.fetchNow !== 'function'
+                    || tries === PRESENT_TRIES)
+                {
+                    throw miss;
+                }
+                blocks.fetchNow(miss.blocks);
+            }
+        }
     } } };
 }
 
@@ -667,8 +686,9 @@ const PRESENT_TRIES = 4;
 
 /**
  * Where an image's file lies in the run's cache, its frames read from there as they
- * are touched, every block fetched first (decisions.md A297). Null where it does not
- * lie there (a file the program wrote) or its blocks did not stay: the image is written.
+ * are touched; a block missing is fetched as it is touched where the bundle's fetch
+ * runs on another thread (`fetchNow`), else first (decisions.md A297). Null where it
+ * does not lie there (a file the program wrote) or its blocks did not stay.
  *
  * @param {any} filesystem @param {any} blocks  the bundle's fetcher, or null
  * @param {string} path
@@ -690,7 +710,7 @@ export async function imageLies(filesystem, blocks, path){
         {
             return null;
         }
-        if (place.missing.length === 0)
+        if (place.missing.length === 0 || typeof blocks?.fetchNow === 'function')
         {
             const { space, prefix, firstBlock, blockSize, size } = place;
             return { space, prefix, firstBlock, blockSize, size };

@@ -650,9 +650,20 @@ export async function layerConfig(deps){
         cache: { reader: options.cache?.reader ?? null, join: options.cache?.join ?? null,
             serve: options.cache?.serve ?? null, own: options.cache?.own ?? null,
             room: options.cache?.room ?? null,
-            // A bundle's block found gone by a thread reading it in place, fetched again.
-            bring: (/** @type {string} */ space, /** @type {string} */ name)=>
-                blocks()?.bring?.(space, name) },
+            // A bundle's block found gone by a thread reading it in place, fetched again;
+            // waited for here only where the bundle is fetched on another thread.
+            bring: (/** @type {string} */ space, /** @type {string} */ name)=>{
+                void blocks()?.bring?.(space, name);
+            },
+            bringNow: (/** @type {string} */ space, /** @type {string} */ name)=>{
+                const bundle = blocks();
+                if (typeof bundle?.bringNow !== 'function')
+                {
+                    return false;
+                }
+                bundle.bringNow(space, name);
+                return true;
+            } },
         win32: {
             // A 64-bit process's structures hold 8-byte pointers.
             bits: processBits,

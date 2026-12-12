@@ -126,6 +126,8 @@ export function systemHandlers(system, askBack, attached){
         // misses is fetched into the run's cache once, and answered when in.
         bundle: {
             fetch: (/** @type {any[]} */ needed)=>system.bundle?.fetch(needed),
+            bring: (/** @type {string} */ space, /** @type {string} */ name)=>
+                system.bundle?.bring?.(space, name),
         },
         windows: {
             ...answering(system.windows, WINDOWS),
@@ -288,11 +290,23 @@ export function remoteSystem(ask, handlers = {}, link = undefined, volume = null
         },
         // The run's bundle, as a process across a link reaches it: its drive
         // is already the run's (`volume`), so only a block the read missed is
-        // asked for, and waited on as a fetch is.
+        // asked for, and waited on as a fetch is. The run's thread fetches, so
+        // this one may also wait for a block where it stands, answering the
+        // link meanwhile (`fetchNow`, `bringNow`): a host call reading an image.
         bundle: call ? {
             source: null,
             registry: undefined,
             fetch: (/** @type {any[]} */ needed)=>call('bundle', 'fetch', [needed]),
+            /** @param {any[]} needed */
+            fetchNow: needed=>{
+                ask('bundle', 'fetch', [needed]);
+            },
+            /** @param {string} space @param {string} name */
+            bring: (space, name)=>tell('bundle', 'bring', [space, name]),
+            /** @param {string} space @param {string} name */
+            bringNow: (space, name)=>{
+                ask('bundle', 'bring', [space, name]);
+            },
             stop(){},
             ahead: ()=>0,
             refetched: ()=>({ blocks: 0, bytes: 0 }),

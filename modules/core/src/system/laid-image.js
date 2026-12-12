@@ -332,13 +332,13 @@ const BODY_WAIT_MS = 5000;
 
 /**
  * A file read where it lies in the run's cache (`BodiesPlace`), on any thread: a body
- * missing is asked back (`warm`), and waited for by name where another thread fetches it.
- * @param {BodiesReader} reader  the place's space
- * @param {BodiesPlace} place @param {(name: string) => boolean} [warm]
- * @param {boolean} [waits]  whether the body comes through another thread
- * @returns {FileReader}
+ * missing is asked back (`warm`), and waited for by name where another thread fetches it
+ * (`waits`), or fetched and waited for here (`bring`: here now; null, it cannot be).
+ * @param {BodiesReader} reader  the place's space @param {BodiesPlace} place
+ * @param {(name: string) => boolean} [warm] @param {boolean} [waits]
+ * @param {(name: string) => boolean | null} [bring] @returns {FileReader}
  */
-export function bodiesFile(reader, place, warm, waits = false){
+export function bodiesFile(reader, place, warm, waits = false, bring = undefined){
     const { prefix, firstBlock, blockSize, size } = place;
     /** @type {string | null} */
     let missing = null;
@@ -377,6 +377,11 @@ export function bodiesFile(reader, place, warm, waits = false){
             if (name === null)
             {
                 return false;
+            }
+            const brought = bring?.(name) ?? null;
+            if (brought !== null)
+            {
+                return brought || `block ${name} was not fetched again`;
             }
             if (warm !== undefined && warm(name))
             {

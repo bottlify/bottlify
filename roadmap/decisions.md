@@ -2901,20 +2901,23 @@ it ran on another executor a second time: in Doom 3's demo 78 % of one layout's 
 layout. The owner's ruling (2026-12-04): the translations' weight decides, not their speed. A
 process of one executor keeps its own layout as before. *2026-12-04.*
 
-**A297. Temporary: an image's bundle blocks are fetched before its frames are mapped.** An image
-mapped from a bundle file is backed by the file where its blocks lie in the run's cache, each frame
-filled as it is first touched, on whichever executor touches it (`system/laid-image.js`,
-`mapFile`). A fill whose block is not there answers `later`, and the thread waits for the block by
-name where it comes (Cellar 1.5's `reader.waitFor`, `waitForAsync`): another executor asks the
-process to fetch it and waits there (`waitForBodies`); the program's access on the process's own
-executor, whose event loop runs the fetch, ends its slice and its thread parks in the scheduler
-until the block commits (`frameComing`, `framesComing`). What stays temporary is the fetch ahead:
-a host call on the process's thread that touches the image (the loader writing its imports) cannot
-park, and a wait there would hold the event loop that fetches. So every block the image needs is
-fetched on the process's thread before its frames are mapped (`imageLies`); a file whose blocks do
-not all stay, or one the program wrote, is written where it is mapped. It goes once a host call can
-park its thread on a frame as a guest access does, or the bundle's fetch runs on a thread of its
-own. *2026-12-10, narrowed 2026-12-12.*
+**A297. Temporary: on the bundle's own thread an image's blocks are fetched before its frames
+are mapped.** An image mapped from a bundle file is backed by the file where its blocks lie in the
+run's cache, each frame filled as it is first touched, on whichever executor touches it
+(`system/laid-image.js`, `mapFile`). A fill whose block is not there answers `later`, and the
+thread waits for the block by name where it comes (Cellar 1.5's `reader.waitFor`,
+`waitForAsync`): another executor asks the process to fetch it and waits there (`waitForBodies`);
+the program's access on the process's own executor ends its slice and its thread parks in the
+scheduler until the block commits (`frameComing`, `framesComing`). A host call cannot end its
+slice: in a process on a thread of its own (`concurrency` 2 or 4) the run's thread fetches the
+bundle, so the call waits for the block where it stands, answering its link meanwhile
+(`bringNow`, `fetchNow` across the link, `bringBody`), and nothing is fetched ahead. What stays
+temporary is a process on the bundle's own thread (`concurrency` 1): its fetch runs on the event
+loop a host call holds, so every block the image needs is fetched before its frames are mapped
+(`imageLies`), and a block let go of since that such a call meets is a loss and the access's
+fault. A file whose blocks do not all stay, or one the program wrote, is written where it is
+mapped. It goes once the bundle's fetch runs on a thread of its own in that configuration too.
+*2026-12-10, narrowed 2026-12-12 twice.*
 
 **A298. A thread resumed in two turns and suspended again before each ended takes the processor at
 its next resume.** A turn is counted in retired instructions (`threads.js`), so a thread that

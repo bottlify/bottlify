@@ -46,11 +46,12 @@ is the whole instruction from its start: a fault on any tier leaves every regist
 found it (a push stores before its stack pointer moves). An
 image of a bundle file is mapped so (`mapFile`): its layout as plain data and where its blocks lie
 in the run's cache go into the process's own range, which every executor reads before it faults, so
-each fills a frame of the image itself, reading the blocks where they lie; the blocks are fetched
-before the image is mapped, and one the run's cache let go of since is fetched again when a fill
-finds it gone (`cache.bring`, decisions.md A297): another executor waits for it by name (Cellar's
+each fills a frame of the image itself, reading the blocks where they lie; a block not there is
+fetched when a fill finds it gone (`cache.bring`): another executor waits for it by name (Cellar's
 `reader.waitFor`, `waitForBodies`), the process's own parks the thread on its commit
-(`waitForAsync`).
+(`waitForAsync`), and a host call there waits for it where it stands where the run's thread fetches
+the bundle (`bringBody`, a process on a thread of its own); on the bundle's own thread its blocks
+are fetched before the image is mapped (decisions.md A297).
 A process gone ends
 its space, giving back its pages and its range to the account and to the machine's memory. Otherwise (`cpu.space:
 false`, a large-address-aware program in a bottle past 2 GiB) the memory holds only the RAM the program has been

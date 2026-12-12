@@ -370,6 +370,11 @@ export const reaching = (memory, end)=>{
  * @property {boolean} [waitForBodies]  Whether a body `warmBody` asked for comes through
  *     another thread (an executor's, the process fetching it), so a fill waits for it by
  *     name here rather than park its thread
+ * @property {(space: string, key: string) => boolean | null} [bringBody]  A body fetched
+ *     again and waited for on this thread where another thread fetches it (the process's,
+ *     its bundle fetched on the run's thread), so a host call that touches it waits as a
+ *     guest access does: whether it is here now; null where only this thread's event
+ *     loop fetches it
  * @property {(detail: string) => void} [onLoss]  Says what the guest lost (a frame that
  *     could not come back); without it the loss throws
  * @property {'length' | 'given'} [guestCharge]  How the guest's memory is counted
@@ -1492,7 +1497,8 @@ export function createCorkHost(config){
                 .get(named);
         return laidSource(bodiesFile(/** @type {NonNullable<typeof reader>} */ (reader),
             image.place, config.warmBody && (key=>config.warmBody?.(named, key) === true),
-            config.waitForBodies === true),
+            config.waitForBodies === true,
+            config.bringBody && (key=>config.bringBody?.(named, key) ?? null)),
         image.layout);
     };
     const bodies = config.cacheSpace ?? null;
