@@ -93,6 +93,13 @@ function toy(sides){
                         return D3D_OK;
                     },
                     UnlockRect: ()=>D3D_OK,
+                    /** @param {number} level @param {{ surface?: any }} handed */
+                    GetSurfaceLevel(level, handed){
+                        void level;
+                        handed.surface = null;
+                        return D3D_OK;
+                    },
+                    release: ()=>0,
                     // A lock whose address the played device answers later, as
                     // a render target's does: none is known when it is recorded.
                     /** @param {{ pBits?: number }} locked @param {any} rect @param {number} flags */
@@ -489,6 +496,33 @@ test('a lend the played side read before the program locks again is not stashed'
     assert.deepEqual(played.seen, [[1, 2, 3, 4]]);
     assert.equal(sender.lender?.diagnostics().stashed, 0);
     assert.equal(sender.lender?.diagnostics().lent, 1);
+});
+
+test('a level handed out or a reference given back reads nothing: what was unlocked is lent at'
+    + ' the call that reads it, and no lend waits unread', async()=>{
+    for (const call of [(/** @type {any} */ thing)=>thing.GetSurfaceLevel(0, {}),
+        (/** @type {any} */ thing)=>thing.release()])
+    {
+        const { root, ram, sender, played, play } = await toyAcross();
+        /** @type {{ thing?: any }} */
+        const out = {};
+        root.CreateThing(out);
+        /** @type {{ pBits?: number }} */
+        const locked = {};
+        out.thing.LockRect(locked, null, 0);
+        ram.set([1, 2, 3, 4], /** @type {number} */ (locked.pBits));
+        out.thing.UnlockRect();
+        call(out.thing);
+        play();
+        // A lend no call reads holds its slot and its room in the stash for good.
+        assert.deepEqual({ lent: sender.lender?.diagnostics().lent,
+            outstanding: sender.lender?.diagnostics().outstanding }, { lent: 0, outstanding: 0 });
+        out.thing.Peek();
+        play();
+        assert.deepEqual(played.seen, [[1, 2, 3, 4]]);
+        assert.deepEqual({ lent: sender.lender?.diagnostics().lent,
+            outstanding: sender.lender?.diagnostics().outstanding }, { lent: 1, outstanding: 0 });
+    }
 });
 
 test('what the recorded device writes over lent bytes waits until the played side has them',

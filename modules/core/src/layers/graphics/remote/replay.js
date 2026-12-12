@@ -104,12 +104,12 @@ const LEVELS = new Set(['GetSurfaceLevel', 'GetCubeMapSurface', 'GetVolumeLevel'
 const UNLOCKS = new Set(['Unlock', 'UnlockRect', 'UnlockCubeRect', 'UnlockBox', 'ReleaseDC']);
 
 /**
- * Whether a call reads no resource's bytes on the played side -- a state set,
- * a lock, a dirty region marked -- so that bytes unlocked before it wait for
- * one that may (`readBy` says which): a renderer takes a texture's bytes at
- * the first draw that samples it after the unlock, not at the unlock, and the
- * program's writes between the two are in what it draws. A buffer's are taken at the unlock,
- * there and here.
+ * Whether a call reads no resource's bytes on the played side -- a state set, a
+ * lock, a dirty region marked, a level handed out, a reference taken or given
+ * back -- so that bytes unlocked before it wait for one that may (`readBy`): a
+ * renderer takes a texture's bytes at the first draw that samples it, and the
+ * program's writes up to there are in what it draws; sent sooner, their lend
+ * waits for a read that may never come. A buffer's go at the unlock.
  *
  * @param {string} name
  */
@@ -117,7 +117,8 @@ function readsNothing(name){
     return (name.startsWith('Set') && name !== 'SetCursorProperties')
         || name.startsWith('Lock') || name.startsWith('Unlock')
         || name === 'BeginScene' || name === 'LightEnable' || name === 'AddRef'
-        || name === 'addRef' || name.startsWith('AddDirty');
+        || name === 'addRef' || name === 'Release' || name === 'release'
+        || name.startsWith('AddDirty') || LEVELS.has(name);
 }
 
 /**

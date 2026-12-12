@@ -39,7 +39,8 @@ flowchart TB
   later. A graphics thread that stops, or says something the engine cannot read, fails every
   call waiting for it, said in the journal, rather than leaving the program's thread parked. Resource bytes ride in the same batch. For a Direct3D buffer that is what the program
   wrote between `Lock` and `Unlock`; for a texture, everything written up to the next call that
-  may read it. Where the program's RAM lies in the run's memory (a process in a
+  may read it - not a state set, a lock, a level handed out or a reference given back
+  (`remote/replay.js` `readsNothing`), whose lend would wait for a read that may never come. Where the program's RAM lies in the run's memory (a process in a
   space) and the memory layer holds pages, no root copies any of it (Direct3D 7 to 11, OpenGL);
   a RAM that is a memory of the process's own is never lent, and its roots are refused, said once:
   the lending is made in the recording (`holdPages`), everything a call
