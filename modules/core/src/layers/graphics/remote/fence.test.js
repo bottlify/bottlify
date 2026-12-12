@@ -416,7 +416,9 @@ test('a range is lent as it is, the pages it lies on held; pages that cannot be 
     const lender = /** @type {import('./lending.js').Lender} */ (/** @type {unknown} */ ({
         lend: (/** @type {number} */ address, /** @type {number} */ length)=>
             lent.push([address, length]) + 6,
-        pieces: (/** @type {number} */ address, /** @type {number} */ length)=>[address, length],
+        pieces: (/** @type {number} */ address, /** @type {number} */ length,
+            /** @type {number[]} */ into)=>Object.assign(into, { length: 2, 0: address,
+            1: length }),
         settled: ()=>false, claim: ()=>true, reader: {} }));
     /** @type {[number, number][]} */
     const held = [];

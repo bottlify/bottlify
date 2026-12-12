@@ -33,6 +33,9 @@ export const STASH_BYTES = 16 << 20;
 /** The longest lend Cellar takes. */
 const LEND_MOST = 0x7fffffff;
 
+/** Every lend's options, made once: a claim's copy in pieces where no one room holds it. */
+const IN_PIECES = Object.freeze({ pieces: true });
+
 /**
  * Where `length` bytes from guest `address` lie in `memory` - the RAM, byte 0 at
  * `base` - by the frame table at byte `frames` of its buffer (Cellar's format,
@@ -101,9 +104,9 @@ export const placeLending = run=>createLendingMemory({ memory: run.memory,
  *     (no slot free, a frame that would not pin): then the call is fenced. One made ahead
  *     of the call that reads it may never be read, and a claim whose copy finds no room
  *     waits for that read (a Cellar gap: a lend that keeps its copy's room from the lend)
- * @property {(address: number, length: number) => number[]} pieces  the range as runs
- *     of frames that lie together in the memory, an address and a length each: what
- *     `lend` takes whole
+ * @property {(address: number, length: number, into: number[]) => number[]} pieces  the
+ *     range as runs of frames that lie together in the memory, an address and a length
+ *     each, into the caller's array: what `lend` takes whole
  * @property {(slot: number) => boolean} settled  whether the played side is done
  *     with a lend: one load, nothing claimed
  * @property {() => boolean} unsent
@@ -259,7 +262,7 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
                 refusals.unplaced++;
                 return -1;
             }
-            const lend = lender.lend(ramAt + at, length, { pieces: true });
+            const lend = lender.lend(ramAt + at, length, IN_PIECES);
             if (lend < 0)
             {
                 // Cellar refuses for a slot or a pin only.
@@ -270,12 +273,13 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             unsent = true;
             return lend;
         },
-        pieces(address, length){
+        pieces(address, length, pieces){
+            pieces.length = 0;
             if (table === null)
             {
-                return [address, length];
+                pieces.push(address, length);
+                return pieces;
             }
-            const pieces = [];
             const end = address + length;
             let from = address;
             const last = Math.floor((end - 1) / 0x10000);

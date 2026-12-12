@@ -40,6 +40,8 @@
  *     be lent or held, which the caller's call is fenced for
  */
 export function createLocker({ lender, pages }){
+    /** The runs of the range `lendWhole` lends, kept from call to call. @type {number[]} */
+    const runs = [];
     /** @param {number} address @param {number} length @param {string | undefined} kind */
     const lendOne = (address, length, kind)=>{
         const first = Math.floor(address / 4096) * 4096;
@@ -67,7 +69,7 @@ export function createLocker({ lender, pages }){
             {
                 return lent;
             }
-            const pieces = lender.pieces(address, length);
+            const pieces = lender.pieces(address, length, runs);
             for (let at = 0; at < pieces.length; at += 2)
             {
                 const one = lendOne(pieces[at], pieces[at + 1], kind);
