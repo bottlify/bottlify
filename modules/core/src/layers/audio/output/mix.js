@@ -342,8 +342,7 @@ export function tableViews(table){
     return {
         rate: openSeqlock({ buffer, at: byteOffset }),
         counts: openSeqlock({ buffer, at: byteOffset + GLOBAL_ENGINE_BYTES }),
-        claims: openTable({ buffer, at: byteOffset + CLAIMS_AT, ...CLAIMS_SHAPE,
-            columns: ['type', 'owner'] }),
+        claims: openTable({ buffer, at: byteOffset + CLAIMS_AT, ...CLAIMS_SHAPE }),
         slots,
         arena: table.byteLength >= ARENA_OFFSET + ARENA_BYTES
             ? new Uint8Array(buffer, byteOffset + ARENA_OFFSET, ARENA_BYTES) : null,
