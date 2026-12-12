@@ -137,8 +137,11 @@ async function play(){
     const { channels } = app.audio.format();
     const node = new AudioWorkletNode(audio, 'bottlify-output', {
         outputChannelCount: [channels],
-        processorOptions: { table: app.audio.memory().table, channels },
+        processorOptions: { table: app.audio.memory()?.table ?? null, channels },
     });
+    // The run's table comes once the program opens a sound device.
+    app.on('sound-table', ({ id, table })=>node.port.postMessage({ type: 'table', id, table }));
+    app.on('sound-table-closed', ({ id })=>node.port.postMessage({ type: 'untable', id }));
     node.connect(audio.destination);
 
     app.input.attach(canvas);

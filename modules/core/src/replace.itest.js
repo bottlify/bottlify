@@ -193,7 +193,9 @@ test('the reader keeps its level, its cursor and its sink across a child it star
         // one because Node has `SharedArrayBuffer`. A little of the parent's
         // sound is put in and taken out -- standing in for the audio thread,
         // the way `worklet.js`'s `resampleInto` would -- so the cursor the
-        // reader holds is not at zero.
+        // reader holds is not at zero. The output is made at the program's
+        // first sound device; this one opens none, so it is opened for it.
+        assert.ok(app.audio.open());
         const table = app.audio.table();
         const { ring } = tableViews(table).slots[0];
         // Two stereo 16-bit frames; the values do not matter.

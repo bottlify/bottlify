@@ -514,18 +514,25 @@ const DRAIN_CAP_FRAMES = 16384;
  * @returns {string} how the sound is read
  */
 function drainSound(app, capture = null, elsewhere = undefined){
+    /** @param {Uint8Array} table */
+    const drain = table=>(elsewhere ? elsewhere(table, app.audio.format().sampleRate)
+        : drainTable(table, app.audio.format().sampleRate, capture));
     const table = app.audio.table?.();
-    if (table && elsewhere)
-    {
-        elsewhere(table, app.audio.format().sampleRate);
-        return 'table, on the page';
-    }
     if (table)
     {
-        drainTable(table, app.audio.format().sampleRate, capture);
-        return 'table';
+        drain(table);
     }
-    return 'none';
+    else
+    {
+        // Made at the program's first sound device, and told then.
+        app.on('sound-table', (/** @type {{ id: unknown, table: Uint8Array }} */ event)=>{
+            if (event.id === 'run')
+            {
+                drain(event.table);
+            }
+        });
+    }
+    return elsewhere ? 'table, on the page' : 'table';
 }
 
 /**
