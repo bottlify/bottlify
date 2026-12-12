@@ -1018,6 +1018,20 @@ test('processes made and ended on one memory give their own ranges back, pages a
     }
 });
 
+// A frame of the space pinned by another opening - a lend the graphics worker reads in
+// place - is the process's too at its exit: every pin goes, and the range comes back.
+test('a process gone with a frame another opening pinned still gives its range back', async()=>{
+    const run = await spaceRun();
+    const memoryBudget = testAccount();
+    const first = spaceHost({ run, memoryBudget });
+    const free = first.framesFree();
+    const child = spaceHost({ executors: 2, run, memoryBudget });
+    assert.equal(child.back(0x40000000, 0x40010000), true);
+    assert.equal(child.frames().pin(0x40000000, 4096), 'ok');
+    child.giveBackAll();
+    assert.equal(first.framesFree(), free, 'every page given back');
+});
+
 // V8 hands a thread the buffer it saw before another thread grew the memory: an executor
 // whose memory grew elsewhere reads the frames given there whole, not cut at the old end.
 test('an executor reads frames another one was given past the end its stale buffer says', async()=>{

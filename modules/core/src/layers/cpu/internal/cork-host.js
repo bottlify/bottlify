@@ -1620,26 +1620,10 @@ export function createCorkHost(config){
         {
             return;
         }
-        // A space ends with no pin on it (Cellar refuses it): the stacks' and the held
-        // pages' let go of first.
-        for (const [low, high] of stackPins)
-        {
-            frames?.release(low, high - low);
-        }
+        // A space ends with no pin on it (Cellar refuses it): the stacks', the held
+        // pages' and a lend's, whoever took them - the process holds them all now.
         stackPins.clear();
-        const flags = runtime.pages;
-        const opened = frames;
-        if (flags && opened)
-        {
-            for (let page = 0; page < spaceTop / 4096; page++)
-            {
-                if ((flags.get(page) & PAGE_HELD) !== 0)
-                {
-                    flags.clearRange(page * 4096, 4096, PAGE_HELD);
-                    opened.release(page * 4096, 4096);
-                }
-            }
-        }
+        frames?.releaseAll();
         frames?.close({ end: true });
         section?.close();
         for (let page = stateAt / 65536; page < (stateAt + slotBytes) / 65536; page++)
