@@ -54,12 +54,13 @@ flowchart TB
   the call that reads it, and a read takes each byte from the newest lend told over it, else the
   RAM (`readInto`, `viewOf`), beginning what it reaches; the call played, what it began is done
   (`finish`), and a lend of its own no read reached begun and done. A lend made ahead waits
-  unbegun until a read reaches it, so a store before that stashes it. A lend no one room of the
-  stash holds takes its pieces (`pieces`); one a call's own record carries, with no room at all,
-  takes none (`stash: false`), and a claim of it sends the batch first (`beforeWait`) and waits
-  for its read - a record is never open over one not sent, since a record begins by sending it.
-  One made ahead of the call that reads it may never be read, so it is never lent without room. A range that still cannot be
-  lent (no slot, pages that cannot be held, frames not mapped) is copied nowhere: the call that
+  unbegun until a read reaches it, so a store before that stashes it. A lend takes a slot and
+  no room of the stash; a claim of one not begun copies it into a room (in pieces where no one
+  room holds it), and a copy that finds no room sends the batch first (`beforeWait`) and waits
+  for the read. A claim inside a record still open cannot send it, and one made ahead may never
+  be read: with the stash full of copies not read, either waits until its limit - a Cellar gap
+  (a lend that keeps its copy's room from the lend on). A range that still cannot be
+  lent (no slot, pages or frames that cannot be held) is copied nowhere: the call that
   reads it is fenced - its batch sent, and the program's thread waits until the worker has played
   it (`fence`, a `FENCE` record answered `fenced`; counted in the sender's `fences` and
   `fenceMs`). The lending is Cellar's (`openLender`, `openBorrower`), placed in the run's

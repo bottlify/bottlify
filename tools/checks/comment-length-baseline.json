@@ -294,7 +294,7 @@
  "modules/core/src/layers/graphics/remote/direct3d.js": 2,
  "modules/core/src/layers/graphics/remote/draw-check.js": 1,
  "modules/core/src/layers/graphics/remote/fence.js": 1,
- "modules/core/src/layers/graphics/remote/lending.js": 4,
+ "modules/core/src/layers/graphics/remote/lending.js": 3,
  "modules/core/src/layers/graphics/remote/opengl.js": 2,
  "modules/core/src/layers/graphics/remote/replay.js": 12,
  "modules/core/src/layers/graphics/remote/ring.js": 2,

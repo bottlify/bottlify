@@ -6,8 +6,8 @@
 
 /**
  * The lending across two threads as a game drives it: the program's thread lends
- * ranges of buffers it writes again and again - in one room of the stash, in pieces,
- * with no room - and claims them, sending its records before a claim waits; the
+ * ranges of buffers it writes again and again and claims them - a copy in one room of
+ * the stash or in pieces - sending its records before a claim waits; the
  * played side's thread is told each lend (`in-place.js`) and reads them. Every lend
  * a record carries is lent when its call is played, whatever claim ran meanwhile.
  */
@@ -114,7 +114,7 @@ test('lends made, claimed and played on two threads are each lent when their cal
                     {
                         const length = 1 + next(next(4) === 0 ? BUFFER : 0x20000);
                         const address = next(SIZE / BUFFER) * BUFFER + next(BUFFER - length + 1);
-                        const lend = lender.lend(address, length, 'other', ahead);
+                        const lend = lender.lend(address, length, 'other');
                         if (lend >= 0)
                         {
                             lends.push({ lend, address, length });
@@ -147,6 +147,8 @@ test('lends made, claimed and played on two threads are each lent when their cal
         }
         assert.equal(error, null);
         const figures = lender.diagnostics();
-        assert.ok(figures.stashed > 0 && figures.pieced > 0 && figures.roomless > 0
-            && figures.waited > 0, `every way a lend goes was taken: ${JSON.stringify(figures)}`);
+        // A claim's copy that finds no room (`roomless`) is lending.test.js's: here the
+        // copies are read as fast as they are made, and the stash never fills.
+        assert.ok(figures.stashed > 0 && figures.pieced > 0 && figures.waited > 0,
+            `every way a lend goes was taken: ${JSON.stringify(figures)}`);
     });

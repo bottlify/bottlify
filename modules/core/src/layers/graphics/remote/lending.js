@@ -24,8 +24,14 @@ import { CannotWait, FRAME_CHECK, LendTimedOut, createLendingMemory, frameBits, 
 /** How many lends may be outstanding at once; one more is copied as before. */
 export const LEND_SLOTS = 4096;
 
-/** The bytes the stash holds: the most the lends outstanding at once may cover. */
+/**
+ * The bytes the stash holds: the copies claims make of lends not read yet. A lend
+ * takes none; a claim's copy that finds no room waits for the lend's read.
+ */
 export const STASH_BYTES = 16 << 20;
+
+/** The longest lend Cellar takes. */
+const LEND_MOST = 0x7fffffff;
 
 /**
  * Where `length` bytes from guest `address` lie in `memory` - the RAM, byte 0 at
@@ -90,13 +96,11 @@ export const placeLending = run=>createLendingMemory({ memory: run.memory,
 
 /**
  * @typedef {Object} Lender
- * @property {(address: number, length: number, kind?: string, ahead?: boolean) => number} lend
- *     a lend of the range, or -1 where it is not whole in the memory or no slot is
- *     free (or, with no `beforeWait` or `ahead`, no room in the stash): then the call is
- *     fenced. A lend no one room of the stash holds takes its pieces; one with no room at
- *     all takes none, and a claim of it waits for its read - so only a lend its own call
- *     reads, whose read always ends; one made `ahead` of the call that reads it may never
- *     be read, and is refused
+ * @property {(address: number, length: number, kind?: string) => number} lend
+ *     a lend of the range, or -1 where it is not whole in the memory or Cellar refused it
+ *     (no slot free, a frame that would not pin): then the call is fenced. One made ahead
+ *     of the call that reads it may never be read, and a claim whose copy finds no room
+ *     waits for that read (a Cellar gap: a lend that keeps its copy's room from the lend)
  * @property {(address: number, length: number) => number[]} pieces  the range as runs
  *     of frames that lie together in the memory, an address and a length each: what
  *     `lend` takes whole
@@ -105,8 +109,6 @@ export const placeLending = run=>createLendingMemory({ memory: run.memory,
  * @property {() => boolean} unsent
  *     whether anything was lent since the last `sent`: the sooner the played
  *     side has it, the likelier it is read before a claim
- * @property {() => boolean} unsentRoomless  whether a lend with no room in the stash
- *     was made since the last `sent`: a claim of it would wait for a batch not sent
  * @property {() => void} sent  what was lent went to the played side
  * @property {(address: number, length: number) => boolean} claim
  *     before anything on this side lets the range be written: every lend it
@@ -134,8 +136,7 @@ export const placeLending = run=>createLendingMemory({ memory: run.memory,
  * @param {(detail: string) => void} options.lost  a read that did not end in time:
  *     the program writes over bytes the played side has not read
  * @param {() => void} [options.beforeWait]  sends what was lent and not sent, before a
- *     claim waits for a lend with no room (Cellar's `beforeWait`). Without it a lend that
- *     finds no room is refused, as on a side that plays each call where it is made
+ *     claim waits for a read: its copy found no room in the stash (Cellar's `beforeWait`)
  * @returns {Lender}
  */
 export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base = 0, frames = -1,
@@ -147,44 +148,15 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
     const table = frames < 0 ? null
         : tableAt(/** @type {WebAssembly.Memory} */ (lending.memory).buffer, frames, entryBytes);
     let unsent = false;
-    let unsentRoomless = false;
     let closed = false;
     /** What each slot's lend was lent as, for the waits' count by kind. @type {string[]} */
     const kinds = new Array(LEND_SLOTS).fill('other');
     /**
-     * Lends whose room was refused, by why: every slot out (`noSlot`), the stash's free
-     * room short of the length (`noRoom`), room enough but in more pieces than a lend
-     * takes or a frame that would not pin (`scattered`); and, summed over them, the lends
-     * out and the stash bytes they keep (`outAtRefusal`, `keptAtRefusal`), the lends
-     * hidden in the stash so far (`stashedAtRefusal`) and the lengths refused
-     * (`refusedBytes`). Of those, `roomless` were lent with no room, a claim of each
-     * waiting for its read; lends not lent at all, whose call was fenced: past the stash
-     * with no `beforeWait` (`tooLarge`), not whole in the memory (`unplaced`), refused
-     * even with no room (`unlent`).
+     * Lends not made, whose call is fenced: not whole in the memory (`unplaced`), past
+     * the longest Cellar takes (`tooLong`), refused by Cellar for every slot out
+     * (`noSlot`) or a frame that would not pin (`unpinned`).
      */
-    const refusals = { tooLarge: 0, unplaced: 0, noSlot: 0, noRoom: 0, scattered: 0,
-        outAtRefusal: 0, keptAtRefusal: 0, stashedAtRefusal: 0, refusedBytes: 0, roomless: 0,
-        unlent: 0 };
-    /** The lender's refusal of room for `length` bytes, told by its figures then. @param {number} length */
-    const refusedBy = length=>{
-        const figures = lender.figures();
-        refusals.outAtRefusal += figures.outstanding;
-        refusals.keptAtRefusal += STASH_BYTES - figures.stashFree;
-        refusals.stashedAtRefusal += figures.stashed;
-        refusals.refusedBytes += length;
-        if (figures.outstanding >= LEND_SLOTS)
-        {
-            refusals.noSlot++;
-        }
-        else if (figures.stashFree < length)
-        {
-            refusals.noRoom++;
-        }
-        else
-        {
-            refusals.scattered++;
-        }
-    };
+    const refusals = { unplaced: 0, tooLong: 0, noSlot: 0, unpinned: 0 };
     /**
      * A claim that could not wait - past its limit, or on a thread that may not block -
      * said as a loss; anything else thrown on.
@@ -274,11 +246,10 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         closed: ()=>closed,
     };
     return {
-        lend(address, length, kind = 'other', ahead = false){
-            const roomless = beforeWait !== undefined && !ahead;
-            if (length <= 0 || (length > STASH_BYTES && !roomless))
+        lend(address, length, kind = 'other'){
+            if (length <= 0 || length > LEND_MOST)
             {
-                refusals.tooLarge++;
+                refusals.tooLong++;
                 return -1;
             }
             const at = table === null ? (address - base + length <= ramBytes ? address - base : -1)
@@ -288,25 +259,15 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
                 refusals.unplaced++;
                 return -1;
             }
-            let lend = length > STASH_BYTES ? -1
-                : lender.lend(ramAt + at, length, { pieces: true });
+            const lend = lender.lend(ramAt + at, length, { pieces: true });
             if (lend < 0)
             {
-                refusedBy(length);
-                if (roomless)
-                {
-                    // No room: the lend takes none, and a claim of it waits for its read.
-                    lend = lender.lend(ramAt + at, length, { stash: false });
-                    refusals.roomless += lend < 0 ? 0 : 1;
-                    unsentRoomless ||= lend >= 0;
-                }
-                refusals.unlent += lend < 0 ? 1 : 0;
+                // Cellar refuses for a slot or a pin only.
+                refusals[lender.figures().outstanding >= LEND_SLOTS ? 'noSlot' : 'unpinned']++;
+                return -1;
             }
-            if (lend >= 0)
-            {
-                kinds[lend % LEND_SLOTS] = kind;
-                unsent = true;
-            }
+            kinds[lend % LEND_SLOTS] = kind;
+            unsent = true;
             return lend;
         },
         pieces(address, length){
@@ -331,10 +292,8 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         },
         settled: slot=>lender.settled(slot),
         unsent: ()=>unsent,
-        unsentRoomless: ()=>unsentRoomless,
         sent(){
             unsent = false;
-            unsentRoomless = false;
         },
         claim,
         reader,

@@ -77,16 +77,15 @@ test('a claim leaves the lends it does not overlap to be read in place', async()
     assert.equal(lender.diagnostics().stashed, 0);
 });
 
-test('a range outside the RAM, or larger than the stash with no one to send a batch, is not'
-    + ' lent', async()=>{
-    const { lender } = await pair();
-    assert.equal(lender.lend((1 << 16) - 2, 4), -1);
-    assert.equal(lender.lend(0x100, 0), -1);
-    const big = await pair(STASH_BYTES + (1 << 16));
-    assert.equal(big.lender.lend(0, STASH_BYTES + 1), -1);
-    assert.ok(big.lender.lend(0, STASH_BYTES - 16) >= 0);
-    assert.ok(big.lender.lend(0, 32) >= 0, 'a lend takes no room of the stash: lent beside it');
-});
+test('a range outside the RAM or of no bytes is not lent; one longer than the stash is',
+    async()=>{
+        const { lender } = await pair();
+        assert.equal(lender.lend((1 << 16) - 2, 4), -1);
+        assert.equal(lender.lend(0x100, 0), -1);
+        const big = await pair(STASH_BYTES + (1 << 16));
+        assert.ok(big.lender.lend(0, STASH_BYTES + 1) >= 0, 'a lend takes no room of the stash');
+        assert.ok(big.lender.lend(0, 32) >= 0, 'nor does the next beside it');
+    });
 
 test('a RAM whose first byte is not address 0 lends and claims by guest address', async()=>{
     const { run, ram, lending, borrowing } = await lendingOver();
@@ -261,18 +260,17 @@ test('8-byte entries of a memory64 place a span past 4 GiB, and a span across fr
     assert.equal(placeOf(memory, 0, 0, 3 * 0x10000 + 16, 16, 8), -1, 'a frame with CHECK');
 });
 
-test('a lend refused is counted by why: past the stash, not in the memory, no stash room left',
+test('a lend refused is counted by why: not in the memory',
     async()=>{
         const { lender } = await pair(24 << 20);
-        assert.equal(lender.lend(0, STASH_BYTES + 1), -1);
         assert.equal(lender.lend((24 << 20) - 8, 16), -1);
         // A lend takes no room of the stash, only a claim's copy does: lends whose
         // lengths add up past the stash are all lent.
         assert.ok(lender.lend(0, 12 << 20) >= 0);
         assert.ok(lender.lend(12 << 20, 8 << 20) >= 0);
         const figures = lender.diagnostics();
-        assert.deepEqual([figures.tooLarge, figures.unplaced, figures.noRoom, figures.noSlot],
-            [1, 1, 0, 0]);
+        assert.deepEqual([figures.unplaced, figures.tooLong, figures.noSlot, figures.unpinned],
+            [1, 0, 0, 0]);
     });
 
 test('a lend no one room of the stash holds takes its pieces, and is read whole', async()=>{
@@ -305,11 +303,9 @@ test('a lend no one room of the stash holds takes its pieces, and is read whole'
     assert.equal(bytes.length, 3 << 20);
     assert.ok(bytes.every((value, at)=>value === at % 251), 'stashed in pieces, read in order');
     assert.equal(lender.diagnostics().pieced, 1);
-    assert.equal(lender.diagnostics().unlent, 0);
 });
 
-test('a lend with no room in the stash takes none: its claim sends the batch and waits for'
-    + ' its read', async()=>{
+test('a claim whose copy finds no room sends the batch and waits for the read', async()=>{
     /** @type {() => void} */
     let send = ()=>{};
     let sent = 0;
@@ -317,15 +313,13 @@ test('a lend with no room in the stash takes none: its claim sends the batch and
         sent++;
         send();
     });
-    const first = lender.lend(0, STASH_BYTES - 4096);
-    assert.ok(first >= 0);
-    assert.equal(lender.lend(16 << 20, 20 << 20, 'texels', true), -1,
-        'made ahead of the call that reads it, maybe never read: refused, not waited for');
+    // The stash filled by the copy of one claimed lend, not read.
+    const full = lender.lend(0, STASH_BYTES - 4096);
+    assert.ok(full >= 0);
+    assert.equal(lender.claim(0, 1), true);
+    assert.equal(sent, 0, 'its copy found room');
     const big = lender.lend(16 << 20, 20 << 20, 'texels');
-    assert.ok(big >= 0, 'past the stash, with no room: lent all the same');
-    const figures = lender.diagnostics();
-    assert.deepEqual([figures.roomless, figures.unlent, figures.tooLarge], [1, 0, 1]);
-    assert.equal(lender.unsentRoomless(), true);
+    assert.ok(big >= 0, 'longer than the stash: lent');
     assert.equal(lender.reader.kindOf(lender.reader.reads(16 << 20, 4096)), 'texels',
         'read in place');
     // The batch sent, the played side reads it: here, as the claim asks for it.
@@ -333,11 +327,6 @@ test('a lend with no room in the stash takes none: its claim sends the batch and
     assert.equal(lender.claim(16 << 20, 4096), true);
     assert.equal(sent, 1, 'the batch sent before the claim waited');
     assert.equal(lender.reader.reads(16 << 20, 4096), -1, 'done: read in place no more');
-    lender.sent();
-    assert.equal(lender.unsentRoomless(), false);
-    // A lend with room is claimed without a send: stashed.
-    assert.equal(lender.claim(0, 4096), true);
-    assert.equal(sent, 1);
 });
 
 test('the page reader answers what reads a range in place by guest address, and claims it',

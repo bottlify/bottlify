@@ -1462,20 +1462,14 @@ function describe(result, context, calls, symbols){
             const lent = graphics.lentToWorker;
             if (lent)
             {
-                const lenderRefusals = lent.noSlot + lent.noRoom + lent.scattered;
-                const each = (/** @type {number} */ sum)=>(lenderRefusals > 0
-                    ? (sum / lenderRefusals).toFixed(0) : '-');
-                say(`      lends: ${lent.lent} made, ${lent.stashed} hidden in the stash by a`
-                    + ` claim, ${lent.pieced ?? 'not measured'} in pieces of the stash,`
-                    + ` ${lent.refused} the lender refused; room refused by why: no slot`
-                    + ` ${lent.noSlot}, no stash room ${lent.noRoom}, room only in more pieces`
-                    + ` than a lend takes or no pin ${lent.scattered}; of those lent with no room`
-                    + ` ${lent.roomless ?? 'not measured'}, not lent`
-                    + ` ${lent.unlent ?? 'not measured'};`
-                    + ` past the stash ${lent.tooLarge}, not whole in the memory`
-                    + ` ${lent.unplaced}; at a refusal on average ${each(lent.outAtRefusal)} lends`
-                    + ` out keeping ${each(lent.keptAtRefusal)} stash bytes,`
-                    + ` ${each(lent.refusedBytes)} bytes asked`);
+                say(`      lends: ${lent.lent} made, ${lent.outstanding} out,`
+                    + ` ${lent.stashed} copied into the stash by a claim`
+                    + ` (${lent.pieced ?? 'not measured'} in pieces,`
+                    + ` ${lent.roomless ?? 'not measured'} that found no room and waited for the`
+                    + ` read); not lent: Cellar refused ${lent.refused} (no slot`
+                    + ` ${lent.noSlot ?? 'not measured'}, a frame that would not pin`
+                    + ` ${lent.unpinned ?? 'not measured'}), not whole in the memory`
+                    + ` ${lent.unplaced}, too long ${lent.tooLong ?? 'not measured'}`);
             }
             if (graphics.callsToWorker)
             {

@@ -697,15 +697,8 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             mark(number);
         },
 
-        /**
-         * A call's record is begun: a growth said before it ends is marked after it. A lend
-         * with no room not sent goes first, so a claim the call makes can send it.
-         */
+        /** A call's record is begun: a growth said before it ends is marked after it. */
         writing(){
-            if (open === 0 && lender?.unsentRoomless())
-            {
-                flush();
-            }
             open++;
         },
 
