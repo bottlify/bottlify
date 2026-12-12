@@ -10,8 +10,8 @@ import { createSyncWords } from './internal/sync-words.js';
 import { createHandleTable } from './internal/handles.js';
 import { createSwitcher } from './internal/switch.js';
 import {
-    SCHEDULER_COUNTERS, SLOW_SLICE_COLUMNS, THREAD_COLUMNS, THREAD_ROWS, ThreadState,
-    createScheduler,
+    EXECUTORS_WAIT_MS, SCHEDULER_COUNTERS, SLOW_SLICE_COLUMNS, THREAD_COLUMNS, THREAD_ROWS,
+    ThreadState, createScheduler,
 } from './internal/threads.js';
 import { SyncKind, WaitResult, createSyncObjects } from './internal/sync.js';
 import { STILL_ACTIVE, createProcessTable } from './internal/processes.js';
@@ -35,6 +35,24 @@ const FENCE = new Int32Array(typeof SharedArrayBuffer === 'function'
     ? new SharedArrayBuffer(4) : new ArrayBuffer(4));
 
 /**
+ * Runs `look` once another executor rings the process's bell - each does at the end of every
+ * slice, and an executor's state is what a look waits on - or after `EXECUTORS_WAIT_MS` at
+ * most: an async wait on the bell, not a timer polled. With no other executor there is no
+ * bell, and what is waited on is this thread's own slice: a turn of the event loop.
+ *
+ * @param {any} cpu @param {() => void} look
+ */
+const onExecutorBell = (cpu, look)=>{
+    const bell = cpu.executorBell();
+    if (bell === null)
+    {
+        setTimeout(look, 0);
+        return;
+    }
+    bell.waitAsync(bell.rung(), EXECUTORS_WAIT_MS).then(look);
+};
+
+/**
  * FlushProcessWriteBuffers: done once every other executor that was running
  * guest code has passed a sequentially consistent operation since - the end
  * of a slice or a crossing into the host, each of which moves its count of
@@ -55,7 +73,7 @@ const FENCE = new Int32Array(typeof SharedArrayBuffer === 'function'
  * @returns {true | Promise<true>}
  */
 export function flushWrites(cpu, { now = ()=>performance.now(),
-    later = look=>{ setTimeout(look, 0); } } = {})
+    later = look=>onExecutorBell(cpu, look) } = {})
 {
     if (typeof cpu.executorEpochs !== 'function')
     {
@@ -1029,8 +1047,8 @@ export function createKernelModule(){
                  * could not bring it back at once (`settleThread` false - it
                  * is answering another executor's call, which cannot wait for
                  * the others, or the thread's slice outlasted the wait) waits
-                 * for, its own thread parked meanwhile. Asked again at each
-                 * turn of the event loop, where nothing is being answered.
+                 * for, its own thread parked meanwhile. Asked again as another
+                 * executor rings the process's bell (`onExecutorBell`).
                  *
                  * @param {any} thread
                  * @returns {Promise<void>}
@@ -1042,9 +1060,9 @@ export function createKernelModule(){
                             resolve(undefined);
                             return;
                         }
-                        setTimeout(look, 0);
+                        onExecutorBell(cpu, look);
                     };
-                    setTimeout(look, 0);
+                    onExecutorBell(cpu, look);
                 }),
 
                 /**

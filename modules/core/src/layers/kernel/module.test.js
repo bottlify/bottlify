@@ -16,7 +16,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { flushWrites, kernelModule } from './module.js';
 import { createMetrics } from '../log/internal/metrics.js';
-import { openTable } from '@bottlify/cellar';
+import { createDoorbell, openDoorbell, openTable } from '@bottlify/cellar';
 import { testLog } from '../log/testing.fixture.js';
 import { oneExecutorCpu } from './internal/cpu.fixture.js';
 
@@ -1020,7 +1020,7 @@ test('a flush of write buffers waits until each executor running guest code has 
     async()=>{
         // Executor 1 runs guest code (odd), 2 waits between slices (even).
         const epochs = [7, 4];
-        const cpu = { executorEpochs: ()=>epochs.slice() };
+        const cpu = { executorEpochs: ()=>epochs.slice(), executorBell: ()=>null };
         /** @type {(() => void)[]} */
         const looks = [];
         let time = 0;
@@ -1037,10 +1037,39 @@ test('a flush of write buffers waits until each executor running guest code has 
         await flushed;
         assert.equal(done, true,
             'done once it ended the run; a run begun after the call is not waited for');
-        assert.equal(flushWrites({ executorEpochs: ()=>[2, 6] }), true,
+        assert.equal(flushWrites({ executorEpochs: ()=>[2, 6], executorBell: ()=>null }), true,
             'no executor in guest code: done at once');
         assert.equal(flushWrites({}), true, 'one executor: nothing to wait for');
     });
+
+test('a flush still waiting looks again as an executor rings the process\'s bell, with no timer'
+    + ' polled', async()=>{
+    const epochs = [7];
+    const doorbell = openDoorbell(createDoorbell());
+    const bell = { rung: doorbell.seen,
+        waitAsync: (/** @type {number} */ seen, /** @type {number} */ ms)=>doorbell.waitAsync(seen, ms) };
+    let time = 0;
+    const flushed = flushWrites({ executorEpochs: ()=>epochs.slice(), executorBell: ()=>bell },
+        { now: ()=>(time += 25) });
+    assert.ok(flushed instanceof Promise);
+    const timeouts = globalThis.setTimeout;
+    let timers = 0;
+    globalThis.setTimeout = /** @type {any} */ ((/** @type {any[]} */ ...args)=>{
+        timers++;
+        return /** @type {any} */ (timeouts)(...args);
+    });
+    try
+    {
+        epochs[0] = 8;
+        doorbell.ring();
+        assert.equal(await flushed, true, 'the slice\'s end and its ring end the wait');
+        assert.equal(timers, 0, 'no setTimeout');
+    }
+    finally
+    {
+        globalThis.setTimeout = timeouts;
+    }
+});
 
 test('a 64-bit thread parked or held keeps a return past 4 GiB whole, and the park loop\'s',
     async()=>{
