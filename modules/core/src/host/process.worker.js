@@ -254,7 +254,9 @@ export async function serveProcess(start, here, handlers){
     handlers.kernel = { wake: (/** @type {number} */ token, /** @type {number} */ result)=>
         system.objects.deliver(token, result) };
     /** What the translator raises with each batch it posts. */
-    const posted = { buffer: new SharedArrayBuffer(4), index: 0 };
+    const postedAt = here.place(4);
+    const posted = { index: postedAt / 4,
+        buffer: /** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (here.memory.buffer)) };
     // The page's input, while this process stands, measured on the canvas
     // the run shows it on when the run says how large that is.
     const viewport = { width: 0, height: 0 };

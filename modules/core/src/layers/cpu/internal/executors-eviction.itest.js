@@ -142,7 +142,7 @@ async function together(code, drivers, ceilings, between){
         account: testAccountCalls,
         host: process, index: 1, engineUrl: ENGINE_URL,
         config: { ...CONFIG, cork: { ...CORK, cacheBytes: ceilings[1] } }, store,
-        bell: createBell() });
+        bell: createBell(testRun) });
     try
     {
         for (const { at, code: bytes } of [...code, ...drivers])

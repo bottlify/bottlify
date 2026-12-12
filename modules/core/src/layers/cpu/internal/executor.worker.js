@@ -26,6 +26,7 @@ import { ANSWER_BOUNDS_US, Bell, Said, Word, lookFor } from './executor-channel.
 import { joined } from '@bottlify/cellar';
 import { UNBROKEN_STEP, UNBROKEN_STEPS, unbrokenTable } from './unbroken.js';
 import { errorText } from '../../../system/error-text.js';
+import { wordsAt } from '../../../system/placed-words.js';
 
 /**
  * What the process hands the executor as it attaches it (Cellar's `attach`, `extra`):
@@ -35,9 +36,12 @@ import { errorText } from '../../../system/error-text.js';
  * @property {string} engineUrl
  * @property {Omit<import('./cork-host.js').CorkHostConfig, 'engine' | 'memory'>} config
  * @property {WebAssembly.Memory} memory
- * @property {SharedArrayBuffer} state  the words beside the link (`Word`)
- * @property {SharedArrayBuffer} bell  the process's word for all its executors' turns
- * @property {SharedArrayBuffer} [unbroken]  the routines no slice ends inside
+ * @property {import('../../../system/placed-words.js').PlacedWords} state  the words beside the
+ *     link (`Word`), in the run's memory
+ * @property {import('../../../system/placed-words.js').PlacedWords} bell  the process's words
+ *     for all its executors' turns (`Bell`)
+ * @property {import('../../../system/placed-words.js').PlacedWords} [unbroken]  the routines no
+ *     slice ends inside
  * @property {boolean} [store]  the process answers for the run's translation store
  * @property {import('../../cache/module.js').Joined | null} [cache]  the run's cache as
  *     the process joined this executor to it, where it reads the records put there
@@ -191,14 +195,14 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     {
         startGcNudge(config.gcNudge);
     }
-    const bellWords = new Int32Array(bell);
+    const bellWords = wordsAt(bell);
     const routines = unbroken === undefined ? null : unbrokenTable(unbroken);
     // How long a wait looks before it sleeps: longer while the host has a core
     // to spare, which the slices out say (`Bell.RUNNING`).
     const look = lookFor(bellWords, /** @type {any} */ (globalThis).navigator?.hardwareConcurrency);
     calls.look = look;
     calls.interrupt = ()=>host.interruptProcess();
-    const words = new Int32Array(stateBuffer);
+    const words = wordsAt(stateBuffer);
     waits = link;
     /**
      * A slice, its run of guest code counted (`Word.EPOCH`), what it retired

@@ -78,7 +78,7 @@ for (const worker of [false, true])
         const remote = await createRemoteExecutor({
             storeFailed: (/** @type {string} */ detail)=>assert.fail(detail), run: testRun,
             account: testAccountCalls, host: process, index: 1, engineUrl: ENGINE_URL,
-            config: { ...CONFIG, cork: { ...CORK, worker } }, store, bell: createBell() });
+            config: { ...CONFIG, cork: { ...CORK, worker } }, store, bell: createBell(testRun) });
         try
         {
             for (const { at, code } of program())

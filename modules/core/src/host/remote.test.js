@@ -374,7 +374,8 @@ async function connect(options = {}, { journal, duringBuild, on, ...deps } = {})
             // The run's memory, which the page's link is placed in, and what the
             // starter makes over it, as `createApp` does.
             const given = { ...appOptions, ...appOptions.onRunMemory?.(
-                await createMemory({ memory: { hot: 4 << 20 } }), ()=>Promise.resolve()) };
+                await createMemory({ memory: { hot: 4 << 20 } }), ()=>Promise.resolve(),
+                ()=>Promise.resolve()) };
             built = given;
             app.options = given;
             // What `buildApp` does for real: emit before the `start` request's

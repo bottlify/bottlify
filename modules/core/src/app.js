@@ -262,27 +262,21 @@ export function pacedYield({ macrotask, now, intervalMs, signalled = ()=>false, 
  * @param {number} [deps.yieldMs]
  * @param {() => number} [deps.now]
  * @param {() => boolean} [deps.signalled]
- * @param {Int32Array | null} [deps.napWord]  The shared word a wait to a deadline sleeps
- *     on; null spins macrotasks to it. Left out, one where a browser has it.
+ * @param {((ms: number) => Promise<unknown>) | null} [deps.nap]  A sleep to a deadline, the
+ *     run's (`AppOptions.nap`); null or left out spins macrotasks to it.
  * @returns {RunPacing}
  */
 export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs = PAGE_YIELD_MS,
-    now = ()=>performance.now(), signalled, napWord })
+    now = ()=>performance.now(), signalled, nap = null })
 {
     /** Turns kept on the thread and trips to the event loop, by why. @type {Record<string, number>} */
     const counts = {};
-    // A word nobody rings, slept on to a deadline: an async wait's timeout is
-    // not a timer, so it is neither clamped to milliseconds as nested timers
-    // are nor a message. Spinning macrotasks to a deadline instead posted one
-    // message per lap -- a program sleeping a millisecond a frame had its
-    // engine post 80 000 a second, whose garbage held 356 MB of a worker's
-    // heap in Chromium and more where JavaScriptCore lets it grow. Not in
-    // node, whose macrotask posts nothing and whose loop an async wait does
-    // not hold open.
-    const nap = napWord !== undefined ? napWord
-        : typeof setImmediate !== 'function'
-            && typeof (/** @type {any} */ (Atomics).waitAsync) === 'function'
-            ? new Int32Array(new SharedArrayBuffer(4)) : null;
+    // A nap to a deadline is an async wait's timeout, not a timer, so it is
+    // neither clamped to milliseconds as nested timers are nor a message.
+    // Spinning macrotasks to a deadline instead posted one message per lap -- a
+    // program sleeping a millisecond a frame had its engine post 80 000 a
+    // second, whose garbage held 356 MB of a worker's heap in Chromium and more
+    // where JavaScriptCore lets it grow.
     return {
         counts: ()=>({ ...counts }),
         now,
@@ -297,9 +291,7 @@ export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs =
                 if (nap && sleep && deadlineMs !== null && deadlineMs > 0 && !hidden())
                 {
                     counts.napped = (counts.napped ?? 0) + 1;
-                    const slept = /** @type {any} */ (Atomics).waitAsync(nap, 0, 0,
-                        Math.min(deadlineMs, lookMs));
-                    return slept.async ? slept.value.then(()=>{}) : Promise.resolve();
+                    return nap(Math.min(deadlineMs, lookMs)).then(()=>{});
                 }
                 return macrotask();
             }
@@ -310,7 +302,7 @@ export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs =
                     setTimeout(resolve, lookMs);
                 }),
             });
-            return wakes.length > 0 ? Promise.race([look, ...wakes]) : look;
+            return wakes.length > 0 ? Promise.race([look, ...wakes]).then(()=>{}) : look;
         },
     };
 }
@@ -689,6 +681,7 @@ async function openTranslationPool(options){
     const host = globalThis.navigator?.hardwareConcurrency ?? 4;
     return createTranslatorPool({
         open: ()=>openProcessWorker(url),
+        run: /** @type {import('@bottlify/cellar').MemoryHandle} */ (options.run),
         perProcess: cork.poolPerProcess ?? translatorsBeside(processorsFor({
             executors: options.cpu?.cores }), host),
         capacity: cork.poolCapacity ?? translatorsInRun(host),
@@ -3500,6 +3493,9 @@ async function buildApp(options){
     const pacing = options.pacing ?? pagePacing({
         macrotask: breathe,
         hidden: options.pageHidden ?? pageIsHidden,
+        // Not in node, whose macrotask posts nothing and whose loop an async wait
+        // does not hold open.
+        nap: typeof setImmediate === 'function' ? null : options.nap,
     });
 
     /**
@@ -3847,7 +3843,9 @@ export async function createApp(options){
         at: run.place(doorbellBytes()) }));
     /** @type {() => Promise<void>} */
     const turn = ()=>turnBell.turn().then(()=>{});
-    options = { ...options, run, turn, ...options.onRunMemory?.(run, turn) };
+    /** @param {number} ms */
+    const nap = ms=>turnBell.waitAsync(turnBell.seen(), ms);
+    options = { ...options, run, turn, nap, ...options.onRunMemory?.(run, turn, nap) };
     // The run's graphics worker joins its memory as every worker of the run does.
     if (!runGiven && options.device?.worker)
     {

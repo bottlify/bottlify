@@ -16,6 +16,7 @@ import { observe } from '../../../../cork/src/testing/seeded-pieces.js';
 import { translatorWorkerUrl } from '../../../../cork/src/runtime/runtime.js';
 import { openProcessWorker } from '../process-worker.js';
 import { createTranslatorPool, portTranslator } from './pool.js';
+import { testRun } from '../../layers/cpu/testing.fixture.js';
 
 for (const seed of [21, 22, 23])
 {
@@ -25,7 +26,7 @@ for (const seed of [21, 22, 23])
             assert.ok(url, 'the translation worker\'s file is named');
             const { runs: inline } = await observe(seed, {});
             const pool = createTranslatorPool({ open: ()=>openProcessWorker(url),
-                perProcess: 2 });
+                perProcess: 2, run: testRun });
             /** @type {number[]} */
             const recalled = [];
             try

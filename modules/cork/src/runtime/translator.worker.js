@@ -21,7 +21,7 @@
  * which differ only in how the scope receives and sends messages.
  */
 
-import { createReader } from '@bottlify/cellar';
+import { createReader, openDoorbell } from '@bottlify/cellar';
 import { moduleDigest, packRegion } from './cache.js';
 import { emitBatch, relinkBatch } from './emit-built.js';
 import { keptEmitCache, readingSpace } from './kept.js';
@@ -96,22 +96,18 @@ function connection(send){
      *     space: ReturnType<typeof readingSpace> } | null}
      */
     let kept = null;
-    /** @type {{ posted: Int32Array, postedAt: number, bell: Int32Array, bellAt: number } | null} */
+    /** @type {{ posted: Int32Array, postedAt: number,
+     *     bell: import('@bottlify/cellar').Doorbell } | null} */
     let doorbell = null;
     /**
-     * Rings the engine's doorbell, after the answer is posted: its count, and a
-     * notify only when the word after it says the engine thread sleeps on it
-     * (the host's doorbell keeps its sleepers there).
+     * Rings the engine's doorbell (Cellar's, whose layout is its own), after the answer
+     * is posted, and counts the message in the host's `posted` word.
      */
     const ring = ()=>{
         if (doorbell)
         {
             Atomics.add(doorbell.posted, doorbell.postedAt, 1);
-            Atomics.add(doorbell.bell, doorbell.bellAt, 1);
-            if (Atomics.load(doorbell.bell, doorbell.bellAt + 1) !== 0)
-            {
-                Atomics.notify(doorbell.bell, doorbell.bellAt);
-            }
+            doorbell.bell.ring();
         }
     };
     /**
@@ -143,7 +139,7 @@ function connection(send){
             }
             doorbell = given ? {
                 posted: new Int32Array(given.posted.buffer), postedAt: given.posted.index,
-                bell: new Int32Array(given.bell.buffer), bellAt: given.bell.index,
+                bell: openDoorbell(given.bell),
             } : null;
             // Loaded: the runtime sends batches from here on.
             send({ ready: true }, []);

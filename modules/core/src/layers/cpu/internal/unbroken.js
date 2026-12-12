@@ -16,8 +16,12 @@
  * written before the count that shows it.
  */
 
+import { wordsAt } from '../../../system/placed-words.js';
+
 /** Ranges the table holds: a routine block per device and per library, and room to spare. */
 const UNBROKEN_RANGES = 4096;
+/** Its words: the count, then each range's start and end. */
+export const UNBROKEN_WORDS = 1 + UNBROKEN_RANGES * 2;
 
 /**
  * How a run that ended inside one goes on: a step at a time, each ending at the
@@ -32,17 +36,18 @@ export const UNBROKEN_STEP = 1;
 export const UNBROKEN_STEPS = 4096;
 
 /**
- * The table over `buffer`, or over a new one: shared where the executors can
- * be handed it.
+ * The table over its place in the run's memory (`placeWords`, `UNBROKEN_WORDS`), which the
+ * process's thread writes and every executor's opens.
  *
- * @param {SharedArrayBuffer} [buffer]
+ * @param {import('../../../system/placed-words.js').PlacedWords} placed
  */
-export function unbrokenTable(buffer = new SharedArrayBuffer((1 + UNBROKEN_RANGES * 2) * 4)){
+export function unbrokenTable(placed){
     // [count, start, end, start, end, ...], unsigned addresses.
-    const words = new Uint32Array(buffer);
+    const signed = wordsAt(placed);
+    const words = new Uint32Array(signed.buffer, signed.byteOffset, signed.length);
     const count = ()=>Atomics.load(words, 0);
     return {
-        buffer,
+        placed,
         /**
          * @param {number} address @param {number} length
          * @returns {boolean} false once the table is full: the range is then

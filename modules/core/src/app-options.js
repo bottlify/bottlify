@@ -86,14 +86,17 @@
  *           The run's memory as this thread opened it (Cellar's `createMemory`,
  *           `openMemory`): its accounts, its cache, its links, and in a space a 32-bit
  *           process's frames and tables: set by the run.
- * @property {(run: import('@bottlify/cellar').MemoryHandle, turn: () => Promise<void>)
- *     => Partial<AppOptions> | void} [onRunMemory]
+ * @property {(run: import('@bottlify/cellar').MemoryHandle, turn: () => Promise<void>,
+ *     nap: (ms: number) => Promise<unknown>) => Partial<AppOptions> | void} [onRunMemory]
  *           Told the run's memory once it is made, and this thread's turn of its event
- *           loop over it, before anything is built: what a starter places there (the
+ *           loop and nap over it, before anything is built: what a starter places there (the
  *           page's link) and makes over them (the pacing), answered as options.
  * @property {() => Promise<void>} [turn]
  *           A turn of this thread's event loop, a wait on a doorbell of the run's
  *           memory (its `turn`): set by the run.
+ * @property {(ms: number) => Promise<unknown>} [nap]
+ *           A sleep of this thread to a deadline, `ms` at most: an async wait on the same
+ *           doorbell, whose timeout is neither a clamped timer nor a message: set by the run.
  * @property {number} [memoryHolder]
  *           The holder of both accounts a process in a worker of its own holds
  *           what it takes on, claimed by its parent: set by the run.

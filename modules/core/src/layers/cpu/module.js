@@ -10,7 +10,8 @@ import { mayWait, openAccount } from '@bottlify/cellar';
 import { codeNudgesMade, gcNudgeOf, releasedCode, startGcNudge } from './internal/gc-nudge.js';
 import { createBell, createRemoteExecutor } from './internal/executor.js';
 import { KEPT_OPTIONS, KEPT_SPACE, STORE_SPACE } from './internal/store-relay.js';
-import { unbrokenTable } from './internal/unbroken.js';
+import { UNBROKEN_WORDS, unbrokenTable } from './internal/unbroken.js';
+import { placeWords } from '../../system/placed-words.js';
 import { createWriteClock } from './internal/write-clock.js';
 import { engineContractProblem } from './engine.js';
 import { createThunkTable, FORWARD_SAVE } from './internal/thunks.js';
@@ -397,7 +398,7 @@ export function createCpuModule(){
              *          opening: Map<number, Promise<void>>, unopened: Set<number>,
              *          bell: ReturnType<typeof createBell> | null,
              *          placed: { run: import('@bottlify/cellar').MemoryHandle, at: number }[],
-             *          unbroken: ReturnType<typeof unbrokenTable>,
+             *          unbroken: ReturnType<typeof unbrokenTable> | null,
              *          beforeTrap: ((crossing: boolean) => boolean | void) | null,
              *          awaited: (() => boolean) | null,
              *          trapTimed: ((ms: number) => void) | null,
@@ -429,8 +430,9 @@ export function createCpuModule(){
                 // What the process placed in the run's memory for its life, given back
                 // once its executors are gone.
                 placed: [],
-                // The routines no slice ends inside, as every executor reads them.
-                unbroken: unbrokenTable(),
+                // The routines no slice ends inside, as every other executor reads them:
+                // placed once the process has others.
+                unbroken: null,
                 beforeTrap: null,
                 // Told how long each crossing of this executor's thread took (`trapTimed`).
                 trapTimed: null,
@@ -648,6 +650,10 @@ export function createCpuModule(){
                     + 'the engine\'s thread may not block (a page\'s window)';
                 settings.executors = 1;
                 log.warn('cpu', `executors: ${state.executorsRefused}`);
+            }
+            if (settings.executors > 1)
+            {
+                state.unbroken = unbrokenTable(placeWords(forLife, UNBROKEN_WORDS));
             }
 
             /** @type {(id: number) => void} */
@@ -997,14 +1003,14 @@ export function createCpuModule(){
                         {
                             cork.translators = 1;
                         }
-                        const bell = createBell();
+                        const bell = createBell(forLife);
                         state.bell = bell;
                         const host = state.host;
                         const openOne = (/** @type {number} */ index)=>createRemoteExecutor({ host, index,
                             engineUrl: settings.engineUrl, bell, run: settings.run,
                             ...(settings.executorWorker
                                 ? { workerUrl: new URL(settings.executorWorker) } : {}),
-                            unbroken: state.unbroken.buffer,
+                            unbroken: state.unbroken?.placed,
                             store: hostConfig.cork?.store ?? null,
                             cache: { join: cache.join, space: cache.space(STORE_SPACE) },
                             account: { room: cache.room, refused: memoryRefused,
@@ -1609,7 +1615,7 @@ export function createCpuModule(){
                  * @param {number} address @param {number} length
                  */
                 noteUnbroken(address, length){
-                    if (!state.unbroken.add(address, length))
+                    if (state.unbroken !== null && !state.unbroken.add(address, length))
                     {
                         log.warn('cpu', `unbroken routines past ${state.unbroken.size()}:`
                             + ` 0x${(address >>> 0).toString(16)} is the process's`

@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createTranslatorPool } from './pool.js';
+import { testRun } from '../../layers/cpu/testing.fixture.js';
 
 /**
  * A pool over workers that are cells and records: the test says how busy each
@@ -23,6 +24,7 @@ function fakePool(perProcess = 4, extra = {}){
         now: ()=>clock,
         windowMs: 1e9,
         driver: { trialWindows: 2 },
+        run: testRun,
         ...extra,
         open: async()=>{
             const worker = { posts: /** @type {any[]} */ ([]),
@@ -33,7 +35,8 @@ function fakePool(perProcess = 4, extra = {}){
                     worker.posts.push(message);
                     if (message.busy)
                     {
-                        worker.busy = new Int32Array(message.busy.buffer);
+                        worker.busy = new Int32Array(message.busy.buffer,
+                            message.busy.index * 4, 4);
                         worker.epoch = message.busy.epoch;
                     }
                     message.serve?.close();

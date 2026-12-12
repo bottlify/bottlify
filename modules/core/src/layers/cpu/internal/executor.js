@@ -25,6 +25,7 @@ import { openDoorbell } from '@bottlify/cellar';
 import { answerStoreAsks } from './store-relay.js';
 import { reaching } from './cork-host.js';
 import { toldFailure } from '../../../system/error-text.js';
+import { placeWords, wordsAt } from '../../../system/placed-words.js';
 
 /**
  * A worker, as a page's `Worker` or Node's `worker_threads` makes one, named
@@ -108,20 +109,25 @@ const DIRECT = reply=>reply();
  * of every turn of its own, so one wait covers every link.
  *
  * Its waits look longer before they sleep while the host has a core to spare
- * (`lookFor`).
+ * (`lookFor`). Placed in the run's memory, by `run.place`, for as long as its placer keeps it.
+ *
+ * @param {{ memory: WebAssembly.Memory | SharedArrayBuffer,
+ *     place: (bytes: number) => number }} run
  */
-export function createBell(){
+export function createBell(run){
     // A doorbell every executor's link rings at the end of each turn of its
     // own, whether an executor may go on with its thread past a slice (1 on, 0
     // not, 2 for a turn's length: `goOn`, `hold`), and the slices out, which the
     // executors count (`Bell.RUNNING`).
-    const buffer = new SharedArrayBuffer(BELL_BYTES);
-    const word = new Int32Array(buffer);
-    const memory = { buffer, index: Bell.RUNG };
+    const placed = placeWords(run, BELL_BYTES / 4);
+    const word = wordsAt(placed);
+    const memory = { buffer: /** @type {SharedArrayBuffer} */ (word.buffer),
+        index: placed.at / 4 + Bell.RUNG };
     const doorbell = openDoorbell(memory);
     const look = lookFor(word, /** @type {any} */ (globalThis).navigator?.hardwareConcurrency);
     return {
-        buffer,
+        /** Its words' place, which each executor's worker opens. */
+        placed,
         /** The doorbell's memory, the process's side of each executor's link. */
         memory,
         /** The count now: what a wait is from. */
@@ -175,6 +181,14 @@ export function createBell(){
         hold(){
             Atomics.store(word, Bell.GO_ON, 2);
         },
+        /**
+         * A sequentially consistent operation on memory every executor of the process
+         * shares, changing nothing: the caller's stores before it are ordered before its
+         * loads after it, on every thread (`flushWrites`).
+         */
+        fence(){
+            Atomics.add(word, Bell.RUNNING, 0);
+        },
     };
 }
 
@@ -185,7 +199,7 @@ export function createBell(){
  *     run: import('@bottlify/cellar').MemoryHandle,
  *     config: Omit<import('./cork-host.js').CorkHostConfig, 'engine' | 'memory' | 'executor'>,
  *     workerUrl?: URL, bell?: ReturnType<typeof createBell>,
- *     unbroken?: SharedArrayBuffer | ArrayBuffer,
+ *     unbroken?: import('../../../system/placed-words.js').PlacedWords,
  *     store?: import('../engine.js').TranslationStore | null,
  *     cache?: { join: import('../../cache/module.js').Join,
  *         space: import('../../cache/module.js').CacheSpace } | null,
@@ -208,7 +222,7 @@ export function createBell(){
  *     asked for that was not written or read, said as a loss
  */
 export async function createRemoteExecutor({ host, index, engineUrl, config, run,
-    workerUrl = new URL('./executor.worker.js', import.meta.url), bell = createBell(),
+    workerUrl = new URL('./executor.worker.js', import.meta.url), bell = createBell(run),
     unbroken = undefined, store = null, cache = null, account, storeFailed })
 {
     // Its pages zeroed first where a gone process left its engine's state there.
@@ -222,7 +236,9 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     {
         throw new Error('executor: another executor needs the process\'s memory shared');
     }
-    const state = new Int32Array(new SharedArrayBuffer(STATE_BYTES));
+    // Its words in the run's memory for its life (`Word`), given back once it is closed.
+    const statePlaced = placeWords(run, STATE_BYTES / 4);
+    const state = wordsAt(statePlaced);
     const worker = await openWorker(workerUrl, `executor e${index}`);
     /** @type {string | null} */
     let failed = null;
@@ -251,6 +267,8 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     const built = settledOnce();
     /** Whether the process ended it (`close`): its worker's exit is then no loss. */
     let closing = false;
+    /** Its close, once asked. @type {Promise<void> | null} */
+    let closed = null;
     /** Why its worker went after it was ready, without the process ending it. @type {string | null} */
     let lost = null;
     /**
@@ -440,7 +458,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     try
     {
         ({ link } = await run.attach(worker.raw, {
-            extra: { engineUrl, memory, state: state.buffer, bell: bell.buffer, unbroken,
+            extra: { engineUrl, memory, state: statePlaced, bell: bell.placed, unbroken,
                 store: store !== null, cache: joined === null ? null : { shared: joined.shared },
                 // In a space, where its process's own range lies (`slotAt`): a run of frames
                 // the process's first executor took.
@@ -727,11 +745,19 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
          * @returns {Promise<void>}
          */
         close(){
-            closing = true;
-            // Ended and said gone in the run's memory: its link closed, its place given back.
-            // One whose worker exited was said gone by its attach as it went, one that
-            // failed by `lose`.
-            return endedHere ?? (lost === null ? run.end(worker.raw) : worker.terminate());
+            if (closed === null)
+            {
+                closing = true;
+                // Ended and said gone in the run's memory: its link closed, its place given
+                // back. One whose worker exited was said gone by its attach as it went, one
+                // that failed by `lose`. Its words go back once its worker can touch them no
+                // more.
+                closed = Promise.resolve(endedHere ?? (lost === null ? run.end(worker.raw)
+                    : worker.terminate())).then(()=>{
+                    run.give(statePlaced.at);
+                });
+            }
+            return closed;
         },
         /** How the store's records this executor asked for crossed to it. */
         storeAnswers: ()=>({ ...storeAsks.counts }),

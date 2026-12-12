@@ -11,6 +11,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createDoorbell, openDoorbell } from '@bottlify/cellar';
 import { testPageFile } from './process/page-file.fixture.js';
 import {
     pacedYield, pageIsHidden, timedWait, divergenceReporter, pagePacing,
@@ -1164,6 +1165,7 @@ test("a page's pacing yields on its own clock and looks again on its timer or on
 });
 
 test("a page's pacing sleeps to a deadline rather than spinning macrotasks to it", async t=>{
+    const bell = openDoorbell(createDoorbell());
     // Every thread in a timed wait of a millisecond: a lap of macrotasks to the
     // deadline is a posted message each, tens of thousands a second.
     let laps = 0;
@@ -1174,20 +1176,20 @@ test("a page's pacing sleeps to a deadline rather than spinning macrotasks to it
         },
         hidden: ()=>hidden,
         lookMs: 20,
-        napWord: new Int32Array(new SharedArrayBuffer(4)),
+        nap: ms=>bell.waitAsync(bell.seen(), ms),
     });
     // An async wait does not hold node's loop open; the page's does.
     const held = setInterval(()=>{}, 1000);
     t.after(()=>clearInterval(held));
     // How long each nap is asked to last, read off the wait itself: a loaded
     // machine wakes it late, never early.
-    const naps = t.mock.method(Atomics, /** @type {any} */ ('waitAsync'));
+    const naps = t.mock.method(bell, 'waitAsync');
     const before = performance.now();
     await pacing.wait({ timer: false, sleep: true, deadlineMs: 5, wakes: [] });
     assert.equal(laps, 0, 'no macrotask on the way to the deadline');
     assert.ok(performance.now() - before >= 4, 'the deadline is waited out');
     await pacing.wait({ timer: false, sleep: true, deadlineMs: 10_000, wakes: [] });
-    assert.deepEqual(naps.mock.calls.map((/** @type {any} */ call)=>call.arguments[3]), [5, 20],
+    assert.deepEqual(naps.mock.calls.map((/** @type {any} */ call)=>call.arguments[1]), [5, 20],
         'to the deadline, and a look at most, whatever the deadline');
     naps.mock.restore();
     assert.equal(pacing.counts?.().napped, 2);

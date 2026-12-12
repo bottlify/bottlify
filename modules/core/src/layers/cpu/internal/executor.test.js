@@ -18,7 +18,8 @@ import { Worker } from 'node:worker_threads';
 import assert from 'node:assert/strict';
 import { createCorkHost } from './cork-host.js';
 import { createBell, createRemoteExecutor } from './executor.js';
-import { unbrokenTable } from './unbroken.js';
+import { UNBROKEN_WORDS, unbrokenTable } from './unbroken.js';
+import { placeWords } from '../../../system/placed-words.js';
 import * as engine from '../../../../../cork/src/index.js';
 import { openAccount } from '@bottlify/cellar';
 import { testAccount, testAccountCalls, testRun } from '../testing.fixture.js';
@@ -545,7 +546,7 @@ test('two executors at once: interlocked counters, a spin lock and a compare-and
         faults.push(fault);
         return false;
     });
-    const bell = createBell();
+    const bell = createBell(testRun);
     const remotes = await Promise.all([1, 2].map(index=>createRemoteExecutor({ run: testRun,
         storeFailed: failOnStore, account: testAccountCalls, host: process, index,
         engineUrl: ENGINE_URL, config, bell })));
@@ -607,7 +608,7 @@ test('two executors at once: interlocked counters, a spin lock and a compare-and
             if (!moved)
             {
                 // A turn of the event loop now and then, as the process's own would take.
-                if (Atomics.load(new Int32Array(bell.buffer), 0) === seen)
+                if (bell.rung() === seen)
                 {
                     await settle();
                 }
@@ -641,7 +642,7 @@ for (const told of [true, false])
         const routine = [0xb8, ...u32(300), 0x48, 0x75, 0xfd, 0xc3];
         // L: call ROUTINE; jmp L
         const caller = [0xe8, ...u32(ROUTINE - (CODE + 5)), 0xeb, 0xf9];
-        const table = unbrokenTable();
+        const table = unbrokenTable(placeWords(testRun, UNBROKEN_WORDS));
         if (told)
         {
             table.add(ROUTINE, routine.length);
@@ -649,7 +650,7 @@ for (const told of [true, false])
         const remote = await createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
             account: testAccountCalls,
             host: process, index: 1, engineUrl: ENGINE_URL,
-            config: { ...CONFIG, executors: 2 }, unbroken: table.buffer });
+            config: { ...CONFIG, executors: 2 }, unbroken: table.placed });
         try
         {
             process.writePhysical(CODE, new Uint8Array(caller));

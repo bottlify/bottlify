@@ -18,6 +18,7 @@ import { CORK_TSC_MHZ } from '../layers/cpu/internal/cork-host.js';
 import { SETTINGS, processorName } from '../settings.js';
 import { processorsFor } from '../layers/cpu/module.js';
 import { createWindowDirectory } from '../layers/win32/user32/directory.js';
+import { windowCells } from '../layers/win32/user32/manager.js';
 import { furnishVolume, openSession } from './session.js';
 import { mountBundle } from './bundle-mount.js';
 import { createMixer } from '../layers/audio/output/mixer.js';
@@ -269,7 +270,7 @@ export async function buildSystemHost(deps){
         // processors as its cpu layer will say it has.
         processors: processorsFor({ executors: options.cpu?.cores }),
     });
-    system.windows = createWindowDirectory();
+    system.windows = createWindowDirectory({ cells: windowCells(options.run) });
     const { seeded, saver, stopSavingRegistry } = await openSession({ options, events,
         filesystem, registry: system.registry, inherited: false, system });
     // Cork's own decoder reads the bundle's blocks: no processor is asked.

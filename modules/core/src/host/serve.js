@@ -617,14 +617,15 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
              * it posts; otherwise the page's, which yields as the bell moves.
              *
              * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number }} run
-             * @param {() => Promise<void>} turn
+             * @param {() => Promise<void>} turn @param {(ms: number) => Promise<unknown>} nap
              */
-            const onRunMemory = (run, turn)=>{
+            const onRunMemory = (run, turn, nap)=>{
                 const { link } = linkPage(run);
                 if ((rest.concurrency ?? 1) <= 1)
                 {
                     return { pacing: pagePacing({ macrotask: turn, hidden: ()=>hidden, now: clock,
-                        signalled, yieldMs: threaded ? WORKER_YIELD_MS : undefined }) };
+                        signalled, yieldMs: threaded ? WORKER_YIELD_MS : undefined,
+                        nap: typeof setImmediate === 'function' ? null : nap }) };
                 }
                 const posted = { buffer: /** @type {SharedArrayBuffer} */ (
                     /** @type {unknown} */ (run.memory.buffer)), index: run.place(4) / 4 };

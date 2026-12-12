@@ -26,15 +26,6 @@ const TURN_MS = 0.25;
 const FLUSH_LOOK_MS = 20;
 
 /**
- * The word a flush's own sequentially consistent operation is made on. A page
- * without SharedArrayBuffer (not cross-origin isolated) runs one executor and
- * has no other to order against: a plain buffer serves it, and the module
- * still loads there.
- */
-const FENCE = new Int32Array(typeof SharedArrayBuffer === 'function'
-    ? new SharedArrayBuffer(4) : new ArrayBuffer(4));
-
-/**
  * Runs `look` once another executor rings the process's bell - each does at the end of every
  * slice, and an executor's state is what a look waits on - or after `EXECUTORS_WAIT_MS` at
  * most: an async wait on the bell, not a timer polled. With no other executor there is no
@@ -62,11 +53,12 @@ const onExecutorBell = (cpu, look)=>{
  * a load return what was there before a store another made, as long as
  * neither passed such an operation - and on a host that orders memory less
  * than x86 does, longer. The caller's own stores are released by its
- * operation here, made before the counts are read. A runtime hands a flag
- * between threads this way: a collector sets one, flushes, and reads whether
- * each thread has left native code, while the thread stores that it has and
- * then reads the collector's flag - with neither store seen by the other,
- * both go on.
+ * operation here, made before the counts are read on the words the executors
+ * share (their bell's `fence`); with no other executor there is nothing to
+ * order. A runtime hands a flag between threads this way: a collector sets
+ * one, flushes, and reads whether each thread has left native code, while
+ * the thread stores that it has and then reads the collector's flag - with
+ * neither store seen by the other, both go on.
  *
  * @param {any} cpu
  * @param {{ now?: () => number, later?: (look: () => void) => void }} [clock]
@@ -79,7 +71,7 @@ export function flushWrites(cpu, { now = ()=>performance.now(),
     {
         return true;
     }
-    Atomics.add(FENCE, 0, 1);
+    cpu.executorBell()?.fence();
     const then = cpu.executorEpochs();
     const passed = ()=>{
         const counts = cpu.executorEpochs();

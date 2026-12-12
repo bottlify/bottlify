@@ -31,6 +31,7 @@
  */
 
 import { createDriverState, decide } from './driver.js';
+import { placeWords, wordsAt } from '../../system/placed-words.js';
 
 /**
  * @typedef {Object} PoolWorker  A worker the pool opened.
@@ -52,6 +53,7 @@ import { createDriverState, decide } from './driver.js';
 /**
  * @typedef {Object} PoolEntry
  * @property {PoolWorker} worker
+ * @property {import('../../system/placed-words.js').PlacedWords} cell  where `busy` lies
  * @property {Int32Array} busy  the time it worked (tenths of a millisecond) and the regions it
  *     emitted, ever,
  *     and when the batch it is on began (milliseconds since the pool's epoch; 0: none)
@@ -64,19 +66,26 @@ import { createDriverState, decide } from './driver.js';
  * @property {boolean} promised  taken for a process and not lent yet
  */
 
+/** @typedef {import('@bottlify/cellar').MemoryHandle} RunMemory */
+
 /**
  * @param {{ open: () => Promise<PoolWorker>, perProcess: number, capacity?: number,
  *     windowMs?: number, restAfterMs?: number, now?: () => number, journalSize?: number,
- *     driver?: Partial<import('./driver.js').DriverSettings> }} options
- *     open: a new translation worker; perProcess: workers at most for one process (the
- *     host's concurrency); capacity: workers the run holds at most before one joins a
- *     process (perProcess when not given); a process's first is lent past it;
- *     windowMs: how often the driver reads the workers; restAfterMs: how long a process's
- *     workers sit idle before it gives back its first
+ *     driver?: Partial<import('./driver.js').DriverSettings>, run: RunMemory }} options
+ *     open: a new translation worker; run: where each worker's busy cell lies; perProcess:
+ *     workers at most for one process (the host's concurrency); capacity: workers the run
+ *     holds at most before one joins a process (perProcess when not given), a process's first
+ *     lent past it; windowMs: how often the driver reads the workers; restAfterMs: how long
+ *     a process's workers sit idle before it gives back its first
  */
 export function createTranslatorPool({ open, perProcess, capacity, windowMs = 500,
-    restAfterMs = 5000, now = ()=>performance.now(), journalSize = 256, driver = {} })
+    restAfterMs = 5000, now = ()=>performance.now(), journalSize = 256, driver = {}, run })
 {
+    /** A worker closed: its cell given back. @param {PoolEntry} entry */
+    const closeEntry = entry=>{
+        entry.worker.terminate();
+        run.give(entry.cell.at);
+    };
     const most = Math.max(1, capacity ?? perProcess);
     /** A share this low is a worker with nothing to do, as the driver counts it. */
     const idleShare = driver.idleBelow ?? 0.02;
@@ -153,10 +162,11 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
         {
             opening--;
         }
-        const cell = new SharedArrayBuffer(16);
-        worker.post({ busy: { buffer: cell, index: 0, epoch } }, []);
+        const cell = placeWords(run, 4);
+        const busy = wordsAt(cell);
+        worker.post({ busy: { buffer: busy.buffer, index: cell.at / 4, epoch } }, []);
         /** @type {PoolEntry} */
-        const entry = { worker, busy: new Int32Array(cell), seen: 0, emitted: 0, share: 0,
+        const entry = { worker, busy, cell, seen: 0, emitted: 0, share: 0,
             process: null, token: 0, promised: false };
         entries.push(entry);
         counts.opened++;
@@ -214,7 +224,7 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
                 kept++;
                 continue;
             }
-            entries[i].worker.terminate();
+            closeEntry(entries[i]);
             entries.splice(i, 1);
             i--;
             counts.closed++;
@@ -442,7 +452,7 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
             }
             for (const entry of entries)
             {
-                entry.worker.terminate();
+                closeEntry(entry);
             }
             entries.length = 0;
             processes.clear();

@@ -103,7 +103,7 @@ test('two executors keep their functions in the run\'s cache, the worker\'s sent
     const remote = await createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
         account: testAccountCalls,
         host: process, index: 1, engineUrl: ENGINE_URL,
-        config: { ...CONFIG, cork: CORK }, bell: createBell(),
+        config: { ...CONFIG, cork: CORK }, bell: createBell(testRun),
         cache: { join: cache.join, space: cache.space(STORE_SPACE) } });
     try
     {

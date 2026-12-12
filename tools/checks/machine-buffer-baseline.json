@@ -1,52 +1,16 @@
 {
  "about": "Sites that make shared or large memory outside the machine buffer in core and cork today (check-machine-buffer.mjs), by file and kind: a count and why. Only shrinks: move a site into a region of the machine buffer (roadmap/one-machine-buffer.md), then --write.",
  "files": {
-  "modules/core/src/app.js": {
-   "new SharedArrayBuffer": {
-    "count": 1,
-    "reason": "the page engine's nap word, 4 bytes: a signal, task 6"
-   }
-  },
   "modules/core/src/host/frame-clock.js": {
    "createJournalMemory()": {
     "count": 1,
     "reason": "frame-time journal, 1024 slots x 16 bytes: task 6"
    }
   },
-  "modules/core/src/host/pool/pool.js": {
-   "new SharedArrayBuffer": {
-    "count": 1,
-    "reason": "a pool worker's busy cell, 16 bytes: task 6"
-   }
-  },
-  "modules/core/src/host/process.worker.js": {
-   "new SharedArrayBuffer": {
-    "count": 1,
-    "reason": "the process's posted-batch word, 4 bytes: task 6"
-   }
-  },
-  "modules/core/src/layers/cpu/internal/cork-host.js": {
-   "new SharedArrayBuffer": {
-    "count": 1,
-    "reason": "the shared time-stamp counter (createTsc), TSC_WORDS words: task 6"
-   }
-  },
-  "modules/core/src/layers/cpu/internal/executor.js": {
-   "new SharedArrayBuffer": {
-    "count": 2,
-    "reason": "the executor's bell and state words: task 6"
-   }
-  },
   "modules/core/src/layers/cpu/internal/gc-nudge.js": {
    "new ArrayBuffer(n)": {
     "count": 2,
     "reason": "a throwaway allocation that makes the collector run; holds no data, the owner decides whether it stays: task 8"
-   }
-  },
-  "modules/core/src/layers/cpu/internal/unbroken.js": {
-   "new SharedArrayBuffer": {
-    "count": 1,
-    "reason": "the unbroken-ranges table, (1 + 4096 x 2) words, as the default of an argument: task 6"
    }
   },
   "modules/core/src/layers/graphics/opengl/glsl-link.js": {
@@ -97,12 +61,6 @@
     "reason": "the scheduler's page table (a gigabyte of pages by default) and counters: task 6"
    }
   },
-  "modules/core/src/layers/kernel/module.js": {
-   "new SharedArrayBuffer": {
-    "count": 1,
-    "reason": "the module fence word, 4 bytes: task 6"
-   }
-  },
   "modules/core/src/layers/log/internal/journal.js": {
    "createJournalMemory()": {
     "count": 1,
@@ -123,12 +81,6 @@
    "ownedBuffer()": {
     "count": 1,
     "reason": "journal dictionary, 512 KiB by default: task 6"
-   }
-  },
-  "modules/core/src/layers/win32/user32/manager.js": {
-   "new SharedArrayBuffer": {
-    "count": 1,
-    "reason": "the window cells, WINDOW_CELLS words: task 6"
    }
   }
  }

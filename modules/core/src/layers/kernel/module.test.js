@@ -1047,7 +1047,8 @@ test('a flush still waiting looks again as an executor rings the process\'s bell
     const epochs = [7];
     const doorbell = openDoorbell(createDoorbell());
     const bell = { rung: doorbell.seen,
-        waitAsync: (/** @type {number} */ seen, /** @type {number} */ ms)=>doorbell.waitAsync(seen, ms) };
+        waitAsync: (/** @type {number} */ seen, /** @type {number} */ ms)=>doorbell.waitAsync(seen, ms),
+        fence: ()=>{} };
     let time = 0;
     const flushed = flushWrites({ executorEpochs: ()=>epochs.slice(), executorBell: ()=>bell },
         { now: ()=>(time += 25) });

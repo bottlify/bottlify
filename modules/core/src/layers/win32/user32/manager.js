@@ -19,6 +19,8 @@
  * Everything here is values: a state crosses a link as it is.
  */
 
+import { placeWords, wordsAt } from '../../../system/placed-words.js';
+
 /**
  * @typedef {{ left: number, top: number, right: number, bottom: number }} Rect
  */
@@ -89,14 +91,16 @@ const frozen = state=>Object.freeze({
 export const WINDOW_CELLS = Object.freeze({ foreground: 0, focus: 1, capture: 2, length: 3 });
 
 /**
- * The words of `WINDOW_CELLS`, where the run keeps them: shared, so a process
- * in a worker of its own reads them, where there is shared memory.
+ * The words of `WINDOW_CELLS`: the run's in its memory, placed for the run's life, which a
+ * process in a worker of its own reads; with no run, a thread's own.
  *
+ * @param {{ memory: WebAssembly.Memory | SharedArrayBuffer,
+ *     place: (bytes: number) => number }} [run]
  * @returns {Int32Array}
  */
-export function windowCells(){
-    const bytes = WINDOW_CELLS.length * 4;
-    return new Int32Array(new SharedArrayBuffer(bytes));
+export function windowCells(run){
+    return run ? wordsAt(placeWords(run, WINDOW_CELLS.length))
+        : new Int32Array(WINDOW_CELLS.length);
 }
 
 /**
