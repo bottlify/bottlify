@@ -76,9 +76,10 @@ export const STORE_VERSION = 4;
 /** The first part of every store's names in the run's cache. */
 export const RECORDS = 'records';
 
-/** A store's names under its bundle's: the names it knows, and the last seed it took in. */
-const NAMES = '.names';
+/** A store's body under its bundle's: the last seed it took in. */
 const SEEDED = '.seeded';
+/** How a record's name ends (`fileNameOf`): what tells it among the bodies under the prefix. */
+const RECORD_END = '.cork';
 
 /** What a body that does not read as a record answers (`lookup`). */
 const UNREAD = Symbol('unread');
@@ -87,8 +88,8 @@ const UNREAD = Symbol('unread');
 const KEPT = reserveFlags({ disk: 'kept' });
 
 /**
- * How often, at most, the names a store learnt are written out and the run's
- * cache asked to save: a run killed loses what it kept since.
+ * How often, at most, the run's cache is asked to save after a record is kept: a run
+ * killed loses what it kept since.
  */
 const NAMES_MS = 2000;
 
@@ -213,31 +214,17 @@ export function createCacheTranslationStore(home, name){
     };
     let brokenBy = /** @type {string | null} */ (null);
     let closing = false;
-    /**
-     * The names of the records the store holds, as far as it knows: Cellar
-     * names no bodies by prefix, so a seed exported (`exportSeed`) is made of
-     * these. Read from the last run's list, those since gone left out.
-     */
-    const names = new Set(/** @type {string[]} */ (reader.with(`${prefix}${NAMES}`,
-        body=>utf8.decode(body).split('\n'), { wait: true }) ?? [])
-        .filter(one=>one.length > 0 && reader.look(bodyOf(one)) !== null));
-    const opened = { records: names.size };
-    let namesChanged = false;
-    /** The names' write put off for the last one's sake. @type {any} */
+    /** The names of the records the store holds: the run's cache names its bodies. */
+    const recordNames = ()=>reader.names(prefix).filter(one=>one.endsWith(RECORD_END))
+        .map(one=>one.slice(prefix.length));
+    const opened = { records: recordNames().length };
+    /** The save put off for the last record's sake. @type {any} */
     let later = null;
-    const writeNames = ()=>{
-        if (namesChanged)
-        {
-            namesChanged = false;
-            reader.put(`${prefix}${NAMES}`, utf8.encode([...names].join('\n')), KEPT);
-        }
-    };
     const persistSoon = ()=>{
         if (later === null && !closing)
         {
             later = setTimeout(()=>{
                 later = null;
-                writeNames();
                 home.persist();
             }, NAMES_MS);
             later.unref?.();
@@ -255,11 +242,6 @@ export function createCacheTranslationStore(home, name){
             return false;
         }
         counts.puts++;
-        if (!names.has(recordName))
-        {
-            names.add(recordName);
-            namesChanged = true;
-        }
         persistSoon();
         return true;
     };
@@ -408,8 +390,6 @@ export function createCacheTranslationStore(home, name){
                 counts.unreadable++;
                 counts.misses++;
                 reader.drop(bodyOf(recordName));
-                names.delete(recordName);
-                namesChanged = true;
                 return null;
             }
             counts.hits++;
@@ -514,10 +494,6 @@ export function createCacheTranslationStore(home, name){
             {
                 const recordName = fileNameOf(key);
                 reader.drop(bodyOf(recordName));
-                if (names.delete(recordName))
-                {
-                    namesChanged = true;
-                }
             }
         },
         /** What it holds and counted. @returns {StoreStats} */
@@ -530,7 +506,8 @@ export function createCacheTranslationStore(home, name){
                 missedThenPut += one.missed && one.puts > 0 ? 1 : 0;
                 missedNeverPut += one.missed && one.puts === 0 ? 1 : 0;
             }
-            return { records: names.size, bytes: held.bytes, hotBytes: held.hotBytes, ...counts,
+            return { records: recordNames().length, bytes: held.bytes, hotBytes: held.hotBytes,
+                ...counts,
                 persistent: home.persistent, broken: brokenBy !== null, brokenBy,
                 opened: { ...opened },
                 sharing: traced ? { ...sharing, missedThenPut, missedNeverPut } : null };
@@ -576,7 +553,7 @@ export function createCacheTranslationStore(home, name){
             await settled();
             /** @type {[string, Uint8Array][]} */
             const out = [];
-            for (const recordName of names)
+            for (const recordName of recordNames().sort())
             {
                 const framed = framedOf(recordName);
                 if (framed !== null)
@@ -602,10 +579,9 @@ export function createCacheTranslationStore(home, name){
             const chosen = new Set(select(read).map(([recordName])=>recordName));
             return packSeed(out.filter(([recordName])=>chosen.has(recordName)));
         },
-        /** The names written out and the run's cache saved now. */
+        /** The run's cache saved now. */
         async flush(){
             await settled();
-            writeNames();
             if (home.save)
             {
                 home.save();
@@ -615,7 +591,7 @@ export function createCacheTranslationStore(home, name){
                 home.persist();
             }
         },
-        /** The names written out: the run's cache saves them with the rest as it closes. */
+        /** Its work settled: the run's cache saves its records as it closes. */
         async close(){
             if (closing)
             {
@@ -625,7 +601,6 @@ export function createCacheTranslationStore(home, name){
             closing = true;
             clearTimeout(later);
             await seeding;
-            writeNames();
         },
     };
 }

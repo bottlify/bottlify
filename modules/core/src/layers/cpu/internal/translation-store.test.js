@@ -207,6 +207,28 @@ test('a seed is taken in once before the lookups waiting for it, and exported ag
     run.close();
 });
 
+test('the records a seed is exported from are the run\'s cache\'s names under the store, put by'
+    + ' whichever opening of it, with no list of its own', async()=>{
+    const run = await runOn(fakeOpfs().root);
+    const one = createCacheTranslationStore(run, 'game');
+    const other = createCacheTranslationStore(run, 'game');
+    await one.put('a', SMALL.slice());
+    await other.put('b', LARGE.slice());
+    for (const store of [one, other])
+    {
+        const exported = unpackSeed(await store.exportSeed());
+        assert.deepEqual(exported?.map(([recordName])=>recordName),
+            [fileNameOf('a'), fileNameOf('b')].sort());
+        assert.equal(store.stats().records, 2);
+    }
+    assert.deepEqual(run.reader.names(recordsPrefixOf('game')).sort(),
+        [fileNameOf('a'), fileNameOf('b')].sort().map(name=>`${recordsPrefixOf('game')}${name}`),
+        'no body beside the records');
+    await one.close();
+    await other.close();
+    run.close();
+});
+
 test('clearing a bundle\'s translations lets them go as the next run opens the store', async()=>{
     const opfs = fakeOpfs();
     const first = await runOn(opfs.root);
