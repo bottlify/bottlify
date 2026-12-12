@@ -2049,7 +2049,7 @@ export function createScheduler(options){
         next.answeredElsewhere = false;
         // A slice that ended on a frame whose bytes this thread's event loop brings: the
         // thread waits for their commit, not a slice per look.
-        const frame = cpu.frameComing?.() ?? null;
+        const frame = cpu.frameComing();
         if (frame !== null)
         {
             parkOnFrame(next, frame);

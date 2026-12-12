@@ -7,7 +7,7 @@
 /**
  * What the scheduler asks of the cpu layer past running a slice, for a test
  * that builds it over a processor of its own: answering as a 32-bit cpu
- * with one executor, no worker beside it and nothing watched does.
+ * with one executor, no worker beside it, nothing watched and no frame coming does.
  */
 export const oneExecutorCpu = Object.freeze({
     layout: { memorySize: 16 << 20 },
@@ -30,4 +30,5 @@ export const oneExecutorCpu = Object.freeze({
     remoteFault: ()=>{},
     useGuestClock: ()=>{},
     setContextLong: ()=>{},
+    frameComing: ()=>null,
 });
