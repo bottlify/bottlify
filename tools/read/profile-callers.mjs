@@ -15,7 +15,7 @@
  */
 
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { isMain } from '../lib/common.mjs';
 
 /**
  * The self milliseconds of the functions `name` matches, by their caller chain
@@ -62,7 +62,7 @@ export function callersOf(profile, name, depth){
     return { total, rows: [...by].sort((a, b)=>b[1] - a[1]) };
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url))
+if (isMain(import.meta.url))
 {
     const [file, pattern, depth = '5'] = process.argv.slice(2);
     if (!file || !pattern)
