@@ -397,9 +397,16 @@ test('a child in a worker of its own is sent the page\'s input while it stands',
 
 test('a child in a worker of its own mixes on the run\'s table in a span its parent lent it, which'
     + ' comes back when it ends', { timeout: 120000 }, async t=>{
+    // The child opens a sound device - its output is made at the first one - and exits.
     const child = buildExe({
-        imports: { 'KERNEL32.dll': ['ExitProcess'] },
-        code: ({ iat })=>[0x6a, 0, 0xff, 0x15, ...u32(iat('ExitProcess'))],
+        imports: { 'KERNEL32.dll': ['ExitProcess'], 'DSOUND.dll': ['DirectSoundCreate'] },
+        code: ({ iat })=>[
+            0x83, 0xec, 0x04, // sub esp, 4: the interface pointer's slot
+            0x89, 0xe0, // mov eax, esp
+            0x6a, 0, 0x50, 0x6a, 0, // DirectSoundCreate(NULL, &slot, NULL)
+            0xff, 0x15, ...u32(iat('DirectSoundCreate')),
+            0x6a, 0, 0xff, 0x15, ...u32(iat('ExitProcess')),
+        ],
     });
     const app = await createApp({
         executable: waitingParent(),

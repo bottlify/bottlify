@@ -21,15 +21,20 @@ const TURN_MS = 0.1;
 
 test('a program that turns the loop over and over is pumped for sound a few times a'
     + ' millisecond at most, and still is', { timeout: 60000 }, async t=>{
-    // h = CreateEventA(0, 1, 0, 0); for (;;) WaitForSingleObject(h, 1000):
+    // DirectSoundCreate; h = CreateEventA(0, 1, 0, 0); for (;;) WaitForSingleObject(h, 1000):
     // every thread in a timed wait, as a game waiting on its GPU is, and the
     // loop turning until the deadline comes.
     const program = buildExe({
-        imports: { 'KERNEL32.dll': ['CreateEventA', 'WaitForSingleObject'] },
+        imports: { 'KERNEL32.dll': ['CreateEventA', 'WaitForSingleObject'],
+            'DSOUND.dll': ['DirectSoundCreate'] },
         code: ({ iat })=>{
             const call = (/** @type {string} */ name)=>[0xff, 0x15,
                 ...[0, 8, 16, 24].map(shift=>(iat(name) >>> shift) & 0xff)];
             return [
+                // DirectSoundCreate(NULL, &slot, NULL): the output is made at the first
+                // sound device, and then pumped.
+                0x83, 0xec, 0x04, 0x89, 0xe0, 0x6a, 0x00, 0x50, 0x6a, 0x00,
+                ...call('DirectSoundCreate'),
                 0x6a, 0x00, 0x6a, 0x00, 0x6a, 0x01, 0x6a, 0x00, ...call('CreateEventA'),
                 0x89, 0xc6,                                     // mov esi, eax
                 0x68, 0xe8, 0x03, 0x00, 0x00, 0x56,             // push 1000; push esi
