@@ -38,7 +38,7 @@ import { handedFiles } from '../system/inherited-files.js';
 import { remoteCache } from '../process/run-cache.js';
 import { cacheSpace, ownedSpace } from '../layers/cache/module.js';
 import { listedFrom, watchBuffers } from '../system/buffers.js';
-import { errorText } from '../system/error-text.js';
+import { errorText, toldFailure } from '../system/error-text.js';
 
 if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
 {
@@ -220,6 +220,18 @@ export async function serveProcess(start, here, handlers){
     };
     /** @param {string} target @param {string} method @param {any[]} args */
     const ask = (target, method, args)=>link.ask(target, method, args);
+    /**
+     * Told the run, needing no answer; a link closed under it means the process is
+     * ending, with nobody left to tell.
+     *
+     * @param {string} target @param {string} method @param {any[]} args
+     */
+    const tell = (target, method, args)=>{
+        if (!link.closed())
+        {
+            link.tell(target, method, args);
+        }
+    };
     // The run's cache, read here in place, its keeper asked across the link,
     // its owners' names numbered by the keeper as every owner of the run is.
     if (!cache)
@@ -236,8 +248,7 @@ export async function serveProcess(start, here, handlers){
     // place by every process standing on the drive.
     const volumeKept = volume ? { revisions: volume.revisions, sharing: volume.sharing,
         chunks: cacheSpace(cacheReader, 'volume') } : null;
-    const system = remoteSystem(ask, handlers, (target, method, args)=>
-        link.call(target, method, args), volumeKept, windowCells);
+    const system = remoteSystem(ask, handlers, link, volumeKept, windowCells);
     // A wait on another process's object ended there: its word comes in
     // with whatever else the link carries, at a turn's end or while idle.
     handlers.kernel = { wake: (/** @type {number} */ token, /** @type {number} */ result)=>
@@ -349,15 +360,15 @@ export async function serveProcess(start, here, handlers){
                 (handle, at)=>ask('inherited', 'setPosition', [handle, at])),
             graphics: { ...options.graphics, worker: graphics ? portEnd(graphics) : undefined,
                 display: display ? sendFrames(display, frames?.space.hold ?? null,
-                    detail=>link.call('events', 'emit', ['loss', { api: 'graphics', detail }])
-                        .catch(()=>{})) : undefined },
+                    detail=>tell('events', 'emit', ['loss', { api: 'graphics', detail }]))
+                    : undefined },
             system,
             // Its output is written in order with its calls, below; the rest is
             // told as it happens, and not waited on.
             relay: (/** @type {string} */ name, /** @type {any} */ payload)=>{
                 if (name !== 'output')
                 {
-                    link.call('events', 'emit', [name, plainEvent(payload)]).catch(()=>{});
+                    tell('events', 'emit', [name, plainEvent(payload)]);
                 }
             },
             // The translator rings the link's bell after each batch it posts, so
@@ -370,6 +381,7 @@ export async function serveProcess(start, here, handlers){
                 store: options.cork?.config?.store === 'run'
                     ? remoteStore({ ask: (method, args)=>ask('store', method, args),
                         call: (method, args)=>link.call('store', method, args),
+                        tell: (method, args)=>tell('store', method, args),
                         post: toRun ?? undefined }, undefined,
                     records ? recordsIn(cacheReader, records) : null)
                     : options.cork?.config?.store,
@@ -382,8 +394,7 @@ export async function serveProcess(start, here, handlers){
         // of here and in the message it came in (decision A13).
         options.executable = undefined;
         // Its machine stands: what only a process answers (a report) can now be asked.
-        // A link closed under it means the process is ending, which settles it too.
-        link.call('process', 'built', []).catch(()=>{});
+        tell('process', 'built', []);
     }
     catch (e){
         madeNow();
@@ -490,7 +501,17 @@ const bind = (listen, send)=>{
      */
     const handlers = {};
     // Before its own listener: the run's attach is the first message (Cellar's `joined`).
-    joined({ handlers }).then(here=>{
+    // What the run tells it that fails here is said there, as a loss.
+    /** @type {import('@bottlify/cellar').Link | null} */
+    let parent = null;
+    joined({ handlers, calls: { onTellFailure: (e, target, method)=>{
+        if (parent && !parent.closed())
+        {
+            parent.tell('events', 'emit', ['loss', { api: 'process',
+                detail: toldFailure(e, target, method) }]);
+        }
+    } } }).then(here=>{
+        parent = here.parent;
         const data = here.extra;
         const graphics = data.graphics ?? null;
         const display = data.display ?? null;

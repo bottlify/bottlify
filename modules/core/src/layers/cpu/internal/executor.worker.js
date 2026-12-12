@@ -145,7 +145,8 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     cache }, here, send)
 {
     const link = here.parent;
-    storeRelay = storeClient((method, args)=>link.call('store', method, args));
+    storeRelay = storeClient({ call: (method, args)=>link.call('store', method, args),
+        tell: (method, args)=>link.tell('store', method, args) });
     storeRelay.join(cache);
     const engine = await import(engineUrl);
     // The run's cache the translator keeps its functions in, read here in place.
@@ -286,7 +287,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         return (flags & Said.CLAIMED) !== 0;
     });
     // Its host stands, its state block laid out: the process may put a thread on it.
-    link.call('executor', 'built', []).catch(()=>{});
+    link.tell('executor', 'built', []);
     // A turn of the event loop that waits for no timer (the doorbell's `turn`),
     // and the store's answers it let in taken from the link.
     const yieldTurn = async()=>{
@@ -420,8 +421,11 @@ function bind(listen, send){
             send({ type: 'failed', message: errorText(e) });
             // Said on the link too, ahead of its close: the process reads why
             // as it finds the link closed, before the message comes.
-            here.parent.call('executor', 'failed', [errorText(e)]).catch(()=>{});
-            here.parent.close();
+            if (!here.parent.closed())
+            {
+                here.parent.tell('executor', 'failed', [errorText(e)]);
+                here.parent.close();
+            }
         }),
         e=>send({ type: 'failed', message: errorText(e) }));
     listen(data=>{

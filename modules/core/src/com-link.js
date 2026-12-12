@@ -206,8 +206,10 @@ export function comHandlers(table, side){
  *
  * @param {{ ask: (method: string, args: any[]) => any,
  *     call: (method: string, args: any[]) => Promise<any>,
+ *     tell: (method: string, args: any[]) => void,
  *     handlers: Record<string, any> }} link
- *     `ask` blocks for `comHandlers`' answer, `call` does not; the process's
+ *     `ask` blocks for `comHandlers`' answer, `call` does not, `tell` sends what needs no
+ *     answer; the process's
  *     own handlers are where what is delivered to it arrives
  * @param {import('./layers/win32/ole32/remote.js').ClassTableHooks} [hooks]
  *     how a server is started beside the process, for when the run has no
@@ -272,7 +274,7 @@ export function remoteClassTable(link, hooks = {}){
                 link.ask('releaseService', [request.service]);
                 return null;
             }
-            const release = ()=>link.call('releaseService', [request.service]).catch(()=>{});
+            const release = ()=>link.tell('releaseService', [request.service]);
             launched.exited.then(release, release);
             return { exited: launched.exited, fresh: true };
         },

@@ -24,6 +24,7 @@ import { BELL_BYTES, Bell, LINK_BYTES, STATE_BYTES, Said, Word, lookFor }
 import { openDoorbell } from '@bottlify/cellar';
 import { answerStoreAsks } from './store-relay.js';
 import { reaching } from './cork-host.js';
+import { toldFailure } from '../../../system/error-text.js';
 
 /**
  * A worker, as a page's `Worker` or Node's `worker_threads` makes one, named
@@ -486,7 +487,8 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             calls: { words: (request, reply)=>{
                 trapped = request[0] >>> 0;
                 reply[0] = answerAround(raiseTrapped);
-            } } }));
+            }, onTellFailure: (e, target, method)=>account.lost(`executor ${index}: `
+                + toldFailure(e, target, method)) } }));
     }
     catch (e){
         // What failed to start holds the process's memory: let it go.

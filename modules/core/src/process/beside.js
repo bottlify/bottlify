@@ -9,6 +9,7 @@ import { createSyncObjects } from '../layers/kernel/internal/sync.js';
 import { STILL_ACTIVE } from '../layers/kernel/internal/processes.js';
 import { STEAM_PATH, announceSteamClient } from '../layers/win32/steamclient/functions.js';
 import { CACHE_CALLS } from './run-cache.js';
+import { toldFailure } from '../system/error-text.js';
 import { comHandlers } from '../com-link.js';
 import { pipeHandlers } from '../system-pipes.js';
 import { dropUnclaimed } from '../layers/win32/kernel32/pipes.js';
@@ -426,7 +427,7 @@ export function processesBeside(deps){
                  * @param {any} event @param {{ width: number, height: number } | null} size
                  */
                 input: (event, size)=>{
-                    if (!link)
+                    if (!link || link.closed())
                     {
                         if (!inputDropped)
                         {
@@ -437,7 +438,7 @@ export function processesBeside(deps){
                         }
                         return false;
                     }
-                    link.call('input', 'send', [event, size]).catch(()=>{});
+                    link.tell('input', 'send', [event, size]);
                     return true;
                 },
                 ready: built.promise,
@@ -513,7 +514,10 @@ export function processesBeside(deps){
             // Attached by the run's memory, the process's start its `extra`: the worker
             // joins it, opens the memory and its side of the link, and runs.
             ({ link } = await options.run.attach(worker.raw, { link: CACHE_CALLS, handlers,
-                calls: { words: cacheAcross?.words },
+                calls: { words: cacheAcross?.words, onTellFailure: (/** @type {unknown} */ e,
+                    /** @type {string} */ target, /** @type {string} */ method)=>events.emit(
+                    'loss', { api: 'process',
+                        detail: `process ${request.id}: ${toldFailure(e, target, method)}` }) },
                 transfer: [...graphics ? [graphics.port1] : [], ...display ? [display.port2] : []],
                 extra: {
                     graphics: graphics?.port1 ?? null, display: display?.port2 ?? null,
@@ -667,9 +671,11 @@ export function processesBeside(deps){
      * @param {import('@bottlify/cellar').Link} link @param {number} code
      */
     const terminateAcross = (link, code)=>{
-        link.call('control', 'terminate', [code]).catch(()=>{
-            // Gone already: its exit is on its way to its parent.
-        });
+        // Gone already, its link closed: its exit is on its way to its parent.
+        if (!link.closed())
+        {
+            link.tell('control', 'terminate', [code]);
+        }
     };
 
     /** The code the last of the run's processes beside another exited with. */
@@ -857,9 +863,11 @@ export function processesBeside(deps){
             sound: ()=>(asked.arena ? { options: { ...options.audio, memory: audioMemory(),
                 beside: { arena: asked.arena } }, giveBack(){} } : null),
         }, request, code=>{
-            link.call('parent', 'exited', [asked.id, code]).catch(()=>{
-                // The parent went first: nothing of it waits on the code.
-            });
+            // The parent went first, its link closed: nothing of it waits on the code.
+            if (!link.closed())
+            {
+                link.tell('parent', 'exited', [asked.id, code]);
+            }
         });
         return true;
     };

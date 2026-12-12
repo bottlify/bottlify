@@ -154,9 +154,10 @@ export function systemHandlers(system, askBack, attached){
  * @param {Record<string, any>} [handlers]
  *     the process's side of the link, where what it answers for its own
  *     windows is put when its window manager attaches
- * @param {(target: string, method: string, args: any[]) => Promise<any>} [call]
- *     a call that does not block: for what the process waits on as it waits
- *     on the network, its threads parked and the link looked at meanwhile
+ * @param {Pick<import('@bottlify/cellar').Link, 'call' | 'tell' | 'closed'>} [link]
+ *     the process's side of the link: `call` does not block, for what the process waits on
+ *     as it waits on the network, its threads parked and the link looked at meanwhile;
+ *     `tell` for what needs no answer, nobody left to tell once it closed
  * @param {import('./layers/filesystem/internal/volume-link.js').VolumeMemory | null} [volume]
  * @param {Int32Array | null} [windowCells]  the run's foreground window, focus and captured
  *     window, where the run keeps them (`manager.js`), when the memory is shared
@@ -164,7 +165,17 @@ export function systemHandlers(system, askBack, attached){
  *     reads of a drive is kept until the drive changes, and its opens are
  *     settled against every other process's there
  */
-export function remoteSystem(ask, handlers = {}, call, volume = null, windowCells = null){
+export function remoteSystem(ask, handlers = {}, link = undefined, volume = null,
+    windowCells = null)
+{
+    const call = link ? link.call.bind(link) : null;
+    /** @param {string} target @param {string} method @param {any[]} args */
+    const tell = (target, method, args)=>{
+        if (link && !link.closed())
+        {
+            link.tell(target, method, args);
+        }
+    };
     /** @param {string} target @param {string[]} names */
     const asking = (target, names)=>Object.fromEntries(names.map(name=>
         [name, (/** @type {any[]} */ ...args)=>ask(target, name, args)]));
@@ -188,7 +199,7 @@ export function remoteSystem(ask, handlers = {}, call, volume = null, windowCell
         ids: { take: (/** @type {string} */ name, /** @type {number} */ step)=>
             ask('ids', 'take', [name, step]) },
         volume: remoteVolume((method, args)=>ask('volume', method, args), volume,
-            call ? (method, args)=>void call('volume', method, args).catch(()=>{}) : null),
+            link ? (method, args)=>tell('volume', method, args) : null),
         windows: {
             ...asking('windows', WINDOWS),
             // Read where the run keeps them, every process alike, rather than
@@ -234,15 +245,17 @@ export function remoteSystem(ask, handlers = {}, call, volume = null, windowCell
             ask: (/** @type {string} */ method, /** @type {any[]} */ args)=>ask('com', method, args),
             call: (/** @type {string} */ method, /** @type {any[]} */ args)=>
                 call('com', method, args),
+            tell: (/** @type {string} */ method, /** @type {any[]} */ args)=>
+                tell('com', method, args),
             handlers,
         } : undefined,
         // A child it starts beside itself, in its worker, lent translators by
         // the run's pool through the worker, by its id; and given back.
         translators: call ? {
             /** @param {number} id */
-            add: id=>void call('translators', 'add', [id]).catch(()=>{}),
+            add: id=>tell('translators', 'add', [id]),
             /** @param {number} id */
-            remove: id=>void call('translators', 'remove', [id]).catch(()=>{}),
+            remove: id=>tell('translators', 'remove', [id]),
         } : undefined,
         // Its children, which the run starts in workers of their own while it
         // has room, asking back here for what only their parent has.

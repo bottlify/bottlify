@@ -327,7 +327,10 @@ export async function buildSystemHost(deps){
     const tellAll = method=>{
         for (const process of across())
         {
-            process.link.call('control', method, []).catch(()=>{});
+            if (!process.link.closed())
+            {
+                process.link.tell('control', method, []);
+            }
         }
     };
     /** Whether the run was last told to pause, for a tool that must draw a frame. */

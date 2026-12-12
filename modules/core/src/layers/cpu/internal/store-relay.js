@@ -157,18 +157,15 @@ export function answerStoreAsks({ store, space, kept, failed }){
 
 /**
  * The executor's side: the store its translator is given (`store`), which
- * calls the process's handlers (`answerStoreAsks`) through `call`, its link's
- * `call` to target `store`. The run's cache, where the process joined the
- * executor to it, is read through `joinedSpace` once the executor starts
- * (`join`).
+ * calls the process's handlers (`answerStoreAsks`) through its link to target
+ * `store`: `call` what it waits for, `tell` what it does not. The run's cache,
+ * where the process joined the executor to it, is read through `joinedSpace`
+ * once the executor starts (`join`).
  *
- * @param {(method: string, args: any[]) => Promise<any>} call
+ * @param {{ call: (method: string, args: any[]) => Promise<any>,
+ *     tell: (method: string, args: any[]) => void }} link
  */
-export function storeClient(call){
-    /** A call whose answer is not waited for. @param {string} method @param {any[]} args */
-    const tell = (method, args)=>{
-        call(method, args).catch(()=>{});
-    };
+export function storeClient({ call, tell }){
     /** @type {ReturnType<typeof joinedSpace> | null} */
     let cache = null;
     /**
@@ -231,8 +228,7 @@ export function storeClient(call){
                 ? /** @type {NonNullable<typeof cache>} */ (cache).space.with(key, read) ?? null
                 : bytes === null ? null : read(bytes)));
         },
-        // Cellar gap: a link value's bytes are copied into the ring and out again, where a
-        // transfer moved them; replace with bytes handed over in place when the link has it.
+        // A record's bytes are lent through the link's stash, read there once.
         put(key, bytes, options){
             tell('put', [key, bytes, options]);
             return Promise.resolve();

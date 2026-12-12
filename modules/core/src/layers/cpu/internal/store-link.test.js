@@ -68,6 +68,9 @@ function overLink(store){
             calls.push(pending);
             return pending;
         },
+        tell: (method, args)=>{
+            calls.push(Promise.resolve(/** @type {any} */ (handlers)[method](...across(args))));
+        },
     });
     return { remote, settled: ()=>Promise.all(calls) };
 }
@@ -141,6 +144,11 @@ for (const seed of [7, 8, 9])
                     calls.push(pending);
                     return pending;
                 },
+                tell: (method, args)=>{
+                    crossed.push(method);
+                    calls.push(Promise.resolve(/** @type {any} */ (handlers)[method](
+                        ...across(args))));
+                },
             }, undefined, recordsIn(run.reader, kept.records));
             const keys = Array.from({ length: 12 }, (_, i)=>`region-${seed}-${i}`);
             for (let step = 0; step < 200; step++)
@@ -193,7 +201,7 @@ test('a record the process reads in place is lent from the run\'s cache, not cop
         await kept.flush();
         const records = recordsIn(run.reader, kept.records);
         const remote = remoteStore({ ask: ()=>assert.fail('asked'), call: async()=>assert.fail(
-            'called') }, undefined, records);
+            'called'), tell: ()=>assert.fail('told') }, undefined, records);
         const lent = remote.withRecord?.('module', record=>({ bytes: shown(record),
             shared: record.buffer instanceof SharedArrayBuffer }));
         assert.deepEqual(lent, { bytes: '1,2,3', shared: true });
@@ -212,6 +220,7 @@ test('a lookup the link cannot answer is no answer, and the translator asks agai
                 throw new Error('the link is closed');
             },
             call: async()=>null,
+            tell: ()=>{},
         });
         assert.equal(remote.getNow?.('anything'), undefined);
         assert.equal(remote.getManyNow(['a', 'b']), undefined);
@@ -227,11 +236,11 @@ test('a process across the link sends each module it compiles to the store\'s th
     const sent = [];
     const remote = remoteStore({ ask: (method, args)=>across(/** @type {any} */ (
         storeHandlers(kept).store)[method](...args)), call: async()=>null,
-    post: message=>sent.push(message) });
+    tell: ()=>{}, post: message=>sent.push(message) });
     const module = new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]));
     remote.hold?.('a', module, 100);
     assert.deepEqual(sent, [{ type: 'module', key: 'a', module, bytes: 100 }]);
-    assert.equal(remoteStore({ ask: ()=>null, call: async()=>null }).hold, undefined,
+    assert.equal(remoteStore({ ask: ()=>null, call: async()=>null, tell: ()=>{} }).hold, undefined,
         'a link that cannot carry a module offers none');
     for (const key of ['a', 'b', 'c'])
     {
@@ -264,7 +273,7 @@ test('a process across the link has a store made for it, and where JavaScriptCor
     assert.equal(withHeldModules(store, 0, onV8), store, 'none held with a cap of 0');
     /** @type {any[]} */
     const sent = [];
-    const link = { ask: ()=>null, call: async()=>null,
+    const link = { ask: ()=>null, call: async()=>null, tell: ()=>{},
         post: (/** @type {any} */ message)=>sent.push(message) };
     assert.equal(remoteStore(link, webKit).hold, undefined, 'none sent on JavaScriptCore');
     const remote = remoteStore(link, chrome);

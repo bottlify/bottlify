@@ -24,3 +24,14 @@ export function errorText(error){
     return stack.startsWith(head) || (e.message && stack.includes(e.message)) ? stack
         : stack ? `${head}\n${stack}` : head;
 }
+
+/**
+ * A handler of a call told across a link (`link.tell`) that failed, as the loss it is: nobody
+ * waits for its answer, so the side that ran it says it (the link's `onTellFailure`).
+ *
+ * @param {unknown} error @param {string} target @param {string} method
+ * @returns {string}
+ */
+export function toldFailure(error, target, method){
+    return `${target}.${method}, told across a link, failed: ${errorText(error)}`;
+}

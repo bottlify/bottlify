@@ -36,7 +36,8 @@ function linked(answerer){
     links.push(process, executor);
     process.serve().catch(()=>{});
     executor.serve().catch(()=>{});
-    const client = storeClient((method, args)=>executor.call('store', method, args));
+    const client = storeClient({ call: (method, args)=>executor.call('store', method, args),
+        tell: (method, args)=>executor.tell('store', method, args) });
     return { client, crossed };
 }
 
@@ -222,9 +223,9 @@ test('an executor reads the functions the run kept in place, and sends each it k
     const keeper = /** @type {any} */ (made.keeper);
     /** @type {any[]} */
     const sent = [];
-    const client = storeClient(async(method, args)=>{
+    const client = storeClient({ call: async()=>null, tell: (method, args)=>{
         sent.push({ method, args });
-    });
+    } });
     assert.equal(client.kept(), null, 'none before the executor is joined');
     client.join({ shared: keeper.shared });
     const kept = /** @type {import('../engine.js').KeptStore} */ (client.kept());

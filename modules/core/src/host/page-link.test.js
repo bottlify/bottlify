@@ -28,40 +28,57 @@ test('what the engine tells reaches the page in order on the run\'s link, a valu
     engine.event('bytes', { bytes: Uint8Array.of(1, 2, 3) });
     engine.event('failed', new Error('gone'));
     engine.event('floats', { samples: new Float32Array([0.5]) });
-    for (let turn = 0; turn < 200 && heard.length < 5; turn++)
+    engine.event('kept', { names: new Set(['a']), by: new Map([['b', 2]]) });
+    for (let turn = 0; turn < 200 && heard.length < 6; turn++)
     {
         await new Promise(resolve=>setTimeout(resolve, 1));
     }
     engine.close();
     page.close();
-    assert.deepEqual(heard.map(([name])=>name), ['early', 'frame', 'bytes', 'failed', 'floats']);
+    assert.deepEqual(heard.map(([name])=>name),
+        ['early', 'frame', 'bytes', 'failed', 'floats', 'kept']);
     assert.deepEqual(heard[1][1], { width: 640, height: 480, presented: 2 });
     assert.deepEqual([.../** @type {any} */ (heard[2][1]).bytes], [1, 2, 3]);
     assert.deepEqual(heard[3][1], { name: 'Error', message: 'gone' });
     assert.deepEqual(heard[4][1], { samples: [0.5] });
+    assert.deepEqual(heard[5][1], { names: new Set(['a']), by: new Map([['b', 2]]) },
+        'a Map and a Set cross as themselves');
 });
 
-test('an event the link refuses is lost and said once, not swallowed; one after the link closed'
-    + ' is not', async()=>{
+test('a burst of events longer than the ring crosses whole, none refused; one after the link'
+    + ' closed is no loss', async()=>{
     const run = await createMemory({ memory: { hot: 4 << 20 } });
     /** @type {string[]} */
     const said = [];
-    // No page end opened: no answer comes, and past the calls a side keeps
-    // waiting for their answers the link refuses the next.
-    const engine = openEngineEnd(placePageLink(run).a, {}, text=>said.push(text));
-    for (let i = 0; i < 4200; i++)
+    const memory = placePageLink(run);
+    const engine = openEngineEnd(memory.a, {}, text=>said.push(text));
+    /** @type {number[]} */
+    const heard = [];
+    const page = openPageEnd(memory.b, (_name, payload)=>{
+        heard.push(/** @type {number} */ (payload));
+    }, text=>said.push(text));
+    // Told, never waiting for an answer: no bound on the calls waiting refuses any. The
+    // engine's thread waits for room as the page reads, here on a worker's behalf by the
+    // page's pump between the engine's sends.
+    const burst = 4200;
+    for (let i = 0; i < burst; i++)
     {
-        engine.event('e', 0);
+        engine.event('e', i);
+        if (i % 512 === 0)
+        {
+            page.pump();
+        }
     }
-    await new Promise(resolve=>setTimeout(resolve, 10));
-    const lost = engine.figures().eventsLost;
-    assert.ok(lost > 0, 'the refused events are counted');
-    assert.equal(said.length, 1, 'and said once');
-    assert.match(said[0], /lost/);
+    for (let turn = 0; turn < 500 && heard.length < burst; turn++)
+    {
+        await new Promise(resolve=>setTimeout(resolve, 1));
+    }
+    assert.equal(heard.length, burst, 'every event, in order');
+    assert.ok(heard.every((n, i)=>n === i));
+    assert.equal(engine.figures().eventsLost, 0);
+    assert.deepEqual(said, []);
     engine.close();
-    await new Promise(resolve=>setTimeout(resolve, 10));
-    assert.equal(engine.figures().eventsLost, lost, 'what the close fails is not a loss');
+    page.close();
     engine.event('after', 0);
-    await new Promise(resolve=>setTimeout(resolve, 10));
-    assert.equal(engine.figures().eventsLost, lost);
+    assert.equal(engine.figures().eventsLost, 0, 'what the close fails is not a loss');
 });

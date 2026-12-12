@@ -874,7 +874,7 @@ test('diagnostics cross as they are, less what a clone refuses, whole or one lay
     assert.deepEqual(layers[0].metrics.tail, Uint8Array.of(1, 2), 'bytes stay bytes');
     assert.equal(layers[0].metrics.texels.byteLength, 4096, 'large ones too, uncut');
     assert.deepEqual(layers[0].metrics.handle, {}, 'an object with nothing of its own is empty');
-    assert.deepEqual(layers[0].metrics.pages, [[1, 2]], 'a Map as its entries (a Cellar gap)');
+    assert.deepEqual(layers[0].metrics.pages, new Map([[1, 2]]), 'a Map as itself');
     const one = await remote.diagnostics('audio');
     assert.deepEqual(one, [{ name: 'audio', metrics: { tracks: 2 } }]);
     assert.deepEqual(await remote.diagnostics('nothing'), []);

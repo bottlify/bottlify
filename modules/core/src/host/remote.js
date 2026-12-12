@@ -163,7 +163,10 @@ export async function createRemoteApp(wiring){
     const tell = (kind, value)=>{
         traffic[kind]++;
         onLink(link=>{
-            link.call('engine', kind, [value]).catch(()=>{});
+            if (!link.closed())
+            {
+                link.tell('engine', kind, [value]);
+            }
         });
     };
     /**

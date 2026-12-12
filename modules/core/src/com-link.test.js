@@ -34,7 +34,11 @@ function processOn(table, launch, hooks){
     /** @param {string} method @param {any[]} args */
     const call = async(method, args)=>across(
         await /** @type {any} */ (side.handlers)[method](...across(args)));
-    return { side, table: remoteClassTable({ ask, call, handlers }, hooks) };
+    /** @param {string} method @param {any[]} args */
+    const tell = (method, args)=>{
+        /** @type {any} */ (side.handlers)[method](...across(args));
+    };
+    return { side, table: remoteClassTable({ ask, call, tell, handlers }, hooks) };
 }
 
 const CLSID = '{6B2F0C1E-3D4A-4E8B-9A51-2C7D10E348B6}';

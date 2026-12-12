@@ -170,10 +170,12 @@ export function withHeldModules(store, cap, { holderOf, agent = undefined, charg
  *
  * @param {{ ask: (method: string, args: any[]) => any,
  *     call: (method: string, args: any[]) => Promise<any>,
+ *     tell: (method: string, args: any[]) => void,
  *     post?: (message: { type: 'module', key: string, module: WebAssembly.Module,
  *         bytes: number }) => void }} link
- *     `ask` blocks for `storeHandlers`' answer, `call` does not; `post` sends a message to the
- *     store's thread, which can carry a compiled module
+ *     `ask` blocks for `storeHandlers`' answer, `call` does not, `tell` sends what needs no
+ *     answer; `post` sends a message to the store's
+ *     thread, which can carry a compiled module
  * @param {string} [agent]  the thread's agent string
  * @param {ReturnType<typeof import('./translation-store.js').recordsIn> | null} [records]
  *     the store's records read in place, where they lie in the run's cache: a lookup then
@@ -187,16 +189,15 @@ export function remoteStore(link, agent = undefined, records = null){
     const written = {
         /** @param {string} key @param {Uint8Array} bytes @param {{ needs?: string }} [options] */
         put: async(key, bytes, options)=>{
-            link.call('put', options === undefined ? [key, bytes] : [key, bytes, options])
-                .catch(()=>{});
+            link.tell('put', options === undefined ? [key, bytes] : [key, bytes, options]);
         },
         /** @param {string} key @param {Uint8Array} bytes */
         append: async(key, bytes)=>{
-            link.call('append', [key, bytes]).catch(()=>{});
+            link.tell('append', [key, bytes]);
         },
         /** @param {string} key */
         touch: key=>{
-            link.call('touch', [key]).catch(()=>{});
+            link.tell('touch', [key]);
         },
         ...post ? { hold: (/** @type {string} */ key, /** @type {WebAssembly.Module} */
             module, /** @type {number} */ bytes)=>post({ type: 'module', key, module, bytes }) }

@@ -13,6 +13,7 @@
  */
 
 import { LinkClosed, createLinkMemory, linkBytes, openLink } from '@bottlify/cellar';
+import { errorText, toldFailure } from '../system/error-text.js';
 
 /** Each way's ring: events are a few hundred bytes, a frame's a few dozen. */
 const PAGE_LINK_BYTES = 256 << 10;
@@ -104,11 +105,14 @@ export const linkable = (value, depth = 0)=>{
     {
         return Array.from(/** @type {ArrayLike<number>} */ (/** @type {unknown} */ (value)));
     }
-    // Cellar gap: the codec carries no Map or Set, which a clone did; until it does
-    // one crosses as an array of its entries.
-    if (value instanceof Map || value instanceof Set)
+    if (value instanceof Map)
     {
-        return linkable([...value], depth + 1);
+        return new Map([...value].map(([key, field])=>[linkable(key, depth + 1) ?? null,
+            linkable(field, depth + 1) ?? null]));
+    }
+    if (value instanceof Set)
+    {
+        return new Set([...value].map(item=>linkable(item, depth + 1) ?? null));
     }
     if (typeof (/** @type {any} */ (value)).toJSON === 'function')
     {
@@ -142,8 +146,9 @@ export const linkable = (value, depth = 0)=>{
  * @param {(text: string) => void} [said]
  */
 export function openEngineEnd(end, handlers, said = ()=>{}){
-    const link = openLink(end, handlers);
-    link.serve().catch(()=>{});
+    const link = openLink(end, handlers, { onTellFailure: (e, target, method)=>
+        said(toldFailure(e, target, method)) });
+    link.serve().catch(e=>said(`the page's link stopped: ${errorText(e)}`));
     const figures = { eventsLost: 0, lastLost: '' };
     /** @param {string} name @param {unknown} e */
     const lost = (name, e)=>{
@@ -163,10 +168,13 @@ export function openEngineEnd(end, handlers, said = ()=>{}){
         link,
         /** @param {string} name @param {unknown} payload */
         event(name, payload){
-            // Cellar gap: no one-way tell on a link, replace with it when it exists.
-            // An event is a call whose answer nobody needs, and a burst of answers
-            // not yet read is what the link refuses events for.
-            link.call('page', 'event', [name, linkable(payload)]).catch(e=>lost(name, e));
+            try
+            {
+                link.tell('page', 'event', [name, linkable(payload)]);
+            }
+            catch (e){
+                lost(name, e);
+            }
         },
         figures: ()=>({ ...figures }),
         close: ()=>link.close(),
@@ -174,13 +182,15 @@ export function openEngineEnd(end, handlers, said = ()=>{}){
 }
 
 /**
- * The page's end: each event handed to `event`.
+ * The page's end: each event handed to `event`; what fails of it, or of the link, `said`.
  *
  * @param {import('@bottlify/cellar').LinkEnd} end
  * @param {(name: string, payload: unknown) => void} event
+ * @param {(text: string) => void} [said]
  */
-export function openPageEnd(end, event){
-    const link = openLink(end, { page: { event } });
-    link.serve().catch(()=>{});
+export function openPageEnd(end, event, said = console.error){
+    const link = openLink(end, { page: { event } }, { onTellFailure: (e, target, method)=>
+        said(toldFailure(e, target, method)) });
+    link.serve().catch(e=>said(`the engine's link stopped: ${errorText(e)}`));
     return link;
 }
