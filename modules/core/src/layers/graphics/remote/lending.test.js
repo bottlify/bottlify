@@ -319,10 +319,12 @@ test('a lend with no room in the stash takes none: its claim sends the batch and
     });
     const first = lender.lend(0, STASH_BYTES - 4096);
     assert.ok(first >= 0);
+    assert.equal(lender.lend(16 << 20, 20 << 20, 'texels', true), -1,
+        'made ahead of the call that reads it, maybe never read: refused, not waited for');
     const big = lender.lend(16 << 20, 20 << 20, 'texels');
     assert.ok(big >= 0, 'past the stash, with no room: lent all the same');
     const figures = lender.diagnostics();
-    assert.deepEqual([figures.roomless, figures.unlent, figures.tooLarge], [1, 0, 0]);
+    assert.deepEqual([figures.roomless, figures.unlent, figures.tooLarge], [1, 0, 1]);
     assert.equal(lender.unsentRoomless(), true);
     assert.equal(lender.reader.reads(16 << 20, 4096), 'texels', 'read in place');
     // The batch sent, the played side reads it: here, as the claim asks for it.

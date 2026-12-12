@@ -54,9 +54,10 @@ flowchart TB
   RAM (`readInto`, `viewOf`), beginning what it reaches; the call played, what it began is done
   (`finish`), and a lend of its own no read reached begun and done. A lend made ahead waits
   unbegun until a read reaches it, so a store before that stashes it. A lend no one room of the
-  stash holds takes its pieces (`pieces`); one with no room at all takes none (`stash: false`),
-  and a claim of it sends the batch first (`beforeWait`) and waits for its read - a record is
-  never open over one not sent, since a record begins by sending it. A range that still cannot be
+  stash holds takes its pieces (`pieces`); one a call's own record carries, with no room at all,
+  takes none (`stash: false`), and a claim of it sends the batch first (`beforeWait`) and waits
+  for its read - a record is never open over one not sent, since a record begins by sending it.
+  One made ahead of the call that reads it may never be read, so it is never lent without room. A range that still cannot be
   lent (no slot, pages that cannot be held, frames not mapped) is copied nowhere: the call that
   reads it is fenced - its batch sent, and the program's thread waits until the worker has played
   it (`fence`, a `FENCE` record answered `fenced`; counted in the sender's `fences` and

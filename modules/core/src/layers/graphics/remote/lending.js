@@ -90,11 +90,13 @@ export const placeLending = run=>createLendingMemory({ memory: run.memory,
 
 /**
  * @typedef {Object} Lender
- * @property {(address: number, length: number, kind?: string) => number} lend
+ * @property {(address: number, length: number, kind?: string, ahead?: boolean) => number} lend
  *     a lend of the range, or -1 where it is not whole in the memory or no slot is
- *     free (or, with no `beforeWait`, no room in the stash): then the call is fenced.
- *     A lend no one room of the stash holds takes its pieces; one with no room at all
- *     takes none, and a claim of it waits for its read
+ *     free (or, with no `beforeWait` or `ahead`, no room in the stash): then the call is
+ *     fenced. A lend no one room of the stash holds takes its pieces; one with no room at
+ *     all takes none, and a claim of it waits for its read - so only a lend its own call
+ *     reads, whose read always ends; one made `ahead` of the call that reads it may never
+ *     be read, and is refused
  * @property {(address: number, length: number) => number[]} pieces  the range as runs
  *     of frames that lie together in the memory, an address and a length each: what
  *     `lend` takes whole
@@ -270,8 +272,9 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         closed: ()=>closed,
     };
     return {
-        lend(address, length, kind = 'other'){
-            if (length <= 0 || (length > STASH_BYTES && !beforeWait))
+        lend(address, length, kind = 'other', ahead = false){
+            const roomless = beforeWait !== undefined && !ahead;
+            if (length <= 0 || (length > STASH_BYTES && !roomless))
             {
                 refusals.tooLarge++;
                 return -1;
@@ -288,7 +291,7 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             if (lend < 0)
             {
                 refusedBy(length);
-                if (beforeWait)
+                if (roomless)
                 {
                     // No room: the lend takes none, and a claim of it waits for its read.
                     lend = lender.lend(ramAt + at, length, { stash: false });

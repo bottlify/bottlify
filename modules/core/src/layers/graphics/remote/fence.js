@@ -33,15 +33,19 @@
  * @returns {Locker}
  *
  * @typedef {Object} Locker
- * @property {(address: number, length: number, kind?: string) => { address: number,
- *     length: number, slot: number }[]} lendWhole
+ * @property {(address: number, length: number, kind?: string, ahead?: boolean) => {
+ *     address: number, length: number, slot: number }[]} lendWhole
  *     the range lent as it lies, a lend each run of frames that lie together
  *     (`Lender.pieces`), the pages each lies on held; a piece missing where it cannot
- *     be lent or held, which the caller's call is fenced for
+ *     be lent or held, which the caller's call is fenced for. `ahead`: lent ahead of the
+ *     call that reads it (`Lender.lend`)
  */
 export function createLocker({ lender, pages }){
-    /** @param {number} address @param {number} length @param {string | undefined} kind */
-    const lendOne = (address, length, kind)=>{
+    /**
+     * @param {number} address @param {number} length @param {string | undefined} kind
+     * @param {boolean} ahead
+     */
+    const lendOne = (address, length, kind, ahead)=>{
         const first = Math.floor(address / 4096) * 4096;
         const end = Math.ceil((address + length) / 4096) * 4096;
         // Held first: a store between the lend and the hold would change what is lent.
@@ -49,11 +53,11 @@ export function createLocker({ lender, pages }){
         {
             return null;
         }
-        const slot = lender.lend(address, length, kind);
+        const slot = lender.lend(address, length, kind, ahead);
         return slot < 0 ? null : { address, length, slot };
     };
     return {
-        lendWhole(address, length, kind){
+        lendWhole(address, length, kind, ahead = false){
             /** @type {{ address: number, length: number, slot: number }[]} */
             const lent = [];
             if (length <= 0)
@@ -63,7 +67,7 @@ export function createLocker({ lender, pages }){
             const pieces = lender.pieces(address, length);
             for (let at = 0; at < pieces.length; at += 2)
             {
-                const one = lendOne(pieces[at], pieces[at + 1], kind);
+                const one = lendOne(pieces[at], pieces[at + 1], kind, ahead);
                 if (one)
                 {
                     lent.push(one);
