@@ -285,7 +285,7 @@ export function serveKeeper(port, options = {}){
         {
             if (reader === null)
             {
-                await new Promise(resolve=>void (attached = resolve));
+                await new Promise(resolve=>void (attached = ()=>resolve(undefined)));
                 continue;
             }
             await reader.arrival(cursor, FOLLOW_BOUND_MS);
