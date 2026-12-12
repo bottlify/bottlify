@@ -335,7 +335,8 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
     let unchecked = 0;
     /** The batches sent, their bytes, and what publishing them cost this thread. */
     /** `fences` and `fenceMs`: the calls that waited for the played side (`fence`), and how long. */
-    const sent = { batches: 0, bytes: 0, ms: 0, fences: 0, fenceMs: 0 };
+    /** `openFlushes`: batches sent while a call's record was open, which cuts it - none. */
+    const sent = { batches: 0, bytes: 0, ms: 0, fences: 0, fenceMs: 0, openFlushes: 0 };
     /** What the receiver said back, by type. */
     /** @type {Record<string, number>} */
     const received = {};
@@ -373,6 +374,11 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
         }
         sentAt = now();
         sent.batches++;
+        if (open > 0 && sent.openFlushes++ === 0)
+        {
+            on.divergence?.('graphics', 'a batch was sent inside a call\'s record: the played'
+                + ' side reads it cut', 'loss');
+        }
         sent.bytes += out.publish(KIND.BATCH, shared());
         lender?.sent();
         // What publishing the batch cost the program's thread.

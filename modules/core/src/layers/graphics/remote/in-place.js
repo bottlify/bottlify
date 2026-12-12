@@ -49,10 +49,16 @@ export function createInPlace({ borrower, forward }){
      * @param {number} lend @param {number} address @param {number} length
      */
     const tell = (lend, address, length)=>{
-        if (!lends.expect(lend))
+        // Cellar gap: `expect` answers false where the lender's claim stashed the lend
+        // between its two loads of the state word (LENT, then STASHED, one number), as
+        // for a slot lent again; once stashed it stays so, so a second look enters it.
+        // Goes once `expect` compares the lend's number alone.
+        if (!lends.expect(lend) && !lends.expect(lend))
         {
+            const before = told[lend % LEND_SLOTS];
             throw new Error(`remote: a lend of ${length} bytes at 0x${address.toString(16)}`
-                + ` not lent (lend ${lend})`);
+                + ` not lent (lend ${lend}${before?.lend === lend ? ', told before' : ''};`
+                + ` the lending's ${JSON.stringify(lends.figures())})`);
         }
         told[lend % LEND_SLOTS] = { lend, address, length };
         stamps.mark(address, length);

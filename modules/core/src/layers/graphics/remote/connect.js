@@ -822,7 +822,8 @@ export function connectGraphicsWorker(options){
                     out.ms = Math.round(out.ms);
                     out.fenceMs = Math.round(out.fenceMs);
                     return /** @type {typeof sum} */ (out);
-                }, { batches: 0, bytes: 0, ms: 0, fences: 0, fenceMs: 0, made: 0, grown: 0,
+                }, { batches: 0, bytes: 0, ms: 0, fences: 0, fenceMs: 0, openFlushes: 0,
+                    made: 0, grown: 0,
                     copied: 0, spilled: 0,
                     inPlace: 0, copiedIn: 0, parts: 0, waited: 0, waiting: 0 }),
                 // A diagnostic's (`checkDraws`): draws whose bytes the played

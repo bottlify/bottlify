@@ -1441,9 +1441,11 @@ function describe(result, context, calls, symbols){
         }
         if (graphics.sentToWorker)
         {
-            const { batches, bytes, ms } = graphics.sentToWorker;
+            const { batches, bytes, ms, fences, fenceMs, openFlushes } = graphics.sentToWorker;
             say(`    to the graphics worker: ${batches} batches, ${bytes} bytes, posting them`
-                + ` ${ms} ms`);
+                + ` ${ms} ms; ${fences ?? 'not measured'} fences waited`
+                + ` ${fenceMs === undefined ? 'not measured' : fenceMs.toFixed(0)} ms,`
+                + ` batches sent inside a call's record ${openFlushes ?? 'not measured'}`);
             // Each a task on the other thread: the batches there, these here.
             const back = graphics.receivedFromWorker;
             say(`      messages back: ${back ? Object.entries(back)
