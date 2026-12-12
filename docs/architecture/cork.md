@@ -285,8 +285,9 @@ reads, which do not test their page, are not made to test from then on.
     executor in one run takes its regions from the store in the next.
   - **Writes into code, unfinished routines.** The page flags and the code bounds are the
     process's, so a write on any executor into code any of them translated is found: the finder
-    drops its own translations and puts the range in a ring in shared memory, and every other
-    executor drops its own at its next slice ([`cork/src/runtime/shared-code.js`](../../modules/cork/src/runtime/shared-code.js)). A
+    drops its own translations and notes the range in Cellar's journal of many writers, in the
+    process's memory, and every other executor drops its own at its next slice (all of them,
+    where a record is lost: a writer gone never holds a reader up) ([`cork/src/runtime/shared-code.js`](../../modules/cork/src/runtime/shared-code.js)). A
     run that ends inside one of the host's routines no slice ends inside (a command record
     reserved and not yet finished) goes on to the routine's end first, on any executor
     (`unbroken.js`): taken off there, the thread would hold back every record after it until it

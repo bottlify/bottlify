@@ -149,7 +149,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
         ? { shared: true, maxPages: wide ? SHARED_MAX_PAGES_64 : SHARED_MAX_PAGES }
         : undefined;
     const codeShared = settings.sharedCode
-        ? createSharedCode(memory, settings.sharedCode.at, settings.sharedCode.index) : null;
+        ? createSharedCode(memory, settings.sharedCode.at, settings.sharedCode.index,
+            settings.sharedCode.identity) : null;
     const pages = createPageTable(memory, layout, codeShared);
     const codePages = codeBlockPages(pages, codeBase);
     // With tail calls, every region function goes into one table shared by

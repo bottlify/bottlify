@@ -19,7 +19,7 @@ import { CORK_TSC_MHZ, cacheShare, createCorkHost, halveCounts } from './cork-ho
 import { freshThreadFpu } from './context.js';
 import * as engine from '../../../../../cork/src/index.js';
 import { testLog } from '../../log/testing.fixture.js';
-import { testAccount } from '../testing.fixture.js';
+import { testAccount, testRun } from '../testing.fixture.js';
 import { staleMemory } from '../../../system/memory-reach.fixture.js';
 import { readPlaced, placeFrames, scrambleFrames }
     from '../../../../../cork/src/testing/frames.js';
@@ -36,7 +36,7 @@ const ENGINE_URL = new URL('../../../../../cork/src/index.js', import.meta.url).
  */
 function host(config = {}){
     const { cork = {}, ...rest } = config;
-    return createCorkHost({ memoryBudget: testAccount(),
+    return createCorkHost({ memoryBudget: testAccount(), run: testRun,
         engine,
         memorySize: MEMORY,
         trapPort: 0x1234,

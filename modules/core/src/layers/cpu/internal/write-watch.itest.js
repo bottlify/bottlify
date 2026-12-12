@@ -251,7 +251,7 @@ test('every store to a watched page marks it, on every path and on another execu
     }
     assert.ok(local.cork().diagnostics().modules > 0, 'translated');
 
-    const process = createCorkHost({ ...CONFIG, engine, executors: 2 });
+    const process = createCorkHost({ ...CONFIG, engine, executors: 2, run: testRun });
     process.onTrap(()=>{});
     const remote = await createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
         account: testAccountCalls,
@@ -316,7 +316,7 @@ test('a copy kept by what the watch takes while another executor stores is the m
     // still held it -- and the page, written in no later round, kept them from
     // the copy for good.
     const next = random(0x51ce);
-    const process = createCorkHost({ ...CONFIG, engine, executors: 2 });
+    const process = createCorkHost({ ...CONFIG, engine, executors: 2, run: testRun });
     process.onTrap(()=>{});
     const remote = await createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
         account: testAccountCalls,

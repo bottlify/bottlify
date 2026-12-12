@@ -28,7 +28,7 @@ const COUNT = 24;
 const CORK = { hotThreshold: 4, wasmInterpreter: true, sliceMs: Infinity, bundleId: 'test' };
 const CONFIG = {
     memoryBudget: testAccount(), memorySize: 4 << 20, trapPort: 0xb077, entryVector: 0x7000,
-    initialStack: STACK, closedBelow: 0x10000, executors: 2 };
+    initialStack: STACK, closedBelow: 0x10000, executors: 2, run: testRun };
 
 /** @param {number} value */
 const u32 = value=>[value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value >>> 24 & 0xff];

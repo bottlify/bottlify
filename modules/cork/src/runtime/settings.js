@@ -62,9 +62,11 @@ export const SETTINGS = {
             + ' every thread of the run; absent, none is kept and a relink emits each again.' },
     // Null for a process on one executor (`shared-code.js`).
     sharedCode: { kind: 'host',
-        value: /** @type {{ at: number, index: number } | null} */ (null), shown: 'none',
-        doc: 'Where the process\'s record of code shared between its executors lies and which'
-            + ' executor this runtime is, when other executors share its page flags.' },
+        value: /** @type {{ at: number, index: number,
+            identity: import('@bottlify/cellar').Identity } | null} */ (null), shown: 'none',
+        doc: 'Where the process\'s record of code shared between its executors lies, which'
+            + ' executor this runtime is, and its thread\'s identity in the run\'s memory (a writer'
+            + ' of the record\'s journal), when other executors share its page flags.' },
     doorbell: { kind: 'host', value: undefined, shown: 'none',
         doc: 'The words a translation worker rings after it answers: the count of answers'
             + ' posted and the bell the engine thread sleeps on, its count followed by the'

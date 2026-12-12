@@ -36,7 +36,7 @@ const CODE = 0x20000;
 const DATA = 0x30000;
 const TRAP_PORT = 0xb077;
 const CONFIG = {
-    memoryBudget: testAccount(),
+    memoryBudget: testAccount(), run: testRun,
     memorySize: MEMORY, trapPort: TRAP_PORT, entryVector: 0x7000, initialStack: 0x300000,
     closedBelow: 0x10000, cork: { hotThreshold: 4, wasmInterpreter: true,
         // Slices end by their instruction count alone, not by the time a busy

@@ -13,14 +13,15 @@
  * executor into a page where any executor has code is found -- by the store's
  * own check, an interpreter's, or the host writing. What it found has to reach
  * every executor's translations, not only the finder's: the finder drops its
- * own and says so in a ring every executor reads at its next slice, dropping
- * theirs. A page keeps its flag while any executor still holds code there:
- * one executor dropping its regions does not unmark another's.
+ * own and notes it in Cellar's journal of many writers, which every executor
+ * reads at its next slice, dropping theirs. A page keeps its flag while any
+ * executor still holds code there: one executor dropping its regions does not
+ * unmark another's.
  *
- * The ring is a count of entries ever written and slots of (stamp, address,
- * size, writer); a writer takes an index with an atomic add, fills the slot,
- * and stamps it last. A reader more than the ring behind has lost entries, and
- * drops everything it holds rather than guess which.
+ * A record is the store's address (two words, past 4 GiB too), its size and
+ * its writer. A reader that finds a record lost (lapped, or dropped by a
+ * writer gone or a lap behind) drops everything it holds rather than guess
+ * which: the journal says so, and a writer gone never holds a reader up.
  *
  * Beside them, what one executor learns of the process that changes how every
  * executor translates: the pages of the threads' stacks, which only the
@@ -30,17 +31,20 @@
  * switch was flipped for.
  */
 
+import { createJournalMemory, journalBytes, openJournal } from '@bottlify/cellar';
 import { Tables } from './layout.js';
 
-/** Slots in the ring of stores into code. */
+/** Records the journal of stores into code keeps. */
 export const CODE_WRITE_SLOTS = 4096;
-/** Words a slot takes: its stamp, the address, the size and the writer. */
-const SLOT_WORDS = 4;
+/** The journal's shape: an executor a writer, a record its address, size and writer. */
+const JOURNAL = Object.freeze({ writers: 32, records: CODE_WRITE_SLOTS, slotBytes: 16 });
 /** Words of the stack pages' bitmap: a bit for every page. */
 const STACK_WORDS = Tables.PAGE_FLAGS_SIZE / 32;
-/** Bytes the holders, the ring and the stack pages take, from where the host places them. */
-export const SHARED_CODE_BYTES = Tables.PAGE_FLAGS_SIZE * 4 + 16
-    + CODE_WRITE_SLOTS * SLOT_WORDS * 4 + STACK_WORDS * 4;
+/** Where the journal lies past the holders and the head, on a line of 64 bytes. */
+const JOURNAL_AT = Math.ceil((Tables.PAGE_FLAGS_SIZE * 4 + 16) / 64) * 64;
+const STACKS_AT = JOURNAL_AT + journalBytes(JOURNAL);
+/** Bytes the holders, the journal and the stack pages take, from where the host places them. */
+export const SHARED_CODE_BYTES = STACKS_AT + STACK_WORDS * 4;
 
 /**
  * What a runtime switches to for good and every executor of the process with it:
@@ -50,25 +54,56 @@ export const SHARED_CODE_BYTES = Tables.PAGE_FLAGS_SIZE * 4 + 16
 export const SharedSwitch = Object.freeze({ STACKS_TESTED: 1, READS_CHECKED: 2 });
 
 /**
- * The shared record at `at` of `memory`, as executor `index` (below 32) sees it.
+ * The journal at `at` of `memory`, made by the first runtime that opens it - the process's own
+ * executor's, before any other executor - and opened by every runtime after: an executor with
+ * two runtimes (a low block's beside its image's) opens it twice, and a journal made again
+ * would drop what was written in it with no record said lost.
+ *
+ * @param {WebAssembly.Memory} memory @param {number} at
+ */
+const journalOf = (memory, at)=>{
+    const buffer = /** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (memory.buffer));
+    const made = { buffer, at, bytes: journalBytes(JOURNAL) };
+    try
+    {
+        openJournal(made);
+        return made;
+    }
+    catch {
+        // No journal there yet: this is the first runtime over the record.
+    }
+    return createJournalMemory({ ...JOURNAL, memory, at });
+};
+
+/**
+ * The shared record at `at` of `memory` (a multiple of 64), as executor `index` (below 32)
+ * sees it, with its thread's identity in the run's memory.
  *
  * @param {WebAssembly.Memory} memory @param {number} at @param {number} index
+ * @param {import('@bottlify/cellar').Identity} identity
  */
-export function createSharedCode(memory, at, index){
-    if (!(index >= 0 && index < 32) || at % 4 !== 0)
+export function createSharedCode(memory, at, index, identity){
+    if (!(index >= 0 && index < 32) || at % 64 !== 0)
     {
         throw new Error(`shared code: executor ${index} at ${at}`);
     }
     const holders = new Uint32Array(memory.buffer, at, Tables.PAGE_FLAGS_SIZE);
     const head = new Int32Array(memory.buffer, at + Tables.PAGE_FLAGS_SIZE * 4, 4);
-    const slots = new Int32Array(memory.buffer, at + Tables.PAGE_FLAGS_SIZE * 4 + 16,
-        CODE_WRITE_SLOTS * SLOT_WORDS);
-    const stacks = new Int32Array(memory.buffer,
-        at + Tables.PAGE_FLAGS_SIZE * 4 + 16 + CODE_WRITE_SLOTS * SLOT_WORDS * 4, STACK_WORDS);
+    const stacks = new Int32Array(memory.buffer, at + STACKS_AT, STACK_WORDS);
+    const journal = openJournal(journalOf(memory, at + JOURNAL_AT), { identity });
     const bit = 1 << index;
     // Entries written before this executor existed are not its to apply: it
     // holds no code they could have reached.
-    let taken = Atomics.load(head, 0);
+    let next = journal.written();
+    /** The record read: its address, size and writer. */
+    const record = { address: 0, size: 0, writer: 0 };
+    /** @param {DataView} view */
+    const readRecord = view=>{
+        record.address = view.getUint32(0, true) + view.getUint32(4, true) * 2 ** 32;
+        record.size = view.getUint32(8, true);
+        record.writer = view.getUint32(12, true);
+        return true;
+    };
     return {
         index,
         /** This executor holds code on the page. @param {number} page */
@@ -101,57 +136,53 @@ export function createSharedCode(memory, at, index){
             return (Atomics.and(holders, page, ~bit) & ~bit) !== 0;
         },
         /**
-         * A store into code this executor met, for the others: the bytes it reached.
+         * A store into code this executor met, for the others: the bytes it reached. One the
+         * journal drops is read by the others as lost, which drops everything they hold.
+         *
          * @param {number} address @param {number} size
          */
         publish(address, size){
-            const entry = Atomics.add(head, 0, 1);
-            const slot = (entry % CODE_WRITE_SLOTS) * SLOT_WORDS;
-            Atomics.store(slots, slot + 1, address | 0);
-            Atomics.store(slots, slot + 2, size | 0);
-            Atomics.store(slots, slot + 3, index);
-            Atomics.store(slots, slot, entry + 1);
+            const draft = journal.draft(16);
+            draft.setUint32(0, address % 2 ** 32, true);
+            draft.setUint32(4, Math.floor(address / 2 ** 32), true);
+            draft.setUint32(8, size >>> 0, true);
+            draft.setUint32(12, index, true);
+            journal.commit();
         },
         /**
          * The stores into code the other executors met since this one last
          * looked, each handed to `apply`; `apply(0, -1)` -- everything -- where
-         * the ring has moved on past entries it never read.
+         * a record it never read is lost. A record claimed and not yet written
+         * is read at a later look.
          *
          * @param {(address: number, size: number) => void} apply
          * @returns {number} the entries read
          */
         take(apply){
-            const written = Atomics.load(head, 0);
-            if (written === taken)
-            {
-                return 0;
-            }
-            if (written - taken > CODE_WRITE_SLOTS)
-            {
-                taken = written;
-                apply(0, -1);
-                return 1;
-            }
+            const written = journal.written();
             let read = 0;
-            for (; taken < written; taken++)
+            while (next !== written)
             {
-                const slot = (taken % CODE_WRITE_SLOTS) * SLOT_WORDS;
-                // A writer between its index and its stamp: a few stores away.
-                while (Atomics.load(slots, slot) !== taken + 1)
+                if (journal.read(next, readRecord) !== undefined)
                 {
-                    if (Atomics.load(slots, slot) > taken + 1)
+                    if (record.writer !== index)
                     {
-                        // Overwritten by a later lap while waited for: lost too.
-                        apply(0, -1);
-                        taken = Atomics.load(head, 0);
-                        return read + 1;
+                        apply(record.address, record.size);
+                        read++;
                     }
                 }
-                if (Atomics.load(slots, slot + 3) !== index)
+                else if (journal.lost(next))
                 {
-                    apply(Atomics.load(slots, slot + 1) >>> 0, Atomics.load(slots, slot + 2) >>> 0);
-                    read++;
+                    // Everything dropped: what was written up to now has nothing left to reach.
+                    apply(0, -1);
+                    next = written;
+                    return read + 1;
                 }
+                else
+                {
+                    break;
+                }
+                next = (next + 1) >>> 0;
             }
             return read;
         },

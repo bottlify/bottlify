@@ -514,6 +514,19 @@ export function createCorkHost(config){
     // A space as large as the RAM (a 2 GiB bottle) is one too: its frames lie anywhere.
     const spaced = config.space !== undefined && space >= memorySize
         && config.engineArea === undefined && typeof engine?.nullFrameOf === 'function';
+    /**
+     * The run's memory as this thread opened it, where `what` - something this executor
+     * shares with the others - lies: thrown where none was given.
+     *
+     * @param {string} what @returns {import('@bottlify/cellar').MemoryHandle}
+     */
+    const runOf = what=>{
+        if (runMemory === undefined)
+        {
+            throw new Error(`cpu: ${what} lies in the run's memory, and none was given (\`run\`)`);
+        }
+        return runMemory;
+    };
     if (spaced && runMemory === undefined)
     {
         throw new Error('cpu: the frames of a space are pages of the run memory (`run`), and'
@@ -2026,12 +2039,8 @@ export function createCorkHost(config){
     // that long.
     const tscBase = virtualClock ? 0 : now();
     const TICKS_PER_MS = CORK_TSC_MHZ * 1000;
-    if (tsc !== undefined && runMemory === undefined)
-    {
-        throw new Error('cpu: a shared time-stamp counter lies in the run\'s memory (`run`)');
-    }
     const shared = tsc === undefined ? null
-        : openTsc(tsc, /** @type {import('@bottlify/cellar').MemoryHandle} */ (runMemory).identity);
+        : openTsc(tsc, runOf('a shared time-stamp counter').identity);
     /** @type {(() => number) | null} milliseconds of guest time */
     let guestClock = null;
     /** @returns {number | null} milliseconds of guest time, if any is given or published */
@@ -2123,7 +2132,8 @@ export function createCorkHost(config){
             ...(cacheBytes === undefined ? {} : { cacheBytes }),
             charge: translationCharge,
             sharedCharge,
-            ...(sharedAt < 0 ? {} : { sharedCode: { at: sharedAt, index: executor } }) },
+            ...(sharedAt < 0 ? {} : { sharedCode: { at: sharedAt, index: executor,
+                identity: runOf('the executors\' shared record of code').identity } }) },
         ...virtualClock ? { now } : {},
         // The code the translator forms, where its frames put it (`placed`): past the
         // RAM held, nothing, which a copy keeps as zeros.

@@ -37,7 +37,7 @@ const CORK = { hotThreshold: 4, wasmInterpreter: true, sliceMs: Infinity, leafBy
     batchRegions: 1, maxBatchRegions: 1, relinkAfter: 2, relinkQuiet: 0, bundleId: 'test' };
 const CONFIG = {
     memoryBudget: testAccount(), memorySize: MEMORY, trapPort: TRAP_PORT, entryVector: 0x7000,
-    initialStack: STACKS[0], closedBelow: 0x10000, executors: 2 };
+    initialStack: STACKS[0], closedBelow: 0x10000, executors: 2, run: testRun };
 
 /** @param {number} value */
 const u32 = value=>[value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, value >>> 24 & 0xff];

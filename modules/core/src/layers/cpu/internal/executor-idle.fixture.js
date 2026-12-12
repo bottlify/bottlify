@@ -35,7 +35,7 @@ try
         asked++;
         return RECORD;
     }, put: async()=>{} };
-    const process = createCorkHost({ ...CONFIG, engine });
+    const process = createCorkHost({ ...CONFIG, engine, run: testRun });
     process.onTrap(()=>{});
     const remote = await createRemoteExecutor({ storeFailed: ()=>{}, run: testRun,
         account: testAccountCalls, host: process, index: 1, engineUrl: ENGINE_URL,
