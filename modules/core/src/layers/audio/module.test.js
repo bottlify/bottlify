@@ -293,9 +293,58 @@ test('the sound output is memory held in the run\'s cache: counted there, writte
     assert.equal(run.keeper.under('sound/').bodies, 0, 'and given back once released');
 });
 
-test('with no room for the sound output in the run\'s cache the machine does not start: no '
-    + 'buffer of its own stands in', async()=>{
-    await assert.rejects(playing({ cache: (await testCache({ budget: 0 })).api }), /no room in the run's cache/);
+/**
+ * The module over a fixture, as `playing` makes it, with no sound device opened yet.
+ *
+ * @param {any} cache @param {Record<string, any>} [more]  the module's other configuration
+ */
+async function bare(cache, more = {}){
+    const f = fixture();
+    const api = await audioModule.create({ ...f.config, ...more }, {
+        requireApi: (/** @type {string} */ name)=>({
+            bridge: { callGuest: async()=>0 }, win32: testWin32(), cache, memory: f.memory,
+        })[name],
+        provide: ()=>{},
+    });
+    return { ...f, api };
+}
+
+test('the sound output is made at the program\'s first sound device, not with the machine,'
+    + ' and told to the run', async()=>{
+    const run = await testCache({ budget: 64 << 20, segmentBytes: 16 << 20 });
+    /** @type {any[]} */
+    const opened = [];
+    const f = await bare(run.api, { opened: (/** @type {any} */ memory)=>opened.push(memory) });
+    assert.equal(f.api.output(), null);
+    assert.equal(run.keeper.under('sound/').bodies, 0, 'a program that plays nothing holds none');
+    const dsound = f.api.libraries()['DSOUND.dll'];
+    assert.equal(dsound.DirectSoundCreate.handler([0, OUT_AT, 0]), DS_OK);
+    assert.ok(f.view.getUint32(OUT_AT, true) !== 0);
+    assert.equal(run.keeper.under('sound/').bodies, 1);
+    assert.equal(opened.length, 1);
+    assert.equal(opened[0].table, f.api.output().table, 'the run told of the table it reads');
+    assert.equal(dsound.DirectSoundCreate8.handler([0, OUT_AT, 0]), DS_OK);
+    assert.equal(run.keeper.under('sound/').bodies, 1, 'made once');
+    assert.equal(opened.length, 1);
+    f.api.output().release();
+});
+
+test('with no room for the sound output in the run\'s cache the machine starts, and its sound'
+    + ' devices answer that there is none, as Windows does without one', async()=>{
+    /** @type {string[]} */
+    const said = [];
+    const f = await bare((await testCache({ budget: 0 })).api,
+        { divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
+            said.push(`${api}: ${detail}`) });
+    const DSERR_NODRIVER = 0x88780078 | 0;
+    const dsound = f.api.libraries()['DSOUND.dll'];
+    f.view.setUint32(OUT_AT, 0xdeadbeef, true);
+    assert.equal(dsound.DirectSoundCreate.handler([0, OUT_AT, 0]), DSERR_NODRIVER);
+    assert.equal(f.view.getUint32(OUT_AT, true), 0, 'no object handed out');
+    assert.equal(dsound.DirectSoundCreate8.handler([0, OUT_AT, 0]), DSERR_NODRIVER);
+    assert.equal(f.api.output(), null);
+    assert.equal(f.api.openOutput(), null);
+    assert.equal(said.filter(line=>line.includes('no room')).length, 1, 'said once');
 });
 
 test('a process that replaces another mixes into the same sound output', async()=>{
@@ -810,7 +859,7 @@ test('a win32 refusing its class registry or the MP3 codec is a failure', async(
     const api = await create(testWin32());
     assert.ok(api.libraries()['DSOUND.dll']);
     assert.ok(api.dmusic(), 'the classes of DirectMusic are registered');
-    api.output().release();
+    assert.equal(api.output(), null, 'no output held before a sound device is opened');
     await assert.rejects(create(testWin32({ com: ()=>{
         throw new Error('the class registry is not made yet');
     } })), /the class registry is not made yet/);

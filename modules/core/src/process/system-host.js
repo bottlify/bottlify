@@ -22,7 +22,7 @@ import { windowCells } from '../layers/win32/user32/manager.js';
 import { tellOpen } from '../system/link-tell.js';
 import { furnishVolume, openSession } from './session.js';
 import { mountBundle } from './bundle-mount.js';
-import { createMixer } from '../layers/audio/output/mixer.js';
+import { createMixer, outputFormat } from '../layers/audio/output/mixer.js';
 import { TABLE_BYTES } from '../layers/audio/output/mix.js';
 import { cacheSpace } from '../layers/cache/module.js';
 import { liveDumpOf } from './live-dump.js';
@@ -228,7 +228,8 @@ const CALLS_OFF = Object.freeze({
  * machine is to the page -- its log, its sound, its input, its files and
  * registry, the calls that look inside a running program -- this answers in
  * that shape. The journal, the sound output, the volume, the bundle and the
- * registry are the system's own, made here before any process; what only a
+ * registry are the system's own, made here before any process (the sound
+ * output once a process plays); what only a
  * process has is asked of the run's first process across its link, and the
  * page's input goes to the process started last of those standing, as it
  * goes to a child the moment it starts.
@@ -283,16 +284,27 @@ export async function buildSystemHost(deps){
     system.bundle = blocks;
     // The output every process plays into, each in a span of its arena lent
     // it; the page's worklet reads the table. One the page did not hand in is
-    // held in the run's cache, for the run's life.
+    // held in the run's cache, for the run's life, from the first process that
+    // plays (`open`), and the page told of it then; null while there is no room.
     const given = options.audio?.memory;
-    const memory = given && 'table' in given ? given : undefined;
-    const held = memory ? null : cacheSpace(reader, 'sound').hold('run', TABLE_BYTES);
-    if (!memory && held === null)
-    {
-        throw new Error('run: no room in the run\'s cache for the sound output');
-    }
-    const output = createMixer({ sampleRate: options.audio?.sampleRate, memory,
-        made: held ? { table: held.bytes, release: held.release } : undefined });
+    /** @type {any} */
+    let output = given && 'table' in given
+        ? createMixer({ sampleRate: options.audio?.sampleRate, memory: given }) : null;
+    const openOutput = ()=>{
+        if (output)
+        {
+            return output;
+        }
+        const held = cacheSpace(reader, 'sound').hold('run', TABLE_BYTES);
+        if (held === null)
+        {
+            return null;
+        }
+        output = createMixer({ sampleRate: options.audio?.sampleRate,
+            made: { table: held.bytes, release: held.release } });
+        events.emit('sound-table', { id: 'run', table: output.table });
+        return output;
+    };
 
     /** The run's own program: the first process standing. */
     const first = ()=>across()[0] ?? null;
@@ -385,12 +397,14 @@ export async function buildSystemHost(deps){
         },
         audio: {
             /** @param {number} bytes */
-            lend: bytes=>output.lend(bytes),
+            lend: bytes=>output?.lend(bytes) ?? -1,
             /** @param {number} offset @param {number} bytes */
-            takeBack: (offset, bytes)=>output.takeBack(offset, bytes),
-            table: ()=>output.table,
-            memory: ()=>output.memory,
-            format: ()=>({ sampleRate: output.sampleRate, channels: output.channels }),
+            takeBack: (offset, bytes)=>output?.takeBack(offset, bytes),
+            /** The output made where it does not stand yet: its memory, or null where no room. */
+            open: ()=>openOutput()?.memory ?? null,
+            table: ()=>output?.table ?? null,
+            memory: ()=>output?.memory ?? null,
+            format: ()=>outputFormat(options.audio?.sampleRate),
         },
         media: { instance: ()=>null },
         input: {
@@ -542,7 +556,7 @@ export async function buildSystemHost(deps){
                 }
             }, ()=>{});
             const own = [...core.diagnostics(),
-                { name: 'audio', status: 'ready', metrics: output.diagnostics() },
+                { name: 'audio', status: 'ready', metrics: output?.diagnostics() ?? {} },
                 { name: 'windows', status: 'ready',
                     metrics: system.windows.manager.diagnostics() },
                 // The bundle, mounted here for every process to read.

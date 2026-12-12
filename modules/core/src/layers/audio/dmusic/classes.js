@@ -38,6 +38,7 @@ export * from './ids.js';
  * @property {(entry: number, args: number[], thread?: any) => Promise<number>} [callGuest]
  * @property {() => any} [callerThread]
  * @property {() => any} [output]
+ * @property {() => boolean} [device]  the sound device made: false where there is none
  * @property {() => number} [now]
  * @property {<T>(path: string, use: (bytes: Uint8Array) => T | Promise<T>)
  *     => Promise<T | typeof import('../../win32/kernel32/vfs.js').NO_ROOM | null>} [withHeldFile]

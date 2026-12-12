@@ -59,7 +59,7 @@ export function processController(deps){
         input, installWatch, journal, jsSampler, kernel, layerTraces, leftOutAt64,
         lentTranslators, logSinks, mainThread, memory, missingCalls, modules, nextDeadlineMs,
         options, ownsTranslationStore, pacing, pauseRun, reportDivergence, resumeRun, saver,
-        showVideoFrame, sound, spare, stopSavingRegistry, systemLibraries, translationStore,
+        showVideoFrame, soundOutput, spare, stopSavingRegistry, systemLibraries, translationStore,
         wasDisposed, watches, win32, windowsLibraries, machine,
     } = deps;
     // Asked for: set after this controller is made.
@@ -240,6 +240,7 @@ export function processController(deps){
                     pending.spun = spun;
                     const turnYield = pacing.yield(pending);
                     const pumpAt = pacing.now?.() ?? performance.now();
+                    const sound = soundOutput();
                     if (sound && pumpAt - pumpedAt >= SOUND_PUMP_MS)
                     {
                         pumpedAt = pumpAt;
@@ -1073,18 +1074,18 @@ export function processController(deps){
          * without shared memory reads `ring()` directly).
          */
         audio: {
+            /** The output made where it does not stand yet: its memory, or null where no room. */
+            open: ()=>core.api('audio').openOutput()?.memory ?? null,
             /** A span of the output's arena for a process beside this one. @param {number} bytes */
-            lend: bytes=>core.api('audio').output().lend?.(bytes) ?? -1,
+            lend: bytes=>core.api('audio').output()?.lend?.(bytes) ?? -1,
             /** @param {number} offset @param {number} bytes */
-            takeBack: (offset, bytes)=>core.api('audio').output().takeBack?.(offset, bytes),
-            table: ()=>core.api('audio').output().table,
-            memory: ()=>core.api('audio').output().memory,
+            takeBack: (offset, bytes)=>core.api('audio').output()?.takeBack?.(offset, bytes),
+            /** Null until the program opened a sound device. */
+            table: ()=>core.api('audio').output()?.table ?? null,
+            memory: ()=>core.api('audio').output()?.memory ?? null,
             /** Lets go of the output's memory, where this process made it: it goes. */
-            release: ()=>core.api('audio').output().release?.(),
-            format: ()=>{
-                const mixer = core.api('audio').output();
-                return { sampleRate: mixer.sampleRate, channels: mixer.channels };
-            },
+            release: ()=>core.api('audio').output()?.release?.(),
+            format: ()=>core.api('audio').format(),
         },
 
         /**

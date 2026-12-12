@@ -3268,8 +3268,11 @@ async function buildApp(options){
         stackLimit: initialStack - stackSize,
     }));
 
-    /** The mixer, when this build has one. Read once; it does not change. */
-    const sound = core.api('audio')?.output?.() ?? null;
+    const audioLayer = core.api('audio') ?? null;
+    /** The mixer: none before the program, or a film, opened a sound device. */
+    const soundOutput = ()=>audioLayer?.output?.() ?? null;
+    /** The mixer a film's sound goes to, made at its first sound (`openOutput`). @type {any} */
+    let sound = soundOutput();
 
     /**
      * Whether anything is reading the other end of the ring.
@@ -3278,7 +3281,7 @@ async function buildApp(options){
      * consuming there is no position to report -- and a film paced by one that
      * never moves would be a still picture.
      */
-    const soundIsHeard = core.api('audio')?.available?.() === true;
+    const soundIsHeard = audioLayer?.available?.() === true;
 
     /**
      * Where a film's frames go, and its sound.
@@ -3367,6 +3370,11 @@ async function buildApp(options){
             filmPlaying = shown.film;
             filmTrack?.track.close();
             filmTrack = null;
+        }
+        if (shown.audio.length > 0)
+        {
+            // A film's sound is the program's sound device as much as its own is.
+            sound ??= audioLayer?.openOutput?.() ?? null;
         }
         if (shown.audio.length > 0 && sound)
         {
@@ -3512,7 +3520,7 @@ async function buildApp(options){
             : timer === null || thread <= timer ? thread : timer;
         let wall = soonest === null ? null : Math.max(0, soonest - clock.virtualTime());
         const feeding = clockSource() - filmTickedAt < FILM_ACTIVE_MS
-            || (sound?.tracks() ?? 0) > 0;
+            || (soundOutput()?.tracks() ?? 0) > 0;
         if (feeding && (wall === null || wall > DEVICE_LOOK_MS))
         {
             wall = DEVICE_LOOK_MS;
@@ -3612,7 +3620,7 @@ async function buildApp(options){
         input, installWatch, journal, jsSampler, kernel, layerTraces, leftOutAt64,
         lentTranslators, logSinks, mainThread, memory, missingCalls, modules, nextDeadlineMs,
         options, ownsTranslationStore, pacing, pauseRun, reportDivergence, resumeRun, saver,
-        showVideoFrame, sound, spare, stopSavingRegistry, systemLibraries, translationStore,
+        showVideoFrame, soundOutput, spare, stopSavingRegistry, systemLibraries, translationStore,
         wasDisposed, watches, win32, windowsLibraries,
         // The machine its children run on: a system program's width there.
         machine: options.machine ?? (processBits === 64 ? 'amd64' : 'x86'),
@@ -3970,15 +3978,24 @@ export async function createApp(options){
     const journalOrigin = performance.now();
     const journalClock = ()=>performance.now() - journalOrigin;
     // The sound output's storage outlives the process for the same reason, and
-    // for one more: the page was handed it before any of this ran and builds
-    // its audio graph over that memory once. A rebuilt machine has to mix into
-    // the same storage rather than make new storage nobody reads --
-    // `{ table }` with a shared track table, `{ control, samples }` with the
-    // engine backend's ring. The first machine mixes into the output it was
-    // handed, if any: a process in a worker of its own is given the run's
-    // table, and built over one of its own it played where no page listened.
+    // for one more: the page's audio graph reads that memory. A rebuilt machine
+    // mixes into it rather than make storage nobody reads. The first machine
+    // mixes into the output it was handed, if any (a process in a worker of its
+    // own is given the run's table), else makes it at its program's first sound
+    // device (`soundOpened`).
     /** @type {any} */
     let audioMemory = options.audio?.memory ?? null;
+    /**
+     * The run's output, made by the machine whose program opened the first sound
+     * device: kept for every machine built after, and told to the page, which mixes
+     * it as it mixes a process's own table (`sound-table`).
+     *
+     * @param {{ table: Uint8Array }} memory
+     */
+    const soundOpened = memory=>{
+        audioMemory = memory;
+        events.emit('sound-table', { id: 'run', table: memory.table });
+    };
     // The decoded binary's instance outlives the process too: a machine is a
     // process, the decoder is a service of the run. The child attaches to the
     // parent's compiled module and linear memory, so the first cinematic after
@@ -4185,7 +4202,8 @@ export async function createApp(options){
             ...runProfiler ? { profiler: runProfiler } : {},
             now: journalClock,
         },
-        audio: { ...options.audio, memory: audioMemory },
+        audio: { ...options.audio, memory: audioMemory,
+            ...audioMemory ? {} : { opened: soundOpened } },
         media: { ...options.media, instance: mediaInstance.value },
         graphics: { ...options.graphics, presenter },
         ...extra,
@@ -4417,18 +4435,6 @@ export async function createApp(options){
     // log sees them all in one order on one clock.
     runJournal = current.log.journal?.() ?? null;
     runProfiler = current.log.profiler?.() ?? null;
-
-    // Read from the machine that made it, while it still stands, and handed to
-    // every rebuild from here on.
-    try
-    {
-        audioMemory = current.audio.memory();
-    }
-    catch {
-        // A build with no sound layer has no storage to carry, and that is
-        // not a fault: the rebuilt machine runs without one too.
-        audioMemory = null;
-    }
 
     /** What a caller holds. Rebound to the live process on every replacement. */
     const facade = /** @type {any} */ ({});

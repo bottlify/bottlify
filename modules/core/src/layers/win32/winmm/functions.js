@@ -48,6 +48,7 @@ const MMSYSERR_NOERROR = 0;
 const MMSYSERR_ERROR = 1;
 const MMSYSERR_BADDEVICEID = 2;
 const MMSYSERR_INVALHANDLE = 5;
+const MMSYSERR_NODRIVER = 6;
 const MMSYSERR_NOTSUPPORTED = 8;
 const MMSYSERR_BADERRNUM = 9;
 const MMSYSERR_INVALPARAM = 11;
@@ -609,6 +610,9 @@ const MMTIME_SIZE = 12;
  *           audio layer sits above this one and cannot be imported from here.
  *           Absent, or answering null, means there is nothing listening and the
  *           cursor falls back to the clock.
+ * @property {() => any} [openOutput]
+ *           The sound output made where it does not stand yet, at the program's
+ *           first device: null where there is none (MMSYSERR_NODRIVER).
  * @property {(api: string, detail: string) => void} [divergence]
  *           Where a call that answers differently from Windows says so.
  * @property {ReturnType<typeof import('./timers.js').createTimerService>} [timers]
@@ -1190,7 +1194,7 @@ export function createWinmmFunctions(host){
         // can be read without the caller saying how much there is.
         const image = guest.view(sound, 8 + guest.u32(sound + 4));
         const wave = parseWave(image);
-        if (!wave || !host.allocate)
+        if (!wave || !host.allocate || host.openOutput?.() === null)
         {
             return 0;
         }
@@ -1517,6 +1521,10 @@ export function createWinmmFunctions(host){
                 const companded = judged.tag === WAVE_FORMAT_ALAW
                     || judged.tag === WAVE_FORMAT_MULAW ? judged.tag : 0;
 
+                if (host.openOutput?.() === null)
+                {
+                    return MMSYSERR_NODRIVER;
+                }
                 const handle = nextHandle++;
                 const mixer = host.output?.() ?? null;
                 /** @type {WaveOut} */

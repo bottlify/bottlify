@@ -33,6 +33,8 @@ import {
 import * as ids from './ids.js';
 
 const S_OK = 0;
+/** InitAudio's and Init's answer where the DirectSound device they make is none. */
+const DSERR_NODRIVER = 0x88780078 | 0;
 const S_FALSE = 1;
 const E_NOTIMPL = 0x80004001 | 0;
 const E_POINTER = 0x80004003 | 0;
@@ -73,6 +75,8 @@ const STREAM_SEEK_END = 2;
  * @property {(object: any, iid: string) => number} [publishInterface]
  * @property {(pointer: number) => any} [objectAt]  The bridge's pointer lookup.
  * @property {() => any} [output]        The mixer the music plays through.
+ * @property {() => boolean} [device]    The sound device made where it is not yet:
+ *     false where there is none (DSERR_NODRIVER); absent, there is one.
  * @property {() => number} [now]        The guest's clock, in milliseconds.
  * @property {(bytes: number) => number} [allocate]  Guest memory.
  * @property {(address: number) => void} [free]      Gives it back.
@@ -1593,9 +1597,7 @@ export function createDirectMusic(host){
         };
 
         const methods = /** @type {ComMethodEntry[]} */ ([
-            ['Init', 16, ()=>{
-                return S_OK;
-            }],
+            ['Init', 16, ()=>(host.device?.() ?? true ? S_OK : DSERR_NODRIVER)],
             ['PlaySegment', 24, (_, [source, flags, lo, hi, out])=>playSegment(
                 source, apiOf(source), flags >>> 0, join64(lo, hi), out,
                 host.callerThread?.()), { quadwords: [3] }],
@@ -1791,6 +1793,10 @@ export function createDirectMusic(host){
 
         const eightMethods = /** @type {ComMethodEntry[]} */ ([
             ['InitAudio', 32, (_, [music, sound, , type, channels])=>{
+                if (!(host.device?.() ?? true))
+                {
+                    return DSERR_NODRIVER;
+                }
                 defaultPath = createAudioPath(type >>> 0, channels >>> 0);
                 // The objects the caller asked for are the ones DirectMusic
                 // would have made. The DirectSound half is not this layer's

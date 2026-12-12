@@ -567,10 +567,13 @@ export function createPublisher({ publishInterface }){
  * @param {(buffer: any) => void} [deps.played]  Told at each Play, after the
  *        buffer is playing: where the sound device gives it its voice, so the
  *        voice starts where the cursor was put.
+ * @param {() => boolean} [deps.soundDevice]  The sound device made where it is not yet:
+ *        false where there is none, and the default device is DSERR_NODRIVER; a
+ *        seam tested alone has one.
  */
 export function createDirectSound({
     guest, allocate, now, publishInterface, signal, callGuest, callerThread, divergence, mtaUsage,
-    pointerSize = 4, createInstance, played,
+    pointerSize = 4, createInstance, played, soundDevice = ()=>true,
 })
 {
     if (guest.pointerSize !== pointerSize)
@@ -1707,7 +1710,7 @@ export function createDirectSound({
             {
                 return DSERR_ALREADYINITIALIZED;
             }
-            if (!namesPlayback(guid))
+            if (!namesPlayback(guid) || !soundDevice())
             {
                 return DSERR_NODRIVER;
             }
@@ -1878,6 +1881,20 @@ export function createDirectSound({
      */
     const refuseDevice = guid=>{
         divergence?.('DirectSoundCreate', `no playback device ${guidAt(guid >>> 0)}`);
+        return DSERR_NODRIVER;
+    };
+
+    /**
+     * The default device where the machine has no sound device to make: DSERR_NODRIVER
+     * and no object, as Windows answers without a sound card.
+     *
+     * @param {number} out
+     */
+    const noDevice = out=>{
+        if ((out >>> 0) !== 0)
+        {
+            answerPtr(out, 0);
+        }
         return DSERR_NODRIVER;
     };
 
@@ -2258,14 +2275,14 @@ export function createDirectSound({
                 DirectSoundCreate: {
                     sig: 'HRESULT DirectSoundCreate(LPCGUID, LPDIRECTSOUND*, IUnknown*)',
                     /** @param {number[]} args */
-                    handler: ([guid, out])=>(namesPlayback(guid) ? createInto(out, false)
-                        : refuseDevice(guid)),
+                    handler: ([guid, out])=>(!namesPlayback(guid) ? refuseDevice(guid)
+                        : soundDevice() ? createInto(out, false) : noDevice(out)),
                 },
                 DirectSoundCreate8: {
                     sig: 'HRESULT DirectSoundCreate8(LPCGUID, LPDIRECTSOUND8*, IUnknown*)',
                     /** @param {number[]} args */
-                    handler: ([guid, out])=>(namesPlayback(guid) ? createInto(out, true)
-                        : refuseDevice(guid)),
+                    handler: ([guid, out])=>(!namesPlayback(guid) ? refuseDevice(guid)
+                        : soundDevice() ? createInto(out, true) : noDevice(out)),
                 },
                 /**
                  * Windows always describes the primary driver first, with a

@@ -80,13 +80,10 @@ async function spawnOn(t){
     ], 'the game is over only when the parent is: a child ending with 0 is not it');
     // One device, one table: each child plays into slots of the run's, its
     // mixer told it stands beside another (which leaves the parent's tracks
-    // open, mixer.test.js), and no table of its own reaches the speaker.
-    const run = app.audio.memory();
-    if (run && 'table' in run)
-    {
-        assert.deepEqual(tables, [], 'no table of a child\'s own');
-        assert.deepEqual(closed, []);
-    }
+    // open, mixer.test.js), and no table of its own reaches the speaker; one
+    // that plays nothing makes none.
+    assert.deepEqual(tables.filter(event=>event.id !== 'run'), [], 'no table of a child\'s own');
+    assert.deepEqual(closed, []);
 }
 
 /**
@@ -168,17 +165,12 @@ test('a child\'s sound table is not kept for a speaker that never came, once the
         const ended = [];
         app.on('process-resumed', (/** @type {any} */ event)=>ended.push(event.image));
         assert.equal(await app.run({ timeoutMs: 120_000 }), 0);
-        const run = app.audio.memory();
-        if (!run || !('table' in run))
-        {
-            t.skip('this build has no sound tables of its own for a process');
-            return;
-        }
         assert.equal(ended.length, 2, 'both children ran and are gone');
         /** @type {any[]} */
         const handed = [];
         app.on('sound-table', (/** @type {any} */ event)=>handed.push(event));
-        assert.deepEqual(handed, [], 'a speaker connected now is handed no gone child\'s table');
+        assert.deepEqual(handed.filter(event=>event.id !== 'run'), [],
+            'a speaker connected now is handed no gone child\'s table');
     });
 
 /**

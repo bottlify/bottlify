@@ -166,7 +166,8 @@ async function machine(){
         provide: ()=>{},
     });
 
-    const mixer = api.output();
+    // Opened as the program's first sound device opens it.
+    const mixer = api.openOutput();
     /** @type {string[]} */
     const afterClose = [];
     const openVoice = mixer.openVoice.bind(mixer);

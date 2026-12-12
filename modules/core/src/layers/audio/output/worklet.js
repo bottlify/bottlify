@@ -57,12 +57,16 @@ class BottlifyOutput extends AudioWorkletProcessor {
          * Every table this output plays: the run's, and one for each process
          * running beside another, which the page hands over as it starts and
          * takes back as it goes. Each process's sound is its own, as two
-         * films playing at once are, and they meet only here.
+         * films playing at once are, and they meet only here. The run's comes
+         * later where its program had opened no sound device yet (`'run'`).
          *
          * @type {Map<string | number, PlayedTable>}
          */
         this.tables = new Map();
-        this.tables.set('run', playedTable(table));
+        if (table)
+        {
+            this.tables.set('run', playedTable(table));
+        }
         /** The tables as a list, walked each block with no iterator made. */
         this.played = [...this.tables.values()];
     }

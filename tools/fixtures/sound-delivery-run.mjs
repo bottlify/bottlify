@@ -95,7 +95,7 @@ function listen(app, seconds){
             processor.process([], out);
             heard.set(out[0][0], at);
         }
-    `, { eval: true, workerData: { table: app.audio.memory().table, heard, stop, late,
+    `, { eval: true, workerData: { table: app.audio.memory()?.table ?? null, heard, stop, late,
         worklet: WORKLET, tables: tablesThere }, transferList: [tablesThere] });
     // Taken now: a run longer than the listening has the worker gone before it is asked to stop.
     const exited = new Promise(resolve=>worker.once('exit', resolve));

@@ -30,12 +30,19 @@ export function processSound(deps){
          * arena lent for its voices' mirrors -- the largest of four, two, one or
          * half a mebibyte the parent has free, or none, its buffers then played
          * through queues. Given back once the process is gone and has closed
-         * what it held.
+         * what it held. The run's output is made now where it is not yet: a
+         * process in a worker is handed it as memory. Null where there is none
+         * (no sound layer, no room), and the process has no sound device.
          *
          * @param {any} parent
          * @param {number} [largest]  the most it is lent
          */
     const lendSound = (parent, largest = 4 << 20)=>{
+        const memory = audioMemory() ?? parent.audio?.open?.() ?? null;
+        if (!memory)
+        {
+            return null;
+        }
         let bytes = largest;
         let span = -1;
         for (; bytes >= 512 << 10 && span < 0; bytes /= 2)
@@ -44,7 +51,7 @@ export function processSound(deps){
         }
         bytes *= 2;
         return {
-            options: { ...options.audio, memory: audioMemory(),
+            options: { ...options.audio, memory,
                 beside: { arena: span >= 0 ? [span, bytes] : null } },
             giveBack(){
                 if (span >= 0)
@@ -79,16 +86,15 @@ export function processSound(deps){
         /** The process's own output, let go of with it. @type {(() => void) | null} */
         let release = null;
         return {
-            options: { ...options.audio, memory: undefined, beside: undefined },
-            /** @param {any} built */
-            announce(built){
-                const memory = built?.audio?.memory?.();
-                release = ()=>built?.audio?.release?.();
-                if (memory && 'table' in memory)
-                {
+            options: { ...options.audio, memory: undefined, beside: undefined,
+                // Made at its program's first sound device, and told then.
+                opened: (/** @type {{ table: Uint8Array }} */ memory)=>{
                     told = true;
                     events.emit('sound-table', { id, table: memory.table });
-                }
+                } },
+            /** @param {any} built */
+            announce(built){
+                release = ()=>built?.audio?.release?.();
             },
             giveBack(){
                 // Its table is memory the run held for it, given back.

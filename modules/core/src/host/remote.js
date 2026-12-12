@@ -331,9 +331,16 @@ export async function createRemoteApp(wiring){
         return none ? null : answer;
     };
 
+    /** The run's sound table, where it came after the start (`sound-table`, `id: 'run'`). @type {Uint8Array | null} */
+    let runTable = null;
     /** @param {string} name @param {unknown} payload */
     const told = (name, payload)=>{
         traffic.event++;
+        const table = /** @type {{ id?: unknown, table?: Uint8Array }} */ (payload);
+        if (name === 'sound-table' && table?.id === 'run' && table.table)
+        {
+            runTable = table.table;
+        }
         if (name === 'frame')
         {
             const shown = /** @type {import('./messages.js').FramePayload} */ (payload);
@@ -705,7 +712,7 @@ export async function createRemoteApp(wiring){
                 {
                     throw new Error('this run has no sound output');
                 }
-                return started.audio.memory;
+                return started.audio.memory ?? (runTable ? { table: runTable } : null);
             },
             format: ()=>{
                 if (!started.audio)

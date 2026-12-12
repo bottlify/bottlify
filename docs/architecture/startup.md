@@ -84,7 +84,7 @@ The order matters in three places.
 
 With processes at once (`concurrency` 2 or 4), the engine thread builds the run's system instead:
 it mounts the bundle, lays the session and the page's files on the volume, makes the registry and
-opens the journal and the sound output (`buildSystemHost` in [`core/src/app.js`](../../modules/core/src/app.js)). The steps from
+opens the journal (`buildSystemHost` in [`core/src/app.js`](../../modules/core/src/app.js)). The steps from
 the layers to the program's first instruction run in the program's process thread.
 
 Where to look in the code: `ui/src/engine/session.js` (what the launcher passes),

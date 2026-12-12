@@ -2592,6 +2592,7 @@ export function createWin32Module(){
                 // built after win32 and does not exist yet when this configuration
                 // is read.
                 output: config?.output,
+                openOutput: config?.openOutput,
                 divergence: config?.divergence,
                 // Honouring what waveOutOpen was asked for. A program that asked to
                 // be called back does not poll the flags, so accepting the request
@@ -3043,7 +3044,8 @@ export function createWin32Module(){
                 // A stream plays into the mixer waveOut writes to, against the
                 // guest's clock where nothing listens, and an event-driven one is
                 // woken by the multimedia timers.
-                now: ()=>kernel.clock.virtualTime(), output: config?.output, timers: mmTimers,
+                now: ()=>kernel.clock.virtualTime(), output: config?.output,
+                openOutput: config?.openOutput, timers: mmTimers,
                 // A session is named after the program, as the object manager names it.
                 program: ()=>nativePathOf(modules.imagePath()) ?? modules.imagePath(),
                 processId: ()=>processId,

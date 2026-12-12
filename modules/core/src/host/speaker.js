@@ -187,11 +187,12 @@ export function openSpeaker(options = {}){
             const { channels } = app.audio.format();
             node = new scope.AudioWorkletNode(context, 'bottlify-output', {
                 outputChannelCount: [channels],
-                processorOptions: { table: app.audio.memory().table, channels },
+                processorOptions: { table: app.audio.memory()?.table ?? null, channels },
             });
             // Each process started beside another plays into a table of its
             // own; the worklet mixes every one with the run's and drops it
-            // when the process is gone.
+            // when the process is gone. The run's own comes so (`id: 'run'`)
+            // where its program had opened no sound device yet.
             const playing = node;
             unsubscribe.push(app.on('sound-table', (/** @type {any} */ event)=>
                 playing.port.postMessage({ type: 'table', id: event.id, table: event.table })));

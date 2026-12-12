@@ -2,7 +2,7 @@
 
 | Where | What it does |
 | --- | --- |
-| Page | Before the start, creates the `AudioContext` and loads `worklet.js`; after the start, creates the `AudioWorkletNode` over the voice table the engine returned |
+| Page | Before the start, creates the `AudioContext` and loads `worklet.js`; after the start, creates the `AudioWorkletNode` over the voice table the engine returned, or the one it is told of later (`sound-table`) |
 | Engine thread | DirectSound, waveOut, WASAPI's shared-mode streams (`IAudioClient`), DirectMusic and MP3 for Miles. Every time before it yields to the browser, it writes into shared memory what the program has written since, carries over volume and pan, and sends notifications |
 | AudioWorklet | Reads the 64 voice slots on its own clock, resamples linearly, applies volume and pan, and mixes it all |
 | OPFS | Not used |
@@ -44,8 +44,13 @@ flowchart TB
   reads it in place; the page, a rebuilt machine and a process in a worker are handed the table
   (`{ table }`, a view of that memory). A process that runs beside another with an output of its own
   gives its table back as it goes; the run's own output, where the page hands it none, is held
-  the same way under `sound/run`. A machine whose cache has no room for the table does not start:
-  nothing stands in for the table both threads read.
+  the same way under `sound/run`. It is made at the program's first sound device - DirectSoundCreate,
+  waveOutOpen, an `IAudioClient`, DirectMusic's InitAudio, a film's sound (`openOutput`) - not
+  with the machine, so a program that plays nothing holds none; the page is told of it then
+  (`sound-table`, `id: 'run'`). With no room for it that call answers that there is no device, as
+  Windows does without one (DSERR_NODRIVER, MMSYSERR_NODRIVER, AUDCLNT_E_DEVICE_INVALIDATED), said
+  once. A process in a worker is handed the table as memory, so its parent's output is made as it
+  starts.
 - **A slot** is three Cellar primitives, each with one writer: the engine's words, a seqlock the
   engine writes and the AudioWorklet copies whole (`KIND`, `RATE`, `CHANNELS`, `BITS`, `GAIN`, the
   left and right cut, `LOOPING`, a voice's place in the arena, and the commands); the device's

@@ -24,7 +24,8 @@ const VARIANT = 0x300;
 
 /**
  * @param {4 | 8} [pointerSize]
- * @param {{ createInstance?: any, callMethod?: any }} [com]  Another library's
+ * @param {{ createInstance?: any, callMethod?: any,
+ *     openOutput?: () => any }} [com]  Another library's
  *     objects, for an endpoint activated as one.
  */
 function setup(pointerSize = 4, com = {}){
@@ -195,6 +196,27 @@ test('in a 64-bit process the pointers are quadwords, a BLOB\'s pointer on its b
     assert.equal(s.call(store, 'GetValue', [s.key(ENGINE_FORMAT, 0), VARIANT]), S_OK);
     assert.equal(s.view.getUint32(VARIANT + 8, true), 40);
     assert.notEqual(s.view.getUint32(VARIANT + 16, true), 0, 'pBlobData at 16');
+});
+
+test('an endpoint with no sound device - no room for the output - activates no audio client:'
+    + ' AUDCLNT_E_DEVICE_INVALIDATED; with room the output is made at the activation', ()=>{
+    /** @type {any} */
+    let output = null;
+    let opens = 0;
+    const s = setup(4, { openOutput: ()=>{
+        opens++;
+        return output;
+    } });
+    s.enumerator('GetDefaultAudioEndpoint', [0, 0, OUT]);
+    const device = s.view.getUint32(OUT, true);
+    s.bytes.set(/** @type {Uint8Array} */ (parseGuidBytes('{1CB9AD4C-DBFA-4C32-B178-C2F568A703B2}')),
+        KEY);
+    assert.equal(s.call(device, 'Activate', [KEY, 0x17, 0, OUT]), 0x88890004 | 0);
+    assert.equal(s.view.getUint32(OUT, true), 0, 'no object handed out');
+    output = {};
+    assert.equal(s.call(device, 'Activate', [KEY, 0x17, 0, OUT]), S_OK);
+    assert.notEqual(s.view.getUint32(OUT, true), 0);
+    assert.equal(opens, 2);
 });
 
 test('an endpoint activates an audio client; another interface is E_NOINTERFACE, said once', ()=>{

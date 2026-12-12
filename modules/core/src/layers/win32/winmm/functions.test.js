@@ -370,6 +370,31 @@ test('waveOutGetDevCapsW names the device in UTF-16, the fields after it moved',
     assert.equal(m.winmm.waveOutGetDevCapsW.handler([1, 0x10400, 84]), 2);
 });
 
+test('a machine with no sound device - no room for its output - answers waveOutOpen'
+    + ' MMSYSERR_NODRIVER; one with room opens it at the first', ()=>{
+    const m = machine();
+    let opens = 0;
+    /** @type {any} */
+    let output = null;
+    Object.assign(m.host, { openOutput: ()=>{
+        opens++;
+        return output;
+    } });
+    m.put32(0x100, 1 | 2 << 16);
+    m.put32(0x104, 44100);
+    m.put32(0x108, BYTES_PER_SECOND);
+    m.put32(0x10c, 4 | 16 << 16);
+    m.put32(0x200, 0x77);
+    assert.equal(m.winmm.waveOutOpen.handler([0x200, 0, 0x100, 0, 0, 0]), 6);
+    assert.equal(m.get32(0x200), 0x77, 'no handle written');
+    assert.equal(m.winmm.waveOutOpen.handler([0x200, 0, 0x100, 0, 0, 1]), 0,
+        'a format asked about opens nothing');
+    assert.equal(opens, 1);
+    output = { open: ()=>null };
+    assert.equal(m.winmm.waveOutOpen.handler([0x200, 0, 0x100, 0, 0, 0]), 0);
+    assert.equal(opens, 2, 'asked again at the next open');
+});
+
 test('an open with no format is refused, and a mapped device knows it was the mapper\'s', ()=>{
     // winmm's wave tests: waveOutOpen with a NULL format is
     // MMSYSERR_INVALPARAM, and waveOutGetID of a device opened as WAVE_MAPPER

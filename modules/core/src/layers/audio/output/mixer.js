@@ -36,6 +36,15 @@ const OUTPUT_RATE_DEFAULT = 48000;
 const OUTPUT_CHANNELS = 2;
 
 /**
+ * The rate and channels an output at `sampleRate` mixes to: what a page builds its
+ * reader with before the program has made the output.
+ *
+ * @param {number} [sampleRate]
+ */
+export const outputFormat = (sampleRate = OUTPUT_RATE_DEFAULT)=>({ sampleRate,
+    channels: OUTPUT_CHANNELS });
+
+/**
  * @typedef {Object} PcmFormat
  * @property {number} sampleRate
  * @property {number} channels

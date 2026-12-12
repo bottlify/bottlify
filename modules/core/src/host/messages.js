@@ -104,8 +104,9 @@
  * thread never reads for it.
  *
  * @typedef {Object} Started
- * @property {{ memory: { table: Uint8Array },
- *     sampleRate: number, channels: number } | null} audio
+ * @property {{ memory: { table: Uint8Array } | null,
+ *     sampleRate: number, channels: number } | null} audio  `memory` null until the
+ *     program opens a sound device: the table then comes as `sound-table` (`id: 'run'`)
  * @property {import('../layers/log/internal/reader.js').LogMemory} log
  * @property {{ vendor: string, architecture: string, description: string }} adapter
  */

@@ -10,7 +10,7 @@ import { registerStandardEffects } from './dsound/effects.js';
 import { registerDirectMusic } from './dmusic/classes.js';
 import { createGuest } from '../win32/common/guest.js';
 import { DSBSTATUS_PLAYING } from './dsound/buffers.js';
-import { createMixer } from './output/mixer.js';
+import { createMixer, outputFormat } from './output/mixer.js';
 import { TABLE_BYTES } from './output/mix.js';
 import { createMp3Provider } from './asi/provider.js';
 import { splitFrames } from './asi/mp3.js';
@@ -42,8 +42,12 @@ const DSSCL_WRITEPRIMARY = 4;
  *
  * The output's memory - the table the mixer writes and the device reads - is
  * held in the run's cache (`cache`), where every byte the run holds is counted
- * and budgeted: one body of it, for as long as the output stands. A machine
- * with no cache around it makes a buffer of its own, and says so.
+ * and budgeted: one body of it, for as long as the output stands. It is made at
+ * the program's first sound device (`openOutput`: DirectSoundCreate, waveOutOpen,
+ * an IAudioClient, a film's sound), not with the machine, so a program that plays
+ * nothing holds none; with no room for it that call is answered that there is no
+ * sound device, as Windows answers without one. An output a machine inherits
+ * (`memory`) is held already, and stands from the start.
  *
  * The mixer is where sound leaves. It is host-independent on purpose: it adds
  * every open source together, converts to one format, and writes ahead into a
@@ -142,42 +146,70 @@ export function createAudioModule(){
                 allocate, free, lose: loss('msacm32 MPEG Layer-3'),
             }));
 
-            // The mixer asks for sound before every mix, and that is where the
-            // DirectSound buffers are read out. Whoever drives the machine reaches
-            // the mixer directly, so hooking this anywhere else in this module
-            // would leave it never called.
-            // A new output's memory, held in the run's cache; the output a
-            // machine inherits is held already.
-            /** @type {import('./output/mixer.js').SoundMemory | undefined} */
-            let made;
-            if (!config?.memory?.table)
+            const cache = host.requireApi('cache');
+            /**
+             * The mixer, once the output stands. It asks for sound before every
+             * mix (`fill`), and that is where the DirectSound buffers are read out.
+             *
+             * @type {any}
+             */
+            let mixer = null;
+            /** @param {import('./output/mixer.js').SoundMemory | undefined} made */
+            const standOutput = made=>{
+                mixer = createMixer({
+                    sampleRate: config?.sampleRate,
+                    fill: ()=>feedBuffers(),
+                    // The output a machine that replaced this program's predecessor
+                    // already handed whoever reads its far end.
+                    memory: config?.memory,
+                    made,
+                    // A process beside another on the same output, not in its place.
+                    beside: config?.beside,
+                });
+                // What this process held on an output another stands on too goes
+                // with it.
+                closeOnDispose = config?.beside ? ()=>mixer.close?.() : ()=>{};
+            };
+            // An inherited output is held already: it stands at once, so the tracks
+            // a predecessor left open on it close now (`createMixer`).
+            if (config?.memory?.table)
             {
-                const held = host.requireApi('cache').space('sound')
-                    .hold(`output/${++outputsHeld}`, TABLE_BYTES);
+                standOutput(undefined);
+            }
+            let roomless = false;
+            /**
+             * The output, made in the run's cache at the program's first sound
+             * device; null where the cache has no room for it, said once, and
+             * asked again at the next.
+             */
+            const openOutput = ()=>{
+                if (mixer)
+                {
+                    return mixer;
+                }
+                const held = cache.space('sound').hold(`output/${++outputsHeld}`, TABLE_BYTES);
                 if (held === null)
                 {
-                    // The table is the state the engine and the worklet share:
-                    // without it there is no output to stand in for.
-                    throw new Error('audio: no room in the run\'s cache for the sound output');
+                    if (!roomless)
+                    {
+                        roomless = true;
+                        config?.divergence?.('audio', 'no room in the run\'s cache for the sound'
+                            + ' output: the program is answered that there is no sound device');
+                    }
+                    return null;
                 }
-                made = { table: held.bytes, release: held.release };
-            }
-            const mixer = createMixer({
-                sampleRate: config?.sampleRate,
-                fill: ()=>feedBuffers(),
-                // The output a machine that replaced this program's predecessor
-                // already handed whoever reads its far end. Absent on the first
-                // process, which makes its own.
-                memory: config?.memory,
-                made,
-                // A process beside another on the same output, not in its place.
-                beside: config?.beside,
-            });
-            // What this process held on an output another stands on too goes
-            // with it.
-            closeOnDispose = config?.beside ? ()=>mixer.close?.() : ()=>{};
-            /** The sound device, when there is one: the shared backend opens voices. @type {any} */
-            const output = mixer;
+                standOutput({ table: held.bytes, release: held.release });
+                if (config?.opened)
+                {
+                    config.opened(mixer.memory);
+                }
+                else if (drained)
+                {
+                    config?.divergence?.('audio', 'the sound output made here is told to no'
+                        + ' reader: what the program plays is not heard');
+                }
+                return mixer;
+            };
 
             const dsound = createDirectSound({
                 guest,
@@ -204,6 +236,7 @@ export function createAudioModule(){
                 // make them, so its own registered effect is found too.
                 createInstance: config?.createInstance ?? win32.createInstance,
                 played: (/** @type {any} */ buffer)=>attachVoice(buffer),
+                soundDevice: ()=>openOutput() !== null,
             });
             // The standard effects SetFX names, for COM to find.
             registerStandardEffects(com, { guest, divergence: config?.divergence });
@@ -273,7 +306,8 @@ export function createAudioModule(){
                 callGuest: (/** @type {number} */ entry, /** @type {number[]} */ args,
                     /** @type {any} */ thread)=>bridge.callGuest({ entry, args, thread }),
                 callerThread: ()=>bridge.callerThread(),
-                output: ()=>output,
+                output: ()=>mixer,
+                device: ()=>openOutput() !== null,
                 now: config?.now ?? (()=>Date.now()),
                 withHeldFile: (/** @type {string} */ path,
                     /** @type {(bytes: Uint8Array) => any} */ use)=>win32.withHeldFile(path, use),
@@ -353,12 +387,12 @@ export function createAudioModule(){
              * @param {any} buffer
              */
             const attachVoice = buffer=>{
-                if (buffer.device || !drained || !output.openVoice || buffer.references <= 0
+                if (buffer.device || !drained || !mixer?.openVoice || buffer.references <= 0
                     || (buffer.primary && dsound.cooperativeLevel() !== DSSCL_WRITEPRIMARY))
                 {
                     return;
                 }
-                const voice = output.openVoice({
+                const voice = mixer.openVoice({
                     sampleRate: buffer.frequency,
                     channels: buffer.format.channels,
                     bitsPerSample: buffer.format.bitsPerSample,
@@ -585,7 +619,8 @@ export function createAudioModule(){
                 mp3: ()=>mp3,
 
                 /**
-                 * Where a sound API sends its samples.
+                 * Where a sound API sends its samples: the mixer, or null before
+                 * the program opened a sound device.
                  *
                  * Handed out rather than reached for: win32's wave-out surface
                  * sits below this layer and cannot import it, so the assembling
@@ -593,6 +628,12 @@ export function createAudioModule(){
                  * the thread's last error.
                  */
                 output: ()=>mixer,
+
+                /** The output made where it does not stand yet: null where there is no room. */
+                openOutput,
+
+                /** The output's rate and channels, the same before it stands. */
+                format: ()=>outputFormat(config?.sampleRate),
 
                 /**
                  * What came out of the program's own sound buffers.
@@ -619,7 +660,7 @@ export function createAudioModule(){
                  * scheduler turn by whoever is driving the machine, which is the
                  * only place that knows a turn has happened.
                  */
-                pump: ()=>mixer.pump(),
+                pump: ()=>mixer?.pump(),
 
                 /** Whether anything is draining the ring. */
                 available: ()=>drained,
@@ -648,7 +689,7 @@ export function createAudioModule(){
                     libraries: current ? Object.keys(current.libraries()) : [],
                     ...(current ? current.dsound().diagnostics() : {}),
                     mp3: current ? current.mp3().diagnostics() : null,
-                    ...(current ? current.output().diagnostics() : {}),
+                    ...(current?.output()?.diagnostics() ?? {}),
                     behindTurns: current ? current.behind() : 0,
                     ...(current ? current.feeding() : {}),
                     // What DirectMusic played: mixer tracks opened, bytes

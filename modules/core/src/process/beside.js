@@ -912,13 +912,11 @@ export function processesBeside(deps){
      * @param {any} parent @param {any} request
      */
     const startBeside = (parent, request)=>{
-        // The run's output, where there is one, is a table a child takes slots of.
-        const runOutput = audioMemory() !== null && audioMemory() !== undefined;
         if (inWorker())
         {
             startAcross({
                 readImage: path=>parent.readImage(path),
-                sound: ()=>(runOutput ? lendSound(parent) : null),
+                sound: ()=>lendSound(parent),
             }, request, code=>parent.childExited(request, code));
             return;
         }
@@ -930,7 +928,7 @@ export function processesBeside(deps){
         // A child it debugs stays beside it, where its events reach it.
         if (processesAcross && !request.debugged)
         {
-            const sound = runOutput ? lendSound(parent) : null;
+            const sound = lendSound(parent);
             // Known before it is asked for: the run may ask for the position of
             // a file it was handed before the call that starts it returns.
             childrenAcross.set(request.id, { parent, request, sound });
@@ -1001,9 +999,10 @@ export function processesBeside(deps){
             let failed = 2;
             // One device, one table: the child takes slots of the run's, as a
             // process in a worker does, and its mixer, told it stands beside
-            // another, leaves the parent's open. Without a run's output (no
-            // sound layer), a table of its own.
-            const sound = runOutput ? { announce(){}, ...lendSound(parent) } : ownSound();
+            // another, leaves the parent's open. Before the run's output is made,
+            // a table of its own, made at its own first sound device.
+            const lent = audioMemory() ? lendSound(parent) : null;
+            const sound = lent ? { announce(){}, ...lent } : ownSound();
             try
             {
                 const image = request.image ?? await parent.readImage(request.imagePath);

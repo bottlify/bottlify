@@ -357,8 +357,10 @@ export async function layerConfig(deps){
             // The storage of the output an earlier machine made, so a process
             // replacement mixes into the same storage its reader already
             // holds instead of orphaning it on a buffer nothing reads. Absent
-            // on the first process, which makes its own.
+            // on the first process, which makes its own at its program's first
+            // sound device and tells the run (`opened`).
             memory: options.audio?.memory,
+            opened: options.audio?.opened,
             // A process beside another on that storage rather than in its
             // place: the arena span it was lent, and nothing of the other's
             // closed.
@@ -741,6 +743,9 @@ export async function layerConfig(deps){
                 const audio = core().api('audio');
                 return audio?.available?.() ? audio.output() : null;
             },
+            // The output made at the program's first sound device; with no sound
+            // layer, or no room for it, there is no device.
+            openOutput: ()=>core().api('audio')?.openOutput?.() ?? null,
             // Where the pointer is and what is held down, for the calls that
             // ask rather than wait for a message. Handed down for the same
             // reason as the mixer: input is above win32 and cannot be reached

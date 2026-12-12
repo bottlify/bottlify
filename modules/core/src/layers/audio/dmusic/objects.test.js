@@ -157,6 +157,25 @@ function segmentWithWave(){
     return { segment, wave };
 }
 
+test('with no sound device - no room for the output - InitAudio and Init answer'
+    + ' DSERR_NODRIVER, as the DirectSound device they make is none', async()=>{
+    let device = false;
+    const { space, dm } = rig(host=>{
+        host.device = ()=>device;
+    });
+    const performance = createComObject(ids.CLSID_DIRECTMUSIC_PERFORMANCE, dm.performance());
+    const musicOut = space.alloc(4);
+    const DSERR_NODRIVER = 0x88780078 | 0;
+    assert.equal(await call(performance, ids.IID_DIRECTMUSIC_PERFORMANCE8, 'InitAudio',
+        [musicOut, 0, 0, 5, 128, 0xffffffff, 0]), DSERR_NODRIVER);
+    assert.equal(space.readU32(musicOut), 0, 'nothing handed back');
+    assert.equal(await call(performance, ids.IID_DIRECTMUSIC_PERFORMANCE, 'Init', [0, 0, 0]),
+        DSERR_NODRIVER);
+    device = true;
+    assert.equal(await call(performance, ids.IID_DIRECTMUSIC_PERFORMANCE8, 'InitAudio',
+        [musicOut, 0, 0, 5, 128, 0xffffffff, 0]), S_OK);
+});
+
 test('InitAudio makes a performance, a default path and a DirectMusic object', async()=>{
     const { space, dm } = rig();
     const performance = createComObject(ids.CLSID_DIRECTMUSIC_PERFORMANCE, dm.performance());

@@ -29,6 +29,9 @@
  */
 
 import { createComObject } from './objects.js';
+
+/** IMMDevice::Activate's answer for an IAudioClient where the endpoint has no device. */
+const AUDCLNT_E_DEVICE_INVALIDATED = 0x88890004 | 0;
 import { IID_IAUDIO_CLIENT, IID_IAUDIO_SESSION_MANAGER, createAudioClients }
     from './audio-client.js';
 import { SOUND_DEVICE_GUID } from '../devices.js';
@@ -180,6 +183,8 @@ const deviceFormat = ()=>endpointFormat(16, SUBTYPE_PCM);
  * @property {() => number} [now]  The guest's clock, in milliseconds, which a stream plays
  *     against where nothing is listening.
  * @property {() => any} [output]  The machine's mixer, when anything is listening.
+ * @property {() => any} [openOutput]  The sound output made where it does not stand yet:
+ *     null where there is none, and an IAudioClient is AUDCLNT_E_DEVICE_INVALIDATED.
  * @property {import('./audio-client.js').AudioClientHost['timers']} [timers]  The multimedia
  *     timers, which set an event-driven stream's event.
  * @property {() => string} [program]  The program as the object manager names it.
@@ -376,7 +381,8 @@ export function registerMmDevApiClasses(host){
                 const wanted = guest.guid(iid);
                 if (wanted === IID_IAUDIO_CLIENT)
                 {
-                    return audioClients.activate(out);
+                    return host.openOutput?.() === null ? AUDCLNT_E_DEVICE_INVALIDATED
+                        : audioClients.activate(out);
                 }
                 if (wanted === IID_IAUDIO_SESSION_MANAGER)
                 {

@@ -175,13 +175,15 @@
  *     something a caller supplies.
  * @property {{ drained?: boolean, sampleRate?: number, mp3?: boolean,
  *     memory?: { table: Uint8Array },
- *     beside?: { arena: [number, number] | null } }} [audio]
+ *     beside?: { arena: [number, number] | null },
+ *     opened?: (memory: { table: Uint8Array }) => void }} [audio]
  *     Sound leaves through a shared track table a worklet reads (a view of memory
  *     the run's cache holds). `drained` says
  *     that something on the other side is really reading, which is what decides
  *     whether a program's play cursor follows the sound or a clock. `memory` is
  *     set by `createApp` on a rebuilt machine so the storage outlives the
- *     process that made it, and is not something a caller supplies.
+ *     process that made it, and `opened`, told the output a machine made at its
+ *     program's first sound device; neither is something a caller supplies.
  * @property {'win2000' | 'winxp' | 'win7' | 'win10' | 'auto'} [windows]
  *     The Windows the machine is, a bottle's setting: 2000 SP4, XP SP3, 7 SP1
  *     or 10 (build 19045). Every place a program reads the version from agrees
