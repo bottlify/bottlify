@@ -172,13 +172,13 @@ const IMAGE_SLOT_BYTES = 2048;
 const IMAGES_BYTES = 64 + IMAGE_SLOTS * IMAGE_SLOT_BYTES;
 
 /**
- * What a range of a space's frames is made from (Cellar's `FrameSource`). Where a fill
- * answered 'later', `wait` waits a bounded time for the bytes, outside the thread's
- * section; `arrival` answers a promise of their commit where this thread's event loop
- * brings them (true: here now; null: `wait` waits for them).
+ * What a range of a space's frames is made from (Cellar's `FrameSource`). After a fill's
+ * 'later', `wait` waits a bounded time for its bytes (true: ask again; false: none
+ * awaited, the `later` was room; else why they cannot come here); `arrival` answers a
+ * promise of their commit where this thread's event loop brings them (null: `wait` does).
  *
  * @typedef {import('@bottlify/cellar').FrameSource
- *     & { wait?: (frame: number) => boolean,
+ *     & { wait?: (frame: number) => boolean | string,
  *         arrival?: () => true | Promise<boolean> | null }} RangeSource
  */
 
@@ -1236,10 +1236,10 @@ export function createCorkHost(config){
     let coming = null;
     /**
      * Brings frame `frame` back where it is paged out or trimmed: true once mapped, false
-     * for the access's fault; `failed` is a loss. `later` is waited for outside the section
-     * and asked again - by a guest access (`slice`) whose bytes come only through this
-     * thread's event loop, not waited for here: the slice ends (`frameLater`) and its
-     * thread parks on their commit (`frameComing`), or looks again at its next slice.
+     * for the access's fault; `failed`, or bytes its source cannot bring here, a loss.
+     * `later` is waited for outside the section and asked again - but by a guest access
+     * (`slice`) whose bytes come only through this thread's event loop: its slice ends
+     * (`frameLater`) and its thread parks on their commit (`frameComing`).
      *
      * @param {number} frame @param {boolean} [slice]
      */
@@ -1283,13 +1283,20 @@ export function createCorkHost(config){
                 }
             }
             // A source's bytes on their way are waited for where they come; else room.
-            /** @type {NonNullable<typeof section>} */ (section).outside(()=>{
+            const awaited = /** @type {NonNullable<typeof section>} */ (section).outside(()=>{
                 opened.settle();
-                if (source?.wait?.(frame) !== true)
+                const bytes = source?.wait?.(frame) ?? false;
+                if (bytes === false)
                 {
                     opened.waitRoom?.(WAIT_ROOM_MS);
                 }
+                return bytes;
             });
+            if (typeof awaited === 'string')
+            {
+                lose(`frame 0x${frame.toString(16)} of the space could not be filled: ${awaited}`);
+                return false;
+            }
         }
     };
     /**

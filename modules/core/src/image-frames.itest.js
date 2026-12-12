@@ -15,89 +15,16 @@
 import { createMemory } from '@bottlify/cellar';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createCorkHost } from './layers/cpu/internal/cork-host.js';
+import { Worker } from 'node:worker_threads';
 import * as engine from '../../cork/src/index.js';
-import { testAccount } from './layers/cpu/testing.fixture.js';
+import { BLOCK, RAM, blocksOf, host as hostOf } from './image-frames.fixture.js';
 import { parsePe } from './layers/loader/internal/pe.js';
 import { imageLayout } from './layers/loader/internal/image.js';
 import { layOutWhole } from './layers/loader/internal/lay-out-whole.fixture.js';
 import { syntheticImage } from './layers/loader/internal/synthetic-image.fixture.js';
 
-const RAM = 64 << 20;
-const BLOCK = 0x4000;
-
-/**
- * The run cache's space of blocks for a test: a file's blocks as bodies by key, each
- * read counted; those in `cold` not there until warmed (`warm`).
- *
- * @param {Uint8Array} file @param {Set<string>} [cold]
- */
-function blocksOf(file, cold = new Set()){
-    /** @type {Map<string, Uint8Array>} */
-    const bodies = new Map();
-    for (let at = 0; at < file.length; at += BLOCK)
-    {
-        bodies.set(`f/${at / BLOCK}`, file.slice(at, at + BLOCK));
-    }
-    /** @type {string[]} */
-    const reads = [];
-    const space = {
-        /**
-         * @template T @param {string} key @param {(body: Uint8Array) => T} read
-         * @returns {T | undefined}
-         */
-        with: (key, read)=>{
-            reads.push(key);
-            const body = cold.has(key) ? undefined : bodies.get(key);
-            return body === undefined ? undefined : read(body);
-        },
-        /**
-         * The wait for a body another thread commits (Cellar's `reader.waitFor`): here
-         * that thread commits it as the wait begins.
-         *
-         * @param {string} key
-         */
-        waitFor: key=>{
-            waited.push(key);
-            cold.delete(key);
-            return true;
-        },
-        /**
-         * The same on the event loop (`waitForAsync`): settled as `commit` makes the body.
-         *
-         * @param {string} key @returns {Promise<boolean>}
-         */
-        waitForAsync: key=>(cold.has(key) ? new Promise(resolve=>{
-            commits.set(key, [...commits.get(key) ?? [], resolve]);
-        }) : Promise.resolve(true)),
-    };
-    /** The waits for each body on the event loop. @type {Map<string, ((here: boolean) => void)[]>} */
-    const commits = new Map();
-    /** Another thread's commit of a body: here now, its waits settled. @param {string} key */
-    const commit = key=>{
-        cold.delete(key);
-        for (const settle of commits.get(key) ?? [])
-        {
-            settle(true);
-        }
-        commits.delete(key);
-    };
-    /** @type {string[]} */
-    const waited = [];
-    /** @type {string[]} */
-    const warmed = [];
-    /** @param {string} _space @param {string} key */
-    const warm = (_space, key)=>{
-        warmed.push(key);
-        return cold.delete(key);
-    };
-    return { reads, cacheSpace: ()=>space, warm, warmed, waited, commit };
-}
-
 /** @param {Record<string, any>} config */
-const host = config=>createCorkHost({ memoryBudget: testAccount(), engine, memorySize: RAM,
-    trapPort: 0x1234, entryVector: 0x7000, initialStack: 0x300000, space: 2 ** 31,
-    executors: 2, cork: { hashSlots: 1 << 16, sliceMs: Infinity }, ...config });
+const host = config=>hostOf(engine, config);
 
 for (const seed of [2, 3])
 {
@@ -308,5 +235,51 @@ for (const seed of [2, 3])
         assert.ok(parked > 0, 'its thread parked');
         assert.equal(slices, parked + 1, 'a slice for each block it waited for, no more');
         assert.deepEqual(asked, [...new Set(asked)], 'each block asked for once');
+    });
+}
+
+/**
+ * `hostReadOfGoneBlocks(seed)` run on a thread of its own: its answer, or a failure where
+ * it gave none in `ms` (the worker ended then).
+ *
+ * @param {number} seed @param {number} ms
+ * @returns {Promise<{ threw: string, losses: string[], asked: string[] }>}
+ */
+const hostReadOnItsOwnThread = (seed, ms)=>new Promise((resolve, reject)=>{
+    const url = (/** @type {string} */ path)=>JSON.stringify(new URL(path, import.meta.url).href);
+    const worker = new Worker(`Promise.all([import(${url('./image-frames.fixture.js')}),
+        import(${url('../../cork/src/index.js')})])
+        .then(([fixture, engine])=>fixture.hostReadOfGoneBlocks(${seed}, engine))
+        .then(answer=>require('node:worker_threads').parentPort.postMessage(answer))`,
+    { eval: true });
+    const timer = setTimeout(()=>{
+        void worker.terminate();
+        reject(new Error(`no answer in ${ms} ms: the read waits for ever`));
+    }, ms);
+    worker.once('message', answer=>{
+        clearTimeout(timer);
+        void worker.terminate();
+        resolve(answer);
+    });
+    worker.once('error', error=>{
+        clearTimeout(timer);
+        reject(error);
+    });
+});
+
+// A block of the image gone from the run's cache, read by a host call on the process's own
+// executor, where only that thread's event loop fetches it again: the call holds the loop,
+// so the read is a loss said and the access's fault, the block asked for so a later access
+// finds it. It waited for room again and again, for ever. At both widths.
+for (const seed of [2, 3])
+{
+    test(`a host call reading an image block only its own thread's event loop fetches again is`
+        + ` a loss, not a wait for ever: seed ${seed}`, async()=>{
+        const { threw, losses, asked } = await hostReadOnItsOwnThread(seed, 20000);
+        assert.match(threw, /no page at 0x40000000/, 'the access faults');
+        assert.equal(losses.length, 1, 'said once');
+        assert.match(losses[0],
+            /could not be filled: block f\/\d+ is fetched again through this thread's event loop/);
+        assert.ok(asked.length > 0, 'the block was asked for again');
     });
 }

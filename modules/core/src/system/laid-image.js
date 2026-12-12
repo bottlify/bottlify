@@ -20,7 +20,8 @@ const PAGE = 0x1000;
  * `arrival` wait for those bytes as the cpu layer's `RangeSource` says.
  *
  * @typedef {{ length: number, read: (offset: number, into: Uint8Array) => boolean,
- *     wait?: () => boolean, arrival?: () => true | Promise<boolean> | null }} FileReader
+ *     wait?: () => boolean | string,
+ *     arrival?: () => true | Promise<boolean> | null }} FileReader
  */
 
 /**
@@ -214,7 +215,7 @@ export function laidSource(file, layout){
             : /** @type {const} */ ('later')),
         /** @param {number} frame */
         writable: frame=>writable.has(frame),
-        wait: ()=>file.wait?.() === true,
+        wait: ()=>file.wait?.() ?? false,
         arrival: ()=>file.arrival?.() ?? null,
     };
 }
@@ -368,15 +369,26 @@ export function bodiesFile(reader, place, warm, waits = false){
         },
         // A body cold or gone is asked back of the thread that can (`warm`): a cold one
         // brought back now, a gone one fetched again and, where that is another thread,
-        // waited for here by name.
+        // waited for here by name. Where only this thread's event loop fetches it, the
+        // access that waits holds that loop: why it cannot come is answered instead.
         wait(){
             const name = missing;
             missing = null;
-            if (name === null || warm === undefined)
+            if (name === null)
             {
                 return false;
             }
-            return warm(name) || (waits && reader.waitFor?.(name, BODY_WAIT_MS) === true);
+            if (warm !== undefined && warm(name))
+            {
+                return true;
+            }
+            if (waits)
+            {
+                return reader.waitFor?.(name, BODY_WAIT_MS) === true;
+            }
+            return warm === undefined ? `block ${name} is gone and nothing here fetches it again`
+                : `block ${name} is fetched again through this thread's event loop, which the`
+                    + ' access holds';
         },
         // Where the body comes through this thread's own event loop: true where it is
         // here now, else a promise of its commit to park the access's thread on; null where

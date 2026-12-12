@@ -39,7 +39,9 @@ the program makes writable (`own`) kept as the program's from then on; a fill wh
 there yet answers `later`, and the access waits for them outside the slice where another thread
 brings them; where they come only through this thread's event loop (a block fetched again where the
 run's keeper is), the slice ends and the thread parks in the scheduler until they commit
-(`frameComing`), the access then made again. Made again, it
+(`frameComing`), the access then made again. A host call on that thread cannot end so: bytes only
+its event loop brings are a `loss` and the access's fault, asked for so a later access finds them.
+Made again, it
 is the whole instruction from its start: a fault on any tier leaves every register as the instruction
 found it (a push stores before its stack pointer moves). An
 image of a bundle file is mapped so (`mapFile`): its layout as plain data and where its blocks lie
