@@ -254,62 +254,69 @@ export const DDCAPS = struct([...all(['dwSize', 'dwCaps', 'dwCaps2', 'dwCKeyCaps
 /** The sizes of DDCAPS across the versions that declared it. */
 export const DDCAPS_SIZES = Object.freeze([0x13c, 0x16c, 0x17c]);
 
-/** Where `floatsOf`, `intsOf` and `dwordsOf` put the bytes they decode. */
-let staging = new ArrayBuffer(256);
-let stagingBytes = new Uint8Array(staging);
-let stagingFloats = new Float32Array(staging);
-let stagingInts = new Int32Array(staging);
-let stagingDwords = new Uint32Array(staging);
+/** The words a buffer is seen as at most: views of the first 4 GiB of guest memory. */
+const VIEWED_WORDS = 2 ** 30;
 
 /**
- * Puts `bytes` where the three readers below take `count` values from, zero
- * past what a short read gave, as a fresh array of that many would be.
+ * The buffer the readers below last read from - guest memory, one buffer
+ * for all of them - seen as floats, signed and unsigned dwords, made once a
+ * buffer: a read slices its values out where they lie, with nothing staged.
  *
- * The obvious way -- a fresh typed array of `count`, and a byte view over its
- * buffer to copy into -- asks a small typed array for its buffer, which moves
- * its elements out of V8's heap into a store of their own and costs several
- * times the copy. A slice of a buffer that already has one does not.
- *
- * @param {Uint8Array} bytes
- * @param {number} count
+ * @type {{ buffer: ArrayBufferLike | null, views: [Float32Array, Int32Array, Uint32Array] }}
  */
-function stage(bytes, count){
+const over = { buffer: null,
+    views: [new Float32Array(0), new Int32Array(0), new Uint32Array(0)] };
+
+/**
+ * `count` values of `Type` out of `bytes`, in an array of their own, zero
+ * past what a short read gave.
+ *
+ * Read where they lie when the bytes are whole and aligned, as guest memory
+ * at an aligned address is: a slice of a view already made. Otherwise into a
+ * fresh array through its buffer, which moves a small array's elements out of
+ * V8's heap and costs several times the copy - rare enough to pay.
+ *
+ * @template {Float32ArrayConstructor | Int32ArrayConstructor | Uint32ArrayConstructor} T
+ * @param {T} Type @param {0 | 1 | 2} kind  its view's index in `over`
+ * @param {Uint8Array} bytes @param {number} count
+ * @returns {InstanceType<T>}
+ */
+function decoded(Type, kind, bytes, count){
+    if (!(count >= 0))
+    {
+        return /** @type {InstanceType<T>} */ (new Type(count));
+    }
     const length = count * 4;
     if (bytes.length > length)
     {
         throw new RangeError(`${bytes.length} bytes do not fit ${count} values`);
     }
-    if (length > staging.byteLength)
+    const from = bytes.byteOffset / 4;
+    if (bytes.length === length && Number.isInteger(from) && from + count <= VIEWED_WORDS)
     {
-        staging = new ArrayBuffer(length);
-        stagingBytes = new Uint8Array(staging);
-        stagingFloats = new Float32Array(staging);
-        stagingInts = new Int32Array(staging);
-        stagingDwords = new Uint32Array(staging);
+        if (over.buffer !== bytes.buffer)
+        {
+            const words = Math.min(Math.floor(bytes.buffer.byteLength / 4), VIEWED_WORDS);
+            over.buffer = bytes.buffer;
+            over.views = [new Float32Array(bytes.buffer, 0, words),
+                new Int32Array(bytes.buffer, 0, words), new Uint32Array(bytes.buffer, 0, words)];
+        }
+        return /** @type {InstanceType<T>} */ (over.views[kind].slice(from, from + count));
     }
-    stagingBytes.set(bytes);
-    if (bytes.length < length)
-    {
-        stagingBytes.fill(0, bytes.length, length);
-    }
+    const out = new Type(count);
+    new Uint8Array(out.buffer).set(bytes);
+    return /** @type {InstanceType<T>} */ (out);
 }
 
 /**
  * `count` floats out of bytes read from guest memory, in an array of their
- * own: the caller may keep it.
+ * own: the caller may keep it. Copied as their bits: a signalling NaN stays one.
  *
  * @param {Uint8Array} bytes
  * @param {number} count
  * @returns {Float32Array}
  */
-export function floatsOf(bytes, count){
-    if (!(count >= 0))
-    {
-        return new Float32Array(count);
-    }
-    stage(bytes, count);
-    return stagingFloats.slice(0, count);
-}
+export const floatsOf = (bytes, count)=>decoded(Float32Array, 0, bytes, count);
 
 /**
  * `count` signed dwords, as `floatsOf` reads floats.
@@ -318,14 +325,7 @@ export function floatsOf(bytes, count){
  * @param {number} count
  * @returns {Int32Array}
  */
-export function intsOf(bytes, count){
-    if (!(count >= 0))
-    {
-        return new Int32Array(count);
-    }
-    stage(bytes, count);
-    return stagingInts.slice(0, count);
-}
+export const intsOf = (bytes, count)=>decoded(Int32Array, 1, bytes, count);
 
 /**
  * `count` unsigned dwords, as `floatsOf` reads floats.
@@ -334,14 +334,7 @@ export function intsOf(bytes, count){
  * @param {number} count
  * @returns {Uint32Array}
  */
-export function dwordsOf(bytes, count){
-    if (!(count >= 0))
-    {
-        return new Uint32Array(count);
-    }
-    stage(bytes, count);
-    return stagingDwords.slice(0, count);
-}
+export const dwordsOf = (bytes, count)=>decoded(Uint32Array, 2, bytes, count);
 
 /** @typedef {import('../../../system/port.js').Port} Port */
 

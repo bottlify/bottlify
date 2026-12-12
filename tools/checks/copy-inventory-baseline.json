@@ -209,8 +209,8 @@
    "block copied (.slice)": 1
   },
   "src/layers/graphics/seam/structs.js": {
+   "block copied (.slice)": 2,
    "block into block (.set)": 3,
-   "block copied (.slice)": 4,
    "host -> guest (writeMemory)": 1
   },
   "src/layers/graphics/d3d8/commands.js": {

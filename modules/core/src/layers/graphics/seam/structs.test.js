@@ -59,6 +59,42 @@ test('floats, ints and dwords decode as a copy through the array\'s own buffer d
     assert.throws(()=>intsOf(new Uint8Array(8), -1), RangeError);
 });
 
+test('values are read where they lie in guest memory, with no buffer staged beside it', ()=>{
+    // Guest memory as a run's: one shared buffer, read at aligned places in it.
+    const memory = new SharedArrayBuffer(1 << 16);
+    const words = new Uint32Array(memory);
+    for (let index = 0; index < words.length; index++)
+    {
+        words[index] = (index * 0x9e3779b1) >>> 0;
+    }
+    words[0x100] = 0x7fa00001;
+    let made = 0;
+    const Original = globalThis.ArrayBuffer;
+    globalThis.ArrayBuffer = new Proxy(Original, { construct(target, args){
+        made++;
+        return Reflect.construct(target, args);
+    } });
+    try
+    {
+        for (const [at, count] of [[0x400, 4096], [0x400, 16], [0x8000, 1024]])
+        {
+            const bytes = new Uint8Array(memory, at, count * 4);
+            const floats = floatsOf(bytes, count);
+            assert.deepEqual(new Uint32Array(floats.buffer), words.slice(at / 4, at / 4 + count),
+                'every float as its bits, a signalling NaN included');
+            assert.deepEqual(dwordsOf(bytes, count), words.slice(at / 4, at / 4 + count));
+            assert.deepEqual(intsOf(bytes, count),
+                new Int32Array(words.slice(at / 4, at / 4 + count).buffer));
+            assert.ok(!(floats.buffer instanceof SharedArrayBuffer), 'the answer is the caller\'s');
+        }
+    }
+    finally
+    {
+        globalThis.ArrayBuffer = Original;
+    }
+    assert.equal(made, 0, 'no buffer made to stage what is read');
+});
+
 test('each answer is an array of its own: the next read does not reach one kept', ()=>{
     const first = floatsOf(new Uint8Array(new Float32Array([1, 2, 3, 4]).buffer), 4);
     const second = floatsOf(new Uint8Array(new Float32Array([5, 6, 7, 8]).buffer), 4);

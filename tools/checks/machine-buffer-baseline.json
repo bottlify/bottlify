@@ -27,7 +27,7 @@
   },
   "modules/core/src/layers/graphics/seam/structs.js": {
    "new ArrayBuffer(n)": {
-    "count": 2,
+    "count": 1,
     "reason": "the struct staging buffer and the outgoing dwords, grown to the largest asked: task 7"
    }
   },
