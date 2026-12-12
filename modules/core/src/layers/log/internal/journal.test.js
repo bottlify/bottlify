@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Level, createJournal, toLevel } from './journal.js';
+import { testRun } from '../testing.fixture.js';
 
 /** A clock the test steps by hand; nothing here reads a real one. */
 function clock(){
@@ -20,7 +21,7 @@ function clock(){
  */
 function journalWith(options){
     const time = clock();
-    const journal = createJournal({ now: time.now, ...options });
+    const journal = createJournal({ run: testRun, now: time.now, ...options });
     return { journal, time };
 }
 
@@ -169,7 +170,7 @@ test('the journal holds a bounded amount however much is written', ()=>{
     // a great many things, and a journal that kept them all would be a leak
     // that scales with how well the engine works -- worst in exactly the runs
     // worth journalling. What survives is the tail, and the drop is counted.
-    const journal = createJournal({ capacity: 64, now: ()=>0 });
+    const journal = createJournal({ run: testRun, capacity: 64, now: ()=>0 });
 
     for (let at = 0; at < 100_000; at++)
     {
@@ -193,7 +194,7 @@ test('a drain reads forward and says where to resume', ()=>{
     // What a live view needs, as against the tail: asking for "the last twenty"
     // over and over either repeats what is already on screen or loses what
     // happened in between.
-    const journal = createJournal({ capacity: 64, now: ()=>0 });
+    const journal = createJournal({ run: testRun, capacity: 64, now: ()=>0 });
     journal.write(Level.INFO, 'boot', 'one');
     journal.write(Level.INFO, 'boot', 'two');
 
@@ -213,7 +214,7 @@ test('a journal that took over continues the sequence a reader is holding', ()=>
     // A machine rebuilt on a child's image gets a fresh block. A page draining
     // it with the cursor it held from the one before keeps reading, rather than
     // falling past the end of a block that restarted at zero.
-    const journal = createJournal({ now: ()=>0, sequenceBase: 100 });
+    const journal = createJournal({ run: testRun, now: ()=>0, sequenceBase: 100 });
     journal.write(Level.INFO, 'boot', 'child');
 
     const read = journal.drain(100);
@@ -231,7 +232,7 @@ test('a reader that falls behind the ring is told where it actually resumes', ()
     // A gap reported rather than papered over: a terminal that stopped reading
     // for a second must not be shown the wrong hundred lines as though they
     // followed the ones it already has.
-    const journal = createJournal({ capacity: 4, now: ()=>0 });
+    const journal = createJournal({ run: testRun, capacity: 4, now: ()=>0 });
     for (let at = 0; at < 10; at++)
     {
         journal.write(Level.INFO, 'boot', '{0}', at);
@@ -295,7 +296,7 @@ test('a drain counts what was written over since its last read, and says so in t
 });
 
 test('a drain honours its limit and resumes exactly where it stopped', ()=>{
-    const journal = createJournal({ capacity: 64, now: ()=>0 });
+    const journal = createJournal({ run: testRun, capacity: 64, now: ()=>0 });
     for (let at = 0; at < 10; at++)
     {
         journal.write(Level.INFO, 'boot', '{0}', at);

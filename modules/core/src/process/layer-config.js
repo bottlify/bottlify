@@ -325,8 +325,10 @@ export async function layerConfig(deps){
             // from that journal keeps reading rather than falling behind a
             // block that started over.
             sequenceBase: options.log?.sequenceBase,
-            // The run's journal, when this machine is one of its later processes.
+            // The run's journal, when this machine is one of its later processes;
+            // the run's memory a first one's lies in.
             journal: options.log?.journal,
+            run: options.run,
             // The guest's clock, for the same reason the sound buffers use it:
             // a phase timed against the host and a phase timed against the
             // guest cannot be added together, and the number this layer exists

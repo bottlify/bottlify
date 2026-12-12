@@ -20,6 +20,7 @@ import { Worker } from 'node:worker_threads';
 import { createLinkMemory, openLink } from '@bottlify/cellar';
 import { createJournal, Level } from '../layers/log/internal/journal.js';
 import { createLogModule } from '../layers/log/module.js';
+import { testRun } from '../layers/log/testing.fixture.js';
 import { BUCKET_CAP, SAMPLE_COLUMNS, createSampleTable, creditSample }
     from '../layers/cpu/internal/samples.js';
 import { THREAD_COLUMNS } from '../layers/kernel/internal/threads.js';
@@ -88,7 +89,7 @@ test('the keeper answers reads on the run\'s link, and a failed one with its fai
     const keeper = openKeeper({ follow: false, capacity: 64 });
     t.after(()=>keeper.stop());
 
-    const journal = createJournal({ now: ()=>0, capacity: 64 });
+    const journal = createJournal({ run: testRun, now: ()=>0, capacity: 64 });
     journal.write(Level.INFO, 'boot', 'one');
     journal.write(Level.WARN, 'call.cpu', 'two');
     journal.write(Level.INFO, 'boot', 'three');
@@ -114,7 +115,7 @@ test('a read catches the current block up, so a tail since the last poll is not 
 
     // The block's own ring is larger than the keeper's mirror, as an engine sized
     // for a capture of a call area leaves it.
-    const journal = createJournal({ now: ()=>0, capacity: 512 });
+    const journal = createJournal({ run: testRun, now: ()=>0, capacity: 512 });
     journal.write(Level.INFO, 'boot', 'one');
     keeper.send({ type: 'attach', memory: { journal: journal.memory() }, sequenceBase: 0 });
     await keeper.poll();
@@ -148,7 +149,7 @@ test('a second block attached continues the first, and a cursor from it resolves
     const keeper = openKeeper({ follow: false, capacity: 64 });
     t.after(()=>keeper.stop());
 
-    const first = createJournal({ now: ()=>0, capacity: 64 });
+    const first = createJournal({ run: testRun, now: ()=>0, capacity: 64 });
     first.write(Level.INFO, 'boot', 'one');
     keeper.send({ type: 'attach', memory: { journal: first.memory() }, sequenceBase: 0 });
     await keeper.poll();
@@ -156,7 +157,7 @@ test('a second block attached continues the first, and a cursor from it resolves
     const cursor = 0;
     const base = first.diagnostics().written;
 
-    const second = createJournal({ now: ()=>0, capacity: 64,
+    const second = createJournal({ run: testRun, now: ()=>0, capacity: 64,
         sequenceBase: base });
     second.write(Level.INFO, 'child', 'eight');
     second.write(Level.INFO, 'child', 'nine');
@@ -186,7 +187,7 @@ test('a live view is answered by the keeper from what the layers published', asy
     t.after(()=>keeper.stop());
     const logModule = createLogModule();
     let time = 0;
-    const log = await logModule.create({ now: ()=>time, wallClock: ()=>time });
+    const log = await logModule.create({ run: testRun, now: ()=>time, wallClock: ()=>time });
     t.after(()=>logModule.dispose());
     const { metrics } = log;
 
@@ -271,7 +272,7 @@ test('the keeper follows the journal as records arrive, with no clock: it drains
         serving.close();
         link.close();
     });
-    const journal = createJournal({ now: ()=>0, capacity: 16 });
+    const journal = createJournal({ run: testRun, now: ()=>0, capacity: 16 });
     port.onmessage({ data: { type: 'attach', memory: { journal: journal.memory() },
         sequenceBase: 0, link: memory.b } });
     // Bursts of most of the ring, a few turns of the event loop apart: far less than
@@ -307,7 +308,7 @@ test('a read waiting on the link when its block arrives is answered from it', as
         serving.close();
         link.close();
     });
-    const journal = createJournal({ now: ()=>0, capacity: 64 });
+    const journal = createJournal({ run: testRun, now: ()=>0, capacity: 64 });
     journal.write(Level.INFO, 'boot', 'one');
     const asked = link.call('keeper', 'request', ['recent', [10]]);
     port.onmessage({ data: { type: 'attach', memory: { journal: journal.memory() },

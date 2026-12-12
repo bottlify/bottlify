@@ -5,7 +5,7 @@
  */
 
 import {
-    createJournalCursor, createJournalMemory, createJournalWriter, INLINE_TEMPLATE,
+    createJournalCursor, createJournalWriter, INLINE_TEMPLATE, placeJournalMemory,
 } from './shared-journal.js';
 
 /**
@@ -141,6 +141,8 @@ export function formatText(message, args){
 
 /**
  * @param {Object} options
+ * @param {{ memory: WebAssembly.Memory | SharedArrayBuffer,
+ *     place: (bytes: number) => number }} options.run  where the journal lies
  * @param {() => number} options.now
  * @param {number} [options.capacity]   Records held before the oldest is lapped.
  * @param {number} [options.bytes]      Bytes of record storage behind them.
@@ -152,7 +154,7 @@ export function formatText(message, args){
  */
 export function createJournal(options){
     const now = options.now;
-    const memory = createJournalMemory({
+    const memory = placeJournalMemory(options.run, {
         records: options.capacity ?? 4096,
         bytes: options.bytes,
         dictionary: options.dictionary,

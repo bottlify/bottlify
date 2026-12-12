@@ -254,7 +254,7 @@ export async function buildSystemHost(deps){
     const core = await assembleModules({
         ...Object.fromEntries(defaultModules().map(module=>[module.name, false])),
         log: { categories: { ...CALLS_OFF, ...options.log?.categories },
-            capacity: options.log?.capacity, bytes: options.log?.bytes, now },
+            capacity: options.log?.capacity, bytes: options.log?.bytes, now, run: options.run },
         filesystem: { volume: system.volume },
     });
     const filesystem = core.api('filesystem');

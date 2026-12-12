@@ -12,9 +12,10 @@ import { createLogReader } from './reader.js';
 import { createMetrics } from './metrics.js';
 import { FRAME_MIRROR } from './profiler.js';
 import { logModule } from '../module.js';
+import { testRun } from '../testing.fixture.js';
 
 const setup = (/** @type {any} */ options = {})=>{
-    const journal = createJournal({ now: ()=>0, ...options });
+    const journal = createJournal({ run: testRun, now: ()=>0, ...options });
     const reader = createLogReader({ memory: { journal: journal.memory() } });
     return { journal, reader };
 };
@@ -119,7 +120,7 @@ test('a poll that fell behind counts exactly what it missed', ()=>{
 });
 
 test('a layer\'s counters and tables are read from the same memory the layer writes', ()=>{
-    const journal = createJournal({ now: ()=>0 });
+    const journal = createJournal({ run: testRun, now: ()=>0 });
     const metrics = createMetrics();
     const kernel = metrics.counters('kernel', ['turns']);
     const threads = metrics.table('kernel', 'threads', { rows: 8, columns: ['name', 'state'] });
@@ -142,7 +143,7 @@ test('a layer\'s counters and tables are read from the same memory the layer wri
 
 test('a reader on another thread drains the journal without the engine answering anything',
     async()=>{
-        const journal = createJournal({ now: ()=>0 });
+        const journal = createJournal({ run: testRun, now: ()=>0 });
         const worker = new Worker(`
             const { parentPort, workerData } = require('node:worker_threads');
             import(workerData.url).then(({ createLogReader })=>{
@@ -172,7 +173,7 @@ test('a reader on another thread drains the journal without the engine answering
 
 test('the reader names where the guest ran from the kernel\'s pages and the memory\'s regions',
     ()=>{
-        const journal = createJournal({ now: ()=>0 });
+        const journal = createJournal({ run: testRun, now: ()=>0 });
         const metrics = createMetrics();
         const pages = metrics.table('kernel', 'pages', { rows: 0x100, columns: ['instructions'] });
         const regions = metrics.table('memory', 'regions',
@@ -202,7 +203,7 @@ test('the reader names where the guest ran from the kernel\'s pages and the memo
 
 test('frames and the profile are read from the tables the profiler publishes into', async()=>{
     let time = 0;
-    const api = await logModule.create({ now: ()=>time, wallClock: ()=>time });
+    const api = await logModule.create({ run: testRun, now: ()=>time, wallClock: ()=>time });
     const reader = createLogReader({ memory: api.memory() });
 
     api.beginFrame();
@@ -237,7 +238,7 @@ test('frames and the profile are read from the tables the profiler publishes int
 
 test('a frame says what the program did and what it cost us, without a second run', async()=>{
     let time = 0;
-    const api = await logModule.create({ now: ()=>time, wallClock: ()=>time });
+    const api = await logModule.create({ run: testRun, now: ()=>time, wallClock: ()=>time });
     const cpu = mirroredBy(api, 'cpu');
     const kernel = mirroredBy(api, 'kernel');
     const memory = mirroredBy(api, 'memory');
@@ -309,7 +310,7 @@ test('a frame says what the program did and what it cost us, without a second ru
 });
 
 test('the writers table reads back as names, heaviest first', async()=>{
-    const api = await logModule.create({ now: ()=>0, wallClock: ()=>0 });
+    const api = await logModule.create({ run: testRun, now: ()=>0, wallClock: ()=>0 });
     const table = api.metrics.table('memory', 'writers',
         { rows: 4, columns: ['name', 'bytes', 'writes'] });
     /**
@@ -336,7 +337,7 @@ test('the writers table reads back as names, heaviest first', async()=>{
 });
 
 test('a build whose memory layer publishes nothing has no writers rather than a throw', async()=>{
-    const api = await logModule.create({ now: ()=>0, wallClock: ()=>0 });
+    const api = await logModule.create({ run: testRun, now: ()=>0, wallClock: ()=>0 });
     assert.deepEqual(createLogReader({ memory: api.memory() }).writers(), []);
     await logModule.dispose();
 });

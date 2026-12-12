@@ -16,6 +16,7 @@ import { PAGE_YIELD_MS } from '../app.js';
 import { createEvents } from '../events.js';
 import { createJournal, Level } from '../layers/log/internal/journal.js';
 import { createMetrics } from '../layers/log/internal/metrics.js';
+import { testRun } from '../layers/log/testing.fixture.js';
 import {
     createProfiler, FRAME_COLUMNS, PHASE_COLUMNS, PHASE_ROWS,
 } from '../layers/log/internal/profiler.js';
@@ -92,7 +93,7 @@ function fakeApp({ capacity = 4096 } = {}){
     // `emit()` fired, and that is `events.js`'s contract to keep, not this
     // fake's to reimplement.
     const events = createEvents();
-    const journal = createJournal({ now: ()=>0, capacity });
+    const journal = createJournal({ run: testRun, now: ()=>0, capacity });
     const registry = createMetrics();
     const own = registry.counters('log', ['rejected']);
     const profiler = createProfiler({
@@ -804,7 +805,8 @@ test('the page reads the journal, the frames and the phases through the keeper',
         { written: 2, capacity: 4096, lost: 0, rejected: 0 });
     const journal = remote.log.memory()?.journal;
     assert.ok(journal?.records.buffer instanceof SharedArrayBuffer
-        && journal.dictionary instanceof SharedArrayBuffer, 'the journal is shared memory');
+        && journal.dictionary.memory instanceof WebAssembly.Memory,
+    'the journal lies in the run\'s memory, which crossed as it is');
 
     assert.equal(remote.traffic().request, crossed,
         'not one of those reads was a message to the engine');
@@ -866,7 +868,7 @@ test('a rebuilt process hands the keeper the next block', async()=>{
     const { remote, worker, keeper } = await connect();
     // A second machine's journal, as the engine publishes it after a swap: a
     // fresh block whose sequences continue the one the parent left behind.
-    const child = createJournal({ now: ()=>0, capacity: 64, sequenceBase: 5 });
+    const child = createJournal({ run: testRun, now: ()=>0, capacity: 64, sequenceBase: 5 });
     child.write(Level.INFO, 'child', 'after the swap');
     worker.onmessage?.({ data: { type: 'log-memory',
         memory: { journal: child.memory() }, sequenceBase: 5 } });

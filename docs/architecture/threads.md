@@ -71,8 +71,10 @@ flowchart LR
 
 - **What the host's threads share** - an executor's state words and the process's bell, the
   routines no slice ends inside, a translation thread's busy cell, the run's window cells, the count
-  a translator raises as it posts - lies in the run's memory (`system/placed-words.js`, Cellar's
-  `place`): under its one budget and report, no buffer of its own. What crosses is the place.
+  a translator raises as it posts, a log journal's records and dictionary - lies in the run's memory
+  (`system/placed-words.js`, Cellar's `place`): under its one budget and report, no buffer of its
+  own. What crosses is the place. A journal is the run's and its maker never gives it back: every
+  process of a thread writes into the first one's, and its places go with the thread's hold on the run.
 - **Page ⇄ engine.** As the run's memory is made, the engine places a Cellar link in it and hands
   the page its end, once (`host/page-link.js`). Every request but `start` and `run`, input,
   visibility, and what the engine tells the page (`frame` and the events it subscribed to) go on

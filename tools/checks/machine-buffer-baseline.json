@@ -61,26 +61,10 @@
     "reason": "the scheduler's page table (a gigabyte of pages by default) and counters: task 6"
    }
   },
-  "modules/core/src/layers/log/internal/journal.js": {
-   "createJournalMemory()": {
-    "count": 1,
-    "reason": "a log journal's records and dictionary (through shared-journal): task 6"
-   }
-  },
   "modules/core/src/layers/log/internal/metrics.js": {
    "createTableMemory()": {
     "count": 1,
     "reason": "a layer's published metrics table: task 6"
-   }
-  },
-  "modules/core/src/layers/log/internal/shared-journal.js": {
-   "createJournalMemory()": {
-    "count": 1,
-    "reason": "journal records, bytes 1 MiB by default: task 6"
-   },
-   "ownedBuffer()": {
-    "count": 1,
-    "reason": "journal dictionary, 512 KiB by default: task 6"
    }
   }
  }

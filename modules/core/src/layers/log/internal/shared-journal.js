@@ -27,10 +27,13 @@
  * the template inline when the dictionary had no room for it, then its
  * arguments, each a number or a string. The dictionary is published by
  * `Atomics.store` of its count, after its bytes.
+ *
+ * Both parts lie in the run's memory (`run.place`), under its one budget and
+ * report; what crosses to a reader is their places.
  */
 
-import { createJournalMemory as createRecords, openJournal } from '@bottlify/cellar';
-import { noteBuffer, ownedBuffer } from '../../../system/buffers.js';
+import { createJournalMemory as createRecords, journalBytes, openJournal } from '@bottlify/cellar';
+import { placeWords, wordsAt } from '../../../system/placed-words.js';
 
 /** Dictionary control words, at the start of its buffer. */
 const DICT_COUNT = 0;
@@ -50,10 +53,11 @@ const STRING_UNITS = 1024;
 const RECORD_HEADER = 16;
 
 /**
- * What a journal's memory is handed over as: its records and its dictionary.
+ * What a journal's memory is handed over as: its records and its dictionary,
+ * each a place of the run's memory.
  *
  * @typedef {{ records: import('@bottlify/cellar').JournalMemory,
- *     dictionary: ArrayBufferLike }} JournalBuffers
+ *     dictionary: import('../../../system/placed-words.js').PlacedWords }} JournalBuffers
  */
 
 /**
@@ -85,12 +89,13 @@ const RECORD_HEADER = 16;
  */
 export function openJournalMemory(buffer){
     const journal = openJournal(buffer.records);
-    const dictBytes = buffer.dictionary.byteLength - DICT_CONTROL_BYTES;
+    const words = wordsAt(buffer.dictionary);
+    const dictBytes = words.byteLength - DICT_CONTROL_BYTES;
     return {
         buffer,
         journal,
-        dictControl: new Int32Array(buffer.dictionary, 0, DICT_CONTROL_BYTES / 4),
-        dictView: new DataView(buffer.dictionary, DICT_CONTROL_BYTES),
+        dictControl: words.subarray(0, DICT_CONTROL_BYTES / 4),
+        dictView: new DataView(words.buffer, words.byteOffset + DICT_CONTROL_BYTES, dictBytes),
         records: journal.records,
         ringBytes: journal.maxRecord + 8,
         dictBytes,
@@ -99,6 +104,12 @@ export function openJournalMemory(buffer){
 }
 
 /**
+ * A journal placed in the run's memory. Its maker never gives it back: the
+ * journal is the run's (every process of the run writes into the first one's),
+ * so its places go with the thread's hold on the run.
+ *
+ * @param {{ memory: WebAssembly.Memory | SharedArrayBuffer,
+ *     place: (bytes: number) => number }} run
  * @param {Object} [options]
  * @param {number} [options.records]      Records the index remembers.
  * @param {number} [options.bytes]        Bytes of records, a power of two.
@@ -109,16 +120,17 @@ export function openJournalMemory(buffer){
  *        it replaced resumes here rather than at zero.
  * @returns {JournalViews}
  */
-export function createJournalMemory(options = {}){
-    const records = createRecords({
+export function placeJournalMemory(run, options = {}){
+    const shape = {
         records: Math.max(1, Math.floor(options.records ?? 4096)),
         bytes: Math.max(4096, options.bytes ?? 1024 * 1024),
         first: (options.sequenceBase ?? 0) >>> 0,
-    });
+    };
+    const records = createRecords({ ...shape, memory: run.memory,
+        at: run.place(journalBytes(shape)) });
+    // A place starts as zeros: a dictionary with no words and nothing refused.
     const dictBytes = align(Math.max(256, options.dictionary ?? 512 * 1024), 8);
-    noteBuffer({ layer: 'log', purpose: 'journal records' }, records.buffer);
-    const dictionary = /** @type {SharedArrayBuffer} */ (ownedBuffer({ layer: 'log',
-        purpose: 'journal dictionary' }, DICT_CONTROL_BYTES + dictBytes, { shared: true }));
+    const dictionary = placeWords(run, (DICT_CONTROL_BYTES + dictBytes) / 4);
     return openJournalMemory({ records, dictionary });
 }
 

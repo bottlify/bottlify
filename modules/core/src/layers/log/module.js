@@ -23,7 +23,8 @@ import { createMetrics } from './internal/metrics.js';
  * because the engine has its own notion of time and a test needs a clock it can
  * step by hand; the sinks are injected because where a line ends up -- a
  * console, a collector, a transport out of the worker -- is the decision of
- * whoever assembles the engine, not of the thing being logged.
+ * whoever assembles the engine, not of the thing being logged. The run's memory
+ * (`run`) is given too: the journal lies there, the run's for as long as it runs.
  *
  * Nothing the engine writes here is read back through the engine. The journal,
  * the frames, the phase rows and every layer's counters live in memory that
@@ -137,7 +138,13 @@ export function createLogModule(){
             // run has one journal, one clock and one order of records whatever
             // it starts. Its sinks are its maker's and are not added again.
             const shared = config?.journal ?? null;
+            if (!shared && !config?.run)
+            {
+                throw new Error('log: the journal lies in the run\'s memory, and none was given'
+                    + ' (`run`)');
+            }
             const journal = shared ?? createJournal({
+                run: config.run,
                 now,
                 capacity: config?.capacity,
                 bytes: config?.bytes,

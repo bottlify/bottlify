@@ -15,12 +15,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
 import {
-    createJournalCursor, createJournalMemory, createJournalWriter, INLINE_TEMPLATE,
+    createJournalCursor, createJournalWriter, INLINE_TEMPLATE, placeJournalMemory,
 } from './shared-journal.js';
+import { inRun, testRun } from '../testing.fixture.js';
 import { threadCpuMs } from '../../../../../../tools/fixtures/cpu-time.mjs';
 
 const open = (/** @type {any} */ options = {})=>{
-    const memory = createJournalMemory(options);
+    const memory = placeJournalMemory(testRun, options);
     return { memory, writer: createJournalWriter(memory), cursor: createJournalCursor(memory) };
 };
 
@@ -50,8 +51,20 @@ test('the memory is laid out from what it was made with', ()=>{
     assert.equal(memory.records, 8);
     assert.equal(memory.ringBytes, 8192);
     assert.equal(memory.dictBytes, 1024);
-    assert.ok(memory.buffer.records.buffer instanceof SharedArrayBuffer, 'records shared');
-    assert.ok(memory.buffer.dictionary instanceof SharedArrayBuffer, 'dictionary shared');
+});
+
+test('the records and the dictionary lie in the run\'s memory', ()=>{
+    const { memory, writer, cursor } = open({ records: 8, bytes: 8192, dictionary: 1024 });
+    const { records } = memory.buffer;
+    assert.ok(inRun(records.buffer, records.at ?? 0), 'the records are a place of the run');
+    assert.ok(inRun(memory.dictView.buffer, memory.dictView.byteOffset),
+        'and so is the dictionary');
+    assert.ok(inRun(memory.dictControl.buffer, memory.dictControl.byteOffset));
+    writer.write(1, 3, writer.intern('loader'), 'loaded {0}', 1, 'a.dll',
+        undefined, undefined, undefined);
+    const record = cursor.read(0);
+    assert.equal(cursor.word(/** @type {any} */ (record).topic), 'loader');
+    assert.deepEqual(record?.args, ['a.dll']);
 });
 
 test('a template the dictionary cannot hold travels inline and still reads', ()=>{
@@ -91,8 +104,8 @@ test('bytes written over while the index still points at them are refused too', 
 });
 
 test('the writer never waits for a reader and never grows', ()=>{
-    const { memory, writer, cursor } = open({ records: 16, bytes: 4096 });
-    const size = ()=>memory.buffer.records.buffer.byteLength + memory.buffer.dictionary.byteLength;
+    const { writer, cursor } = open({ records: 16, bytes: 4096 });
+    const size = ()=>testRun.memory.buffer.byteLength;
     const before = size();
     // A record's cost in this thread's processor time, which other processes
     // on the machine do not stretch as they stretch its wall time.

@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createLogModule, logModule } from './module.js';
+import { inRun, testRun } from './testing.fixture.js';
 
 /** @param {any} [config] */
 async function open(config){
@@ -15,7 +16,7 @@ async function open(config){
     // stamped with guest time and a phase is measured against the host's, and
     // a test that could only move one of them could not check the other at all.
     const api = await logModule.create(
-        { now: ()=>time, wallClock: ()=>time, ...config });
+        { run: testRun, now: ()=>time, wallClock: ()=>time, ...config });
     return { api, at: (/** @type {number} */ to)=>{ time = to; return api; } };
 }
 
@@ -47,8 +48,17 @@ test('configuration is data: levels by name, categories, sinks', async()=>{
     await logModule.dispose();
 });
 
+test('the journal lies in the run\'s memory, and a log given none and no journal is an error',
+    async()=>{
+        const api = await createLogModule().create({ run: testRun, now: ()=>0 });
+        const { records, dictionary } = api.memory().journal;
+        assert.ok(inRun(records.buffer, records.at ?? 0), 'the records are a place of the run');
+        assert.equal(dictionary.memory, testRun.memory, 'and so is the dictionary');
+        await assert.rejects(()=>createLogModule().create({ now: ()=>0 }), /run's memory/);
+    });
+
 test('a build with no clock says so instead of reporting plausible zeroes', async()=>{
-    await logModule.create({});
+    await logModule.create({ run: testRun });
 
     const diagnostics = logModule.diagnostics();
     assert.equal(diagnostics.status, 'ready');
@@ -86,7 +96,7 @@ test('a phase is measured against the host clock, not the guest\'s', async()=>{
     // time went had no answer.
     let guest = 0;
     let wall = 0;
-    const api = await logModule.create({ now: ()=>guest, wallClock: ()=>wall });
+    const api = await logModule.create({ run: testRun, now: ()=>guest, wallClock: ()=>wall });
 
     api.beginFrame();
     api.begin('run', api.PhaseKind.GUEST);
@@ -107,7 +117,7 @@ test('with no clock given, phases are measured to better than a millisecond', as
     // rather than a measurement, and worst on the short phases that need it
     // most. Every environment this runs in has `performance.now`, so it is what
     // a build that configures nothing gets.
-    const api = await logModule.create({ now: ()=>0 });
+    const api = await logModule.create({ run: testRun, now: ()=>0 });
 
     api.begin('spin', api.PhaseKind.HOST);
     // Long enough to be measurable, far shorter than the tick `Date.now` moves
@@ -198,7 +208,8 @@ test('a process given the run\'s profiler measures into it: one frame record, fr
     // own: the run's frames read none, and each process's clock began at its
     // own start. The output is the machine's, and so is what measures it.
     let wall = 0;
-    const first = await createLogModule().create({ now: ()=>wall, wallClock: ()=>wall });
+    const first = await createLogModule().create({ run: testRun, now: ()=>wall,
+        wallClock: ()=>wall });
     const second = await createLogModule().create({ now: ()=>wall, wallClock: ()=>wall,
         journal: first.journal(), profiler: first.profiler() });
     assert.equal(second.profiler(), first.profiler(), 'the run\'s, not a second one');

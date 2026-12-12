@@ -26,7 +26,7 @@ import { D3DLOCK, D3DPT, D3DTA, D3DTOP, D3DTSS } from './d3d8/constants.js';
 import { IID_IDirectDraw } from './seam/iids.js';
 import { testCache, testScratch } from '../cache/testing.fixture.js';
 import { graphicsWin32 } from './win32.fixture.js';
-import { testLog } from '../log/testing.fixture.js';
+import { testLog, testRun } from '../log/testing.fixture.js';
 import { withPointers } from '../memory/pointers.fixture.js';
 
 /** A host that hands over only what the module declares it requires. */
@@ -81,7 +81,7 @@ test('the layer publishes the figures a live view reads into the log, not on req
     // layer copies them into the log's tables as a frame closes, and a device
     // that keeps none is said as not measured rather than as zero draws.
     const logModule = createLogModule();
-    const log = await logModule.create({ now: ()=>0 });
+    const log = await logModule.create({ run: testRun, now: ()=>0 });
     const host = await hostWith(fakeMemory());
     const apis = { log };
     const given = host.requireApi;
