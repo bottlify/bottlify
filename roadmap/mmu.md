@@ -229,8 +229,8 @@ frame that says otherwise.
 Cooperative, per address space; 0 instructions on an access.
 
 **Freeing done (2026-12-03) without a barrier:** a frame taken from the table goes back to the
-arena only once every other executor that was inside a slice has ended it (`cpu/internal/
-quiet.js`; each executor's `epoch` word, odd inside a slice): a region running on keeps
+arena only once every other executor that was inside a slice has ended it (Cellar's quiet,
+`openQuiet`, a section each thread enters and leaves around a slice): a region running on keeps
 writing the frame it loaded, which nobody has been given yet, and no one waits. Moving a frame
 and paging it out (step 8) still need the barrier below, as a write after the copy would be
 lost. Not yet: the deterministic test of 5 (a hook that stops an executor at a point).
@@ -394,7 +394,7 @@ Where it lives (the owner, 2026-12-03): virtual memory over one shared buffer is
 alone, so its generic part goes to Cellar, once it has settled here. Built first in this tree as one
 module importing nothing from core: the frame table's format (`delta | SEAM | CHECK`, `mapFrame`,
 `markSeams`, the null frame), the RAM's frame account (Cellar's `openPages`, once `cpu/internal/frames.js`), quiescence
-(`cpu/internal/quiet.js`), the page file (64 KiB slots in OPFS laid out at the bottle's start,
+(now Cellar's `openQuiet`), the page file (64 KiB slots in OPFS laid out at the bottle's start,
 `evict`/`restore` with a generation, a frame pinned during its I/O), one eviction across everything
 Cellar holds under the machine's budget, and commit charged apart from residency. Once it passes
 the games it moves to Cellar whole, with its tests, under a generic API (a body in a given place of

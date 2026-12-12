@@ -25,8 +25,7 @@ test('a state page where the host puts it: every state field from it, the tables
     const layout = /** @type {Record<string, any>} */ (ownLayout({ ramSize, ramBase: 0,
         processors: 2, stateAt }));
     assert.equal(layout.regs, stateAt);
-    for (const field of ['eip', 'eflags', 'x87', 'xmm', 'nanFirst', 'interrupt', 'lockWord',
-        'epoch'])
+    for (const field of ['eip', 'eflags', 'x87', 'xmm', 'nanFirst', 'interrupt', 'lockWord'])
     {
         assert.equal(layout[field] - stateAt, low[field] - LOW_STATE, field);
     }

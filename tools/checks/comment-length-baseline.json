@@ -70,7 +70,6 @@
  "modules/core/src/layers/cpu/internal/faults.js": 3,
  "modules/core/src/layers/cpu/internal/fpu-image.js": 1,
  "modules/core/src/layers/cpu/internal/gc-nudge.js": 3,
- "modules/core/src/layers/cpu/internal/quiet.js": 1,
  "modules/core/src/layers/cpu/internal/record-frame.js": 1,
  "modules/core/src/layers/cpu/internal/samples.js": 3,
  "modules/core/src/layers/cpu/internal/store-link.js": 3,

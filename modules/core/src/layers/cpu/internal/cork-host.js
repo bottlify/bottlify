@@ -35,7 +35,6 @@ import { exceptionName, hostFault } from './faults.js';
 import { releasedCode, runsJavaScriptCore } from './gc-nudge.js';
 import { captureBlockContext, restoreBlockContext } from './context.js';
 import { createPorts } from './ports.js';
-import { createQuiet } from './quiet.js';
 import { openTsc } from './tsc.js';
 import { markGuest, ownedMemory } from '../../../system/buffers.js';
 import { bodiesFile, laidSource, readMapped, writeMapped } from '../../../system/laid-image.js';
@@ -798,23 +797,6 @@ export function createCorkHost(config){
             : (firstPages + (index - 1) * executorPages) * 65536);
     const stateBase = executorBase(executor);
     const layout = executor === 0 ? own : executorLayout(own, stateBase, executor);
-    /**
-     * Each executor's epoch word, odd inside a slice (`quiet.js`): work that waits
-     * until no other executor holds a frame's delta it loaded before (`afterQuiet`).
-     */
-    const epochWordOf = (/** @type {number} */ index)=>/** @type {number} */ (
-        executorLayout(own, executorBase(index), index).epoch) >>> 2;
-    const quiet = createQuiet(index=>Atomics.load(wholeWords, epochWordOf(index)),
-        layout.epoch === undefined ? []
-            : Array.from({ length: executors }, (_, index)=>index)
-                .filter(index=>index !== executor));
-    /** Counts this executor's epoch on: a slice begins or ends. */
-    const nextEpoch = ()=>{
-        if (layout.epoch !== undefined)
-        {
-            Atomics.add(wholeWords, layout.epoch >>> 2, 1);
-        }
-    };
     const wasmArea = layout.tables + tables + profileSize;
     // Past every executor's pages, the record they keep together of who holds
     // code where and which stores reached it (`shared-code.js`).
@@ -3047,10 +3029,8 @@ export function createCorkHost(config){
      * @returns {number}
      */
     const runSlice = (/** @type {number} */ maxInstructions)=>{
-        quiet.settle();
         // Between slices this thread holds no frame's delta: what waited on it is done.
         frames?.settle();
-        nextEpoch();
         section?.enter();
         try
         {
@@ -3059,7 +3039,6 @@ export function createCorkHost(config){
         finally
         {
             section?.leave();
-            nextEpoch();
         }
     };
     /** @param {number} maxInstructions */

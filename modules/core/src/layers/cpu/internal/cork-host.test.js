@@ -1035,7 +1035,7 @@ test('an executor reads frames another one was given past the end its stale buff
     assert.deepEqual([...second.readPhysical(last, 1)], [0x5a]);
 });
 
-// Translated code keeps a frame's delta in a local while its region runs (`quiet.js`): a
+// Translated code keeps a frame's delta in a local while its region runs (Cellar's quiet): a
 // frame taken from the table is not given again while another executor is inside the
 // slice it was in when the frame was taken, so its stores land in a frame nobody holds.
 test('a frame given back is not given again before the other executors leave their slices',
