@@ -91,7 +91,6 @@ function fixture(){
     const bytes = new Uint8Array(0x800000);
     const view = new DataView(bytes.buffer);
     let ms = 1000;
-    let nextAddress = 0x40000;
     /** @type {Map<number, { object: any, methods: any[] }>} */
     const byPointer = new Map();
     let nextPointer = 0x10000;
@@ -119,11 +118,6 @@ function fixture(){
             // every test here is about. Without one there is nothing to hear
             // and nothing to read out for.
             drained: true,
-            allocate: (/** @type {number} */ size)=>{
-                const address = nextAddress;
-                nextAddress += (size + 0xfff) & ~0xfff;
-                return address;
-            },
             /** @param {any} object @param {string} id */
             publishInterface(object, id){
                 const record = object.interfaceFor(id);
@@ -842,6 +836,35 @@ test('a program that writes the primary buffer itself is heard from it', async()
         f.api.pump();
         assert.equal(playingVoices(f).includes(held.bytes), heard, `level ${level}`);
     }
+});
+
+test('the MP3 codec takes its guest memory from the process\'s heap', async()=>{
+    /** @type {any} */
+    const win32 = testWin32();
+    const heap = win32.heap();
+    const allocate = heap.allocate;
+    /** @type {number[]} */
+    const given = [];
+    heap.allocate = (/** @type {number} */ bytes)=>{
+        const at = allocate(bytes);
+        given.push(at);
+        return at;
+    };
+    /** @type {any} */
+    let codec = null;
+    win32.installAcmCodec = (/** @type {any} */ made)=>{
+        codec = made;
+    };
+    const f = fixture();
+    const cache = (await testCache(ONE_TABLE)).api;
+    await audioModule.create({ ...f.config }, {
+        requireApi: (/** @type {string} */ name)=>({
+            bridge: { callGuest: async()=>0 }, win32, cache, memory: f.memory,
+        })[name],
+        provide: ()=>{},
+    });
+    codec.open({ tag: 0x55, rate: 44100, channels: 2, bits: 0, averageBytes: 16000 });
+    assert.equal(given.length, 1, 'its state in the program\'s heap');
 });
 
 test('a win32 refusing its class registry or the MP3 codec is a failure', async()=>{

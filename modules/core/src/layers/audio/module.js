@@ -27,9 +27,7 @@ const DSSCL_WRITEPRIMARY = 4;
  *
  * - **Guest memory to put samples in.** A program locks a buffer and is handed
  *   a pointer it writes through, so the bytes have to be somewhere it can
- *   address. The allocator belongs to whoever assembled the process; the
- *   default here hands out distinct, page-aligned addresses and never touches
- *   them, so the model is testable with no guest at all.
+ *   address: the process's heap (`win32.heap()`), the program's own.
  * - **The guest's clock.** Cursors advance against time, and the wave-out path
  *   already advances against `kernel.clock`. Two clocks would disagree the
  *   moment a program used both APIs, which is the ordinary case: a game plays
@@ -126,15 +124,12 @@ export function createAudioModule(){
             let fedRanges = 0;
             let openTracks = 0;
 
-            let nextAddress = 0x50000000;
-            /** @type {(bytes: number, alignment?: number) => number} */
-            const allocate = config?.allocate ?? ((bytes, alignment = 0x1000)=>{
-                const address = Math.ceil(nextAddress / alignment) * alignment;
-                nextAddress = address + ((bytes + 0xfff) & ~0xfff);
-                return address;
-            });
-            /** @type {(address: number) => void} */
-            const free = config?.free ?? (()=>{});
+            // Guest memory a sound buffer or a codec's state lives in: the process's
+            // heap, win32's, where the program's own allocations are.
+            /** @param {number} bytes */
+            const allocate = bytes=>win32.heap().allocate(bytes);
+            /** @param {number} address */
+            const free = address=>win32.heap().free(address);
             /** @param {string} api */
             const loss = api=>(/** @type {string} */ text)=>config?.divergence?.(api, text, 'loss');
 
@@ -293,8 +288,8 @@ export function createAudioModule(){
                 // performance asked to play it has to look there.
                 objectAt: (/** @type {number} */ pointer)=>
                     bridge.interfaceObject(pointer),
-                allocate: config?.allocate,
-                free: config?.free,
+                allocate,
+                free,
                 // DirectMusic's notification message is the event the
                 // performance sets when a segment reaches a point a
                 // program asked about; it is signalled from the audio

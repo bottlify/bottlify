@@ -344,11 +344,6 @@ export async function layerConfig(deps){
             // it took from somewhere else; two clocks make it disagree with
             // itself about whether it is behind.
             now: ()=>core().api('kernel').clock.virtualTime(),
-            allocate: (/** @type {number} */ bytes)=>core().api('win32').heap().allocate(bytes),
-            // A guest buffer a handler fills on the program's behalf -- a
-            // segment's bytes read out of its stream -- goes back to the same
-            // heap it came from.
-            free: (/** @type {number} */ address)=>core().api('win32').heap().free(address),
             // Whether anything is reading the other end of the ring. Told from
             // outside because only the assembling caller knows whether it
             // opened a device, and it decides whether a program's play cursor

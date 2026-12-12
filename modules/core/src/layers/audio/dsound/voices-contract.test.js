@@ -105,6 +105,15 @@ async function machine(){
     const view = new DataView(bytes.buffer);
     let ms = 1000;
     let nextAddress = 0x10000;
+    /** The process's heap, page-aligned addresses from 0x10000. */
+    const heap = {
+        allocate: (/** @type {number} */ size)=>{
+            const address = nextAddress;
+            nextAddress += (size + 0xfff) & ~0xfff;
+            return address;
+        },
+        free: ()=>{},
+    };
     const memory = withPointers({
         /** @param {number} address @param {number} length */
         readBytes: (address, length)=>bytes.subarray(address, address + length),
@@ -149,11 +158,6 @@ async function machine(){
         now: ()=>ms,
         sampleRate: DEVICE_RATE,
         drained: true,
-        allocate: (/** @type {number} */ size)=>{
-            const address = nextAddress;
-            nextAddress += (size + 0xfff) & ~0xfff;
-            return address;
-        },
         publishInterface: publish,
     }, {
         requireApi: (/** @type {string} */ name)=>{
@@ -161,7 +165,8 @@ async function machine(){
             {
                 return { callGuest: async()=>0 };
             }
-            return name === 'win32' ? testWin32() : name === 'cache' ? cache : memory;
+            return name === 'win32' ? testWin32({ heap: ()=>heap })
+                : name === 'cache' ? cache : memory;
         },
         provide: ()=>{},
     });

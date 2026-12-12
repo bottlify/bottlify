@@ -8,11 +8,22 @@ import { createComRegistry } from '../win32/ole32/objects.js';
 
 /**
  * What the sound layer takes of win32, for a test that builds it alone: a
- * real class registry, and a codec manager that takes the codec.
+ * real class registry, a codec manager that takes the codec, and a process
+ * heap handing out page-aligned addresses from 0x40000, never touched.
  *
  * @param {Record<string, any>} [over]
  */
 export const testWin32 = (over = {})=>{
     const com = createComRegistry();
-    return { com: ()=>com, installAcmCodec: ()=>{}, ...over };
+    let next = 0x40000;
+    const heap = {
+        /** @param {number} bytes */
+        allocate: bytes=>{
+            const address = next;
+            next += (bytes + 0xfff) & ~0xfff;
+            return address;
+        },
+        free: ()=>{},
+    };
+    return { com: ()=>com, installAcmCodec: ()=>{}, heap: ()=>heap, ...over };
 };
