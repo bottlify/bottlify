@@ -42,12 +42,6 @@
     "count": 1,
     "reason": "the one staging buffer a GPU queue is handed bytes of shared memory through (it takes no view of shared or resizable memory): the former new ArrayBuffer, named"
    }
-  },
-  "modules/core/src/layers/kernel/internal/threads.js": {
-   "createTableMemory()": {
-    "count": 2,
-    "reason": "the scheduler's page table (a gigabyte of pages by default) and counters: task 6"
-   }
   }
  }
 }

@@ -18,10 +18,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createScheduler } from './threads.js';
 import { createSwitcher } from './switch.js';
 import { createSyncObjects } from './sync.js';
-import { oneExecutorCpu } from './cpu.fixture.js';
+import { oneExecutorCpu, scheduled } from './cpu.fixture.js';
 
 /**
  * A scheduler on a clock the test moves, with a cpu that runs no
@@ -40,7 +39,7 @@ function harness(){
         eip: ()=>0,
     };
     const switcher = createSwitcher({ cpu });
-    const sched = createScheduler({
+    const sched = scheduled({
         cpu,
         switcher,
         quantum: 1000,

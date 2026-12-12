@@ -14,7 +14,7 @@ import { createTableMemory, openTable } from '@bottlify/cellar';
 import { createSwitcher } from './switch.js';
 import { createSyncObjects } from './sync.js';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
-import { oneExecutorCpu } from './cpu.fixture.js';
+import { oneExecutorCpu, scheduled, schedulerTables } from './cpu.fixture.js';
 
 /**
  * A cpu whose slices retire a fixed number of instructions, so scheduling can
@@ -42,7 +42,7 @@ function fakeCpu(perSlice = 1000){
 function scheduler(perSlice){
     const cpu = fakeCpu(perSlice);
     const switcher = createSwitcher({ cpu });
-    return { cpu, sched: createScheduler({ cpu, switcher, quantum: 5000 }) };
+    return { cpu, sched: scheduled({ cpu, switcher, quantum: 5000 }) };
 }
 
 test('a call into the host is timed only while the process has other executors', ()=>{
@@ -55,7 +55,7 @@ test('a call into the host is timed only while the process has other executors',
     const hooks = [];
     const cpu = { ...fakeCpu(), executors: ()=>executors,
         trapTimed: (/** @type {((ms: number) => void) | null} */ hook)=>hooks.push(hook) };
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
     sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
     sched.runOnce();
     sched.runOnce();
@@ -92,7 +92,7 @@ test('a slice that calls the host in a loop moves the guest clock as it goes', (
             }
             return max;
         } };
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
         refreshClock: ()=>refreshed++ });
     sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
     sched.runOnce();
@@ -106,7 +106,7 @@ test('another executor\'s thread calling the host in a loop moves the guest cloc
     // moved only between turns stood still for the thread's whole slice.
     const { cpu } = twoExecutors();
     let refreshed = 0;
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
         refreshClock: ()=>refreshed++ });
     sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
     sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'worker' });
@@ -169,7 +169,7 @@ test('a slice that runs out inside an unbroken routine runs on to its end, on th
             return Math.min(max, 1000);
         },
     };
-    const sched = createScheduler({ cpu: run, switcher: createSwitcher({ cpu: run }),
+    const sched = scheduled({ cpu: run, switcher: createSwitcher({ cpu: run }),
         quantum: 5000 });
     sched.atomicCode(0x9000, 0x10);
     sched.atomicCode(0x5000, 0x40);
@@ -218,7 +218,7 @@ test('a resumed thread reports what it waited for and what it was answered', ()=
     const cpu = { ...fakeCpu(), resumeContextAt: ()=>{} };
     /** @type {any[]} */
     const resumed = [];
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
         onResume: (thread, reason, value)=>resumed.push([thread.name, reason, value]) });
     const a = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'a' });
     sched.block(a, 'any of event "#403c", event "#4040"');
@@ -234,7 +234,7 @@ test('what a parked call owes once its wait ends is done as the thread resumes, 
     const cpu = { ...fakeCpu(), resumeContextAt: ()=>{} };
     /** @type {number[]} */
     const resumes = [];
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
         onResume: (thread, reason, value)=>resumes.push(value) });
     const a = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'a' });
     let owed = 0;
@@ -309,7 +309,7 @@ test('the quantum bounds a turn', ()=>{
 test('a thread no other is ready beside gets a longer turn, until a deadline comes near', ()=>{
     let clock = 0;
     const cpu = fakeCpu(1_000_000);
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
         soloQuantum: 40_000, now: ()=>clock });
     const a = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'a' });
     const b = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'b' });
@@ -346,7 +346,7 @@ test('among ready threads a turn lasts turnMs at the executor\'s rate: no less t
         wall += max / perMs;
         return max;
     };
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
         soloQuantum: 1_000_000, turnMs: 0.25, wall: ()=>wall, now: ()=>clock });
     sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'a' });
     const b = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'b' });
@@ -387,7 +387,7 @@ test('a thread woken during a turn that runs past a quantum ends it, as a woken 
         let waiting = null;
         const cpu = fakeCpu(Infinity);
         /** @type {any} */
-        const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
+        const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
             soloQuantum: 1_000_000, turnMs, wall: ()=>wall });
         cpu.runSlice = max=>{
             wall += max / 3_000_000;
@@ -422,7 +422,7 @@ test('a thread parked on a host call is not a candidate for a turn', ()=>{
     // and every timed wait in the guest expired in host time instead.
     const cpu = fakeCpu();
     let clock = 0;
-    const sched = createScheduler({
+    const sched = scheduled({
         cpu,
         switcher: createSwitcher({ cpu }),
         now: ()=>clock,
@@ -459,7 +459,7 @@ test('a thread a timed wait wakes, pinned to an executor still opening, is waite
             return index === 1;
         } };
     let clock = 0;
-    const sched = createScheduler({
+    const sched = scheduled({
         cpu,
         switcher: createSwitcher({ cpu }),
         now: ()=>clock,
@@ -503,7 +503,7 @@ test('a slice the engine ran past is counted, not assumed away', ()=>{
     };
     // Alone, the thread is given a solo turn: here the same bound, the overrun
     // counted against what was asked.
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000,
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000,
         soloQuantum: 1000 });
     sched.create({ entry: 0x1000, stackTop: 0x2000, tebAddress: 0, name: 'main' });
 
@@ -534,7 +534,7 @@ test('the slices that held the machine longest are named, with where they ran', 
         eip += 0x10;
         return 500;
     }, eip: ()=>eip };
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000,
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000,
         wall: ()=>tick });
     sched.create({ entry: 0x1000, stackTop: 0x2000, tebAddress: 0, name: 'main' });
     sched.runOnce();
@@ -555,7 +555,7 @@ test('the slices that held the machine longest are named, with where they ran', 
 
 test('the report says which thread the machine was spent on', ()=>{
     const cpu = { ...fakeCpu(), runSlice: ()=>100 };
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000 });
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000 });
     sched.create({ entry: 0x1000, stackTop: 0x2000, tebAddress: 0, name: 'main' });
     sched.create({ entry: 0x3000, stackTop: 0x4000, tebAddress: 0, name: 'worker' });
 
@@ -580,7 +580,7 @@ test('the report says how much of the last seconds each thread held the machine,
         tick += costs[turn++ % 2];
         return 100;
     } };
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000,
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000,
         wall: ()=>tick });
     sched.create({ entry: 0x1000, stackTop: 0x2000, tebAddress: 0, name: 'main' });
     sched.create({ entry: 0x3000, stackTop: 0x4000, tebAddress: 0, name: 'worker' });
@@ -608,7 +608,7 @@ test('the report says how much of the last seconds each thread held the machine,
 test('the report says where the guest ran, by page and weighted by the slice', ()=>{
     let at = 0x00401000;
     const cpu = { ...fakeCpu(), eip: ()=>at, runSlice: ()=>100 };
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000 });
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000 });
     sched.create({ entry: 0x1000, stackTop: 0x2000, tebAddress: 0, name: 'main' });
 
     sched.runOnce();
@@ -627,7 +627,7 @@ test('a deadline set later but sooner is the first to expire, and none expires e
     // leave it pointing past a deadline that is still pending.
     let clock = 0;
     const cpu = fakeCpu();
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000,
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000,
         now: ()=>clock });
     sched.create({ entry: 0x1000, stackTop: 0x2000, tebAddress: 0, name: 'main' });
     const late = sched.create({ entry: 0x3000, stackTop: 0x4000, tebAddress: 0, name: 'late' });
@@ -694,7 +694,7 @@ test('the highest-priority ready thread runs first, and equals keep their turns'
 test('a thread starved by a busier, higher one gets a turn within the bound', ()=>{
     let clock = 0;
     const cpu = fakeCpu();
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000,
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000,
         now: ()=>clock, starvation: 50 });
     const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
     const busy = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'busy' });
@@ -734,7 +734,7 @@ test('a thread that raises its priority mid-run is scheduled by it from the next
 test('the report says what priority each thread runs at and how often it was boosted', ()=>{
     let clock = 0;
     const cpu = fakeCpu();
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000,
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000,
         now: ()=>clock, starvation: 10 });
     sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
     const feeder = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'feeder' });
@@ -756,7 +756,7 @@ test('instructions are credited into a flat page array, and nothing is walked to
     let at = 0x00401000;
     const cpu = { ...fakeCpu(), eip: ()=>at, runSlice: ()=>100 };
     const pages = openTable(createTableMemory({ rows: 0x1000 + 1, columns: ['instructions'] }));
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000, pages });
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000, pages });
     sched.create({ entry: 0x1000, stackTop: 0x2000, tebAddress: 0, name: 'main' });
 
     sched.runOnce();
@@ -783,7 +783,7 @@ test('the counters and the thread table are published once a frame, not built on
     };
     const counters = openTable(createTableMemory({ rows: 1, columns: SCHEDULER_COUNTERS }));
     const threadTable = openTable(createTableMemory({ rows: 4, columns: THREAD_COLUMNS }));
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000,
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000,
         counters, threadTable, intern });
     const main = sched.create({ entry: 0x1000, stackTop: 0x2000, tebAddress: 0, name: 'main' });
     sched.create({ entry: 0x3000, stackTop: 0x4000, tebAddress: 0, name: 'worker' });
@@ -815,7 +815,7 @@ test('a slow slice is written into its table when it is recorded', ()=>{
     let tick = 0;
     const cpu = { ...fakeCpu(), runSlice: ()=>{ tick += cost; return 500; }, eip: ()=>0x4000 };
     const slowSliceTable = openTable(createTableMemory({ rows: 8, columns: SLOW_SLICE_COLUMNS }));
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000,
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000,
         wall: ()=>tick, slowSliceTable, intern: ()=>7 });
     sched.create({ entry: 0x1000, stackTop: 0x2000, tebAddress: 0, name: 'main' });
     sched.runOnce();
@@ -844,7 +844,7 @@ test('each publish names the thread the machine was spent on and where its heavi
         };
         const counters = openTable(createTableMemory({ rows: 1, columns: SCHEDULER_COUNTERS }));
         const column = (/** @type {string} */ name)=>counters.row(0)[name];
-        const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 100_000,
+        const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 100_000,
             counters, intern });
         sched.create({ entry: 0x1000, stackTop: 0x2000, tebAddress: 0, name: 'main' });
         sched.create({ entry: 0x3000, stackTop: 0x4000, tebAddress: 0, name: 'worker' });
@@ -879,7 +879,7 @@ test('a thread sent on with registers of its own gets them at the switch, once',
     const cpu = { ...fakeCpu(),
         /** @param {any} context @param {any} where */
         resumeContextAt: (context, where)=>resumes.push(where) };
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
     const a = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'a' });
     sched.block(a, 'catching');
     sched.wake(a);
@@ -904,7 +904,7 @@ test('a parked thread resumes on the resting stack it was parked with', ()=>{
     const cpu = { ...fakeCpu(),
         /** @param {any} context @param {any} where */
         resumeContextAt: (context, where)=>resumes.push(where) };
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
     const a = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'a' });
     sched.block(a, 'sleep');
     sched.wake(a);
@@ -981,7 +981,7 @@ test('the registers of the thread on this executor\'s processor are read off it,
     // since returned from - and walked a stack that was no longer there.
     let captures = 0;
     const cpu = { ...fakeCpu(), captureContext: ()=>({ captured: ++captures }) };
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
     const parked = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'parked' });
     cpu.runSlice = ()=>{
         parked.awaitingHost = true;
@@ -1003,7 +1003,7 @@ test('another executor\'s thread asking for the registers of the thread on this 
     const { cpu } = twoExecutors();
     let captures = 0;
     const counting = { ...cpu, captureContext: ()=>({ captured: ++captures }) };
-    const sched = createScheduler({ cpu: counting, switcher: createSwitcher({ cpu: counting }),
+    const sched = scheduled({ cpu: counting, switcher: createSwitcher({ cpu: counting }),
         quantum: 5000 });
     const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
     const worker = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'worker' });
@@ -1034,7 +1034,7 @@ test('the report says how long a short-period thread went without the processor'
     // machine's and not the mixer's.
     let clock = 0;
     const cpu = fakeCpu();
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000,
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000,
         now: ()=>clock, wall: ()=>clock });
     sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
     const mixer = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'mixer' });
@@ -1106,7 +1106,7 @@ test('a thread of higher priority woken by the running one takes the processor a
     /** @type {any} */
     let sched = null;
     const cpu = wakingCpu(()=>sched.wake(worker));
-    sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
+    sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
     const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
     worker = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'worker' });
     worker.priority = 2;
@@ -1128,7 +1128,7 @@ test('a thread woken at the same priority or lower waits for the slice to end', 
         /** @type {any} */
         let sched = null;
         const cpu = wakingCpu(()=>sched.wake(other));
-        sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
+        sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
         const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
         other = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'other' });
         other.priority = priority;
@@ -1145,7 +1145,7 @@ test('a thread woken at the same priority or lower waits for the slice to end', 
 
 test('a thread woken between slices ends no slice', ()=>{
     const cpu = wakingCpu(()=>{});
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
     sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
     const worker = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'worker' });
     worker.priority = 2;
@@ -1164,7 +1164,7 @@ test('a thread whose slice ended on a host call goes on once it is answered', ()
     // behind every other ready thread for a whole slice each, per call.
     const cpu = fakeCpu();
     let clock = 0;
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), now: ()=>clock,
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), now: ()=>clock,
         quantum: 5000 });
     const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
     sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'audio' });
@@ -1197,7 +1197,7 @@ test('a call answered by another process is a wait: its answer does not go on ah
     // child over and over held the processor through every answer, and the
     // thread its event woke waited the whole starvation bound each round.
     const cpu = fakeCpu();
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), now: ()=>0,
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), now: ()=>0,
         quantum: 5000 });
     const asker = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'asker' });
     sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'woken' });
@@ -1270,7 +1270,7 @@ test('a parked thread woken onto another executor has what its call owes done fi
         };
         /** @type {number[]} */
         const answers = [];
-        const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
+        const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
             onResume: (thread, reason, value)=>answers.push(value) });
         const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
         const worker = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'worker' });
@@ -1297,7 +1297,7 @@ test('a turn with nothing to run here leaves at once while a host call is still 
     // renderer waited for the graphics worker's answers a wait at a time.
     const { cpu, waits } = twoExecutors();
     let answering = false;
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
         hostAnswering: ()=>answering });
     const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
     const worker = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'worker' });
@@ -1323,7 +1323,7 @@ test('a thread ended while it runs on another executor runs there until its slic
     // slice ends it still runs, on the stack and the blocks it was given, so
     // neither may go to another thread before.
     const { cpu, told } = twoExecutors();
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
     const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
     const worker = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'worker' });
     assert.equal(sched.runOnce().ran, main);
@@ -1351,7 +1351,7 @@ test('a thread calling into the host often runs on the process\'s executor and n
     // the other executor, every call a round trip back.
     const two = ()=>{
         const { cpu, told } = twoExecutors();
-        const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
+        const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
         const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
         const sound = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'sound' });
         Object.assign(sound, { home: 0, priority: 15 });
@@ -1389,7 +1389,7 @@ test('a thread\'s calls into the host are counted over its instructions, not its
     const cpu = { ...fakeCpu(), beforeTrap: (/** @type {() => void} */ hook)=>{
         crossing = hook;
     } };
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
     const frames = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'frames' });
     /** @param {number} instructions @param {number} calls */
     const slice = (instructions, calls)=>{
@@ -1434,7 +1434,7 @@ test('a call of another executor\'s thread is counted once, and its ask inside a
     const { cpu } = twoExecutors();
     /** @type {(crossing?: boolean) => void} */
     let told = ()=>{};
-    const sched = createScheduler({
+    const sched = scheduled({
         cpu: { ...cpu, beforeTrap: (/** @type {(crossing?: boolean) => void} */ hook)=>{
             told = hook;
         } },
@@ -1489,7 +1489,7 @@ test('another executor\'s call the host answers later, answered inside a turn he
         const bell = cpu.executorBell();
         /** @type {(max: number) => number} */
         let slice = max=>max;
-        const sched = createScheduler({
+        const sched = scheduled({
             cpu: { ...cpu, stop: ()=>stops++, executorBell: ()=>({ ...bell, rung: ()=>rings }),
                 runSlice: (/** @type {number} */ max)=>slice(max),
                 beforeTrap: (/** @type {any} */ hook)=>{
@@ -1563,7 +1563,7 @@ test('another executor\'s ask inside an unbroken routine here is put off until t
         answered++;
         return null;
     };
-    const sched = createScheduler({ cpu: machine, switcher: createSwitcher({ cpu: machine }),
+    const sched = scheduled({ cpu: machine, switcher: createSwitcher({ cpu: machine }),
         quantum: 5000 });
     sched.atomicCode(0x5000, 0x40);
     const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
@@ -1604,7 +1604,7 @@ test('a thread pinned to the first processor has it played by another'
             return max;
         },
     };
-    const sched = createScheduler({ cpu: machine, switcher: createSwitcher({ cpu: machine }),
+    const sched = scheduled({ cpu: machine, switcher: createSwitcher({ cpu: machine }),
         quantum: 5000 });
     const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
     sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'sound' });
@@ -1622,7 +1622,7 @@ test('a thread pinned to the first processor has it played by another'
     assert.ok(here.includes('sound'), 'a thread with no mask still may');
 
     // With no thread pinned to the first processor, every executor plays its own.
-    const plain = createScheduler({ cpu: machine, switcher: createSwitcher({ cpu: machine }),
+    const plain = scheduled({ cpu: machine, switcher: createSwitcher({ cpu: machine }),
         quantum: 5000 });
     plain.create({ entry: 1, stackTop: 2, tebAddress: 0xc000, name: 'free' });
     plain.create({ entry: 1, stackTop: 2, tebAddress: 0xd000, name: 'other' });
@@ -1650,7 +1650,7 @@ test('a thread this executor keeps calling back from the other one stays here a 
         return { instructions: 1000, fault: null };
     };
     let clock = 0;
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
         wall: ()=>clock });
     const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
     const sound = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'sound' });
@@ -1692,7 +1692,7 @@ test('a thread that may run only here takes this executor\'s turn from one that 
     // the second (`freeTarget`): the main thread, pinned to it, may run only here.
     const { cpu } = twoExecutors();
     const [remote] = cpu.executors();
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
     const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
     const mixer = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'mixer' });
     const first = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xc000, name: 'first' });
@@ -1716,7 +1716,7 @@ test('a thread that may run only here, readied in the slice of one that may run 
     const { cpu } = twoExecutors();
     const [remote] = cpu.executors();
     let stops = 0;
-    const sched = createScheduler({
+    const sched = scheduled({
         cpu: { ...cpu,
             stop: ()=>{
                 stops++;
@@ -1751,7 +1751,7 @@ test('a thread whose mask names only processors whose executors cannot open runs
         // with the executor of one it named failed to open, the thread had
         // nowhere it could run, and the run stopped with no thread left.
         const { cpu } = twoExecutors();
-        const sched = createScheduler({ cpu: { ...cpu, wantExecutor: ()=>false,
+        const sched = scheduled({ cpu: { ...cpu, wantExecutor: ()=>false,
             wantExecutors: ()=>1 }, switcher: createSwitcher({ cpu }), quantum: 5000 });
         const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
         main.affinityMask = 1 << 2;
@@ -1759,7 +1759,7 @@ test('a thread whose mask names only processors whose executors cannot open runs
 
         // And with no other executor open at all.
         const alone = fakeCpu();
-        const single = createScheduler({
+        const single = scheduled({
             cpu: { ...alone, executors: ()=>[], wantExecutor: ()=>false, wantExecutors: ()=>0 },
             switcher: createSwitcher({ cpu: alone }), quantum: 5000 });
         const first = single.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
@@ -1784,7 +1784,7 @@ test('a thread called back after doing as much beside this executor as it did ke
             told.goOn = null;
             return { instructions: 5000, fault: null };
         };
-        const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
+        const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
             wall: ()=>0 });
         const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
         const render = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'render' });
@@ -1826,7 +1826,7 @@ test('a thread elsewhere that wakes none of this executor\'s is called back only
             return { instructions: 1000, fault: null };
         };
         let clock = 0;
-        const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
+        const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
             wall: ()=>clock });
         const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
         const loader = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'loader' });
@@ -1854,7 +1854,7 @@ test('no turn runs past the soonest deadline at the executor\'s rate: the wait d
         clock += max / 1000;
         return max;
     };
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
         soloQuantum: 40_000, wall: ()=>wall, now: ()=>clock });
     const a = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'a' });
     const timer = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'timer' });
@@ -1884,7 +1884,7 @@ test('a thread here whose deadline passes while another executor\'s thread keeps
         rings++;
         return 0;
     };
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
         now: ()=>clock, refreshClock: ()=>{
             clock += 0.5;
         } });
@@ -1920,7 +1920,7 @@ test('a stack pointer past its stack into memory no stack of its own holds stops
         let esp = 0x1ff000;
         const cpu = { ...fakeCpu(), readReg32: ()=>esp, eip: ()=>0x401234,
             raiseFault: (/** @type {any} */ fault)=>faults.push(fault) };
-        const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
+        const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
             regionAt: ()=>region });
         sched.create({ entry: 1, stackTop: 0x200000, stackLimit: 0x100000, tebAddress: 0xa000,
             name: 'main' });
@@ -1949,7 +1949,7 @@ test('a ready thread whose own executor is busy runs here before a thread it out
     // ran a thread below it: its buffer ran dry and the sound broke. Windows
     // runs the highest priority thread ready.
     const { cpu } = twoExecutors();
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
     const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
     const renderer = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'renderer' });
     assert.equal(sched.runOnce().ran, main);
@@ -1973,7 +1973,7 @@ test('a turn on two executors chooses without making lists, records or iterators
     // made on the heap: what is counted is the scheduler's own.
     const remotes = cpu.executors();
     cpu.executors = ()=>remotes;
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000,
         now: ()=>0, wall: ()=>0 });
     sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
     const worker = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'worker' });
@@ -2025,7 +2025,7 @@ test('a ready thread another suspends and resumes, suspended at every turn\'s en
                 }
                 return max;
             } };
-        sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
+        sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
         sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
         worker = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'worker' });
         sched.suspend(worker);
@@ -2069,7 +2069,7 @@ test('a thread whose slice ended on a frame not back waits for its commit, given
         restoreContext: (/** @type {any} */ context)=>{
             at = context.eip;
         } };
-    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000 });
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000 });
     const main = sched.create({ entry: 0x1000, stackTop: 0x2000, tebAddress: 0, name: 'main' });
     sched.create({ entry: 0x3000, stackTop: 0x4000, tebAddress: 0, name: 'worker' });
     assert.equal(sched.framesComing(), null, 'none waits yet');
@@ -2086,4 +2086,14 @@ test('a thread whose slice ended on a frame not back waits for its commit, given
     sched.runOnce();
     sched.runOnce();
     assert.ok(ran.slice(3).includes('main'), 'and it runs again');
+});
+
+test('a scheduler makes no memory of its own: its tables are its caller\'s to place', ()=>{
+    const cpu = fakeCpu();
+    const switcher = createSwitcher({ cpu });
+    // Typed as a caller that leaves them out, which the declaration refuses already.
+    /** @type {(options: any) => unknown} */
+    const unchecked = createScheduler;
+    assert.throws(()=>unchecked({ cpu, switcher }), TypeError);
+    assert.throws(()=>unchecked({ cpu, switcher, pages: schedulerTables().pages }), TypeError);
 });

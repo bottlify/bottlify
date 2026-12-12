@@ -271,7 +271,6 @@ caller's thread runs. "Task" is the plan task above that moves the site. SAB is
 | `layers/graphics/seam/structs.js:284,594` `new ArrayBuffer(n)` | graphics: the struct staging buffer, the outgoing dwords | grown to the largest asked | engine | 7 |
 | `layers/graphics/webgpu/internal/buffers.js:167` `ownedBuffer` | graphics: a dynamic buffer's CPU shadow | the buffer's size | engine / graphics worker | 7 |
 | `layers/graphics/webgpu/internal/fake-device.js:372,792,1025` `ownedBuffer` | graphics: the fake (test) device's texture and buffer bytes | texture or buffer size | tests' thread | 8 (not a run's memory; the owner decides) |
-| `layers/kernel/internal/threads.js:367,371` `createTableMemory` | kernel: the scheduler's page table (1 GiB of pages by default) and counters | rows x columns words | engine | 6 |
 | `layers/kernel/module.js:35` SAB | kernel: the module fence | 4 bytes | engine | 6 |
 | `layers/log/internal/journal.js:155` `createJournalMemory` | log: a journal's memory (through `shared-journal.js`) | `bytes`, 1 MiB by default | any layer's thread | 6 |
 | `layers/log/internal/metrics.js:64` `createTableMemory` | log: a layer's published metrics table | rows x columns | any layer's thread | 6 |
@@ -281,7 +280,7 @@ caller's thread runs. "Task" is the plan task above that moves the site. SAB is
 | `process/beside.js:224` `createLinkMemory` | process: the link to the run cache | `CACHE_CALLS`, 256 words x 8 slots | process | 6 |
 | `process/run-cache.js:161` `openKeeper` | process: the run cache's keeper (segments of 16 MiB, records, names), under the 224 MiB cache account | 16 MiB per segment | engine | 5 |
 
-43 baselined, 6 allowed.
+42 baselined, 6 allowed.
 
 ### Not caught by the validator
 

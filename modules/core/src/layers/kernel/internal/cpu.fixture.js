@@ -4,6 +4,9 @@
  * See LICENSE for details
  */
 
+import { createTableMemory, openTable } from '@bottlify/cellar';
+import { SCHEDULER_COUNTERS, createScheduler } from './threads.js';
+
 /**
  * What the scheduler asks of the cpu layer past running a slice, for a test
  * that builds it over a processor of its own: answering as a 32-bit cpu
@@ -32,3 +35,21 @@ export const oneExecutorCpu = Object.freeze({
     setContextLong: ()=>{},
     frameComing: ()=>null,
 });
+
+/**
+ * The tables a scheduler is handed by its process (the log layer's in a run), made for a
+ * test: pages of a 16 MiB machine, as `oneExecutorCpu` has, and its counters.
+ */
+export const schedulerTables = ()=>({
+    pages: openTable(createTableMemory({ rows: (16 << 20) / 0x10000 + 1,
+        columns: ['instructions'], counting: ['instructions'] })),
+    counters: openTable(createTableMemory({ rows: 1, columns: SCHEDULER_COUNTERS })),
+});
+
+/**
+ * A scheduler over `schedulerTables`, the rest of its options the test's.
+ *
+ * @param {Omit<Parameters<typeof createScheduler>[0], 'pages' | 'counters'>
+ *     & Partial<Parameters<typeof createScheduler>[0]>} options
+ */
+export const scheduled = options=>createScheduler({ ...schedulerTables(), ...options });

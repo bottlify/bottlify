@@ -22,7 +22,6 @@
 
 import { signalledNow } from './sync.js';
 import { takeId } from './processes.js';
-import { createTableMemory, openTable } from '@bottlify/cellar';
 import { createDeadlines } from '../../../system/deadlines.js';
 
 /** What a timer's slot holds once it is gone, so its callback is not kept. */
@@ -335,10 +334,10 @@ function isOpen(remotes, index){
  * @param {() => boolean} [options.hostAnswering]  Whether a host call is still to answer
  *        through the event loop: then a turn with nothing to run here leaves at once rather
  *        than wait for the other executors, its caller waiting for both.
- * @param {import('@bottlify/cellar').Table} [options.pages]
+ * @param {import('@bottlify/cellar').Table} options.pages
  *        Retired instructions by 64 KiB page, one row per page of guest
  *        memory and a last one for anywhere else. Credited in place.
- * @param {import('@bottlify/cellar').Table} [options.counters]   One row of `SCHEDULER_COUNTERS`.
+ * @param {import('@bottlify/cellar').Table} options.counters   One row of `SCHEDULER_COUNTERS`.
  * @param {import('@bottlify/cellar').Table} [options.threadTable]
  * @param {import('@bottlify/cellar').Table} [options.slowSliceTable]
  * @param {(text: string) => number} [options.intern]  A name as a dictionary id.
@@ -364,13 +363,13 @@ export function createScheduler(options){
      * calls out a lot is slower by it -- averaged over the last few.
      */
     let perMs = 0;
-    // A gigabyte's worth of pages when nobody says: what a machine is given
-    // by default, and small enough to make for every scheduler a test builds.
-    const pages = options.pages ?? openTable(createTableMemory(
-        { rows: 1024 * 1024 * 1024 / PAGE + 1, columns: ['instructions'],
-            counting: ['instructions'] }));
-    const counters = options.counters
-        ?? openTable(createTableMemory({ rows: 1, columns: SCHEDULER_COUNTERS }));
+    // The run's tables, never memory of its own: whoever builds a scheduler places them.
+    const { pages, counters } = options;
+    if (!pages || !counters)
+    {
+        throw new TypeError('createScheduler: its page table and counters are the caller\'s'
+            + ' to place (options.pages, options.counters)');
+    }
     /** The routines a slice does not end inside, as sorted, disjoint [start, end) spans. */
     const atomic = { starts: /** @type {number[]} */ ([]), ends: /** @type {number[]} */ ([]) };
     /** @param {number} eip */
