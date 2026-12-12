@@ -85,7 +85,7 @@ test('a range outside the RAM, or larger than the stash with no one to send a ba
     const big = await pair(STASH_BYTES + (1 << 16));
     assert.equal(big.lender.lend(0, STASH_BYTES + 1), -1);
     assert.ok(big.lender.lend(0, STASH_BYTES - 16) >= 0);
-    assert.equal(big.lender.lend(0, 32), -1, 'the room is the first lend\'s until it is read');
+    assert.ok(big.lender.lend(0, 32) >= 0, 'a lend takes no room of the stash: lent beside it');
 });
 
 test('a RAM whose first byte is not address 0 lends and claims by guest address', async()=>{
@@ -266,26 +266,26 @@ test('a lend refused is counted by why: past the stash, not in the memory, no st
         const { lender } = await pair(24 << 20);
         assert.equal(lender.lend(0, STASH_BYTES + 1), -1);
         assert.equal(lender.lend((24 << 20) - 8, 16), -1);
-        // Each lend keeps stash room for its bytes until it is done: the stash runs out.
+        // A lend takes no room of the stash, only a claim's copy does: lends whose
+        // lengths add up past the stash are all lent.
         assert.ok(lender.lend(0, 12 << 20) >= 0);
-        assert.equal(lender.lend(12 << 20, 8 << 20), -1);
+        assert.ok(lender.lend(12 << 20, 8 << 20) >= 0);
         const figures = lender.diagnostics();
         assert.deepEqual([figures.tooLarge, figures.unplaced, figures.noRoom, figures.noSlot],
-            [1, 1, 1, 0]);
-        assert.equal(figures.outAtRefusal, 1, 'the one lend out when it was refused');
-        assert.equal(figures.refusedBytes, 8 << 20);
+            [1, 1, 0, 0]);
     });
 
 test('a lend no one room of the stash holds takes its pieces, and is read whole', async()=>{
     const { ram, lender, read } = await pair(24 << 20);
-    // Every other 1 MiB of the stash lent and kept: 8 MiB free, in rooms of 1 MiB.
+    // The stash filled by the copies of 16 claimed lends of 1 MiB, every other one
+    // read: 8 MiB free, in rooms of 1 MiB.
     const kept = [];
     for (let at = 0; at < 16; at++)
     {
         kept.push(lender.lend(at << 20, 1 << 20));
     }
     assert.ok(kept.every(lend=>lend >= 0));
-    for (let at = 0; at < 16; at += 2)
+    for (let at = 0; at < 16; at++)
     {
         lender.claim(at << 20, 1);
     }

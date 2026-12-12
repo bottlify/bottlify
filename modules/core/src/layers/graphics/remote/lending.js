@@ -250,10 +250,11 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         return safe;
     };
     let readsLend = -1;
+    /** What `outOver` found: three numbers a lend, the first lend first. @type {number[]} */
+    const found = [];
     /** @param {number} place @param {number} length */
     const readsRun = (place, length)=>{
-        const out = lender.outOver(place, length);
-        readsLend = out.length > 0 ? out[0] : -1;
+        readsLend = lender.outOver(place, length, found) > 0 ? found[0] : -1;
         return readsLend < 0;
     };
     /** @type {PageReader} */

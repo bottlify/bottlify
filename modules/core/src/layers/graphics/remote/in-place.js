@@ -40,6 +40,20 @@ export function createInPlace({ borrower, forward }){
     let taken = /** @type {{ lend: number, place: number, length: number }[]} */ ([]);
     /** Ranges the call being played reads in place, not lent. @type {{ address: number, length: number }[]} */
     let unlent = [];
+    /** What the borrower's `over` answers: three numbers a lend (lend, address, length). @type {number[]} */
+    const over = [];
+    /** Whether `lend` is among the borrower's lends over the range. @param {number} place @param {number} length @param {number} lend */
+    const overHolds = (place, length, lend)=>{
+        const count = lends.over(place, length, over);
+        for (let i = 0; i < count; i++)
+        {
+            if (over[3 * i] === lend)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
     /** Whether a call is being played: what it writes, the recorded one wrote too. */
     let playing = false;
 
@@ -188,8 +202,10 @@ export function createInPlace({ borrower, forward }){
             const reaching = unlent.filter(one=>one.address < address + length
                 && one.address + one.length > address);
             eachRun(address, length, (place, _, take)=>{
-                for (const lend of place >= 0 ? lends.over(place, take) : [])
+                const count = place >= 0 ? lends.over(place, take, over) : 0;
+                for (let i = 0; i < count; i++)
                 {
+                    const lend = over[3 * i];
                     const one = told[lend % LEND_SLOTS];
                     if (one?.lend === lend)
                     {
@@ -219,7 +235,7 @@ export function createInPlace({ borrower, forward }){
             lends.finish();
             for (const { lend, place, length } of taken)
             {
-                if (place >= 0 && lends.over(place, length).includes(lend)
+                if (place >= 0 && overHolds(place, length, lend)
                     && lends.begin(lend) !== -1)
                 {
                     lends.done(lend);
