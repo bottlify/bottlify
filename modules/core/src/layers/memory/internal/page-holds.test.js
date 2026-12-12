@@ -12,15 +12,15 @@ import { createPageHolds } from './page-holds.js';
  * A reader of lends as a lender answers for them (`outOver`, `claim`): a lend reads its
  * range in place until it is read or claimed.
  */
-const lendsReader = ()=>{
+const lendsReader = ({ stash = false } = {})=>{
     /** @type {{ address: number, length: number, read: boolean, claimed: number, kind: string,
-     *     id: number }[]} */
+     *     id: number, stashed?: boolean }[]} */
     const lends = [];
     let asked = 0;
     let closed = false;
     /** @param {number} address @param {number} length */
-    const over = (address, length)=>lends.filter(one=>!one.read && one.address < address + length
-        && one.address + one.length > address);
+    const over = (address, length)=>lends.filter(one=>!one.read && !one.stashed
+        && one.address < address + length && one.address + one.length > address);
     return {
         lends,
         asked: ()=>asked,
@@ -44,7 +44,10 @@ const lendsReader = ()=>{
                 for (const one of over(address, length))
                 {
                     one.claimed++;
-                    one.read = true;
+                    // Stashed, as Cellar's claim of a lend not begun: read from the
+                    // stash later, out but no longer read in place.
+                    one.stashed = stash;
+                    one.read = !stash;
                 }
                 return true;
             },
@@ -58,7 +61,7 @@ const lendsReader = ()=>{
  * Holds over pages a model processor closes and opens as cork's does: a page held
  * already stays held, and an open opens only held pages.
  */
-const modelled = ()=>{
+const modelled = (/** @type {{ stash?: boolean }} */ options = {})=>{
     /** @type {Set<number>} */
     const closed = new Set();
     const holds = createPageHolds({
@@ -77,7 +80,7 @@ const modelled = ()=>{
         },
         lost: detail=>assert.fail(detail),
     });
-    return { holds, closed, ...lendsReader() };
+    return { holds, closed, ...lendsReader(options) };
 };
 
 /** A lend and its pages held, as `fence.js` makes them. @param {ReturnType<typeof modelled>} model @param {number} address @param {number} length @param {string} [kind] */
@@ -197,65 +200,77 @@ for (const [width, base] of /** @type {const} */ ([[32, 0x10000000], [64, 0x7ff6
     });
 }
 
-test('a held page is never open while a lend not done reaches it, and once swept every page'
-    + ' is open that none reaches: seeded lends, reads, stores and faults', ()=>{
-    let seed = 0x5eed;
-    const next = (/** @type {number} */ n)=>{
-        seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
-        return (seed >>> 8) % n;
-    };
-    for (let round = 0; round < 40; round++)
-    {
-        const model = modelled();
-        const { holds, closed, lends } = model;
-        for (let step = 0; step < 400; step++)
+for (const stash of [false, true])
+{
+    test(`a held page is never open while a lend ${stash ? 'read in place' : 'not done'} reaches`
+        + ' it, and once swept every page is open that none reaches: seeded lends, reads, stores'
+        + ` and faults${stash ? ', a claim stashing what it reaches' : ''}`, ()=>{
+        let seed = 0x5eed;
+        const next = (/** @type {number} */ n)=>{
+            seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+            return (seed >>> 8) % n;
+        };
+        for (let round = 0; round < 40; round++)
         {
-            const what = next(10);
-            const live = lends.filter(one=>!one.read);
-            if (what < 4)
+            const model = modelled({ stash });
+            const { holds, closed, lends } = model;
+            /** Read in place: neither done nor stashed. @param {{ read: boolean, stashed?: boolean }} one */
+            const inPlace = one=>!one.read && !one.stashed;
+            for (let step = 0; step < 400; step++)
             {
-                lendHeld(model, next(64) * 4096 + next(4096), 1 + next(4 * 4096));
-            }
-            else if (what < 7 && live.length > 0)
-            {
-                // The reader done with one, mostly the oldest.
-                live[next(3) === 0 ? next(live.length) : 0].read = true;
-            }
-            else if (what < 8)
-            {
-                holds.writing(next(64) * 4096 + next(4096), 1 + next(8192));
-            }
-            else if (what < 9)
-            {
-                const page = next(68);
-                if (closed.has(page))
+                const what = next(10);
+                const live = lends.filter(one=>!one.read);
+                if (what < 4)
                 {
-                    holds.faulted(page * 4096 + next(4096));
+                    lendHeld(model, next(64) * 4096 + next(4096), 1 + next(4 * 4096));
                 }
-            }
-            else
-            {
-                holds.sweep();
-                for (let page = 0; page < 70; page++)
+                else if (what < 7 && live.length > 0)
                 {
-                    const reached = lends.some(one=>!one.read && one.address < (page + 1) * 4096
-                        && one.address + one.length > page * 4096);
-                    assert.equal(closed.has(page), reached, `round ${round} step ${step}:`
-                        + ` page ${page} after a sweep`);
+                    // The reader done with one, mostly the oldest.
+                    live[next(3) === 0 ? next(live.length) : 0].read = true;
                 }
-            }
-            for (const one of lends.filter(lend=>!lend.read))
-            {
-                for (let page = Math.floor(one.address / 4096);
-                    page < (one.address + one.length) / 4096; page++)
+                else if (what < 8)
                 {
-                    assert.ok(closed.has(page), `round ${round} step ${step}: page ${page}`
-                        + ' open under a lend not done');
+                    holds.writing(next(64) * 4096 + next(4096), 1 + next(8192));
+                }
+                else if (what < 9)
+                {
+                    const page = next(68);
+                    if (closed.has(page))
+                    {
+                        holds.faulted(page * 4096 + next(4096));
+                    }
+                }
+                else
+                {
+                    holds.sweep();
+                    for (let page = 0; page < 70; page++)
+                    {
+                        const reached = lends.some(one=>inPlace(one)
+                            && one.address < (page + 1) * 4096
+                            && one.address + one.length > page * 4096);
+                        // A range whose own lend was stashed stays held until it is read: the
+                        // lender says done, not read in place (a Cellar gap), in one load.
+                        if (!stash || reached)
+                        {
+                            assert.equal(closed.has(page), reached, `round ${round} step ${step}:`
+                                + ` page ${page} after a sweep`);
+                        }
+                    }
+                }
+                for (const one of lends.filter(inPlace))
+                {
+                    for (let page = Math.floor(one.address / 4096);
+                        page < (one.address + one.length) / 4096; page++)
+                    {
+                        assert.ok(closed.has(page), `round ${round} step ${step}: page ${page}`
+                            + ' open under a lend not done');
+                    }
                 }
             }
         }
-    }
-});
+    });
+}
 
 test('a trapped store asks the readers of a few closed ranges, not of every one outstanding',
     ()=>{
@@ -282,3 +297,23 @@ test('a reader that closed is asked nothing more, and the pages it held open as 
         model.holds.sweep();
         assert.deepEqual([...model.closed], []);
     });
+
+test('a trapped store opens the whole range its claim left read in place by nothing, not a trap a'
+    + ' page', ()=>{
+    const model = modelled({ stash: true });
+    const lend = lendHeld(model, 0x10000, 8 * 4096);
+    // Another lend over the next pages, not claimed: those stay held.
+    lendHeld(model, 0x18000, 2 * 4096);
+    model.holds.faulted(0x10010);
+    assert.equal(lend.claimed, 1);
+    assert.ok(!lend.read, 'stashed, not done');
+    assert.deepEqual([...model.closed].sort((a, b)=>a - b), [0x18, 0x19],
+        'the stashed lend\'s pages open at once, the other lend\'s stay held');
+    // A range another lend still reads in part opens only the page stored into.
+    const wide = lendHeld(model, 0x30000, 4 * 4096);
+    model.lend(0x32000, 0x100);
+    model.holds.faulted(0x30010);
+    assert.equal(wide.claimed, 1);
+    assert.deepEqual([...model.closed].filter(page=>page >= 0x30).sort((a, b)=>a - b),
+        [0x31, 0x32, 0x33]);
+});

@@ -10,7 +10,8 @@
  * write, has the readers claim the page (Cellar's `claim`), opens it and goes on.
  * Who reads what is the readers' own index (`PageReader.reads`, Cellar's `outOver`);
  * kept here are only the ranges closed, a few looked at per hold or trapped store,
- * so pages nothing reads any more open without a trap each.
+ * so pages nothing reads any more open without a trap each, and a trapped store
+ * opens the ranges over its page that its claim left read in place by nothing.
  */
 
 /**
@@ -248,6 +249,18 @@ export function createPageHolds({ close, open, lost, held = ()=>true }){
         faulted(address){
             const page = Math.floor(address / 4096) * 4096;
             claim(page, 4096, `the program's access at 0x${address.toString(16)}`);
+            // The claim left the lends over the page stashed: a range closed over it that
+            // nothing else reads in place opens whole, where the program writing it on
+            // would trap again at each of its pages.
+            for (let k = head; k < closed.length; k++)
+            {
+                const hold = closed[k];
+                if (hold.length > 4096 && hold.address <= page && page < hold.address + hold.length
+                    && readBy(hold.address, hold.length) < 0)
+                {
+                    open(hold.address, hold.length);
+                }
+            }
             open(page, 4096);
             lookAt(LOOKED_AT);
             return true;
