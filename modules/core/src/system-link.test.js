@@ -50,6 +50,12 @@ test('a process across a link writes the run\'s registry, takes the run\'s ids, 
                 const machine = system.registry.root(workerData.machine);
                 const made = system.registry.create(machine, 'SOFTWARE\\\\Child');
                 system.registry.setValue(made.key, 'Ran', 4, Uint8Array.of(1, 0, 0, 0));
+                // Bytes past a link's threshold lie in its stash for the handler alone:
+                // the second value's go where the first's were.
+                system.registry.setValue(made.key, 'Big', 3, new Uint8Array(4096).fill(7));
+                system.registry.setValue(made.key, 'Next', 3, new Uint8Array(4096).fill(9));
+                system.fileSecurity.set('first', { dacl: new Uint8Array(2048).fill(5) });
+                system.fileSecurity.set('second', { dacl: new Uint8Array(2048).fill(6) });
                 const ids = [system.ids.take('process', 8), system.ids.take('process', 8)];
                 const hello = system.windows.register('Hello');
                 const found = system.windows.find(0x2010, 0, 0, 'game', null);
@@ -80,6 +86,10 @@ test('a process across a link writes the run\'s registry, takes the run\'s ids, 
     const child = /** @type {number} */ (system.registry.open(machine, 'SOFTWARE\\Child'));
     assert.deepEqual([...(system.registry.getValue(child, 'ran')?.data ?? [])], [1, 0, 0, 0],
         'the value the other thread set is in the run\'s registry');
+    assert.ok(system.registry.getValue(child, 'big')?.data.every(byte=>byte === 7),
+        'a value of 4 KiB is the run\'s own bytes, not the link\'s');
+    assert.ok(system.fileSecurity.get('first')?.dacl.every((/** @type {number} */ byte)=>
+        byte === 5), 'and a descriptor kept past its call');
     link.close();
     await serving;
 });

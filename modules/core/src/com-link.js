@@ -107,9 +107,12 @@ export function comHandlers(table, side){
             resume: endpoint=>table.resume(endpoint),
             /** @param {number} endpoint */
             suspend: endpoint=>table.suspend(endpoint),
-            // The running object table, the run's: entries are values.
+            // The running object table, the run's: entries are values, kept past the call,
+            // a moniker's bytes copied out of the link's stash where they lie.
             /** @param {any} entry */
-            rotRegister: entry=>table.rotRegister(entry),
+            rotRegister: entry=>table.rotRegister(entry?.moniker?.bytes instanceof Uint8Array
+                ? { ...entry, moniker: { ...entry.moniker, bytes: entry.moniker.bytes.slice() } }
+                : entry),
             /** @param {number} cookie */
             rotRevoke: cookie=>table.rotRevoke(cookie),
             /** @param {string} key */

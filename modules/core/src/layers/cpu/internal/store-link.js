@@ -84,7 +84,8 @@ export function storeHandlers(store){
             /** @param {string} key */
             get: key=>store.get(key),
             /** @param {string} key @param {Uint8Array} bytes @param {{ needs?: string }} [options] */
-            put: (key, bytes, options)=>store.put(key, bytes, options),
+            // A copy: the store keeps it, and frames it in a Blob, which refuses shared memory.
+            put: (key, bytes, options)=>store.put(key, bytes.slice(), options),
             /** @param {string} key @param {Uint8Array} bytes */
             append: (key, bytes)=>store.append?.(key, bytes),
             /** @param {string} key */

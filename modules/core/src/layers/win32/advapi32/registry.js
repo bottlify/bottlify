@@ -1338,8 +1338,9 @@ export function createHive(
          * @returns {RegistryValue}
          */
         setValue(key, name, type, data, exact = false){
+            // The hive's own bytes: a caller's (a link's lent view) may be written over after.
             const value = { ...machineWrites > 0 ? { furnished: true } : {}, name, type: type >>> 0,
-                data: exact ? data : terminate(type >>> 0, data) };
+                data: exact ? data.slice() : terminate(type >>> 0, data.slice()) };
             const node = writable(key);
             // A classes key both sides have since deleted takes the value nowhere.
             if (node)

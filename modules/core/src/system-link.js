@@ -112,8 +112,11 @@ export function systemHandlers(system, askBack, attached){
         registry: answering(system.registry, REGISTRY),
         // Answered without the map itself: `set` hands it back.
         fileSecurity: { ...answering(system.fileSecurity, FILE_SECURITY),
+            // Kept past the call: its bytes copied out of the link's stash, where they lie.
             set: (/** @type {string} */ key, /** @type {any} */ value)=>{
-                system.fileSecurity.set(key, value);
+                system.fileSecurity.set(key, value && Object.fromEntries(Object.entries(value)
+                    .map(([part, bytes])=>[part, bytes instanceof Uint8Array ? bytes.slice()
+                        : bytes])));
             } },
         ids: { take: (/** @type {'thread' | 'process'} */ name, /** @type {number} */ step)=>
             takeId(system.ids, name, step) },

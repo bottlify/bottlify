@@ -1645,12 +1645,16 @@ export function createCorkHost(config){
         }
         stackPins.clear();
         const flags = runtime.pages;
-        for (let page = 0; flags && frames && page < spaceTop / 4096; page++)
+        const opened = frames;
+        if (flags && opened)
         {
-            if ((flags.get(page) & PAGE_HELD) !== 0)
+            for (let page = 0; page < spaceTop / 4096; page++)
             {
-                flags.clearRange(page * 4096, 4096, PAGE_HELD);
-                frames.release(page * 4096, 4096);
+                if ((flags.get(page) & PAGE_HELD) !== 0)
+                {
+                    flags.clearRange(page * 4096, 4096, PAGE_HELD);
+                    opened.release(page * 4096, 4096);
+                }
             }
         }
         frames?.close({ end: true });
