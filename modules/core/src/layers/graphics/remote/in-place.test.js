@@ -333,6 +333,15 @@ test('seeded lends, writes, reads and calls answer as a walk over every lend and
                 else
                 {
                     memory.ahead(lend, address, length);
+                    // An older lend wholly under it is read by nothing more: given back.
+                    const under = told.filter(one=>one.lend !== lend && one.address >= address
+                        && one.address + one.bytes.length <= address + length);
+                    for (const one of under)
+                    {
+                        assert.ok(lender.settled(one.lend), `round ${round} step ${step}:`
+                            + ` lend ${one.lend} given back under a newer one`);
+                    }
+                    told = told.filter(one=>!under.includes(one));
                 }
             }
             else if (kind < 5 && between)

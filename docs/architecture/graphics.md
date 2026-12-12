@@ -53,8 +53,9 @@ flowchart TB
   lend is told to it (`expect`), one that goes with a call for that call and an unlock's ahead of
   the call that reads it, and a read takes each byte from the newest lend told over it, else the
   RAM (`readInto`, `viewOf`), beginning what it reaches; the call played, what it began is done
-  (`finish`), and a lend of its own no read reached begun and done. A lend made ahead waits
-  unbegun until a read reaches it, so a store before that stashes it. A lend takes a slot and
+  (`finish`), and a lend of its own no read reached given back unread (`release`). A lend made
+  ahead waits unbegun until a read reaches it, so a store before that stashes it; one wholly
+  under a newer lend told is read by nothing more, and is given back then. A lend takes a slot and
   no room of the stash; a claim of one not begun copies it into a room (in pieces where no one
   room holds it), and a copy that finds no room sends the batch first (`beforeWait`) and waits
   for the read. A claim inside a record still open cannot send it, and one made ahead may never

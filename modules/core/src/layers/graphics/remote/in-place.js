@@ -6,18 +6,16 @@
 
 /**
  * The program's memory as a played device reads it: the RAM in place, through the
- * frame table, never a copy. What a call reads of a lend (`lending.js`) is the
- * lend's - in place, or in the stash where the program claimed it first - the
- * newest lend told over each byte deciding, else the RAM: Cellar's borrower keeps
- * the lends told and finds them by range (`expect`, `readInto`, `viewOf`), and the
- * lends a call began are done once it is played; the pages stay held meanwhile
- * (`fence.js`). Its watch answers the pages lent or written (`write-stamps.js`). A
- * PortMemory.
+ * frame table, never a copy. A read takes each byte from the newest lend told over it
+ * (`lending.js`), in place or in the stash, else the RAM: Cellar's borrower keeps the
+ * lends told (`expect`, `readInto`, `viewOf`, `over`). A call's lends are done once it
+ * is played, and one nothing will read - a call's own no read reached, one made ahead
+ * under a newer one - is given back (`release`); the pages stay held meanwhile
+ * (`fence.js`). Its watch answers the pages lent or written (`write-stamps.js`).
  */
 
 import { wholeAddress } from '../../../system/address.js';
 import { writeMade } from '../../../system/port.js';
-import { LEND_SLOTS } from './lending.js';
 import { createWriteStamps } from './write-stamps.js';
 
 /**
@@ -29,30 +27,35 @@ import { createWriteStamps } from './write-stamps.js';
 export function createInPlace({ borrower, forward }){
     const { lends, placed } = borrower;
     const stamps = createWriteStamps();
+    // Kept from call to call and emptied, as `over` keeps its: a call makes nothing here.
+    /** The lends the call being played was given, given back after it where no read began them. @type {number[]} */
+    const taken = [];
+    /** Ranges the call being played reads in place, not lent: a start and an end each. @type {number[]} */
+    const unlent = [];
+    /** What reaches the range `lentWhole` looks at: a start and an end each. @type {number[]} */
+    const reach = [];
+    /** The guest address of the range `lentWhole` looks at, for `reachRun`. */
+    let reachFrom = 0;
     /**
-     * Each slot's lend told, by guest address: what `lentWhole` measures a range by,
-     * as the borrower answers lends (`over`) and not their ranges.
+     * What the borrower's `over` answers, kept from call to call: three numbers a lend,
+     * the lend and its place and length in the lending's memory.
      *
-     * @type {({ lend: number, address: number, length: number } | null)[]}
+     * @type {number[]}
      */
-    const told = new Array(LEND_SLOTS).fill(null);
-    /** The lends the call being played was given, done after it where no read began them. */
-    let taken = /** @type {{ lend: number, place: number, length: number }[]} */ ([]);
-    /** Ranges the call being played reads in place, not lent. @type {{ address: number, length: number }[]} */
-    let unlent = [];
-    /** What the borrower's `over` answers: three numbers a lend (lend, address, length). @type {number[]} */
     const over = [];
-    /** Whether `lend` is among the borrower's lends over the range. @param {number} place @param {number} length @param {number} lend */
-    const overHolds = (place, length, lend)=>{
-        const count = lends.over(place, length, over);
-        for (let i = 0; i < count; i++)
+    /**
+     * The lends over one run of `lentWhole`'s range into `reach`, by guest address: the
+     * run lies together, so a place within it is its guest address.
+     *
+     * @param {number} place @param {number} offset @param {number} take
+     */
+    const reachRun = (place, offset, take)=>{
+        const count = place >= 0 ? lends.over(place, take, over) : 0;
+        for (let k = 0; k < count; k++)
         {
-            if (over[3 * i] === lend)
-            {
-                return true;
-            }
+            const from = reachFrom + offset + over[3 * k + 1] - place;
+            reach.push(from, from + over[3 * k + 2]);
         }
-        return false;
     };
     /** Whether a call is being played: what it writes, the recorded one wrote too. */
     let playing = false;
@@ -63,19 +66,12 @@ export function createInPlace({ borrower, forward }){
      * @param {number} lend @param {number} address @param {number} length
      */
     const tell = (lend, address, length)=>{
-        // Cellar gap: `expect` answers false where the lender's claim stashed the lend
-        // between its two loads of the state word (LENT, then STASHED, one number), as
-        // for a slot lent again; once stashed it stays so, so a second look enters it.
-        // Goes once `expect` compares the lend's number alone.
-        if (!lends.expect(lend) && !lends.expect(lend))
+        if (!lends.expect(lend))
         {
-            const before = told[lend % LEND_SLOTS];
             throw new Error(`remote: a lend of ${length} bytes at 0x${address.toString(16)}`
-                + ` not lent (lend ${lend}${before?.lend === lend ? ', told before' : ''};`
-                + ` the lending's ${Object.entries(lends.figures()).map(([name, count])=>
-                    `${name} ${count}`).join(', ')})`);
+                + ` not lent (lend ${lend}; the lending's ${Object.entries(lends.figures())
+                    .map(([name, count])=>`${name} ${count}`).join(', ')})`);
         }
-        told[lend % LEND_SLOTS] = { lend, address, length };
         stamps.mark(address, length);
     };
 
@@ -166,9 +162,8 @@ export function createInPlace({ borrower, forward }){
          * @param {number} lend @param {number} address @param {number} length
          */
         take(lend, address, length){
-            const at = wholeAddress(address);
-            tell(lend, at, length);
-            taken.push({ lend, place: placed(at, length), length });
+            tell(lend, wholeAddress(address), length);
+            taken.push(lend);
         },
         /**
          * A lend made ahead of the call that reads it, whichever that is: read where
@@ -177,7 +172,22 @@ export function createInPlace({ borrower, forward }){
          * @param {number} lend @param {number} address @param {number} length
          */
         ahead(lend, address, length){
-            tell(lend, wholeAddress(address), length);
+            const at = wholeAddress(address);
+            tell(lend, at, length);
+            // An older lend wholly under this one is read by nothing from here on, as a
+            // read takes each byte from the newest lend over it: given back, not left
+            // holding its slot and its copy for good.
+            const place = placed(at, length);
+            const count = place < 0 ? 0 : lends.over(place, length, over);
+            for (let k = 0; k < count; k++)
+            {
+                const older = over[3 * k];
+                if (older !== lend && over[3 * k + 1] >= place
+                    && over[3 * k + 1] + over[3 * k + 2] <= place + length)
+                {
+                    lends.release(older);
+                }
+            }
         },
         /**
          * A range the call about to be played reads in place, not lent: it was fenced.
@@ -187,7 +197,7 @@ export function createInPlace({ borrower, forward }){
          */
         inPlace(address, length){
             const at = wholeAddress(address);
-            unlent.push({ address: at, length });
+            unlent.push(at, at + length);
             stamps.mark(at, length);
         },
         /**
@@ -198,51 +208,44 @@ export function createInPlace({ borrower, forward }){
          */
         lentWhole(signed, length){
             const address = wholeAddress(signed);
-            /** @type {{ address: number, length: number }[]} */
-            const reaching = unlent.filter(one=>one.address < address + length
-                && one.address + one.length > address);
-            eachRun(address, length, (place, _, take)=>{
-                const count = place >= 0 ? lends.over(place, take, over) : 0;
-                for (let i = 0; i < count; i++)
+            reach.length = 0;
+            for (let k = 0; k < unlent.length; k += 2)
+            {
+                if (unlent[k] < address + length && unlent[k + 1] > address)
                 {
-                    const lend = over[3 * i];
-                    const one = told[lend % LEND_SLOTS];
-                    if (one?.lend === lend)
+                    reach.push(unlent[k], unlent[k + 1]);
+                }
+            }
+            reachFrom = address;
+            eachRun(address, length, reachRun);
+            // Each range that holds the next byte not yet found carries it on.
+            let at = address;
+            for (let moved = true; moved && at < address + length;)
+            {
+                moved = false;
+                for (let k = 0; k < reach.length; k += 2)
+                {
+                    if (reach[k] <= at && reach[k + 1] > at)
                     {
-                        reaching.push(one);
+                        at = reach[k + 1];
+                        moved = true;
                     }
                 }
-            });
-            // The ranges that reach it, by where they start: each that holds the next
-            // byte not yet found carries it on.
-            reaching.sort((a, b)=>a.address - b.address);
-            let at = address;
-            for (const one of reaching)
-            {
-                if (one.address > at)
-                {
-                    break;
-                }
-                at = Math.max(at, one.address + one.length);
             }
             return at >= address + length;
         },
         /**
          * The call played: the lends its reads began done, and those it was given that
-         * no read reached begun and done, so none holds its slot for nothing.
+         * no read reached given back unread, so none holds its slot for nothing.
          */
         unlend(){
             lends.finish();
-            for (const { lend, place, length } of taken)
+            for (const lend of taken)
             {
-                if (place >= 0 && overHolds(place, length, lend)
-                    && lends.begin(lend) !== -1)
-                {
-                    lends.done(lend);
-                }
+                lends.release(lend);
             }
-            taken = [];
-            unlent = [];
+            taken.length = 0;
+            unlent.length = 0;
         },
         /** @param {boolean} now  whether a call is being played */
         playing(now){
