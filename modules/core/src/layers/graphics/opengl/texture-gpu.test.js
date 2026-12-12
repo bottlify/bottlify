@@ -23,6 +23,7 @@ import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { glRun } from './run.fixture.js';
 
 /**
  * @param {string[]} [features] @param {boolean} [compressedTextures]  BC sampled as blocks
@@ -45,6 +46,7 @@ function rig(features = [], compressedTextures = false, liveDump = null){
     const bytes = new Uint8Array(0x10000);
     /** @type {any} */
     const context = createGlContext({
+        run: glRun,
         holds: roomy.api.hold,
         memory: {
             guest: portOver(bytes),

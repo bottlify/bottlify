@@ -19,11 +19,13 @@ import { createGlContext } from './context.js';
 import { TEX } from './formats.js';
 import { roomy } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { glRun } from './run.fixture.js';
 
 function gl(){
     const bytes = new Uint8Array(0x10000);
     /** @type {any} */
     const context = createGlContext({
+        run: glRun,
         holds: roomy.api.hold,
         memory: {
             guest: portOver(bytes),

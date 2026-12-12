@@ -17,6 +17,7 @@ import { GL } from './constants.js';
 import { createOpengl } from './exports.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { roomy } from '../../cache/testing.fixture.js';
+import { glRun } from './run.fixture.js';
 
 /**
  * A library over guest memory with a context current, the pointers of the
@@ -29,6 +30,7 @@ function library(pointerSize = 4, base = 0){
     const bytes = new Uint8Array(0x20000);
     let next = base + 0x100;
     const opengl = createOpengl({
+        run: glRun,
         guest: portOver(bytes, {}, pointerSize, base),
         holds: roomy.api.hold,
         screen: ()=>({ width: 4, height: 4 }),

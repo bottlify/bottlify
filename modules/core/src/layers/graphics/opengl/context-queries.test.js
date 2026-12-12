@@ -13,6 +13,7 @@ import { QUERY } from './context-queries.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
+import { glRun } from './run.fixture.js';
 
 /**
  * @param {((slot: number) => number) | null} samples  what each occlusion slot counts, or
@@ -26,7 +27,8 @@ function fixture(samples){
             device: gpu.device, queue: gpu.queue, presentTo: ()=>{} }),
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
     }) : null;
-    const gl = /** @type {any} */ (createGlContext(renderer ? { gpu: renderer } : {}));
+    const gl = /** @type {any} */ (createGlContext(renderer ? { run: glRun, gpu: renderer }
+        : { run: glRun }));
     gl.attach({ width: 8, height: 4, doubleBuffered: true, depthBits: 24 });
     gl.glMatrixMode(GL.PROJECTION);
     gl.glOrtho(0, 8, 0, 4, -1, 1);
@@ -164,7 +166,7 @@ test('conditional rendering\'s errors', ()=>{
 
 test('a stream past the first counts nothing, and only the primitive counts have streams (4.0)',
     ()=>{
-        const gl = /** @type {any} */ (createGlContext({ holds: roomy.api.hold, }));
+        const gl = /** @type {any} */ (createGlContext({ run: glRun, holds: roomy.api.hold, }));
         gl.attach({ width: 4, height: 4, doubleBuffered: true });
         const [a, b] = gl.glGenQueries(2);
         gl.glBeginQueryIndexed(QUERY.PRIMITIVES_GENERATED, 2, a);
@@ -190,7 +192,7 @@ test('a stream past the first counts nothing, and only the primitive counts have
 
 test('a created query is an object with its result available, and a result goes into a query'
     + ' buffer', ()=>{
-    const gl = /** @type {any} */ (createGlContext({ holds: roomy.api.hold, }));
+    const gl = /** @type {any} */ (createGlContext({ run: glRun, holds: roomy.api.hold, }));
     gl.attach({ width: 4, height: 4, doubleBuffered: true });
     const [made] = gl.glCreateQueries(QUERY.TIME_ELAPSED, 1);
     assert.equal(gl.glIsQuery(made), GL.TRUE);

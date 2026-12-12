@@ -26,7 +26,6 @@ import { FNV_OFFSET, fnv1a } from '../../../system/hash.js';
 import {
     BUFFER_ROW, createTextureObject, isTextureComplete, levelKey, markDirty as markLevelDirty,
 } from './objects.js';
-import { createMatrixStacks } from './matrix.js';
 import { CONVENTIONAL_UNITS, TEXTURE_UNITS } from './state.js';
 import {
     baseFormatOf, compressedBytes, conformTexels, copyTextureEnvironment, createTextureEnvironment,
@@ -542,7 +541,6 @@ function rgbaFromClient(bytes, width, height, depth, format, type, state){
  * @property {number[]} genModes
  * @property {number[][]} objectPlanes
  * @property {number[][]} eyePlanes
- * @property {import('./matrix.js').MatrixStack} stack
  */
 
 /**
@@ -561,7 +559,6 @@ function createUnit(defaults){
         genModes: [GL.EYE_LINEAR, GL.EYE_LINEAR, GL.EYE_LINEAR, GL.EYE_LINEAR],
         objectPlanes: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]],
         eyePlanes: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]],
-        stack: createMatrixStacks().texture,
     };
 }
 
@@ -659,7 +656,6 @@ export function installTextureCalls(context, kernel){
         units,
         texCoords,
         activeUnit: ()=>active,
-        textureStack: ()=>units[active].stack,
 
         /**
          * @param {number} query
@@ -2585,7 +2581,7 @@ export function installTextureCalls(context, kernel){
         if (parameter === GL.EYE_PLANE)
         {
             // Fixed in eye space by the modelview current now, like a light.
-            const inverse = inverseTransposeOf(kernel.stacks.modelview.current);
+            const inverse = inverseTransposeOf(kernel.matrices.modelview.current);
             const plane = [values[0], values[1], values[2], values[3]];
             unit.eyePlanes[k] = [0, 1, 2, 3].map(row=>plane[0] * inverse[row]
                 + plane[1] * inverse[4 + row] + plane[2] * inverse[8 + row]

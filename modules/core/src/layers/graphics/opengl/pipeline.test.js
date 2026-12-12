@@ -21,6 +21,7 @@ import { GL } from './constants.js';
 import { createGlContext } from './context.js';
 import { linesOf, polygonsOf } from './pipeline.js';
 import { roomy } from '../../cache/testing.fixture.js';
+import { glRun } from './run.fixture.js';
 
 /**
  * A context attached to an 8x8 drawable, with a depth buffer unless told
@@ -30,7 +31,7 @@ import { roomy } from '../../cache/testing.fixture.js';
  */
 function drawing(options = {}){
     /** @type {any} */
-    const context = createGlContext({ holds: roomy.api.hold });
+    const context = createGlContext({ run: glRun, holds: roomy.api.hold });
     context.attach({ width: 8, height: 8, doubleBuffered: false,
         depthBits: options.depth === false ? 0 : 24 });
     context.glMatrixMode(GL.PROJECTION);

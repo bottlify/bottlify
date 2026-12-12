@@ -16,11 +16,12 @@ import { createGlContext } from './context.js';
 import { GL_EXTENSIONS } from './extensions.js';
 import { roomy } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { glRun } from './run.fixture.js';
 
 /** @returns {any} */
 function context(){
     const bytes = new Uint8Array(0x1000);
-    const gl = createGlContext({ holds: roomy.api.hold, memory: {
+    const gl = createGlContext({ run: glRun, holds: roomy.api.hold, memory: {
         guest: portOver(bytes),
     }, keepPrimitives: true });
     gl.attach({ width: 8, height: 8, doubleBuffered: false, depthBits: 24 });

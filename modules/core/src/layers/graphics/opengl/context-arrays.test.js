@@ -10,6 +10,7 @@ import { GL } from './constants.js';
 import { createGlContext } from './context.js';
 import { roomy } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { glRun } from './run.fixture.js';
 
 /**
  * A context whose renderer records the draws it is handed, so a test reads
@@ -37,6 +38,7 @@ function fixture(){
     };
     /** @type {any} */
     const context = createGlContext({
+        run: glRun,
         holds: roomy.api.hold,
         memory: {
             guest: portOver(bytes),
@@ -167,6 +169,7 @@ test('a lit draw reaches the device as it is, with the lighting its shader light
     };
     /** @type {any} */
     const context = createGlContext({
+        run: glRun,
         holds: roomy.api.hold,
         memory: { guest: portOver(new Uint8Array(0x10000)) }, gpu,
     });
@@ -208,6 +211,7 @@ test('a draw assembled vertex by vertex is counted, with why it was', ()=>{
     };
     /** @type {any} */
     const context = createGlContext({
+        run: glRun,
         holds: roomy.api.hold,
         memory: { guest: portOver(new Uint8Array(0x10000)) }, gpu,
     });
@@ -239,6 +243,7 @@ test('an immediate vertex keeps the attributes current at its glVertex, whatever
     };
     /** @type {any} */
     const context = createGlContext({
+        run: glRun,
         holds: roomy.api.hold,
         memory: { guest: portOver(new Uint8Array(0x10000)) }, gpu,
     });
@@ -275,6 +280,7 @@ test('a texture copied from the framebuffer reads as one blank image, not one a 
     };
     /** @type {any} */
     const context = createGlContext({
+        run: glRun,
         holds: roomy.api.hold,
         memory: { guest: portOver(new Uint8Array(0x10000)) }, gpu,
     });

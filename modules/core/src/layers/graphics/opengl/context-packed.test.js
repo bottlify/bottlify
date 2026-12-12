@@ -17,6 +17,7 @@ import { unpackWord } from './arrays.js';
 import { planLayout } from './gpu-layout.js';
 import { roomy } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { glRun } from './run.fixture.js';
 
 /** x, y, z in ten bits each from the low end, w in the top two. */
 const word = (/** @type {number} */ x, /** @type {number} */ y, /** @type {number} */ z,
@@ -47,7 +48,7 @@ test('a packed word unpacks into its four components, signed and normalised as a
 test('packed arrays take four components, and draw what their words hold', ()=>{
     const bytes = new Uint8Array(0x1000);
     const view = new DataView(bytes.buffer);
-    const gl = /** @type {any} */ (createGlContext({ holds: roomy.api.hold, memory: {
+    const gl = /** @type {any} */ (createGlContext({ run: glRun, holds: roomy.api.hold, memory: {
         guest: portOver(bytes),
     }, keepPrimitives: true }));
     gl.attach({ width: 8, height: 8, doubleBuffered: false });
@@ -72,7 +73,7 @@ test('packed arrays take four components, and draw what their words hold', ()=>{
 });
 
 test('the immediate packed forms set what their unpacked forms do', ()=>{
-    const gl = /** @type {any} */ (createGlContext({ holds: roomy.api.hold, }));
+    const gl = /** @type {any} */ (createGlContext({ run: glRun, holds: roomy.api.hold, }));
     gl.attach({ width: 8, height: 8, doubleBuffered: false });
     gl.packedAttribute('color', 0, GL.UNSIGNED_INT_2_10_10_10_REV, true, 4, word(1023, 0, 0, 0));
     assert.deepEqual(gl.glGetFloatv(GL.CURRENT_COLOR), [1, 0, 0, 0]);

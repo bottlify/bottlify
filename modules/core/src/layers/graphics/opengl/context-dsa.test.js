@@ -20,10 +20,11 @@ import { createOpengl } from './exports.js';
 import { TEX } from './formats.js';
 import { roomy } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { glRun } from './run.fixture.js';
 
 /** @returns {any} */
 function fixture(){
-    const context = createGlContext({ holds: roomy.api.hold, });
+    const context = createGlContext({ run: glRun, holds: roomy.api.hold, });
     context.attach({ width: 8, height: 4, doubleBuffered: true });
     context.glPixelStorei(GL.UNPACK_ALIGNMENT, 1);
     context.glPixelStorei(GL.PACK_ALIGNMENT, 1);
@@ -238,6 +239,7 @@ test('through the exports: names written out, words and boxes as the bound forms
         const bytes = new Uint8Array(0x20000);
         let next = 0x100;
         const opengl = createOpengl({
+            run: glRun,
             guest: portOver(bytes),
             screen: ()=>({ width: 4, height: 4 }),
             scratch: { allocate: size=>{

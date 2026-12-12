@@ -25,6 +25,7 @@ import { PIXELFORMATDESCRIPTOR, PIXEL_FORMATS, encodePixelFormat } from './pixel
 import { portOver } from '../../memory/pointers.fixture.js';
 import { roomy } from '../../cache/testing.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { glRun } from './run.fixture.js';
 
 /** The dword a guest pushes for a GLfloat. @param {number} value */
 function floatBits(value){
@@ -86,6 +87,7 @@ function library(options = {}){
     /** @type {[number | undefined, boolean | undefined][]} */
     const presentedFor = [];
     const opengl = createOpengl({
+        run: glRun,
         guest: box.guest,
         screen: ()=>({ width: 4, height: 4 }),
         scratch: box.scratch,
@@ -278,6 +280,7 @@ test('wglGetProcAddress reads a name that ends just short of the end of its memo
     const box = machine();
     const end = 0x2000;
     const opengl = createOpengl({
+        run: glRun,
         guest: portOver(box.bytes, {
             window: (/** @type {number} */ at, /** @type {number} */ length)=>{
                 assert.ok(at >= end || at + length <= end,
@@ -685,6 +688,7 @@ test('a vector argument is decoded where it lies in guest memory, not from a cop
     let windows = 0;
     /** @type {any} */
     const services = {
+        run: glRun,
         guest: portOver(box.bytes, {
             readBytes: (/** @type {number} */ at, /** @type {number} */ length)=>{
                 copies++;
@@ -744,6 +748,7 @@ test('list names in byte runs, an edge flag and glDrawPixels\' image are read th
         let windows = 0;
         /** @type {any} */
         const services = {
+            run: glRun,
             guest: portOver(box.bytes, {
                 readBytes: (/** @type {number} */ at, /** @type {number} */ length)=>{
                     copies++;
@@ -783,6 +788,7 @@ test('two consecutive glProgramEnvParameter4fvARB calls hand the context the sam
     const box = machine();
     const view = new DataView(box.bytes.buffer);
     const opengl = createOpengl({
+        run: glRun,
         // The memory layer's own reader, decoding straight off the pre-existing
         // view above: no window, no per-call `DataView`, the shape the real
         // accessor takes.
@@ -1002,6 +1008,7 @@ test('every typed form hands the context what its type decodes to, through the m
         const view = new DataView(box.bytes.buffer);
         let windows = 0;
         const opengl = createOpengl({
+            run: glRun,
             guest: portOver(box.bytes, {
                 window: (/** @type {number} */ at, /** @type {number} */ length)=>{
                     windows++;
@@ -1135,6 +1142,7 @@ test('a typed vector form makes no DataView of its own on a call', ()=>{
     const box = machine();
     const view = new DataView(box.bytes.buffer);
     const { table } = createOpengl({
+        run: glRun,
         guest: portOver(box.bytes, {
             readF32sInto: (/** @type {number} */ at, /** @type {number} */ count,
                 /** @type {Float32Array | number[]} */ into)=>
@@ -1188,6 +1196,7 @@ test('a WGL refusal reaches the program\'s GetLastError', ()=>{
     const errors = [];
     const box = machine();
     const opengl = createOpengl({
+        run: glRun,
         guest: box.guest,
         screen: ()=>({ width: 4, height: 4 }),
         scratch: box.scratch,
@@ -1204,6 +1213,7 @@ test('a context handle deleted or never made is ERROR_INVALID_HANDLE to delete o
     const errors = [];
     const box = machine();
     const opengl = createOpengl({
+        run: glRun,
         guest: box.guest,
         screen: ()=>({ width: 4, height: 4 }),
         scratch: box.scratch,
@@ -1272,6 +1282,7 @@ test('wglCreateContextAttribsARB refuses what WGL_ARB_create_context refuses and
         const errors = [];
         const box = machine();
         const opengl = createOpengl({
+            run: glRun,
             guest: box.guest,
             screen: ()=>({ width: 4, height: 4 }),
             scratch: box.scratch,
@@ -1320,6 +1331,7 @@ test('wglMakeContextCurrentARB reads from its second DC, which must carry the co
         const errors = [];
         const box = machine();
         const opengl = createOpengl({
+            run: glRun,
             guest: box.guest,
             screen: ()=>({ width: 4, height: 4 }),
             scratch: box.scratch,
@@ -1348,6 +1360,7 @@ test('wglMakeContextCurrentARB reads from its second DC, which must carry the co
 function pbufferLibrary(log = { errors: [] }){
     const box = machine();
     const opengl = createOpengl({
+        run: glRun,
         guest: box.guest,
         screen: ()=>({ width: 4, height: 4 }),
         scratch: box.scratch,

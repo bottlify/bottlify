@@ -15,6 +15,7 @@ import { createOpengl } from './exports.js';
 import { GL } from './constants.js';
 import { LEGACY } from './legacy-state.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { glRun } from './run.fixture.js';
 
 /** @param {number} value */
 function floatBits(value){
@@ -35,6 +36,7 @@ function library(){
     const bytes = new Uint8Array(0x10000);
     let next = 0x8000;
     const opengl = createOpengl({
+        run: glRun,
         guest: portOver(bytes),
         screen: ()=>({ width: 4, height: 4 }),
         scratch: { allocate: (/** @type {number} */ size)=>{

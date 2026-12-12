@@ -46,7 +46,7 @@
 import { GL, VIEWPORT_COUNT } from './constants.js';
 import { ValueMap } from '../../../system/value-key.js';
 import { createBufferReads } from './buffer-reads.js';
-import { identity, invert, multiply, transpose } from './matrix.js';
+import { IDENTITY, invert, multiply, transpose } from './matrix.js';
 import { normalMatrix } from './lighting.js';
 import {
     FACE_STRIDE, attachedLevelKey, attachmentImage, attachmentLayers, baseLevelOf,
@@ -142,8 +142,6 @@ const DEPTH_FORMAT = 'depth24plus-stencil8';
 const TEXTURE_FORMAT = 'rgba8unorm';
 
 /** What a state matrix binding reads when there is no matrix behind it. */
-const IDENTITY = identity();
-const ZERO_MATRIX = new Float64Array(16);
 
 /** GPUShaderStage bits. */
 const VERTEX_STAGE = 1;
@@ -2645,25 +2643,21 @@ export function createGpuRenderer(services){
     };
 
     /**
-     * The projection-times-modelview product, recomputed only when a matrix
-     * of the context's moved since its last draw (`Scene.matrices`).
+     * The projection-times-modelview product, in the context's own cell,
+     * multiplied out again only when a matrix of the context's moved since
+     * (`Scene.matrices`).
      *
-     * @type {WeakMap<object, { version: number, mvp: Float64Array }>}
-     */
-    const mvpCache = new WeakMap();
-    /**
      * @param {import('./pipeline.js').Scene} scene
      * @returns {Float64Array}
      */
     const mvpFor = scene=>{
-        const cached = mvpCache.get(scene.matrices);
-        if (cached && cached.version === scene.matrices.version)
+        const matrices = scene.matrices;
+        if (matrices.mvpVersion !== matrices.version)
         {
-            return cached.mvp;
+            multiply(scene.projection, scene.modelview, matrices.mvp);
+            matrices.mvpVersion = matrices.version;
         }
-        const mvp = multiply(scene.projection, scene.modelview);
-        mvpCache.set(scene.matrices, { version: scene.matrices.version, mvp });
-        return mvp;
+        return matrices.mvp;
     };
 
     /** @param {readonly number[]} a @param {readonly number[]} b */
@@ -2948,15 +2942,15 @@ export function createGpuRenderer(services){
     /**
      * One row of one state matrix, at draw time: the base matrix from the
      * scene's stacks, through the binding's modifier, down to the row it
-     * names. A singular inverse reads as zeros, which is as good an undefined
-     * as the specification offers.
+     * names, written at `at`. A singular inverse reads as zeros, which is as
+     * good an undefined as the specification offers.
      *
      * @param {import('./pipeline.js').Scene} scene
      * @param {import('./arb-wgsl.js').ParamSlot} slot
      * @param {Float64Array} mvp   the draw's own projection-times-modelview product
-     * @returns {number[]}
+     * @param {Float32Array} block @param {number} at
      */
-    const stateMatrixRow = (scene, slot, mvp)=>{
+    const writeStateMatrixRow = (scene, slot, mvp, block, at)=>{
         let m;
         switch (slot.matrix)
         {
@@ -2975,14 +2969,17 @@ export function createGpuRenderer(services){
         }
         if (slot.modifier === 'inverse' || slot.modifier === 'invtrans')
         {
-            m = invert(m) ?? ZERO_MATRIX;
+            m = invert(m, scene.matrices.inverse);
         }
         if (slot.modifier === 'transpose' || slot.modifier === 'invtrans')
         {
-            m = transpose(m);
+            m = transpose(m, scene.matrices.transposed);
         }
         const row = slot.row ?? 0;
-        return [m[row], m[4 + row], m[8 + row], m[12 + row]];
+        block[at] = m[row];
+        block[at + 1] = m[4 + row];
+        block[at + 2] = m[8 + row];
+        block[at + 3] = m[12 + row];
     };
 
     /**
@@ -3066,7 +3063,7 @@ export function createGpuRenderer(services){
                     block.set(/** @type {readonly number[]} */ (slot.values), index * 4);
                     break;
                 case 'matrix':
-                    block.set(stateMatrixRow(scene, slot, mvp), index * 4);
+                    writeStateMatrixRow(scene, slot, mvp, block, index * 4);
                     break;
                 default:
                     break;

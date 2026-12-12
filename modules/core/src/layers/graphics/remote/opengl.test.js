@@ -16,6 +16,7 @@ import { playedAtOnce } from './direct3d.js';
 import { playedOpengl, recordedOpengl } from './opengl.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { sharedGuest } from './lending.fixture.js';
+import { glRun } from '../opengl/run.fixture.js';
 
 /** The dword a guest pushes for a GLfloat. @param {number} value */
 function floatBits(value){
@@ -94,6 +95,7 @@ async function framesThrough(remote){
     /** Every swap's replay, as the renderer queued it. @type {PromiseLike<unknown>[]} */
     const queued = [];
     const opengl = createOpengl({
+        run: glRun,
         guest: shared.guest,
         holds: roomy.api.hold,
         scratch: { allocate: size=>{
@@ -286,6 +288,7 @@ async function readThrough(remote){
     const shared = await sharedGuest({ ramBytes: 0x10000 });
     const bytes = shared.ram;
     const opengl = createOpengl({
+        run: glRun,
         guest: shared.guest,
         holds: roomy.api.hold,
         scratch: { allocate: ()=>0x8000 },
@@ -343,6 +346,7 @@ async function queryThrough(remote){
     const shared = await sharedGuest({ ramBytes: 0x10000 });
     const bytes = shared.ram;
     const opengl = createOpengl({
+        run: glRun,
         guest: shared.guest,
         holds: roomy.api.hold,
         scratch: { allocate: ()=>0x8000 },
@@ -424,6 +428,7 @@ async function texelsThrough(remote){
     const shared = await sharedGuest({ ramBytes: 0x10000 });
     const bytes = shared.ram;
     const opengl = createOpengl({
+        run: glRun,
         guest: shared.guest,
         holds: roomy.api.hold,
         scratch: { allocate: ()=>0x8000 },

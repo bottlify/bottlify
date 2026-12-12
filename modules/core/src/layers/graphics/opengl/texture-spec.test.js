@@ -19,6 +19,7 @@ import { sample2D } from './texture.js';
 import { packImage } from './context-pixels.js';
 import { roomy } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { glRun } from './run.fixture.js';
 
 /** @type {string[]} what the last context made said */
 let said = [];
@@ -28,6 +29,7 @@ function gl(){
     said = [];
     /** @type {any} */
     const context = createGlContext({
+        run: glRun,
         holds: roomy.api.hold,
         memory: {
             guest: portOver(bytes),

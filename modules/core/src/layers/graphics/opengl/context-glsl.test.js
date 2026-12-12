@@ -17,10 +17,11 @@ import assert from 'node:assert/strict';
 import { GL } from './constants.js';
 import { createGlContext } from './context.js';
 import { roomy } from '../../cache/testing.fixture.js';
+import { glRun } from './run.fixture.js';
 
 /** @returns {any} a context attached to a window */
 function fixture(){
-    const context = createGlContext({ holds: roomy.api.hold, });
+    const context = createGlContext({ run: glRun, holds: roomy.api.hold, });
     context.attach({ width: 64, height: 32, doubleBuffered: true, depthBits: 24 });
     return context;
 }
@@ -275,6 +276,7 @@ test('a link the run\'s cache has no room for is GL_OUT_OF_MEMORY and keeps what
         /** @type {string[]} */
         const losses = [];
         const gl = /** @type {any} */ (createGlContext({
+            run: glRun,
             holds: (name, length)=>{
                 if (full && name === 'gl/uniforms')
                 {
@@ -396,7 +398,7 @@ test('GL_ARB_shader_objects reads the same objects by handle (Wine\'s test_share
 });
 
 test('program parameters are kept, and no program binary format is known (4.1)', ()=>{
-    const gl = /** @type {any} */ (createGlContext({ holds: roomy.api.hold, }));
+    const gl = /** @type {any} */ (createGlContext({ run: glRun, holds: roomy.api.hold, }));
     gl.attach({ width: 4, height: 4, doubleBuffered: true });
     const made = gl.glCreateProgram();
     assert.deepEqual(gl.glGetIntegerv(GL.NUM_PROGRAM_BINARY_FORMATS), [0]);

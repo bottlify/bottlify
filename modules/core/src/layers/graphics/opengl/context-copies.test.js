@@ -19,6 +19,7 @@ import { createGlContext } from './context.js';
 import { TEX } from './formats.js';
 import { roomy } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { glRun } from './run.fixture.js';
 
 /** Legacy enums the constants table does not name. */
 const PIXEL_MAP_R_TO_R = 0x0c76;
@@ -30,7 +31,7 @@ function fixture(){
     let next = 0x8000;
     /** @type {Uint8Array[]} what the context handed guest memory's write */
     const writes = [];
-    const gl = createGlContext({ holds: roomy.api.hold, memory: {
+    const gl = createGlContext({ run: glRun, holds: roomy.api.hold, memory: {
         guest: portOver(bytes, {
             writeBytes: (at, value)=>{
                 writes.push(value);

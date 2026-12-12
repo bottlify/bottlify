@@ -17,6 +17,7 @@ import assert from 'node:assert/strict';
 import { GL, PFD } from './constants.js';
 import { PIXEL_FORMATS } from './pixelformat.js';
 import { createWgl } from './wgl.js';
+import { glRun } from './run.fixture.js';
 
 const MEMORY_DC = 0x20;
 
@@ -36,6 +37,7 @@ function fixture(shapes){
     });
     let selected = bitmaps[0];
     const wgl = createWgl({
+        run: glRun,
         gdi: {
             describeDrawable: hdc=>(hdc === MEMORY_DC ? { key: 'dc:0x20',
                 width: selected.surface.width, height: selected.surface.height, memory: true }

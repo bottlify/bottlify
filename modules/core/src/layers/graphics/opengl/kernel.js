@@ -47,9 +47,9 @@
  * @property {() => boolean} inPrimitive
  * @property {(test?: number, box?: readonly number[]) => import('./raster.js').Box} scissorBox
  *     what the scissor test leaves, of the unindexed test and box unless given others
- * @property {Record<string, import('./matrix.js').MatrixStack>} stacks
- * @property {{ version: number }} matrices  one version for every stack's current matrix,
- *     moved where a value of one changed: what a draw's caches of them compare
+ * @property {import('./matrix.js').Matrices} matrices  the stacks, in the run's memory, and
+ *     one version for every stack's current matrix, moved where a value of one changed: what
+ *     a draw's caches of them compare
  * @property {(mode: number, vertices: any[], assembled?: string) => void} drawVertices
  * @property {((request: import('./gpu.js').DrawRequest) => boolean) | null} drawArrays
  * @property {import('./kept-ranges.js').Keep | null} keep  the client ranges the side

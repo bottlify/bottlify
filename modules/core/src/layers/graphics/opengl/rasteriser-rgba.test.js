@@ -25,6 +25,7 @@ import { createGlContext } from './context.js';
 import { createScratches } from '../../cache/scratch.js';
 import { freshSpace, testCache } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { glRun } from './run.fixture.js';
 
 /** @param {number} seed @returns {() => number} 0 up to 2^32 */
 function random(seed){
@@ -133,6 +134,7 @@ async function run(seed, where, { shared = false } = {}){
     const one = rooms.scratch('gl/rgba');
     const guest = new Uint8Array(1 << 16);
     const gl = /** @type {any} */ (createGlContext({
+        run: glRun,
         memory: {
             guest: portOver(guest),
         },

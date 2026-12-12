@@ -236,8 +236,8 @@ export function installPixelCalls(context, kernel){
             {
                 return;
             }
-            const eye = transform(kernel.stacks.modelview.current, [x, y, z, w]);
-            const clip = transform(kernel.stacks.projection.current, eye);
+            const eye = transform(kernel.matrices.modelview.current, [x, y, z, w]);
+            const clip = transform(kernel.matrices.projection.current, eye);
             const cw = clip[3];
             const inside = cw > 0 && clip[2] >= -cw && clip[2] <= cw;
             setState(GL.CURRENT_RASTER_POSITION_VALID, [inside ? 1 : 0]);

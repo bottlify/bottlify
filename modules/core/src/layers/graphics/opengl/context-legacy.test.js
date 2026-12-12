@@ -21,11 +21,12 @@ import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { glRun } from './run.fixture.js';
 
 /** @returns {{ gl: any, bytes: Uint8Array, view: DataView }} */
 function fixture(){
     const bytes = new Uint8Array(0x10000);
-    const gl = createGlContext({ holds: roomy.api.hold, memory: {
+    const gl = createGlContext({ run: glRun, holds: roomy.api.hold, memory: {
         guest: portOver(bytes),
     }, keepPrimitives: true });
     gl.attach({ width: 8, height: 8, doubleBuffered: false, depthBits: 24 });
@@ -167,7 +168,7 @@ test('a stippled draw on the device discards by the pattern its key carries', as
         guest: portOver(bytes),
     };
     /** @type {any} */
-    const gl = createGlContext({ holds: roomy.api.hold, memory, gpu: renderer });
+    const gl = createGlContext({ run: glRun, holds: roomy.api.hold, memory, gpu: renderer });
     gl.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
     putPattern(bytes, 0x100, CHECKER);
     gl.glPolygonStipple(0x100);

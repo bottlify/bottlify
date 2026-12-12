@@ -28,6 +28,7 @@ import { createBorrower, createLender } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
 import { whileWaiting } from '@bottlify/cellar';
 import { createWriteStamps } from './write-stamps.js';
+import { glRun } from '../opengl/run.fixture.js';
 
 /**
  * A program's OpenGL over a recorded root and a played one on one thread, its
@@ -83,6 +84,7 @@ async function harness({ remote = true, holdsWait = true, apart = -1, watch = fa
     let sender = null;
     let next = 24 << 20;
     const opengl = createOpengl({
+        run: glRun,
         guest: portOver(bytes),
         holds: roomy.api.hold,
         watchWrites: watch ? stamps.watch : undefined,

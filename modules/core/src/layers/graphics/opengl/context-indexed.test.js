@@ -9,10 +9,11 @@ import assert from 'node:assert/strict';
 import { GL } from './constants.js';
 import { createGlContext } from './context.js';
 import { roomy } from '../../cache/testing.fixture.js';
+import { glRun } from './run.fixture.js';
 
 /** @returns {any} */
 function fixture(){
-    const context = createGlContext({ holds: roomy.api.hold, });
+    const context = createGlContext({ run: glRun, holds: roomy.api.hold, });
     context.attach({ width: 8, height: 4, doubleBuffered: true, depthBits: 24 });
     return context;
 }

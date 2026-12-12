@@ -19,6 +19,7 @@ import { GL_EXTENSIONS } from './extensions.js';
 import { instanceElements, planLayout } from './gpu-layout.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { glRun } from './run.fixture.js';
 
 /** @returns {{ gl: any, floats: (at: number, values: number[]) => void }} */
 function fixture(){
@@ -26,7 +27,7 @@ function fixture(){
     const view = new DataView(bytes.buffer);
     /** @type {string[]} */
     const said = [];
-    const gl = createGlContext({ holds: roomy.api.hold, memory: {
+    const gl = createGlContext({ run: glRun, holds: roomy.api.hold, memory: {
         guest: portOver(bytes),
     }, keepPrimitives: true, divergence: d=>said.push(d) });
     gl.attach({ width: 8, height: 8, doubleBuffered: false, depthBits: 24 });
@@ -296,7 +297,8 @@ test('on the device a zero stride is an instance-stepped buffer of the one eleme
             device: gpu.device, queue: gpu.queue, presentTo: ()=>{} }),
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
     });
-    const gl = /** @type {any} */ (createGlContext({ holds: roomy.api.hold, gpu: renderer }));
+    const gl = /** @type {any} */ (createGlContext({
+        run: glRun, holds: roomy.api.hold, gpu: renderer }));
     gl.attach({ width: 4, height: 4, doubleBuffered: true });
     const name = floatBuffer(gl, [0, 0, 1, 0, 0, 1]);
     // Attribute 0 is the vertex array: one position for every vertex.

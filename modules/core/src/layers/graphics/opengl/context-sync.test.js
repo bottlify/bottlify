@@ -14,6 +14,7 @@ import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { glRun } from './run.fixture.js';
 
 /** @param {boolean} device @returns {{ gl: any, renderer: any }} */
 function fixture(device){
@@ -23,7 +24,8 @@ function fixture(device){
             device: gpu.device, queue: gpu.queue, presentTo: ()=>{} }),
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
     }) : null;
-    const gl = /** @type {any} */ (createGlContext(renderer ? { gpu: renderer } : {}));
+    const gl = /** @type {any} */ (createGlContext(renderer ? { run: glRun, gpu: renderer }
+        : { run: glRun }));
     gl.attach({ width: 8, height: 4, doubleBuffered: true, depthBits: 24 });
     return { gl, renderer };
 }
@@ -116,6 +118,7 @@ test('the sync exports read a 64-bit timeout from its two words and write what g
     const { createOpengl } = await import('./exports.js');
     const bytes = new Uint8Array(0x1000);
     const opengl = createOpengl({
+        run: glRun,
         guest: portOver(bytes),
         screen: ()=>({ width: 4, height: 4 }),
         scratch: { allocate: ()=>0x800 },

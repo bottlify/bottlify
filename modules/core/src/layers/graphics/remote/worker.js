@@ -126,14 +126,16 @@ const MAP_READ = 0x01;
  *     onmessage: ((event: { data: any }) => void) | null }} scope
  * @param {{ gpu: any, canvas?: (width: number, height: number) => any, driven?: boolean,
  *     hold?: import('../../cache/scratch.js').Hold,
- *     run?: Promise<import('./lending.js').BorrowerRun> }} deps
+ *     run?: Promise<import('./lending.js').BorrowerRun
+ *         & import('../opengl/matrix.js').MatrixRun> }} deps
  *     `canvas` makes the canvas a frame is copied into to become a picture;
  *     `driven`, the roots' batches are played when `take` is called rather than
  *     as their bells ring: for a tool that times each batch's play on its own
  *     thread (`tools/read/graphics-replay.mjs`); `hold`, where the roots and the
  *     backend hold their memory when served on a thread that holds a cache of
  *     its own rather than by the run's names (a tool's, a test's); `run`, this thread
- *     joined to the run's memory (Cellar's `joined`), which a root that lends reads
+ *     joined to the run's memory (Cellar's `joined`), which a root that lends reads and an
+ *     OpenGL root places its contexts' matrices in
  */
 export function serveGraphics(scope, deps){
     const { gpu, canvas = (width, height)=>new OffscreenCanvas(width, height),
@@ -726,10 +728,11 @@ export function serveGraphics(scope, deps){
         };
         // What the engine lends, read where it lies: the borrower reaches a grown memory
         // itself, so a lend's place is not bounded by the view this root was sent.
+        const here = await (run ?? Promise.reject(
+            new Error('remote: a root lends to a graphics thread no run joined')));
         const borrower = createBorrower(lending.lending, (address, length)=>
             placeOf(/** @type {Uint8Array} */ (memory), table, 0, address, length, entryBytes),
-        await /** @type {Promise<import('./lending.js').BorrowerRun>} */ (run ?? Promise.reject(
-            new Error('remote: a root lends to a graphics thread no run joined'))));
+        here);
         /**
          * What the played device wrote outside a call -- a read-back the
          * program waits on -- into guest memory: in place where it is shared,
@@ -830,6 +833,7 @@ export function serveGraphics(scope, deps){
             played = playedOpengl(createOpenglRoot, {
                 ...options,
                 cacheLink: undefined,
+                run: here,
                 texelCache,
                 // The RGBA its contexts on the processor sample, held as the rooms are.
                 holds: roomServices.holds,
@@ -931,15 +935,15 @@ export function serveGraphics(scope, deps){
             capture?.close(captured);
             // What it still held let go of here, then every name with it.
             rooms.releaseAll();
+            if (api === 'opengl')
+            {
+                played.root.close();
+            }
             texelCache?.close();
             // The engine's lender closed before the rings did: the lending goes back to the run.
             borrower.close();
             // Nothing reads or writes the rings now: their ranges are the run's again.
-            if (places.length > 0)
-            {
-                /** @type {Promise<import('./lending.js').BorrowerRun>} */ (run).then(here=>
-                    places.forEach(at=>here.give(at)));
-            }
+            places.forEach(at=>here.give(at));
             const left = (rootsOf.get(/** @type {number} */ (source)) ?? 1) - 1;
             if (source !== undefined && left === 0)
             {

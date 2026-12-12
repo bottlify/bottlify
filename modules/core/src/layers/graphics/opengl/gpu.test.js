@@ -7,7 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { GL } from './constants.js';
-import { FRAGMENT_PROGRAM_BINDING, VERTEX_PROGRAM_BINDING } from './arb-wgsl.js';import { createGlContext } from './context.js';
+import { FRAGMENT_PROGRAM_BINDING, VERTEX_PROGRAM_BINDING } from './arb-wgsl.js';
+import { createGlContext } from './context.js';
 import { createGpuRenderer, describeSnapshot } from './gpu.js';
 import { CANONICAL_STRIDE } from './gpu-layout.js';
 import { COPY_UNIFORM_FLOATS, UNIFORM } from './wgsl.js';
@@ -16,6 +17,7 @@ import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { dxt1ToAstc } from '../webgpu/internal/astc.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { glRun } from './run.fixture.js';
 
 /**
  * A context on a renderer on a backend on a recording device: what the
@@ -63,7 +65,7 @@ function rig(services = {}){
         guest: portOver(bytes),
     };
     /** @type {any} */
-    const context = createGlContext({ holds: roomy.api.hold,
+    const context = createGlContext({ run: glRun, holds: roomy.api.hold,
         memory, gpu: renderer, divergence: d=>divergences.push(d) });
     context.attach({ width: 64, height: 32, doubleBuffered: true, depthBits: 24 });
     context.glMatrixMode(GL.PROJECTION);
@@ -330,6 +332,45 @@ test('the uniform block carries the matrices, the current colour and the unit co
     assert.equal(block[UNIFORM.modelViewProjection], 2 / 64);
     assert.deepEqual([...block.subarray(UNIFORM.color, UNIFORM.color + 4)], [0.25, 0.5, 0.75, 1]);
     assert.equal(block[UNIFORM.misc], 0.5);
+});
+
+test('a matrix changed where it lies between two draws reaches the GPU changed: the modelview,'
+    + ' a texture unit\'s, and one a pop brings back', async()=>{
+    const r = rig();
+    const { context } = r;
+    context.glGenTextures(1);
+    context.glBindTexture(GL.TEXTURE_2D, 1);
+    context.glTexParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
+    context.glTexImage2D(GL.TEXTURE_2D, 0, GL.RGBA, 4, 4, 0, GL.RGBA, GL.UNSIGNED_BYTE,
+        new Uint8Array(4 * 4 * 4).fill(0x80));
+    context.glEnable(GL.TEXTURE_2D);
+    const draw = ()=>{
+        context.glBegin(GL.TRIANGLES);
+        context.glTexCoord2f(0, 0);
+        context.glVertex2f(0, 0);
+        context.glVertex2f(8, 0);
+        context.glVertex2f(8, 8);
+        context.glEnd();
+    };
+    /** Element `at` of the fixed block of each draw, in order. @param {number} at */
+    const drawn = at=>uniformBlocks(r).filter(w=>w.size === UNIFORM.floats * 4)
+        .map(w=>new Float32Array(w.bytes.buffer, w.bytes.byteOffset, UNIFORM.floats)[at]);
+    draw();
+    context.glMatrixMode(GL.TEXTURE);
+    context.glTranslatef(0.5, 0, 0);
+    draw();
+    context.glMatrixMode(GL.MODELVIEW);
+    context.glPushMatrix();
+    context.glTranslatef(3, 0, 0);
+    draw();
+    context.glPopMatrix();
+    draw();
+    await r.swap();
+    const texture = drawn(UNIFORM.textureMatrix + 12);
+    const modelview = drawn(UNIFORM.modelView + 12);
+    assert.deepEqual(texture, [0, 0.5, 0.5, 0.5], 'the texture matrix moved for the second draw');
+    assert.deepEqual(modelview, [0, 0, 3, 0],
+        'the modelview moved for the third and came back with the pop for the fourth');
 });
 
 test('draws alternating between two states build the pipeline key of each state once', async()=>{
@@ -1529,41 +1570,46 @@ test('a draw under both programs runs the emitted stages and fills their blocks'
     assert.deepEqual(r.gpu.of('drawIndexed')[0].args, [3, 1, 0, 0]);
 });
 
-test('the MVP product is computed once per draw and shared with a program that reads it',
-    async()=>{
-        // The vertex program above binds all four rows of state.matrix.mvp;
-        // the fixed block's own modelViewProjection uniform needs the same
-        // product. A matrix is a view of sixteen carved out of a block
-        // (`matrix.js`'s `matrix()`), which is what `multiply` (and only
-        // `multiply`, on this path) allocates its result as, so counting
-        // those across one draw counts the multiplies.
-        const r = rig();
-        programRig(r);
-        const { context } = r;
-        const RealFloat64Array = globalThis.Float64Array;
-        let mvpSizedAllocations = 0;
-        globalThis.Float64Array = /** @type {any} */ (class extends RealFloat64Array {
-            constructor(/** @type {any[]} */ ...args){
-                // @ts-ignore -- a spread onto the real constructor's overloads
-                super(...args);
-                if (args.length === 3 && args[2] === 16)
-                {
-                    mvpSizedAllocations++;
-                }
-            }
-        });
-        try
+test('the MVP product lies in the context\'s own cell, multiplied out once a change of its'
+    + ' matrices, and the fixed block and a program read the same product', async()=>{
+    // The vertex program above binds all four rows of state.matrix.mvp; the
+    // fixed block's own modelViewProjection uniform needs the same product.
+    const r = rig();
+    programRig(r);
+    const { context } = r;
+    const matrices = context.matrices;
+    context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 0x2000);
+    assert.equal(matrices.mvpVersion, matrices.version, 'multiplied out for the draw');
+    const mvp = [...matrices.mvp];
+    // Poisoned where it lies: a draw that multiplied it out again would mend it.
+    matrices.mvp.fill(7);
+    context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 0x2000);
+    assert.deepEqual([...matrices.mvp], new Array(16).fill(7),
+        'a draw with no matrix changed multiplies nothing');
+    matrices.mvp.set(mvp);
+    await r.swap();
+    const blocks = uniformBlocks(r);
+    const fixed = blocks.find(w=>w.size === UNIFORM.floats * 4);
+    const program = blocks.find(w=>w.size === 5 * 4 * 4);
+    assert.ok(fixed && program, 'both blocks went to the GPU');
+    const fixedFloats = new Float32Array(fixed.bytes.buffer, fixed.bytes.byteOffset,
+        UNIFORM.floats);
+    const rows = new Float32Array(program.bytes.buffer, program.bytes.byteOffset, 16);
+    for (let row = 0; row < 4; row++)
+    {
+        for (let column = 0; column < 4; column++)
         {
-            context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 0x2000);
+            assert.equal(rows[row * 4 + column],
+                fixedFloats[UNIFORM.modelViewProjection + column * 4 + row],
+                `row ${row}, column ${column} of the same product`);
         }
-        finally
-        {
-            globalThis.Float64Array = RealFloat64Array;
-        }
-        await r.swap();
-        assert.equal(mvpSizedAllocations, 1,
-            'one MVP product per draw, shared with the vertex program\'s four mvp rows');
-    });
+    }
+
+    context.glTranslatef(1, 0, 0);
+    context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 0x2000);
+    assert.equal(matrices.mvpVersion, matrices.version, 'a moved matrix multiplies it out again');
+    assert.notDeepEqual([...matrices.mvp], mvp);
+});
 
 test('a repeated draw state generates its source once and reuses it', async()=>{
     // A frame repeats one state for a hundred shadow-volume draws. The
@@ -1842,6 +1888,7 @@ test('a program draw on the processor path is reported and draws nothing', ()=>{
     const divergences = [];
     /** @type {any} */
     const context = createGlContext({
+        run: glRun,
         holds: roomy.api.hold,
         memory: {
             guest: portOver(bytes),
@@ -2294,7 +2341,7 @@ test('a context whose twin draws keeps no texture data, only its shapes', ()=>{
     /** @type {string[]} */
     const divergences = [];
     /** @type {any} */
-    const context = createGlContext({ holds: roomy.api.hold,
+    const context = createGlContext({ run: glRun, holds: roomy.api.hold,
         keepTexels: false, divergence: d=>divergences.push(d) });
     context.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
     context.glGenTextures(2);
@@ -2483,7 +2530,7 @@ test('a window\'s buffers are the window\'s: another context on it reads what th
     async()=>{
         const r = rig();
         /** @type {any} */
-        const second = createGlContext({ holds: roomy.api.hold, gpu: r.renderer });
+        const second = createGlContext({ run: glRun, holds: roomy.api.hold, gpu: r.renderer });
         const window = { width: 8, height: 4, doubleBuffered: true, key: 'window:1' };
         r.context.attach(window);
         second.attach(window);
@@ -2551,7 +2598,7 @@ test('a context left draws what it recorded, and another reads that drawable as 
         const r = rig();
         const pbuffer = { width: 16, height: 8, doubleBuffered: false, key: 'pbuffer:1' };
         /** @type {any} */
-        const drawer = createGlContext({ holds: roomy.api.hold, gpu: r.renderer });
+        const drawer = createGlContext({ run: glRun, holds: roomy.api.hold, gpu: r.renderer });
         drawer.attach(pbuffer);
         const colour = textureLabelled(r, /gl-colour/);
         colour.bytes.fill(0x30);

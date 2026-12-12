@@ -20,6 +20,7 @@ import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { glRun } from './run.fixture.js';
 
 const VS = `#version 400
 in vec4 position; out vec4 colour; void main() { colour = position; gl_Position = position; }`;
@@ -50,7 +51,7 @@ function rig(){
         guest: portOver(bytes),
     };
     /** @type {any} */
-    const gl = createGlContext({ holds: roomy.api.hold, memory, gpu: renderer });
+    const gl = createGlContext({ run: glRun, holds: roomy.api.hold, memory, gpu: renderer });
     gl.attach({ width: 8, height: 8, doubleBuffered: true });
     const program = gl.glCreateProgram();
     for (const [type, text] of [[GL.VERTEX_SHADER, VS], [GL.FRAGMENT_SHADER, FS]])

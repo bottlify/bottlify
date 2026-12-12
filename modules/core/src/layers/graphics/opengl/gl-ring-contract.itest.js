@@ -40,6 +40,7 @@ import { GL } from './constants.js';
 import { roomy } from '../../cache/testing.fixture.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
 import { portThrough } from '../../memory/pointers.fixture.js';
+import { glRun } from './run.fixture.js';
 
 const PROGRAM = 0x8000;
 const TRAP = 0x8e00;
@@ -195,6 +196,7 @@ const pair = processor=>{
         /** @type {string[]} */
         const divergences = [];
         const opengl = createOpengl({
+            run: glRun,
             guest: portThrough((at, length)=>host.readPhysical(at >>> 0, length),
                 (at, bytes)=>host.writePhysical(at >>> 0, bytes)),
             holds: roomy.api.hold,
@@ -479,6 +481,12 @@ function once(processor, name, one){
     {
         wrong.push(`${where}: reported ${JSON.stringify(direct.divergences)} made at once,`
             + ` ${JSON.stringify(ring.divergences)} through the ring`);
+    }
+    // The pair's contexts go, and the places of their matrices with them.
+    for (const [index, side] of [direct, ring].entries())
+    {
+        side.gl('wglMakeCurrent', HDC, 0);
+        side.gl('wglDeleteContext', handles[index]);
     }
     return { wrong, taken: trapped === null };
 }

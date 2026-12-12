@@ -19,6 +19,7 @@ import { GL } from './constants.js';
 import { createGlContext } from './context.js';
 import { roomy } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { glRun } from './run.fixture.js';
 
 /** A guest address space the context reads its arrays and pixels from. */
 function machine(){
@@ -46,7 +47,7 @@ function machine(){
 function drawing(options = {}){
     const box = machine();
     /** @type {any} */
-    const context = createGlContext({ holds: roomy.api.hold,
+    const context = createGlContext({ run: glRun, holds: roomy.api.hold,
         memory: box.memory, divergence: options.divergence,
         raster: options.raster, keepPrimitives: true });
     context.attach({ width: 8, height: 8, doubleBuffered: false, depthBits: 24 });
@@ -449,7 +450,7 @@ test('a context keeps no draw\'s vertices unless asked to: they are garbage once
             },
         };
         /** @type {any} */
-        const context = createGlContext({ holds: roomy.api.hold,
+        const context = createGlContext({ run: glRun, holds: roomy.api.hold,
             memory: box.memory, gpu, keepPrimitives });
         context.attach({ width: 8, height: 8, doubleBuffered: false, depthBits: 24 });
         box.floats(0x100, [0, 0, 8, 0, 0, 8]);
@@ -491,7 +492,7 @@ test('arrays, indices and buffer contents are read through the window, not copie
     let copies = 0;
     let windows = 0;
     /** @type {any} */
-    const context = createGlContext({ holds: roomy.api.hold, memory: {
+    const context = createGlContext({ run: glRun, holds: roomy.api.hold, memory: {
         ...box.memory,
         guest: portOver(box.bytes, {
             readBytes: (at, length)=>{

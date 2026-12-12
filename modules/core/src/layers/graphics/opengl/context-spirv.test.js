@@ -21,11 +21,12 @@ import { computeRig } from './compute-fixture.js';
 import { spirvFixture } from './spirv-fixtures.js';
 import { roomy } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { glRun } from './run.fixture.js';
 
 /** @returns {any} */
 function context(){
     const bytes = new Uint8Array(0x1000);
-    const gl = createGlContext({ holds: roomy.api.hold, memory: {
+    const gl = createGlContext({ run: glRun, holds: roomy.api.hold, memory: {
         guest: portOver(bytes),
     } });
     gl.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
@@ -235,6 +236,7 @@ test('the exports read the module and the specialization from guest memory', ()=
     const bytes = new Uint8Array(0x20000);
     let next = 0x100;
     const opengl = createOpengl({
+        run: glRun,
         guest: portOver(bytes),
         screen: ()=>({ width: 4, height: 4 }),
         scratch: { allocate: size=>{

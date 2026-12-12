@@ -16,6 +16,7 @@ import { GL } from './constants.js';
 import { createGlContext } from './context.js';
 import { roomy } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { glRun } from './run.fixture.js';
 
 /** @returns {{ gl: any, bytes: Uint8Array, view: DataView, freed: number[] }} */
 function fixture(){
@@ -23,7 +24,7 @@ function fixture(){
     /** @type {number[]} */
     const freed = [];
     let next = 0x8000;
-    const gl = createGlContext({ holds: roomy.api.hold, memory: {
+    const gl = createGlContext({ run: glRun, holds: roomy.api.hold, memory: {
         guest: portOver(bytes),
         allocate: (/** @type {number} */ size)=>{
             const at = next;

@@ -113,6 +113,13 @@ function logicOperation(op){
  */
 const BLANK_TEXELS = new WeakMap();
 
+/**
+ * The texture matrices of a fixed-function draw, which reads them per unit.
+ *
+ * @type {readonly Float64Array[]}
+ */
+const NO_MATRICES = Object.freeze([]);
+
 /** @param {{ width: number, height: number }} level */
 function blankTexels(level){
     const bytes = level.width * level.height * 4;
@@ -168,7 +175,8 @@ export function createSceneBuilder(kernel){
 
     /** @returns {import('./pipeline.js').Scene & { lit: (vertex: any, eye: number[]) => number[] }} */
     function scene(){
-        const modelview = kernel.stacks.modelview.current;
+        const matrices = kernel.matrices;
+        const modelview = matrices.modelview.current;
         const lighting = on(GL.LIGHTING)
             ? {
                 material: side.materials.front,
@@ -245,7 +253,7 @@ export function createSceneBuilder(kernel){
                 },
                 swizzle: swizzleCode(texture.parameters),
                 env: unit.env,
-                matrix: unit.stack.current,
+                matrix: matrices.textureCurrents[index],
                 generation: generated
                     ? {
                         modes: unit.genModes.map((/** @type {number} */ mode, /** @type {number} */ k)=>(unit.genEnabled[k] ? mode : null)),
@@ -278,9 +286,7 @@ export function createSceneBuilder(kernel){
         // enabled unit: the matrices and bindings of every unit, and the
         // current generic attribute values. A fragment program samples what
         // is bound whether or not the unit is enabled, per the specification.
-        const textureMatrices = programmed
-            ? side.units.map((/** @type {any} */ unit)=>unit.stack.current)
-            : [];
+        const textureMatrices = programmed ? matrices.textureCurrents : NO_MATRICES;
         const boundTextures = programmed
             ? side.units.map((/** @type {any} */ unused, /** @type {number} */ index)=>({
                 twoD: side.textureBoundAt(index, GL.TEXTURE_2D),
@@ -327,8 +333,8 @@ export function createSceneBuilder(kernel){
             : null;
         const built = {
             modelview,
-            projection: kernel.stacks.projection.current,
-            matrices: kernel.matrices,
+            projection: matrices.projection.current,
+            matrices,
             viewport: record(GL.VIEWPORT).values,
             depthRange: record(GL.DEPTH_RANGE).values,
             clipControl: { upperLeft: record(GL.CLIP_ORIGIN).values[0] === GL.UPPER_LEFT,

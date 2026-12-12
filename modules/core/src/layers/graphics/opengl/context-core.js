@@ -322,12 +322,12 @@ export function installCoreCalls(context, kernel){
 
         /** @param {ArrayLike<number>} m  row by row */
         glLoadTransposeMatrixf(m){
-            context.glLoadMatrixf(transpose(m));
+            context.glLoadMatrixf(transpose(m, kernel.matrices.operand));
         },
 
         /** @param {ArrayLike<number>} m */
         glMultTransposeMatrixf(m){
-            context.glMultMatrixf(transpose(m));
+            context.glMultMatrixf(transpose(m, kernel.matrices.operand));
         },
 
         // --- the raster position in window coordinates ---

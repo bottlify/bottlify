@@ -30,6 +30,7 @@ import { fakeOpfs } from '../../filesystem/internal/opfs.fixture.js';
 import { openRunFolder } from '../../filesystem/internal/run-folder.js';
 import { testCache } from '../../cache/testing.fixture.js';
 import { createScratches } from '../../cache/scratch.js';
+import { glRun } from './run.fixture.js';
 
 /** @param {number} seed @returns {() => number} 0 up to 2^32 */
 function random(seed){
@@ -135,7 +136,8 @@ async function run(seed, arm){
     const said = [];
     const levels = arm === 'reference' ? null : createProcessorLevels({ cache: texels, holds,
         forgetRgba, divergence: detail=>said.push(detail) });
-    const gl = /** @type {any} */ (createGlContext({ levels: levels ?? undefined, holds }));
+    const gl = /** @type {any} */ (createGlContext({
+        run: glRun, levels: levels ?? undefined, holds }));
     gl.attach({ width: 16, height: 16, doubleBuffered: false, depthBits: 24 });
     gl.glPixelStorei(GL.UNPACK_ALIGNMENT, 1);
     gl.glEnable(GL.TEXTURE_2D);
@@ -237,7 +239,7 @@ test('a context on the processor of a root looks for idle levels every 60 swaps,
         const texels = channelSpace(joined, runCache.serve('texels'));
         try
         {
-            const root = createOpenglRoot({ texelCache: texels,
+            const root = createOpenglRoot({ run: glRun, texelCache: texels,
                 holds: createScratches((await testCache()).space('scratch').hold ?? null).hold });
             const gl = /** @type {any} */ (root.CreateContext({ processor: true }));
             gl.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });

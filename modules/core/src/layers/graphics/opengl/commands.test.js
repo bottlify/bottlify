@@ -19,6 +19,7 @@ import { GL_COMMANDS } from './commands.js';
 import { GL } from './constants.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { glRun } from './run.fixture.js';
 
 const DATA = 0x2000;
 
@@ -39,6 +40,7 @@ function logged(){
     /** @type {any} */
     let context = null;
     const opengl = createOpengl({
+        run: glRun,
         guest: portOver(bytes),
         screen: ()=>({ width: 4, height: 4 }),
         scratch: { allocate: size=>{

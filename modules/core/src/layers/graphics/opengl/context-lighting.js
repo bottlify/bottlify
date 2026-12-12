@@ -137,11 +137,11 @@ export function installLightingCalls(context, kernel){
                 target.specular = four();
                 return;
             case GL.POSITION:
-                target.position = transform(kernel.stacks.modelview.current, four());
+                target.position = transform(kernel.matrices.modelview.current, four());
                 return;
             case GL.SPOT_DIRECTION:
             {
-                const m = kernel.stacks.modelview.current;
+                const m = kernel.matrices.modelview.current;
                 const [x, y, z] = [values[0], values[1], values[2]];
                 // A direction goes through the upper 3x3 only: it has no
                 // position to translate.
@@ -474,7 +474,7 @@ export function installLightingCalls(context, kernel){
                 setError(GL.INVALID_ENUM);
                 return;
             }
-            const inverse = inverseTransposeOf(kernel.stacks.modelview.current);
+            const inverse = inverseTransposeOf(kernel.matrices.modelview.current);
             const p = [0, 1, 2, 3].map(k=>equation[k] ?? 0);
             clipPlanes[index] = [0, 1, 2, 3].map(c=>p[0] * inverse[c] + p[1] * inverse[4 + c]
                 + p[2] * inverse[8 + c] + p[3] * inverse[12 + c]);

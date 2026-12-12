@@ -23,6 +23,7 @@ import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
 import { playedOpengl, recordedOpengl } from './opengl.js';
 import { sharedGuest } from './lending.fixture.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
+import { glRun } from '../opengl/run.fixture.js';
 
 /** @param {number} value */
 const floatBits = value=>{
@@ -88,6 +89,7 @@ export async function glTraffic(options = {}){
         bytes.fill(value, at, end);
     };
     const opengl = createOpengl({
+        run: glRun,
         guest: shared.guest,
         holds: roomy.api.hold,
         scratch: { allocate: (/** @type {number} */ length)=>{

@@ -7,12 +7,6 @@
     "reason": "a throwaway allocation that makes the collector run; holds no data, the owner decides whether it stays: task 8"
    }
   },
-  "modules/core/src/layers/graphics/opengl/matrix.js": {
-   "new ArrayBuffer(n)": {
-    "count": 1,
-    "reason": "the matrix pool's blocks, MATRICES_PER_BLOCK x 128 bytes, carved: driver data, task 7"
-   }
-  },
   "modules/core/src/layers/graphics/remote/ring.js": {
    "new ArrayBuffer(n)": {
     "count": 1,

@@ -24,6 +24,7 @@ import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { openRunCache } from '../../../process/run-cache.js';
 import { ownedSpace } from '../../cache/module.js';
+import { glRun } from './run.fixture.js';
 
 /** @param {number} seed @returns {() => number} 0 up to 2^32 */
 function random(seed){
@@ -81,7 +82,8 @@ async function run(seed, keepBlocks){
         holds: roomy.api.hold,
         texelCache: texels,
     });
-    const gl = /** @type {any} */ (createGlContext({ holds: roomy.api.hold, gpu: renderer }));
+    const gl = /** @type {any} */ (createGlContext({
+        run: glRun, holds: roomy.api.hold, gpu: renderer }));
     gl.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });
     /** @param {number} n */
     const bytes = n=>new Uint8Array(n).map(()=>next() & 0xff);

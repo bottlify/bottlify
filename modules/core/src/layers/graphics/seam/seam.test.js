@@ -30,6 +30,7 @@ import { createOpengl } from '../opengl/exports.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
 import { stagingRun } from './staging.fixture.js';
+import { glRun } from '../opengl/run.fixture.js';
 
 const IID_IUNKNOWN = '{00000000-0000-0000-C000-000000000046}';
 
@@ -444,6 +445,7 @@ test('OPENGL32 is bound entirely, and nothing is made until a program calls it',
             create: name=>{
                 made.push(name);
                 return createOpengl({
+                    run: glRun,
                     guest: box.services.guest,
                 });
             },
@@ -484,6 +486,7 @@ test('GDI32 and OPENGL32 negotiate over one runtime, not two', ()=>{
             create: name=>{
                 made.push(name);
                 return createOpengl({
+                    run: glRun,
                     guest: box.services.guest,
                 });
             },
@@ -522,6 +525,7 @@ test('a gl entry point declares that it never sets the last error of the thread'
         scratches: testScratch,
         graphics: {
             create: ()=>createOpengl({
+                run: glRun,
                 guest: box.services.guest,
             }),
         },

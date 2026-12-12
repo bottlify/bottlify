@@ -21,6 +21,7 @@ import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { glRun } from './run.fixture.js';
 
 /** @param {object} [services] */
 function rig(services = {}){
@@ -45,7 +46,7 @@ function rig(services = {}){
         guest: portOver(bytes),
     };
     /** @type {any} */
-    const context = createGlContext({ holds: roomy.api.hold, memory, gpu: renderer,
+    const context = createGlContext({ run: glRun, holds: roomy.api.hold, memory, gpu: renderer,
         divergence: (/** @type {string} */ d)=>divergences.push(d) });
     context.attach({ width: 64, height: 32, doubleBuffered: true, depthBits: 24 });
     context.glMatrixMode(GL.PROJECTION);

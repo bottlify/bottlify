@@ -24,6 +24,7 @@ import { channelSpace } from '../../cache/module.js';
 import { roomy } from '../../cache/testing.fixture.js';
 import { NoRoom } from '../../cache/scratch.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { glRun } from './run.fixture.js';
 
 /**
  * A context whose holds are counted, refused while `full` is set.
@@ -39,6 +40,7 @@ function fixture(){
     /** @type {string[]} */
     const losses = [];
     const gl = createGlContext({
+        run: glRun,
         memory: { guest: portOver(new Uint8Array(0x10000)) },
         divergence: (detail, severity)=>{
             if (severity === 'loss')
@@ -131,6 +133,7 @@ test('a level\'s texels are unpacked into memory held in the run\'s cache, read 
     /** @type {{ name: string, length: number }[]} */
     const held = [];
     const gl = /** @type {any} */ (createGlContext({
+        run: glRun,
         memory: { guest },
         holds: (name, length)=>{
             held.push({ name, length });
@@ -160,6 +163,7 @@ test('a model context reads a level\'s rows, which says what the played side is 
     /** @type {[number, number][]} */
     const reads = [];
     const gl = /** @type {any} */ (createGlContext({
+        run: glRun,
         keepTexels: false,
         memory: { guest: portOver(memory, {
             window: (at, length)=>{
@@ -184,6 +188,7 @@ test('a compressed level\'s blocks are copied from the program into their hold a
     /** @type {number[]} */
     const reads = [];
     const gl = /** @type {any} */ (createGlContext({
+        run: glRun,
         memory: { guest: portOver(memory, {
             window: (at, length)=>{
                 reads.push(length);

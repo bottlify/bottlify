@@ -11,10 +11,11 @@ import { createGlContext } from './context.js';
 import { createOpengl } from './exports.js';
 import { roomy } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { glRun } from './run.fixture.js';
 
 /** @returns {any} */
 function fixture(){
-    const context = createGlContext({ holds: roomy.api.hold, });
+    const context = createGlContext({ run: glRun, holds: roomy.api.hold, });
     context.attach({ width: 8, height: 4, doubleBuffered: true });
     return context;
 }
@@ -63,6 +64,7 @@ test('the integer attribute forms fill what they lack with (0, 0, 1), and read t
     + 'their types', ()=>{
     const bytes = new Uint8Array(0x1000);
     const opengl = createOpengl({
+        run: glRun,
         guest: portOver(bytes),
         screen: ()=>({ width: 4, height: 4 }),
         scratch: { allocate: ()=>0x800 },

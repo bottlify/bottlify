@@ -10,6 +10,7 @@ import { GL, PFD, WIN32_ERROR } from './constants.js';
 import { PIXELFORMATDESCRIPTOR, PIXEL_FORMATS, readPixelFormatDescriptor } from './pixelformat.js';
 import { createWgl } from './wgl.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { glRun } from './run.fixture.js';
 
 /** A window DC and a second one onto the same window; a memory DC; a stale handle. */
 const WINDOW_DC = 0x10;
@@ -36,6 +37,7 @@ function fixture(extensions = EXTENSIONS){
     let thread = MAIN_THREAD;
 
     const wgl = createWgl({
+        run: glRun,
         gdi: { describeDrawable: hdc=>drawables.get(hdc) ?? null },
         currentThread: ()=>thread,
         extensions,

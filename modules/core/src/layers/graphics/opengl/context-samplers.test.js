@@ -11,10 +11,11 @@ import { createGlContext } from './context.js';
 import { SAMPLER_BINDING } from './context-samplers.js';
 import { TEX } from './formats.js';
 import { roomy } from '../../cache/testing.fixture.js';
+import { glRun } from './run.fixture.js';
 
 /** @returns {any} */
 function fixture(){
-    const context = createGlContext({ holds: roomy.api.hold, });
+    const context = createGlContext({ run: glRun, holds: roomy.api.hold, });
     context.attach({ width: 8, height: 4, doubleBuffered: true });
     return context;
 }

@@ -963,6 +963,7 @@ export function createGraphicsModule(){
                 // one API here that a headless build can run to a finished frame.
                 /** @returns {any} */
                 opengl: (/** @type {any} */ options)=>createOpengl({
+                    run: services.run,
                     presented: config?.presented,
                     // A swap waits for the blank its swap interval names, as a
                     // Present does: on the guest's clock, the thread stopped.

@@ -35,11 +35,11 @@
 import { GL } from './constants.js';
 import { EXTENSION_FUNCTIONS } from './extensions.js';
 import {
-    copyOf, createMatrixStacks, frustum, identity, multiply, ortho, rotation, scaling,
+    frustum, identity, multiply, ortho, placeMatrices, pop, push, rotation, scaling, settle,
     translation,
 } from './matrix.js';
 import { createShareGroup } from './objects.js';
-import { createDefaultState, readState, settleDrawableState } from './state.js';
+import { TEXTURE_UNITS, createDefaultState, readState, settleDrawableState } from './state.js';
 import {
     DEFAULT_VERSION, shadingLanguageVersion, versionState, versionString,
 } from './version.js';
@@ -312,6 +312,9 @@ const NOTHING_KEPT = Object.freeze(/** @type {{ mode: number, vertices: any[] }[
  * @property {import('./kept-ranges.js').Keep} [keep]
  *           The client ranges the side that draws keeps by their range, where its
  *           twin elsewhere draws (`kept-ranges.js`).
+ * @property {import('./matrix.js').MatrixRun} [run]
+ *           The run's memory, where the context's matrices are placed once one is
+ *           needed (else it throws) and given back when it is deleted.
  * @property {(name: string, length: number) => import('../../cache/scratch.js').Held} [holds]
  *           Memory held in the run's cache for as long as what keeps it lives: the
  *           RGBA a level's data or blocks make for the processor's rasteriser, which
@@ -365,9 +368,40 @@ export function createGlContext(options = {}){
     let error = GL.NO_ERROR;
     let destroyed = false;
 
-    const stacks = createMatrixStacks();
-    /** What the caches of a draw's matrices are keyed by (`ContextKernel.matrices`). */
-    const matrices = { version: 0 };
+    /**
+     * The matrices, placed in the run's memory when first needed: a context
+     * that never draws nor sets one (the one `CORE_FUNCTIONS` is read from)
+     * takes no place.
+     *
+     * @type {import('./matrix.js').Matrices | null}
+     */
+    let placed = null;
+    /** @returns {import('./matrix.js').Matrices} */
+    const matricesOf = ()=>{
+        if (placed)
+        {
+            return placed;
+        }
+        if (destroyed)
+        {
+            throw new TypeError('a deleted GL context\'s matrices were asked for');
+        }
+        if (!options.run)
+        {
+            throw new TypeError('a GL context is handed the run, whose memory its matrices lie in');
+        }
+        placed = placeMatrices(options.run, TEXTURE_UNITS);
+        return placed;
+    };
+    /**
+     * A mode's stack by its name; the texture stack the active unit's.
+     *
+     * @param {'modelview' | 'projection' | 'texture'} name
+     */
+    const stackNamed = name=>{
+        const matrices = matricesOf();
+        return name === 'texture' ? matrices.texture[kernel.side.activeUnit()] : matrices[name];
+    };
     /** @type {number} */
     let matrixMode = GL.MODELVIEW;
 
@@ -576,8 +610,9 @@ export function createGlContext(options = {}){
         framebuffer: ()=>framebuffer,
         inPrimitive: ()=>primitive !== null,
         scissorBox,
-        stacks,
-        matrices,
+        get matrices(){
+            return matricesOf();
+        },
         drawVertices,
         // A draw by arrays reaches the device unless it is being compiled
         // into a list -- a list holds vertices, not pointers -- or refused by
@@ -775,6 +810,8 @@ export function createGlContext(options = {}){
         destroy(){
             destroyed = true;
             shareGroup.contexts--;
+            placed?.give();
+            placed = null;
         },
 
         /**
@@ -863,7 +900,7 @@ export function createGlContext(options = {}){
             {
                 // Copied by index: spreading a typed array walks its iterator,
                 // several times the cost of the sixteen loads.
-                const current = stacks[matrix].current;
+                const current = stackNamed(matrix).current;
                 /** @type {number[]} */
                 const values = new Array(current.length);
                 for (let i = 0; i < current.length; i++)
@@ -875,7 +912,7 @@ export function createGlContext(options = {}){
             const depth = /** @type {any} */ (STACK_DEPTH_QUERIES)[query];
             if (depth)
             {
-                return readState({ kind: 'int', values: [stacks[depth].saved.length + 1] }, as);
+                return readState({ kind: 'int', values: [stackNamed(depth).depth + 1] }, as);
             }
             // State an installer answers itself (`kernel.side.queries`).
             const answered = kernel.side.queries?.get(query);
@@ -1461,38 +1498,24 @@ export function createGlContext(options = {}){
         },
 
         glPushMatrix(){
-            if (!enter('glPushMatrix', []))
-            {
-                return;
-            }
-            const stack = currentStack();
-            if (stack.saved.length + 1 >= stack.limit)
+            if (enter('glPushMatrix', []) && !push(currentStack()))
             {
                 setError(GL.STACK_OVERFLOW);
-                return;
             }
-            stack.saved.push(copyOf(stack.current));
         },
 
         glPopMatrix(){
-            if (!enter('glPopMatrix', []))
-            {
-                return;
-            }
-            const stack = currentStack();
-            const previous = stack.saved.pop();
-            if (!previous)
+            if (enter('glPopMatrix', []) && !pop(matricesOf(), currentStack()))
             {
                 setError(GL.STACK_UNDERFLOW);
-                return;
             }
-            settle(stack, previous);
         },
 
         glLoadIdentity(){
             if (enter('glLoadIdentity', []))
             {
-                settle(currentStack(), identity());
+                const matrices = matricesOf();
+                settle(matrices, currentStack(), identity(matrices.product));
             }
         },
 
@@ -1500,25 +1523,23 @@ export function createGlContext(options = {}){
         glLoadMatrixf(m){
             if (enter('glLoadMatrixf', args1(m)))
             {
-                settle(currentStack(), copyOf(m));
+                settle(matricesOf(), currentStack(), m);
             }
         },
 
         /** @param {ArrayLike<number>} m */
         glMultMatrixf(m){
-            if (enter('glMultMatrixf', [m]))
+            if (enter('glMultMatrixf', args1(m)))
             {
-                const stack = currentStack();
-                settle(stack, multiply(stack.current, m));
+                multiplyIn(m);
             }
         },
 
         /** @param {number} x @param {number} y @param {number} z */
         glTranslatef(x, y, z){
-            if (enter('glTranslatef', [x, y, z]))
+            if (enter('glTranslatef', args3(x, y, z)))
             {
-                const stack = currentStack();
-                settle(stack, multiply(stack.current, translation(x, y, z)));
+                multiplyIn(translation(matricesOf().operand, x, y, z));
             }
         },
 
@@ -1529,19 +1550,17 @@ export function createGlContext(options = {}){
          * @param {number} z
          */
         glRotatef(angle, x, y, z){
-            if (enter('glRotatef', [angle, x, y, z]))
+            if (enter('glRotatef', args4(angle, x, y, z)))
             {
-                const stack = currentStack();
-                settle(stack, multiply(stack.current, rotation(angle, x, y, z)));
+                multiplyIn(rotation(matricesOf().operand, angle, x, y, z));
             }
         },
 
         /** @param {number} x @param {number} y @param {number} z */
         glScalef(x, y, z){
-            if (enter('glScalef', [x, y, z]))
+            if (enter('glScalef', args3(x, y, z)))
             {
-                const stack = currentStack();
-                settle(stack, multiply(stack.current, scaling(x, y, z)));
+                multiplyIn(scaling(matricesOf().operand, x, y, z));
             }
         },
 
@@ -1554,8 +1573,11 @@ export function createGlContext(options = {}){
          * @param {number} far
          */
         glOrtho(left, right, bottom, top, near, far){
-            multiplyBy('glOrtho', [left, right, bottom, top, near, far],
-                ortho(left, right, bottom, top, near, far));
+            if (enter('glOrtho', [left, right, bottom, top, near, far]))
+            {
+                const operand = matricesOf().operand;
+                multiplyMade(ortho(operand, left, right, bottom, top, near, far), operand);
+            }
         },
 
         /**
@@ -1567,8 +1589,11 @@ export function createGlContext(options = {}){
          * @param {number} far
          */
         glFrustum(left, right, bottom, top, near, far){
-            multiplyBy('glFrustum', [left, right, bottom, top, near, far],
-                frustum(left, right, bottom, top, near, far));
+            if (enter('glFrustum', [left, right, bottom, top, near, far]))
+            {
+                const operand = matricesOf().operand;
+                multiplyMade(frustum(operand, left, right, bottom, top, near, far), operand);
+            }
         },
 
         // --- display lists ---
@@ -2006,6 +2031,11 @@ export function createGlContext(options = {}){
         // Exposed for the drawing tests, which set up a scene and want to
         // know what the depth test and the compare functions decided.
         compare,
+
+        /** The matrices where they lie in the run's memory, for a test that reads them there. */
+        get matrices(){
+            return matricesOf();
+        },
     };
 
     installTextureCalls(context, kernel);
@@ -2045,9 +2075,6 @@ export function createGlContext(options = {}){
     installDirectStateCalls(context, kernel);
     const scenes = createSceneBuilder(kernel);
     kernel.side.scene = ()=>scenes.scene();
-
-    // The texture stack the queries read is the active unit's.
-    Object.defineProperty(stacks, 'texture', { get: ()=>kernel.side.textureStack() });
 
     /** @param {number} value @returns {number} */
     function clamp01(value){
@@ -2214,43 +2241,31 @@ export function createGlContext(options = {}){
     }
 
     /**
-     * @param {string} name
-     * @param {number[]} args
-     * @param {Float64Array | null} m
+     * The current matrix multiplied by `m` on the right, where it lies.
+     *
+     * @param {ArrayLike<number>} m
      */
-    function multiplyBy(name, args, m){
-        if (!enter(name, args))
-        {
-            return;
-        }
-        if (!m)
-        {
-            setError(GL.INVALID_VALUE);
-            return;
-        }
+    function multiplyIn(m){
+        const matrices = matricesOf();
         const stack = currentStack();
-        settle(stack, multiply(stack.current, m));
+        settle(matrices, stack, multiply(stack.current, m, matrices.product));
     }
 
     /**
-     * `next` made the stack's current matrix. The version every stack shares
-     * (`ContextKernel.matrices`) moves only where a value did: a program that
-     * loads the same sixteen numbers again changes nothing a draw reads, and
-     * the caches keyed by the version keep what they built.
+     * A projection `made` multiplied in, or an invalid value where its
+     * arguments describe none.
      *
-     * @param {import('./matrix.js').MatrixStack} stack @param {Float64Array} next
+     * @param {boolean} made @param {Float64Array} m
      */
-    function settle(stack, next){
-        const current = stack.current;
-        for (let i = 0; i < 16; i++)
+    function multiplyMade(made, m){
+        if (made)
         {
-            if (current[i] !== next[i])
-            {
-                matrices.version++;
-                break;
-            }
+            multiplyIn(m);
         }
-        stack.current = next;
+        else
+        {
+            setError(GL.INVALID_VALUE);
+        }
     }
 
     /** @param {number} name */
@@ -2490,16 +2505,17 @@ export function createGlContext(options = {}){
 
     /** @returns {import('./matrix.js').MatrixStack} */
     function currentStack(){
+        const matrices = matricesOf();
         // The two a program selects nearly always, without a lookup by name.
         if (matrixMode === GL.MODELVIEW)
         {
-            return stacks.modelview;
+            return matrices.modelview;
         }
         if (matrixMode === GL.PROJECTION)
         {
-            return stacks.projection;
+            return matrices.projection;
         }
-        return stacks[/** @type {any} */ (MATRIX_STACK_OF)[matrixMode]];
+        return matrices.texture[kernel.side.activeUnit()];
     }
 
     /**

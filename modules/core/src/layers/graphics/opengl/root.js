@@ -25,6 +25,8 @@ const SPILL_SWAPS = 60;
 
 /**
  * @typedef {Object} OpenglRootServices
+ * @property {import('./matrix.js').MatrixRun} [run]  the run's memory, where each context's
+ *     matrices are placed (`GlContextOptions.run`)
  * @property {import('../../../system/port.js').Port} [guest]  the program's memory: absent, a context
  *     reads no arrays or pixels of the program's
  * @property {(bytes: number) => number} [allocate]  guest memory a mapped buffer is put in
@@ -101,6 +103,30 @@ export function createOpenglRoot(services){
         return alive;
     };
     let swaps = 0;
+    /**
+     * Where the contexts' matrices lie, given back by a context's deletion or
+     * else by the root's `close`.
+     *
+     * @type {Set<number>}
+     */
+    const places = new Set();
+    const given = services.run;
+    /** @type {import('./matrix.js').MatrixRun | undefined} */
+    const run = given && {
+        memory: given.memory,
+        place(bytes){
+            const at = given.place(bytes);
+            places.add(at);
+            return at;
+        },
+        // Once: a context deleted after the root closed gives nothing again.
+        give(at){
+            if (places.delete(at))
+            {
+                given.give(at);
+            }
+        },
+    };
     const renderer = ()=>{
         if (gpu === undefined)
         {
@@ -166,6 +192,7 @@ export function createOpenglRoot(services){
                 keepPrimitives: services.keepPrimitives,
                 holds: services.holds,
                 keep: services.keep,
+                run,
             });
             groups.add(context.shareGroup);
             if (!drawsOn)
@@ -209,6 +236,17 @@ export function createOpenglRoot(services){
         Present(){
             const settled = renderer()?.settled();
             return settled ? services.frameQueued?.(settled) ?? null : null;
+        },
+
+        /**
+         * The root ends: the places of the contexts no program deleted go
+         * back to the run. Nothing is made on the root after.
+         */
+        close(){
+            for (const at of places)
+            {
+                run?.give(at);
+            }
         },
 
         diagnostics: ()=>{

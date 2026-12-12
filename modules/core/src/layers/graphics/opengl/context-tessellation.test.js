@@ -17,6 +17,7 @@ import { createGlContext } from './context.js';
 import { TESS } from './context-tessellation.js';
 import { roomy } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { glRun } from './run.fixture.js';
 
 const VS = `#version 150
 in vec4 position; out vec3 vColour;
@@ -51,7 +52,7 @@ function context(){
     /** @type {string[]} */
     const divergences = [];
     /** @type {any} */
-    const gl = createGlContext({ holds: roomy.api.hold, memory: {
+    const gl = createGlContext({ run: glRun, holds: roomy.api.hold, memory: {
         guest: portOver(bytes),
     }, divergence: d=>divergences.push(d) });
     gl.attach({ width: 8, height: 8, doubleBuffered: true, depthBits: 24 });

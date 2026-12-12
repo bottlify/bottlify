@@ -19,12 +19,9 @@
  * multiplied; the fog scale is 1 / (end - start).
  */
 
-import { invert, transpose } from './matrix.js';
+import { IDENTITY, invert, transpose } from './matrix.js';
 import { normalMatrix } from './lighting.js';
 
-/** What a matrix is when there is none to read. */
-const IDENTITY = Float64Array.from([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
-const ZERO = new Float64Array(16);
 
 /**
  * @param {Float32Array} out @param {number} at  a word
@@ -50,19 +47,21 @@ const mat4 = (out, at, m)=>{
 
 /**
  * A 4x4 matrix with a modifier, as the `Inverse`, `Transpose` and
- * `InverseTranspose` names ask: a singular inverse reads as zeros.
+ * `InverseTranspose` names ask, in the context's cells: a singular inverse
+ * reads as zeros.
  *
  * @param {ArrayLike<number>} m @param {string} modifier
+ * @param {import('./matrix.js').Matrices} cells
  */
-function modified(m, modifier){
+function modified(m, modifier, cells){
     let out = m;
     if (modifier === 'Inverse' || modifier === 'InverseTranspose')
     {
-        out = invert(out) ?? ZERO;
+        out = invert(out, cells.inverse);
     }
     if (modifier === 'Transpose' || modifier === 'InverseTranspose')
     {
-        out = transpose(out);
+        out = transpose(out, cells.transposed);
     }
     return out;
 }
@@ -76,6 +75,7 @@ const times = (a, b)=>[a[0] * b[0], a[1] * b[1], a[2] * b[2], a[3] * b[3]];
  * @property {ArrayLike<number>} modelview
  * @property {ArrayLike<number>} projection
  * @property {readonly ArrayLike<number>[]} textureMatrices
+ * @property {import('./matrix.js').Matrices} matrices  the cells a modifier works in
  * @property {readonly number[]} depthRange
  * @property {() => any} glslState
  */
@@ -99,13 +99,14 @@ export function packState(name, scene, mvp, out, at){
         {
             for (let unit = 0; unit < 8; unit++)
             {
-                at = mat4(out, at, modified(scene.textureMatrices[unit] ?? IDENTITY, modifier));
+                at = mat4(out, at, modified(scene.textureMatrices[unit] ?? IDENTITY, modifier,
+                    scene.matrices));
             }
             return;
         }
         const base = which === 'ModelView' ? scene.modelview
             : which === 'Projection' ? scene.projection : mvp;
-        mat4(out, at, modified(base, modifier));
+        mat4(out, at, modified(base, modifier, scene.matrices));
         return;
     }
     switch (name)

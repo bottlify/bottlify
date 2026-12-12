@@ -25,6 +25,7 @@ import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { glRun } from './run.fixture.js';
 
 /** A 4x4 level whose texels are all different. */
 const LEVEL = Uint8Array.from({ length: 64 }, (_, at)=>(at * 7 + 3) & 0xff);
@@ -41,7 +42,7 @@ function rig(){
         divergence: detail=>divergences.push(detail),
     });
     /** @type {any} */
-    const context = createGlContext({ holds: roomy.api.hold,
+    const context = createGlContext({ run: glRun, holds: roomy.api.hold,
         gpu: renderer, divergence: d=>divergences.push(d) });
     context.attach({ width: 16, height: 16, doubleBuffered: true });
     context.glGenTextures(1);
@@ -176,6 +177,7 @@ test('the exports write the device\'s answer into the program\'s memory once it 
         const bytes = new Uint8Array(0x10000);
         let next = 0x100;
         const opengl = createOpengl({
+            run: glRun,
             guest: portOver(bytes),
             holds: roomy.api.hold,
             screen: ()=>({ width: 16, height: 16 }),

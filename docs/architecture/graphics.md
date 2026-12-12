@@ -197,7 +197,12 @@ flowchart TB
   its own. A linked program's uniform values are memory held there as well
   (`opengl/context-glsl.js` `executableOf`), written with the link's defaults where they lie and
   let go of with the executable; no room is `GL_OUT_OF_MEMORY`, said as a loss, and the program
-  keeps what linked last.
+  keeps what linked last. An OpenGL context's matrix stacks, one a mode and one a texture unit, of
+  the depths it answers for them, lie in one place of the run's memory with the cells its
+  arithmetic writes into (`opengl/matrix.js` `placeMatrices`): placed at the context's first
+  matrix call, changed where they lie, and given back when the context is deleted or its root
+  ends (`root.js` `close`, which the graphics worker calls as the root goes). A draw's caches of
+  them compare the context's version, which moves only where a value changed.
   On the processor a level's own bytes - its RGBA texels, a sized level's data, its kept S3TC
   blocks - go to the texel store once no draw has sampled the level since the look before
   (about a second of swaps), through the same accessors as the device path's

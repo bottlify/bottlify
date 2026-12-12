@@ -18,6 +18,7 @@ import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { GL_EXTENSIONS } from './extensions.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
+import { glRun } from './run.fixture.js';
 
 /** A context drawing through the fake device, and that device. */
 function rig(){
@@ -35,7 +36,8 @@ function rig(){
         },
         divergence: d=>said.push(d),
     });
-    const gl = /** @type {any} */ (createGlContext({ holds: roomy.api.hold, gpu: renderer }));
+    const gl = /** @type {any} */ (createGlContext({
+        run: glRun, holds: roomy.api.hold, gpu: renderer }));
     gl.attach({ width: 4, height: 4, doubleBuffered: true, depthBits: 24 });
     const triangle = ()=>{
         gl.glBegin(GL.TRIANGLES);

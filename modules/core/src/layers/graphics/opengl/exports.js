@@ -488,6 +488,8 @@ const LIST_TYPES = new Map([
  *     once it is written (`kept-ranges.js`)
  * @property {(name: string, length: number) => import('../../cache/scratch.js').Held} [holds]
  *     memory held in the run's cache for an object's life, on a root drawn on this thread
+ * @property {import('./matrix.js').MatrixRun} [run]  the run's memory, where the contexts'
+ *     matrices are placed (`OpenglRootServices.run`)
  * @property {import('./gpu.js').GpuServices['texelCache']} [texelCache]  the names in the
  *     run's cache a root drawn on this thread keeps its texels under
  *           The device has `texture-compression-bc`: an S3TC texture whose
@@ -570,6 +572,7 @@ export function createOpengl(services){
 
     /** @type {import('./root.js').OpenglRootServices} */
     const rootServices = {
+        run: services.run,
         guest,
         allocate: services.scratch?.allocate,
         free: services.scratch?.free,
@@ -853,7 +856,7 @@ export function createOpengl(services){
      * -- decoded into the scratch it is always asked for, reused on every
      * call: no window, no copy, no per-call array, through the port's
      * `f32s`. The context copies what it needs (`env.set`, the matrix
-     * stack's `copyOf`) before the next call overwrites it; `enter`'s
+     * stack's `settle`) before the next call overwrites it; `enter`'s
      * display-list capture snapshots it too, for a call recorded rather than
      * run now.
      *

@@ -14,6 +14,7 @@ import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { glRun } from './run.fixture.js';
 
 /**
  * A fixed-function frame as an old title draws it - a mipmapped texture on a
@@ -29,15 +30,16 @@ function scene(){
         createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
     const guest = new Uint8Array(0x80000);
     let free = 0x40000;
-    const gl = /** @type {any} */ (createGlContext({ holds: roomy.api.hold, gpu: renderer, memory: {
-        guest: portOver(guest),
-        allocate: (/** @type {number} */ size)=>{
-            const at = free;
-            free += (size + 16) & ~15;
-            return at;
-        },
-        free: ()=>{},
-    } }));
+    const gl = /** @type {any} */ (createGlContext({
+        run: glRun, holds: roomy.api.hold, gpu: renderer, memory: {
+            guest: portOver(guest),
+            allocate: (/** @type {number} */ size)=>{
+                const at = free;
+                free += (size + 16) & ~15;
+                return at;
+            },
+            free: ()=>{},
+        } }));
     gl.attach({ width: 64, height: 64, doubleBuffered: true, depthBits: 24 });
     // Six vertices: position (3 floats) and texture coordinate (2), interleaved.
     const vertices = new Float32Array(guest.buffer, 0x1000, 30);

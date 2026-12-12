@@ -17,11 +17,12 @@ import { createGpuRenderer } from './gpu.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
+import { glRun } from './run.fixture.js';
 
 test('glClampColor keeps what it is given, and says when that is not what is done', ()=>{
     /** @type {string[]} */
     const said = [];
-    const gl = /** @type {any} */ (createGlContext({ holds: roomy.api.hold,
+    const gl = /** @type {any} */ (createGlContext({ run: glRun, holds: roomy.api.hold,
         divergence: d=>said.push(d) }));
     gl.attach({ width: 4, height: 4, doubleBuffered: true });
     assert.deepEqual([GL.CLAMP_VERTEX_COLOR, GL.CLAMP_FRAGMENT_COLOR, GL.CLAMP_READ_COLOR]
@@ -43,7 +44,7 @@ test('glClampColor keeps what it is given, and says when that is not what is don
 
 test('an integer border colour is kept as the integers given; the other integer parameters '
     + 'are judged as glTexParameteriv judges them', ()=>{
-    const gl = /** @type {any} */ (createGlContext({ holds: roomy.api.hold, }));
+    const gl = /** @type {any} */ (createGlContext({ run: glRun, holds: roomy.api.hold, }));
     gl.attach({ width: 4, height: 4, doubleBuffered: true });
     gl.glBindTexture(GL.TEXTURE_2D, 1);
     gl.texParameterI(GL.TEXTURE_2D, GL.TEXTURE_BORDER_COLOR, [7, -3, 300, 1]);
@@ -72,7 +73,7 @@ test('GL_DEPTH_CLAMP leaves depth unclipped where the device can, and says so wh
                 createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }),
                 divergence: d=>said.push(d),
             });
-            const gl = /** @type {any} */ (createGlContext({ holds: roomy.api.hold,
+            const gl = /** @type {any} */ (createGlContext({ run: glRun, holds: roomy.api.hold,
                 gpu: renderer }));
             gl.attach({ width: 4, height: 4, doubleBuffered: true, depthBits: 24 });
             const triangle = ()=>{
@@ -94,7 +95,7 @@ test('GL_DEPTH_CLAMP leaves depth unclipped where the device can, and says so wh
             assert.equal(unclipped, features.length > 0);
             assert.equal(said.some(d=>/DEPTH_CLAMP/.test(d)), features.length === 0);
         }
-        const gl = /** @type {any} */ (createGlContext({ holds: roomy.api.hold, }));
+        const gl = /** @type {any} */ (createGlContext({ run: glRun, holds: roomy.api.hold, }));
         gl.attach({ width: 4, height: 4, doubleBuffered: true });
         gl.glEnable(GL.TEXTURE_CUBE_MAP_SEAMLESS);
         assert.equal(gl.glIsEnabled(GL.TEXTURE_CUBE_MAP_SEAMLESS), GL.TRUE);

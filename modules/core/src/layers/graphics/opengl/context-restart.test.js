@@ -15,12 +15,13 @@ import { GL } from './constants.js';
 import { createGlContext } from './context.js';
 import { roomy } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { glRun } from './run.fixture.js';
 
 /** @returns {{ gl: any, bytes: Uint8Array }} */
 function fixture(){
     const bytes = new Uint8Array(0x10000);
     const view = new DataView(bytes.buffer);
-    const gl = /** @type {any} */ (createGlContext({ holds: roomy.api.hold, memory: {
+    const gl = /** @type {any} */ (createGlContext({ run: glRun, holds: roomy.api.hold, memory: {
         guest: portOver(bytes),
     }, keepPrimitives: true }));
     gl.attach({ width: 8, height: 8, doubleBuffered: false, depthBits: 24 });

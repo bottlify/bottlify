@@ -10,6 +10,7 @@ import { GL, PFD } from './constants.js';
 import { PIXEL_FORMATS } from './pixelformat.js';
 import { DEFAULT_ENABLES, DEFAULT_STATE, readState, resolveStateDefault } from './state.js';
 import { createWgl } from './wgl.js';
+import { glRun } from './run.fixture.js';
 
 const WINDOW_DC = 0x10;
 const WIDTH = 640;
@@ -23,6 +24,7 @@ const HEIGHT = 480;
 function fixture(){
     const drawables = new Map([[WINDOW_DC, { key: 'window:1', width: WIDTH, height: HEIGHT }]]);
     const wgl = createWgl({
+        run: glRun,
         gdi: { describeDrawable: hdc=>drawables.get(hdc) ?? null },
         currentThread: ()=>1,
         keepPrimitives: true,

@@ -24,13 +24,14 @@ import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { glRun } from './run.fixture.js';
 
 /** @returns {{ gl: any, divergences: string[] }} */
 function processor(){
     /** @type {string[]} */
     const divergences = [];
     const bytes = new Uint8Array(0x10000);
-    const gl = createGlContext({ holds: roomy.api.hold, memory: {
+    const gl = createGlContext({ run: glRun, holds: roomy.api.hold, memory: {
         guest: portOver(bytes),
     }, divergence: d=>divergences.push(d) });
     gl.attach({ width: 4, height: 4, doubleBuffered: false });
@@ -140,7 +141,7 @@ test('a copy the device makes says it skipped the transfer', ()=>{
         createSampler: descriptor=>({ kind: 'sampler', descriptor }),
         divergence: detail=>divergences.push(detail) });
     /** @type {any} */
-    const gl = createGlContext({ holds: roomy.api.hold,
+    const gl = createGlContext({ run: glRun, holds: roomy.api.hold,
         gpu: renderer, divergence: d=>divergences.push(d) });
     gl.attach({ width: 4, height: 4, doubleBuffered: true });
     const [name] = gl.glGenTextures(1);

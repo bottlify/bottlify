@@ -64,6 +64,7 @@ import { GL } from './constants.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
 import { portThrough } from '../../memory/pointers.fixture.js';
+import { glRun } from './run.fixture.js';
 
 const ENTRY = 0x7000;
 const TRAP = 0x7800;
@@ -444,6 +445,7 @@ const pair = (processor, mode)=>{
             device: gpu.device, queue: gpu.queue,
             presentTo: ()=>{}, now: ()=>0 }) : null;
         const opengl = createOpengl({
+            run: glRun,
             guest: portThrough((at, length)=>host.readPhysical(at >>> 0, length),
                 (at, bytes)=>host.writePhysical(at >>> 0, bytes)),
             holds: roomy.api.hold,
@@ -1341,6 +1343,15 @@ async function play(steps, shared, mode){
             wrong.push(`${what} differ from ${first} of ${direct[what].length} made at once and `
                 + `${ring[what].length} through the ring: ${JSON.stringify(direct[what][first])} `
                 + `against ${JSON.stringify(ring[what][first])}`);
+        }
+    }
+    // The contexts go, and the places of their matrices with them.
+    for (const side of [0, 1])
+    {
+        for (const [thread, hdc] of HDCS.entries())
+        {
+            make(thread, side, 'wglMakeCurrent', [hdc, 0]);
+            make(thread, side, 'wglDeleteContext', [named[side].get('AB'[thread]) ?? 0]);
         }
     }
     return { wrong, taken, trapped, stops: processor.stops, draws: ring.reads.length,

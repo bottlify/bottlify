@@ -131,6 +131,8 @@ const TEXTURE_TARGETS = new Set(/** @type {number[]} */ ([WGL.NO_TEXTURE_ARB, WG
  *           Handed to every context: `false` skips the processor's
  *           rasterisation of primitives (see `GlContextOptions.raster`).
  * @property {boolean} [keepPrimitives]
+ * @property {import('./matrix.js').MatrixRun} [run]  where a context made here places its
+ *     matrices (`GlContextOptions.run`)
  *           Handed to every context: keep what each one draws for a test to
  *           read back (see `GlContextOptions.keepPrimitives`).
  * @property {(options: { extensions: string[], processor?: boolean,
@@ -363,6 +365,7 @@ export function createWgl(options){
                     gpu: processor ? undefined : options.gpu,
                     raster: options.raster,
                     keepPrimitives: options.keepPrimitives,
+                    run: options.run,
                 });
             live.set(context, {
                 key: drawable.key,

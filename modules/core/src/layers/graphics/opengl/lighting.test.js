@@ -9,6 +9,9 @@ import assert from 'node:assert/strict';
 import { GL } from './constants.js';
 import { createLight, createMaterial, lightVertex, normalMatrix, normalise } from './lighting.js';
 import { multiply, rotation, scaling, translation } from './matrix.js';
+
+/** A matrix for a result, which every function writes into. */
+const m16 = ()=>new Float64Array(16);
 import { inverseTransposeOf } from './context-textures.js';
 
 const MODEL = { ambient: [0, 0, 0, 1], localViewer: false, separateSpecular: false };
@@ -17,24 +20,25 @@ const MODEL = { ambient: [0, 0, 0, 1], localViewer: false, separateSpecular: fal
 const rounded = values=>values.map(value=>Math.round(value * 1000) / 1000 + 0);
 
 test('the normal matrix is the inverse transpose, which only a non-uniform scale shows', ()=>{
-    const rotated = rotation(90, 0, 0, 1);
+    const rotated = rotation(m16(), 90, 0, 0, 1);
     assert.deepEqual(rounded(normalMatrix(rotated)),
         rounded([rotated[0], rotated[1], rotated[2], rotated[4], rotated[5], rotated[6],
             rotated[8], rotated[9], rotated[10]]), 'a rotation is its own inverse transpose');
 
     // Scaling x by 2 scales a normal's x by a half: the surface tilts the
     // other way from the geometry.
-    const scaled = scaling(2, 1, 1);
+    const scaled = scaling(m16(), 2, 1, 1);
     const n = normalMatrix(scaled);
     assert.deepEqual(rounded([n[0], n[4], n[8]]), [0.5, 1, 1]);
 
     // Translation leaves normals alone; a singular matrix gives the identity
     // rather than NaN.
-    assert.deepEqual(normalMatrix(translation(5, 6, 7)), [1, 0, 0, 0, 1, 0, 0, 0, 1]);
-    assert.deepEqual(normalMatrix(scaling(0, 1, 1)), [1, 0, 0, 0, 1, 0, 0, 0, 1]);
+    assert.deepEqual(normalMatrix(translation(m16(), 5, 6, 7)), [1, 0, 0, 0, 1, 0, 0, 0, 1]);
+    assert.deepEqual(normalMatrix(scaling(m16(), 0, 1, 1)), [1, 0, 0, 0, 1, 0, 0, 0, 1]);
 
     // The 4x4 form carries a plane the same way.
-    const inverse = inverseTransposeOf(multiply(translation(1, 0, 0), scaling(2, 1, 1)));
+    const inverse = inverseTransposeOf(multiply(translation(m16(), 1, 0, 0),
+        scaling(m16(), 2, 1, 1), m16()));
     assert.deepEqual(rounded(inverse), rounded([
         0.5, 0, 0, -0.5, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
     ]));
