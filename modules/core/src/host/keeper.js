@@ -75,7 +75,8 @@ const rangesOfBlock = (value, memory)=>{
         // Every place of a block lies in the run's memory; one that did not would
         // open on the keeper as no such primitive (`WrongLayout`), never quietly.
         if ((key === 'buffer' || key === 'memory') && typeof place.at === 'number'
-            && (item instanceof SharedArrayBuffer || item instanceof WebAssembly.Memory))
+            && ((typeof SharedArrayBuffer === 'function' && item instanceof SharedArrayBuffer)
+                || item instanceof WebAssembly.Memory))
         {
             out.range = new Uint8Array(memory, place.at, 0);
             out.held = key;
