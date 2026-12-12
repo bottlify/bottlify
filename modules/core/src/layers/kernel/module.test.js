@@ -1049,10 +1049,7 @@ test('a flush still waiting looks again as an executor rings the process\'s bell
     const bell = { rung: doorbell.seen,
         waitAsync: (/** @type {number} */ seen, /** @type {number} */ ms)=>doorbell.waitAsync(seen, ms),
         fence: ()=>{} };
-    let time = 0;
-    const flushed = flushWrites({ executorEpochs: ()=>epochs.slice(), executorBell: ()=>bell },
-        { now: ()=>(time += 25) });
-    assert.ok(flushed instanceof Promise);
+    // Every timer made from the call on is counted: a look again by a zero timer is one.
     const timeouts = globalThis.setTimeout;
     let timers = 0;
     globalThis.setTimeout = /** @type {any} */ ((/** @type {any[]} */ ...args)=>{
@@ -1061,6 +1058,10 @@ test('a flush still waiting looks again as an executor rings the process\'s bell
     });
     try
     {
+        let time = 0;
+        const flushed = flushWrites({ executorEpochs: ()=>epochs.slice(), executorBell: ()=>bell },
+            { now: ()=>(time += 25) });
+        assert.ok(flushed instanceof Promise);
         epochs[0] = 8;
         doorbell.ring();
         assert.equal(await flushed, true, 'the slice\'s end and its ring end the wait');
