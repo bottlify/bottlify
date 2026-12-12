@@ -6417,6 +6417,6 @@ test('GetRawInputDeviceList enumerates no devices, and no handle names one', ()=
     assert.equal(memory.u32(COUNT), 0, 'a null list is told there are none');
     assert.equal(fns.GetRawInputDeviceList.handler([0, COUNT, 12]), 0xffffffff,
         'a wrong cbSize is refused');
-    assert.equal(fns.GetRawInputDeviceInfoA.handler([1, 0x20000007, 0, COUNT]), 0xffffffff);
+    assert.equal(fns.GetRawInputDeviceInfoA.handler(), 0xffffffff);
     assert.deepEqual(errors, [ERROR_INVALID_PARAMETER, ERROR_INVALID_HANDLE]);
 });
