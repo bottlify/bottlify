@@ -18,9 +18,8 @@
  * what the lending is told.
  */
 
-import { FRAME_CHECK, IN_PLACE, LendTimedOut, createLendingMemory, frameBits, frameDelta,
-    lendingBytes, openBorrower, openLender, placeOf as placeInTable, viewReaching }
-    from '@bottlify/cellar';
+import { CannotWait, FRAME_CHECK, LendTimedOut, createLendingMemory, frameBits, frameDelta,
+    lendingBytes, openBorrower, openLender, placeOf as placeInTable } from '@bottlify/cellar';
 
 /** How many lends may be outstanding at once; one more is copied as before. */
 export const LEND_SLOTS = 4096;
@@ -82,10 +81,20 @@ export const placeLending = run=>createLendingMemory({ memory: run.memory,
     slots: LEND_SLOTS, stash: STASH_BYTES });
 
 /**
+ * What reads pages of the program's memory where they lie, as the memory layer
+ * asks it: the lender's own index of its lends answers (Cellar's `outOver`), by
+ * guest address, so nothing beside it keeps a list of them.
+ *
+ * @typedef {import('../../memory/internal/page-holds.js').PageReader} PageReader
+ */
+
+/**
  * @typedef {Object} Lender
- * @property {(address: number, length: number) => number} lend
- *     a slot for the range, or -1 when no slot or no room in the stash is
- *     free or the range is not whole in the memory: then the bytes go as before
+ * @property {(address: number, length: number, kind?: string) => number} lend
+ *     a lend of the range, or -1 where it is not whole in the memory or no slot is
+ *     free (or, with no `beforeWait`, no room in the stash): then the call is fenced.
+ *     A lend no one room of the stash holds takes its pieces; one with no room at all
+ *     takes none, and a claim of it waits for its read
  * @property {(address: number, length: number) => number[]} pieces  the range as runs
  *     of frames that lie together in the memory, an address and a length each: what
  *     `lend` takes whole
@@ -94,11 +103,14 @@ export const placeLending = run=>createLendingMemory({ memory: run.memory,
  * @property {() => boolean} unsent
  *     whether anything was lent since the last `sent`: the sooner the played
  *     side has it, the likelier it is read before a claim
+ * @property {() => boolean} unsentRoomless  whether a lend with no room in the stash
+ *     was made since the last `sent`: a claim of it would wait for a batch not sent
  * @property {() => void} sent  what was lent went to the played side
  * @property {(address: number, length: number) => boolean} claim
  *     before anything on this side lets the range be written: every lend it
  *     overlaps made safe to write over; false where a read under way did not end
  *     in time (`lost` said)
+ * @property {PageReader} reader  the same lends, as the memory layer's held pages ask
  * @property {() => void} close  lends not begun withdrawn, those being read waited out; once
  * @property {() => Record<string, number>} diagnostics  the lending's figures (the bytes
  *     lent are the transport's, `lent`)
@@ -119,27 +131,39 @@ export const placeLending = run=>createLendingMemory({ memory: run.memory,
  * @param {number} [options.entryBytes]  its entries' bytes, a memory64's 8
  * @param {(detail: string) => void} options.lost  a read that did not end in time:
  *     the program writes over bytes the played side has not read
+ * @param {() => void} [options.beforeWait]  sends what was lent and not sent, before a
+ *     claim waits for a lend with no room (Cellar's `beforeWait`). Without it a lend that
+ *     finds no room is refused, as on a side that plays each call where it is made
  * @returns {Lender}
  */
 export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base = 0, frames = -1,
-    entryBytes = 4, lost })
+    entryBytes = 4, lost, beforeWait })
 {
-    const lender = openLender(lending, { base: 0 }, { identity });
+    const lender = openLender(lending, { base: 0 }, { identity,
+        ...beforeWait ? { beforeWait } : {} });
     // The table lies below anything the memory grows by: a view made once reaches it.
-    const table = frames < 0 ? null : tableAt(lending.memory.buffer, frames, entryBytes);
+    const table = frames < 0 ? null
+        : tableAt(/** @type {WebAssembly.Memory} */ (lending.memory).buffer, frames, entryBytes);
     let unsent = false;
+    let unsentRoomless = false;
     let closed = false;
+    /** What each slot's lend was lent as, for the waits' count by kind. @type {string[]} */
+    const kinds = new Array(LEND_SLOTS).fill('other');
     /**
-     * Lends refused, by why: past the stash (`tooLarge`), not whole in the memory
-     * (`unplaced`), every slot out (`noSlot`), the stash's free room short of the
-     * length (`noRoom`), room enough but none in one piece or a frame that would not
-     * pin (`scattered`); and, summed over the lender's refusals, the lends out and the
-     * stash bytes they keep (`outAtRefusal`, `keptAtRefusal`), the lends hidden in
-     * the stash so far (`stashedAtRefusal`) and the lengths refused (`refusedBytes`).
+     * Lends whose room was refused, by why: every slot out (`noSlot`), the stash's free
+     * room short of the length (`noRoom`), room enough but in more pieces than a lend
+     * takes or a frame that would not pin (`scattered`); and, summed over them, the lends
+     * out and the stash bytes they keep (`outAtRefusal`, `keptAtRefusal`), the lends
+     * hidden in the stash so far (`stashedAtRefusal`) and the lengths refused
+     * (`refusedBytes`). Of those, `roomless` were lent with no room, a claim of each
+     * waiting for its read; lends not lent at all, whose call was fenced: past the stash
+     * with no `beforeWait` (`tooLarge`), not whole in the memory (`unplaced`), refused
+     * even with no room (`unlent`).
      */
     const refusals = { tooLarge: 0, unplaced: 0, noSlot: 0, noRoom: 0, scattered: 0,
-        outAtRefusal: 0, keptAtRefusal: 0, stashedAtRefusal: 0, refusedBytes: 0 };
-    /** The lender's refusal of `length` bytes, told by its figures then. @param {number} length */
+        outAtRefusal: 0, keptAtRefusal: 0, stashedAtRefusal: 0, refusedBytes: 0, roomless: 0,
+        unlent: 0 };
+    /** The lender's refusal of room for `length` bytes, told by its figures then. @param {number} length */
     const refusedBy = length=>{
         const figures = lender.figures();
         refusals.outAtRefusal += figures.outstanding;
@@ -159,29 +183,95 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             refusals.scattered++;
         }
     };
-    /** A claim's wait past its limit said as a loss; anything else thrown on. @param {unknown} e */
+    /**
+     * A claim that could not wait - past its limit, or on a thread that may not block -
+     * said as a loss; anything else thrown on.
+     *
+     * @param {unknown} e
+     */
     const timedOut = e=>{
-        if (!(e instanceof LendTimedOut))
+        if (!(e instanceof LendTimedOut) && !(e instanceof CannotWait))
         {
             throw e;
         }
         lost(e.message);
         return false;
     };
+    /**
+     * Each run of `[address, address + length)` whose frames follow one another in the
+     * memory handed to `each` as a place of the memory and a length. A frame closed
+     * since a lend is placed by its delta all the same.
+     *
+     * @param {number} address @param {number} length
+     * @param {(place: number, length: number) => boolean} each  false stops the walk
+     */
+    const eachRun = (address, length, each)=>{
+        if (table === null)
+        {
+            each(ramAt + address - base, length);
+            return;
+        }
+        const end = address + length;
+        for (let at = address; at < end;)
+        {
+            const delta = frameDelta(table, at >>> 16);
+            let next = Math.min(end, ((at >>> 16) + 1) * 65536);
+            while (next < end && frameDelta(table, next >>> 16) === delta)
+            {
+                next = Math.min(end, next + 65536);
+            }
+            // A 4-byte entry's delta is mod 2^32, an 8-byte one's whole.
+            const place = entryBytes === 8 ? at + delta : (at + delta) % 2 ** 32;
+            if (!each(ramAt + place - base, next - at))
+            {
+                return;
+            }
+            at = next;
+        }
+    };
+    let safe = true;
     /** @param {number} place @param {number} length */
-    const claimPlace = (place, length)=>{
+    const claimRun = (place, length)=>{
         try
         {
             lender.claim(place, length);
-            return true;
         }
         catch (e){
-            return timedOut(e);
+            safe = timedOut(e) && safe;
         }
+        return true;
+    };
+    /** @param {number} address @param {number} length */
+    const claim = (address, length)=>{
+        safe = true;
+        eachRun(address, length, claimRun);
+        return safe;
+    };
+    /** @type {string | null} */
+    let readAs = null;
+    /** @param {number} place @param {number} length */
+    const readsRun = (place, length)=>{
+        const out = lender.outOver(place, length);
+        readAs = out.length > 0 ? kinds[out[0] % LEND_SLOTS] : null;
+        return readAs === null;
+    };
+    /** @type {PageReader} */
+    const reader = {
+        reads(address, length){
+            if (closed)
+            {
+                return null;
+            }
+            readAs = null;
+            eachRun(address, length, readsRun);
+            return readAs;
+        },
+        claim: (address, length)=>closed || claim(address, length),
+        closed: ()=>closed,
     };
     return {
-        lend(address, length){
-            if (length <= 0 || length > STASH_BYTES)
+        lend(address, length, kind = 'other'){
+            if (length <= 0 || (length > STASH_BYTES && !beforeWait))
             {
                 refusals.tooLarge++;
                 return -1;
@@ -193,13 +283,26 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
                 refusals.unplaced++;
                 return -1;
             }
-            const slot = lender.lend(ramAt + at, length);
-            if (slot < 0)
+            let lend = length > STASH_BYTES ? -1
+                : lender.lend(ramAt + at, length, { pieces: true });
+            if (lend < 0)
             {
                 refusedBy(length);
+                if (beforeWait)
+                {
+                    // No room: the lend takes none, and a claim of it waits for its read.
+                    lend = lender.lend(ramAt + at, length, { stash: false });
+                    refusals.roomless += lend < 0 ? 0 : 1;
+                    unsentRoomless ||= lend >= 0;
+                }
+                refusals.unlent += lend < 0 ? 1 : 0;
             }
-            unsent = true;
-            return slot;
+            if (lend >= 0)
+            {
+                kinds[lend % LEND_SLOTS] = kind;
+                unsent = true;
+            }
+            return lend;
         },
         pieces(address, length){
             if (table === null)
@@ -223,33 +326,13 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         },
         settled: slot=>lender.settled(slot),
         unsent: ()=>unsent,
+        unsentRoomless: ()=>unsentRoomless,
         sent(){
             unsent = false;
+            unsentRoomless = false;
         },
-        claim(address, length){
-            if (table === null)
-            {
-                return claimPlace(ramAt + address - base, length);
-            }
-            // Each run of frames that follow one another in the memory, one claim. A
-            // frame closed since the lend is claimed by its delta all the same.
-            const end = address + length;
-            let safe = true;
-            for (let at = address; at < end;)
-            {
-                const delta = frameDelta(table, at >>> 16);
-                let next = Math.min(end, ((at >>> 16) + 1) * 65536);
-                while (next < end && frameDelta(table, next >>> 16) === delta)
-                {
-                    next = Math.min(end, next + 65536);
-                }
-                // A 4-byte entry's delta is mod 2^32, an 8-byte one's whole.
-                const place = entryBytes === 8 ? at + delta : (at + delta) % 2 ** 32;
-                safe = claimPlace(ramAt + place - base, next - at) && safe;
-                at = next;
-            }
-            return safe;
-        },
+        claim,
+        reader,
         close(){
             // Once: a sender ended twice (its root and then its process) ends its side once.
             if (!closed)
@@ -264,16 +347,11 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
 
 /**
  * @typedef {Object} Borrower
- * @property {(slot: number, address: number, use: (address: number, bytes: Uint8Array,
- *     offset: number, length: number) => void) => void} borrow
- *     a lend's bytes handed to `use` with the guest address they were lent from, as
- *     `length` bytes at `offset` of `bytes` - in place or from the stash, so `use`
- *     copies what it keeps - and the lend done after
- * @property {(slot: number, address: number, length: number) => Uint8Array} begin
- *     a lend's bytes where they lie, for as long as the call that reads them plays
- * @property {(slot: number) => void} done  a lend `begin` handed out, read
- * @property {(address: number, length: number) => Uint8Array | null} at  guest memory where
- *     it lies whole in the run's memory, lent or not, or null
+ * @property {ReturnType<typeof openBorrower>} lends  Cellar's reading side: a lend
+ *     told (`expect`) and read by range (`readInto`, `viewOf`, `over`), by places of the
+ *     lending's memory - where the lender found them
+ * @property {(address: number, length: number) => number} placed  where a span of guest
+ *     memory lies whole in the lending's memory, or -1
  * @property {() => void} close  the side ended and the lending given back to the run
  */
 
@@ -295,51 +373,12 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
  * @returns {Borrower}
  */
 export function createBorrower(lending, placed, run){
-    const borrower = openBorrower(lending, { base: 0 }, { identity: run.identity });
-    // The memory as far as a lend reaches, taken again where another thread grew it.
-    let view = new Uint8Array(0);
-    let from = 0;
-    /** @type {(address: number, bytes: Uint8Array, offset: number, length: number) => void} */
-    let given = ()=>{};
-    /** @param {Uint8Array} bytes @param {number} offset @param {number} length @param {number} at */
-    const piece = (bytes, offset, length, at)=>given(from + at, bytes, offset, length);
+    const lends = openBorrower(lending, { base: 0 }, { identity: run.identity });
     return {
-        borrow(slot, address, use){
-            from = address;
-            given = use;
-            if (!borrower.borrow(slot, piece))
-            {
-                throw new Error(`remote: a lend at 0x${address.toString(16)} not lent`
-                    + ` (slot ${slot})`);
-            }
-        },
-        begin(slot, address, length){
-            const begun = borrower.begin(slot);
-            const where = begun === IN_PLACE ? placed(address, length) : begun;
-            if (where < 0)
-            {
-                if (begun === IN_PLACE)
-                {
-                    borrower.done(slot);
-                }
-                throw new Error(`remote: a lend of ${length} bytes at 0x${address.toString(16)}`
-                    + ` not lent (slot ${slot})`);
-            }
-            view = viewReaching(view, lending.memory, where + length);
-            return view.subarray(where, where + length);
-        },
-        done: slot=>borrower.done(slot),
-        at(address, length){
-            const where = placed(address, length);
-            if (where < 0)
-            {
-                return null;
-            }
-            view = viewReaching(view, lending.memory, where + length);
-            return view.subarray(where, where + length);
-        },
+        lends,
+        placed,
         close(){
-            borrower.close();
+            lends.close();
             // The lender closed first (its rings closed after it), so nothing writes here.
             run.give(lending.at);
         },

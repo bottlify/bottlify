@@ -18,21 +18,21 @@ const unexpected = detail=>assert.fail(`lost: ${detail}`);
  * A lender and a borrower over one run's memory, on this thread.
  *
  * @param {number} [ramBytes] @param {number} [tableAt]  where in the RAM a frame table lies
+ * @param {() => void} [beforeWait]  the lender's: what sends its batch before a claim waits
  */
-async function pair(ramBytes = 1 << 16, tableAt = -1){
+async function pair(ramBytes = 1 << 16, tableAt = -1, beforeWait = undefined){
     const { run, ram, lending, frames, placed, borrowing } = await lendingOver(ramBytes, tableAt);
     const lender = createLender({ lending, identity: run.identity,
         ramAt: ram.byteOffset, ramBytes: ram.length, frames,
-        lost: unexpected });
+        lost: unexpected, ...beforeWait ? { beforeWait } : {} });
     const borrower = createBorrower(lending, placed, borrowing);
     /** @param {number} slot @param {number} address */
     const read = (slot, address)=>{
         /** @type {number[]} */
         let seen = [];
-        borrower.borrow(slot, address, (at, bytes, offset, length)=>{
-            assert.equal(at, address, 'the lend\'s address handed with its bytes');
-            seen = [...bytes.subarray(offset, offset + length)];
-        });
+        assert.ok(borrower.lends.borrow(slot, (bytes, offset, length)=>{
+            seen = [...seen, ...bytes.subarray(offset, offset + length)];
+        }), `a lend at 0x${address.toString(16)} lent`);
         return seen;
     };
     return { run, ram, lender, borrower, read };
@@ -77,7 +77,8 @@ test('a claim leaves the lends it does not overlap to be read in place', async()
     assert.equal(lender.diagnostics().stashed, 0);
 });
 
-test('a range outside the RAM, or larger than the stash, is not lent', async()=>{
+test('a range outside the RAM, or larger than the stash with no one to send a batch, is not'
+    + ' lent', async()=>{
     const { lender } = await pair();
     assert.equal(lender.lend((1 << 16) - 2, 4), -1);
     assert.equal(lender.lend(0x100, 0), -1);
@@ -98,31 +99,36 @@ test('a RAM whose first byte is not address 0 lends and claims by guest address'
     const slot = lender.lend(base + 0x100, 4);
     lender.claim(base + 0x100, 4);
     ram.fill(0, 0x100, 0x104);
-    /** @type {[number, number[]][]} */
-    const seen = [];
-    borrower.borrow(slot, base + 0x100, (at, bytes, offset, length)=>
-        seen.push([at, [...bytes.subarray(offset, offset + length)]]));
-    assert.deepEqual(seen, [[base + 0x100, [1, 2, 3, 4]]]);
+    assert.equal(borrower.placed(base + 0x100, 4), ram.byteOffset + 0x100);
+    const seen = new Uint8Array(4);
+    assert.ok(borrower.lends.copyInto(slot, seen));
+    assert.deepEqual([...seen], [1, 2, 3, 4]);
 });
 
-test('a lend begun is read where it lies until it is done, then settled', async()=>{
+test('a lend told is read where it lies until the reads are finished, then settled', async()=>{
     const { ram, lender, borrower } = await pair();
+    const { lends } = borrower;
+    const at = ram.byteOffset + 0x100;
     ram.set([1, 2, 3, 4], 0x100);
     const first = lender.lend(0x100, 4);
-    const begun = borrower.begin(first, 0x100, 4);
+    assert.ok(lends.expect(first));
+    const begun = /** @type {Uint8Array} */ (lends.viewOf(at, 4));
     assert.deepEqual([...begun], [1, 2, 3, 4]);
     ram[0x100] = 8;
     assert.equal(begun[0], 8, 'in place: the program\'s own bytes');
     assert.equal(lender.settled(first), false);
-    borrower.done(first);
+    lends.finish();
     assert.equal(lender.settled(first), true);
     // Claimed before it is begun: the stash's copy, the program's writes not seen.
     const second = lender.lend(0x100, 4);
+    assert.ok(lends.expect(second));
     lender.claim(0x100, 4);
     ram[0x100] = 9;
-    assert.deepEqual([...borrower.begin(second, 0x100, 4)], [8, 2, 3, 4]);
-    borrower.done(second);
-    assert.throws(()=>borrower.begin(second, 0x100, 4), /not lent/);
+    const read = new Uint8Array(6);
+    lends.readInto(at - 1, 6, read);
+    assert.deepEqual([...read], [0, 8, 2, 3, 4, 0], 'the lend\'s bytes, the memory\'s around');
+    lends.finish();
+    assert.equal(lends.expect(second), false, 'done: not lent');
 });
 
 test('a lending is the run\'s until the played side closes: then its range goes back',
@@ -146,7 +152,7 @@ test('a claim on a lend the played side is reading waits for the read to finish'
             const borrower = createBorrower(workerData.lending, address=>workerData.at + address,
                 openMemory(workerData.lending.memory));
             parentPort.once('message', ({ slot })=>{
-                borrower.borrow(slot, 0, (_, memory, offset, length)=>{
+                borrower.lends.borrow(slot, (memory, offset, length)=>{
                     const bytes = memory.subarray(offset, offset + length);
                     parentPort.postMessage('reading');
                     // Read slowly, as a big upload is.
@@ -268,4 +274,83 @@ test('a lend refused is counted by why: past the stash, not in the memory, no st
             [1, 1, 1, 0]);
         assert.equal(figures.outAtRefusal, 1, 'the one lend out when it was refused');
         assert.equal(figures.refusedBytes, 8 << 20);
+    });
+
+test('a lend no one room of the stash holds takes its pieces, and is read whole', async()=>{
+    const { ram, lender, read } = await pair(24 << 20);
+    // Every other 1 MiB of the stash lent and kept: 8 MiB free, in rooms of 1 MiB.
+    const kept = [];
+    for (let at = 0; at < 16; at++)
+    {
+        kept.push(lender.lend(at << 20, 1 << 20));
+    }
+    assert.ok(kept.every(lend=>lend >= 0));
+    for (let at = 0; at < 16; at += 2)
+    {
+        lender.claim(at << 20, 1);
+    }
+    for (let at = 1; at < 16; at += 2)
+    {
+        read(kept[at], at << 20);
+    }
+    for (let at = 0; at < 3 << 20; at++)
+    {
+        ram[(16 << 20) + at] = at % 251;
+    }
+    const lend = lender.lend(16 << 20, 3 << 20);
+    assert.ok(lend >= 0, 'lent in pieces');
+    lender.claim(16 << 20, 1);
+    ram.fill(0, 16 << 20, 19 << 20);
+    const bytes = read(lend, 16 << 20);
+    assert.equal(bytes.length, 3 << 20);
+    assert.ok(bytes.every((value, at)=>value === at % 251), 'stashed in pieces, read in order');
+    assert.equal(lender.diagnostics().pieced, 1);
+    assert.equal(lender.diagnostics().unlent, 0);
+});
+
+test('a lend with no room in the stash takes none: its claim sends the batch and waits for'
+    + ' its read', async()=>{
+    /** @type {() => void} */
+    let send = ()=>{};
+    let sent = 0;
+    const { lender, borrower } = await pair(40 << 20, -1, ()=>{
+        sent++;
+        send();
+    });
+    const first = lender.lend(0, STASH_BYTES - 4096);
+    assert.ok(first >= 0);
+    const big = lender.lend(16 << 20, 20 << 20, 'texels');
+    assert.ok(big >= 0, 'past the stash, with no room: lent all the same');
+    const figures = lender.diagnostics();
+    assert.deepEqual([figures.roomless, figures.unlent, figures.tooLarge], [1, 0, 0]);
+    assert.equal(lender.unsentRoomless(), true);
+    assert.equal(lender.reader.reads(16 << 20, 4096), 'texels', 'read in place');
+    // The batch sent, the played side reads it: here, as the claim asks for it.
+    send = ()=>assert.ok(borrower.lends.borrow(big, ()=>{}));
+    assert.equal(lender.claim(16 << 20, 4096), true);
+    assert.equal(sent, 1, 'the batch sent before the claim waited');
+    assert.equal(lender.reader.reads(16 << 20, 4096), null, 'done: read in place no more');
+    lender.sent();
+    assert.equal(lender.unsentRoomless(), false);
+    // A lend with room is claimed without a send: stashed.
+    assert.equal(lender.claim(0, 4096), true);
+    assert.equal(sent, 1);
+});
+
+test('the page reader answers what reads a range in place by guest address, and claims it',
+    async()=>{
+        const { ram, lender, read } = await pair(0x30000 + 0x40000, 0x30000);
+        const table = tableIn(ram);
+        table[1] = 0x10000;
+        table[2] = -0x10000;
+        const lend = lender.lend(0x10040, 16, 'dynamic');
+        assert.equal(lender.reader.reads(0x10000, 4096), 'dynamic');
+        assert.equal(lender.reader.reads(0x20000, 4096), null, 'the frame it was swapped with');
+        assert.equal(lender.reader.reads(0x0f000, 0x2000), 'dynamic', 'over frames apart');
+        assert.equal(lender.reader.claim(0x10000, 4096), true);
+        assert.equal(lender.reader.reads(0x10000, 4096), null, 'stashed: read in place no more');
+        assert.equal(read(lend, 0x10040).length, 16);
+        lender.close();
+        assert.equal(lender.reader.closed(), true);
+        assert.equal(lender.reader.reads(0x10000, 4096), null);
     });

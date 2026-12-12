@@ -3507,7 +3507,7 @@ const comingAndGoing = (version, seed, steps)=>async run=>{
                 const out = {};
                 await run.call(`CreateVertexBuffer ${label}`, ()=>device.CreateVertexBuffer(length,
                     0, FVF_LIT, D3DPOOL.MANAGED, out), [out]);
-                const first = pick(length / STRIDE - 4);
+                const first = pick(Math.floor(length / STRIDE) - 4);
                 /** @type {{ pBits?: number }} */
                 const locked = {};
                 await run.call(`Lock ${label}`, ()=>out.buffer.Lock(0, 0, locked, 0), [locked]);

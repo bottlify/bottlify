@@ -91,12 +91,13 @@ for (const how of ['unback', 'release'])
                 access: 'rw' });
             let read = false;
             assert.equal(memory.holdPages(0x404000, 0x2000, {
-                settled: ()=>read,
-                wait: ()=>{
+                reads: ()=>(read ? null : 'other'),
+                claim: ()=>{
                     events.push('the reader done');
                     read = true;
                     return true;
-                } }), true);
+                },
+                closed: ()=>false }), true);
             if (how === 'unback')
             {
                 memory.unback(0x400000, 0x410000);

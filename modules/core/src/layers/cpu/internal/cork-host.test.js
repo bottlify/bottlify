@@ -2139,7 +2139,7 @@ for (const translated of [false, true])
             0xa3, 0x00, 0x20, 0x10, 0x00, 0xf4]);
         machine.writeReg32('eax', 0x1234);
         assert.equal(machine.holdPages(0x100000, 0x2000, true), true);
-        assert.equal(machine.holdPages(0x100000, 0x1000, true), false, 'a held page is not again');
+        assert.equal(machine.holdPages(0x100000, 0x1000, true), true, 'held again: stays');
         /** @type {number[]} */
         const waited = [];
         machine.onHeldPage((/** @type {number} */ address)=>{

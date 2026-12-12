@@ -220,8 +220,16 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
     const { writer } = out;
     /** The growth `number` marked after what was sent. @param {number} number */
     const mark = number=>out.mark(number);
+    // A claim that would wait for a lend with no room sends the batch first, where no
+    // record is open: one is never open over such a lend (`writing`).
     const lender = lending && createLender({ ...lending,
-        lost: detail=>on.divergence?.('graphics', detail, 'loss') });
+        lost: detail=>on.divergence?.('graphics', detail, 'loss'),
+        beforeWait: ()=>{
+            if (open === 0)
+            {
+                flush();
+            }
+        } });
     /**
      * The calls the program's thread waited on the played side for, by name:
      * how many, and the milliseconds from the call to its answer -- what turns
@@ -683,8 +691,15 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             mark(number);
         },
 
-        /** A call's record is begun: a growth said before it ends is marked after it. */
+        /**
+         * A call's record is begun: a growth said before it ends is marked after it. A lend
+         * with no room not sent goes first, so a claim the call makes can send it.
+         */
         writing(){
+            if (open === 0 && lender?.unsentRoomless())
+            {
+                flush();
+            }
             open++;
         },
 

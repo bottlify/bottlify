@@ -45,11 +45,11 @@ function askingWorker(run, lending, slot, at){
                 prefix: workerData.prefix });
             const borrower = createBorrower(workerData.lent, address=>workerData.at + address,
                 openMemory(workerData.lent.memory));
-            borrower.begin(workerData.slot, 0, 4096);
+            borrower.lends.begin(workerData.slot);
             parentPort.postMessage('ready');
             Atomics.wait(workerData.go, 0, 0);
             const held = owner.space.hold('store', 4096);
-            borrower.done(workerData.slot);
+            borrower.lends.done(workerData.slot);
             parentPort.postMessage({ held: held !== null });
         });`, { eval: true, workerData: { lent: lending, slot, at, channel, prefix, go,
         joined: { shared: run.join().shared },

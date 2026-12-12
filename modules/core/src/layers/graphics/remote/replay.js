@@ -2289,8 +2289,7 @@ const viewsInto = (value, buffer)=>{
 /**
  * @typedef {Object} PlayedLend
  * @property {(slot: number, address: number, length: number) => void} take  read through
- *     for the call
- * @property {(slot: number) => void} done  the call played: the lend given back
+ *     for the call, and given back once it is played
  * @property {(address: number, length: number) => void} inPlace  a range the call reads
  *     that could not be lent, read in place: the call was fenced
  * @property {(slot: number, address: number, length: number) => void} ahead  a lend made
@@ -2579,23 +2578,8 @@ export function createPlayer({ root, lend }){
                 /** @type {NonNullable<typeof lend>} */ (lend).take(lent[at + 2], lent[at],
                     lent[at + 1]);
             }
-            /** @type {any} */
-            let answer;
-            try
-            {
-                answer = playing === 'Reset' ? target.Reset(...args, allocs.length > 0)
-                    : target[playing](...args);
-            }
-            finally
-            {
-                for (let at = 0; at < lentCount * 3; at += 3)
-                {
-                    if (lent[at + 2] !== READ_IN_PLACE)
-                    {
-                        /** @type {NonNullable<typeof lend>} */ (lend).done(lent[at + 2]);
-                    }
-                }
-            }
+            const answer = playing === 'Reset' ? target.Reset(...args, allocs.length > 0)
+                : target[playing](...args);
             holdAsCounted(call.t, target);
             bindAll(answer, handsOut(playing) ? args : NOTHING, bind);
             const occlusion = target?.type === D3DQUERYTYPE_OCCLUSION;
@@ -2779,8 +2763,7 @@ export function playedInPlace(make, { write, borrower, pointerSize = 4 }){
         throw new Error('remote: a played root reads the program\'s memory where it lies:'
             + ' it needs the lending of a run whose memory holds that');
     }
-    const memory = createInPlace({ spanAt: borrower.at, forward: write,
-        begin: borrower.begin, done: borrower.done });
+    const memory = createInPlace({ borrower, forward: write });
     /** @type {ReturnType<typeof createPlayer> | null} */
     let player = null;
     const root = make({
@@ -2790,13 +2773,7 @@ export function playedInPlace(make, { write, borrower, pointerSize = 4 }){
         allocate: ()=>/** @type {ReturnType<typeof createPlayer>} */ (player).allocate(),
         free: ()=>{},
     });
-    const live = createPlayer({ root, lend: {
-        ahead: memory.ahead,
-        inPlace: memory.inPlace,
-        take: (slot, address, length)=>memory.lend(address,
-            borrower.begin(slot, address, length)),
-        done: slot=>borrower.done(slot),
-    } });
+    const live = createPlayer({ root, lend: memory });
     player = live;
     return {
         root,

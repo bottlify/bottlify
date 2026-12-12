@@ -437,11 +437,11 @@ async()=>{
             {
                 copy.set(host.readPhysical(page << 12, 4096), (page << 12) - DATA);
                 let read = next(3) === 0;
-                holds.hold(page << 12, 4096, { settled: ()=>read, wait: ()=>{
+                holds.hold(page << 12, 4096, { reads: ()=>(read ? null : 'other'), claim: ()=>{
                     waited++;
                     read = true;
                     return true;
-                } });
+                }, closed: ()=>false });
             }
         };
         for (let round = 0; round < 3; round++)

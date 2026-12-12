@@ -8,27 +8,20 @@
  * What a call hands the played side, lent to it where it lies rather than
  * copied into the batch, as a driver reads a source in place and fences it:
  * the range is lent (`lending.js`) as it is, and the pages it lies on held from
- * the program's stores (`PageHold`, the memory layer's). A hold is over once
- * the played side is done with its lend (`settled`, one load); a store into a
- * held page before that - the program's own data beside the range included -
- * claims the lend, which stashes it where the played side has not begun and
- * waits out a read under way.
+ * the program's stores (`PageHold`, the memory layer's). A store into a held
+ * page - the program's own data beside the range included - asks the lender
+ * whether a lend reads it in place and claims it, which stashes it where the
+ * played side has not begun and waits out a read under way; a page nothing reads
+ * any more opens.
  */
 
 /**
  * @typedef {Object} PageHold
- * @property {(address: number, length: number, until: HoldUntil) => boolean} hold
- *     the pages, whole and page-aligned, held from the program's writes until
- *     `until` is settled; false when any of them cannot be (closed, outside the
- *     RAM), and then none is held
- */
-
-/**
- * @typedef {Object} HoldUntil
- * @property {() => boolean} settled  whether the played side has read what is held
- * @property {() => boolean} wait     the held bytes made safe to write over: false
- *     when a read under way did not end in time
- * @property {string} [kind]  what was lent (`transport.lent`'s kind), for the waits' count
+ * @property {(address: number, length: number,
+ *     reader: import('./lending.js').PageReader) => boolean} hold
+ *     the pages, whole and page-aligned, held from the program's writes while `reader`
+ *     reads them; false when any of them cannot be (closed, outside the RAM), and
+ *     then none is held
  */
 
 /**
@@ -51,19 +44,12 @@ export function createLocker({ lender, pages }){
     const lendOne = (address, length, kind)=>{
         const first = Math.floor(address / 4096) * 4096;
         const end = Math.ceil((address + length) / 4096) * 4096;
-        let slot = -1;
-        /** @type {HoldUntil} */
-        const until = {
-            settled: ()=>slot < 0 || lender.settled(slot),
-            wait: ()=>slot < 0 || lender.claim(address, length),
-            ...kind === undefined ? {} : { kind },
-        };
-        // Held first: a lend is never left unsent, which would hold the stash after it.
-        if (!pages.hold(first, end - first, until))
+        // Held first: a store between the lend and the hold would change what is lent.
+        if (!pages.hold(first, end - first, lender.reader))
         {
             return null;
         }
-        slot = lender.lend(address, length);
+        const slot = lender.lend(address, length, kind);
         return slot < 0 ? null : { address, length, slot };
     };
     return {

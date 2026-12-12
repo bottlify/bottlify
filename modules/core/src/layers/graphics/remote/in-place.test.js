@@ -7,41 +7,35 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createInPlace } from './in-place.js';
+import { createBorrower, createLender } from './lending.js';
+import { lendingOver } from './lending.fixture.js';
 import { createWriteStamps } from './write-stamps.js';
 import { createPort } from '../../../system/port.js';
 
 /**
- * A RAM of `length` bytes whose first byte is guest address `base`, and the
- * program's memory over it as a played device reads it. Lends begun and done are
- * written down.
+ * A RAM of `length` bytes whose first byte is guest address `base` in a run's memory,
+ * the lender of a recording side over it and the program's memory as a played device
+ * reads it, through the lending's borrower.
  *
  * @param {number} base @param {number} [length]
  */
-function inPlaceOver(base, length = 1 << 16){
-    const ram = new Uint8Array(length);
+async function inPlaceOver(base, length = 1 << 16){
+    const { run, ram, lending, borrowing } = await lendingOver(length);
     /** @type {[number, number[]][]} */
     const forwarded = [];
-    /** @type {string[]} */
-    const lends = [];
-    /** The bytes each lend gives where it is begun: a stash of its own. @type {Map<number, Uint8Array>} */
-    const stashed = new Map();
-    const memory = createInPlace({
-        spanAt: (address, bytes)=>(address >= base && address + bytes <= base + length
-            ? ram.subarray(address - base, address - base + bytes) : null),
-        forward: (address, bytes)=>void forwarded.push([address, [...bytes]]),
-        begin: (slot, address, bytes)=>{
-            lends.push(`begin ${slot}`);
-            return stashed.get(slot) ?? ram.subarray(address - base, address - base + bytes);
-        },
-        done: slot=>void lends.push(`done ${slot}`),
-    });
-    return { ram, memory, forwarded, lends, stashed };
+    const lender = createLender({ lending, identity: run.identity, ramAt: ram.byteOffset,
+        ramBytes: length, base, lost: detail=>assert.fail(detail) });
+    const borrower = createBorrower(lending, (address, bytes)=>(address >= base
+        && address + bytes <= base + length ? ram.byteOffset + address - base : -1), borrowing);
+    const memory = createInPlace({ borrower,
+        forward: (address, bytes)=>void forwarded.push([address, [...bytes]]) });
+    return { ram, memory, forwarded, lender };
 }
 
 test('the played memory is the RAM itself to the port: every width read where it lies and across'
-    + ' a page\'s edge, past 4 GiB too', ()=>{
+    + ' a page\'s edge, past 4 GiB too', async()=>{
     const base = 2 ** 32 + 0x10000;
-    const { ram, memory } = inPlaceOver(base);
+    const { ram, memory } = await inPlaceOver(base);
     const port = createPort(memory, 8);
     const edge = base + 0x7ffe;
     ram.set([1, 2, 3, 4, 5, 6, 7, 8], edge - 2 - base);
@@ -56,9 +50,9 @@ test('the played memory is the RAM itself to the port: every width read where it
 });
 
 test('the device\'s own writes outside a call are handed on and watched; during one they go'
-    + ' nowhere, as the recorded device made them', ()=>{
+    + ' nowhere, as the recorded device made them', async()=>{
     const base = 0x40000000;
-    const { ram, memory, forwarded } = inPlaceOver(base);
+    const { ram, memory, forwarded } = await inPlaceOver(base);
     const port = createPort(memory, 4);
     const watch = memory.watch(base, 0x2000);
     watch.take(base, 0x2000);
@@ -76,21 +70,21 @@ test('the device\'s own writes outside a call are handed on and watched; during 
 });
 
 test('a range a call is lent or reads in place, fenced, is watched as written: the device keeps'
-    + ' no copy of it that is current', ()=>{
+    + ' no copy of it that is current', async()=>{
     const base = 0x40000000;
-    const { memory } = inPlaceOver(base);
+    const { memory, lender } = await inPlaceOver(base);
     const watch = memory.watch(base, 0x4000);
     watch.take(base, 0x4000);
-    memory.lend(base + 0x100, new Uint8Array(0x10));
+    memory.take(lender.lend(base + 0x100, 0x10), base + 0x100, 0x10);
     memory.inPlace(base + 0x2ff0, 0x20);
     memory.unlend();
     assert.deepEqual(watch.take(base, 0x4000), [base / 4096, base / 4096 + 2, base / 4096 + 3]);
     assert.deepEqual(watch.take(base, 0x4000), [], 'each once');
 });
 
-test('an address a bitwise operator made negative is the dword it names', ()=>{
+test('an address a bitwise operator made negative is the dword it names', async()=>{
     const base = 0x8001_0000;
-    const { ram, memory, forwarded } = inPlaceOver(base);
+    const { ram, memory, forwarded } = await inPlaceOver(base);
     const address = 0x8001_fff0;
     const signed = address | 0;
     ram.set([1, 2], address - base);
@@ -101,34 +95,42 @@ test('an address a bitwise operator made negative is the dword it names', ()=>{
 });
 
 test('a lend made ahead is begun at the first read that reaches it, read where the lend says, and'
-    + ' done once the call is played; the newest lend over a byte decides', ()=>{
-    const base = 0;
-    const { ram, memory, lends, stashed } = inPlaceOver(base);
+    + ' done once the call is played; the newest lend over a byte decides', async()=>{
+    const { ram, memory, lender } = await inPlaceOver(0);
+    ram.fill(7, 0x100, 0x200);
+    const first = lender.lend(0x100, 0x100);
+    // The program claimed the first before the read: its bytes went to the stash.
+    lender.claim(0x100, 0x100);
     ram.fill(1, 0x100, 0x200);
-    // The program claimed the first before the read: its bytes went to a stash.
-    stashed.set(1, new Uint8Array(0x100).fill(7));
-    memory.ahead(1, 0x100, 0x100);
-    memory.ahead(2, 0x180, 0x10);
-    assert.deepEqual(lends, [], 'nothing begun before a read');
+    const second = lender.lend(0x180, 0x10);
+    memory.ahead(first, 0x100, 0x100);
+    memory.ahead(second, 0x180, 0x10);
     assert.equal(memory.readU8(0x10), 0, 'a read elsewhere begins nothing');
-    assert.deepEqual(lends, []);
     assert.equal(memory.readU8(0x100), 7, 'from the stash');
     assert.equal(memory.readU8(0x180), 1, 'the newer lend, in place, over the older');
     assert.deepEqual([...memory.window(0x17e, 4)], [7, 7, 1, 1], 'a read across both, pieced');
-    assert.deepEqual(lends, ['begin 1', 'begin 2']);
+    assert.equal(lender.settled(first) || lender.settled(second), false, 'begun, not done');
     memory.unlend();
-    assert.deepEqual(lends, ['begin 1', 'begin 2', 'done 1', 'done 2']);
+    assert.equal(lender.settled(first) && lender.settled(second), true, 'done once played');
     assert.equal(memory.readU8(0x100), 1, 'once played, the RAM itself');
 });
 
-test('a lend of a range made again before any read of it is superseded: done unread', ()=>{
-    const { memory, lends } = inPlaceOver(0);
-    memory.ahead(1, 0x100, 0x40);
-    memory.ahead(2, 0x100, 0x40);
-    assert.deepEqual(lends, ['begin 1', 'done 1']);
-    memory.readU8(0x100);
+test('a lend a call was given that no read reached is done once the call is played; one made'
+    + ' ahead stays for the call that reads it', async()=>{
+    const { memory, lender } = await inPlaceOver(0);
+    const ahead = lender.lend(0x1000, 0x40);
+    const taken = lender.lend(0x100, 0x40);
+    memory.ahead(ahead, 0x1000, 0x40);
+    memory.take(taken, 0x100, 0x40);
+    assert.equal(memory.lentWhole(0x100, 0x40), true);
+    assert.equal(memory.lentWhole(0x1000, 0x41), false, 'one byte past what was lent');
     memory.unlend();
-    assert.deepEqual(lends, ['begin 1', 'done 1', 'begin 2', 'done 2']);
+    assert.equal(lender.settled(taken), true);
+    assert.equal(lender.settled(ahead), false);
+    assert.equal(memory.lentWhole(0x1000, 0x40), true, 'still told');
+    memory.readU8(0x1000);
+    memory.unlend();
+    assert.equal(lender.settled(ahead), true);
 });
 
 /** Watches that look at every page, the reference the stamps are held to. */
@@ -232,42 +234,37 @@ test('a write below 4 GiB is not one at the same place above it', ()=>{
     assert.deepEqual(lowWatch.take(low, 0x200), []);
 });
 
-test('a read of a texture whose pages lends cover in part costs a page, not a byte, while many'
-    + ' lends wait elsewhere', ()=>{
+test('a read of a texture whose pages lends cover in part reads each byte from the newest, and'
+    + ' begins only the lends it reaches while many wait elsewhere', async()=>{
     // The shape a game made: hundreds of small lends made ahead and not read, and a texture
     // update reading 2 MiB whose pages lends begun for the call cover in part.
     const base = 0x1000_0000;
     const pages = 512;
-    const ram = new Uint8Array((pages + 512) * 4096).map((_, at)=>at & 0xff);
-    let spans = 0;
-    /** @type {string[]} */
-    const lends = [];
-    const memory = createInPlace({
-        spanAt: (address, bytes)=>{
-            spans++;
-            return address >= base && address + bytes <= base + ram.length
-                ? ram.subarray(address - base, address - base + bytes) : null;
-        },
-        forward: ()=>{},
-        begin: (slot, address, bytes)=>{
-            lends.push(`begin ${slot}`);
-            return new Uint8Array(bytes).fill(slot & 0xff);
-        },
-        done: slot=>void lends.push(`done ${slot}`),
-    });
+    const { ram, memory, lender } = await inPlaceOver(base, (pages + 512) * 4096);
+    ram.forEach((_, at)=>void (ram[at] = at & 0xff));
     const sizes = [16, 32, 48, 112, 368, 1392];
+    const elsewhere = [];
     for (let at = 0; at < 800; at++)
     {
-        memory.ahead(10_000 + at, base + (pages + 1) * 4096 + at * 512, sizes[at % sizes.length]);
+        const address = base + (pages + 1) * 4096 + at * 512;
+        const lend = lender.lend(address, sizes[at % sizes.length]);
+        memory.ahead(lend, address, sizes[at % sizes.length]);
+        elsewhere.push(lend);
     }
-    // A lend over the middle of every eighth page of the texture, made for this call.
+    // A lend over the middle of every eighth page of the texture, stashed with bytes of
+    // its own.
+    const over = [];
     for (let page = 0; page < pages; page += 8)
     {
-        memory.ahead(page + 1, base + page * 4096 + 0x800, 0x100);
+        const address = base + page * 4096 + 0x800;
+        ram.fill((page + 1) & 0xff, address - base, address - base + 0x100);
+        const lend = lender.lend(address, 0x100);
+        lender.claim(address, 0x100);
+        ram.fill(0, address - base, address - base + 0x100);
+        memory.ahead(lend, address, 0x100);
+        over.push(lend);
     }
-    spans = 0;
     const read = memory.readBytes(base, pages * 4096);
-    assert.ok(spans <= 2 * pages, `the RAM asked ${spans} times for ${pages} pages`);
     for (let page = 0; page < pages; page++)
     {
         const at = page * 4096;
@@ -277,12 +274,13 @@ test('a read of a texture whose pages lends cover in part costs a page, not a by
         assert.equal(read[at + 0x8ff], lent ? (page + 1) & 0xff : (at + 0x8ff) & 0xff);
         assert.equal(read[at + 0x900], (at + 0x900) & 0xff);
     }
-    assert.equal(lends.length, pages / 8, 'only the lends the read reached begun');
     memory.unlend();
-    assert.equal(lends.length, pages / 4, 'and each done once played');
+    assert.ok(over.every(lend=>lender.settled(lend)), 'the lends the read reached done');
+    assert.ok(elsewhere.every(lend=>!lender.settled(lend)), 'those elsewhere still lent');
 });
 
-test('seeded lends, reads and calls answer as a walk over every lend and every byte does', ()=>{
+test('seeded lends, writes, reads and calls answer as a walk over every lend and every byte'
+    + ' does', async()=>{
     const base = 0x2000_0000;
     const size = 16 * 4096;
     let seed = 0x1234567;
@@ -292,35 +290,21 @@ test('seeded lends, reads and calls answer as a walk over every lend and every b
     };
     for (let round = 0; round < 40; round++)
     {
-        const { ram, memory, lends } = inPlaceOver(base, size);
+        const { ram, memory, lender } = await inPlaceOver(base, size);
         ram.forEach((_, at)=>void (ram[at] = next(256)));
-        // The reference: every waiting lend and every lent range walked, byte by byte.
-        /** @type {{ slot: number, address: number, length: number }[]} */
-        let waiting = [];
-        /** @type {{ address: number, bytes: Uint8Array }[]} */
-        let lent = [];
+        // The reference: every lend told and not done, its bytes as they were at the lend,
+        // walked byte by byte, newest last.
+        /** @type {{ lend: number, address: number, bytes: Uint8Array, begun: boolean, taken: boolean }[]} */
+        let told = [];
         /** @type {[number, number][]} */
         let unlent = [];
-        /** @type {string[]} */
-        const expected = [];
-        const begun = /** @type {number[]} */ ([]);
-        const reach = (/** @type {number} */ address, /** @type {number} */ length)=>{
-            waiting = waiting.filter(one=>{
-                if (address < one.address + one.length && address + length > one.address)
-                {
-                    expected.push(`begin ${one.slot}`);
-                    lent.push({ address: one.address, bytes: ram.slice(one.address - base,
-                        one.address - base + one.length) });
-                    begun.push(one.slot);
-                    return false;
-                }
-                return true;
-            });
-        };
+        const overlaps = (/** @type {{ address: number, bytes: Uint8Array }} */ one,
+            /** @type {number} */ address, /** @type {number} */ length)=>address
+            < one.address + one.bytes.length && address + length > one.address;
         const byteAt = (/** @type {number} */ address)=>{
-            for (let index = lent.length - 1; index >= 0; index--)
+            for (let index = told.length - 1; index >= 0; index--)
             {
-                const one = lent[index];
+                const one = told[index];
                 if (address >= one.address && address < one.address + one.bytes.length)
                 {
                     return one.bytes[address - one.address];
@@ -328,50 +312,59 @@ test('seeded lends, reads and calls answer as a walk over every lend and every b
             }
             return ram[address - base];
         };
-        let slot = 1;
+        /** Lends made since the last call played: a write between calls claims them. */
+        let between = true;
         for (let step = 0; step < 200; step++)
         {
             const address = base + next(size - 0x2000);
             const length = 1 + next(next(2) ? 64 : 0x1800);
-            const kind = next(10);
+            const kind = next(11);
             if (kind < 4)
             {
-                const same = waiting.findIndex(one=>one.address === address
-                    && one.length === length);
-                if (same >= 0)
+                const lend = lender.lend(address, length);
+                assert.ok(lend >= 0);
+                const taken = kind === 0;
+                told.push({ lend, address, bytes: ram.slice(address - base, address - base
+                    + length), begun: false, taken });
+                if (taken)
                 {
-                    expected.push(`begin ${waiting[same].slot}`, `done ${waiting[same].slot}`);
-                    waiting.splice(same, 1);
+                    memory.take(lend, address, length);
                 }
-                waiting.push({ slot, address, length });
-                memory.ahead(slot++, address, length);
+                else
+                {
+                    memory.ahead(lend, address, length);
+                }
             }
-            else if (kind < 5)
+            else if (kind < 5 && between)
             {
-                const bytes = new Uint8Array(length).fill(next(256));
-                lent.push({ address, bytes });
-                memory.lend(address, bytes);
+                // The program writes between calls: what it writes over was claimed.
+                lender.claim(address, length);
+                ram.fill(next(256), address - base, address - base + length);
             }
             else if (kind < 6)
             {
+                between = false;
                 unlent.push([address, length]);
                 memory.inPlace(address, length);
             }
             else if (kind < 8)
             {
-                reach(address, length);
+                between = false;
+                for (const one of told)
+                {
+                    one.begun ||= overlaps(one, address, length);
+                }
                 const want = Uint8Array.from({ length }, (_, at)=>byteAt(address + at));
                 assert.deepEqual(memory.readBytes(address, length), want, `round ${round}`);
             }
             else if (kind < 9)
             {
-                reach(address, length);
+                const ranges = [...told.map(one=>[one.address, one.address + one.bytes.length]),
+                    ...unlent.map(([start, bytes])=>[start, start + bytes])];
                 let at = address;
                 for (let moved = true; moved && at < address + length;)
                 {
                     moved = false;
-                    const ranges = [...lent.map(one=>[one.address, one.address + one.bytes.length]),
-                        ...unlent.map(([start, bytes])=>[start, start + bytes])];
                     for (const [from, to] of ranges)
                     {
                         if (from <= at && to > at)
@@ -381,17 +374,21 @@ test('seeded lends, reads and calls answer as a walk over every lend and every b
                         }
                     }
                 }
-                assert.equal(memory.lentWhole(address, length), at >= address + length);
+                assert.equal(memory.lentWhole(address, length), at >= address + length,
+                    `round ${round} step ${step}`);
             }
             else
             {
                 memory.unlend();
-                expected.push(...begun.map(one=>`done ${one}`));
-                begun.length = 0;
-                lent = [];
+                for (const one of told)
+                {
+                    assert.equal(lender.settled(one.lend), one.begun || one.taken,
+                        `round ${round} step ${step}: lend ${one.lend} done once played`);
+                }
+                told = told.filter(one=>!one.begun && !one.taken);
                 unlent = [];
+                between = true;
             }
-            assert.deepEqual(lends, expected, `round ${round} step ${step}`);
         }
     }
 });

@@ -4031,8 +4031,9 @@ export function createCorkHost(config){
          * one the program closed, but an access there goes to the held page's
          * handler (`onHeldPage`), which waits the hold out, and is made again.
          * Translated reads, which do not test their page, read it as before.
-         * Answers whether it held them: not where any page is closed already,
-         * the engine's, past the RAM held or below `closedBelow`.
+         * A page held already stays as it is. Answers whether it held them: not
+         * where any page is closed by the program, the engine's, past the RAM held
+         * or below `closedBelow`.
          *
          * @param {number} address @param {number} length  page-aligned
          * @param {boolean} hold
@@ -4065,26 +4066,37 @@ export function createCorkHost(config){
             }
             for (let page = pageOf(start); page < end / 4096; page++)
             {
-                if ((flags.get(page) & (PAGE_INACCESSIBLE | PAGE_HELD)) !== 0
-                    || engineHolds(page * 4096) || (mapped && !isBacked(page >>> 4)))
+                const pageFlags = flags.get(page);
+                if ((pageFlags & PAGE_HELD) === 0 && ((pageFlags & PAGE_INACCESSIBLE) !== 0
+                    || engineHolds(page * 4096) || (mapped && !isBacked(page >>> 4))))
                 {
                     return false;
                 }
             }
             // A held page is pinned, a pin a page: its frame stays where the reader
             // reads it, never evicted, discarded or unmapped under it.
+            /** @type {number[]} */
+            const pinned = [];
             for (let page = pageOf(start); page < end / 4096; page++)
             {
+                if ((flags.get(page) & PAGE_HELD) !== 0)
+                {
+                    continue;
+                }
                 if (frames !== null && frames.pin(page * 4096, 4096) !== 'ok')
                 {
-                    for (let pinned = pageOf(start); pinned < page; pinned++)
+                    for (const one of pinned)
                     {
-                        frames.release(pinned * 4096, 4096);
+                        frames.release(one * 4096, 4096);
                     }
                     return false;
                 }
+                pinned.push(page);
             }
-            flags.markRange(start, end - start, PAGE_INACCESSIBLE | PAGE_HELD);
+            for (const page of pinned)
+            {
+                flags.markRange(page * 4096, 4096, PAGE_INACCESSIBLE | PAGE_HELD);
+            }
             return true;
         },
         /**

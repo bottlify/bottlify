@@ -48,13 +48,19 @@ flowchart TB
   (`remote/lending.js`, `remote/fence.js` `lendWhole`; one lend a run of 64 KiB frames that
   lie together in the run's memory), the batch carrying its address, length
   and slot, and the pages it lies on held from the program's stores until the graphics thread has
-  read it. The twin reads the RAM itself (`remote/in-place.js`): a lend that goes with a call is
-  read for that call; an unlock's, made ahead of the call that reads it, waits unbegun until a
-  read reaches it, so a store before that stashes it, and a later lend of the same range
-  supersedes it. A range that cannot be lent (no slot or stash room, pages that cannot be held)
-  is copied nowhere: the call that reads it is fenced - its batch sent, and the program's thread
-  waits until the worker has played it (`fence`, a `FENCE` record answered `fenced`; counted in
-  the sender's `fences` and `fenceMs`). The lending is Cellar's (`openLender`, `openBorrower`), placed in the run's
+  read it. The twin reads the RAM itself (`remote/in-place.js`), through Cellar's borrower: each
+  lend is told to it (`expect`), one that goes with a call for that call and an unlock's ahead of
+  the call that reads it, and a read takes each byte from the newest lend told over it, else the
+  RAM (`readInto`, `viewOf`), beginning what it reaches; the call played, what it began is done
+  (`finish`), and a lend of its own no read reached begun and done. A lend made ahead waits
+  unbegun until a read reaches it, so a store before that stashes it. A lend no one room of the
+  stash holds takes its pieces (`pieces`); one with no room at all takes none (`stash: false`),
+  and a claim of it sends the batch first (`beforeWait`) and waits for its read - a record is
+  never open over one not sent, since a record begins by sending it. A range that still cannot be
+  lent (no slot, pages that cannot be held, frames not mapped) is copied nowhere: the call that
+  reads it is fenced - its batch sent, and the program's thread waits until the worker has played
+  it (`fence`, a `FENCE` record answered `fenced`; counted in the sender's `fences` and
+  `fenceMs`). The lending is Cellar's (`openLender`, `openBorrower`), placed in the run's
   memory beside the RAM (`run.place`) and given back when the root ends; a claim stashes a lend
   the worker has not begun, waits out one it is reading, and does nothing for one it has read.
   OpenGL reads the program's memory at
@@ -66,14 +72,14 @@ flowchart TB
   (`opengl/kept-ranges.js`): the recording lends one again only where the engine's write watch
   finds it written since its last lend, and the worker binds its copy otherwise; both sides keep
   the same ranges, walking one list in the order the draws read them. A range that could not be
-  lent goes in the record as read in place (`READ_IN_PLACE`), the call fenced. A hold
-  (`holdPages`, `memory/internal/page-holds.js`) is over once its lend is settled
-  (`lender.settled`, one load), whatever holds made before it still wait - a lend the worker
-  never reads keeps only its own pages closed - and a page opens when no hold left covers it; the
-  holds are found by the pages they cover, so a store's look costs its pages, not the holds
-  outstanding. A store of the program's into a held page before that - its own
-  data beside the range included - on any executor, or a host write over one, claims the lend
-  first, and a claim that waits more than 10 s on a read is a loss. Such a wait answers what its
+  lent goes in the record as read in place (`READ_IN_PLACE`), the call fenced. Held pages
+  (`holdPages`, `memory/internal/page-holds.js`) keep no lend: which lends read a page in place
+  is the lender's own index to answer (`outOver`, through `Lender.reader`), so a lend the worker
+  never reads keeps only its own pages closed, and a store's look costs its pages, not the lends
+  outstanding. The memory layer keeps the ranges it closed, a few looked at as each hold or
+  trapped store comes, and opens those nothing reads in place any more. A store of the program's
+  into a held page - its own data beside the range included - on any executor, or a host write
+  over one, claims what reads it first, and a claim that waits more than 10 s on a read is a loss. Such a wait answers what its
   thread is asked meanwhile, as every blocking Cellar wait does: on the thread that holds the run
   cache's keeper, `process/run-cache.js` gives Cellar's `whileWaiting` the keeper requests of the
   worker it waits for, which would otherwise wait on it. The diagnostics count what was lent as

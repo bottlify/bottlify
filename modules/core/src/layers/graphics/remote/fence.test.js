@@ -238,8 +238,8 @@ test('a source the program writes over right after the upload reaches the device
     }
 });
 
-test('an upload the stash has no room for is read before the call returns: the program\'s'
-    + ' next write over its source changes nothing', async()=>{
+test('an upload the stash has no room for is lent with none, and the program\'s next write'
+    + ' over its source waits for its read: it changes nothing', async()=>{
     const h = await harness();
     // The played side plays while the program's thread waits, as its own thread would.
     whileWaiting(()=>h.take());
@@ -247,7 +247,8 @@ test('an upload the stash has no room for is read before the call returns: the p
     {
         const staging = 0x100000;
         const names = textures(h, 5);
-        // Four sources of 4 MiB lent and not yet read fill the stash: the fifth is refused.
+        // Four sources of 4 MiB lent and not yet read fill the stash: the fifth takes no
+        // room, and the write over its source waits for its read.
         names.forEach((name, index)=>{
             h.gl('glBindTexture', GL.TEXTURE_2D, name);
             h.gl('glTexParameteri', GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.LINEAR);
@@ -255,7 +256,7 @@ test('an upload the stash has no room for is read before the call returns: the p
             h.gl('glTexImage2D', GL.TEXTURE_2D, 0, GL.RGBA, 1024, 1024, 0, GL.RGBA,
                 GL.UNSIGNED_BYTE, staging);
         });
-        assert.equal(h.lentBy().texels, 4 * (4 << 20), 'four lent, the fifth not');
+        assert.equal(h.lentBy().texels, 5 * (4 << 20), 'all five lent, the fifth with no room');
         h.write(staging, 4 << 20, 0x66);
         drawEach(h, names);
         h.play();
@@ -416,7 +417,7 @@ test('a range is lent as it is, the pages it lies on held; pages that cannot be 
         lend: (/** @type {number} */ address, /** @type {number} */ length)=>
             lent.push([address, length]) + 6,
         pieces: (/** @type {number} */ address, /** @type {number} */ length)=>[address, length],
-        settled: ()=>false, claim: ()=>true }));
+        settled: ()=>false, claim: ()=>true, reader: {} }));
     /** @type {[number, number][]} */
     const held = [];
     const locker = createLocker({ lender,
@@ -453,16 +454,20 @@ test('a lend is read where the frame table puts its pages, and frames apart are 
         const locker = createLocker({ lender, pages: { hold: ()=>true } });
         const lent = locker.lendWhole(0x10000, 0x8000);
         assert.equal(lent.length, 1, 'one frame, one lend');
-        const { slot } = lent[0];
-        assert.deepEqual([...borrower.begin(slot, 0x10000, 4)], [7, 7, 7, 7], 'read where it lies');
-        borrower.done(slot);
+        /** The first bytes of a lend, read. @param {number} lend */
+        const first = lend=>{
+            const into = new Uint8Array(0x8000);
+            assert.ok(borrower.lends.copyInto(lend, into));
+            return [...into.subarray(0, 4)];
+        };
+        assert.deepEqual(first(lent[0].slot), [7, 7, 7, 7], 'read where it lies');
         ram.fill(7, 0x30000, 0x40000);
         ram.fill(9, 0x20000, 0x30000);
         const apart = locker.lendWhole(0x1c000, 0x8000);
         assert.deepEqual(apart.map(({ address, length })=>[address, length]),
             [[0x1c000, 0x4000], [0x20000, 0x4000]], 'a lend each frame');
-        assert.deepEqual([...borrower.begin(apart[0].slot, 0x1c000, 4)], [7, 7, 7, 7]);
-        assert.deepEqual([...borrower.begin(apart[1].slot, 0x20000, 4)], [9, 9, 9, 9]);
+        assert.deepEqual(first(apart[0].slot), [7, 7, 7, 7]);
+        assert.deepEqual(first(apart[1].slot), [9, 9, 9, 9]);
     });
 
 test('a write the played side never reads for is let through after the wait, said as a loss',
@@ -471,14 +476,14 @@ test('a write the played side never reads for is let through after the wait, sai
         const losses = [];
         const holds = createPageHolds({ close: ()=>true, open: ()=>{},
             lost: detail=>losses.push(detail) });
-        holds.hold(0x10000, 0x4000, { settled: ()=>false, wait: ()=>false });
+        holds.hold(0x10000, 0x4000, { reads: ()=>'texels', claim: ()=>false, closed: ()=>false });
         holds.writing(0x11000, 4);
         assert.equal(losses.length, 1);
         assert.match(losses[0], /did not/);
-        assert.equal(holds.figures().holding, 0, 'the pages are let go');
+        assert.equal(holds.figures().timedOut, 1);
     });
 
-test('an access to a page whose reader is done opens every page of every hold that is done',
+test('an access to a page whose reader is done opens it, and the ranges looked at with it',
     ()=>{
         /** @type {Set<number>} */
         const closed = new Set();
@@ -499,14 +504,13 @@ test('an access to a page whose reader is done opens every page of every hold th
             lost: detail=>assert.fail(detail),
         });
         let read = false;
-        const until = { settled: ()=>read, wait: ()=>assert.fail('no wait for a read done') };
-        holds.hold(0x10000, 0x4000, until);
-        holds.hold(0x20000, 0x4000, until);
-        assert.equal(holds.faulted(0x30000), false, 'not a held page');
+        const reader = { reads: ()=>(read ? null : 'other'),
+            claim: ()=>assert.fail('no claim of a read done'), closed: ()=>false };
+        holds.hold(0x10000, 0x4000, reader);
+        holds.hold(0x20000, 0x4000, reader);
         read = true;
         assert.equal(holds.faulted(0x11000), true);
-        assert.equal(closed.size, 0);
-        assert.equal(holds.faulted(0x21000), false, 'opened by the first');
+        assert.equal(closed.size, 0, 'every page of every range nothing reads');
     });
 
 /** What the device was handed for its buffers, in order. @param {Awaited<ReturnType<typeof harness>>} h */

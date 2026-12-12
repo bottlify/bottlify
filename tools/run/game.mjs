@@ -1407,8 +1407,7 @@ function describe(result, context, calls, symbols){
     say(holds ? `  page holds: ${holds.waited} stores waited, ${holds.waitedMs.toFixed(1)} ms`
         + ` in all, ${holds.maxWaitMs.toFixed(1)} ms at most, ${holds.timedOut} past their limit,`
         + ` ${holds.refused} holds refused, ${(holds.held / 1048576).toFixed(1)} MB held so far,`
-        + ` ${(holds.holding / 1024).toFixed(0)} KB now in ${holds.holds} holds,`
-        + ` ${holds.passed} of them passed by the reader unread; waits by what was lent: ${
+        + ` ${holds.holds} ranges closed not looked at since; waits by what was lent: ${
             holds.waitedBy === undefined ? 'not measured' : holds.waitedBy || 'none'}`
         : '  page holds: not measured');
     say('');
@@ -1465,9 +1464,13 @@ function describe(result, context, calls, symbols){
                 const each = (/** @type {number} */ sum)=>(lenderRefusals > 0
                     ? (sum / lenderRefusals).toFixed(0) : '-');
                 say(`      lends: ${lent.lent} made, ${lent.stashed} hidden in the stash by a`
-                    + ` claim, ${lent.refused} the lender refused; refused by why: no slot`
-                    + ` ${lent.noSlot}, no stash room ${lent.noRoom}, room only in pieces or no pin`
-                    + ` ${lent.scattered}, past the stash ${lent.tooLarge}, not whole in the memory`
+                    + ` claim, ${lent.pieced ?? 'not measured'} in pieces of the stash,`
+                    + ` ${lent.refused} the lender refused; room refused by why: no slot`
+                    + ` ${lent.noSlot}, no stash room ${lent.noRoom}, room only in more pieces`
+                    + ` than a lend takes or no pin ${lent.scattered}; of those lent with no room`
+                    + ` ${lent.roomless ?? 'not measured'}, not lent`
+                    + ` ${lent.unlent ?? 'not measured'};`
+                    + ` past the stash ${lent.tooLarge}, not whole in the memory`
                     + ` ${lent.unplaced}; at a refusal on average ${each(lent.outAtRefusal)} lends`
                     + ` out keeping ${each(lent.keptAtRefusal)} stash bytes,`
                     + ` ${each(lent.refusedBytes)} bytes asked`);

@@ -6,164 +6,104 @@
 
 /**
  * The program's memory as a played device reads it: the RAM in place, through the
- * frame table, never a copy. A lend (`lending.js`) is read where it says - in place,
- * or in the stash where the program claimed it first - begun when a read reaches it,
- * done once its call is played; the pages stay held meanwhile (`fence.js`). Its
- * watch answers the pages lent or written (`write-stamps.js`). A PortMemory.
+ * frame table, never a copy. What a call reads of a lend (`lending.js`) is the
+ * lend's - in place, or in the stash where the program claimed it first - the
+ * newest lend told over each byte deciding, else the RAM: Cellar's borrower keeps
+ * the lends told and finds them by range (`expect`, `readInto`, `viewOf`), and the
+ * lends a call began are done once it is played; the pages stay held meanwhile
+ * (`fence.js`). Its watch answers the pages lent or written (`write-stamps.js`). A
+ * PortMemory.
  */
 
 import { wholeAddress } from '../../../system/address.js';
 import { writeMade } from '../../../system/port.js';
-import { PageIndex } from '../../../system/page-index.js';
+import { LEND_SLOTS } from './lending.js';
 import { createWriteStamps } from './write-stamps.js';
 
 /**
  * @param {Object} options
- * @param {(address: number, length: number) => Uint8Array | null} options.spanAt  a span of the
- *     RAM where it lies whole (`Borrower.at`), or null
+ * @param {import('./lending.js').Borrower} options.borrower  the lending's reading side
  * @param {(address: number, bytes: Uint8Array) => void} options.forward  what the device
  *     writes outside a call: the program waits on it (pixels read back)
- * @param {(slot: number, address: number, length: number) => Uint8Array} options.begin
- *     a lend's bytes where they lie (`Borrower.begin`)
- * @param {(slot: number) => void} options.done
  */
-export function createInPlace({ spanAt, forward, begin, done }){
+export function createInPlace({ borrower, forward }){
+    const { lends, placed } = borrower;
     const stamps = createWriteStamps();
     /**
-     * Lends made ahead of the call that reads them, not begun, by the pages they reach.
+     * Each slot's lend told, by guest address: what `lentWhole` measures a range by,
+     * as the borrower answers lends (`over`) and not their ranges.
      *
-     * @type {PageIndex<Range & { slot: number }>}
+     * @type {({ lend: number, address: number, length: number } | null)[]}
      */
-    const waiting = new PageIndex();
-    /**
-     * The same, by address and length: a lend made again supersedes the one before it.
-     *
-     * @type {Map<string, Range & { slot: number }>}
-     */
-    const waitingAt = new Map();
-    /** The order lends were made ahead in: a later one is newer. */
-    let made = 0;
-    /** The lends begun for the call being played, done once it is. @type {number[]} */
-    let begun = [];
-    /**
-     * What the call being played was lent or sent, read there rather than in the
-     * RAM: a lend in place or in the stash, or bytes a batch carried. The newest
-     * that reaches a range decides, found by the pages it reaches.
-     *
-     * @type {{ address: number, bytes: Uint8Array }[]}
-     */
-    let lent = [];
-    /** `lent` by the pages each reaches, its `order` where it is there. @type {PageIndex<Range>} */
-    const lentAt = new PageIndex();
-    /** Ranges the call being played reads in place, not lent. @type {PageIndex<Range>} */
-    const unlent = new PageIndex();
+    const told = new Array(LEND_SLOTS).fill(null);
+    /** The lends the call being played was given, done after it where no read began them. */
+    let taken = /** @type {{ lend: number, place: number, length: number }[]} */ ([]);
+    /** Ranges the call being played reads in place, not lent. @type {{ address: number, length: number }[]} */
+    let unlent = [];
     /** Whether a call is being played: what it writes, the recorded one wrote too. */
     let playing = false;
 
     /**
-     * Bytes lent for this call: the lend's, and where it is in `lent`.
+     * A lend told to the borrower, by its guest range.
      *
-     * @param {number} address @param {Uint8Array} bytes
+     * @param {number} lend @param {number} address @param {number} length
      */
-    const addLent = (address, bytes)=>{
-        lentAt.add({ address, length: bytes.length, order: lent.length });
-        lent.push({ address, bytes });
+    const tell = (lend, address, length)=>{
+        if (!lends.expect(lend))
+        {
+            throw new Error(`remote: a lend of ${length} bytes at 0x${address.toString(16)}`
+                + ` not lent (lend ${lend})`);
+        }
+        told[lend % LEND_SLOTS] = { lend, address, length };
+        stamps.mark(address, length);
     };
+
     /**
-     * The waiting lends `[address, address + length)` reaches, begun for this call in
-     * the order they were made.
+     * Each run of `[address, address + length)` that lies together in the memory, by
+     * the 64 KiB frames it spans: its place, or -1 where no RAM is.
      *
      * @param {number} address @param {number} length
+     * @param {(place: number, offset: number, length: number) => void} each
      */
-    const beginOver = (address, length)=>{
-        const reached = waiting.overlapping(address, length).sort((a, b)=>a.order - b.order);
-        for (const one of reached)
+    const eachRun = (address, length, each)=>{
+        const whole = placed(address, length);
+        if (whole >= 0)
         {
-            waiting.remove(one);
-            waitingAt.delete(`${one.address}:${one.length}`);
-            addLent(one.address, begin(one.slot, one.address, one.length));
-            begun.push(one.slot);
+            each(whole, 0, length);
+            return;
+        }
+        for (let done = 0; done < length;)
+        {
+            const at = address + done;
+            const take = Math.min(FRAME - at % FRAME, length - done);
+            each(placed(at, take), done, take);
+            done += take;
         }
     };
 
     /**
-     * The bytes where they lie: a lend's, or the RAM's; null where they lie in
-     * neither as one span.
-     *
-     * @param {number} address @param {number} length
-     */
-    const inPlace = (address, length)=>{
-        if (waiting.size > 0)
-        {
-            beginOver(address, length);
-        }
-        const newest = lentAt.overlapping(address, length).reduce((most, one)=>(most && most.order
-            > one.order ? most : one), /** @type {Range | null} */ (null));
-        if (newest)
-        {
-            const one = lent[newest.order];
-            return address >= one.address && address + length <= one.address
-                + one.bytes.length ? one.bytes.subarray(address - one.address,
-                    address - one.address + length) : null;
-        }
-        return spanAt(address, length);
-    };
-
-    /**
-     * The bytes copied out, a page at a time: what `readBytes` is asked for, and a
-     * span that lies nowhere as one - frames not one after another, or a lend the
-     * program claimed over part of it, stashed. Zeros where no RAM is.
+     * The bytes copied out: what `readBytes` is asked for, and a span that lies
+     * nowhere as one - frames not one after another, or lends over parts of it.
+     * Zeros where no RAM is.
      *
      * @param {number} address @param {number} length
      */
     const copyOf = (address, length)=>{
         const out = new Uint8Array(length);
-        for (let copied = 0; copied < length;)
-        {
-            const at = address + copied;
-            const take = Math.min(PAGE - at % PAGE, length - copied);
-            const whole = inPlace(at, take);
-            /** @type {[Uint8Array, number][]} */
-            const pieces = whole ? [[whole, 0]] : piecesOf(at, take);
-            for (const [bytes, offset] of pieces)
+        eachRun(address, length, (place, offset, take)=>{
+            if (place >= 0)
             {
-                out.set(bytes, copied + offset);
+                lends.readInto(place, take, out, offset);
             }
-            copied += take;
-        }
+        });
         return out;
-    };
-
-    /**
-     * Bytes within one page that lends cover only in part, as views laid in order: the
-     * RAM, then each lend over it, oldest first, so the newest decides each byte.
-     *
-     * @param {number} address @param {number} length
-     * @returns {[Uint8Array, number][]}  each view and its offset in the range
-     */
-    const piecesOf = (address, length)=>{
-        const ram = spanAt(address, length);
-        /** @type {[Uint8Array, number][]} */
-        const pieces = ram ? [[ram, 0]] : [];
-        for (const { order } of lentAt.overlapping(address, length).sort((a, b)=>a.order - b.order))
-        {
-            const one = lent[order];
-            const from = Math.max(address, one.address);
-            const to = Math.min(address + length, one.address + one.bytes.length);
-            pieces.push([one.bytes.subarray(from - one.address, to - one.address), from - address]);
-        }
-        return pieces;
     };
 
     /** @param {number} signed @param {number} length */
     const window = (signed, length)=>{
         const address = wholeAddress(signed);
-        const bytes = inPlace(address, length);
-        if (bytes)
-        {
-            return bytes;
-        }
-        return copyOf(address, length);
+        const place = placed(address, length);
+        return (place >= 0 ? lends.viewOf(place, length) : null) ?? copyOf(address, length);
     };
 
     /** @param {number} address */
@@ -199,37 +139,24 @@ export function createInPlace({ spanAt, forward, begin, done }){
 
     return {
         /**
-         * What the call about to be played reads there and not in the RAM, until
-         * it is played (`unlend`): a lend, or bytes a batch carried.
+         * A lend the call about to be played was given: read through, newest of all,
+         * and done once it is played (`unlend`).
          *
-         * @param {number} address @param {Uint8Array} bytes
+         * @param {number} lend @param {number} address @param {number} length
          */
-        lend(address, bytes){
+        take(lend, address, length){
             const at = wholeAddress(address);
-            addLent(at, bytes);
-            stamps.mark(at, bytes.length);
+            tell(lend, at, length);
+            taken.push({ lend, place: placed(at, length), length });
         },
         /**
-         * A lend made ahead of the call that reads it; one of the same range before it
-         * is superseded, done unread.
+         * A lend made ahead of the call that reads it, whichever that is: read where
+         * the memory is read, begun by the first read that reaches it.
          *
-         * @param {number} slot @param {number} address @param {number} length
+         * @param {number} lend @param {number} address @param {number} length
          */
-        ahead(slot, address, length){
-            const at = wholeAddress(address);
-            const key = `${at}:${length}`;
-            const before = waitingAt.get(key);
-            if (before)
-            {
-                begin(before.slot, at, length);
-                done(before.slot);
-                waiting.remove(before);
-                waitingAt.delete(key);
-            }
-            const one = { slot, address: at, length, order: made++ };
-            waiting.add(one);
-            waitingAt.set(key, one);
-            stamps.mark(at, length);
+        ahead(lend, address, length){
+            tell(lend, wholeAddress(address), length);
         },
         /**
          * A range the call about to be played reads in place, not lent: it was fenced.
@@ -239,7 +166,7 @@ export function createInPlace({ spanAt, forward, begin, done }){
          */
         inPlace(address, length){
             const at = wholeAddress(address);
-            unlent.add({ address: at, length, order: 0 });
+            unlent.push({ address: at, length });
             stamps.mark(at, length);
         },
         /**
@@ -250,16 +177,23 @@ export function createInPlace({ spanAt, forward, begin, done }){
          */
         lentWhole(signed, length){
             const address = wholeAddress(signed);
-            if (waiting.size > 0)
-            {
-                beginOver(address, length);
-            }
-            const end = address + length;
-            let at = address;
+            /** @type {{ address: number, length: number }[]} */
+            const reaching = unlent.filter(one=>one.address < address + length
+                && one.address + one.length > address);
+            eachRun(address, length, (place, _, take)=>{
+                for (const lend of place >= 0 ? lends.over(place, take) : [])
+                {
+                    const one = told[lend % LEND_SLOTS];
+                    if (one?.lend === lend)
+                    {
+                        reaching.push(one);
+                    }
+                }
+            });
             // The ranges that reach it, by where they start: each that holds the next
             // byte not yet found carries it on.
-            const reaching = [...lentAt.overlapping(address, length),
-                ...unlent.overlapping(address, length)].sort((a, b)=>a.address - b.address);
+            reaching.sort((a, b)=>a.address - b.address);
+            let at = address;
             for (const one of reaching)
             {
                 if (one.address > at)
@@ -268,18 +202,24 @@ export function createInPlace({ spanAt, forward, begin, done }){
                 }
                 at = Math.max(at, one.address + one.length);
             }
-            return at >= end;
+            return at >= address + length;
         },
-        /** The call played: what it read of the lends given back. */
+        /**
+         * The call played: the lends its reads began done, and those it was given that
+         * no read reached begun and done, so none holds its slot for nothing.
+         */
         unlend(){
-            lent = [];
-            lentAt.clear();
-            unlent.clear();
-            for (const slot of begun)
+            lends.finish();
+            for (const { lend, place, length } of taken)
             {
-                done(slot);
+                if (place >= 0 && lends.over(place, length).includes(lend)
+                    && lends.begin(lend) !== -1)
+                {
+                    lends.done(lend);
+                }
             }
-            begun = [];
+            taken = [];
+            unlent = [];
         },
         /** @param {boolean} now  whether a call is being played */
         playing(now){
@@ -313,7 +253,6 @@ export function createInPlace({ spanAt, forward, begin, done }){
     };
 }
 
-const PAGE = 4096;
-
-/** @typedef {{ address: number, length: number, order: number }} Range */
+/** A frame of the memory: a span lies together in it within one. */
+const FRAME = 0x10000;
 
