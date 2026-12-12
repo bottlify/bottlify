@@ -121,7 +121,7 @@ test('a poll that fell behind counts exactly what it missed', ()=>{
 
 test('a layer\'s counters and tables are read from the same memory the layer writes', ()=>{
     const journal = createJournal({ run: testRun, now: ()=>0 });
-    const metrics = createMetrics();
+    const metrics = createMetrics(testRun);
     const kernel = metrics.counters('kernel', ['turns']);
     const threads = metrics.table('kernel', 'threads', { rows: 8, columns: ['name', 'state'] });
     const reader = createLogReader({
@@ -174,7 +174,7 @@ test('a reader on another thread drains the journal without the engine answering
 test('the reader names where the guest ran from the kernel\'s pages and the memory\'s regions',
     ()=>{
         const journal = createJournal({ run: testRun, now: ()=>0 });
-        const metrics = createMetrics();
+        const metrics = createMetrics(testRun);
         const pages = metrics.table('kernel', 'pages', { rows: 0x100, columns: ['instructions'] });
         const regions = metrics.table('memory', 'regions',
             { rows: 8, columns: ['name', 'base', 'size', 'access'] });

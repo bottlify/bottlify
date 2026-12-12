@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { createTableMemory, openTable } from '@bottlify/cellar';
+import { createTableMemory, openTable, tableBytes } from '@bottlify/cellar';
 
 /**
  * The registry of what the layers publish as numbers.
@@ -26,7 +26,19 @@ import { createTableMemory, openTable } from '@bottlify/cellar';
  * in millionths, as its column's name says: a time in nanoseconds (`…Ns`,
  * milliseconds times 1e6), a share or an amount in parts per million
  * (`…Ppm`). The reader turns them back (`reader.js`, `readable`).
+ *
+ * The tables lie in the run's memory, carved one after another from one place
+ * of the registry's (`BLOCK_BYTES`): a place per table would spend the run's
+ * few runs of pages on a few hundred bytes each. A table that does not fit what
+ * is left takes a further place. `dispose` gives them all back with the
+ * process; a table read after it reads memory that is someone else's.
  */
+
+/**
+ * The room a registry places at once: every table a process's layers publish,
+ * a 4 GiB guest's page table included, fits, so one place is the usual.
+ */
+const BLOCK_BYTES = 1 << 20;
 
 /**
  * @typedef {Object} MetricsRegistry
@@ -37,20 +49,48 @@ import { createTableMemory, openTable } from '@bottlify/cellar';
  *     => import('@bottlify/cellar').Table} table
  * @property {(sampler: () => void) => () => void} onFrame
  * @property {() => void} sample
+ * @property {(layer: string, name: string, made: import('@bottlify/cellar').Table) => void} adopt
  * @property {() => Record<string, Record<string, import('@bottlify/cellar').TableMemory>>} describe
+ * @property {() => void} dispose
  */
 
 /**
+ * @param {{ memory: WebAssembly.Memory | SharedArrayBuffer, place: (bytes: number) => number,
+ *     give: (at: number) => void }} run  where the tables lie
+ * @param {number} [blockBytes]  The room placed at once; a table past it gets a place its size.
  * @returns {MetricsRegistry}
  */
-export function createMetrics(){
+export function createMetrics(run, blockBytes = BLOCK_BYTES){
+    if (!run)
+    {
+        throw new Error('log: the metrics tables lie in the run\'s memory, and none was given'
+            + ' (`run`)');
+    }
     /** @type {Map<string, Map<string, import('@bottlify/cellar').Table>>} */
     const layers = new Map();
     /** @type {(() => void)[]} */
     const samplers = [];
+    /** @type {number[]} the places the tables were carved from, given back by `dispose` */
+    const places = [];
+    let free = 0;
+    let end = 0;
 
-    /** @type {MetricsRegistry['table']} */
-    const table = (layer, name, { rows, columns, counting })=>{
+    /** @param {number} bytes @returns {number} where a table of that many bytes lies */
+    const carve = bytes=>{
+        if (end - free < bytes)
+        {
+            const size = Math.max(blockBytes, bytes);
+            free = run.place(size);
+            end = free + size;
+            places.push(free);
+        }
+        const at = free;
+        free += bytes;
+        return at;
+    };
+
+    /** @param {string} layer @param {string} name */
+    const tablesOf = (layer, name)=>{
         let tables = layers.get(layer);
         if (!tables)
         {
@@ -61,13 +101,29 @@ export function createMetrics(){
         {
             throw new Error(`log: ${layer} already publishes a table named "${name}"`);
         }
-        const made = openTable(createTableMemory({ rows, columns, counting }));
+        return tables;
+    };
+
+    /** @type {MetricsRegistry['table']} */
+    const table = (layer, name, { rows, columns, counting })=>{
+        const tables = tablesOf(layer, name);
+        const shape = { rows, columns, counting };
+        const made = openTable(createTableMemory({ ...shape, memory: run.memory,
+            at: carve(tableBytes(shape)) }));
         tables.set(name, made);
         return made;
     };
 
     return {
         table,
+
+        /**
+         * A table that lies elsewhere in the run and outlives this registry -
+         * the run's profiler's - published under its name as the registry's own are.
+         */
+        adopt(layer, name, made){
+            tablesOf(layer, name).set(name, made);
+        },
 
         /**
          * A table already registered, or null. For the few figures one
@@ -121,6 +177,18 @@ export function createMetrics(){
                 }
             }
             return out;
+        },
+
+        dispose(){
+            for (const at of places)
+            {
+                run.give(at);
+            }
+            places.length = 0;
+            free = 0;
+            end = 0;
+            layers.clear();
+            samplers.length = 0;
         },
     };
 }

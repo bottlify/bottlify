@@ -54,12 +54,6 @@
     "count": 2,
     "reason": "the scheduler's page table (a gigabyte of pages by default) and counters: task 6"
    }
-  },
-  "modules/core/src/layers/log/internal/metrics.js": {
-   "createTableMemory()": {
-    "count": 1,
-    "reason": "a layer's published metrics table: task 6"
-   }
   }
  }
 }

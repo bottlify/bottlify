@@ -391,6 +391,8 @@ export function createProfiler(options){
 
     return {
         PhaseKind,
+        /** Where its frames and phases are mirrored: what a process handed it publishes. */
+        tables,
 
         /**
          * Opens a phase. `kind` says whose time it is; anything unrecognised is

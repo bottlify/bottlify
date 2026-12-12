@@ -17,7 +17,7 @@ import assert from 'node:assert/strict';
 import { flushWrites, kernelModule } from './module.js';
 import { createMetrics } from '../log/internal/metrics.js';
 import { createDoorbell, openDoorbell, openTable } from '@bottlify/cellar';
-import { testLog } from '../log/testing.fixture.js';
+import { testLog, testRun } from '../log/testing.fixture.js';
 import { oneExecutorCpu } from './internal/cpu.fixture.js';
 
 /**
@@ -367,7 +367,7 @@ function fakeLog(){
     const words = [];
     return {
         words,
-        metrics: createMetrics(),
+        metrics: createMetrics(testRun),
         /** @param {string} text */
         intern: text=>{
             const at = words.indexOf(text);

@@ -9,6 +9,7 @@ import {
     FRAME_COLUMNS, FRAME_MIRROR, PHASE_COLUMNS, PHASE_ROWS, PhaseKind, createProfiler,
 } from './internal/profiler.js';
 import { createMetrics } from './internal/metrics.js';
+import { tableBytes } from '@bottlify/cellar';
 
 /**
  * log -- what the engine says about itself while it runs, and where its time
@@ -67,6 +68,24 @@ const noProfile = ()=>({
     recentFrames: [],
 });
 
+/**
+ * The run's profiler's frame and phase tables, in one place of exactly their
+ * size that no process gives back: the run's close does.
+ *
+ * @param {any} run @param {number} frames  rows of the frame table
+ */
+const runTables = (run, frames)=>{
+    const shapes = {
+        frames: { rows: frames, columns: FRAME_COLUMNS },
+        phases: { rows: PHASE_ROWS, columns: PHASE_COLUMNS },
+    };
+    const lasting = createMetrics(run, tableBytes(shapes.frames) + tableBytes(shapes.phases));
+    return {
+        frames: lasting.table('log', 'frames', shapes.frames),
+        phases: lasting.table('log', 'phases', shapes.phases),
+    };
+};
+
 /** The log layer's module for one graph; see `defaultModules`. */
 export function createLogModule(){
     /**
@@ -107,11 +126,13 @@ export function createLogModule(){
              * one machine in a worker needs two at once -- so each run keeps its
              * own ring.
              *
-             * @type {{ journal: any, profiler: any, issues: string[], disposed: boolean }}
+             * @type {{ journal: any, profiler: any, registry: any, issues: string[],
+             *     disposed: boolean }}
              */
             const state = {
                 journal: null,
                 profiler: null,
+                registry: null,
                 issues: [],
                 disposed: false,
             };
@@ -138,10 +159,10 @@ export function createLogModule(){
             // run has one journal, one clock and one order of records whatever
             // it starts. Its sinks are its maker's and are not added again.
             const shared = config?.journal ?? null;
-            if (!shared && !config?.run)
+            if (!config?.run)
             {
-                throw new Error('log: the journal lies in the run\'s memory, and none was given'
-                    + ' (`run`)');
+                throw new Error('log: the journal and the tables lie in the run\'s memory, and'
+                    + ' none was given (`run`)');
             }
             const journal = shared ?? createJournal({
                 run: config.run,
@@ -154,17 +175,23 @@ export function createLogModule(){
                 sequenceBase: config?.sequenceBase,
             });
             state.journal = journal;
-            const registry = createMetrics();
+            const registry = createMetrics(config.run);
+            state.registry = registry;
             const own = registry.counters('log', ['rejected', 'unbalancedPhases']);
             // The profiler and its tables are a measurement nothing the machine
             // does reads, so a production bundle leaves them out of itself
             // (`import.meta.BOTTLIFY_DIAGNOSTICS`); a reader then finds no frames.
-            const tables = import.meta.BOTTLIFY_DIAGNOSTICS !== false ? {
-                frames: registry.table('log', 'frames',
-                    { rows: config?.frames ?? 240, columns: FRAME_COLUMNS }),
-                phases: registry.table('log', 'phases',
-                    { rows: PHASE_ROWS, columns: PHASE_COLUMNS }),
-            } : null;
+            // A profiler made here is the run's (a later process is handed it), so
+            // its tables lie in a place of their own that this process's going
+            // leaves to the run; a process handed one publishes that one's.
+            const tables = import.meta.BOTTLIFY_DIAGNOSTICS === false ? null
+                : config?.profiler ? config.profiler.tables ?? null
+                    : runTables(config.run, config?.frames ?? 240);
+            if (tables)
+            {
+                registry.adopt('log', 'frames', tables.frames);
+                registry.adopt('log', 'phases', tables.phases);
+            }
             // The profiler is given the *host's* clock, not the guest's.
             //
             // A journal entry is stamped with guest time, because that is the time
@@ -467,6 +494,8 @@ export function createLogModule(){
             if (current)
             {
                 current.disposed = true;
+                // The process's tables go with it; the run's profiler's stay.
+                current.registry?.dispose();
             }
             current = null;
         },

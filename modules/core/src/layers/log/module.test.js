@@ -210,8 +210,8 @@ test('a process given the run\'s profiler measures into it: one frame record, fr
     let wall = 0;
     const first = await createLogModule().create({ run: testRun, now: ()=>wall,
         wallClock: ()=>wall });
-    const second = await createLogModule().create({ now: ()=>wall, wallClock: ()=>wall,
-        journal: first.journal(), profiler: first.profiler() });
+    const second = await createLogModule().create({ run: testRun, now: ()=>wall,
+        wallClock: ()=>wall, journal: first.journal(), profiler: first.profiler() });
     assert.equal(second.profiler(), first.profiler(), 'the run\'s, not a second one');
     wall = 10;
     second.beginFrame();
@@ -219,4 +219,25 @@ test('a process given the run\'s profiler measures into it: one frame record, fr
     second.endFrame();
     assert.equal(first.frames(10).length, 1, 'the frame the second presented, read from the first');
     assert.equal(first.frames(10)[0].startedAt, 10, 'on the run\'s clock');
+    assert.equal(second.memory().tables.log.frames, first.memory().tables.log.frames,
+        'the second publishes the run\'s frame table, not an empty one of its own');
 });
+
+test('a process\'s tables lie in the run and go back with it; the run\'s profiler\'s stay',
+    async()=>{
+        const module = createLogModule();
+        const api = await module.create({ run: testRun, now: ()=>0 });
+        const { tables } = api.memory();
+        const counters = tables.log.counters;
+        const frames = tables.log.frames;
+        assert.ok(inRun(counters.buffer, counters.at ?? 0), 'the counters are a place of the run');
+        assert.ok(inRun(frames.buffer, frames.at ?? 0), 'the frames are a place of the run');
+        await module.dispose();
+        // The log's counters are the first table its registry carves: where its place begins.
+        assert.throws(()=>testRun.give(counters.at ?? 0), /placed/,
+            'the process\'s place given back: none is placed there now');
+        const later = await createLogModule().create({ run: testRun, now: ()=>0,
+            journal: api.journal(), profiler: api.profiler() });
+        assert.deepEqual(later.memory().tables.log.frames, frames,
+            'the run\'s profiler\'s tables outlive the process that made them');
+    });

@@ -95,7 +95,7 @@ function fakeApp({ capacity = 4096 } = {}){
     // fake's to reimplement.
     const events = createEvents();
     const journal = createJournal({ run: testRun, now: ()=>0, capacity });
-    const registry = createMetrics();
+    const registry = createMetrics(testRun);
     const own = registry.counters('log', ['rejected']);
     const profiler = createProfiler({
         now: ()=>0,
