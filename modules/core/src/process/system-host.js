@@ -237,11 +237,13 @@ const CALLS_OFF = Object.freeze({
  *     translationStore: any, reader: import('@bottlify/cellar').Reader | null,
  *     now: () => number,
  *     across: () => { image: string, id: number, ready?: Promise<void>,
- *         link: ReturnType<typeof import('@bottlify/cellar').openLink>,
+ *         link: ReturnType<typeof import('@bottlify/cellar').openLink> | null,
+ *         diagnostics: () => Promise<any>,
  *         input: (event: any, size: { width: number, height: number } | null) => boolean }[],
  *     libraries: () => string[],
  *     home: import('../layers/filesystem/internal/bundle/cache.js').BlocksHome }} deps
- *     `across`: the processes standing in workers, oldest first; `libraries`:
+ *     `across`: the processes standing in workers, oldest first, each listed from its
+ *     start and linked only once its worker joined (`diagnostics` null before); `libraries`:
  *     the system libraries the run's own program knew, once it is over; `reader`:
  *     the run's cache, which the session's pieces are kept in; `home`: the
  *     same cache as the bundles' blocks are kept in
@@ -313,6 +315,10 @@ export async function buildSystemHost(deps){
             {
                 // A worker still building its machine answers nothing yet.
                 await process.ready;
+                if (process.link === null)
+                {
+                    throw new Error(`${path}: process ${process.id} never joined its worker`);
+                }
                 return eventFrom(await process.link.call('facade', 'call', [path, args]));
             }
             catch (e){
@@ -329,7 +335,10 @@ export async function buildSystemHost(deps){
     const tellAll = method=>{
         for (const process of across())
         {
-            tellOpen(process.link, 'control', method, []);
+            if (process.link !== null)
+            {
+                tellOpen(process.link, 'control', method, []);
+            }
         }
     };
     /** Whether the run was last told to pause, for a tool that must draw a frame. */
@@ -477,8 +486,7 @@ export async function buildSystemHost(deps){
              */
             diagnosticsOf: id=>{
                 const process = across().find(each=>each.id === id);
-                return process
-                    ? process.link.call('report', 'diagnostics', [])
+                return process ? process.diagnostics()
                     : Promise.reject(new Error(`no process ${id} stands`));
             },
             ...liveDumpOf(options.device?.worker, {
@@ -526,7 +534,8 @@ export async function buildSystemHost(deps){
          * keeps for the run.
          */
         diagnostics: ()=>{
-            first()?.link.call('report', 'diagnostics', []).then(tables=>{
+            // A process still joining its worker answers null.
+            first()?.diagnostics().then(tables=>{
                 if (Array.isArray(tables))
                 {
                     programTables = tables;
