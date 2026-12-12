@@ -95,7 +95,7 @@
   },
   "core/src/host/remote.js": {
    "postMessage": {
-    "count": 3,
+    "count": 2,
     "repeating": 0,
     "reason": "once a run each: start and run, a journal block attached to the keeper (the first with its link)"
    }

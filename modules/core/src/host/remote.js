@@ -24,7 +24,7 @@
  */
 
 import { createDomInput } from '../layers/input/dom.js';
-import { serveKeeper, MIRROR_CAPACITY } from './keeper.js';
+import { attachOver, serveKeeper, MIRROR_CAPACITY } from './keeper.js';
 import { NO_TIMED_FRAME, frameDrops } from '../frame-drops.js';
 import { openPageEnd } from './page-link.js';
 import { tellOpen } from '../system/link-tell.js';
@@ -279,8 +279,11 @@ export async function createRemoteApp(wiring){
      * @type {import('@bottlify/cellar').Link | null}
      */
     let keeperLink = null;
+    /** The keeper's end, handed with the first block; and the page's, which `keeperLink` opened. */
     /** @type {import('@bottlify/cellar').LinkEnd | null} */
     let keeperEnd = null;
+    /** @type {import('@bottlify/cellar').LinkEnd | null} */
+    let keeperPageEnd = null;
     /** @type {((link: import('@bottlify/cellar').Link) => void)[]} */
     const beforeKeeper = [];
     let keeperGone = false;
@@ -357,13 +360,26 @@ export async function createRemoteApp(wiring){
         traffic[message.type]++;
         if (message.type === 'log-memory')
         {
-            // The next block of a rebuilt process: hand it to the keeper, which
-            // finishes with the old one and continues from where the sequence
-            // left off. This is the only message the keeper is fed on a normal
-            // run; records themselves never cross.
+            // The next block of a rebuilt process: handed to the keeper over its
+            // link, in order with the page's reads on it, so a read asked after
+            // is answered from this block. The keeper finishes with the old one and
+            // continues from where the sequence left off; records never cross.
             latestLog = message.memory;
-            keeper.port.postMessage({ type: 'attach', memory: message.memory,
-                sequenceBase: message.sequenceBase });
+            const { memory, sequenceBase } = message;
+            /** @param {import('@bottlify/cellar').Link} link */
+            const hand = link=>{
+                attachOver(link, /** @type {import('@bottlify/cellar').LinkEnd} */ (keeperPageEnd),
+                    memory, sequenceBase).catch(pageLoss('the log keeper was not handed the'
+                    + ' next block'));
+            };
+            if (keeperLink)
+            {
+                hand(keeperLink);
+            }
+            else
+            {
+                beforeKeeper.push(hand);
+            }
             return;
         }
         if (message.type === 'answer')
@@ -405,6 +421,7 @@ export async function createRemoteApp(wiring){
             const toKeeper = openLink(message.keeper.a, {});
             toKeeper.serve().catch(pageLoss('the log keeper\'s link stopped'));
             keeperLink = toKeeper;
+            keeperPageEnd = message.keeper.a;
             keeperEnd = message.keeper.b;
             for (const go of beforeKeeper.splice(0))
             {

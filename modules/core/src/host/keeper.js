@@ -28,7 +28,8 @@
  * a message on the way in. `attach` hands over memory, and the keeper reads it
  * where the engine wrote it. The page's reads come on a Cellar link the engine
  * placed in the run's memory, its end handed with the run's first block
- * (`page-link.js`).
+ * (`page-link.js`); every block after it comes on that link too (`attachOver`),
+ * so a read sent after a block is answered from it.
  */
 
 import { openLink } from '@bottlify/cellar';
@@ -46,6 +47,92 @@ export const MIRROR_LIMIT = 4000;
 export const MIRROR_CAPACITY = 4096;
 /** Most rounds one poll may take before it waits again. */
 const POLL_ROUNDS = 16;
+
+/**
+ * A block's places as the keeper's link carries them: each `{ buffer, at }` or
+ * `{ memory, at }` of the run's memory, which the link lies in too, as a view of
+ * none of its bytes at `at` - a range the link names, where it refuses the shared
+ * memory itself - its other fields as they are (`blockOfRanges` undoes it). Made
+ * once a block, as a process is rebuilt.
+ *
+ * @param {unknown} value @param {SharedArrayBuffer} memory  the link's memory now
+ * @returns {unknown}
+ */
+const rangesOfBlock = (value, memory)=>{
+    if (Array.isArray(value))
+    {
+        return value.map(item=>rangesOfBlock(item, memory));
+    }
+    if (value === null || typeof value !== 'object' || ArrayBuffer.isView(value))
+    {
+        return value;
+    }
+    /** @type {Record<string, unknown>} */
+    const out = {};
+    const place = /** @type {Record<string, unknown>} */ (value);
+    for (const [key, item] of Object.entries(place))
+    {
+        // Every place of a block lies in the run's memory; one that did not would
+        // open on the keeper as no such primitive (`WrongLayout`), never quietly.
+        if ((key === 'buffer' || key === 'memory') && typeof place.at === 'number'
+            && (item instanceof SharedArrayBuffer || item instanceof WebAssembly.Memory))
+        {
+            out.range = new Uint8Array(memory, place.at, 0);
+            out.held = key;
+        }
+        else
+        {
+            out[key] = rangesOfBlock(item, memory);
+        }
+    }
+    return out;
+};
+
+/**
+ * A block from the ranges `rangesOfBlock` made of it, its places over the memory
+ * the views came over.
+ *
+ * @param {unknown} value @returns {any}
+ */
+const blockOfRanges = value=>{
+    if (Array.isArray(value))
+    {
+        return value.map(blockOfRanges);
+    }
+    if (value === null || typeof value !== 'object' || ArrayBuffer.isView(value))
+    {
+        return value;
+    }
+    /** @type {Record<string, unknown>} */
+    const out = {};
+    for (const [key, item] of Object.entries(value))
+    {
+        if (key === 'range' && item instanceof Uint8Array)
+        {
+            out[/** @type {any} */ (value).held] = item.buffer;
+        }
+        else if (key !== 'held')
+        {
+            out[key] = blockOfRanges(item);
+        }
+    }
+    return out;
+};
+
+/**
+ * Hands the keeper the next block over its link (the page's side, opened over `end`),
+ * in order with every read sent on it: a read sent after is answered from this block,
+ * where a message beside the link could arrive after it.
+ *
+ * @param {import('@bottlify/cellar').Link} link @param {import('@bottlify/cellar').LinkEnd} end
+ * @param {import('../layers/log/internal/reader.js').LogMemory} block
+ * @param {number} sequenceBase @returns {Promise<void>}
+ */
+export function attachOver(link, end, block, sequenceBase){
+    const memory = end.memory instanceof WebAssembly.Memory ? end.memory.buffer : end.memory;
+    return link.call('keeper', 'attach', [rangesOfBlock(block, /** @type {SharedArrayBuffer} */ (
+        memory)), sequenceBase]);
+}
 
 /**
  * @typedef {Object} KeeperPort
@@ -263,6 +350,10 @@ export function serveKeeper(port, options = {}){
         request: (name, args)=>linkable(answer(name, args ?? [])),
         poll: ()=>{
             poll();
+        },
+        /** The next block (`attachOver`). @param {unknown} ranges @param {number} sequenceBase */
+        attach: (ranges, sequenceBase)=>{
+            receive({ type: 'attach', memory: blockOfRanges(ranges), sequenceBase });
         },
     } };
     port.onmessage = ({ data })=>{

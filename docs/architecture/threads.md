@@ -85,7 +85,9 @@ flowchart LR
   handed over once (`transferControlToOffscreen`), and from then on only the engine draws into it.
 - **Engine → log keeper.** Shared memory only: the keeper waits on the journal's doorbell for each record and reads it (Cellar's `waitForAsync`). The
   page reads the keeper's history over a Cellar link the engine places in the run's memory beside
-  the page's; the keeper is handed its end with the run's first journal block (`host/keeper.js`).
+  the page's; the keeper is handed its end with the run's first journal block (`host/keeper.js`),
+  and every block after it - a process rebuilt - on that link, its places as ranges of the run's
+  memory (`attachOver`), so a read the page sends after it is answered from the new block.
 - **Engine ⇄ graphics.** Each Direct3D 7, 8, 9, 10 (with 11, which shares its device) and OpenGL
   root has two rings in shared memory of its own, one each way (`remote/ring.js`). Calls are
   written into the ring as they are made, a batch a record, and read there by the graphics thread;

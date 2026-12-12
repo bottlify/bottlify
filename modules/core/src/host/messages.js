@@ -151,9 +151,9 @@
 
 /**
  * The next block of the log, posted when a process is replaced. The journal's
- * sequence is continuous across a replacement, so the page forwards this to
- * its keeper as an `attach` and the history it already holds resolves cursors
- * taken before the swap.
+ * sequence is continuous across a replacement, so the page hands this to its
+ * keeper over the keeper's link (`keeper.attach`) and the history it already
+ * holds resolves cursors taken before the swap.
  *
  * @typedef {Object} LogMemoryMessage
  * @property {'log-memory'} type
@@ -179,11 +179,12 @@
  * keep.
  *
  * To the keeper, posted:
- *   { type: 'attach', memory, sequenceBase, link }  a block to read from now on
- *       -- the first at start, with the run's link's end (`link`), the next
- *       after every replacement.
- * On the link: `keeper.request(name, args)`, one log read answered with its
- * value or its failure, and `keeper.poll()`, a test's manual clock.
+ *   { type: 'attach', memory, sequenceBase, link }  the first block, at start,
+ *       with the run's link's end (`link`).
+ * On the link: `keeper.attach(ranges, sequenceBase)`, the next block after every
+ * replacement, its places as ranges of the link's memory (`attachOver`), in
+ * order with the reads; `keeper.request(name, args)`, one log read answered with
+ * its value or its failure; and `keeper.poll()`, a test's manual clock.
  */
 
 /**

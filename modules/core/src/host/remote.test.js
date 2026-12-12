@@ -4,7 +4,6 @@
  * See LICENSE for details
  */
 
-import { createMemory } from '@bottlify/cellar';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRemoteApp } from './remote.js';
@@ -373,11 +372,11 @@ async function connect(options = {}, { journal, duringBuild, on, ...deps } = {})
         now: ()=>0,
         ...deps,
         createApp: async appOptions=>{
-            // The run's memory, which the page's link is placed in, and what the
-            // starter makes over it, as `createApp` does.
-            const given = { ...appOptions, ...appOptions.onRunMemory?.(
-                await createMemory({ memory: { hot: 4 << 20 } }), ()=>Promise.resolve(),
-                ()=>Promise.resolve()) };
+            // The run's memory, which the page's link is placed in - the one the fake
+            // app's journal lies in, as in a run - and what the starter makes over
+            // it, as `createApp` does.
+            const given = { ...appOptions, ...appOptions.onRunMemory?.(testRun,
+                ()=>Promise.resolve(), ()=>Promise.resolve()) };
             built = given;
             app.options = given;
             // What `buildApp` does for real: emit before the `start` request's
@@ -888,15 +887,13 @@ test('a rebuilt process hands the keeper the next block', async()=>{
     child.write(Level.INFO, 'child', 'after the swap');
     worker.onmessage?.({ data: { type: 'log-memory',
         memory: { journal: child.memory() }, sequenceBase: 5 } });
-    await settled();
-
-    const attach = keeper.sent.filter((/** @type {any} */ message)=>
-        message.type === 'attach').pop();
-    assert.equal(attach.sequenceBase, 5, 'the base the child begins at reached the keeper');
-    assert.ok(attach.memory.journal.records.buffer instanceof SharedArrayBuffer);
+    // Asked at once: the block went on the keeper's link before it, so it is read.
     const records = await remote.log.drain(5, 10);
     assert.deepEqual(records.records.map((/** @type {any} */ r)=>r.text), ['after the swap'],
-        'and the keeper reads the new block from there');
+        'the keeper reads the new block from the base the child begins at');
+    const posted = keeper.sent.filter((/** @type {any} */ message)=>message.type === 'attach');
+    assert.equal(posted.length, 1, 'only the first block is posted, with the link\'s end');
+    assert.ok(posted[0].link, 'which it brought');
     await remote.dispose();
 });
 

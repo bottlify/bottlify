@@ -17,9 +17,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
-import { createLinkMemory, openLink } from '@bottlify/cellar';
+import { createLinkMemory, linkBytes, openLink } from '@bottlify/cellar';
+import { attachOver } from './keeper.js';
 import { createJournal, Level } from '../layers/log/internal/journal.js';
 import { createLogModule } from '../layers/log/module.js';
+import { createMetrics } from '../layers/log/internal/metrics.js';
 import { testRun } from '../layers/log/testing.fixture.js';
 import { BUCKET_CAP, SAMPLE_COLUMNS, createSampleTable, creditSample }
     from '../layers/cpu/internal/samples.js';
@@ -53,21 +55,26 @@ function openKeeper(options = {}){
         });
     `, { eval: true, workerData: { url, options } });
 
-    // The run's link to the keeper, as the engine places it: the page's end here,
-    // the keeper's handed with the first block.
-    const memory = createLinkMemory();
+    // The run's link to the keeper, as the engine places it in the run's memory:
+    // the page's end here, the keeper's handed with the first block.
+    const memory = createLinkMemory({ memory: testRun.memory, at: testRun.place(linkBytes({})) });
     const link = openLink(memory.a, {});
     link.serve().catch(()=>{});
     let handed = false;
-    /** @param {any} message */
-    const send = message=>{
-        if (message.type === 'attach' && !handed)
+    /**
+     * A block handed to the keeper as the page hands it: the first posted with the
+     * link's end, every next over the link (`attachOver`).
+     *
+     * @param {any} block @param {number} sequenceBase
+     */
+    const attach = async(block, sequenceBase)=>{
+        if (!handed)
         {
             handed = true;
-            worker.postMessage({ ...message, link: memory.b });
+            worker.postMessage({ type: 'attach', memory: block, sequenceBase, link: memory.b });
             return;
         }
-        worker.postMessage(message);
+        await attachOver(link, memory.a, block, sequenceBase);
     };
     /** @param {string} name @param {unknown[]} [args] */
     const ask = (name, args = [])=>link.call('keeper', 'request', [name, args]);
@@ -77,7 +84,7 @@ function openKeeper(options = {}){
      */
     const poll = ()=>link.call('keeper', 'poll', []);
 
-    return { send, ask, poll, stop: ()=>{
+    return { attach, ask, poll, stop: ()=>{
         link.close();
         return worker.terminate();
     } };
@@ -93,7 +100,7 @@ test('the keeper answers reads on the run\'s link, and a failed one with its fai
     journal.write(Level.INFO, 'boot', 'one');
     journal.write(Level.WARN, 'call.cpu', 'two');
     journal.write(Level.INFO, 'boot', 'three');
-    keeper.send({ type: 'attach', memory: { journal: journal.memory() }, sequenceBase: 0 });
+    keeper.attach({ journal: journal.memory() }, 0);
     await keeper.poll();
 
     assert.deepEqual((await keeper.ask('recent', [10])).map(/** @param {any} r */ r=>r.text),
@@ -117,7 +124,7 @@ test('a read catches the current block up, so a tail since the last poll is not 
     // for a capture of a call area leaves it.
     const journal = createJournal({ run: testRun, now: ()=>0, capacity: 512 });
     journal.write(Level.INFO, 'boot', 'one');
-    keeper.send({ type: 'attach', memory: { journal: journal.memory() }, sequenceBase: 0 });
+    keeper.attach({ journal: journal.memory() }, 0);
     await keeper.poll();
 
     // The program writes its last lines and exits; no poll runs for them. A
@@ -151,7 +158,7 @@ test('a second block attached continues the first, and a cursor from it resolves
 
     const first = createJournal({ run: testRun, now: ()=>0, capacity: 64 });
     first.write(Level.INFO, 'boot', 'one');
-    keeper.send({ type: 'attach', memory: { journal: first.memory() }, sequenceBase: 0 });
+    keeper.attach({ journal: first.memory() }, 0);
     await keeper.poll();
     /** A cursor a live view would be holding before the handover. */
     const cursor = 0;
@@ -163,7 +170,14 @@ test('a second block attached continues the first, and a cursor from it resolves
     second.write(Level.INFO, 'child', 'nine');
     assert.equal(base, 1);
 
-    keeper.send({ type: 'attach', memory: { journal: second.memory() }, sequenceBase: base });
+    // Its tables cross with it, each place a range of the link's memory.
+    const registry = createMetrics(testRun);
+    t.after(()=>registry.dispose());
+    registry.counters('child', ['n']).set(0, 0, 7);
+    // Not waited for: a read sent after the block is answered from it, as the page's is.
+    keeper.attach({ journal: second.memory(), tables: registry.describe() }, base);
+    assert.deepEqual((await keeper.ask('table', ['child', 'counters']))?.rows, [{ n: 7 }],
+        'answered from the block handed before the read');
     await keeper.poll();
 
     const across = await keeper.ask('drain', [cursor, 100]);
@@ -229,7 +243,7 @@ test('a live view is answered by the keeper from what the layers published', asy
     log.end('trap');
     time = 4;
     log.endFrame();
-    keeper.send({ type: 'attach', memory: log.memory(), sequenceBase: 0 });
+    keeper.attach(log.memory(), 0);
     await keeper.poll();
 
     const first = await keeper.ask('live');
