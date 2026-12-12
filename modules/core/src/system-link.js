@@ -25,6 +25,7 @@
 import { volumeHandlers, remoteVolume } from './layers/filesystem/internal/volume-link.js';
 import { takeId } from './layers/kernel/internal/processes.js';
 import { WINDOW_CELLS } from './layers/win32/user32/manager.js';
+import { tellOpen } from './system/link-tell.js';
 
 /** What a process asks of the registry; the rest -- saving, loading -- is the system's. */
 export const REGISTRY = ['root', 'open', 'create', 'remove', 'subkeys', 'classOf',
@@ -154,7 +155,7 @@ export function systemHandlers(system, askBack, attached){
  * @param {Record<string, any>} [handlers]
  *     the process's side of the link, where what it answers for its own
  *     windows is put when its window manager attaches
- * @param {Pick<import('@bottlify/cellar').Link, 'call' | 'tell' | 'closed'>} [link]
+ * @param {Pick<import('@bottlify/cellar').Link, 'call' | 'tell'>} [link]
  *     the process's side of the link: `call` does not block, for what the process waits on
  *     as it waits on the network, its threads parked and the link looked at meanwhile;
  *     `tell` for what needs no answer, nobody left to tell once it closed
@@ -171,9 +172,9 @@ export function remoteSystem(ask, handlers = {}, link = undefined, volume = null
     const call = link ? link.call.bind(link) : null;
     /** @param {string} target @param {string} method @param {any[]} args */
     const tell = (target, method, args)=>{
-        if (link && !link.closed())
+        if (link)
         {
-            link.tell(target, method, args);
+            tellOpen(link, target, method, args);
         }
     };
     /** @param {string} target @param {string[]} names */

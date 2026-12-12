@@ -39,6 +39,7 @@ import { remoteCache } from '../process/run-cache.js';
 import { cacheSpace, ownedSpace } from '../layers/cache/module.js';
 import { listedFrom, watchBuffers } from '../system/buffers.js';
 import { errorText, toldFailure } from '../system/error-text.js';
+import { tellOpen } from '../system/link-tell.js';
 
 if (import.meta.BOTTLIFY_DIAGNOSTICS !== false)
 {
@@ -227,10 +228,7 @@ export async function serveProcess(start, here, handlers){
      * @param {string} target @param {string} method @param {any[]} args
      */
     const tell = (target, method, args)=>{
-        if (!link.closed())
-        {
-            link.tell(target, method, args);
-        }
+        tellOpen(link, target, method, args);
     };
     // The run's cache, read here in place, its keeper asked across the link,
     // its owners' names numbered by the keeper as every owner of the run is.
@@ -507,9 +505,9 @@ const bind = (listen, send)=>{
     /** @type {import('@bottlify/cellar').Link | null} */
     let parent = null;
     joined({ handlers, calls: { onTellFailure: (e, target, method)=>{
-        if (parent && !parent.closed())
+        if (parent)
         {
-            parent.tell('events', 'emit', ['loss', { api: 'process',
+            tellOpen(parent, 'events', 'emit', ['loss', { api: 'process',
                 detail: toldFailure(e, target, method) }]);
         }
     } } }).then(here=>{

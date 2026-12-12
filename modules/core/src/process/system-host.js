@@ -19,6 +19,7 @@ import { SETTINGS, processorName } from '../settings.js';
 import { processorsFor } from '../layers/cpu/module.js';
 import { createWindowDirectory } from '../layers/win32/user32/directory.js';
 import { windowCells } from '../layers/win32/user32/manager.js';
+import { tellOpen } from '../system/link-tell.js';
 import { furnishVolume, openSession } from './session.js';
 import { mountBundle } from './bundle-mount.js';
 import { createMixer } from '../layers/audio/output/mixer.js';
@@ -328,10 +329,7 @@ export async function buildSystemHost(deps){
     const tellAll = method=>{
         for (const process of across())
         {
-            if (!process.link.closed())
-            {
-                process.link.tell('control', method, []);
-            }
+            tellOpen(process.link, 'control', method, []);
         }
     };
     /** Whether the run was last told to pause, for a tool that must draw a frame. */

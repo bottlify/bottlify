@@ -27,6 +27,7 @@ import { joined } from '@bottlify/cellar';
 import { UNBROKEN_STEP, UNBROKEN_STEPS, unbrokenTable } from './unbroken.js';
 import { errorText } from '../../../system/error-text.js';
 import { wordsAt } from '../../../system/placed-words.js';
+import { tellOpen } from '../../../system/link-tell.js';
 
 /**
  * What the process hands the executor as it attaches it (Cellar's `attach`, `extra`):
@@ -425,11 +426,8 @@ function bind(listen, send){
             send({ type: 'failed', message: errorText(e) });
             // Said on the link too, ahead of its close: the process reads why
             // as it finds the link closed, before the message comes.
-            if (!here.parent.closed())
-            {
-                here.parent.tell('executor', 'failed', [errorText(e)]);
-                here.parent.close();
-            }
+            tellOpen(here.parent, 'executor', 'failed', [errorText(e)]);
+            here.parent.close();
         }),
         e=>send({ type: 'failed', message: errorText(e) }));
     listen(data=>{

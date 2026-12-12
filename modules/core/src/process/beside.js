@@ -10,6 +10,7 @@ import { STILL_ACTIVE } from '../layers/kernel/internal/processes.js';
 import { STEAM_PATH, announceSteamClient } from '../layers/win32/steamclient/functions.js';
 import { CACHE_CALLS } from './run-cache.js';
 import { toldFailure } from '../system/error-text.js';
+import { tellOpen } from '../system/link-tell.js';
 import { comHandlers } from '../com-link.js';
 import { pipeHandlers } from '../system-pipes.js';
 import { dropUnclaimed } from '../layers/win32/kernel32/pipes.js';
@@ -427,7 +428,7 @@ export function processesBeside(deps){
                  * @param {any} event @param {{ width: number, height: number } | null} size
                  */
                 input: (event, size)=>{
-                    if (!link || link.closed())
+                    if (!link || !tellOpen(link, 'input', 'send', [event, size]))
                     {
                         if (!inputDropped)
                         {
@@ -438,7 +439,6 @@ export function processesBeside(deps){
                         }
                         return false;
                     }
-                    link.tell('input', 'send', [event, size]);
                     return true;
                 },
                 ready: built.promise,
@@ -672,10 +672,7 @@ export function processesBeside(deps){
      */
     const terminateAcross = (link, code)=>{
         // Gone already, its link closed: its exit is on its way to its parent.
-        if (!link.closed())
-        {
-            link.tell('control', 'terminate', [code]);
-        }
+        tellOpen(link, 'control', 'terminate', [code]);
     };
 
     /** The code the last of the run's processes beside another exited with. */
@@ -864,10 +861,7 @@ export function processesBeside(deps){
                 beside: { arena: asked.arena } }, giveBack(){} } : null),
         }, request, code=>{
             // The parent went first, its link closed: nothing of it waits on the code.
-            if (!link.closed())
-            {
-                link.tell('parent', 'exited', [asked.id, code]);
-            }
+            tellOpen(link, 'parent', 'exited', [asked.id, code]);
         });
         return true;
     };

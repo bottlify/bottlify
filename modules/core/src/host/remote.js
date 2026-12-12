@@ -27,6 +27,7 @@ import { createDomInput } from '../layers/input/dom.js';
 import { serveKeeper, MIRROR_CAPACITY } from './keeper.js';
 import { NO_TIMED_FRAME, frameDrops } from '../frame-drops.js';
 import { openPageEnd } from './page-link.js';
+import { tellOpen } from '../system/link-tell.js';
 import { openLink } from '@bottlify/cellar';
 
 /**
@@ -163,10 +164,7 @@ export async function createRemoteApp(wiring){
     const tell = (kind, value)=>{
         traffic[kind]++;
         onLink(link=>{
-            if (!link.closed())
-            {
-                link.tell('engine', kind, [value]);
-            }
+            tellOpen(link, 'engine', kind, [value]);
         });
     };
     /**
