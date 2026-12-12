@@ -23,7 +23,7 @@
  */
 
 import { ErrorCode, fsError } from './errors.js';
-import { wake, waitFor } from '@bottlify/cellar';
+import { lockOwned, unlockOwned } from '@bottlify/cellar';
 import { FNV_OFFSET, fnv1aString } from '../../../system/hash.js';
 
 /** How many files the run may hold open at once, across every process. */
@@ -32,11 +32,10 @@ export const SLOTS = 2048;
 /** UTF-16 units of a key kept whole; a longer one is kept by its hashes. */
 const KEY_UNITS = 300;
 
+/** The lock (`lockOwned`): the id of the thread that holds it, 0 when free. */
 const LOCK = 0;
 const SEQUENCE = 1;
 const HIGH = 2;
-/** The threads asleep on a held lock (Cellar's bell): the holder notifies only when one is. */
-const LOCK_SLEEPS = 3;
 const HEADER = 4;
 
 // A slot: its token (0: free), its terms, its key's length and hashes, its key.
@@ -100,28 +99,18 @@ const refuses = (mine, theirs)=>(mine & ACCESS) !== 0 && (theirs & ACCESS) !== 0
  * The run's sharing over its words, from any thread.
  *
  * @param {Int32Array} words  from `createSharingMemory`
+ * @param {import('@bottlify/cellar').Identity} identity  this thread's in the run's memory
  * @returns {import('./handles.js').Sharing}
  */
-export function openSharedSharing(words){
-    /** Whether this thread may sleep for the lock: never the page's own. */
-    const canBlock = typeof Atomics.wait === 'function'
-        && typeof globalThis.window === 'undefined';
-
-    // Held for a scan of the table and a write of one slot: a thread that
-    // finds it held tries again, and sleeps only if the holder was put off
-    // its processor in the middle - until the holder lets it go.
+export function openSharedSharing(words, identity){
+    // Held for a scan of the table and a write of one slot, by the thread's id: a
+    // thread gone while it holds it is repaired by Cellar, not waited on for good. A
+    // slot it left half written holds no token, which is written last.
     const lock = ()=>{
-        for (let tries = 0; Atomics.compareExchange(words, LOCK, 0, 1) !== 0; tries++)
-        {
-            if (tries > 1000 && canBlock)
-            {
-                waitFor(words, LOCK, 1, LOCK_SLEEPS, Infinity, 0);
-            }
-        }
+        lockOwned(words, LOCK, identity, null, 'the run\'s file sharing');
     };
     const unlock = ()=>{
-        Atomics.store(words, LOCK, 0);
-        wake(words, LOCK, LOCK_SLEEPS);
+        unlockOwned(words, LOCK, identity);
     };
 
     /** @param {string} key */

@@ -25,12 +25,12 @@ test('the sharing is a range of the run\'s memory, empty though the range held s
     ()=>{
         const words = createSharingMemory(testRun);
         const at = words.byteOffset;
-        openSharedSharing(words).admit({ key: 'c::a', path: 'a',
+        openSharedSharing(words, testRun.identity).admit({ key: 'c::a', path: 'a',
             access: { read: true, write: true }, share: { read: false, write: false } });
         testRun.give(at);
         const again = createSharingMemory(testRun);
         assert.equal(again.byteOffset, at, 'the same range, placed again');
-        assert.equal(openSharedSharing(again).isOpen('c::a'), false);
+        assert.equal(openSharedSharing(again, testRun.identity).isOpen('c::a'), false);
         testRun.give(at);
     });
 
@@ -67,7 +67,7 @@ for (const seed of [1, 2, 3, 4, 5, 6, 7, 8])
         const next = random(seed);
         const pick = (/** @type {any[]} */ from)=>from[Math.floor(next() * from.length)];
         const kept = createSharing();
-        const shared = openSharedSharing(createSharingMemory(testRun));
+        const shared = openSharedSharing(createSharingMemory(testRun), testRun.identity);
         /** Each open held: its token in each. @type {{ kept: number, shared: number }[]} */
         const held = [];
         let refused = 0;
@@ -125,7 +125,7 @@ for (const seed of [1, 2, 3, 4, 5, 6, 7, 8])
 }
 
 test('a run holds as many opens at once as it has slots, and says so past that', ()=>{
-    const shared = openSharedSharing(createSharingMemory(testRun));
+    const shared = openSharedSharing(createSharingMemory(testRun), testRun.identity);
     const terms = { key: 'c::a', path: 'a', access: { read: true, write: false },
         share: { read: true, write: true } };
     const tokens = Array.from({ length: SLOTS }, ()=>shared.admit(terms));
@@ -146,8 +146,10 @@ test('threads racing for a file on terms that share nothing: one holds it at a t
         const results = await Promise.all([0, 1, 2, 3].map(()=>new Promise((resolve, reject)=>{
             const worker = new Worker(`
                 const { workerData, parentPort } = require('node:worker_threads');
-                import(workerData.url).then(({ openSharedSharing })=>{
-                    const sharing = openSharedSharing(workerData.memory);
+                Promise.all([import(workerData.url), import(workerData.cellar)]).then(
+                    ([{ openSharedSharing }, { openMemory }])=>{
+                    const here = openMemory(workerData.run);
+                    const sharing = openSharedSharing(workerData.memory, here.identity);
                     const holders = new Int32Array(workerData.holders);
                     const terms = { key: 'c::save.sav', path: 'save.sav',
                         access: { read: true, write: true }, share: { read: false, write: false } };
@@ -162,9 +164,11 @@ test('threads racing for a file on terms that share nothing: one holds it at a t
                         Atomics.sub(holders, 0, 1);
                         sharing.release(token);
                     }
+                    here.close();
                     parentPort.postMessage({ held, overlaps });
                 }).catch(e=>parentPort.postMessage({ error: String(e && e.stack || e) }));`,
-            { eval: true, workerData: { url, memory, holders: holders.buffer } });
+            { eval: true, workerData: { url, memory, holders: holders.buffer, run: testRun.memory,
+                cellar: import.meta.resolve('@bottlify/cellar') } });
             worker.once('message', message=>{
                 worker.terminate();
                 if (message.error)
@@ -183,5 +187,5 @@ test('threads racing for a file on terms that share nothing: one holds it at a t
             assert.equal(overlaps, 0);
             assert.ok(held > 0);
         }
-        assert.equal(openSharedSharing(memory).isOpen('c::save.sav'), false);
+        assert.equal(openSharedSharing(memory, testRun.identity).isOpen('c::save.sav'), false);
     });

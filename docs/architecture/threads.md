@@ -180,9 +180,11 @@ process thread blocks on its doorbell for each answer and answers what it is ask
 engine asks it about its windows); a message longer than a ring holds goes in parts. Each side
 looks at its doorbell for a few microseconds before it sleeps on it, since a thread woken from
 sleep costs far more than the answer. The rings and every wait between two threads of a run - the
-link, the page's input ring, the executors' links, the graphics worker's rings and lends, the
-sharing table's lock - are one mechanism, Cellar's bell: a wait looks, then sleeps counted beside its word,
-and whoever moves the word notifies only when one sleeps. The run's memory is Cellar's
+link, the page's input ring, the executors' links, the graphics worker's rings and lends - are one
+mechanism, Cellar's bell: a wait looks, then sleeps counted beside its word, and whoever moves the
+word notifies only when one sleeps. A lock the host's threads share - the sharing table's, the
+executors' time-stamp counter's - is Cellar's owned lock (`lockOwned`), in the run's memory: it holds
+its holder's id, so a thread gone while it holds one is repaired, never waited on for good. The run's memory is Cellar's
 ([memory](https://github.com/bottlify/cellar/blob/dev/docs/memory.md), `createMemory` in
 `app.js`'s `runMemoryOf`): a process's worker, an executor's and the graphics worker are attached by it (`attach`,
 `joined` in the worker), which places their link in it, hands them their start, and says the

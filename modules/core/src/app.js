@@ -3664,14 +3664,15 @@ const journalOf = tables=>tables.find(table=>table.name === 'system-log')
  * life: a word per drive letter, raised by every change to the drive, and the
  * sharing every open is settled against (`volume-link.js`).
  *
- * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number }} run
+ * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number,
+ *     identity: import('@bottlify/cellar').Identity }} run
  * @returns {{ revisions: Int32Array, sharing: any, sharingMemory: Int32Array }}
  */
 function volumeMemory(run){
     const sharingMemory = createSharingMemory(run);
     const revisionsAt = run.place(26 * 4);
     return { revisions: new Int32Array(run.memory.buffer, revisionsAt, 26).fill(0),
-        sharing: openSharedSharing(sharingMemory), sharingMemory };
+        sharing: openSharedSharing(sharingMemory, run.identity), sharingMemory };
 }
 
 /**

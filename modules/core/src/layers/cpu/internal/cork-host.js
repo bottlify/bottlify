@@ -36,6 +36,7 @@ import { releasedCode, runsJavaScriptCore } from './gc-nudge.js';
 import { captureBlockContext, restoreBlockContext } from './context.js';
 import { createPorts } from './ports.js';
 import { createQuiet } from './quiet.js';
+import { openTsc } from './tsc.js';
 import { markGuest, ownedMemory } from '../../../system/buffers.js';
 import { bodiesFile, laidSource, readMapped, writeMapped } from '../../../system/laid-image.js';
 
@@ -376,9 +377,9 @@ export const reaching = (memory, end)=>{
  * @property {{ left: number }} [memoryCredit]  What the run took of the machine's memory for
  *     this process's start (`roomForProcess`): its memory and its grows draw on it first, so a
  *     start never finds the machine full half way.
- * @property {SharedArrayBuffer} [tsc]  The time-stamp counter every executor of the process
- *     shares (`TscWord`): the guest's clock as the process last published it, and the last
- *     count any of them read.
+ * @property {import('./tsc.js').TscPlace} [tsc]  The time-stamp counter every executor of
+ *     the process shares, in the run's memory (`tsc.js`; with `run`): the guest's clock as
+ *     the process last published it, and the last count any of them read.
  * @property {{ simd: boolean, tailCalls: boolean, sharedMemory: boolean,
  *     defaultNaNNegative: boolean }} [features]  What the engine translates for in place of
  *     what it finds in this host's: the tests run here what another host's translator makes.
@@ -399,29 +400,11 @@ export const reaching = (memory, end)=>{
  *     block, run on its long-mode interpreter, on one executor. Default 32.
  */
 
-/**
- * The words of the shared time-stamp counter (`CorkHostConfig.tsc`), 32 bits each, so
- * that reading it makes no BigInt: a game reads the counter thousands of times a second.
- * The guest's clock, in microseconds, is published by the process alone, its two words
- * between two counts of `SEQUENCE` (odd while it writes); `GUEST_HIGH` is -1 until it
- * is published. The last count any executor read is two words held under `LOCK`.
- */
-const TscWord = Object.freeze({ LOCK: 0, SEQUENCE: 1, GUEST_HIGH: 2, GUEST_LOW: 3,
-    LAST_HIGH: 4, LAST_LOW: 5 });
-const TSC_WORDS = 6;
-const WORD = 2 ** 32;
 
 /** The frame an address lies in, of a space past 4 GiB too. @param {number} address */
 const frameOf = address=>Math.floor(address / 0x10000);
 /** The page an address lies in, of a space past 4 GiB too. @param {number} address */
 const pageOf = address=>Math.floor(address / 4096);
-
-/** @returns {SharedArrayBuffer} a shared time-stamp counter, the guest's clock not yet published */
-export function createTsc(){
-    const tsc = new SharedArrayBuffer(TSC_WORDS * 4);
-    new Int32Array(tsc)[TscWord.GUEST_HIGH] = -1;
-    return tsc;
-}
 
 /**
  * The rate cork's time-stamp counter advances at, in MHz, which is the speed
@@ -2061,7 +2044,12 @@ export function createCorkHost(config){
     // that long.
     const tscBase = virtualClock ? 0 : now();
     const TICKS_PER_MS = CORK_TSC_MHZ * 1000;
-    const tscWords = tsc === undefined ? null : new Int32Array(tsc);
+    if (tsc !== undefined && runMemory === undefined)
+    {
+        throw new Error('cpu: a shared time-stamp counter lies in the run\'s memory (`run`)');
+    }
+    const shared = tsc === undefined ? null
+        : openTsc(tsc, /** @type {import('@bottlify/cellar').MemoryHandle} */ (runMemory).identity);
     /** @type {(() => number) | null} milliseconds of guest time */
     let guestClock = null;
     /** @returns {number | null} milliseconds of guest time, if any is given or published */
@@ -2070,42 +2058,20 @@ export function createCorkHost(config){
         {
             return guestClock();
         }
-        if (tscWords === null)
-        {
-            return null;
-        }
-        for (;;)
-        {
-            const before = Atomics.load(tscWords, TscWord.SEQUENCE);
-            const high = Atomics.load(tscWords, TscWord.GUEST_HIGH);
-            const low = Atomics.load(tscWords, TscWord.GUEST_LOW);
-            if ((before & 1) === 0 && Atomics.load(tscWords, TscWord.SEQUENCE) === before)
-            {
-                return high < 0 ? null : (high * WORD + (low >>> 0)) / 1000;
-            }
-        }
+        const us = shared?.guestUs() ?? null;
+        return us === null ? null : us / 1000;
     };
     let guestMs = 0;
     let guestMovedAt = 0;
     let lastTsc = 0;
     /** @param {number} ticks @returns {number} the count read: past every count read before */
     const later = ticks=>{
-        if (tscWords === null)
+        if (shared === null)
         {
             lastTsc = Math.max(lastTsc + 1, ticks);
             return lastTsc;
         }
-        // Held for a read and a write: every executor's count goes past the last.
-        while (Atomics.compareExchange(tscWords, TscWord.LOCK, 0, 1) !== 0)
-        {
-            // Another executor is between its read and its write.
-        }
-        const seen = tscWords[TscWord.LAST_HIGH] * WORD + (tscWords[TscWord.LAST_LOW] >>> 0);
-        const next = ticks > seen ? ticks : seen + 1;
-        tscWords[TscWord.LAST_HIGH] = Math.floor(next / WORD);
-        tscWords[TscWord.LAST_LOW] = next % WORD;
-        Atomics.store(tscWords, TscWord.LOCK, 0);
-        return next;
+        return shared.later(ticks);
     };
     /**
      * The rdtscs read since the clocks were last read. A game reads the
@@ -4455,13 +4421,9 @@ export function createCorkHost(config){
     };
     /** Writes the guest's clock where the process's other executors read it, if they do. */
     host.publishGuestClock = ()=>{
-        if (tscWords !== null && guestClock !== null)
+        if (shared !== null && guestClock !== null)
         {
-            const us = Math.round(guestClock() * 1000);
-            Atomics.add(tscWords, TscWord.SEQUENCE, 1);
-            Atomics.store(tscWords, TscWord.GUEST_HIGH, Math.floor(us / WORD));
-            Atomics.store(tscWords, TscWord.GUEST_LOW, us % WORD);
-            Atomics.add(tscWords, TscWord.SEQUENCE, 1);
+            shared.publish(Math.round(guestClock() * 1000));
         }
     };
     // The record a region left is folded into the flags word first, the same

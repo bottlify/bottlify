@@ -4,7 +4,8 @@
  * See LICENSE for details
  */
 
-import { createCorkHost, createTsc } from './internal/cork-host.js';
+import { createCorkHost } from './internal/cork-host.js';
+import { placeTsc } from './internal/tsc.js';
 import { mayWait, openAccount } from '@bottlify/cellar';
 import { codeNudgesMade, gcNudgeOf, releasedCode, startGcNudge } from './internal/gc-nudge.js';
 import { createBell, createRemoteExecutor } from './internal/executor.js';
@@ -395,6 +396,7 @@ export function createCpuModule(){
              *          openExecutor: ((index: number) => Promise<any>) | null,
              *          opening: Map<number, Promise<void>>, unopened: Set<number>,
              *          bell: ReturnType<typeof createBell> | null,
+             *          placed: { run: import('@bottlify/cellar').MemoryHandle, at: number }[],
              *          unbroken: ReturnType<typeof unbrokenTable>,
              *          beforeTrap: ((crossing: boolean) => boolean | void) | null,
              *          awaited: (() => boolean) | null,
@@ -424,6 +426,9 @@ export function createCpuModule(){
                 opening: new Map(),
                 unopened: new Set(),
                 bell: null,
+                // What the process placed in the run's memory for its life, given back
+                // once its executors are gone.
+                placed: [],
                 // The routines no slice ends inside, as every executor reads them.
                 unbroken: unbrokenTable(),
                 beforeTrap: null,
@@ -609,6 +614,31 @@ export function createCpuModule(){
             };
             state.memorySize = settings.memorySize;
             state.store = settings.cork?.store ?? null;
+            /**
+             * The run's memory as the process places what its threads share in it, for
+             * its life: each place given back once its executors are gone (`dispose`).
+             */
+            const forLife = {
+                get memory(){
+                    return runOf().memory;
+                },
+                /** @param {number} bytes */
+                place(bytes){
+                    const run = runOf();
+                    const at = run.place(bytes);
+                    state.placed.push({ run, at });
+                    return at;
+                },
+            };
+            /** @returns {import('@bottlify/cellar').MemoryHandle} */
+            const runOf = ()=>{
+                if (settings.run === undefined)
+                {
+                    throw new Error('cpu: what the process\'s threads share lies in the run\'s'
+                        + ' memory, and none was given (`run`)');
+                }
+                return settings.run;
+            };
             // The process's executor waits on the others with Atomics.wait,
             // which a page's window may not call even where it shares memory
             // (`--coi` with the engine on the page's thread): one, said so.
@@ -892,7 +922,7 @@ export function createCpuModule(){
                         executors: settings.executors,
                         ...(settings.engineArea ? { engineArea: settings.engineArea } : {}),
                         // One time-stamp counter for every executor (`useGuestClock`).
-                        ...(several ? { tsc: createTsc() } : {}),
+                        ...(several ? { tsc: placeTsc(forLife) } : {}),
                         // Settled here, once, for every executor of the process:
                         // each thread that holds the guest's memory is nudged.
                         gcNudge: nudging ?? /** @type {false} */ (false),
@@ -2293,6 +2323,10 @@ export function createCpuModule(){
                 current.remotes = [];
                 // The RAM's frames it held go back to the run's account, its executors gone.
                 current.host?.giveBackAll?.();
+                for (const { run, at } of current.placed.splice(0))
+                {
+                    run.give(at);
+                }
                 current.bell = null;
                 current.host = null;
                 current.thunks = null;

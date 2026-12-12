@@ -247,7 +247,7 @@ export async function serveProcess(start, here, handlers){
     // What it reads of the run's volume is kept in the run's cache, read in
     // place by every process standing on the drive.
     const volumeKept = volume ? { revisions: volume.revisions, sharing: volume.sharing,
-        chunks: cacheSpace(cacheReader, 'volume') } : null;
+        identity: here.identity, chunks: cacheSpace(cacheReader, 'volume') } : null;
     const system = remoteSystem(ask, handlers, link, volumeKept, windowCells);
     // A wait on another process's object ended there: its word comes in
     // with whatever else the link carries, at a turn's end or while idle.

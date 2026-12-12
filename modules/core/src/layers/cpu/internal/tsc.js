@@ -1,0 +1,91 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * The time-stamp counter every executor of a process shares, in the run's memory: the
+ * guest's clock as the process last published it (a seqlock: one writer, the process,
+ * read whole by every executor), and the last count any of them read, under an owned lock
+ * (`lockOwned`), so a count read on one executor is never below one read on another. An
+ * executor gone while it holds the lock is repaired by Cellar, not waited on for good.
+ */
+
+import { createSeqlockMemory, lockOwned, openSeqlock, seqlockBytes, unlockOwned }
+    from '@bottlify/cellar';
+import { placeWords, wordsAt } from '../../../system/placed-words.js';
+
+/** The lock's line: its word, then the last count read, two words. */
+const LOCK = 0;
+const LAST_HIGH = 1;
+const LAST_LOW = 2;
+const LINE_WORDS = 16;
+const WORD = 2 ** 32;
+
+/**
+ * Where a process's counter lies: the lock's line, then the guest clock's seqlock.
+ *
+ * @typedef {{ line: import('../../../system/placed-words.js').PlacedWords,
+ *     clock: ReturnType<typeof createSeqlockMemory> }} TscPlace
+ */
+
+/**
+ * A counter placed in the run's memory for a process's life; `run.give(place.line.at)`
+ * gives it back.
+ *
+ * @param {{ memory: WebAssembly.Memory | SharedArrayBuffer,
+ *     place: (bytes: number) => number }} run
+ * @returns {TscPlace}
+ */
+export function placeTsc(run){
+    const line = placeWords(run, LINE_WORDS + seqlockBytes({ words: 2 }) / 4);
+    const clock = createSeqlockMemory({ words: 2, memory: line.memory,
+        at: line.at + LINE_WORDS * 4 });
+    return { line: { ...line, count: LINE_WORDS }, clock };
+}
+
+/**
+ * The counter as one thread uses it, with its identity in the run's memory.
+ *
+ * @param {TscPlace} place @param {import('@bottlify/cellar').Identity} identity
+ */
+export function openTsc(place, identity){
+    const words = wordsAt(place.line);
+    const clock = openSeqlock(place.clock);
+    const read = new Int32Array(2);
+    return {
+        /**
+         * The guest's clock in microseconds as last published, null before it ever was.
+         * Sleeps while the process writes it, a few stores.
+         *
+         * @returns {number | null}
+         */
+        guestUs(){
+            if (clock.generation() === 0)
+            {
+                return null;
+            }
+            clock.read(read);
+            return read[0] * WORD + (read[1] >>> 0);
+        },
+        /** The process's publication of its clock. @param {number} us */
+        publish(us){
+            clock.write([Math.floor(us / WORD), us % WORD]);
+        },
+        /**
+         * The count to answer for `ticks`: past every count any executor read before.
+         *
+         * @param {number} ticks @returns {number}
+         */
+        later(ticks){
+            lockOwned(words, LOCK, identity, null, 'time-stamp counter');
+            const seen = words[LAST_HIGH] * WORD + (words[LAST_LOW] >>> 0);
+            const next = ticks > seen ? ticks : seen + 1;
+            words[LAST_HIGH] = Math.floor(next / WORD);
+            words[LAST_LOW] = next % WORD;
+            unlockOwned(words, LOCK, identity);
+            return next;
+        },
+    };
+}

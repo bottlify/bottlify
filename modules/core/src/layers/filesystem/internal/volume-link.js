@@ -259,12 +259,13 @@ function keptDrive(ask, words, index, space){
 }
 
 /**
- * What of the run's volume is in memory every thread holds: a word per drive
- * letter, raised after every change to the drive (`tree.js`), and the
- * sharing every open is settled against (`shared-sharing.js`); and, the
- * thread's own, the space of the run's cache the chunks it reads are kept in.
+ * What of the run's volume every thread holds: a word per drive letter, raised
+ * after every change (`tree.js`), and the sharing every open is settled against
+ * (`shared-sharing.js`); and, the thread's own, its identity (the sharing's lock
+ * holder) and the cache space its chunks are kept in.
  *
  * @typedef {{ revisions?: Int32Array | null, sharing?: Int32Array | null,
+ *     identity?: import('@bottlify/cellar').Identity,
  *     chunks?: import('./page-file.js').PieceSpace | null }} VolumeMemory
  */
 
@@ -332,19 +333,21 @@ export function remoteVolume(ask, memory = null, tell = null){
             volumes.set(letter, volume);
         }
     }
+    /** @type {import('./handles.js').Sharing} */
+    const askedSharing = {
+        admit: terms=>ask('admit', [terms]),
+        // A close is never refused, and nothing waits on it: what the
+        // process does next that another could see -- a child started,
+        // an event set -- is asked of the system behind it, in order.
+        release: token=>(tell ? tell('release', [token]) : ask('release', [token])),
+        isOpen: key=>ask('isOpen', [key]),
+    };
     return {
         drives,
         volumes,
         writables: new Map(),
         watchers: new Set(),
-        /** @type {import('./handles.js').Sharing} */
-        sharing: memory?.sharing ? openSharedSharing(memory.sharing) : {
-            admit: terms=>ask('admit', [terms]),
-            // A close is never refused, and nothing waits on it: what the
-            // process does next that another could see -- a child started,
-            // an event set -- is asked of the system behind it, in order.
-            release: token=>(tell ? tell('release', [token]) : ask('release', [token])),
-            isOpen: key=>ask('isOpen', [key]),
-        },
+        sharing: memory?.sharing && memory.identity
+            ? openSharedSharing(memory.sharing, memory.identity) : askedSharing,
     };
 }

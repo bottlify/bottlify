@@ -59,11 +59,11 @@ const LENGTHS = [0, 1, 17, 512, 4096, CHUNK - 1, CHUNK, CHUNK + 3, 3 * CHUNK + 5
 async function world(seed, kept){
     const next = random(seed);
     const memory = { revisions: new Int32Array(new SharedArrayBuffer(26 * 4)),
-        sharing: createSharingMemory(testRun) };
+        sharing: createSharingMemory(testRun), identity: testRun.identity };
     const run = { pageFile: await testPageFile(), drives: new Map(), volumes: new Map(),
         writables: new Map(),
         watchers: new Set(), revisions: memory.revisions,
-        ...kept ? { sharing: openSharedSharing(memory.sharing) } : {} };
+        ...kept ? { sharing: openSharedSharing(memory.sharing, testRun.identity) } : {} };
     /** @type {Record<string, Uint8Array | null>} */
     const seeded = { 'Data': null, 'Data\\Maps': null, 'Save': null };
     seeded['Data\\pak0.pk4'] = bytesOf(next, 2 * CHUNK + 777);
