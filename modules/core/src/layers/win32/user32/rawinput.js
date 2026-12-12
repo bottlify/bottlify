@@ -24,6 +24,8 @@ const WM_KEYUP = 0x0101;
 /** A RAWINPUTDEVICE, and the RAWINPUTHEADER every report starts with. */
 const RAWINPUTDEVICE_SIZE = 12;
 const RAWINPUTHEADER_SIZE = 16;
+/** RAWINPUTDEVICELIST: a handle and a type. */
+const RAWINPUTDEVICELIST_SIZE = 8;
 /** RAWINPUT for each device: the header and a RAWMOUSE or a RAWKEYBOARD. */
 const RAWINPUT_MOUSE_SIZE = RAWINPUTHEADER_SIZE + 24;
 const RAWINPUT_KEYBOARD_SIZE = RAWINPUTHEADER_SIZE + 16;
@@ -275,6 +277,44 @@ export function createRawInput({ host, isWindow, focus, foreground }){
     };
 
     const table = {
+        /**
+         * UINT GetRawInputDeviceList(PRAWINPUTDEVICELIST pRawInputDeviceList,
+         *   PUINT puiNumDevices, UINT cbSize)
+         *
+         * No device handles are enumerated (reports carry hDevice 0, see
+         * report below), so the list is empty: a null buffer is told 0 and
+         * any buffer receives none.
+         */
+        GetRawInputDeviceList: {
+            argBytes: 12,
+            /** @param {number[]} args */
+            handler: ([, countAt, size])=>{
+                if ((countAt >>> 0) === 0 || (size >>> 0) !== RAWINPUTDEVICELIST_SIZE)
+                {
+                    return fail(ERROR_INVALID_PARAMETER);
+                }
+                writeU32s(host, countAt >>> 0, [0]);
+                return 0;
+            },
+        },
+
+        /**
+         * UINT GetRawInputDeviceInfoA(HANDLE hDevice, UINT uiCommand,
+         *   LPVOID pData, PUINT pcbSize)
+         *
+         * No handle names a device, as the empty list says.
+         */
+        GetRawInputDeviceInfoA: {
+            argBytes: 16,
+            handler: ()=>fail(ERROR_INVALID_HANDLE),
+        },
+
+        /** GetRawInputDeviceInfoW: as the A form. */
+        GetRawInputDeviceInfoW: {
+            argBytes: 16,
+            handler: ()=>fail(ERROR_INVALID_HANDLE),
+        },
+
         /**
          * BOOL RegisterRawInputDevices(PCRAWINPUTDEVICE pRawInputDevices,
          *   UINT uiNumDevices, UINT cbSize)
