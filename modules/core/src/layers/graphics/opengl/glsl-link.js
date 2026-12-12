@@ -242,7 +242,8 @@ export const FEEDBACK_LIMITS = Object.freeze({
  * @property {UniformLeaf[]} uniforms  active, in the order glGetActiveUniform lists them
  * @property {Map<number, { leaf: UniformLeaf, element: number }>} locations
  * @property {number} storeWords
- * @property {ArrayBuffer} defaults  the store as linking leaves it
+ * @property {{ floats: number[], ints: number[] }} defaults  the store's words linking sets,
+ *     each a word's offset and its value; every other word is zero
  * @property {Varying[]} varyings  what the stages pass, by name
  * @property {{ leaf: UniformLeaf, element: number, dim: string, shadow: boolean,
  *     type: import('./glsl-types.js').SamplerType }[]} samplers  in binding order
@@ -826,34 +827,26 @@ export function linkProgram(given){
         error(`too many samplers: ${samplers.length}, at most`
             + ` ${GLSL_LIMITS.combinedTextureImageUnits}`);
     }
-    const defaults = new ArrayBuffer(Math.max(4, storeWords * 4));
+    // Said as words to write, not as a store: the store is its executable's,
+    // in the run's memory (`context-glsl.js` executableOf).
+    /** @type {{ floats: number[], ints: number[] }} */
+    const defaults = { floats: [], ints: [] };
+    for (const leaf of uniforms)
     {
-        const floats = new Float32Array(defaults);
-        const ints = new Int32Array(defaults);
-        for (const leaf of uniforms)
+        const symbol = /** @type {VariableSymbol} */ (uniformRoots.get(leaf.root));
+        const constant = symbol.initializer?.constant;
+        if (!constant || leaf.path.length > 0)
         {
-            const symbol = /** @type {VariableSymbol} */ (uniformRoots.get(leaf.root));
-            const constant = symbol.initializer?.constant;
-            if (!constant || leaf.path.length > 0)
-            {
-                continue;
-            }
-            const base = leaf.type.kind === 'sampler' || leaf.type.kind === 'image' ? 'int'
-                : /** @type {any} */ (leaf.type).base ?? 'float';
-            constant.forEach((/** @type {number} */ value, /** @type {number} */ k)=>{
-                if (k < leaf.words * leaf.size)
-                {
-                    if (base === 'float')
-                    {
-                        floats[leaf.offset + k] = value;
-                    }
-                    else
-                    {
-                        ints[leaf.offset + k] = value;
-                    }
-                }
-            });
+            continue;
         }
+        const base = leaf.type.kind === 'sampler' || leaf.type.kind === 'image' ? 'int'
+            : /** @type {any} */ (leaf.type).base ?? 'float';
+        constant.forEach((/** @type {number} */ value, /** @type {number} */ k)=>{
+            if (k < leaf.words * leaf.size)
+            {
+                (base === 'float' ? defaults.floats : defaults.ints).push(leaf.offset + k, value);
+            }
+        });
     }
 
     // --- fragment outputs ---
@@ -885,7 +878,7 @@ export function linkProgram(given){
     // An image unit's default is its `layout(binding)` (4.20 section 4.4.5).
     for (const image of images)
     {
-        new Int32Array(defaults)[image.leaf.offset + image.element] = image.binding;
+        defaults.ints.push(image.leaf.offset + image.element, image.binding);
     }
     checkImageStages(linkedStages, images, error);
     // WebGPU's storage buffers a stage: the blocks and the counter buffers together.
@@ -1621,9 +1614,10 @@ function describe(struct){
  * @typedef {Object} Executable
  * @property {number} id  unique to the link, for a cache keyed by what a draw runs
  * @property {LinkedProgram} linked
- * @property {ArrayBuffer} store
- * @property {Float32Array} floats
+ * @property {Uint8Array} store  held in the run's memory for the executable's life
+ * @property {Float32Array} floats  the store's words
  * @property {Int32Array} ints
+ * @property {Uint32Array} words
  * @property {number} version  raised on every glUniform* that changes a value
  * @property {Int32Array} blockBindings  the binding point each uniform block
  *     reads (glUniformBlockBinding), by block index

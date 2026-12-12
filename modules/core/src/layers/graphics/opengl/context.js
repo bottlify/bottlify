@@ -532,6 +532,21 @@ export function createGlContext(options = {}){
         }
     };
 
+    /**
+     * Memory a context keeps for an object's life, held in the run's cache
+     * under `name`; asked only when such an object is made, so a context that
+     * makes none needs no holds.
+     *
+     * @param {string} name @returns {(length: number) => import('../../cache/scratch.js').Held}
+     */
+    const holding = name=>length=>{
+        if (!options.holds)
+        {
+            throw new TypeError('a GL context is handed its holds in the run cache');
+        }
+        return options.holds(name, length);
+    };
+
     /** @type {ContextKernel} */
     const kernel = {
         core,
@@ -639,28 +654,10 @@ export function createGlContext(options = {}){
         gpuBacked: ()=>gpu !== null && attached,
         keepTexels: options.keepTexels !== false,
         levels: gpu ? null : options.levels ?? null,
-        holdTexels: length=>{
-            // Asked only when a level's RGBA is made: a context that never makes one needs none.
-            if (!options.holds)
-            {
-                throw new TypeError('a GL context is handed its holds in the run cache');
-            }
-            return options.holds('gl/rgba', length);
-        },
-        holdBuffer: length=>{
-            if (!options.holds)
-            {
-                throw new TypeError('a GL context is handed its holds in the run cache');
-            }
-            return options.holds('gl/buffer', length);
-        },
-        holdBlocks: length=>{
-            if (!options.holds)
-            {
-                throw new TypeError('a GL context is handed its holds in the run cache');
-            }
-            return options.holds('gl/blocks', length);
-        },
+        holdTexels: holding('gl/rgba'),
+        holdBuffer: holding('gl/buffer'),
+        holdBlocks: holding('gl/blocks'),
+        holdUniforms: holding('gl/uniforms'),
         currentVertex,
         currentAttributes,
         side: {},

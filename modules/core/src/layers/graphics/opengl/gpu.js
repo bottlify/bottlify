@@ -4149,7 +4149,7 @@ export function createGpuRenderer(services){
         stats.glslUniformsBuilt++;
         const block = new Float32Array(plan.words);
         const words = new Uint32Array(block.buffer);
-        const store = new Uint32Array(executable.store);
+        const store = executable.words;
         const copies = plan.copies;
         for (let k = 0; k < copies.length; k += 3)
         {

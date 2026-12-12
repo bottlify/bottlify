@@ -241,6 +241,61 @@ test('glUniform* writes the program in use, typed, and the values read back', ()
     assert.deepEqual([...gl.getUniform(prog, at('mvp')).values], new Array(16).fill(2));
 });
 
+test('a linked program\'s uniform values lie in the run\'s memory, its defaults set there', ()=>{
+    const gl = fixture();
+    const prog = gl.glCreateProgram();
+    gl.glAttachShader(prog, shader(gl, GL.VERTEX_SHADER, VS));
+    gl.glAttachShader(prog, shader(gl, GL.FRAGMENT_SHADER,
+        '#version 120\nuniform vec2 scale = vec2(0.5, -2.0); uniform int steps = 7;\n'
+        + 'void main() { gl_FragColor = vec4(scale, float(steps), 1.0); }'));
+    gl.glLinkProgram(prog);
+    assert.deepEqual(gl.glGetProgramiv(prog, GL.LINK_STATUS), [1], gl.glGetProgramInfoLog(prog));
+    gl.glUseProgram(prog);
+    const executable = gl.side.glslExecutable();
+    assert.equal(executable.store.buffer, roomy.keeper.shared.memory.buffer,
+        'the store is held in the run\'s cache, not a buffer of its own');
+    for (const view of [executable.floats, executable.ints, executable.words])
+    {
+        assert.equal(view.buffer, executable.store.buffer);
+        assert.equal(view.byteOffset, executable.store.byteOffset, 'one store, three views');
+    }
+    const at = (/** @type {string} */ name)=>gl.glGetUniformLocation(prog, name);
+    assert.deepEqual([...gl.getUniform(prog, at('scale')).values], [0.5, -2]);
+    assert.deepEqual([...gl.getUniform(prog, at('steps')).values], [7]);
+    assert.deepEqual([...gl.getUniform(prog, at('mvp')).values], new Array(16).fill(0),
+        'a uniform with no initializer is zero');
+    gl.uniform(at('steps'), 1, [9], 'i', 1);
+    assert.equal(executable.ints[executable.linked.uniforms
+        .find((/** @type {any} */ leaf)=>leaf.name === 'steps').offset], 9, 'written where it lies');
+});
+
+test('a link the run\'s cache has no room for is GL_OUT_OF_MEMORY and keeps what linked last',
+    ()=>{
+        let full = false;
+        /** @type {string[]} */
+        const losses = [];
+        const gl = /** @type {any} */ (createGlContext({
+            holds: (name, length)=>{
+                if (full && name === 'gl/uniforms')
+                {
+                    throw Object.assign(new RangeError('no room'), { name: 'NoRoom' });
+                }
+                return roomy.api.hold(name, length);
+            },
+            divergence: (/** @type {string} */ detail)=>losses.push(detail),
+        }));
+        gl.attach({ width: 4, height: 4, doubleBuffered: true });
+        const prog = program(gl);
+        gl.glUseProgram(prog);
+        const kept = gl.side.glslExecutable();
+        full = true;
+        gl.glLinkProgram(prog);
+        assert.equal(gl.glGetError(), GL.OUT_OF_MEMORY);
+        assert.deepEqual(gl.glGetProgramiv(prog, GL.LINK_STATUS), [0]);
+        assert.equal(gl.side.glslExecutable(), kept, 'still drawing with what linked last');
+        assert.ok(losses.some(detail=>/no room in the run's cache/.test(detail)), losses.join());
+    });
+
 test('a relink resets the uniforms; a failed relink keeps drawing with what linked last', ()=>{
     const gl = fixture();
     const prog = program(gl);

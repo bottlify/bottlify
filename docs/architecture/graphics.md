@@ -194,7 +194,10 @@ flowchart TB
   the store is made again, the buffer deleted or its share group collected; where the cache has
   no room the call is `GL_OUT_OF_MEMORY`, said as a loss, and the buffer keeps the store it had.
   A recorded context keeps one too, to answer the program's reads, as the played one draws from
-  its own.
+  its own. A linked program's uniform values are memory held there as well
+  (`opengl/context-glsl.js` `executableOf`), written with the link's defaults where they lie and
+  let go of with the executable; no room is `GL_OUT_OF_MEMORY`, said as a loss, and the program
+  keeps what linked last.
   On the processor a level's own bytes - its RGBA texels, a sized level's data, its kept S3TC
   blocks - go to the texel store once no draw has sampled the level since the look before
   (about a second of swaps), through the same accessors as the device path's

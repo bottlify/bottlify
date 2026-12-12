@@ -306,16 +306,12 @@
    "block into block (.set)": 1
   },
   "src/layers/graphics/opengl/gpu.js": {
-   "block into block (.set)": 9,
+   "block into block (.set)": 8,
    "guest -> host (readMemory)": 5,
    "block copied (.slice)": 5
   },
   "src/layers/graphics/opengl/spirv-module.js": {
    "block into a JS array (Array.from)": 1
-  },
-  "src/layers/graphics/opengl/context-glsl.js": {
-   "block copied (.slice)": 1,
-   "block into block (.set)": 1
   },
   "src/layers/graphics/opengl/texture-copy.js": {
    "block into block (.set)": 3

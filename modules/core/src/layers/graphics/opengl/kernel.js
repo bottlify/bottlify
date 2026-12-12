@@ -137,6 +137,9 @@
  * @property {(length: number) => import('../../cache/scratch.js').Held} holdBuffer
  *           memory for a buffer object's store, held in the run's cache
  *           (`GlContextOptions.holds`); `NoRoom` where it has none
+ * @property {(length: number) => import('../../cache/scratch.js').Held} holdUniforms
+ *           memory for a linked program's uniform values, held in the run's cache
+ *           (`GlContextOptions.holds`); `NoRoom` where it has none
  * @property {() => any} currentAttributes  the current attributes, shared and not to
  *           be written
  * @property {() => any} currentVertex  the current attributes, as a vertex

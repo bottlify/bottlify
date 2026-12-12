@@ -171,22 +171,42 @@ const GEOMETRY_PRIMITIVES = Object.freeze(/** @type {Record<string, number>} */ 
 let executables = 0;
 
 /**
- * What a link makes runnable: its uniform store, as the link leaves it.
+ * What a link makes runnable: its uniform store, as the link leaves it, held
+ * in the run's memory for the executable's life (`ContextKernel.holdUniforms`).
  *
- * @param {LinkedProgram} linked @returns {Executable}
+ * @param {LinkedProgram} linked
+ * @param {(length: number) => import('../../cache/scratch.js').Held} hold
+ * @returns {Executable}
  */
-function executableOf(linked){
-    const store = linked.defaults.slice(0);
-    return {
+function executableOf(linked, hold){
+    const words = Math.max(1, linked.storeWords);
+    const held = hold(words * 4);
+    const store = held.bytes.subarray(0, words * 4);
+    const floats = new Float32Array(store.buffer, store.byteOffset, words);
+    const ints = new Int32Array(store.buffer, store.byteOffset, words);
+    // A hold is zero as new memory is; the link says the words it sets.
+    const { floats: floatDefaults, ints: intDefaults } = linked.defaults;
+    for (let k = 0; k < floatDefaults.length; k += 2)
+    {
+        floats[floatDefaults[k]] = floatDefaults[k + 1];
+    }
+    for (let k = 0; k < intDefaults.length; k += 2)
+    {
+        ints[intDefaults[k]] = intDefaults[k + 1];
+    }
+    const executable = {
         id: ++executables,
         linked,
         store,
-        floats: new Float32Array(store),
-        ints: new Int32Array(store),
+        floats,
+        ints,
+        words: new Uint32Array(store.buffer, store.byteOffset, words),
         version: 0,
         blockBindings: Int32Array.from(linked.blocks, block=>block.binding),
         storageBindings: Int32Array.from(linked.storageBlocks ?? [], block=>block.binding),
     };
+    held.until(executable);
+    return executable;
 }
 
 /** glUseProgramStages' bits (4.1 table 7.1), each stage's. */
@@ -368,6 +388,33 @@ function parseUniformName(name){
  */
 export function installShaderCalls(context, kernel){
     const { enter, setError } = kernel;
+
+    /**
+     * A link's executable, or null where the run's cache has no room for its
+     * uniforms: GL_OUT_OF_MEMORY, said as a loss, and the program keeps what
+     * linked last.
+     *
+     * @param {LinkedProgram} linked @param {string} call
+     * @returns {Executable | null}
+     */
+    const executableFor = (linked, call)=>{
+        try
+        {
+            return executableOf(linked, kernel.holdUniforms);
+        }
+        catch (e){
+            // The cache's refusal (`cache/scratch.js` NoRoom), known by its name: this
+            // layer does not import the cache's code.
+            if (/** @type {any} */ (e)?.name !== 'NoRoom')
+            {
+                throw e;
+            }
+            kernel.lose(`${call} found no room in the run's cache for ${linked.storeWords * 4}`
+                + ' bytes of uniforms: the program keeps what linked last');
+            setError(GL.OUT_OF_MEMORY);
+            return null;
+        }
+    };
 
     /** The program in use: its name, and the object, which outlives its name. */
     let currentName = 0;
@@ -661,7 +708,7 @@ export function installShaderCalls(context, kernel){
                 .map(output=>[output.name, { location: output.location, index: output.index }])),
         });
         pipeline.log = result.log;
-        const executable = result.ok ? executableOf(result.program) : null;
+        const executable = result.ok ? executableFor(result.program, 'a pipeline\'s link') : null;
         pipeline.made = { key, executable, versions: [] };
         return { executable, log: result.log };
     };
@@ -689,7 +736,7 @@ export function installShaderCalls(context, kernel){
         if (versions.join() !== made.versions.join())
         {
             made.versions = versions;
-            const into = new Uint8Array(executable.store);
+            const into = executable.words;
             for (const leaf of executable.linked.uniforms)
             {
                 for (const owner of owners)
@@ -699,8 +746,11 @@ export function installShaderCalls(context, kernel){
                         && other.words === leaf.words && other.size === leaf.size);
                     if (same)
                     {
-                        into.set(new Uint8Array(from.store, same.offset * 4,
-                            same.words * same.size * 4), leaf.offset * 4);
+                        const count = same.words * same.size;
+                        for (let k = 0; k < count; k++)
+                        {
+                            into[leaf.offset + k] = from.words[same.offset + k];
+                        }
                         break;
                     }
                 }
@@ -1049,15 +1099,17 @@ export function installShaderCalls(context, kernel){
                 attribBindings: program.bindings,
                 fragDataBindings: program.fragData,
             });
-            program.linked = result.ok;
-            program.log = result.log;
-            if (!result.ok)
+            const executable = result.ok ? executableFor(result.program, 'glLinkProgram') : null;
+            program.linked = executable !== null;
+            program.log = result.ok && !executable
+                ? 'ERROR: no memory for the program\'s uniforms\n' : result.log;
+            if (!executable)
             {
                 return;
             }
             program.stageUnits = { vertex: units(GL.VERTEX_SHADER),
                 geometry: units(GL.GEOMETRY_SHADER), fragment: units(GL.FRAGMENT_SHADER) };
-            program.executable = executableOf(result.program);
+            program.executable = executable;
         },
 
         /** @param {number} programName */

@@ -16,6 +16,7 @@ import assert from 'node:assert/strict';
 import { GL } from './constants.js';
 import { createOpengl } from './exports.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { roomy } from '../../cache/testing.fixture.js';
 
 /**
  * A library over guest memory with a context current, the pointers of the
@@ -29,6 +30,7 @@ function library(pointerSize = 4, base = 0){
     let next = base + 0x100;
     const opengl = createOpengl({
         guest: portOver(bytes, {}, pointerSize, base),
+        holds: roomy.api.hold,
         screen: ()=>({ width: 4, height: 4 }),
         scratch: { allocate: size=>{
             const at = next;

@@ -7,12 +7,6 @@
     "reason": "a throwaway allocation that makes the collector run; holds no data, the owner decides whether it stays: task 8"
    }
   },
-  "modules/core/src/layers/graphics/opengl/glsl-link.js": {
-   "new ArrayBuffer(n)": {
-    "count": 1,
-    "reason": "a linked program's uniform defaults, per link, storeWords x 4: driver data, task 7"
-   }
-  },
   "modules/core/src/layers/graphics/opengl/matrix.js": {
    "new ArrayBuffer(n)": {
     "count": 1,
