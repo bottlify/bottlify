@@ -212,6 +212,19 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
 
     const isSignalled = signalledNow;
 
+    /** Settles what the host waits on an object for (`whenSignalled`). @param {any} object */
+    const watched = object=>{
+        const watchers = object.watchers;
+        if (watchers !== undefined && watchers.length > 0)
+        {
+            object.watchers = [];
+            for (const settle of watchers)
+            {
+                settle();
+            }
+        }
+    };
+
     /**
      * Takes the object on behalf of a thread. Only called once the object is
      * known to be signalled, so this is where the state change lives.
@@ -637,6 +650,29 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
             {
                 // Each release takes its thread out of the queue, so this ends.
             }
+            watched(object);
+        },
+
+        /**
+         * Settled once an event is set or a thread ends, taking nothing: what the host
+         * waits on for a thread's own call that waits already (a custom action's
+         * program). Null for another process's object, which only its wait reaches.
+         *
+         * @param {any} object
+         * @returns {Promise<void> | null}
+         */
+        whenSignalled(object){
+            if (object.remote)
+            {
+                return null;
+            }
+            if (isSignalled(object))
+            {
+                return Promise.resolve();
+            }
+            return new Promise(resolve=>{
+                (object.watchers ??= []).push(resolve);
+            });
         },
 
         /**
@@ -1044,6 +1080,7 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
             unchanged.sets++;
             unchanged.setsOfSet += object.signalled ? 1 : 0;
             object.signalled = true;
+            watched(object);
             const woken = [];
             if (object.manualReset)
             {

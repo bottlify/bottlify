@@ -77,10 +77,6 @@ const ERROR_MORE_DATA = 234;
 const ERROR_DIRECTORY = 267;
 const ERROR_FILE_INVALID = 1006;
 const ERROR_INVALID_DATATYPE = 1804;
-/** What GetExitCodeThread answers for a thread that has not ended. */
-const STILL_ACTIVE = 259;
-/** How often a library action run beside the installation is looked at for its end. */
-const THREAD_POLL_MS = 5;
 const ERROR_INSTALL_PACKAGE_OPEN_FAILED = 1619;
 const ERROR_INSTALL_PACKAGE_INVALID = 1620;
 const ERROR_UNKNOWN_FEATURE = 1606;
@@ -197,12 +193,13 @@ const IDOK = 1;
  *     procAddress: (module: number, name: number) => number | Promise<number>,
  *     free: (module: number) => number | Promise<number> }} libraries
  * @property {{ start: (entry: number, argument: number) => number | Promise<number>,
+ *     ended: (thread: number) => Promise<void> | null,
  *     exitCode: (thread: number) => number | Promise<number>,
  *     terminate: (thread: number) => unknown,
  *     close: (thread: number) => unknown }} [threads]
  *     Threads of the process, for a library action that runs beside the installation: one
- *     started at an export with its argument, and its handle; asked for its exit code (259
- *     while it runs), ended, and given up.
+ *     started at an export with its argument, and its handle; its end waited for, its exit
+ *     code read, ended, and given up.
  * @property {() => import('./session.js').Machine} machine
  * @property {(text: string, caption: string, flags: number) => number | Promise<number>}
  *     [messageBox]
@@ -1022,21 +1019,17 @@ export function createMsiFunctions(host){
             await free();
             return null;
         }
-        const done = new Promise(resolve=>{
-            const poll = async()=>{
-                const code = await threads.exitCode(thread);
-                if (code === STILL_ACTIVE)
-                {
-                    setTimeout(poll, THREAD_POLL_MS);
-                    return;
-                }
-                resolve(code >>> 0);
-            };
-            poll();
-        }).then(async code=>{
+        const done = (async()=>{
+            const ended = threads.ended(thread);
+            if (ended === null)
+            {
+                throw new Error('MSI: a library action\'s thread has no end to wait on');
+            }
+            await ended;
+            const code = await threads.exitCode(thread);
             await threads.close(thread);
-            return /** @type {number} */ (code);
-        });
+            return code >>> 0;
+        })();
         return { done, free, stop: ()=>{
             threads.terminate(thread);
         } };

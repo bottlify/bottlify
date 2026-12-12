@@ -489,3 +489,31 @@ test('a poll of a set holding another process\'s object asks that object there, 
     assert.deepEqual(asked, [7, 7]);
     assert.deepEqual(scheduler.log, [], 'a poll never blocks');
 });
+
+// The host waits for an event or a thread's end where a thread's own call waits already
+// (a custom action's program, a library action's thread): settled when it is signalled,
+// taking nothing from a waiter, never by looking again on a timer.
+test('the host is told when an event is set or a thread ends, taking nothing', async()=>{
+    const { sync } = setup();
+    const event = sync.createEvent({ name: 'one' });
+    const waiter = thread('waiter');
+    assert.equal(sync.wait(event, waiter), null);
+    let set = false;
+    const whenSet = sync.whenSignalled(event)?.then(()=>{
+        set = true;
+    });
+    await Promise.resolve();
+    assert.equal(set, false, 'not before it is set');
+    assert.deepEqual(sync.setEvent(event).map(t=>t.name), ['waiter'], 'the waiter takes it');
+    await whenSet;
+    assert.equal(set, true, 'and the host was told');
+    const ended = { kind: 'thread', name: 'worker', exitCode: /** @type {number | null} */ (null),
+        waiters: [] };
+    const whenEnded = sync.whenSignalled(ended);
+    ended.exitCode = 0;
+    sync.releaseAll(ended);
+    await whenEnded;
+    assert.ok(sync.whenSignalled(ended) instanceof Promise, 'one over already settles at once');
+    assert.equal(sync.whenSignalled({ kind: 'event', remote: 7 }), null,
+        'another process\'s object is not watched here');
+});

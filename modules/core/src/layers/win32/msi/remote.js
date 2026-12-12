@@ -24,14 +24,14 @@ import { utf8 } from '../../../system/text.js';
  * them in the service.
  */
 
-/** How long a side waits between looks at a pipe with nothing in it, in milliseconds. */
-const POLL_MS = 2;
+/** The most one read of the pipe asks for: what a message's pieces come in. */
+const RECEIVE_BYTES = 64 * 1024;
 
 /**
  * @typedef {Object} PipeIo  Two pipe ends, used from the host on a thread's behalf.
  * @property {(bytes: Uint8Array) => Promise<boolean>} write
- * @property {() => Promise<number>} available  bytes waiting; -1 once the other end is gone
- * @property {(count: number) => Promise<Uint8Array | null>} read
+ * @property {(most: number) => Promise<Uint8Array | null>} read  what came, up to `most`
+ *     bytes, waited for; null once the other end is gone
  * @property {() => Promise<void>} close
  */
 
@@ -101,17 +101,7 @@ export function createChannel(io){
                         return message;
                     }
                 }
-                const waiting = await io.available();
-                if (waiting < 0)
-                {
-                    return null;
-                }
-                if (waiting === 0)
-                {
-                    await new Promise(resolve=>setTimeout(resolve, POLL_MS));
-                    continue;
-                }
-                const bytes = await io.read(waiting);
+                const bytes = await io.read(RECEIVE_BYTES);
                 if (bytes === null)
                 {
                     return null;

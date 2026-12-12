@@ -3555,6 +3555,22 @@ export function createNamedPipes(host){
     return {
         functions,
         /**
+         * A read a host call makes on its thread's behalf, which waits on that call
+         * already: settled once bytes come with ReadFile's answer (the count written at
+         * `out`), never parking the thread; across a link, the run's answer.
+         *
+         * @param {number} handle @param {number} buffer @param {number} length
+         * @param {number} out
+         * @returns {Promise<number>}
+         */
+        readFor(handle, buffer, length, out){
+            const end = endOf(handle);
+            return end ? settled(tell=>startRead(end, handle >>> 0, buffer, length, out >>> 0, 0,
+                false, undefined, 0, tell))
+                : Promise.resolve(read(handle, buffer, length, out)).then(answer=>
+                    (typeof answer === 'number' ? answer >>> 0 : 0));
+        },
+        /**
          * What the run answers a process across a link of the namespace
          * (`system-pipes.js`), on a host whose handles are the numbers it
          * serves that process's ends by: a server instance, a client end, a

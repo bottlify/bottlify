@@ -959,6 +959,15 @@ export function createKernelModule(){
                 },
 
                 /**
+                 * Settled once an event is set or a thread ends, taking nothing: for the
+                 * host to wait on where a guest wait cannot park its thread (a host call
+                 * already parked). Null for another process's object.
+                 *
+                 * @param {any} object @returns {Promise<void> | null}
+                 */
+                whenSignalled: object=>(live() ? state.sync.whenSignalled(object) : null),
+
+                /**
                  * Suspends a thread: it keeps its state -- a wait stays a wait,
                  * deadline and all -- and gets no turn, and no object it waits on
                  * is handed to it, until it has been resumed as often.

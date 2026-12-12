@@ -345,11 +345,6 @@ const VCRUNTIME_EXPORTS = [
     'memmove', 'memset', 'strchr', 'strrchr', 'strstr', 'wcschr', 'wcsrchr', 'wcsstr',
 ];
 
-/**
- * How often a custom action's program is looked at while the installation
- * waits for it to end, in milliseconds of wall time.
- */
-const PROGRAM_POLL_MS = 5;
 /** STARTUPINFO's flag for the standard handles it carries, and a handle's inherit flag. */
 const STARTF_USESTDHANDLES = 0x100;
 const HANDLE_FLAG_INHERIT = 0x1;
@@ -3620,9 +3615,9 @@ export function createWin32Module(){
 
             /**
              * Two pipe ends, read and written from the host on a thread's behalf:
-             * a read is asked only for what a peek found there, and a write
-             * fits what the pipe was made to hold (`SERVER_PIPE_BYTES`), so
-             * neither parks a thread already waiting for its handler.
+             * a read waits for what comes without parking the thread (`readFor`),
+             * and a write fits what the pipe was made to hold (`SERVER_PIPE_BYTES`),
+             * so neither parks a thread already waiting for its handler.
              *
              * @param {unknown} thread @param {number} input @param {number} output
              * @returns {import('./msi/remote.js').PipeIo}
@@ -3642,25 +3637,15 @@ export function createWin32Module(){
                         heap.free(at);
                     }
                 },
-                available: async()=>{
-                    const at = heap.allocate(4);
-                    try
-                    {
-                        return await callAs(thread, 'PeekNamedPipe', [input, 0, 0, 0, at, 0])
-                            ? memory.readU32(at) : -1;
-                    }
-                    finally
-                    {
-                        heap.free(at);
-                    }
-                },
-                read: async count=>{
-                    const at = heap.allocate(count + 4);
+                read: async most=>{
+                    const at = heap.allocate(most + 4);
                     try
                     {
                         // A copy: the block is given back before the bytes are used.
-                        return await callAs(thread, 'ReadFile', [input, at + 4, count, at, 0])
-                            ? guest.snapshot(at + 4, memory.readU32(at)) : null;
+                        const done = await bridge.answering(thread, ()=>pipes.readFor(input,
+                            at + 4, most, at));
+                        const count = memory.readU32(at);
+                        return done !== 0 && count > 0 ? guest.snapshot(at + 4, count) : null;
                     }
                     finally
                     {
@@ -3741,15 +3726,17 @@ export function createWin32Module(){
                             const slot = heap.allocate(4);
                             try
                             {
-                                // Asked, not waited on: the thread is already
-                                // waiting for this handler, and a host call that
-                                // has awaited cannot park it a second time. The
-                                // program runs between the looks.
-                                while (await call('WaitForSingleObject', [process, 0]) !== 0)
+                                // Its exit event waited on by the host: the thread
+                                // waits already for this handler, and a host call
+                                // that has awaited cannot park it a second time.
+                                const ended = kernel.whenSignalled(
+                                    kernel.handles.resolve(process, 'process').exited);
+                                if (ended === null)
                                 {
-                                    await new Promise(resolve=>setTimeout(resolve,
-                                        PROGRAM_POLL_MS));
+                                    throw new Error('a custom action\'s program has no exit'
+                                        + ' event of this process\'s');
                                 }
+                                await ended;
                                 await call('GetExitCodeProcess', [process, slot]);
                                 return memory.readU32(slot);
                             }
@@ -5558,6 +5545,13 @@ export function createWin32Module(){
                         start: (entry, argument)=>
                             libraries['KERNEL32.dll'].CreateThread.handler(
                                 [0, 0, entry, argument, 0, 0]) >>> 0,
+                        /**
+                         * Settled once the thread ended, taking nothing (`whenSignalled`).
+                         *
+                         * @param {number} thread
+                         */
+                        ended: thread=>kernel.whenSignalled(
+                            kernel.handles.resolve(thread, 'thread')),
                         /** @param {number} thread */
                         exitCode: thread=>{
                             const slot = heap.allocate(4);
