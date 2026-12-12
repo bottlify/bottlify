@@ -1369,15 +1369,16 @@ test('a ring played between turns waits for no routine holding the device: a lat
     ()=>{
         // The routine may be stopped on a held page its executor asks the engine's
         // thread about, which a wait here would not answer until the hold is broken.
-        const m = machine({ commands: true });
+        let tries = 0;
+        const m = machine({ commands: true, exchange: ()=>void tries++ });
         const at = m.shadow.address();
         const ring = m.u32(at + SHADOW.COMMANDS);
         record(7, [1, 2]).forEach((word, i)=>m.put32(ring + i * 4, word));
         m.put32(at + SHADOW.COMMAND_HEAD, 16);
         m.put32(at + SHADOW.HELD, HELD_GUEST);
-        const from = performance.now();
+        tries = 0;
         assert.equal(m.shadow.drain(16), false, 'not played');
-        assert.ok(performance.now() - from < 50, 'and not waited for');
+        assert.equal(tries, 1, 'one look at the lock, not a wait on it');
         assert.deepEqual(m.divergences, []);
         assert.deepEqual(m.taken, []);
         assert.equal(m.u32(at + SHADOW.HELD), HELD_GUEST, 'the routine\'s still');
