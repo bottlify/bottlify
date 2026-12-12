@@ -56,6 +56,7 @@ import { createMemory } from '@bottlify/cellar';
 import { spaceLending } from '../remote/lending.fixture.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { stagingRun } from './staging.fixture.js';
 
 export const PROGRAM = 0x8000;
 export const STACK = 0x300000;
@@ -356,7 +357,7 @@ export function machine(version, guestCode, options = {}){
     };
     /** @param {number} at @param {number} value */
     const writeU32 = (at, value)=>writeBytes(at, new Uint8Array(u32(value >>> 0)));
-    const memory = withPointers({ readBytes, writeBytes, readMemory: readBytes,
+    const memory = withPointers({ run: stagingRun, readBytes, writeBytes, readMemory: readBytes,
         writeMemory: writeBytes,
         readU32, writeU32 });
 

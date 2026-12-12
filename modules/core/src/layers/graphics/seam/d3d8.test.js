@@ -52,6 +52,7 @@ import { createDirect3D8 } from '../d3d8/device.js';
 import { D3DDEVTYPE, D3DFMT, D3DPOOL, D3DSBT, D3DTS, D3DTSS } from '../d3d8/constants.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
 import { floatBits } from '../../../system/floats.js';
+import { stagingRun } from './staging.fixture.js';
 
 const D3D_OK = 0;
 const D3DERR_INVALIDCALL = 0x8876086c;
@@ -104,7 +105,7 @@ function machine(){
         where.bytes.set(value, where.at);
     };
 
-    const memory = withPointers({
+    const memory = withPointers({ run: stagingRun,
         readBytes,
         writeBytes,
         /** @param {number} address */
@@ -159,7 +160,8 @@ function machine(){
         exhaustArena(){
             arenaEmpty = true;
         },
-        services: { guest: memory.guest, readMemory: readBytes, writeMemory: writeBytes },
+        services: { run: stagingRun, guest: memory.guest, readMemory: readBytes,
+            writeMemory: writeBytes },
         /** @param {any} object @param {string} id */
         publishInterface: (object, id)=>vtables.publish(object, id),
 

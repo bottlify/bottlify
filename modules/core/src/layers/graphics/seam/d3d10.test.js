@@ -67,6 +67,7 @@ import { VIDEO_ADAPTER_NAME } from '../../win32/devices.js';
 import { REFRESH_HZ, displayModes } from '../../win32/user32/display.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { stagingRun } from './staging.fixture.js';
 
 const E_NOTIMPL = 0x80004001;
 
@@ -88,7 +89,7 @@ function machine(){
     const writeBytes = (address, value)=>{
         bytes.set(value, address);
     };
-    const memory = withPointers({
+    const memory = withPointers({ run: stagingRun,
         readBytes,
         writeBytes,
         /** @param {number} address */
@@ -125,7 +126,7 @@ function machine(){
         allocate,
         /** @param {number} address @param {number} length  the bytes themselves */
         view: (address, length)=>bytes.subarray(address, address + length),
-        services: withPointers({ readMemory: readBytes, writeMemory: writeBytes }),
+        services: withPointers({ run: stagingRun, readMemory: readBytes, writeMemory: writeBytes }),
         /** @param {any} object @param {string} id */
         publishInterface: (object, id)=>vtables.publish(object, id),
         /** @param {any} object @param {string} id */

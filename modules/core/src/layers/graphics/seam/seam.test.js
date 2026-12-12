@@ -29,6 +29,7 @@ import { createDirect3D9 } from '../d3d9/device.js';
 import { createOpengl } from '../opengl/exports.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { stagingRun } from './staging.fixture.js';
 
 const IID_IUNKNOWN = '{00000000-0000-0000-C000-000000000046}';
 
@@ -37,7 +38,7 @@ function machine(){
     const bytes = new Uint8Array(0x10000);
     let next = 0x100;
 
-    const memory = withPointers({
+    const memory = withPointers({ run: stagingRun,
         /** @param {number} at @param {number} length */
         readBytes: (at, length)=>bytes.slice(at, at + length),
         /** @param {number} at @param {Uint8Array} value */
@@ -82,7 +83,7 @@ function machine(){
         memory,
         registered,
         /** The graphics services shape: readMemory/writeMemory. */
-        services: withPointers({
+        services: withPointers({ run: stagingRun,
             /** @param {number} at @param {number} length */
             readMemory: (at, length)=>bytes.slice(at, at + length),
             /** @param {number} at @param {Uint8Array} value */

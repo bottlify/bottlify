@@ -555,16 +555,27 @@ const wideKind = (layout, name)=>{
 };
 
 /**
+ * The run a structure is put together in (Cellar's memory): a place of its memory, given back.
+ *
+ * @typedef {{ memory: { buffer: ArrayBufferLike }, place: (bytes: number) => number,
+ *     give: (at: number) => void }} StagingRun
+ */
+
+/** The least block placed: a light, a material, a viewport and most structures fit. */
+const STAGED_LEAST = 1024;
+
+/**
  * Reading and writing dwords through the memory service, in one place.
  *
  * What a call answers through a structure or an array is written as one
- * block: it is put together in a buffer of the module's and handed to
+ * block: it is put together in a place of the run's memory and handed to
  * `writeMemory` whole. A write into guest memory costs the same checks and
  * bookkeeping whether it carries four bytes or sixty-four, so a matrix
  * written a float at a time paid for sixteen.
  *
- * @param {{ guest: import('../../../system/port.js').Port, [service: string]: any }} memory
- *     the graphics services: the run's memory port and the pointer reader and writer.
+ * @param {{ guest: import('../../../system/port.js').Port, run?: StagingRun,
+ *     [service: string]: any }} memory  the graphics services: the run's memory port, the
+ *     pointer reader and writer, and the run whose memory the block is placed in
  */
 export function createFields(memory){
     const guest = /** @type {import('../../../system/port.js').Port} */ (memory.guest);
@@ -573,21 +584,37 @@ export function createFields(memory){
     const scratch = new DataView(new ArrayBuffer(4));
 
     /**
-     * Where a block is put together before it is written: the views are the
-     * same bytes, so a structure mixing floats and dwords is put in with
-     * whichever each field needs. Valid until the next write through here;
-     * `writeMemory` copies what it is handed.
+     * Where a block is put together before it is written, placed in the run
+     * when first asked for and placed anew, larger, when a block outgrows it:
+     * the views are the same bytes, so a structure mixing floats and dwords is
+     * put in with whichever each field needs. Valid until the next write
+     * through here; `writeMemory` copies what it is handed.
      */
+    /** @type {{ bytes: Uint8Array, floats: Float32Array, dwords: Uint32Array }} */
     const outgoing = { bytes: new Uint8Array(0), floats: new Float32Array(0),
         dwords: new Uint32Array(0) };
+    let placedAt = -1;
     /** @param {number} count  Dwords the block needs. */
     const staged = count=>{
         if (count > outgoing.dwords.length)
         {
-            const buffer = new ArrayBuffer(Math.max(256, count * 4));
-            outgoing.bytes = new Uint8Array(buffer);
-            outgoing.floats = new Float32Array(buffer);
-            outgoing.dwords = new Uint32Array(buffer);
+            const run = memory.run;
+            if (!run)
+            {
+                throw new Error('graphics: the services came without the run a structure is'
+                    + ' put together in');
+            }
+            const bytes = Math.max(STAGED_LEAST, count * 4);
+            const at = run.place(bytes);
+            if (placedAt >= 0)
+            {
+                run.give(placedAt);
+            }
+            placedAt = at;
+            const buffer = run.memory.buffer;
+            outgoing.bytes = new Uint8Array(buffer, at, bytes);
+            outgoing.floats = new Float32Array(buffer, at, bytes >>> 2);
+            outgoing.dwords = new Uint32Array(buffer, at, bytes >>> 2);
         }
         return outgoing;
     };

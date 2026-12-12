@@ -56,6 +56,7 @@ import { createMemory } from '@bottlify/cellar';
 import { withPointers } from '../../memory/pointers.fixture.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { stagingRun } from './staging.fixture.js';
 
 const ENTRY = 0x7000;
 const PROGRAM = 0x8000;
@@ -197,7 +198,7 @@ function machine(version, options){
     host.writePhysical(ENTRY, new Uint8Array(u32(PROGRAM)));
     /** @param {number} at @param {number} value */
     const writeU32 = (at, value)=>host.writePhysical(at, new Uint8Array(u32(value >>> 0)));
-    const services = withPointers({
+    const services = withPointers({ run: stagingRun,
         /** @param {number} at @param {number} length */
         readMemory: (at, length)=>host.readPhysical(at, length).slice(),
         /** @param {number} at @param {number} length */

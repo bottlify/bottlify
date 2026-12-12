@@ -61,6 +61,7 @@ import { createMemory } from '@bottlify/cellar';
 import { spaceLending } from '../remote/lending.fixture.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { stagingRun } from './staging.fixture.js';
 
 /** D3D11_SDK_VERSION. */
 const D3D11_SDK_VERSION = 7;
@@ -161,7 +162,7 @@ function machineOn(space, guestCode, worker, eleven = false){
     };
     /** @param {number} at @param {number} value */
     const writeU32 = (at, value)=>writeBytes(at, new Uint8Array(u32(value >>> 0)));
-    const memory = withPointers({ readBytes, writeBytes, readMemory: readBytes,
+    const memory = withPointers({ run: stagingRun, readBytes, writeBytes, readMemory: readBytes,
         // The RAM itself, as the engine's window hands it: the ring read in place.
         windowMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
             host.readPhysical(at >>> 0, length),

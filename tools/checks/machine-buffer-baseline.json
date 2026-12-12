@@ -25,12 +25,6 @@
     "reason": "the wire encoder's growing batch buffer, 64 KiB doubled: task 7"
    }
   },
-  "modules/core/src/layers/graphics/seam/structs.js": {
-   "new ArrayBuffer(n)": {
-    "count": 1,
-    "reason": "the struct staging buffer and the outgoing dwords, grown to the largest asked: task 7"
-   }
-  },
   "modules/core/src/layers/graphics/webgpu/internal/fake-device.js": {
    "ownedBuffer()": {
     "count": 3,

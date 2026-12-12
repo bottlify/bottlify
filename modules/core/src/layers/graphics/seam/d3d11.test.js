@@ -36,6 +36,7 @@ import { createBackend } from '../webgpu/backend.js';
 import { createFakeDevice } from '../webgpu/internal/fake-device.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
 import { sharedGuest } from '../remote/lending.fixture.js';
+import { stagingRun } from './staging.fixture.js';
 
 /** @param {[string, number][]} slots @param {string} name */
 const slot = (slots, name)=>{
@@ -68,7 +69,7 @@ function seamed(options = {}){
         next += (size + 16) & ~15;
         return at;
     };
-    const memory = withPointers({
+    const memory = withPointers({ run: stagingRun,
         /** @param {number} address @param {number} length */
         readBytes: (address, length)=>bytes.slice(address, address + length),
         /** @param {number} address @param {Uint8Array} value */
@@ -110,7 +111,7 @@ function seamed(options = {}){
     const copiedFrom = [];
     const seam = createDirect3D10Seam({
         publisher,
-        memory: withPointers({
+        memory: withPointers({ run: stagingRun,
             readMemory: (/** @type {number} */ address, /** @type {number} */ length)=>{
                 copiedFrom.push(address);
                 return memory.readBytes(address, length);

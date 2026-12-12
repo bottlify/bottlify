@@ -56,6 +56,7 @@ import { END_TOKEN, SHADER_KIND, versionToken } from '../d3d9/shader.js';
 import { displayModes, refreshOf } from '../../win32/user32/display.js';
 import { createSystemFunctions } from '../../win32/user32/system.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
+import { stagingRun } from './staging.fixture.js';
 
 const D3D_OK = 0;
 const D3DERR_INVALIDCALL = 0x8876086c;
@@ -111,7 +112,7 @@ function machine(){
         where.bytes.set(value, where.at);
     };
 
-    const memory = withPointers({
+    const memory = withPointers({ run: stagingRun,
         readBytes,
         writeBytes,
         /** @param {number} address */
@@ -158,7 +159,7 @@ function machine(){
         memory,
         /** The first four megabytes, as words: what a side sharing guest memory writes into. */
         words: new Int32Array(low.buffer),
-        services: withPointers({ readMemory: readBytes, writeMemory: writeBytes }),
+        services: withPointers({ run: stagingRun, readMemory: readBytes, writeMemory: writeBytes }),
         /** @param {any} object @param {string} id */
         publishInterface: (object, id)=>vtables.publish(object, id),
 

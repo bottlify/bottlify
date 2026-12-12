@@ -52,6 +52,7 @@ import { FVF } from '../webgpu/internal/vertexformat.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
 import { floatBits } from '../../../system/floats.js';
 import { testScratch } from '../../cache/testing.fixture.js';
+import { stagingRun } from './staging.fixture.js';
 
 const HWND = 0x00010044;
 const SCREEN = { width: 16, height: 16, bitsPerPixel: 32 };
@@ -76,7 +77,7 @@ const slot = (slots, name)=>{
 function machine(){
     const bytes = new Uint8Array(4 << 20);
     let next = 0x100;
-    const memory = withPointers({
+    const memory = withPointers({ run: stagingRun,
         /** @param {number} at @param {number} length */
         readBytes: (at, length)=>bytes.slice(at, at + length),
         /** @param {number} at @param {Uint8Array} value */
@@ -119,6 +120,7 @@ function machine(){
         bytes,
         memory,
         services: {
+            run: stagingRun,
             guest: memory.guest,
             /** @param {number} at @param {number} length */
             readMemory: (at, length)=>bytes.slice(at, at + length),

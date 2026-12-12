@@ -20,6 +20,7 @@ import {
 } from './structs.js';
 import { D3DDEVICE_CREATION_PARAMETERS64 } from '../d3d8/structs.js';
 import { portOver } from '../../memory/pointers.fixture.js';
+import { stagingRun } from './staging.fixture.js';
 
 /**
  * What the readers answered before the staging buffer: a fresh array, its
@@ -110,7 +111,7 @@ test('each answer is an array of its own: the next read does not reach one kept'
 
 test('a dword field is written as a dword stores it, modulo 2^32, a float by its bits', ()=>{
     const bytes = new Uint8Array(64);
-    const fields = createFields({ guest: portOver(bytes) });
+    const fields = createFields({ guest: portOver(bytes), run: stagingRun });
     for (const value of [0, 1, 0x12345678, 0xffffffff, -1, -2, 2 ** 32 + 5, 1.75])
     {
         bytes.fill(0xcd);
@@ -144,7 +145,7 @@ function recording(size = 1024){
         },
     });
     return {
-        bytes, writes, guest,
+        bytes, writes, guest, run: stagingRun,
         readMemory: (/** @type {number} */ at, /** @type {number} */ length)=>
             bytes.slice(at, at + length),
         writeMemory: (/** @type {number} */ at, /** @type {Uint8Array} */ value)=>{
@@ -210,7 +211,7 @@ test('floats and dwords are written as one block, however many', ()=>{
 test('a light is read as the fields read it, and the same dwords again are the same light', ()=>{
     const bytes = new Uint8Array(256);
     const view = new DataView(bytes.buffer);
-    const fields = createFields({ guest: portOver(bytes) });
+    const fields = createFields({ guest: portOver(bytes), run: stagingRun });
     const read = createLightReader(fields);
     const words = new Uint32Array(D3DLIGHT7.SIZE >>> 2);
     const floats = new Float32Array(words.buffer);
@@ -350,4 +351,20 @@ test('fields read and write a 64-bit program\'s memory past 4 GiB where it lies'
     assert.equal(fields.readU32(0x120000010), 0xb000);
     fields.writeU32(0x120000020, 7);
     assert.deepEqual(writes, [[0x120000020, 7]]);
+});
+
+test('a block is put together in a place of the run\'s memory, and written as one', ()=>{
+    const target = recording(8 + 600 * 4);
+    const fields = createFields(target);
+    const { bytes } = fields.staged(4);
+    assert.equal(bytes.buffer, stagingRun.memory.buffer,
+        'in the run\'s memory, no buffer of its own');
+    const grown = fields.staged(600);
+    assert.equal(grown.dwords.buffer, stagingRun.memory.buffer, 'placed anew where it outgrew');
+    assert.ok(grown.dwords.length >= 600);
+    fields.writeFloats(8, Float32Array.from({ length: 600 }, (_, at)=>at / 4));
+    assert.deepEqual(target.writes, [[8, 2400]], 'one write');
+    assert.equal(new Float32Array(target.bytes.buffer, 8, 600)[599], 599 / 4);
+    assert.throws(()=>createFields({ guest: target.guest }).writeDwords(8, [1]),
+        /without the run/, 'services with no run are an error, said');
 });
