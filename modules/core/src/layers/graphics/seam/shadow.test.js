@@ -1365,6 +1365,28 @@ test('a routine holding the device is waited for, and one that never lets go is 
         assert.equal(m.u32(at + SHADOW.HELD), 0, 'and let go after');
     });
 
+test('a ring played between turns waits for no routine holding the device: a later turn plays it',
+    ()=>{
+        // The routine may be stopped on a held page its executor asks the engine's
+        // thread about, which a wait here would not answer until the hold is broken.
+        const m = machine({ commands: true });
+        const at = m.shadow.address();
+        const ring = m.u32(at + SHADOW.COMMANDS);
+        record(7, [1, 2]).forEach((word, i)=>m.put32(ring + i * 4, word));
+        m.put32(at + SHADOW.COMMAND_HEAD, 16);
+        m.put32(at + SHADOW.HELD, HELD_GUEST);
+        const from = performance.now();
+        assert.equal(m.shadow.drain(16), false, 'not played');
+        assert.ok(performance.now() - from < 50, 'and not waited for');
+        assert.deepEqual(m.divergences, []);
+        assert.deepEqual(m.taken, []);
+        assert.equal(m.u32(at + SHADOW.HELD), HELD_GUEST, 'the routine\'s still');
+        m.put32(at + SHADOW.HELD, 0);
+        assert.equal(m.shadow.drain(16), true);
+        assert.deepEqual(m.taken, [record(7, [1, 2])]);
+        assert.equal(m.u32(at + SHADOW.HELD), 0);
+    });
+
 test('a mirror the host writes from the device comes after the calls the ring holds', ()=>{
     // A routine on another executor recorded a call and wrote its mirror
     // while the host made a call of its own: the host's mirror of the device

@@ -170,6 +170,31 @@ export function deviceLock(guest, heldAt, refuse){
                 letGo();
             }
         },
+        /**
+         * `work` with the lock held where it is free now, else nothing: for work no call
+         * waits on, which a later look does as well. A routine holding the lock may be
+         * stopped on a held page its executor asks this thread about, and a wait here
+         * answers nothing until the hold is broken. Answers whether `work` ran.
+         *
+         * @param {() => void} work @returns {boolean}
+         */
+        whenFree: work=>{
+            const at = heldAt();
+            if (holds === 0 && at !== 0 && guest.compareExchange32(at, 0, HELD_HOST) !== 0)
+            {
+                return false;
+            }
+            holds++;
+            try
+            {
+                work();
+            }
+            finally
+            {
+                letGo();
+            }
+            return true;
+        },
         waits,
     };
 }
@@ -1687,7 +1712,8 @@ export function createShadow(deps){
          * the program's: between the engine's turns, so the graphics worker plays
          * a frame while the program builds it, rather than all of it at the
          * frame's first call that reaches the host. What the guest observes is
-         * what any host entry leaves. Answers whether it played the ring.
+         * what any host entry leaves. Only where no routine holds the device
+         * (`whenFree`): the next turn looks again. Answers whether it played the ring.
          *
          * @param {number} least
          */
@@ -1696,8 +1722,7 @@ export function createShadow(deps){
             {
                 return false;
             }
-            holding(syncAll);
-            return true;
+            return lock.whenFree(syncAll);
         },
 
         /**
