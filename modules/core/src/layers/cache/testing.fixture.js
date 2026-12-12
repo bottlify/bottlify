@@ -110,3 +110,7 @@ export const deviceRooms = ()=>({
     scratches: testScratch,
     holds: (/** @type {string} */ name, /** @type {number} */ length)=>roomy.api.hold(name, length),
 });
+
+/** Memory an object keeps for its life, held in `roomy` (the cache's `hold`). */
+export const testHold = (/** @type {string} */ name, /** @type {number} */ length)=>
+    roomy.api.hold(name, length);

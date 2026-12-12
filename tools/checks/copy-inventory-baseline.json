@@ -550,7 +550,6 @@
    "host -> guest (writeMemory)": 3
   },
   "src/layers/kernel/module.js": {
-   "block copied (new TypedArray)": 1,
    "host -> guest (writeMemory)": 1
   },
   "src/layers/loader/internal/image.js": {
@@ -1197,8 +1196,7 @@
    "guest -> host (readMemory)": 14,
    "guest -> host, string": 5,
    "host -> guest (writeMemory)": 24,
-   "block into block (.set)": 6,
-   "block copied (.slice)": 1
+   "block into block (.set)": 7
   },
   "src/layers/win32/wsock32/sockaddr.js": {
    "host -> guest (writeMemory)": 1

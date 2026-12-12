@@ -19,6 +19,7 @@ import {
     createProgressProcedure,
 } from './progress.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { testHold } from '../../cache/testing.fixture.js';
 
 /**
  * The window manager over the real drawing engine, with the common controls
@@ -105,7 +106,7 @@ function setup(){
     const desktop = createSurface({ width: SCREEN.width, height: SCREEN.height });
     let heapNext = HEAP;
 
-    const gdi = createGdiFunctions({
+    const gdi = createGdiFunctions({ hold: testHold,
         guest: memory.guest,
         handles,
         surfaces: {

@@ -13,6 +13,7 @@ import { createGdiFunctions } from './functions.js';
 import { createGdiDrawing } from '../../graphics/gdi/context.js';
 import { surfaceForDdb, surfaceForDibSection } from '../../graphics/gdi/surface.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { testHold } from '../../cache/testing.fixture.js';
 
 /**
  * gdi32 over the real drawing engine, wired as the win32 module wires it: a
@@ -34,7 +35,7 @@ export function painted(width, height, { answer = ()=>0, canWrite } = {}){
     const called = [];
     /** @type {number[]} */
     const errors = [];
-    const gdi = createGdiFunctions({
+    const gdi = createGdiFunctions({ hold: testHold,
         guest: guestOver(bytes),
         handles: { open: ()=>(handles += 4), close: ()=>undefined },
         surfaces: {

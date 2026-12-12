@@ -28,6 +28,7 @@ import {
     WM_NOTIFY, NM_CLICK, TCN_SELCHANGE, TCN_SELCHANGING, TCN_FOCUSCHANGE,
 } from './tab.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { testHold } from '../../cache/testing.fixture.js';
 
 /**
  * The window manager over the real drawing engine, the common controls
@@ -167,7 +168,7 @@ function setup(){
         return at;
     };
 
-    const gdi = createGdiFunctions({
+    const gdi = createGdiFunctions({ hold: testHold,
         guest: memory.guest,
         handles,
         surfaces: { allocate, free: ()=>{} },

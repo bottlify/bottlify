@@ -22,6 +22,7 @@ import {
 import { guestOver, heapOver, NO_HEAP, piecesVolume } from '../common/guest.fixture.js';
 import { withHeldFile } from '../kernel32/vfs.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { testHold } from '../../cache/testing.fixture.js';
 
 /** Guest addresses the fixtures use, far enough apart that nothing overlaps. */
 const STRUCT = 0x10000;
@@ -196,7 +197,7 @@ function setup(extra = {}){
     const memory = fakeMemory();
     const handles = fakeHandles();
     const surfaces = fakeSurfaces();
-    const gdi = createGdiFunctions({
+    const gdi = createGdiFunctions({ hold: testHold,
         ...extra,
         guest: memory.guest,
         handles,
@@ -752,13 +753,45 @@ test('CreateBitmap keeps the format it was given', ()=>{
     assert.ok(fns.CreateBitmap.handler([8, 8, 1, 24, 0x12000]) > 0);
 });
 
+test('a device-dependent bitmap\'s bits are held in the run\'s cache for its life, a pattern'
+    + ' brush\'s copy too, and DeleteObject gives them back', ()=>{
+    /** @type {{ name: string, length: number, released: boolean }[]} */
+    const holds = [];
+    const memory = fakeMemory();
+    const fns = createGdiFunctions({
+        hold: (name, length)=>{
+            const one = { name, length, released: false };
+            holds.push(one);
+            return { bytes: new Uint8Array(length), release: ()=>{
+                one.released = true;
+            } };
+        },
+        guest: memory.guest, handles: fakeHandles(), surfaces: fakeSurfaces(),
+    }).table;
+    const bitmap = fns.CreateBitmap.handler([16, 4, 1, 8, 0]);
+    assert.deepEqual(holds.map(({ name, length })=>[name, length]), [['gdi bitmap', 64]]);
+    const brush = fns.CreatePatternBrush.handler([bitmap]);
+    assert.equal(holds.length, 2, 'the brush keeps a copy, held as well');
+    assert.equal(fns.DeleteObject.handler([bitmap]), 1);
+    assert.deepEqual(holds.map(one=>one.released), [true, false], 'the brush paints on');
+    assert.equal(fns.DeleteObject.handler([brush]), 1);
+    assert.deepEqual(holds.map(one=>one.released), [true, true]);
+    const refused = createGdiFunctions({
+        hold: ()=>{
+            throw Object.assign(new RangeError('no room'), { name: 'NoRoom' });
+        },
+        guest: memory.guest, handles: fakeHandles(), surfaces: fakeSurfaces(),
+    }).table;
+    assert.equal(refused.CreateBitmap.handler([16, 4, 1, 8, 0]), 0, 'no room: no bitmap');
+});
+
 test('CreateBitmap refuses a side past 0x7ffffff with ERROR_INVALID_PARAMETER', ()=>{
     // Wine's test_bitmap: 0x7ffffff + 1 pixels wide fails, and says why. A
     // height past the same bound is refused the same way.
     const memory = fakeMemory();
     /** @type {number[]} */
     const errors = [];
-    const fns = createGdiFunctions({
+    const fns = createGdiFunctions({ hold: testHold,
         guest: memory.guest,
         handles: fakeHandles(),
         surfaces: fakeSurfaces(),
@@ -1512,7 +1545,7 @@ function withEngine(/** @type {Record<string, any>} */ more = {}){
     const context = setup();
     /** @type {import('./structs.js').LogFontFields[]} */
     const asked = [];
-    const gdi = createGdiFunctions({
+    const gdi = createGdiFunctions({ hold: testHold,
         guest: context.memory.guest,
         handles: context.handles,
         surfaces: context.surfaces,
@@ -1580,7 +1613,7 @@ test('an ANSI string is measured, and its face named, as its bytes are in the AN
     const context = setup();
     /** @type {string[]} */
     const measured = [];
-    const fns = createGdiFunctions({
+    const fns = createGdiFunctions({ hold: testHold,
         guest: context.memory.guest,
         handles: context.handles,
         surfaces: context.surfaces,
@@ -1720,7 +1753,7 @@ function withEnumeration(wide, reply = ()=>1){
     };
     const logFontSize = wide ? 92 : 60;
     const unit = wide ? 2 : 1;
-    const gdi = createGdiFunctions({
+    const gdi = createGdiFunctions({ hold: testHold,
         guest: memory.guest,
         handles: fakeHandles(),
         surfaces,
@@ -1892,7 +1925,7 @@ test('a font file a program adds is read, drawn, counted and named', async()=>{
     const fileMemory = new Uint8Array(4 << 20);
     const heap = heapOver(1 << 20, 4 << 20);
     const room = { left: true };
-    const fns = createGdiFunctions({
+    const fns = createGdiFunctions({ hold: testHold,
         guest: context.memory.guest,
         handles: context.handles,
         surfaces: context.surfaces,
@@ -2472,7 +2505,7 @@ test('a realized font answers its realization, and an empty file for a face that
     const memory = fakeMemory();
     /** @type {number[]} */
     const errors = [];
-    const fns = createGdiFunctions({
+    const fns = createGdiFunctions({ hold: testHold,
         guest: memory.guest,
         handles: fakeHandles(),
         surfaces: fakeSurfaces(),
@@ -2675,7 +2708,7 @@ test('an enhanced metafile DC closes into a metafile handle; a Windows 3 one rec
     const memory = fakeMemory();
     /** @type {string[]} */
     const said = [];
-    const { table: fns } = createGdiFunctions({
+    const { table: fns } = createGdiFunctions({ hold: testHold,
         guest: memory.guest,
         handles: fakeHandles(),
         surfaces: fakeSurfaces(),
@@ -2940,7 +2973,7 @@ function withErrors(){
     const errors = [];
     /** @type {string[]} */
     const said = [];
-    const { table: fns } = createGdiFunctions({
+    const { table: fns } = createGdiFunctions({ hold: testHold,
         guest: memory.guest,
         handles: fakeHandles(),
         surfaces: fakeSurfaces(),
@@ -3132,7 +3165,7 @@ test('EnumFonts names a face as EnumFontFamilies names a family, in either width
 test('GdiEntry13 (DdQueryDisplaySettingsUniqueness) moves when the display mode does', ()=>{
     const memory = fakeMemory();
     const screen = { width: 800, height: 600, bitsPerPixel: 32 };
-    const { table } = createGdiFunctions({
+    const { table } = createGdiFunctions({ hold: testHold,
         guest: memory.guest,
         handles: fakeHandles(),
         surfaces: fakeSurfaces(),

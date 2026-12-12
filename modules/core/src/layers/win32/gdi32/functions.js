@@ -560,6 +560,10 @@ const RASTER_FONTTYPE = 0x0001;
  * @property {{ allocate: (bytes: number) => number, free: (address: number) => void }} surfaces
  *           Where the bits of a DIB section come from. This layer decides how
  *           many bytes a format needs; it never decides where they live.
+ * @property {(name: string, length: number) => { bytes: Uint8Array, release: () => void }} hold
+ *           Memory an object keeps for its life, held in the run's cache (the cache's `hold`):
+ *           a device-dependent bitmap's bits and a pattern brush's copy of them, which the
+ *           program has no address for. `NoRoom` where the cache has none.
  * @property {{ width: number, height: number, bitsPerPixel: number }} [screen]
  *           What GetDeviceCaps reports for a display DC.
  * @property {(api: string, detail: string) => void} [divergence]
@@ -2279,12 +2283,33 @@ export function createGdiFunctions(host){
         Math.floor(((width * bitCount) + 31) / 32) * 4 * Math.abs(height);
 
     /**
+     * `length` bytes, zeros, an object keeps for its life, in the run's cache; null where
+     * the cache has no room, which the caller answers as the failure it is.
+     *
+     * @param {string} name @param {number} length
+     */
+    const heldBytes = (name, length)=>{
+        try
+        {
+            return host.hold(name, length);
+        }
+        catch (e){
+            if (/** @type {any} */ (e)?.name === 'NoRoom')
+            {
+                return null;
+            }
+            throw e;
+        }
+    };
+
+    /**
      * A device-dependent bitmap's attributes, its bits among them: rows
      * top-down and WORD-padded, the layout CreateBitmap's lpBits and
      * GetBitmapBits' buffer are in, zeroed. Windows keeps these bits where
      * the program has no address for them -- GetObject's bmBits is NULL --
      * so they are memory of their own here too, not the guest's: a buffer
-     * the program passed in is copied and is the program's to reuse.
+     * the program passed in is copied and is the program's to reuse. They
+     * are held in the run's cache (`hold`) until DeleteObject frees them.
      *
      * Null when the bits cannot be had, which the caller reports as the
      * failure it is.
@@ -2293,15 +2318,9 @@ export function createGdiFunctions(host){
      * @param {number} [planes]
      */
     const deviceBitmap = (width, height, bitCount, planes = 1)=>{
-        let pixels;
-        try
-        {
-            pixels = new Uint8Array(ddbStride(width, bitCount) * height);
-        }
-        catch {
-            return null;
-        }
-        return { width, height, planes, bitCount, bits: 0, section: 0, pixels };
+        const held = heldBytes('gdi bitmap', ddbStride(width, bitCount) * height);
+        return held === null ? null : { width, height, planes, bitCount, bits: 0, section: 0,
+            pixels: held.bytes, free: held.release };
     };
 
     /** @type {number} */
@@ -2414,15 +2433,22 @@ export function createGdiFunctions(host){
         }
         const shape = /** @type {import('./objects.js').GdiObject} */ (
             objects.get(handle)).attributes;
+        const copy = heldBytes('gdi pattern', bits.size);
+        if (copy === null)
+        {
+            return 0;
+        }
+        copy.bytes.set(bits.read().subarray(0, bits.size));
         return objects.create('brush', {
             style: BS_PATTERN,
             color: 0,
             hatch: handle >>> 0,
+            free: copy.release,
             pattern: {
                 width: shape.width,
                 height: shape.height,
                 bitCount: shape.bitCount,
-                pixels: bits.read().slice(),
+                pixels: copy.bytes,
                 dib: (shape.section >>> 0) !== 0,
                 palette: shape.palette ? [...shape.palette] : undefined,
                 format: shape.format,
@@ -2469,7 +2495,12 @@ export function createGdiFunctions(host){
         const bitsAt = table + entries * (usage === DIB_PAL_COLORS ? 2 : entryBytes);
         const stride = ddbStride(width, bitCount);
         const pitch = dibStride(width, bitCount);
-        const pixels = new Uint8Array(stride * height);
+        const held = heldBytes('gdi pattern', stride * height);
+        if (held === null)
+        {
+            return 0;
+        }
+        const pixels = held.bytes;
         for (let y = 0; y < height; y++)
         {
             const row = header.height < 0 ? y : height - 1 - y;
@@ -2491,6 +2522,7 @@ export function createGdiFunctions(host){
             style: BS_DIBPATTERN,
             color: 0,
             hatch: packed,
+            free: held.release,
             pattern: {
                 width,
                 height,

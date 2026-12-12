@@ -26,6 +26,7 @@ import { graphicsWin32 } from './win32.fixture.js';
 import { testLog } from '../log/testing.fixture.js';
 import { guestOver } from '../win32/common/guest.fixture.js';
 import { withPointers } from '../memory/pointers.fixture.js';
+import { testHold } from '../cache/testing.fixture.js';
 
 const SRCCOPY = 0x00cc0020;
 const WHITENESS = 0x00ff0062;
@@ -101,7 +102,7 @@ async function assemble({ canvas = false } = {}){
         },
     }));
     const drawing = graphics.gdiDrawing();
-    const gdi = createGdiFunctions({
+    const gdi = createGdiFunctions({ hold: testHold,
         guest: guestOver(ram),
         handles: {
             open(type, object){

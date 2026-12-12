@@ -14,6 +14,7 @@ import { createGdiDrawing } from '../../graphics/gdi/context.js';
 import { surfaceForDdb, surfaceForDibSection } from '../../graphics/gdi/surface.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { testHold } from '../../cache/testing.fixture.js';
 
 /**
  * Image lists over gdi32 and the drawing engine, wired as the win32 module
@@ -49,7 +50,7 @@ function machine(wired = {}){
     const view = new DataView(bytes.buffer);
     let next = 0x10000;
     let handle = 4;
-    const gdi = createGdiFunctions({
+    const gdi = createGdiFunctions({ hold: testHold,
         guest: guestOver(bytes),
         handles: { open: ()=>(handle += 4), close: ()=>undefined },
         surfaces: {

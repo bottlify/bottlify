@@ -21,6 +21,7 @@ import { createGdiDrawing } from '../../graphics/gdi/context.js';
 import { surfaceForDdb, surfaceForDibSection } from '../../graphics/gdi/surface.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { testHold } from '../../cache/testing.fixture.js';
 
 const ILC_MASK = 0x0001;
 const ILC_COLOR = 0x0000;
@@ -63,7 +64,7 @@ function machine(pointerSize = 4){
     const released = [];
     let handle = 4;
     const guest = guestOver(bytes);
-    const gdi = createGdiFunctions({
+    const gdi = createGdiFunctions({ hold: testHold,
         guest,
         handles: { open: ()=>(handle += 4), close: ()=>undefined },
         surfaces: { allocate, free: ()=>undefined },

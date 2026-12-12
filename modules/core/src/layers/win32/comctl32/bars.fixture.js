@@ -20,6 +20,7 @@ import { createCommonControls } from './controls.js';
 import { createImageLists } from './imagelist.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { testHold } from '../../cache/testing.fixture.js';
 
 export const MSG_BUFFER = 0x13000;
 export const TEXT = 0x13100;
@@ -191,7 +192,7 @@ export function setupBars(gdiEngine){
     let refreshContext = (/** @type {number} */ hdc)=>{
         void hdc;
     };
-    const gdi = createGdiFunctions({
+    const gdi = createGdiFunctions({ hold: testHold,
         guest: memory.guest,
         windowContextCurrent: hdc=>refreshContext(hdc),
         handles,

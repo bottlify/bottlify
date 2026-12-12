@@ -26,6 +26,7 @@ import {
 import { decodePng, encodePng } from './png.fixture.js';
 import { decodeAnsi } from '../kernel32/locale.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { testHold } from '../../cache/testing.fixture.js';
 
 /**
  * These tests assemble the window manager over the real drawing engine: a
@@ -345,7 +346,7 @@ function setup({ reply = ()=>0, engine = false, desktopPicture = null } = {}){
             aveCharWidth: Math.ceil(em / 2), maxCharWidth: em };
     };
 
-    const gdi = createGdiFunctions({
+    const gdi = createGdiFunctions({ hold: testHold,
         guest: memory.guest,
         handles,
         surfaces: {

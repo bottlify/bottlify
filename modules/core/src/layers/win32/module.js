@@ -2255,6 +2255,8 @@ export function createWin32Module(){
                 }
             };
             const gdi = createGdiFunctions({
+                // What a bitmap the program has no address for keeps: the run's cache.
+                hold: (name, length)=>host.requireApi('cache').hold(name, length),
                 // A packed DIB's HGLOBAL, read where kernel32's GlobalLock puts it.
                 lockGlobal: handle=>/** @type {any} */ (libraries['KERNEL32.dll'])
                     ?.[GLOBAL_MEMORY]?.pointer(handle) || handle,

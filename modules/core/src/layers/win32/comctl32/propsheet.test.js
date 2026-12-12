@@ -30,6 +30,7 @@ import {
     IDC_HEADER_TITLE, IDC_HEADER_SUBTITLE, IDC_SUNKEN_LINEHEADER,
 } from './propsheet.js';
 import { guestOver } from '../common/guest.fixture.js';
+import { testHold } from '../../cache/testing.fixture.js';
 
 /**
  * The window manager over the real drawing engine with the common controls
@@ -315,7 +316,7 @@ function setup({ modal = false, guest = false } = {}){
         at += (bytes.length + 15) & ~15;
     }
 
-    const gdi = createGdiFunctions({
+    const gdi = createGdiFunctions({ hold: testHold,
         guest: memory.guest,
         handles,
         surfaces: { allocate, free: ()=>{} },

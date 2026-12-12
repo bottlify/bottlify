@@ -122,6 +122,8 @@ export function createGdiObjects(handles){
             }
             objects.delete(record.handle);
             handles.close(record.handle);
+            // The memory it held for its life (a bitmap's bits, held in the run's cache).
+            record.attributes?.free?.();
             return true;
         },
 

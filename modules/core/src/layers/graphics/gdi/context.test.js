@@ -30,6 +30,7 @@ import {
 } from '../ddraw/constants.js';
 import { createDirectDraw } from '../ddraw/objects.js';
 import { guestOver } from '../../win32/common/guest.fixture.js';
+import { testHold } from '../../cache/testing.fixture.js';
 
 const BACKGROUND = 0x00202020;
 const RED_COLOR = 0x000000ff;
@@ -478,6 +479,7 @@ function fakeGdiHost(){
     let next = 0x3000;
     return {
         bytes,
+        hold: testHold,
         /** @param {number} address @param {number} length */
         guest: guestOver(bytes),
         handles: fakeHandles(),
@@ -656,7 +658,7 @@ function wiredGdi(){
     const screen = createSurface({ width: WIRED_SCREEN.width, height: WIRED_SCREEN.height });
     /** @type {number[]} what was set as the last error, in order */
     const errors = [];
-    const gdi = createGdiFunctions({
+    const gdi = createGdiFunctions({ hold: testHold,
         setLastError: code=>errors.push(code),
         guest: guestOver(bytes),
         handles: fakeHandles(),

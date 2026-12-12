@@ -25,6 +25,7 @@ import { decodeAnsi } from '../kernel32/locale.js';
 import { painted, pens } from './fixtures.test.js';
 import { guestOver } from '../common/guest.fixture.js';
 import { argBytesOf } from '../../../system/signature.js';
+import { testHold } from '../../cache/testing.fixture.js';
 
 const HWND = 0x2000;
 const STRUCT = 0x30000;
@@ -259,7 +260,7 @@ function fakeDrawing(){
 /** @param {any} [graphics] @param {Record<string, any>} [more]  pointerSize the process's width */
 function setup(graphics, more = {}){
     const memory = fakeMemory(undefined, more.pointerSize ?? 4);
-    const fns = createGdiFunctions({
+    const fns = createGdiFunctions({ hold: testHold,
         ...more,
         guest: memory.guest,
         handles: fakeHandles(),
@@ -570,7 +571,7 @@ test('GetRgnBox answers a region\'s bounds, an empty one as zeros', ()=>{
 test('GetRandomRgn\'s SYSRGN is where on the screen a window\'s context draws', ()=>{
     const graphics = fakeDrawing();
     const memory = fakeMemory();
-    const gdi = createGdiFunctions({
+    const gdi = createGdiFunctions({ hold: testHold,
         guest: memory.guest,
         handles: fakeHandles(),
         surfaces: fakeSurfaces(),
@@ -1421,7 +1422,7 @@ test('the pixel-format calls on a handle that is no DC say why with the last err
     const errors = [];
     const graphics = fakeDrawing();
     const memory = fakeMemory();
-    const fns = /** @type {any} */ (createGdiFunctions({
+    const fns = /** @type {any} */ (createGdiFunctions({ hold: testHold,
         guest: memory.guest,
         handles: fakeHandles(),
         surfaces: fakeSurfaces(),
@@ -1754,7 +1755,7 @@ test('SelectClipPath has no closed path to clip to, and says so', ()=>{
     const memory = fakeMemory();
     /** @type {number[]} */
     const errors = [];
-    const { table } = createGdiFunctions({
+    const { table } = createGdiFunctions({ hold: testHold,
         guest: memory.guest,
         handles: fakeHandles(),
         surfaces: fakeSurfaces(),
@@ -1799,7 +1800,7 @@ test('the part of its window a DC may draw in holds under any clip the program s
     // of the screen still draws nothing over the window in front.
     const graphics = fakeDrawing();
     const memory = fakeMemory();
-    const gdi = createGdiFunctions({
+    const gdi = createGdiFunctions({ hold: testHold,
         guest: memory.guest,
         handles: fakeHandles(),
         surfaces: fakeSurfaces(),
