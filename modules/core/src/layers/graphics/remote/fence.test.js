@@ -427,14 +427,20 @@ test('a range is lent as it is, the pages it lies on held; pages that cannot be 
             held.push([address, length]);
             return { lend: -1 };
         } } });
-    assert.deepEqual(locker.lendWhole(0x1800, 0x10), [{ address: 0x1800, length: 0x10, slot: 7 }]);
+    /** @type {number[]} */
+    const into = [];
+    assert.equal(locker.lendWhole(0x1800, 0x10, undefined, into), 0x10);
+    assert.deepEqual(into, [0x1800, 0x10, 7], 'its address, length and slot on the array');
     assert.deepEqual(held, [[0x1000, 0x1000]], 'the one page it lies on');
-    assert.deepEqual(locker.lendWhole(0x1ff0, 0x20), [{ address: 0x1ff0, length: 0x20, slot: 8 }]);
+    assert.equal(locker.lendWhole(0x1ff0, 0x20, undefined, into), 0x20);
+    assert.deepEqual(into, [0x1800, 0x10, 7, 0x1ff0, 0x20, 8], 'put after the one before');
     assert.deepEqual(held[1], [0x1000, 0x2000], 'both pages it lies across');
     assert.deepEqual(lent, [[0x1800, 0x10], [0x1ff0, 0x20]], 'lent as it is');
-    assert.deepEqual(locker.lendWhole(0x1800, 0), [], 'nothing to lend');
+    assert.equal(locker.lendWhole(0x1800, 0, undefined, into), 0, 'nothing to lend');
     const refused = createLocker({ lender, pages: { hold: ()=>null } });
-    assert.deepEqual(refused.lendWhole(0, 1 << 20), [], 'pages that cannot be held are not lent');
+    into.length = 0;
+    assert.equal(refused.lendWhole(0, 1 << 20, undefined, into), 0);
+    assert.deepEqual(into, [], 'pages that cannot be held are not lent');
     assert.equal(lent.length, 2, 'and not lent: a lend never sent would hold the stash');
 });
 
@@ -454,22 +460,26 @@ test('a lend is read where the frame table puts its pages, and frames apart are 
             lost: ()=>{} });
         const borrower = createBorrower(lending, placed, borrowing);
         const locker = createLocker({ lender, pages: { hold: ()=>({ lend: -1 }) } });
-        const lent = locker.lendWhole(0x10000, 0x8000);
-        assert.equal(lent.length, 1, 'one frame, one lend');
+        /** @type {number[]} */
+        const lent = [];
+        locker.lendWhole(0x10000, 0x8000, undefined, lent);
+        assert.equal(lent.length, 3, 'one frame, one lend');
         /** The first bytes of a lend, read. @param {number} lend */
         const first = lend=>{
             const into = new Uint8Array(0x8000);
             assert.ok(borrower.lends.copyInto(lend, into));
             return [...into.subarray(0, 4)];
         };
-        assert.deepEqual(first(lent[0].slot), [7, 7, 7, 7], 'read where it lies');
+        assert.deepEqual(first(lent[2]), [7, 7, 7, 7], 'read where it lies');
         ram.fill(7, 0x30000, 0x40000);
         ram.fill(9, 0x20000, 0x30000);
-        const apart = locker.lendWhole(0x1c000, 0x8000);
-        assert.deepEqual(apart.map(({ address, length })=>[address, length]),
-            [[0x1c000, 0x4000], [0x20000, 0x4000]], 'a lend each frame');
-        assert.deepEqual(first(apart[0].slot), [7, 7, 7, 7]);
-        assert.deepEqual(first(apart[1].slot), [9, 9, 9, 9]);
+        /** @type {number[]} */
+        const apart = [];
+        locker.lendWhole(0x1c000, 0x8000, undefined, apart);
+        assert.deepEqual([apart[0], apart[1], apart[3], apart[4]],
+            [0x1c000, 0x4000, 0x20000, 0x4000], 'a lend each frame');
+        assert.deepEqual(first(apart[2]), [7, 7, 7, 7]);
+        assert.deepEqual(first(apart[5]), [9, 9, 9, 9]);
     });
 
 test('a write the played side never reads for is let through after the wait, said as a loss',

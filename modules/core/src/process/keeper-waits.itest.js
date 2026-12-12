@@ -91,9 +91,11 @@ test('a write into pages a lend holds, on the keeper\'s thread, answers the work
         lost: detail=>lost.push(detail) });
     const lender = createLender({ lending: over.lending, identity: over.run.identity,
         ramAt: over.ram.byteOffset, ramBytes: over.ram.length, lost: detail=>lost.push(detail) });
-    const [lent] = createLocker({ lender, pages }).lendWhole(0x10000, 64 << 10);
-    assert.ok(lent);
-    const worker = askingWorker(run, over.lending, lent.slot, over.ram.byteOffset);
+    /** @type {number[]} */
+    const lent = [];
+    createLocker({ lender, pages }).lendWhole(0x10000, 64 << 10, undefined, lent);
+    assert.equal(lent.length, 3);
+    const worker = askingWorker(run, over.lending, lent[2], over.ram.byteOffset);
     try
     {
         await worker.ready;

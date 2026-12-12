@@ -33,16 +33,21 @@
  * @returns {Locker}
  *
  * @typedef {Object} Locker
- * @property {(address: number, length: number, kind?: string) => {
- *     address: number, length: number, slot: number }[]} lendWhole
+ * @property {(address: number, length: number, kind: string | undefined,
+ *     into: number[]) => number} lendWhole
  *     the range lent as it lies, a lend each run of frames that lie together
- *     (`Lender.pieces`), the pages each lies on held; a piece missing where it cannot
- *     be lent or held, which the caller's call is fenced for
+ *     (`Lender.pieces`), the pages each lies on held: each lend's address, length and
+ *     slot put on the caller's array, and the bytes lent answered; a piece missing
+ *     where it cannot be lent or held, which the caller's call is fenced for
  */
 export function createLocker({ lender, pages }){
     /** The runs of the range `lendWhole` lends, kept from call to call. @type {number[]} */
     const runs = [];
-    /** @param {number} address @param {number} length @param {string | undefined} kind */
+    /**
+     * The lend's slot, or -1 where it cannot be lent or held.
+     *
+     * @param {number} address @param {number} length @param {string | undefined} kind
+     */
     const lendOne = (address, length, kind)=>{
         const first = Math.floor(address / 4096) * 4096;
         const end = Math.ceil((address + length) / 4096) * 4096;
@@ -50,35 +55,34 @@ export function createLocker({ lender, pages }){
         const hold = pages.hold(first, end - first, lender.reader);
         if (hold === null)
         {
-            return null;
+            return -1;
         }
         const slot = lender.lend(address, length, kind);
-        if (slot < 0)
+        if (slot >= 0)
         {
-            return null;
+            // The hold's look at its pages is then one load until the lend is done.
+            hold.lend = slot;
         }
-        // The hold's look at its pages is then one load until the lend is done.
-        hold.lend = slot;
-        return { address, length, slot };
+        return slot;
     };
     return {
-        lendWhole(address, length, kind){
-            /** @type {{ address: number, length: number, slot: number }[]} */
-            const lent = [];
+        lendWhole(address, length, kind, into){
             if (length <= 0)
             {
-                return lent;
+                return 0;
             }
+            let bytes = 0;
             const pieces = lender.pieces(address, length, runs);
             for (let at = 0; at < pieces.length; at += 2)
             {
-                const one = lendOne(pieces[at], pieces[at + 1], kind);
-                if (one)
+                const slot = lendOne(pieces[at], pieces[at + 1], kind);
+                if (slot >= 0)
                 {
-                    lent.push(one);
+                    into.push(pieces[at], pieces[at + 1], slot);
+                    bytes += pieces[at + 1];
                 }
             }
-            return lent;
+            return bytes;
         },
     };
 }

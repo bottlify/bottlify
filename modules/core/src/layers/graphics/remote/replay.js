@@ -512,7 +512,7 @@ export function createRecording(options){
      * that cannot be fences the call (`refused`).
      *
      * @param {{ address: number, bytes: Uint8Array }[]} ranges
-     * @param {{ address: number, length: number, slot: number }[]} into
+     * @param {number[]} into  each lend's address, length and slot put on it
      * @param {string} kind  what they are, for the transport's figures
      * @returns {boolean} whether every range was lent whole
      */
@@ -521,21 +521,14 @@ export function createRecording(options){
         let whole = true;
         for (const range of ranges)
         {
-            const pieces = locker.lendWhole(range.address, range.bytes.length, kind);
-            let lent = 0;
-            for (const one of pieces)
-            {
-                into.push(one);
-                lent += one.length;
-            }
+            const lent = locker.lendWhole(range.address, range.bytes.length, kind, into);
             bytes += lent;
             if (lent < range.bytes.length)
             {
                 whole = false;
                 refused();
                 // Told to a call's played side: it reads the range in place, fenced.
-                into.push({ address: range.address, length: range.bytes.length,
-                    slot: READ_IN_PLACE });
+                into.push(range.address, range.bytes.length, READ_IN_PLACE);
             }
             // Lent or read in place before the call returns, the played side has it.
             checking()?.sent(range.address, range.bytes);
@@ -578,8 +571,8 @@ export function createRecording(options){
      * @param {number} address @param {number} length @param {string} kind
      */
     const lentAhead = (address, length, kind)=>{
-        /** @type {{ address: number, length: number, slot: number }[]} */
-        let lent = [];
+        const lent = aheadLent;
+        lent.length = 0;
         if (!lendHeld([{ address, bytes: guest.view(address, length) }], lent, kind))
         {
             // No record is open here: what was lent goes, the played side catches up,
@@ -587,7 +580,7 @@ export function createRecording(options){
             // Refused still (past the stash, pages that cannot be held), the next
             // call fences.
             writeLent(lent);
-            lent = [];
+            lent.length = 0;
             fenceDue = false;
             transport.fence();
             if (!lendHeld([{ address, bytes: guest.view(address, length) }], lent, kind))
@@ -600,23 +593,41 @@ export function createRecording(options){
         writeLent(lent);
     };
     /**
+     * The lends made outside a call and inside one, each its address, length and slot,
+     * kept from call to call: a call makes no array of them.
+     *
+     * @type {number[]}
+     */
+    const aheadLent = [];
+    /** @type {number[]} */
+    const shippedLent = [];
+    /** @type {number[]} */
+    const callLent = [];
+    /**
      * Lends made outside any call, as a record of their own.
      *
-     * @param {{ address: number, length: number, slot: number }[]} lent
+     * @param {number[]} lent  address, length and slot each
      */
     const writeLent = lent=>{
-        const ahead = lent.filter(one=>one.slot !== READ_IN_PLACE);
-        if (ahead.length === 0)
+        let count = 0;
+        for (let at = 2; at < lent.length; at += 3)
+        {
+            count += lent[at] === READ_IN_PLACE ? 0 : 1;
+        }
+        if (count === 0)
         {
             return;
         }
         writer.u8(OP.LENT);
-        writer.u32(ahead.length);
-        for (const { address, length, slot } of ahead)
+        writer.u32(count);
+        for (let at = 0; at < lent.length; at += 3)
         {
-            writer.address(address);
-            writer.u32(length);
-            writer.whole(slot);
+            if (lent[at + 2] !== READ_IN_PLACE)
+            {
+                writer.address(lent[at]);
+                writer.u32(lent[at + 1]);
+                writer.whole(lent[at + 2]);
+            }
         }
         transport.recorded();
     };
@@ -1054,8 +1065,8 @@ export function createRecording(options){
      * @param {object | null} [except]  one whose bytes the call does not read
      */
     const shipPending = (textures = null, except = null)=>{
-        /** @type {{ address: number, length: number, slot: number }[]} */
-        const lent = [];
+        const lent = shippedLent;
+        lent.length = 0;
         const owners = textures === null ? [...pending.byOwner.keys()]
             : [...pending.surfaces, ...textures];
         /** @type {[number, number | null][]} */
@@ -1716,8 +1727,8 @@ export function createRecording(options){
                 writes = null;
                 reads = null;
                 drawn = null;
-                /** @type {{ address: number, length: number, slot: number }[] | null} */
-                let lent = null;
+                const lent = callLent;
+                lent.length = 0;
                 if (readRanges)
                 {
                     /** @type {{ address: number, bytes: Uint8Array }[]} */
@@ -1727,28 +1738,27 @@ export function createRecording(options){
                         read.push({ address: readRanges[at],
                             bytes: guest.view(readRanges[at], readRanges[at + 1]) });
                     }
-                    lendHeld(read, lent ??= [], readsAs?.(name) ?? 'other');
+                    lendHeld(read, lent, readsAs?.(name) ?? 'other');
                 }
                 if (!failed)
                 {
                     if (handed)
                     {
-                        lendHeld(handed, lent ??= [], 'unlocked');
+                        lendHeld(handed, lent, 'unlocked');
                     }
                     if (drew)
                     {
-                        lendHeld(drew, lent ??= [], 'dynamic');
+                        lendHeld(drew, lent, 'dynamic');
                     }
                     if (wrote)
                     {
-                        lendHeld(wrote, lent ??= [], 'writes');
+                        lendHeld(wrote, lent, 'writes');
                     }
                 }
-                lent = lent && lent.length > 0 ? lent : null;
                 // Whatever the call did, the record is finished, so the next
                 // one starts where it should.
                 writer.u8((made ? SECTION.ALLOCS : 0) | (replies ? SECTION.REPLIES : 0)
-                    | (lent ? SECTION.LENT : 0));
+                    | (lent.length > 0 ? SECTION.LENT : 0));
                 if (made)
                 {
                     writer.u32(made.length);
@@ -1765,14 +1775,14 @@ export function createRecording(options){
                         writer.value(replies[index], refOf, 1);
                     }
                 }
-                if (lent)
+                if (lent.length > 0)
                 {
-                    writer.u32(lent.length);
-                    for (const one of lent)
+                    writer.u32(lent.length / 3);
+                    for (let at = 0; at < lent.length; at += 3)
                     {
-                        writer.address(one.address);
-                        writer.u32(one.length);
-                        writer.whole(one.slot);
+                        writer.address(lent[at]);
+                        writer.u32(lent[at + 1]);
+                        writer.whole(lent[at + 2]);
                     }
                 }
                 // Which calls the batches are made of, for a report; a batch
