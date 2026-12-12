@@ -2036,3 +2036,54 @@ test('a ready thread another suspends and resumes, suspended at every turn\'s en
         assert.ok(ran.includes('worker'), `the worker ran in 20 turns: ${ran.join(' ')}`);
         assert.ok(ran.indexOf('worker') <= 4, `within a few: ${ran.join(' ')}`);
     });
+
+// A slice that ended on a frame whose bytes this thread's own event loop brings back (an
+// image's block fetched again): the thread waits for their commit, no slice given it
+// meanwhile, and the loop driving the executor is handed that commit to wait on.
+test('a thread whose slice ended on a frame not back waits for its commit, given no slice'
+    + ' meanwhile', async()=>{
+    /** @type {(come: boolean) => void} */
+    let commit = ()=>{};
+    /** @type {Promise<boolean> | null} */
+    let coming = null;
+    /** @type {string[]} */
+    const ran = [];
+    let at = 0;
+    const cpu = { ...fakeCpu(), eip: ()=>at,
+        runSlice: ()=>{
+            ran.push(at === 0x1000 ? 'main' : 'worker');
+            if (at === 0x1000 && ran.filter(name=>name === 'main').length === 1)
+            {
+                coming = new Promise(resolve=>{
+                    commit = resolve;
+                });
+            }
+            return 100;
+        },
+        frameComing: ()=>{
+            const awaited = coming;
+            coming = null;
+            return awaited;
+        },
+        captureContext: ()=>({ eip: at }),
+        restoreContext: (/** @type {any} */ context)=>{
+            at = context.eip;
+        } };
+    const sched = createScheduler({ cpu, switcher: createSwitcher({ cpu }), quantum: 1000 });
+    const main = sched.create({ entry: 0x1000, stackTop: 0x2000, tebAddress: 0, name: 'main' });
+    sched.create({ entry: 0x3000, stackTop: 0x4000, tebAddress: 0, name: 'worker' });
+    assert.equal(sched.framesComing(), null, 'none waits yet');
+    sched.runOnce();
+    assert.equal(main.state, ThreadState.BLOCKED, 'parked on the commit');
+    const comes = sched.framesComing() ?? assert.fail('the loop is handed the commit');
+    sched.runOnce();
+    sched.runOnce();
+    assert.deepEqual(ran, ['main', 'worker', 'worker'], 'no slice of its own meanwhile');
+    commit(true);
+    await comes;
+    assert.equal(main.state, ThreadState.READY, 'ready once it came');
+    assert.equal(sched.framesComing(), null);
+    sched.runOnce();
+    sched.runOnce();
+    assert.ok(ran.slice(3).includes('main'), 'and it runs again');
+});

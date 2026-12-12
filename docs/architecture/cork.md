@@ -36,9 +36,10 @@ again; one that cannot come back is a `loss` and the program's page fault). A ra
 by a source instead (`source`, Cellar's `FrameSource`): a frame of it is filled the first time it
 is touched, a clean one let go of with nothing written and filled again, one the host writes or
 the program makes writable (`own`) kept as the program's from then on; a fill whose bytes are not
-there yet answers `later`, and the access waits for them once outside the slice; still not there,
-the slice ends and the access is made again at the thread's next (what it waits for may come only
-through this thread's event loop, a block fetched again where the run's keeper is). Made again, it
+there yet answers `later`, and the access waits for them outside the slice where another thread
+brings them; where they come only through this thread's event loop (a block fetched again where the
+run's keeper is), the slice ends and the thread parks in the scheduler until they commit
+(`frameComing`), the access then made again. Made again, it
 is the whole instruction from its start: a fault on any tier leaves every register as the instruction
 found it (a push stores before its stack pointer moves). An
 image of a bundle file is mapped so (`mapFile`): its layout as plain data and where its blocks lie
@@ -46,7 +47,8 @@ in the run's cache go into the process's own range, which every executor reads b
 each fills a frame of the image itself, reading the blocks where they lie; the blocks are fetched
 before the image is mapped, and one the run's cache let go of since is fetched again when a fill
 finds it gone (`cache.bring`, decisions.md A297): another executor waits for it by name (Cellar's
-`reader.waitFor`, `waitForBodies`), the process's own makes the access again at its next slice.
+`reader.waitFor`, `waitForBodies`), the process's own parks the thread on its commit
+(`waitForAsync`).
 A process gone ends
 its space, giving back its pages and its range to the account and to the machine's memory. Otherwise (`cpu.space:
 false`, a large-address-aware program in a bottle past 2 GiB) the memory holds only the RAM the program has been

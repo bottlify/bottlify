@@ -2047,7 +2047,42 @@ export function createScheduler(options){
         // thread's own call, and once it comes the thread goes on (`pick`).
         next.hostContinues = next.awaitingHost === true && !next.answeredElsewhere;
         next.answeredElsewhere = false;
+        // A slice that ended on a frame whose bytes this thread's event loop brings: the
+        // thread waits for their commit, not a slice per look.
+        const frame = cpu.frameComing?.() ?? null;
+        if (frame !== null)
+        {
+            parkOnFrame(next, frame);
+        }
         return { ran: next, instructions, switched };
+    };
+
+    /** Threads parked on a frame's commit (`parkOnFrame`). */
+    let framesAwaited = 0;
+    /**
+     * Settled when a parked frame's commit comes, for the loop driving this executor
+     * to wait on where nothing else can run (`framesComing`).
+     *
+     * @type {{ promise: Promise<void>, settle: () => void } | null}
+     */
+    let frameArrived = null;
+    /**
+     * Blocks `thread` until `commit` settles, then wakes it to make its access again: an
+     * answer of false (the wait's time ran out) or a refusal is looked at by that access.
+     *
+     * @param {any} thread @param {Promise<boolean>} commit
+     */
+    const parkOnFrame = (thread, commit)=>{
+        api.block(thread, 'a frame of its memory brought back');
+        framesAwaited++;
+        const come = ()=>{
+            framesAwaited--;
+            api.wake(thread);
+            const arrived = frameArrived;
+            frameArrived = null;
+            arrived?.settle();
+        };
+        commit.then(come, come);
     };
 
     /** A thread's `coupled` share as it stands now. @param {any} thread */
@@ -2957,6 +2992,30 @@ export function createScheduler(options){
 
         /** Whether any thread is waiting on a time rather than on another thread. */
         nextDeadline: ()=>soonest(),
+
+        /**
+         * Settled when a thread parked on a frame's commit (`parkOnFrame`) may run
+         * again; null where none is parked. What the driving loop waits on where no
+         * thread can run and one waits for its memory.
+         *
+         * @returns {Promise<void> | null}
+         */
+        framesComing: ()=>{
+            if (framesAwaited === 0)
+            {
+                return null;
+            }
+            if (frameArrived === null)
+            {
+                /** @type {() => void} */
+                let settle = ()=>{};
+                const promise = new Promise(resolve=>{
+                    settle = ()=>resolve(undefined);
+                });
+                frameArrived = { promise, settle };
+            }
+            return frameArrived.promise;
+        },
 
         /**
          * What the soonest deadline belongs to: the blocked thread's wait, or

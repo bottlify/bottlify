@@ -886,6 +886,14 @@ export function createKernelModule(){
                  */
                 nextDeadline: ()=>live() ? state.scheduler.nextDeadline() : null,
 
+                /**
+                 * Settled when a thread waiting for a frame of its memory to come back
+                 * (an image's block fetched again on this thread) may run again; null
+                 * where none waits. The third state beside the two above: nothing can
+                 * run until this thread's event loop brings what a thread waits for.
+                 */
+                framesComing: ()=>live() ? state.scheduler.framesComing() : null,
+
                 /** What the soonest deadline is a wait on, or null. */
                 nextDeadlineOn: ()=>live() ? state.scheduler.nextDeadlineOn() : null,
 

@@ -16,12 +16,11 @@ const PAGE = 0x1000;
 
 /**
  * A file read by offset: `read` fills `into` with its bytes at `offset`, zeros past its
- * end, and answers false where they are not here yet (a block of a bundle on its way);
- * `wait`, where there is one, waits a bounded time for what a read answered false for
- * and answers whether there was any.
+ * end, false where they are not here yet (a bundle's block on its way); `wait` and
+ * `arrival` wait for those bytes as the cpu layer's `RangeSource` says.
  *
  * @typedef {{ length: number, read: (offset: number, into: Uint8Array) => boolean,
- *     wait?: () => boolean }} FileReader
+ *     wait?: () => boolean, arrival?: () => true | Promise<boolean> | null }} FileReader
  */
 
 /**
@@ -216,6 +215,7 @@ export function laidSource(file, layout){
         /** @param {number} frame */
         writable: frame=>writable.has(frame),
         wait: ()=>file.wait?.() === true,
+        arrival: ()=>file.arrival?.() ?? null,
     };
 }
 
@@ -316,15 +316,23 @@ export function readMapped(words, at){
     };
 }
 
-/** How long a thread waits for a body fetched again elsewhere before its next slice. */
+/** How long a thread waits for a body fetched again before it looks again. */
 const BODY_WAIT_MS = 5000;
+
+/**
+ * A space of the run's cache as a file's bodies are read from it (the cache layer's
+ * `CacheSpace`).
+ *
+ * @typedef {{ with: <T>(key: string, read: (body: Uint8Array) => T,
+ *     options?: { wait?: boolean }) => T | undefined,
+ *     waitFor?: (key: string, timeoutMs: number) => boolean,
+ *     waitForAsync?: (key: string, timeoutMs: number) => Promise<boolean> }} BodiesReader
+ */
 
 /**
  * A file read where it lies in the run's cache (`BodiesPlace`), on any thread: a body
  * missing is asked back (`warm`), and waited for by name where another thread fetches it.
- * @param {{ with: <T>(key: string, read: (body: Uint8Array) => T,
- *     options?: { wait?: boolean }) => T | undefined,
- *     waitFor?: (key: string, timeoutMs: number) => boolean }} reader  the place's space
+ * @param {BodiesReader} reader  the place's space
  * @param {BodiesPlace} place @param {(name: string) => boolean} [warm]
  * @param {boolean} [waits]  whether the body comes through another thread
  * @returns {FileReader}
@@ -369,6 +377,18 @@ export function bodiesFile(reader, place, warm, waits = false){
                 return false;
             }
             return warm(name) || (waits && reader.waitFor?.(name, BODY_WAIT_MS) === true);
+        },
+        // Where the body comes through this thread's own event loop: true where it is
+        // here now, else a promise of its commit to park the access's thread on; null where
+        // it is waited for here (`wait`) or nothing is missing.
+        arrival(){
+            const name = missing;
+            if (waits || name === null || warm === undefined || reader.waitForAsync === undefined)
+            {
+                return null;
+            }
+            missing = null;
+            return warm(name) ? true : reader.waitForAsync(name, BODY_WAIT_MS);
         },
     };
 }

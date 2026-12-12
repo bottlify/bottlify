@@ -585,14 +585,25 @@ export function processController(deps){
                         // exit, an object it sets -- is its to answer; or a
                         // thread waits inside a call, on what whoever sets
                         // its object answers.
+                        // A thread may wait too for a frame of its memory that this
+                        // thread's event loop brings back (`framesComing`).
+                        const coming = kernel.framesComing?.() ?? null;
                         if (options.othersRunning?.() || nested)
                         {
                             journal.begin('idle-host-wait', journal.PhaseKind.HOST);
                             await pacing.wait({
-                                timer: true, sleep: true, deadlineMs: null, wakes: [],
+                                timer: true, sleep: true, deadlineMs: null,
+                                wakes: coming === null ? [] : [coming],
                             });
                             journal.note(nested ? 'idle-host-wait inside a call'
                                 : 'idle-host-wait other process', journal.end('idle-host-wait'));
+                            continue;
+                        }
+                        if (coming !== null)
+                        {
+                            journal.begin('idle-frame', journal.PhaseKind.HOST);
+                            await coming;
+                            journal.end('idle-frame');
                             continue;
                         }
                         // Either everything finished without the program exiting,

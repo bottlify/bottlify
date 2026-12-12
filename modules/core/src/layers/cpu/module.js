@@ -1798,6 +1798,16 @@ export function createCpuModule(){
                 },
 
                 /**
+                 * What the slice just ended waits for, taken once: the commit of the bytes
+                 * of a frame of the program's memory its access found not here, which come
+                 * through this thread's event loop (an image's block fetched again). The
+                 * scheduler parks the thread on it; null where the slice waits for nothing.
+                 *
+                 * @returns {Promise<boolean> | null}
+                 */
+                frameComing: ()=>state.host?.frameComing?.() ?? null,
+
+                /**
                  * The guest's clock, for the time-stamp counter: `rdtsc` then
                  * counts the time QueryPerformanceCounter reads. Each move is
                  * published for the process's other executors, whose counter is

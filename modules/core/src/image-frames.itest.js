@@ -62,6 +62,25 @@ function blocksOf(file, cold = new Set()){
             cold.delete(key);
             return true;
         },
+        /**
+         * The same on the event loop (`waitForAsync`): settled as `commit` makes the body.
+         *
+         * @param {string} key @returns {Promise<boolean>}
+         */
+        waitForAsync: key=>(cold.has(key) ? new Promise(resolve=>{
+            commits.set(key, [...commits.get(key) ?? [], resolve]);
+        }) : Promise.resolve(true)),
+    };
+    /** The waits for each body on the event loop. @type {Map<string, ((here: boolean) => void)[]>} */
+    const commits = new Map();
+    /** Another thread's commit of a body: here now, its waits settled. @param {string} key */
+    const commit = key=>{
+        cold.delete(key);
+        for (const settle of commits.get(key) ?? [])
+        {
+            settle(true);
+        }
+        commits.delete(key);
     };
     /** @type {string[]} */
     const waited = [];
@@ -72,7 +91,7 @@ function blocksOf(file, cold = new Set()){
         warmed.push(key);
         return cold.delete(key);
     };
-    return { reads, cacheSpace: ()=>space, warm, warmed, waited };
+    return { reads, cacheSpace: ()=>space, warm, warmed, waited, commit };
 }
 
 /** @param {Record<string, any>} config */
@@ -225,13 +244,14 @@ test('an image whose blocks left the run\'s cache is read on another executor on
 
 // A block of the image no longer in the run's cache comes back only through the process's
 // own event loop (a bundle's block fetched again there, `cache.bring`): the program's
-// access on the process's executor asks for it, ends its slice, and reads the frame at a
-// later one, the thread never held in a wait nothing on it can end. At both widths.
+// access on the process's executor asks for it once, ends its slice and hands its thread
+// the block's commit to park on (`frameComing`), never held in a wait nothing on it can
+// end, nor given a slice per look. At both widths.
 for (const seed of [2, 3])
 {
     const { name, file } = syntheticImage(seed);
     test(`an image whose blocks left the run's cache is read by the program on the process's`
-        + ` executor once they are fetched again, its thread not held meanwhile: ${name}`,
+        + ` executor once they are fetched again, its thread parked on their commit: ${name}`,
     async()=>{
         const image = parsePe(file, { wide: true });
         const long = image.bits === 64;
@@ -242,19 +262,13 @@ for (const seed of [2, 3])
         /** @type {Set<string>} */
         const gone = new Set(Array.from({ length: Math.ceil(file.length / BLOCK) },
             (_, block)=>`f/${block}`));
-        const { cacheSpace } = blocksOf(file, gone);
-        // Asked with no turn of the event loop between: past a bound the block is handed
-        // over at once, so a thread held in the wait ends, and says it was.
-        let askedInTurn = 0;
-        let held = false;
+        const { cacheSpace, commit } = blocksOf(file, gone);
+        /** @type {string[]} */
+        const asked = [];
         /** @param {string} _space @param {string} key */
         const warmBody = (_space, key)=>{
-            if (++askedInTurn > 20)
-            {
-                held = true;
-                return gone.delete(key);
-            }
-            setImmediate(()=>gone.delete(key));
+            asked.push(key);
+            setImmediate(()=>commit(key));
             return false;
         };
         const first = host({ run, cacheSpace, warmBody,
@@ -274,16 +288,25 @@ for (const seed of [2, 3])
         {
             first.writeReg32('eip', 0x20000);
         }
-        for (let turns = 0; turns < 200 && !first.halted(); turns++)
+        let slices = 0;
+        let parked = 0;
+        while (slices < 200 && !first.halted())
         {
             first.runSlice(1000);
-            await new Promise(resolve=>setImmediate(resolve));
-            askedInTurn = 0;
+            slices++;
+            const coming = first.frameComing();
+            if (coming !== null)
+            {
+                parked++;
+                assert.equal(await coming, true, 'parked until the block was committed');
+            }
         }
-        assert.equal(held, false, 'the thread was never held waiting for its event loop');
         assert.equal(first.fault(), null, 'no fault reached the program');
         assert.equal(first.halted(), true, 'it went on to its end');
         assert.equal(first.readReg32('eax'), new DataView(whole.buffer, whole.byteOffset)
             .getUint32(0x40, true), 'having read the image as it is laid out');
+        assert.ok(parked > 0, 'its thread parked');
+        assert.equal(slices, parked + 1, 'a slice for each block it waited for, no more');
+        assert.deepEqual(asked, [...new Set(asked)], 'each block asked for once');
     });
 }

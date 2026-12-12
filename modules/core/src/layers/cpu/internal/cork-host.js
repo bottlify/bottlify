@@ -172,12 +172,14 @@ const IMAGE_SLOT_BYTES = 2048;
 const IMAGES_BYTES = 64 + IMAGE_SLOTS * IMAGE_SLOT_BYTES;
 
 /**
- * What a range of a space's frames is made from (Cellar's `FrameSource`), and `wait`:
- * where a fill answered 'later', waits a bounded time for the bytes it wanted, outside
- * the thread's section, and answers whether there were any to wait for.
+ * What a range of a space's frames is made from (Cellar's `FrameSource`). Where a fill
+ * answered 'later', `wait` waits a bounded time for the bytes, outside the thread's
+ * section; `arrival` answers a promise of their commit where this thread's event loop
+ * brings them (true: here now; null: `wait` waits for them).
  *
  * @typedef {import('@bottlify/cellar').FrameSource
- *     & { wait?: (frame: number) => boolean }} RangeSource
+ *     & { wait?: (frame: number) => boolean,
+ *         arrival?: () => true | Promise<boolean> | null }} RangeSource
  */
 
 /** @typedef {import('../../../system/laid-image.js').MappedFile} MappedFile */
@@ -357,16 +359,17 @@ export const reaching = (memory, end)=>{
  *     none: no frame of this thread's goes out or comes back
  * @property {((name: string) => { with: <T>(key: string, read: (body: Uint8Array) => T,
  *     options?: { wait?: boolean }) => T | undefined,
- *     waitFor?: (key: string, timeoutMs: number) => boolean }) | null} [cacheSpace]  A space
- *     of the run's cache by its name, read in place: where an image mapped from a file is
- *     read (`mapFile`)
+ *     waitFor?: (key: string, timeoutMs: number) => boolean,
+ *     waitForAsync?: (key: string, timeoutMs: number) => Promise<boolean> }) | null}
+ *     [cacheSpace]  A space of the run's cache by its name, read in place: where an image
+ *     mapped from a file is read (`mapFile`)
  * @property {(space: string, key: string) => boolean} [warmBody]  A body of a space an
  *     image's frame is filled from, brought back by the thread that can (an executor's,
  *     across its link to the process): true where it is here now; false where it was
- *     asked for and comes later, for the access's next slice
+ *     asked for and comes later, its access's thread parked on it (`frameComing`)
  * @property {boolean} [waitForBodies]  Whether a body `warmBody` asked for comes through
  *     another thread (an executor's, the process fetching it), so a fill waits for it by
- *     name here rather than at the thread's next slice
+ *     name here rather than park its thread
  * @property {(detail: string) => void} [onLoss]  Says what the guest lost (a frame that
  *     could not come back); without it the loss throws
  * @property {'length' | 'given'} [guestCharge]  How the guest's memory is counted
@@ -1221,18 +1224,31 @@ export function createCorkHost(config){
     };
     /**
      * Whether the guest access that faulted last found its frame not back yet and waits
-     * for it at its thread's next slice (`faultIn`), not here.
+     * for it outside its slice (`faultIn`), not here.
      */
     let frameLater = false;
     /**
+     * The commit the thread that faulted last parks on (`frameComing`): its frame's bytes
+     * come through this thread's event loop, which a wait here would hold.
+     *
+     * @type {Promise<boolean> | null}
+     */
+    let coming = null;
+    /**
      * Brings frame `frame` back where it is paged out or trimmed: true once mapped, false
      * for the access's fault; `failed` is a loss. `later` is waited for outside the section
-     * and asked again - by a guest access (`slice`) once, then left to its thread's next
-     * slice (`frameLater`): it may come only through this thread's event loop.
+     * and asked again - by a guest access (`slice`) whose bytes come only through this
+     * thread's event loop, not waited for here: the slice ends (`frameLater`) and its
+     * thread parks on their commit (`frameComing`), or looks again at its next slice.
      *
      * @param {number} frame @param {boolean} [slice]
      */
     const faultIn = (frame, slice = false)=>{
+        if (slice && frameLater)
+        {
+            // The access already waits for its frame outside this slice.
+            return false;
+        }
         const opened = /** @type {NonNullable<typeof frames>} */ (frames);
         syncImages();
         for (let waited = false; ; waited = true)
@@ -1251,13 +1267,22 @@ export function createCorkHost(config){
                 }
                 return false;
             }
-            if (slice && waited)
+            const source = sourceAt(frame);
+            if (slice)
             {
-                frameLater = true;
-                return false;
+                const arrival = source?.arrival?.() ?? null;
+                if (arrival === true && !waited)
+                {
+                    continue;
+                }
+                if (arrival !== null || waited)
+                {
+                    coming = arrival === true ? null : arrival;
+                    frameLater = true;
+                    return false;
+                }
             }
             // A source's bytes on their way are waited for where they come; else room.
-            const source = sourceAt(frame);
             /** @type {NonNullable<typeof section>} */ (section).outside(()=>{
                 opened.settle();
                 if (source?.wait?.(frame) !== true)
@@ -2914,8 +2939,7 @@ export function createCorkHost(config){
         }
         if (frames !== null && (ramWords[entryWord(frameOf(address))] & FRAME_AWAY) !== 0)
         {
-            // The interpreter's own look at the frame left it to the next slice already.
-            return !frameLater && faultIn(frameOf(address), true);
+            return faultIn(frameOf(address), true);
         }
         // A hold waited out is an access to make again, whatever the flags say by now:
         // another thread may have held the page again since (the next draw's lend), and
@@ -2964,7 +2988,7 @@ export function createCorkHost(config){
                         return retired;
                     }
                     // Its frame not back yet: the slice ends here and the access is made
-                    // again at the thread's next, the turns between let what it waits for come.
+                    // again once what it waits for came (`frameComing`).
                     if (frameLater)
                     {
                         frameLater = false;
@@ -3047,6 +3071,7 @@ export function createCorkHost(config){
         // The memory may have grown on another executor since the last slice.
         fitRam();
         stopped = false;
+        coming = null;
         feedDue = false;
         // A slice is the clock's tick: `hlt` holds a processor until its next
         // interrupt, and this host has no timer, so being asked to run is the
@@ -3238,7 +3263,8 @@ export function createCorkHost(config){
             jumpedIn = false;
             remaining -= stepped;
             ran += stepped;
-            if (stepped === 0 && eip() === at)
+            // A slice stopped (an access waiting for its frame) is not forced on.
+            if (stepped === 0 && eip() === at && !stopped)
             {
                 // A budget of zero, or a first instruction that retired
                 // nothing: force one instruction rather than spinning on it.
@@ -3429,6 +3455,18 @@ export function createCorkHost(config){
         /** The slices the word interrupted. */
         interrupts: ()=>interrupts,
         runSlice,
+        /**
+         * What the slice just ended waits for: the commit of the bytes of a frame its
+         * access found not back (`faultIn`), which come through this thread's event loop.
+         * The thread parks on it rather than look again each slice; taken once.
+         *
+         * @returns {Promise<boolean> | null}
+         */
+        frameComing(){
+            const awaited = coming;
+            coming = null;
+            return awaited;
+        },
 
         /** One byte of guest memory, for the runtime's decoder. @param {number} at */
         readByte: at=>{
