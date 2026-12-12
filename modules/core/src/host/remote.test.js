@@ -335,7 +335,7 @@ function openTestKeeper(){
     const channel = new MessageChannel();
     /** @type {any[]} */
     const sent = [];
-    const serving = serveKeeper(/** @type {any} */ (channel.port2), { intervalMs: 5 });
+    const serving = serveKeeper(/** @type {any} */ (channel.port2));
     const port = {
         /** @param {any} message @param {any[]} [handOver] */
         postMessage(message, handOver){

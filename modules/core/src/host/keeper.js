@@ -16,13 +16,13 @@
  * memory on the engine's own thread. This is that reader moved to a worker of
  * its own, so neither of those threads pays for logging at all.
  *
- * The keeper is handed a block (`attach`), polls it on its own clock, and
+ * The keeper is handed a block (`attach`), follows it as records arrive, and
  * answers requests from what it kept; when the machine is rebuilt on a child's
  * image it is simply handed the next block and goes on. Its history is its
  * own ring, so a `drain` cursor taken before a replacement resolves in the
  * records the keeper already holds. A `recent` or `drain` read polls the
- * current block first, so a tail written since the last tick -- the lines a
- * crash popup is built from -- is answered without waiting for the clock.
+ * current block first, so a tail written since the last look -- the lines a
+ * crash popup is built from -- is answered at once.
  *
  * It is deliberately not a transport for the writer: a record never crosses as
  * a message on the way in. `attach` hands over memory, and the keeper reads it
@@ -35,13 +35,16 @@ import { openLink } from '@bottlify/cellar';
 import { createLogReader } from '../layers/log/reader.js';
 import { linkable } from './page-link.js';
 
-/** How often the keeper reads what the engine has written since its last look. */
-export const MIRROR_MS = 200;
+/**
+ * How long one wait for the next record lasts before the keeper looks whether it was
+ * closed or handed another block: a wake, not a clock it reads by.
+ */
+const FOLLOW_BOUND_MS = 1000;
 /** How many records one look may carry. */
 export const MIRROR_LIMIT = 4000;
 /** How many records the keeper holds when nobody named a capacity. */
 export const MIRROR_CAPACITY = 4096;
-/** Most rounds one poll may take before it yields to the timer again. */
+/** Most rounds one poll may take before it waits again. */
 const POLL_ROUNDS = 16;
 
 /**
@@ -53,17 +56,17 @@ const POLL_ROUNDS = 16;
 /**
  * @typedef {Object} KeeperOptions
  * @property {number} [capacity]   Records of history kept.
- * @property {number} [intervalMs] The poll clock; `MIRROR_MS` by default. `0`
- *     runs no timer: a `keeper.poll` call on the link polls once and answers
- *     when it is done, which a test drives so it never races a clock.
+ * @property {boolean} [follow]  Whether the keeper reads the block as each record
+ *     arrives (Cellar's wait on the journal); true by default. False reads only when
+ *     a `keeper.poll` call on the link or a read asks, which a test drives.
  * @property {number} [limit]      Records one round may carry.
  */
 
 /**
  * Serves the keeper over a port, which hands it each block (`attach`) and the
  * run's link its reads come on: a worker's global scope, a `MessagePort`, or
- * anything shaped like either. With a timer it polls itself; with
- * `intervalMs: 0` it polls only when a `poll` call or a read asks it to.
+ * anything shaped like either. It follows the block as records arrive; with
+ * `follow: false` it reads only when a `poll` call or a read asks it to.
  *
  * @param {KeeperPort} port
  * @param {KeeperOptions} [options]
@@ -71,7 +74,7 @@ const POLL_ROUNDS = 16;
  */
 export function serveKeeper(port, options = {}){
     const capacity = Math.max(1, Math.floor(options.capacity ?? MIRROR_CAPACITY));
-    const intervalMs = options.intervalMs ?? MIRROR_MS;
+    const following = options.follow ?? true;
     const limit = options.limit ?? MIRROR_LIMIT;
 
     /** The reader over the current block, or null before one is attached. */
@@ -88,14 +91,23 @@ export function serveKeeper(port, options = {}){
      *
      * @type {import('../layers/log/internal/journal.js').FormattedRecord[]}
      */
-    let history = [];
+    const history = [];
 
-    /** @param {import('../layers/log/internal/journal.js').FormattedRecord[]} records */
+    /**
+     * Kept in place, the oldest moved out: a look per record that arrives made a new
+     * array twice.
+     *
+     * @param {import('../layers/log/internal/journal.js').FormattedRecord[]} records
+     */
     const append = records=>{
-        history = history.concat(records);
+        for (const record of records)
+        {
+            history.push(record);
+        }
         if (history.length > capacity)
         {
-            history = history.slice(history.length - capacity);
+            history.copyWithin(0, history.length - capacity);
+            history.length = capacity;
         }
     };
 
@@ -230,6 +242,8 @@ export function serveKeeper(port, options = {}){
                 const base = reader.base?.() ?? 0;
                 cursor = Math.max(cursor, base, Number(message.sequenceBase ?? 0));
                 poll();
+                attached?.();
+                attached = null;
                 return;
             }
             default:
@@ -262,14 +276,37 @@ export function serveKeeper(port, options = {}){
         receive(data);
     };
 
-    const timer = intervalMs > 0 ? setInterval(poll, intervalMs) : null;
+    const state = { closed: false };
+    /** @type {(() => void) | null} what the follow waits on before a block is handed */
+    let attached = null;
+    /** Reads the block as each record arrives, until the keeper closes. */
+    const follow = async()=>{
+        while (!state.closed)
+        {
+            if (reader === null)
+            {
+                await new Promise(resolve=>void (attached = resolve));
+                continue;
+            }
+            await reader.arrival(cursor, FOLLOW_BOUND_MS);
+            if (!state.closed)
+            {
+                poll();
+            }
+        }
+    };
+    if (following)
+    {
+        follow().catch(e=>{
+            // The reader's wait failed: said where the keeper's thread says things.
+            console.error(`log keeper: following the journal failed: ${String(e?.stack ?? e)}`);
+        });
+    }
 
     return {
         close(){
-            if (timer !== null)
-            {
-                clearInterval(timer);
-            }
+            state.closed = true;
+            attached?.();
             port.onmessage = null;
             link?.close();
         },

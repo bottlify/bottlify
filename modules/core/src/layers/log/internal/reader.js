@@ -259,6 +259,14 @@ export function createLogReader({ memory }){
          */
         base: ()=>cursor.base(),
 
+        /**
+         * Settles once record `sequence` is written (true), or after `timeoutMs`
+         * (false): what a reader that follows the journal waits on, in place of a clock.
+         *
+         * @param {number} sequence @param {number} timeoutMs @returns {Promise<boolean>}
+         */
+        arrival: (sequence, timeoutMs)=>cursor.arrival(sequence, timeoutMs),
+
         /** @param {number} [count] */
         recent(count = 100){
             const written = cursor.written();

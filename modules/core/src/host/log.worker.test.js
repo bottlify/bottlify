@@ -85,7 +85,7 @@ function openKeeper(options = {}){
 test('the keeper answers reads on the run\'s link, and a failed one with its failure', async t=>{
     // No timer: every poll below is the test's own, so nothing here races a
     // clock under load.
-    const keeper = openKeeper({ intervalMs: 0, capacity: 64 });
+    const keeper = openKeeper({ follow: false, capacity: 64 });
     t.after(()=>keeper.stop());
 
     const journal = createJournal({ now: ()=>0, capacity: 64 });
@@ -109,7 +109,7 @@ test('the keeper answers reads on the run\'s link, and a failed one with its fai
 });
 
 test('a read catches the current block up, so a tail since the last poll is not missed', async t=>{
-    const keeper = openKeeper({ intervalMs: 0, capacity: 64 });
+    const keeper = openKeeper({ follow: false, capacity: 64 });
     t.after(()=>keeper.stop());
 
     // The block's own ring is larger than the keeper's mirror, as an engine sized
@@ -145,7 +145,7 @@ test('a read catches the current block up, so a tail since the last poll is not 
 });
 
 test('a second block attached continues the first, and a cursor from it resolves', async t=>{
-    const keeper = openKeeper({ intervalMs: 0, capacity: 64 });
+    const keeper = openKeeper({ follow: false, capacity: 64 });
     t.after(()=>keeper.stop());
 
     const first = createJournal({ now: ()=>0, capacity: 64 });
@@ -182,7 +182,7 @@ test('a live view is answered by the keeper from what the layers published', asy
     // What the overlay follows: published by each layer where it keeps the
     // figure, the frame's samplers run once, and read back on the keeper's
     // thread -- the engine's side is asked nothing.
-    const keeper = openKeeper({ intervalMs: 0 });
+    const keeper = openKeeper({ follow: false });
     t.after(()=>keeper.stop());
     const logModule = createLogModule();
     let time = 0;
@@ -255,4 +255,40 @@ test('a live view is answered by the keeper from what the layers published', asy
     const second = await keeper.ask('live');
     assert.deepEqual(second.graphics.device, { draws: 300, gpuFrames: 10, gpuMs: 42 });
     assert.deepEqual(second.graphics.lastFrame, device.last);
+});
+
+test('the keeper follows the journal as records arrive, with no clock: it drains a ring'
+    + ' before the writer laps it', async t=>{
+    // On this thread, so a turn of the event loop is what the doorbell's wake takes.
+    const { serveKeeper } = await import('./keeper.js');
+    /** @type {any} */
+    const port = { postMessage: ()=>{}, onmessage: null };
+    const serving = serveKeeper(port, { capacity: 64 });
+    const memory = createLinkMemory();
+    const link = openLink(memory.a, {});
+    link.serve().catch(()=>{});
+    t.after(()=>{
+        serving.close();
+        link.close();
+    });
+    const journal = createJournal({ now: ()=>0, capacity: 16 });
+    port.onmessage({ data: { type: 'attach', memory: { journal: journal.memory() },
+        sequenceBase: 0, link: memory.b } });
+    // Bursts of most of the ring, a few turns of the event loop apart: far less than
+    // any clock's tick, enough for a reader the journal's doorbell wakes.
+    for (let burst = 0; burst < 8; burst++)
+    {
+        for (let line = 0; line < 12; line++)
+        {
+            journal.write(Level.INFO, 'boot', `b${burst}-${line}`);
+        }
+        for (let turn = 0; turn < 20; turn++)
+        {
+            await new Promise(resolve=>setImmediate(resolve));
+        }
+    }
+    // A read polls last: what the keeper had not followed is lapped by now.
+    const drained = await link.call('keeper', 'request', ['drain', [0, 200]]);
+    assert.equal(await link.call('keeper', 'request', ['lost', []]), 0, 'nothing lapped');
+    assert.equal(drained.records.length, 64, 'its history full of what it followed');
 });

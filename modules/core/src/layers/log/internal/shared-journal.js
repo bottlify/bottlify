@@ -410,6 +410,14 @@ export function createJournalCursor(memory){
         /** Records ever written; the sequence the next one gets. */
         written: ()=>journal.written(),
 
+        /**
+         * Settles once record `sequence` is committed (true), or after `timeoutMs`
+         * (false): Cellar's wait on the journal's doorbell, on the event loop.
+         *
+         * @param {number} sequence @param {number} timeoutMs @returns {Promise<boolean>}
+         */
+        arrival: (sequence, timeoutMs)=>journal.waitForAsync(sequence, timeoutMs),
+
         /** The oldest sequence the journal still holds. */
         oldest: ()=>journal.oldest(),
 
