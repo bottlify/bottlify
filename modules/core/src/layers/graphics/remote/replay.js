@@ -514,14 +514,15 @@ export function createRecording(options){
      * @param {{ address: number, bytes: Uint8Array }[]} ranges
      * @param {number[]} into  each lend's address, length and slot put on it
      * @param {string} kind  what they are, for the transport's figures
+     * @param {boolean} [ahead]  lent ahead of the call that reads them (`Lender.lend`)
      * @returns {boolean} whether every range was lent whole
      */
-    const lendHeld = (ranges, into, kind)=>{
+    const lendHeld = (ranges, into, kind, ahead = false)=>{
         let bytes = 0;
         let whole = true;
         for (const range of ranges)
         {
-            const lent = locker.lendWhole(range.address, range.bytes.length, kind, into);
+            const lent = locker.lendWhole(range.address, range.bytes.length, kind, into, ahead);
             bytes += lent;
             if (lent < range.bytes.length)
             {
@@ -573,7 +574,7 @@ export function createRecording(options){
     const lentAhead = (address, length, kind)=>{
         const lent = aheadLent;
         lent.length = 0;
-        if (!lendHeld([{ address, bytes: guest.view(address, length) }], lent, kind))
+        if (!lendHeld([{ address, bytes: guest.view(address, length) }], lent, kind, true))
         {
             // No record is open here: what was lent goes, the played side catches up,
             // which frees the stash and slots it read, and the range is lent again.
@@ -583,7 +584,7 @@ export function createRecording(options){
             lent.length = 0;
             fenceDue = false;
             transport.fence();
-            if (!lendHeld([{ address, bytes: guest.view(address, length) }], lent, kind))
+            if (!lendHeld([{ address, bytes: guest.view(address, length) }], lent, kind, true))
             {
                 transport.lost?.(`${kind}: ${length} bytes at 0x${address.toString(16)} could`
                     + ' not be lent even with the played side caught up: read unguarded by the'
@@ -1089,7 +1090,7 @@ export function createRecording(options){
             {
                 continue;
             }
-            lendHeld([{ address, bytes: guest.view(address, extent) }], lent, 'unlocked');
+            lendHeld([{ address, bytes: guest.view(address, extent) }], lent, 'unlocked', true);
         }
         writeLent(lent);
     };

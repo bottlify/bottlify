@@ -19,12 +19,14 @@ const unexpected = detail=>assert.fail(`lost: ${detail}`);
  *
  * @param {number} [ramBytes] @param {number} [tableAt]  where in the RAM a frame table lies
  * @param {() => void} [beforeWait]  the lender's: what sends its batch before a claim waits
+ * @param {{ lost?: (detail: string) => void, recordOpen?: () => boolean }} [more]  the
+ *     lender's other options
  */
-async function pair(ramBytes = 1 << 16, tableAt = -1, beforeWait = undefined){
+async function pair(ramBytes = 1 << 16, tableAt = -1, beforeWait = undefined, more = {}){
     const { run, ram, lending, frames, placed, borrowing } = await lendingOver(ramBytes, tableAt);
     const lender = createLender({ lending, identity: run.identity,
         ramAt: ram.byteOffset, ramBytes: ram.length, frames,
-        lost: unexpected, ...beforeWait ? { beforeWait } : {} });
+        lost: unexpected, ...beforeWait ? { beforeWait } : {}, ...more });
     const borrower = createBorrower(lending, placed, borrowing);
     /** @param {number} slot @param {number} address */
     const read = (slot, address)=>{
@@ -327,6 +329,72 @@ test('a claim whose copy finds no room sends the batch and waits for the read', 
     assert.equal(lender.claim(16 << 20, 4096), true);
     assert.equal(sent, 1, 'the batch sent before the claim waited');
     assert.equal(lender.reader.reads(16 << 20, 4096), -1, 'done: read in place no more');
+});
+
+test('a lend made ahead holds its copy\'s room from the lend: with the stash full of copies not'
+    + ' read, its claim waits for no read, and the played side reads it as it was', async()=>{
+    /** The lends the played side reads when the batch is sent. @type {number[]} */
+    const batch = [];
+    let sent = 0;
+    const { ram, lender, read } = await pair(40 << 20, -1, ()=>{
+        sent++;
+        batch.splice(0).forEach(lend=>read(lend, 0));
+    });
+    ram.fill(7, 32 << 20, (32 << 20) + 4096);
+    const ahead = lender.lend(32 << 20, 4096, 'other', true);
+    assert.ok(ahead >= 0);
+    // Calls' own lends claimed and not read fill the stash; the played side reads them
+    // once a claim waits, as a sent batch is read. The lend made ahead it never reads.
+    for (const [address, length] of [[0, STASH_BYTES - 4096], [24 << 20, 4096]])
+    {
+        const lend = lender.lend(address, length);
+        assert.ok(lend >= 0);
+        batch.push(lend);
+        assert.equal(lender.claim(address, length), true);
+    }
+    const waits = sent;
+    assert.equal(lender.claim(32 << 20, 4096), true);
+    assert.equal(sent, waits, 'its claim waited for no read');
+    ram.fill(9, 32 << 20, (32 << 20) + 4096);
+    assert.ok(read(ahead, 32 << 20).every(byte=>byte === 7), 'read as it was at the lend');
+    assert.equal(lender.diagnostics().aheadRoomless, 0);
+});
+
+test('a lend made ahead that finds no room in the stash is lent without, and counted', async()=>{
+    const { lender } = await pair(40 << 20);
+    assert.ok(lender.lend(0, STASH_BYTES, 'other', true) >= 0, 'the whole stash its room');
+    const roomless = lender.lend(24 << 20, 4096, 'other', true);
+    assert.ok(roomless >= 0, 'lent all the same');
+    assert.equal(lender.diagnostics().aheadRoomless, 1);
+    assert.equal(lender.reader.reads(24 << 20, 4096), roomless, 'read in place');
+});
+
+test('a claim inside an open record over a lend not sent whose copy finds no room is said lost'
+    + ' at once; one over a lend sent waits for its read', async()=>{
+    /** @type {string[]} */
+    const lost = [];
+    let open = false;
+    /** @type {() => void} */
+    let send = ()=>{};
+    const { lender, borrower } = await pair(40 << 20, -1, ()=>send(),
+        { lost: detail=>void lost.push(detail), recordOpen: ()=>open });
+    // The stash filled by the copy of one claimed lend, not read.
+    assert.ok(lender.lend(0, STASH_BYTES - 4096) >= 0);
+    assert.equal(lender.claim(0, 1), true);
+    const unsent = lender.lend(24 << 20, 8192);
+    assert.ok(unsent >= 0);
+    open = true;
+    const { waited } = lender.diagnostics();
+    assert.equal(lender.claim(24 << 20, 8192), false, 'not safe: the lend still reads it');
+    assert.equal(lender.diagnostics().waited, waited, 'waited for no read that cannot come');
+    assert.equal(lost.length, 1);
+    assert.match(lost[0], /open record/);
+    // Sent, its read comes: the claim waits for it as any.
+    lender.sent();
+    send = ()=>assert.ok(borrower.lends.borrow(unsent, ()=>{}));
+    assert.equal(lender.claim(24 << 20, 8192), true);
+    assert.equal(lost.length, 1);
+    assert.equal(lender.reader.reads(24 << 20, 8192), -1);
 });
 
 test('the page reader answers what reads a range in place by guest address, and claims it',

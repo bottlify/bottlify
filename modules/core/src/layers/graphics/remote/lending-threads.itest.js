@@ -8,8 +8,10 @@
  * The lending across two threads as a game drives it: the program's thread lends
  * ranges of buffers it writes again and again and claims them - a copy in one room of
  * the stash or in pieces - sending its records before a claim waits; the
- * played side's thread is told each lend (`in-place.js`) and reads them. Every lend
- * a record carries is lent when its call is played, whatever claim ran meanwhile.
+ * played side's thread is told each lend (`in-place.js`) and reads them, those made ahead
+ * only where a read reaches them: those hold their copy's room from the lend, so no claim
+ * waits for their read. Every lend a record carries is lent when its call is played,
+ * whatever claim ran meanwhile.
  */
 
 import { test } from 'node:test';
@@ -114,7 +116,7 @@ test('lends made, claimed and played on two threads are each lent when their cal
                     {
                         const length = 1 + next(next(4) === 0 ? BUFFER : 0x20000);
                         const address = next(SIZE / BUFFER) * BUFFER + next(BUFFER - length + 1);
-                        const lend = lender.lend(address, length, 'other');
+                        const lend = lender.lend(address, length, 'other', ahead);
                         if (lend >= 0)
                         {
                             lends.push({ lend, address, length });

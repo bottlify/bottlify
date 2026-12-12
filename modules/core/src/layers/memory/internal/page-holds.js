@@ -24,14 +24,15 @@
  * @property {(lend: number) => string} kindOf  what a lend was lent as, for the waits' count
  * @property {(address: number, length: number) => boolean} claim  every lend over the
  *     range made safe to write over: false where a read did not end in time
- * @property {(lend: number) => boolean} settled  whether a lend of its is done with:
- *     one load, the look a closed range makes before asking `reads`
+ * @property {(lend: number) => boolean} readsInPlace  whether a lend of its still reads
+ *     its range where it lies (not stashed, not done): one load, the look a closed range
+ *     makes before asking `reads`
  * @property {() => boolean} closed  whether it closed: it reads nothing then
  */
 
 /**
  * A range closed: its reader, and the lend it was closed for once it is made (`lend`,
- * -1 before), whose settling is the cheap look before the reader is asked; `walked`
+ * -1 before), whether it still reads in place the cheap look before the reader is asked; `walked`
  * where it was walked page by page already.
  *
  * @typedef {{ address: number, length: number, reader: PageReader, lend: number,
@@ -144,9 +145,9 @@ export function createPageHolds({ close, open, lost, held = ()=>true }){
             const { address, length } = hold;
             /** @type {number} */
             let lend;
-            if (hold.lend >= 0 && !hold.reader.closed() && !hold.reader.settled(hold.lend))
+            if (hold.lend >= 0 && hold.reader.readsInPlace(hold.lend))
             {
-                // Its own lend still out: read in place, or stashed and soon done.
+                // Its own lend still reads the range where it lies.
                 closed.push(hold);
             }
             else if ((lend = readBy(address, length)) < 0)

@@ -443,7 +443,7 @@ async()=>{
                     return true;
                 };
                 holds.hold(page << 12, 4096, { reads: ()=>(read ? -1 : 0), kindOf: ()=>'other',
-                    claim, settled: ()=>read, closed: ()=>false });
+                    claim, readsInPlace: ()=>!read, closed: ()=>false });
             }
         };
         for (let round = 0; round < 3; round++)

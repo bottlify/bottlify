@@ -34,11 +34,12 @@
  *
  * @typedef {Object} Locker
  * @property {(address: number, length: number, kind: string | undefined,
- *     into: number[]) => number} lendWhole
- *     the range lent as it lies, a lend each run of frames that lie together
- *     (`Lender.pieces`), the pages each lies on held: each lend's address, length and
- *     slot put on the caller's array, and the bytes lent answered; a piece missing
- *     where it cannot be lent or held, which the caller's call is fenced for
+ *     into: number[], ahead?: boolean) => number} lendWhole
+ *     the range lent as it lies (`ahead` of the call that reads it: `Lender.lend`), a lend
+ *     each run of frames that lie together (`Lender.pieces`), the pages each lies on held:
+ *     each lend's address, length and slot put on the caller's array, and the bytes lent
+ *     answered; a piece missing where it cannot be lent or held, which the caller's call
+ *     is fenced for
  */
 export function createLocker({ lender, pages }){
     /** The runs of the range `lendWhole` lends, kept from call to call. @type {number[]} */
@@ -47,8 +48,9 @@ export function createLocker({ lender, pages }){
      * The lend's slot, or -1 where it cannot be lent or held.
      *
      * @param {number} address @param {number} length @param {string | undefined} kind
+     * @param {boolean} ahead
      */
-    const lendOne = (address, length, kind)=>{
+    const lendOne = (address, length, kind, ahead)=>{
         const first = Math.floor(address / 4096) * 4096;
         const end = Math.ceil((address + length) / 4096) * 4096;
         // Held first: a store between the lend and the hold would change what is lent.
@@ -57,7 +59,7 @@ export function createLocker({ lender, pages }){
         {
             return -1;
         }
-        const slot = lender.lend(address, length, kind);
+        const slot = lender.lend(address, length, kind, ahead);
         if (slot >= 0)
         {
             // The hold's look at its pages is then one load until the lend is done.
@@ -66,7 +68,7 @@ export function createLocker({ lender, pages }){
         return slot;
     };
     return {
-        lendWhole(address, length, kind, into){
+        lendWhole(address, length, kind, into, ahead = false){
             if (length <= 0)
             {
                 return 0;
@@ -75,7 +77,7 @@ export function createLocker({ lender, pages }){
             const pieces = lender.pieces(address, length, runs);
             for (let at = 0; at < pieces.length; at += 2)
             {
-                const slot = lendOne(pieces[at], pieces[at + 1], kind);
+                const slot = lendOne(pieces[at], pieces[at + 1], kind, ahead);
                 if (slot >= 0)
                 {
                     into.push(pieces[at], pieces[at + 1], slot);

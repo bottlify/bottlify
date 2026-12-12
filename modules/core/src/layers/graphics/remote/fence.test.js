@@ -419,7 +419,7 @@ test('a range is lent as it is, the pages it lies on held; pages that cannot be 
         pieces: (/** @type {number} */ address, /** @type {number} */ length,
             /** @type {number[]} */ into)=>Object.assign(into, { length: 2, 0: address,
             1: length }),
-        settled: ()=>false, claim: ()=>true, reader: {} }));
+        claim: ()=>true, reader: {} }));
     /** @type {[number, number][]} */
     const held = [];
     const locker = createLocker({ lender,
@@ -489,7 +489,7 @@ test('a write the played side never reads for is let through after the wait, sai
         const holds = createPageHolds({ close: ()=>true, open: ()=>{},
             lost: detail=>losses.push(detail) });
         holds.hold(0x10000, 0x4000, { reads: ()=>0, kindOf: ()=>'texels', claim: ()=>false,
-            settled: ()=>false, closed: ()=>false });
+            readsInPlace: ()=>true, closed: ()=>false });
         holds.writing(0x11000, 4);
         assert.equal(losses.length, 1);
         assert.match(losses[0], /did not/);
@@ -518,7 +518,7 @@ test('an access to a page whose reader is done opens it, and the ranges looked a
         });
         let read = false;
         const reader = { reads: ()=>(read ? -1 : 0), kindOf: ()=>'other',
-            claim: ()=>assert.fail('no claim of a read done'), settled: ()=>read,
+            claim: ()=>assert.fail('no claim of a read done'), readsInPlace: ()=>!read,
             closed: ()=>false };
         holds.hold(0x10000, 0x4000, reader);
         holds.hold(0x20000, 0x4000, reader);

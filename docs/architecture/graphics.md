@@ -55,12 +55,14 @@ flowchart TB
   RAM (`readInto`, `viewOf`), beginning what it reaches; the call played, what it began is done
   (`finish`), and a lend of its own no read reached given back unread (`release`). A lend made
   ahead waits unbegun until a read reaches it, so a store before that stashes it; one wholly
-  under a newer lend told is read by nothing more, and is given back then. A lend takes a slot and
-  no room of the stash; a claim of one not begun copies it into a room (in pieces where no one
-  room holds it), and a copy that finds no room sends the batch first (`beforeWait`) and waits
-  for the read. A claim inside a record still open cannot send it, and one made ahead may never
-  be read: with the stash full of copies not read, either waits until its limit - a Cellar gap
-  (a lend that keeps its copy's room from the lend on). A range that still cannot be
+  under a newer lend told is read by nothing more, and is given back then. A call's lend takes a
+  slot and no room of the stash; a claim of one not begun copies it into a room (in pieces where
+  no one room holds it), and a copy that finds no room sends the batch first (`beforeWait`) and
+  waits for the read. A lend made ahead may never be read, so it takes its copy's room at the
+  lend (Cellar's `room`) and its claim never waits for that read; where the stash has none it is
+  lent without (`aheadRoomless`). A claim inside a record still open cannot send the batch: it
+  waits for nothing (`wait: false`), and a lend not sent left reading the range, its copy with no
+  room, is a loss said at once rather than after the wait's limit. A range that still cannot be
   lent (no slot, pages or frames that cannot be held) is copied nowhere: the call that
   reads it is fenced - its batch sent, and the program's thread waits until the worker has played
   it (`fence`, a `FENCE` record answered `fenced`; counted in the sender's `fences` and
@@ -81,8 +83,9 @@ flowchart TB
   is the lender's own index to answer (`outOver`, through `Lender.reader`), so a lend the worker
   never reads keeps only its own pages closed, and a store's look costs its pages, not the lends
   outstanding. The memory layer keeps the ranges it closed, a few looked at as each hold or
-  trapped store comes - first whether the range's own lend is settled (one load), the lender's
-  index asked only once it is - and opens those nothing reads in place any more; a trapped store
+  trapped store comes - first whether the range's own lend still reads in place (one load,
+  Cellar's `readsInPlace`: a lend stashed reads the stash), the lender's index asked only once
+  it does not - and opens those nothing reads in place any more; a trapped store
   also opens whole each range over its page that its claim left read in place by nothing, rather
   than a trap at each of its pages. A store of the program's
   into a held page - its own data beside the range included - on any executor, or a host write

@@ -221,7 +221,7 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
     /** The growth `number` marked after what was sent. @param {number} number */
     const mark = number=>out.mark(number);
     // A claim that would wait for a lend with no room sends the batch first, where no
-    // record is open: one is never open over such a lend (`writing`).
+    // record is open; inside one it waits for no lend not sent (`writing`).
     const lender = lending && createLender({ ...lending,
         lost: detail=>on.divergence?.('graphics', detail, 'loss'),
         beforeWait: ()=>{
@@ -229,7 +229,8 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             {
                 flush();
             }
-        } });
+        },
+        recordOpen: ()=>open > 0 });
     /**
      * The calls the program's thread waited on the played side for, by name:
      * how many, and the milliseconds from the call to its answer -- what turns

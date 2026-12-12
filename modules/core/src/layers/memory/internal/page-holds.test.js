@@ -51,7 +51,8 @@ const lendsReader = ({ stash = false } = {})=>{
                 }
                 return true;
             },
-            settled: (/** @type {number} */ id)=>lends[id].read,
+            readsInPlace: (/** @type {number} */ id)=>!closed && !lends[id].read
+                && !lends[id].stashed,
             closed: ()=>closed,
         },
     };
@@ -249,13 +250,9 @@ for (const stash of [false, true])
                         const reached = lends.some(one=>inPlace(one)
                             && one.address < (page + 1) * 4096
                             && one.address + one.length > page * 4096);
-                        // A range whose own lend was stashed stays held until it is read: the
-                        // lender says done, not read in place (a Cellar gap), in one load.
-                        if (!stash || reached)
-                        {
-                            assert.equal(closed.has(page), reached, `round ${round} step ${step}:`
-                                + ` page ${page} after a sweep`);
-                        }
+                        // A range whose own lend was stashed opens too: it reads the stash.
+                        assert.equal(closed.has(page), reached, `round ${round} step ${step}:`
+                            + ` page ${page} after a sweep`);
                     }
                 }
                 for (const one of lends.filter(inPlace))
@@ -309,11 +306,11 @@ test('a trapped store opens the whole range its claim left read in place by noth
     assert.ok(!lend.read, 'stashed, not done');
     assert.deepEqual([...model.closed].sort((a, b)=>a - b), [0x18, 0x19],
         'the stashed lend\'s pages open at once, the other lend\'s stay held');
-    // A range another lend still reads in part opens only the page stored into.
+    // A range another lend still reads in part keeps that page closed alone: its own lend
+    // stashed, the look after the store opens the pages nothing reads in place.
     const wide = lendHeld(model, 0x30000, 4 * 4096);
     model.lend(0x32000, 0x100);
     model.holds.faulted(0x30010);
     assert.equal(wide.claimed, 1);
-    assert.deepEqual([...model.closed].filter(page=>page >= 0x30).sort((a, b)=>a - b),
-        [0x31, 0x32, 0x33]);
+    assert.deepEqual([...model.closed].filter(page=>page >= 0x30), [0x32]);
 });
