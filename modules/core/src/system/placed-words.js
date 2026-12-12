@@ -11,11 +11,11 @@
  * place, `{ memory, at }`, and the thread opens its view there (`wordsAt`).
  */
 
-import { bufferReaching } from '@bottlify/cellar';
+import { bufferReaching, wordsBytes } from '@bottlify/cellar';
 
 /**
- * A place of `count` words, zeros, the placing thread's until `run.give(at)`.
- *
+ * A place of `count` words, zeros, the placing thread's until `run.give(at)`: Cellar's
+ * words (`openWords`), the count of waits asleep on them in the word after.
  * @typedef {{ memory: WebAssembly.Memory | SharedArrayBuffer, at: number, count: number }}
  *     PlacedWords
  * @param {{ memory: WebAssembly.Memory | SharedArrayBuffer,
@@ -24,7 +24,7 @@ import { bufferReaching } from '@bottlify/cellar';
  * @returns {PlacedWords}
  */
 export function placeWords(run, count){
-    return { memory: run.memory, at: run.place(count * 4), count };
+    return { memory: run.memory, at: run.place(wordsBytes({ count })), count };
 }
 
 /**

@@ -16,7 +16,7 @@
  * written before the count that shows it.
  */
 
-import { wordsAt } from '../../../system/placed-words.js';
+import { openWords } from '@bottlify/cellar';
 
 /** Ranges the table holds: a routine block per device and per library, and room to spare. */
 const UNBROKEN_RANGES = 4096;
@@ -37,15 +37,16 @@ export const UNBROKEN_STEPS = 4096;
 
 /**
  * The table over its place in the run's memory (`placeWords`, `UNBROKEN_WORDS`), which the
- * process's thread writes and every executor's opens.
+ * process's thread writes and every executor's opens: Cellar's words, the ranges a body
+ * written plain before the count (word 0) that shows them is stored.
  *
  * @param {import('../../../system/placed-words.js').PlacedWords} placed
  */
 export function unbrokenTable(placed){
-    // [count, start, end, start, end, ...], unsigned addresses.
-    const signed = wordsAt(placed);
-    const words = new Uint32Array(signed.buffer, signed.byteOffset, signed.length);
-    const count = ()=>Atomics.load(words, 0);
+    const words = openWords(placed);
+    // [count, start, end, start, end, ...], unsigned addresses read as such.
+    const { view } = words;
+    const count = ()=>words.load(0);
     return {
         placed,
         /**
@@ -59,9 +60,9 @@ export function unbrokenTable(placed){
             {
                 return false;
             }
-            words[1 + at * 2] = address >>> 0;
-            words[2 + at * 2] = (address >>> 0) + (length >>> 0);
-            Atomics.store(words, 0, at + 1);
+            view[1 + at * 2] = address;
+            view[2 + at * 2] = (address >>> 0) + (length >>> 0);
+            words.store(0, at + 1);
             return true;
         },
         /** @param {number} address */
@@ -70,7 +71,7 @@ export function unbrokenTable(placed){
             const ranges = count();
             for (let at = 0; at < ranges; at++)
             {
-                if (eip >= words[1 + at * 2] && eip < words[2 + at * 2])
+                if (eip >= view[1 + at * 2] >>> 0 && eip < view[2 + at * 2] >>> 0)
                 {
                     return true;
                 }

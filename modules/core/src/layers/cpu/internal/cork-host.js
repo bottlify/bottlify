@@ -29,8 +29,8 @@
 
 import { FRAME_OUT, FRAME_TRIMMED, RUN_HOLDER, deltaOf, frameDelta, framesBytes, isUnmapped,
     mapFrame,
-    markFrameClosed, openAccount, openCharge, openFrames, openQuiet, quietBytes, reaches,
-    bufferReaching } from '@bottlify/cellar';
+    markFrameClosed, openAccount, openCharge, openFrames, openQuiet, openWords, quietBytes, reaches,
+    bufferReaching, wordsBytes } from '@bottlify/cellar';
 import { exceptionName, hostFault } from './faults.js';
 import { releasedCode, runsJavaScriptCore } from './gc-nudge.js';
 import { captureBlockContext, restoreBlockContext } from './context.js';
@@ -674,7 +674,8 @@ export function createCorkHost(config){
     /** The frames of the space's frame table, and the bytes of its bits of pages kept closed. */
     const spaceTop = long && spaced ? space : 2 ** 32;
     const spaceFrames = spaceTop / 0x10000;
-    const keptClosedBytes = spaceFrames * 16 / 8;
+    const keptClosedWords = spaceFrames * 16 / 32;
+    const keptClosedBytes = wordsBytes({ count: keptClosedWords });
     /** What the process keeps in its own range past its tables: those bits, its images. */
     const keptBytes = keptClosedBytes + IMAGES_BYTES;
     /**
@@ -1181,14 +1182,15 @@ export function createCorkHost(config){
         pages: /** @type {NonNullable<typeof spacePages>} */ (spacePages),
         quiet: /** @type {NonNullable<typeof section>} */ (section).quiet,
         pageFile: config.pageFile ?? null, prefix: `frames/${framesAt / 65536}/` });
-    const keptClosed = mapped ? new Int32Array(reaching(memory, keptAt + keptClosedBytes),
-        keptAt, keptClosedBytes / 4) : null;
+    // Cellar's words: the process's executors set and read them, each its own opening.
+    const keptClosed = mapped ? openWords({ memory: /** @type {SharedArrayBuffer} */ (
+        reaching(memory, keptAt + keptClosedBytes)), at: keptAt, count: keptClosedWords }) : null;
     /** The images' words (`IMAGE_SLOTS`), where the memory is a space. */
     const images = mapped ? new Int32Array(reaching(memory, keptAt + keptBytes),
         keptAt + keptClosedBytes, IMAGES_BYTES / 4) : null;
     /** Whether the program closed a page of a frame not backed. @param {number} page */
-    const keptShut = page=>(Atomics.load(/** @type {Int32Array} */ (keptClosed), page >>> 5)
-        & (1 << (page & 31))) !== 0;
+    const keptShut = page=>(/** @type {NonNullable<typeof keptClosed>} */ (keptClosed)
+        .load(page >>> 5) & (1 << (page & 31))) !== 0;
     /** The frame table as words (`mapFrame`, `isUnmapped`), made again only as the RAM's views are. */
     /** @type {Int32Array | BigInt64Array | null} */
     let frameWords = null;
@@ -1603,7 +1605,7 @@ export function createCorkHost(config){
      */
     const unbackRange = (from, to)=>{
         const opened = /** @type {NonNullable<typeof frames>} */ (frames);
-        const closed = /** @type {Int32Array} */ (keptClosed);
+        const closed = /** @type {NonNullable<typeof keptClosed>} */ (keptClosed);
         for (const [low, high] of stackPins)
         {
             if (low < to && high > from)
@@ -1627,7 +1629,7 @@ export function createCorkHost(config){
         unmapBacked(Math.ceil(from / 0x10000), Math.floor(to / 0x10000), frame=>{
             runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_INACCESSIBLE);
             // The next owner sets its pages' access itself: none is kept closed.
-            Atomics.and(closed, (frame * 16) >>> 5, ~(0xffff << ((frame * 16) & 31)));
+            closed.and((frame * 16) >>> 5, ~(0xffff << ((frame * 16) & 31)));
             giveGuestRam(0x10000);
         }, frame=>lose(`frame 0x${frame.toString(16)} was freed while pinned: it stays`));
     };
@@ -3949,16 +3951,16 @@ export function createCorkHost(config){
             if (mapped)
             {
                 // Kept for the frames not backed yet, applied below to those that are.
-                const closed = /** @type {Int32Array} */ (keptClosed);
+                const closed = /** @type {NonNullable<typeof keptClosed>} */ (keptClosed);
                 for (let page = pageOf(start); page < Math.ceil(end / 4096); page++)
                 {
                     if (open)
                     {
-                        Atomics.and(closed, page >>> 5, ~(1 << (page & 31)));
+                        closed.and(page >>> 5, ~(1 << (page & 31)));
                     }
                     else
                     {
-                        Atomics.or(closed, page >>> 5, 1 << (page & 31));
+                        closed.or(page >>> 5, 1 << (page & 31));
                     }
                 }
                 for (let frame = frameOf(start); frame < Math.ceil(end / 0x10000); frame++)
