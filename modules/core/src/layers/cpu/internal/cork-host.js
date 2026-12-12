@@ -4109,6 +4109,29 @@ export function createCorkHost(config){
             return true;
         },
         /**
+         * Whether any page of the range is held (`holdPages`): a host write over none
+         * has nothing to wait for.
+         *
+         * @param {number} address @param {number} length
+         */
+        pagesHeld: (address, length)=>{
+            const flags = runtime.pages;
+            const start = spaceTop > 2 ** 32 ? address : address >>> 0;
+            if (!flags || length <= 0 || start >= spaceTop)
+            {
+                return false;
+            }
+            const last = pageOf(Math.min(spaceTop, start + length) - 1);
+            for (let page = pageOf(start); page <= last; page++)
+            {
+                if ((flags.get(page) & PAGE_HELD) !== 0)
+                {
+                    return true;
+                }
+            }
+            return false;
+        },
+        /**
          * Who waits out a hold an access found (`holdPages`): answers whether
          * the page is open again.
          *

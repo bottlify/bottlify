@@ -152,6 +152,7 @@ export function createMemoryModule(){
                 open: (address, length)=>{
                     machine.holdPages?.(address, length, false);
                 },
+                held: (address, length)=>machine.pagesHeld?.(address, length) ?? true,
                 lost: detail=>{
                     if (config?.divergence)
                     {

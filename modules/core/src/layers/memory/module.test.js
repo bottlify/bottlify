@@ -91,7 +91,7 @@ for (const how of ['unback', 'release'])
                 access: 'rw' });
             let read = false;
             assert.equal(memory.holdPages(0x404000, 0x2000, {
-                reads: ()=>(read ? null : 'other'),
+                reads: ()=>(read ? -1 : 0), kindOf: ()=>'other',
                 claim: ()=>{
                     events.push('the reader done');
                     read = true;

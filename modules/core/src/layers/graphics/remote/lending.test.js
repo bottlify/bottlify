@@ -326,12 +326,13 @@ test('a lend with no room in the stash takes none: its claim sends the batch and
     const figures = lender.diagnostics();
     assert.deepEqual([figures.roomless, figures.unlent, figures.tooLarge], [1, 0, 1]);
     assert.equal(lender.unsentRoomless(), true);
-    assert.equal(lender.reader.reads(16 << 20, 4096), 'texels', 'read in place');
+    assert.equal(lender.reader.kindOf(lender.reader.reads(16 << 20, 4096)), 'texels',
+        'read in place');
     // The batch sent, the played side reads it: here, as the claim asks for it.
     send = ()=>assert.ok(borrower.lends.borrow(big, ()=>{}));
     assert.equal(lender.claim(16 << 20, 4096), true);
     assert.equal(sent, 1, 'the batch sent before the claim waited');
-    assert.equal(lender.reader.reads(16 << 20, 4096), null, 'done: read in place no more');
+    assert.equal(lender.reader.reads(16 << 20, 4096), -1, 'done: read in place no more');
     lender.sent();
     assert.equal(lender.unsentRoomless(), false);
     // A lend with room is claimed without a send: stashed.
@@ -346,13 +347,14 @@ test('the page reader answers what reads a range in place by guest address, and 
         table[1] = 0x10000;
         table[2] = -0x10000;
         const lend = lender.lend(0x10040, 16, 'dynamic');
-        assert.equal(lender.reader.reads(0x10000, 4096), 'dynamic');
-        assert.equal(lender.reader.reads(0x20000, 4096), null, 'the frame it was swapped with');
-        assert.equal(lender.reader.reads(0x0f000, 0x2000), 'dynamic', 'over frames apart');
+        assert.equal(lender.reader.reads(0x10000, 4096), lend);
+        assert.equal(lender.reader.kindOf(lend), 'dynamic');
+        assert.equal(lender.reader.reads(0x20000, 4096), -1, 'the frame it was swapped with');
+        assert.equal(lender.reader.reads(0x0f000, 0x2000), lend, 'over frames apart');
         assert.equal(lender.reader.claim(0x10000, 4096), true);
-        assert.equal(lender.reader.reads(0x10000, 4096), null, 'stashed: read in place no more');
+        assert.equal(lender.reader.reads(0x10000, 4096), -1, 'stashed: read in place no more');
         assert.equal(read(lend, 0x10040).length, 16);
         lender.close();
         assert.equal(lender.reader.closed(), true);
-        assert.equal(lender.reader.reads(0x10000, 4096), null);
+        assert.equal(lender.reader.reads(0x10000, 4096), -1);
     });

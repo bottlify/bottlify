@@ -2035,6 +2035,13 @@ export function createCpuModule(){
                 holdPages: (address, length, hold)=>
                     state.host?.holdPages?.(address, length, hold) ?? false,
                 /**
+                 * Whether any page of the range is held (the host's `pagesHeld`).
+                 *
+                 * @param {number} address @param {number} length
+                 * @returns {boolean}
+                 */
+                pagesHeld: (address, length)=>state.host?.pagesHeld?.(address, length) ?? false,
+                /**
                  * Who waits out the hold an access of the program found, on any
                  * executor: answers whether the page is open again, the access
                  * then made once more.

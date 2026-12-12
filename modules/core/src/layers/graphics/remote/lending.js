@@ -249,25 +249,25 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         eachRun(address, length, claimRun);
         return safe;
     };
-    /** @type {string | null} */
-    let readAs = null;
+    let readsLend = -1;
     /** @param {number} place @param {number} length */
     const readsRun = (place, length)=>{
         const out = lender.outOver(place, length);
-        readAs = out.length > 0 ? kinds[out[0] % LEND_SLOTS] : null;
-        return readAs === null;
+        readsLend = out.length > 0 ? out[0] : -1;
+        return readsLend < 0;
     };
     /** @type {PageReader} */
     const reader = {
         reads(address, length){
             if (closed)
             {
-                return null;
+                return -1;
             }
-            readAs = null;
+            readsLend = -1;
             eachRun(address, length, readsRun);
-            return readAs;
+            return readsLend;
         },
+        kindOf: lend=>kinds[lend % LEND_SLOTS],
         claim: (address, length)=>closed || claim(address, length),
         settled: lend=>closed || lender.settled(lend),
         closed: ()=>closed,

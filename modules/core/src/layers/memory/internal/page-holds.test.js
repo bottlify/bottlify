@@ -13,7 +13,8 @@ import { createPageHolds } from './page-holds.js';
  * range in place until it is read or claimed.
  */
 const lendsReader = ()=>{
-    /** @type {{ address: number, length: number, read: boolean, claimed: number, kind: string }[]} */
+    /** @type {{ address: number, length: number, read: boolean, claimed: number, kind: string,
+     *     id: number }[]} */
     const lends = [];
     let asked = 0;
     let closed = false;
@@ -36,8 +37,9 @@ const lendsReader = ()=>{
         reader: {
             reads(address, length){
                 asked++;
-                return closed ? null : over(address, length)[0]?.kind ?? null;
+                return closed ? -1 : over(address, length)[0]?.id ?? -1;
             },
+            kindOf: (/** @type {number} */ id)=>lends[id].kind,
             claim(address, length){
                 for (const one of over(address, length))
                 {

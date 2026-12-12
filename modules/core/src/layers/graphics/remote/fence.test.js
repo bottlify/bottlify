@@ -476,8 +476,8 @@ test('a write the played side never reads for is let through after the wait, sai
         const losses = [];
         const holds = createPageHolds({ close: ()=>true, open: ()=>{},
             lost: detail=>losses.push(detail) });
-        holds.hold(0x10000, 0x4000, { reads: ()=>'texels', claim: ()=>false, settled: ()=>false,
-            closed: ()=>false });
+        holds.hold(0x10000, 0x4000, { reads: ()=>0, kindOf: ()=>'texels', claim: ()=>false,
+            settled: ()=>false, closed: ()=>false });
         holds.writing(0x11000, 4);
         assert.equal(losses.length, 1);
         assert.match(losses[0], /did not/);
@@ -505,7 +505,7 @@ test('an access to a page whose reader is done opens it, and the ranges looked a
             lost: detail=>assert.fail(detail),
         });
         let read = false;
-        const reader = { reads: ()=>(read ? null : 'other'),
+        const reader = { reads: ()=>(read ? -1 : 0), kindOf: ()=>'other',
             claim: ()=>assert.fail('no claim of a read done'), settled: ()=>read,
             closed: ()=>false };
         holds.hold(0x10000, 0x4000, reader);
