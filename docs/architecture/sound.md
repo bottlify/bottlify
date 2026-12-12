@@ -26,7 +26,7 @@ flowchart TB
     DM["DirectMusic: tracks"]
     MX["Mixer<br/>output/mixer.js"]
   end
-  TB["<b>Run cache, held memory</b><br/>voice table, 20 MiB:<br/>64 slots, each a 128-byte header<br/>and a 64 KiB ring,<br/>and a copy arena, 16 MiB"]
+  TB["<b>Run cache, held memory</b><br/>voice table, 20 MiB:<br/>64 slots, each two seqlocks<br/>and a 64 KiB byte ring,<br/>and a copy arena, 16 MiB"]
   RD["<b>AudioWorklet</b><br/>reads on its own clock,<br/>resamples, mixes<br/>output/mix.js"]
   DS --> DB
   WO --> WM
@@ -46,12 +46,22 @@ flowchart TB
   gives its table back as it goes; the run's own output, where the page hands it none, is held
   the same way under `sound/run`. A machine whose cache has no room for the table does not start:
   nothing stands in for the table both threads read.
-- **A voice** is a slot in the table: a header of 32 words (`RATE`, `CHANNELS`, `BITS`, `GAIN`, the
-  left and right cut, `POSITION`, `LOOPING`, `PLAYING`, `LAPS` and others) plus a copy of the buffer
-  in the arena. When the engine first sees a buffer playing, it copies it whole; after that, only
-  what the program changed between `Lock` and `Unlock`. `Play` writes the position, `LOOPING` and
-  `PLAYING`; `Stop` writes `PLAYING = 0`.
-- **The play cursor** shows how far the AudioWorklet has read (`POSITION` and `LAPS`), and the write
+- **A slot** is three Cellar primitives, each with one writer: the engine's words, a seqlock the
+  engine writes and the AudioWorklet copies whole (`KIND`, `RATE`, `CHANNELS`, `BITS`, `GAIN`, the
+  left and right cut, `LOOPING`, a voice's place in the arena, and the commands); the device's
+  words, a seqlock only the AudioWorklet writes (`POSITION`, `LAPS`, `ENDS`, `MIXED_FRAMES`,
+  `HELD`); and a byte ring of PCM the engine writes and the AudioWorklet consumes, for a queue. A
+  format changed while the device reads is never mixed half old and half new. What either side
+  once cleared in a shared word is a numbered command: `Play` gives `PLAY` a number of its own and
+  the device answers the end of a one-shot with that number (`ENDED`); a cursor move is `SEEK`
+  answered by `SOUGHT`; a stream is `STREAM` answered by `GAVE_UP`; a close is answered by `FREED`.
+  Which slots are held is a Cellar table of slots: a mixer on any thread - a process in a worker
+  of its own plays on the run's table - claims a free one, and the device releases the claim once
+  it has emptied the closed slot. A voice's copy of the buffer is in the arena. When the
+  engine first sees a buffer playing, it copies it whole; after that, only what the program
+  changed between `Lock` and `Unlock`. `Stop` writes `PLAY = 0`.
+- **The play cursor** shows how far the AudioWorklet has read (`POSITION` and `LAPS`, or a `SEEK`
+  it has not made yet), and the write
   cursor runs 30 ms ahead. So `GetCurrentPosition` and position notifications match what is actually
   heard.
 - **A streaming buffer** is one the program keeps writing as it plays, the way the Miles and FMOD

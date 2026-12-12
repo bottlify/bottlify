@@ -13,8 +13,12 @@
  * frame clock.
  */
 
-import { BLOCKS, GLOBAL_HEADER_INT32, OUTPUT_RATE, STARVED_BLOCKS, STARVED_FRAMES }
+import { BLOCKS, OUTPUT_RATE, STARVED_BLOCKS, STARVED_FRAMES, tableWords }
     from '../layers/audio/output/mix.js';
+
+/** The last table read and its words, opened once: a meter reads one table each frame. */
+let opened = /** @type {{ table: Uint8Array, words: ReturnType<typeof tableWords> } | null} */ (
+    null);
 
 /**
  * @param {Uint8Array} table  the sound output's table, a view of the memory the run holds
@@ -23,11 +27,16 @@ import { BLOCKS, GLOBAL_HEADER_INT32, OUTPUT_RATE, STARVED_BLOCKS, STARVED_FRAME
  *     for, those not filled, and the frames they lacked
  */
 export function readSoundTable(table){
-    const global = new Int32Array(table.buffer, table.byteOffset, GLOBAL_HEADER_INT32);
+    if (opened?.table !== table)
+    {
+        opened = { table, words: tableWords(table) };
+    }
+    const rate = opened.words.rate.look();
+    const counts = opened.words.counts.look();
     return {
-        rate: Atomics.load(global, OUTPUT_RATE),
-        blocks: Atomics.load(global, BLOCKS) >>> 0,
-        starvedBlocks: Atomics.load(global, STARVED_BLOCKS) >>> 0,
-        starvedFrames: Atomics.load(global, STARVED_FRAMES) >>> 0,
+        rate: rate[OUTPUT_RATE],
+        blocks: counts[BLOCKS] >>> 0,
+        starvedBlocks: counts[STARVED_BLOCKS] >>> 0,
+        starvedFrames: counts[STARVED_FRAMES] >>> 0,
     };
 }

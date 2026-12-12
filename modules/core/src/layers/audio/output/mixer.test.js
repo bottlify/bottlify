@@ -11,21 +11,9 @@ import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 
 import { createMixer } from './mixer.js';
 import {
-    WRITTEN, DROP_TO, READ, STATE, STATE_FREE, SLOTS, MIXED_FRAMES, slotHeaderOffset, slotPcmOffset,
-    SLOT_HEADER_INT32, SLOT_BYTES, RATE, createSeam, resampleInto, FRESH, STREAMING, BASE,
-    STATE_OPEN, STATE_CLOSING, DEVICE_LEAD_MS,
+    DROP_TO, STATE, SLOTS, MIXED_FRAMES, SLOT_BYTES, RATE, resampleInto, FRESH, STREAM, BASE,
+    STATE_OPEN, STATE_CLOSED, DEVICE_LEAD_MS, tableViews, playedTable, wordsOf, writerOf,
 } from './mix.js';
-
-/**
- * A view of the sound output's table at `offset`, as the device makes one:
- * the table is a view of memory the run holds, so offsets count from its start.
- *
- * @template {Int32ArrayConstructor | Uint8ArrayConstructor} K
- * @param {K} Kind @param {Uint8Array} table @param {number} offset @param {number} length
- * @returns {InstanceType<K>}
- */
-const tableView = (Kind, table, offset, length)=>/** @type {InstanceType<K>} */ (
-    new Kind(/** @type {ArrayBuffer} */ (table.buffer), table.byteOffset + offset, length));
 
 /** Sixteen-bit stereo at the output's own rate: no conversion in the way. */
 const DIRECT = { sampleRate: 48000, channels: 2, bitsPerSample: 16 };
@@ -38,11 +26,23 @@ const pcm16 = samples=>{
     return bytes;
 };
 
-/** @param {any} mixer @param {number} slot */
-const slotView = (mixer, slot)=>({
-    header: tableView(Int32Array, mixer.table, slotHeaderOffset(slot), SLOT_HEADER_INT32),
-    pcm: tableView(Uint8Array, mixer.table, slotPcmOffset(slot), SLOT_BYTES),
-});
+/**
+ * A slot of a mixer's table as a test looks at it: the engine's words as they
+ * stand, its ring, the device's words to write as the audio thread would, and
+ * one block of the device's (`play`).
+ */
+const slotView = (/** @type {any} */ mixer, /** @type {number} */ slot)=>{
+    const parts = tableViews(mixer.table).slots[slot];
+    const device = playedTable(mixer.table);
+    return {
+        engine: wordsOf(parts.engine),
+        ring: parts.ring,
+        pcm: parts.pcm,
+        device: writerOf(parts.device),
+        play: ()=>resampleInto(device.slots[slot], device.claims, new Float32Array(2), 1, null,
+            mixer.sampleRate),
+    };
+};
 
 test('with a shared table, write puts the guest\'s own bytes into the slot', ()=>{
     // There is no `convert` in this backend's own module for a spy to catch --
@@ -58,9 +58,9 @@ test('with a shared table, write puts the guest\'s own bytes into the slot', ()=
     const taken = track.write(written);
     assert.equal(taken, 2, 'the whole buffer fit, as output frames');
 
-    const { header, pcm } = slotView(mixer, track.slot);
-    assert.equal(Atomics.load(header, WRITTEN), written.length,
-        'WRITTEN moved by the guest\'s own bytes, unrounded');
+    const { ring, pcm } = slotView(mixer, track.slot);
+    assert.equal(ring.written(), written.length,
+        'the ring\'s written count moved by the guest\'s own bytes, unrounded');
     assert.deepEqual([...pcm.subarray(0, written.length)], [...written],
         'byte-equal: nothing converted it');
 });
@@ -69,8 +69,8 @@ test('with a shared table, a retuned track tells the reader its new rate', ()=>{
     const mixer = createMixer({ made: soundMemory(), sampleRate: 48000 });
     const track = mixer.open({ sampleRate: 22050, channels: 2, bitsPerSample: 16 });
     track.retune(44100);
-    const { header } = slotView(mixer, track.slot);
-    assert.equal(Atomics.load(header, RATE), 44100, 'the audio thread resamples from it');
+    const { engine } = slotView(mixer, track.slot);
+    assert.equal(engine.look()[RATE], 44100, 'the audio thread resamples from it');
     assert.equal(track.format.sampleRate, 44100);
     assert.equal(track.capacityFrames, 44100 / 5, 'two hundred milliseconds at the new rate');
     assert.equal(track.write(pcm16(new Array(882).fill(0))), 480,
@@ -104,7 +104,7 @@ test('with a shared table, pump() allocates no Float32Array', ()=>{
 });
 
 test('with a shared table, playedBytes() credits a one-frame probe whole: held, once the '
-    + 'reader\'s READ passes it; playing, at once, within the adapter\'s lead', ()=>{
+    + 'reader consumed it; playing, at once, within the adapter\'s lead', ()=>{
     const mixer = createMixer({ made: soundMemory() });
     const track = mixer.open(DIRECT); // the output's own rate: no resampling in the way
     const probe = pcm16([1000, -1000]);
@@ -112,11 +112,11 @@ test('with a shared table, playedBytes() credits a one-frame probe whole: held, 
     track.write(probe);
     assert.equal(track.playedBytes(), 0, 'not played until the reader has looked at it');
 
-    // Stand in for the audio thread: advance READ the way resampleInto does.
-    const { header } = slotView(mixer, track.slot);
-    Atomics.store(header, READ, probe.length);
+    // Stand in for the audio thread: consume the way resampleInto does.
+    const { ring } = slotView(mixer, track.slot);
+    ring.consume(probe.length);
 
-    assert.equal(track.playedBytes(), probe.length, 'credited whole once READ passed it');
+    assert.equal(track.playedBytes(), probe.length, 'credited whole once consumed');
 
     const playing = mixer.open(DIRECT);
     playing.write(probe);
@@ -128,18 +128,17 @@ test('the audio adapter: a track tells what it took DEVICE_LEAD_MS ahead of the 
     const lead = 48000 * DEVICE_LEAD_MS / 1000 * 4;
     const shared = createMixer({ made: soundMemory() });
     const table = shared.open(DIRECT);
-    const { header } = slotView(shared, table.slot);
+    const { ring } = slotView(shared, table.slot);
     table.paused = true;
     table.write(new Uint8Array(lead * 2));
     assert.equal(table.playedBytes(), 0, 'held, as a stream before its Start: not taken');
     table.paused = false;
     assert.equal(table.playedBytes(), lead, 'let go: the lead taken at once');
-    Atomics.store(header, READ, 1000);
+    ring.consume(1000);
     assert.equal(table.playedBytes(), 1000 + lead, 'the lead ahead of what the reader read');
-    Atomics.store(header, READ, lead * 2 - 4);
+    ring.consume(lead * 2 - 4 - 1000);
     assert.equal(table.playedBytes(), lead * 2, 'never past what was written');
     table.paused = true;
-    Atomics.store(header, READ, lead);
     assert.equal(table.playedBytes(), lead * 2, 'never back');
     table.reset();
     assert.equal(table.playedBytes(), 0, 'from zero after a reset');
@@ -155,9 +154,8 @@ test('with a shared table, a backlog past the depth sets DROP_TO', ()=>{
     assert.ok(track.pending() > track.capacityFrames, 'the assumption under this test');
     track.reset();
 
-    const { header } = slotView(mixer, track.slot);
-    assert.equal(Atomics.load(header, DROP_TO), Atomics.load(header, WRITTEN),
-        'DROP_TO caught up to WRITTEN');
+    const { engine, ring } = slotView(mixer, track.slot);
+    assert.equal(engine.look()[DROP_TO], ring.written(), 'DROP_TO caught up to what was written');
     assert.equal(track.pending(), 0, 'and the track\'s own view agrees');
 });
 
@@ -182,12 +180,7 @@ test('with a shared table, a closed slot is freed by the reader and reused', ()=
     // free the slot -- closing it alone must not make it reusable yet.
     assert.equal(mixer.open(DIRECT).slot, -1, 'still no free slot before the reader has run');
 
-    const { header, pcm } = slotView(mixer, closedSlot);
-    const block = new Float32Array(2);
-    resampleInto({
-        block, blockFrames: 1, header, pcm, outputRate: mixer.sampleRate, seam: createSeam(),
-    });
-    assert.equal(Atomics.load(header, STATE), STATE_FREE, 'the reader freed it');
+    slotView(mixer, closedSlot).play();
 
     const reused = mixer.open(DIRECT);
     assert.equal(reused.slot, closedSlot, 'the next open() reuses the freed slot');
@@ -236,17 +229,13 @@ test('a mixer that attaches to a table it did not open sweeps every inherited sl
 
     const child = createMixer({ made: soundMemory(), memory: parent.memory });
     assert.equal(child.open(DIRECT).slot, -1,
-        'the sweep marks the inherited slots CLOSING, not FREE yet');
+        'the sweep closes the inherited slots; the reader has not freed them yet');
 
     // Only the reader (resampleInto, standing in for the worklet) frees a
-    // CLOSING slot, exactly as it does for a track this same machine closed.
+    // closed slot, exactly as it does for a track this same machine closed.
     for (let slot = 0; slot < SLOTS; slot++)
     {
-        const { header, pcm } = slotView(child, slot);
-        resampleInto({
-            block: new Float32Array(2), blockFrames: 1, header, pcm,
-            outputRate: child.sampleRate, seam: createSeam(),
-        });
+        slotView(child, slot).play();
     }
 
     const reused = child.open(DIRECT);
@@ -256,7 +245,7 @@ test('a mixer that attaches to a table it did not open sweeps every inherited sl
 
 test('with a shared table, a backlog drop does not let write() overrun what the reader has not '
     + 'read', ()=>{
-    // write()'s room must be sized against READ alone. DROP_TO is only the
+    // write()'s room must be sized against what the reader consumed alone. DROP_TO is only the
     // reader's next instruction and does not take effect until the reader's
     // next block, so sizing room against it (as if the ring were already
     // empty) lets a write land on bytes the reader may still be mid-block
@@ -266,14 +255,14 @@ test('with a shared table, a backlog drop does not let write() overrun what the 
 
     const quarter = SLOT_BYTES / 4;
     track.write(pcm16(new Array(3 * quarter / 2).fill(1000))); // three quarters full
-    track.reset(); // DROP_TO catches up to WRITTEN; READ (the reader's own) does not move
+    track.reset(); // DROP_TO catches up; the reader's consumed count does not move
 
     // Sized as though the ring were now empty, this would fit whole.
     track.write(pcm16(new Array(quarter / 2 + 100).fill(2000)));
 
-    const { header } = slotView(mixer, track.slot);
-    const written = Atomics.load(header, WRITTEN);
-    const read = Atomics.load(header, READ);
+    const { ring } = slotView(mixer, track.slot);
+    const written = ring.written();
+    const read = ring.consumed();
     assert.ok(written - read <= SLOT_BYTES,
         `write() let the ring hold ${written - read} bytes queued, more than its `
                 + `${SLOT_BYTES}`);
@@ -301,8 +290,8 @@ test('with a shared table, a film\'s owed-ms arithmetic does not inflate: write(
     // frames, the true figure `played()` would show -- computed here from the
     // output rate, not from `written`, so this does not tautologically agree
     // with whatever unit `write()` happens to be using.
-    const { header } = slotView(mixer, track.slot);
-    Atomics.store(header, MIXED_FRAMES, mixer.sampleRate);
+    const { device } = slotView(mixer, track.slot);
+    device.set(MIXED_FRAMES, mixer.sampleRate);
 
     const owed = Math.max(0, written - track.played());
     assert.ok(owed <= 5, `owed ${owed} output frames after a second fully played -- ` +
@@ -315,8 +304,8 @@ test('with a shared table, reset() restarts playedBytes() at zero, the way waveO
         const track = mixer.open(DIRECT);
         track.write(pcm16([1000, 1000, 2000, 2000]));
 
-        const { header } = slotView(mixer, track.slot);
-        Atomics.store(header, READ, Atomics.load(header, WRITTEN)); // the reader consumed it
+        const { ring } = slotView(mixer, track.slot);
+        ring.consume(ring.available()); // the reader consumed it
         assert.ok(track.playedBytes() > 0, 'the assumption under this test');
 
         track.reset();
@@ -342,8 +331,8 @@ test('with a shared table, a short write drops what does not fit rather than que
     // Only 8 bytes of room are left; this offers 20.
     track.write(pcm16([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]));
 
-    const { header } = slotView(mixer, track.slot);
-    assert.equal(Atomics.load(header, WRITTEN), almostFull.length + 8,
+    const { ring } = slotView(mixer, track.slot);
+    assert.equal(ring.written(), almostFull.length + 8,
         'only the room available fit; the remainder was dropped, not queued for a later write');
 });
 
@@ -351,20 +340,20 @@ test('a voice written in sequence while it plays is a stream, and a jump moves i
     const mixer = createMixer({ made: soundMemory() });
     const voice = mixer.openVoice({ ...DIRECT, bytes: 4000 });
     assert.ok(voice);
-    const header = tableView(Int32Array, mixer.table,
-        slotHeaderOffset(voice.slot), SLOT_HEADER_INT32);
+    const { engine } = slotView(mixer, voice.slot);
+    const streaming = ()=>(engine.look()[STREAM] !== 0 ? 1 : 0);
     voice.play(true);
     voice.wrote(0, 4000);
-    assert.equal(Atomics.load(header, STREAMING), 0, 'a buffer rewritten once is not one');
+    assert.equal(streaming(), 0, 'a buffer rewritten once is not one');
     voice.wrote(0, 400);
-    assert.equal(Atomics.load(header, STREAMING), 1);
-    assert.equal(Atomics.load(header, FRESH), 400);
+    assert.equal(streaming(), 1);
+    assert.equal(engine.look()[FRESH], 400);
     voice.wrote(1000, 400);
-    assert.equal(Atomics.load(header, FRESH), 1400, 'a jump ahead moves it on');
+    assert.equal(engine.look()[FRESH], 1400, 'a jump ahead moves it on');
     voice.wrote(0, 100);
-    assert.equal(Atomics.load(header, FRESH), 1400, 'and it never moves back');
+    assert.equal(engine.look()[FRESH], 1400, 'and it never moves back');
     voice.play(true);
-    assert.equal(Atomics.load(header, STREAMING), 0, 'Play ends a stream');
+    assert.equal(streaming(), 0, 'Play ends a stream');
 });
 
 test('a voice written whole again and again while it plays is no stream', ()=>{
@@ -374,19 +363,19 @@ test('a voice written whole again and again while it plays is no stream', ()=>{
     const mixer = createMixer({ made: soundMemory() });
     const voice = mixer.openVoice({ ...DIRECT, bytes: 4000 });
     assert.ok(voice);
-    const header = tableView(Int32Array, mixer.table,
-        slotHeaderOffset(voice.slot), SLOT_HEADER_INT32);
+    const { engine } = slotView(mixer, voice.slot);
+    const streaming = ()=>(engine.look()[STREAM] !== 0 ? 1 : 0);
     voice.play(true);
     for (let write = 0; write < 5; write++)
     {
         voice.wrote(0, 4000);
-        assert.equal(Atomics.load(header, STREAMING), 0);
+        assert.equal(streaming(), 0);
     }
     voice.wrote(0, 400);
     voice.wrote(400, 400);
-    assert.equal(Atomics.load(header, STREAMING), 1, 'written in pieces after, it is one');
+    assert.equal(streaming(), 1, 'written in pieces after, it is one');
     voice.wrote(0, 4000);
-    assert.equal(Atomics.load(header, STREAMING), 0, 'and a whole write ends it');
+    assert.equal(streaming(), 0, 'and a whole write ends it');
 });
 
 test('a mixer beside another on one table leaves the other\'s slots open, plays its voices in the'
@@ -397,14 +386,14 @@ test('a mixer beside another on one table leaves the other\'s slots open, plays 
     const parent = createMixer({ made: soundMemory() });
     const theirs = /** @type {any} */ (parent.openVoice(voice));
     const base = (/** @type {any} */ mixer, /** @type {number} */ slot)=>
-        Atomics.load(slotView(mixer, slot).header, BASE);
+        slotView(mixer, slot).engine.look()[BASE];
     const lent = 1 << 20;
     const span = parent.lend(lent);
     assert.ok(span >= 0, 'the parent had room to lend');
 
     const child = createMixer({ made: soundMemory(), memory: parent.memory,
         beside: { arena: [span, lent] } });
-    const state = (/** @type {number} */ slot)=>Atomics.load(slotView(parent, slot).header, STATE);
+    const state = (/** @type {number} */ slot)=>slotView(parent, slot).engine.look()[STATE];
     assert.equal(state(theirs.slot), STATE_OPEN, 'the parent\'s voice still plays');
 
     const mine = /** @type {any} */ (child.openVoice(voice));
@@ -417,7 +406,7 @@ test('a mixer beside another on one table leaves the other\'s slots open, plays 
         'and nowhere in the parent\'s');
 
     child.close();
-    assert.equal(state(mine.slot), STATE_CLOSING, 'what the child held goes with it');
+    assert.equal(state(mine.slot), STATE_CLOSED, 'what the child held goes with it');
     assert.equal(state(theirs.slot), STATE_OPEN, 'and the parent\'s does not');
     const free = parent.diagnostics().arenaFree;
     parent.takeBack(span, lent);

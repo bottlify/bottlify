@@ -32,7 +32,7 @@ import { DEFAULT_MEMORY_SIZE } from '../../../src/layers/cpu/module.js';
 import { gpuFeaturesOf, gpuLimitsOf } from '../../../src/layers/graphics/webgpu/features.js';
 import { createFakeDevice } from '../../../src/layers/graphics/webgpu/internal/fake-device.js';
 import { createInputRoute } from '../../../src/layers/input/route.js';
-import { createSeam, mixBlock, tableViews } from '../../../src/layers/audio/output/mix.js';
+import { mixBlock, playedTable } from '../../../src/layers/audio/output/mix.js';
 
 /** How much of each unbounded collection survives the trip back out. */
 const LIMITS = {
@@ -538,10 +538,9 @@ function drainSound(app, capture = null, elsewhere = undefined){
  * @param {{ fromMs: number, toMs: number, blocks: Int16Array[] } | null} capture
  */
 export function drainTable(table, sampleRate, capture){
-    // The voices' mirrors, which a playing buffer is read from as a device
-    // reads its DMA region, with the header and the slots (`tableViews`).
-    const { global, slots, arena } = tableViews(table);
-    const seams = slots.map(()=>createSeam());
+    // The table as the worklet opens it: its slots, and the voices' mirrors a
+    // playing buffer is read from as a device reads its DMA region.
+    const played = playedTable(table);
     const block = new Float32Array(DRAIN_CAP_FRAMES * 2);
     const started = performance.now();
     let readAt = started;
@@ -557,7 +556,7 @@ export function drainTable(table, sampleRate, capture){
         // earlier ones, and a capture heard a drifting offset clipped to full
         // scale where the program wrote clean sound.
         block.fill(0, 0, blockFrames * 2);
-        mixBlock({ global, slots, seams, block, blockFrames, outputRate: sampleRate, arena });
+        mixBlock(played, block, blockFrames);
         const at = readAt - started;
         if (capture && at >= capture.fromMs && at < capture.toMs)
         {

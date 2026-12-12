@@ -108,14 +108,11 @@ const WHDR_INQUEUE = 16;
  */
 async function deviceOf(mixer){
     const mix = await import('../../audio/output/mix.js');
-    const { global, slots, arena } = mix.tableViews(mixer.table);
-    const seams = slots.map(()=>mix.createSeam());
+    const played = mix.playedTable(mixer.table);
     return {
         /** @param {number} frames */
         read(frames){
-            const block = new Float32Array(frames * 2);
-            mix.mixBlock({ global, slots, seams, block, blockFrames: frames,
-                outputRate: mixer.sampleRate, arena });
+            mix.mixBlock(played, new Float32Array(frames * 2), frames);
         },
     };
 }

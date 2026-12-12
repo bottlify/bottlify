@@ -11,7 +11,7 @@ import { soundMemory } from '../../audio/output/sound.fixture.js';
 import { createAudioClients, readStreamFormat, validateFormat } from './audio-client.js';
 import { LONG_RSP, callLong } from '../../bridge/internal/long-machine.fixture.js';
 import { createMixer } from '../../audio/output/mixer.js';
-import { READ, WRITTEN, tableViews } from '../../audio/output/mix.js';
+import { tableViews } from '../../audio/output/mix.js';
 
 const S_OK = 0;
 const S_FALSE = 1;
@@ -473,7 +473,7 @@ function fed(halves, deviceRate, burstMs, lateMs){
     assert.equal(s.call(client, 'Start'), S_OK);
     const [track] = s.tracks;
     // The audio thread's end of the slot: what it read, against what was written.
-    const { header } = tableViews(/** @type {any} */ (s.table).table).slots[track.slot];
+    const { ring } = tableViews(/** @type {any} */ (s.table).table).slots[track.slot];
     const pull = /** @type {()=>boolean} */ (s.whens[0]);
     const every = s.timers[0].delay;
     const period = RATE / 100;
@@ -493,9 +493,9 @@ function fed(halves, deviceRate, burstMs, lateMs){
         {
             const want = Math.floor(owed);
             owed -= want;
-            const there = (Atomics.load(header, WRITTEN) - Atomics.load(header, READ)) / BLOCK;
+            const there = Math.floor(ring.available() / BLOCK);
             const heard = Math.min(want, there);
-            Atomics.add(header, READ, heard * BLOCK);
+            ring.consume(heard * BLOCK);
             if (ms > 200)
             {
                 starved += want - heard;

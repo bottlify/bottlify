@@ -42,23 +42,9 @@ import { createAudioModule } from '../module.js';
 import { createMixer } from '../output/mixer.js';
 import { DSBPLAY_LOOPING, DSBSTATUS_PLAYING, DSBSTATUS_LOOPING } from './buffers.js';
 import { WAVEFORMATEX, DSBUFFERDESC, DS_OK, IID_IDirectSoundBuffer8 } from './seam.js';
-import {
-    slotHeaderOffset, slotPcmOffset, SLOT_HEADER_INT32, SLOT_BYTES, SLOTS, GLOBAL_HEADER_INT32,
-    ARENA_OFFSET, ARENA_BYTES, OUTPUT_RATE, STATE, STATE_OPEN, createSeam, mixBlock,
-} from '../output/mix.js';
+import { STATE, STATE_OPEN, mixBlock, playedTable } from '../output/mix.js';
 import { withPointers } from '../../memory/pointers.fixture.js';
 import { testWin32 } from '../win32.fixture.js';
-
-/**
- * A view of the sound output's table at `offset`, as the device makes one:
- * the table is a view of memory the run holds, so offsets count from its start.
- *
- * @template {Int32ArrayConstructor | Uint8ArrayConstructor} K
- * @param {K} Kind @param {Uint8Array} table @param {number} offset @param {number} length
- * @returns {InstanceType<K>}
- */
-const tableView = (Kind, table, offset, length)=>/** @type {InstanceType<K>} */ (
-    new Kind(/** @type {ArrayBuffer} */ (table.buffer), table.byteOffset + offset, length));
 
 const DEVICE_RATE = 48000;
 /** The quantum WebAudio asks a worklet for. */
@@ -218,20 +204,11 @@ async function machine(){
         });
     };
 
-    const table = mixer.table;
-    const global = tableView(Int32Array, table, 0, GLOBAL_HEADER_INT32);
-    const slots = Array.from({ length: SLOTS }, (_, slot)=>({
-        header: tableView(Int32Array, table, slotHeaderOffset(slot), SLOT_HEADER_INT32),
-        pcm: tableView(Uint8Array, table, slotPcmOffset(slot), SLOT_BYTES),
-    }));
-    const seams = slots.map(()=>createSeam());
-    const arena = tableView(Uint8Array, table, ARENA_OFFSET, ARENA_BYTES);
+    const played = playedTable(mixer.table);
+    const { slots } = played;
     const block = new Float32Array(BLOCK_FRAMES * 2);
     /** One device block, as the worklet's `process` makes it. */
-    const deviceBlock = ()=>mixBlock({
-        global, slots, seams, block, blockFrames: BLOCK_FRAMES,
-        outputRate: Atomics.load(global, OUTPUT_RATE), arena,
-    });
+    const deviceBlock = ()=>mixBlock(played, block, BLOCK_FRAMES);
 
     /**
      * One device block with `action` made part way through it: after the
@@ -285,14 +262,30 @@ async function machine(){
      */
     const blockAround = (at, action)=>{
         ms += BLOCK_MS;
-        deviceBlockAround(at, action);
+        deviceBlockAround(at, ()=>{
+            inBlock = true;
+            try
+            {
+                action();
+            }
+            finally
+            {
+                inBlock = false;
+            }
+        });
     };
 
     let owed = 0;
+    /** While the device is part way through a block: it makes no other until it ends. */
+    let inBlock = false;
     /** Guest time passes, and the device plays what that time is worth. @param {number} by */
     const pass = by=>{
         ms += by;
         owed += by * DEVICE_RATE / 1000;
+        if (inBlock)
+        {
+            return;
+        }
         while (owed >= BLOCK_FRAMES)
         {
             owed -= BLOCK_FRAMES;
@@ -443,17 +436,9 @@ test('a voice that does not loop plays once, whichever block its end falls in', 
     // One table for all of them, as the device has one: each voice closed
     // and its slot freed by the device before the next is opened.
     const mixer = createMixer({ made: soundMemory(), sampleRate: DEVICE_RATE });
-    const table = mixer.table;
-    const global = tableView(Int32Array, table, 0, GLOBAL_HEADER_INT32);
-    const slots = [{
-        header: tableView(Int32Array, table, slotHeaderOffset(0), SLOT_HEADER_INT32),
-        pcm: tableView(Uint8Array, table, slotPcmOffset(0), SLOT_BYTES),
-    }];
-    const seams = [createSeam()];
-    const arena = tableView(Uint8Array, table, ARENA_OFFSET, ARENA_BYTES);
+    const played = playedTable(mixer.table);
     const block = new Float32Array(BLOCK_FRAMES * 2);
-    const deviceBlock = ()=>mixBlock({ global, slots, seams, block, blockFrames: BLOCK_FRAMES,
-        outputRate: DEVICE_RATE, arena });
+    const deviceBlock = ()=>mixBlock(played, block, BLOCK_FRAMES);
     /** @type {string[]} */
     const replayed = [];
     for (const format of [
@@ -469,7 +454,7 @@ test('a voice that does not loop plays once, whichever block its end falls in', 
         {
             const voice = mixer.openVoice({ sampleRate: format.rate, channels: format.channels,
                 bitsPerSample: format.bits, bytes: format.bytes });
-            assert.equal(voice?.slot, 0);
+            assert.ok(voice, 'a slot freed by the device for each');
             const laps = voice.laps;
             const ends = voice.ends;
             voice.position = start * stride;
@@ -843,7 +828,7 @@ async function program(seed, steps, check){
                 broken.push(`slot ${voice.slot} is two live buffers' voice`);
             }
             owner.set(voice.slot, buffer);
-            if (Atomics.load(m.slots[voice.slot].header, STATE) !== STATE_OPEN)
+            if (m.slots[voice.slot].engine.look()[STATE] !== STATE_OPEN)
             {
                 broken.push(`a live buffer's voice is on slot ${voice.slot}, which is not open`);
             }

@@ -17,32 +17,14 @@
  *
  * The processor itself does the least work an audio callback can: read every
  * open slot, resample and sum it into the block. No allocation in `process()`
- * -- the per-slot seam state and the scratch block are made once in the
- * constructor -- and nothing that can throw, because a callback that overruns
+ * - each table's slots, seams and copies of words are made once as it is
+ * handed over (`playedTable`) - and nothing that can throw, because a callback that overruns
  * its deadline is heard as a click by everyone listening.
  */
 
-import { OUTPUT_RATE, SLOTS, createSeam, mixBlock, tableViews } from './mix.js';
+import { mixBlock, playedTable } from './mix.js';
 
-/** @typedef {import('./mix.js').Seam} Seam */
-
-/**
- * @typedef {{ global: Int32Array, slots: { header: Int32Array, pcm: Uint8Array }[],
- *     seams: Seam[], arena: Uint8Array | null }} PlayedTable
- */
-
-/**
- * A track table as the output reads it: its header, its slots, and the DMA
- * voices' mirrors after the last slot -- a table made without them plays its
- * queues alone. The table is a view of memory the run holds (a span of its
- * cache's segment), so every view here starts at its offset.
- *
- * @param {Uint8Array} table
- * @returns {PlayedTable}
- */
-function playedTable(table){
-    return { ...tableViews(table), seams: Array.from({ length: SLOTS }, ()=>createSeam()) };
-}
+/** @typedef {import('./mix.js').PlayedTable} PlayedTable */
 
 class BottlifyOutput extends AudioWorkletProcessor {
     /** @param {any} options */
@@ -63,10 +45,12 @@ class BottlifyOutput extends AudioWorkletProcessor {
             else if (event.data?.type === 'table' && event.data.table)
             {
                 this.tables.set(event.data.id, playedTable(event.data.table));
+                this.played = [...this.tables.values()];
             }
             else if (event.data?.type === 'untable')
             {
                 this.tables.delete(event.data.id);
+                this.played = [...this.tables.values()];
             }
         };
         /**
@@ -79,6 +63,8 @@ class BottlifyOutput extends AudioWorkletProcessor {
          */
         this.tables = new Map();
         this.tables.set('run', playedTable(table));
+        /** The tables as a list, walked each block with no iterator made. */
+        this.played = [...this.tables.values()];
     }
 
     /**
@@ -97,15 +83,14 @@ class BottlifyOutput extends AudioWorkletProcessor {
         {
             this.block = new Float32Array(blockFrames * 2);
         }
-        // The engine's own idea of its output rate, not the audio context's: a
-        // mismatch between the two is a configuration error elsewhere, and
-        // resampling against the rate the engine actually assumed is what keeps
+        // Each table at the engine's own idea of its output rate, not the audio
+        // context's: a mismatch between the two is a configuration error
+        // elsewhere, and resampling against the rate the engine assumed keeps
         // this processor self-consistent regardless.
         this.block.fill(0, 0, blockFrames * 2);
-        for (const played of this.tables.values())
+        for (let index = 0; index < this.played.length; index++)
         {
-            mixBlock({ ...played, block: this.block, blockFrames,
-                outputRate: Atomics.load(played.global, OUTPUT_RATE) });
+            mixBlock(this.played[index], this.block, blockFrames);
         }
         for (let channel = 0; channel < output.length; channel++)
         {

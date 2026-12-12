@@ -4,19 +4,21 @@
  * See LICENSE for details
  */
 
+import { createRingMemory, createSeqlockMemory, createTableMemory, openByteRing, openSeqlock,
+    openTable, ringBytes, ringMemoryAt, seqlockBytes, tableBytes } from '@bottlify/cellar';
+
 /**
  * The track table's layout and the arithmetic that reads it: resampling and
- * mixing, on whichever thread ends up doing it.
+ * mixing, on the audio thread. `mixer.js` (the engine side) and `worklet.js`
+ * (the audio thread, bundled with this file by the build) both import it.
  *
- * No imports, on purpose, inside the marked region below. `mixer.js` (the
- * engine side, which writes into the table) imports this whole file normally;
- * `worklet.js` (the audio thread, which reads it) cannot import across the
- * worklet boundary, so the marked region's text -- everything a reader needs
- * and nothing an engine-only writer needs -- is duplicated into `worklet.js`
- * instead, `export ` stripped from each declaration. `worklet.test.js` reads
- * both files and asserts the regions match once that one, unavoidable,
- * difference is normalised away, so the two copies cannot drift apart
- * unnoticed.
+ * Every part of the table is a Cellar primitive with one writer: a slot's
+ * format and commands are a seqlock the engine writes, what the device did is
+ * a seqlock the audio thread writes, and its PCM is a byte ring the engine
+ * writes and the device consumes. A flag either side once cleared is a number
+ * one side gives and the other answers with the same number. Which slots are
+ * held is a Cellar table of slots: a mixer on any thread claims one, and the
+ * device releases it once it has seen it closed.
  */
 
 /** A game of this era opens a handful of buffers; more than this falls back. */
@@ -42,158 +44,125 @@ export const DEVICE_LEAD_MS = 80;
 export const SLOT_BYTES = 65536;
 export const PCM_MASK = SLOT_BYTES - 1;
 
-/**
- * Ints in one slot's header. Twenty-one are named below; the rest are unused
- * padding that rounds the header to 128 bytes -- two cache lines -- so two
- * adjacent slots' headers, written by different threads, never share one.
- */
-export const SLOT_HEADER_INT32 = 32;
-export const SLOT_HEADER_BYTES = SLOT_HEADER_INT32 * 4;
 
-/** Slot header fields. STATE and GENERATION and the format are engine-owned. */
+/**
+ * The engine's words of a slot, a seqlock only the engine writes: what the
+ * slot is, its format, and the commands the device answers. A command is a
+ * number the engine gives (`PLAY`, `SEEK`, `STREAM`) and the device answers
+ * with the same number in its own words (`ENDED`, `SOUGHT`, `GAVE_UP`), so
+ * neither side writes the other's words, and a number given anew while the
+ * device worked is not answered by the device's look at the one before.
+ */
+/** `STATE_OPEN` while a track or voice holds the slot, `STATE_CLOSED` once let go of. */
 export const STATE = 0;
-export const GENERATION = 1;
-export const RATE = 2;
-export const CHANNELS = 3;
-export const BITS = 4;
-/** Fixed point, ×`GAIN_SCALE` -- an integer so it reads and writes atomically
- * the same way every other field here does, rather than through a second,
- * non-atomic `Float32Array` view over the same bytes. */
-export const GAIN = 5;
-export const PAUSED = 6;
-/** Bytes, engine-owned, monotonic: guest PCM written into the slot's ring. */
-export const WRITTEN = 7;
-/** Bytes, reader-owned, monotonic: guest PCM the audio thread has consumed. */
-export const READ = 8;
-/** Bytes, engine-owned: the backlog policy's "skip to here" instruction. */
-export const DROP_TO = 9;
-/** Output frames, reader-owned: this slot's contribution so far. */
-export const MIXED_FRAMES = 10;
-/** What each side loses, ×`GAIN_SCALE`, on top of `GAIN`: a sound panned to
- * one side. Stored as the loss rather than what is kept, so a header written
- * without them -- zeroed -- plays both sides whole. */
-export const LEFT_CUT = 11;
-export const RIGHT_CUT = 12;
-
+/** The claim this opening holds the slot by (`claims`): the device releases it, and says so (`FREED`). */
+export const OPENING = 1;
+/** Moved on where the device starts its interpolation afresh: an open, a drop, a seek, a close. */
+export const GENERATION = 2;
+export const RATE = 3;
+export const CHANNELS = 4;
+export const BITS = 5;
+/** Fixed point, ×`GAIN_SCALE`. */
+export const GAIN = 6;
+export const PAUSED = 7;
+/** Bytes, in the ring's written count: the backlog policy's "skip to here". */
+export const DROP_TO = 8;
+/** What each side loses, ×`GAIN_SCALE`, on top of `GAIN`: a sound panned to one side. */
+export const LEFT_CUT = 9;
+export const RIGHT_CUT = 10;
 /**
- * What the slot is. A queue (`KIND_QUEUE`, the default a zeroed header reads
- * as) is PCM pushed into the slot's own ring and played once, in order: a wave
- * device's buffers. A DMA voice (`KIND_DMA`) is a sound buffer the way a
- * sound card has one: a mirror of the program's whole buffer in the arena,
- * which the device reads on its own clock -- round and round while
- * `LOOPING`, to the end once otherwise -- moving `POSITION` as it goes,
- * whatever the engine thread is doing. The engine writes the mirror when the
- * program unlocks what it wrote, and reads `POSITION` as the play cursor.
+ * What the slot is. A queue (`KIND_QUEUE`) is PCM pushed into the slot's ring
+ * and played once, in order: a wave device's buffers. A DMA voice (`KIND_DMA`)
+ * is a sound buffer the way a sound card has one: a mirror of the program's
+ * whole buffer in the arena, which the device reads on its own clock - round
+ * and round while `LOOPING`, to the end once otherwise - whatever the engine
+ * thread is doing.
  */
-export const KIND = 13;
+export const KIND = 11;
 export const KIND_QUEUE = 0;
 export const KIND_DMA = 1;
-/** Bytes, engine-owned: where the voice's mirror starts in the arena, and how long it is. */
-export const BASE = 14;
-export const LENGTH = 15;
-/** Bytes into the mirror, device-owned while playing: the play cursor. */
-export const POSITION = 16;
-/** Engine-owned: 1 to go round at the end, 0 to stop there. */
-export const LOOPING = 17;
-/** Not zero while playing: the engine sets it to play, to a number of that
- * Play's own, and clears it to stop; the device clears it when a voice that
- * does not loop reaches the end of the Play it holds. */
-export const PLAYING = 18;
-/** Device-owned counters: laps a looping voice has come round, and ends a
- * voice that does not loop has reached -- what a program's notifications and
- * status are told from. */
-export const LAPS = 19;
-export const ENDS = 20;
+/** Bytes: where the voice's mirror starts in the arena, and how long it is. */
+export const BASE = 12;
+export const LENGTH = 13;
+/** 1 to go round at the end, 0 to stop there. */
+export const LOOPING = 14;
+/** The Play under way, a number of its own (0: stopped by the engine); `PLAYS` the last given. */
+export const PLAY = 15;
+export const PLAYS = 16;
+/** The last cursor move given, and where to: the device moves there when it answers. */
+export const SEEK = 17;
+export const SEEK_TO = 18;
 /**
- * A stream: a buffer the program writes into while it plays. Engine-owned:
- * `STREAMING` 1 once it is one, and `FRESH` the absolute byte -- laps times
- * the length, plus the offset, in 32 bits that wrap -- the program has written
- * up to. The device plays a stream no further than that and waits there,
- * silent, as a stream waits for its data: played on round the circle it would
- * replay the lap before whenever the program's writer was late. Device-owned
- * `HELD`: the output frames it has waited so.
+ * A stream: a buffer the program writes into while it plays. `STREAM` is the
+ * stream's number (0: none; `STREAMS` the last given) and `FRESH` the absolute
+ * byte - laps times the length plus the offset, in 32 bits that wrap - the
+ * program has written up to. The device plays a stream no further than that
+ * and waits there, silent, as a stream waits for its data.
  */
-export const FRESH = 21;
-export const STREAMING = 22;
-export const HELD = 23;
+export const FRESH = 19;
+export const STREAM = 20;
+export const STREAMS = 21;
+export const ENGINE_WORDS = 22;
+
+/** The device's words of a slot, a seqlock only the audio thread writes. */
+/** The last opening the device saw closed, emptied and released. */
+export const FREED = 0;
+/** Output frames this slot gave the mix over its whole life. */
+export const MIXED_FRAMES = 1;
+/** Bytes into the mirror: the play cursor. */
+export const POSITION = 2;
+/** Laps a looping voice came round, and ends a voice that does not loop reached. */
+export const LAPS = 3;
+export const ENDS = 4;
+/** Output frames the device waited, silent, for a stream to be written. */
+export const HELD = 5;
+/** The Play the device ended at the end of a voice that does not loop. */
+export const ENDED = 6;
+/** The last cursor move the device made. */
+export const SOUGHT = 7;
+/** The stream the device stopped waiting for: its writer gone a lap. */
+export const GAVE_UP = 8;
+export const DEVICE_WORDS = 9;
+
 /**
  * How long a stream is waited for before it is played on regardless: this, or
  * a whole lap of the buffer if that is longer. Until the writer has been gone
- * a lap, everything past what it wrote is the lap before -- played, it is the
+ * a lap, everything past what it wrote is the lap before - played, it is the
  * same passage heard twice; a writer silent for a whole lap has stopped.
  */
 const GIVE_UP_SECONDS = 0.25;
 
-/** A centre or surround channel's share of a front one when folded to stereo: -3 dB. */
-const FOLD = Math.SQRT1_2;
-
-/**
- * One side of the stereo output (0 left, 1 right) from a frame of a voice: a
- * mono or stereo voice as it is; a surround one folded down as ITU-R BS.775
- * does, that side's front with the centre and that side's surrounds at -3 dB
- * and the LFE left out. Without the fold only the first two channels were
- * heard, and a film mixed into 5.1 kept its voice in the centre: silence. The
- * orders are the WAVEFORMATEXTENSIBLE default masks' -- 3 FL FR FC, 4 FL FR
- * BL BR, 5 FL FR FC BL BR, 6 FL FR FC LFE BL BR, 8 the six and SL SR.
- *
- * @param {(frame: number, channel: number) => number} read
- * @param {number} frame @param {number} side @param {number} channels
- * @returns {number}
- */
-function sideOf(read, frame, side, channels){
-    if (channels <= 2)
-    {
-        return read(frame, Math.min(side, channels - 1));
-    }
-    let value = read(frame, side);
-    if (channels !== 4)
-    {
-        value += read(frame, 2) * FOLD;
-    }
-    const surround = channels === 4 ? 2 : channels === 5 ? 3 : channels >= 6 ? 4 : -1;
-    if (surround >= 0)
-    {
-        value += read(frame, surround + side) * FOLD;
-    }
-    if (channels >= 8)
-    {
-        value += read(frame, 6 + side) * FOLD;
-    }
-    return value;
-}
-
-export const STATE_FREE = 0;
+export const STATE_CLOSED = 0;
 export const STATE_OPEN = 1;
-/** Closed by the engine; the reader frees it (back to `STATE_FREE`) once it
- * has seen the mark, so the engine can never reuse a slot the reader has not
- * caught up on. */
-export const STATE_CLOSING = 2;
 
 export const GAIN_SCALE = 65536;
 
-/** Ints in the global header, ahead of the first slot. */
-export const GLOBAL_HEADER_INT32 = 8;
-export const GLOBAL_HEADER_BYTES = GLOBAL_HEADER_INT32 * 4;
-
+/** The table's own words: the engine's (its output rate) and the device's (its counts). */
 export const OUTPUT_RATE = 0;
-export const BLOCKS = 1;
-export const STARVED_BLOCKS = 2;
-export const STARVED_FRAMES = 3;
+export const BLOCKS = 0;
+export const STARVED_BLOCKS = 1;
+export const STARVED_FRAMES = 2;
+const GLOBAL_DEVICE_WORDS = 3;
+const GLOBAL_ENGINE_BYTES = seqlockBytes({ words: 1 });
+const COUNTS_BYTES = seqlockBytes({ words: GLOBAL_DEVICE_WORDS });
+/** The claims of the slots, a row each: no cells but a claim's own. */
+const CLAIMS_SHAPE = { rows: SLOTS, columns: [], slots: true };
+/** Who holds a claim: the run's line of processes, one replacing the other, or one beside it. */
+export const OWNER_RUN = 1;
+export const OWNER_BESIDE = 2;
+const CLAIMS_AT = GLOBAL_ENGINE_BYTES + COUNTS_BYTES;
+const GLOBAL_BYTES = CLAIMS_AT + Math.ceil(tableBytes(CLAIMS_SHAPE) / 64) * 64;
 
-export const SLOT_STRIDE = SLOT_HEADER_BYTES + SLOT_BYTES;
+const ENGINE_BYTES = seqlockBytes({ words: ENGINE_WORDS });
+const DEVICE_BYTES = seqlockBytes({ words: DEVICE_WORDS });
+const RING_BYTES = ringBytes({ capacity: SLOT_BYTES });
+export const SLOT_STRIDE = ENGINE_BYTES + DEVICE_BYTES + RING_BYTES;
 
-/** @param {number} slot @returns {number} byte offset of that slot's header */
-export function slotHeaderOffset(slot){
-    return GLOBAL_HEADER_BYTES + slot * SLOT_STRIDE;
-}
-
-/** @param {number} slot @returns {number} byte offset of that slot's PCM ring */
-export function slotPcmOffset(slot){
-    return slotHeaderOffset(slot) + SLOT_HEADER_BYTES;
-}
+/** @param {number} slot @returns {number} byte offset of that slot's engine words */
+export const slotOffset = slot=>GLOBAL_BYTES + slot * SLOT_STRIDE;
 
 /** Where the arena starts: after the last slot. */
-export const ARENA_OFFSET = GLOBAL_HEADER_BYTES + SLOTS * SLOT_STRIDE;
+export const ARENA_OFFSET = GLOBAL_BYTES + SLOTS * SLOT_STRIDE;
 /**
  * The arena: the DMA voices' mirrors - sixteen MiB, which holds a
  * generation's streaming buffers many times over (a sound library's is a few
@@ -203,23 +172,292 @@ export const ARENA_OFFSET = GLOBAL_HEADER_BYTES + SLOTS * SLOT_STRIDE;
 export const ARENA_BYTES = 16 << 20;
 
 /**
+ * The table's bytes: its words, the slots and the arena. One body of the
+ * run's cache, held whole for the output's life: memory the engine writes and
+ * the device reads in place, counted with every other byte the run holds.
+ */
+export const TABLE_BYTES = ARENA_OFFSET + ARENA_BYTES;
+
+/**
  * The resampler's seam between one output block and the next, kept per slot
- * by whoever calls {@link resampleInto} across many blocks.
+ * by the device: the next read position in input frames from the ring's read
+ * count (negative reaches into `tail`, the last stereo frame read before the
+ * ring ran dry), the `GENERATION` it was built against, and the output frames
+ * a stream has waited, unbroken.
  *
- * @typedef {Object} Seam
- * @property {number} pos          Next read position, in input frames from
- *                                  the slot's current `READ`. Negative reaches
- *                                  into `tail`.
- * @property {Float32Array | null} tail  The last input frame read before the
- *                                  ring ran dry, per output channel.
- * @property {number} generation   The slot `GENERATION` this seam was built
- *                                  against; a mismatch means start over.
- * @property {number} held         Output frames a stream has waited, unbroken.
+ * @typedef {{ pos: number, tail: Float32Array | null, generation: number, held: number }} Seam
  */
 
 /** @returns {Seam} */
 export function createSeam(){
     return { pos: 0, tail: null, generation: -1, held: 0 };
+}
+
+/**
+ * The words of a seqlock as one side keeps them: a whole copy it reads its
+ * values from, made again only when the block changed. A look never blocks
+ * and makes nothing; where a write was under way at each of its tries, the
+ * last whole copy stands.
+ *
+ * @param {ReturnType<typeof openSeqlock>} seqlock
+ */
+export function wordsOf(seqlock){
+    // Two copies taking turns: a read goes into the one not handed out, and
+    // becomes the one handed out only where it is whole.
+    let words = new Int32Array(seqlock.words);
+    let spare = new Int32Array(seqlock.words);
+    let seen = -1;
+    const look = ()=>{
+        if (seqlock.generation() !== seen)
+        {
+            const read = seqlock.tryRead(spare);
+            if (read >= 0)
+            {
+                seen = read;
+                const whole = spare;
+                spare = words;
+                words = whole;
+            }
+        }
+        return words;
+    };
+    look();
+    return { look };
+}
+
+/**
+ * The words of a seqlock as its one writer keeps them: its copy is the block,
+ * read without a look, and each change is one write. `begin`, `put` and `end`
+ * make several changes one write.
+ *
+ * @param {ReturnType<typeof openSeqlock>} seqlock
+ */
+export function writerOf(seqlock){
+    const words = new Int32Array(seqlock.words);
+    if (seqlock.tryRead(words) < 0)
+    {
+        throw new Error('sound: a slot\'s words were left mid-write');
+    }
+    return {
+        words,
+        /** @param {number} index @param {number} value */
+        set(index, value){
+            words[index] = value;
+            seqlock.begin();
+            seqlock.store(index, value);
+            seqlock.end();
+        },
+        begin: ()=>seqlock.begin(),
+        /** @param {number} index @param {number} value */
+        put(index, value){
+            words[index] = value;
+            seqlock.store(index, value);
+        },
+        end: ()=>seqlock.end(),
+        /** Every word of the copy as one write. */
+        publish: ()=>seqlock.write(words),
+    };
+}
+
+/**
+ * The shared memory a table lies in: the run's, which every side maps.
+ *
+ * @param {Uint8Array} table
+ */
+const sharedOf = table=>/** @type {SharedArrayBuffer} */ (table.buffer);
+
+/**
+ * The table's own words as a reader keeps them: the engine's output rate and
+ * the device's counts of blocks.
+ *
+ * @param {Uint8Array} table
+ */
+export function tableWords(table){
+    const buffer = sharedOf(table);
+    const { byteOffset } = table;
+    return {
+        rate: wordsOf(openSeqlock({ buffer, at: byteOffset })),
+        counts: wordsOf(openSeqlock({ buffer, at: byteOffset + GLOBAL_ENGINE_BYTES })),
+    };
+}
+
+/**
+ * A slot's three parts where they lie in a table: its engine words, its
+ * device words and its PCM ring.
+ *
+ * @param {Uint8Array} table @param {number} slot
+ */
+function slotParts(table, slot){
+    const buffer = sharedOf(table);
+    const at = table.byteOffset + slotOffset(slot);
+    const ring = openByteRing(ringMemoryAt(buffer, at + ENGINE_BYTES + DEVICE_BYTES));
+    return {
+        engine: openSeqlock({ buffer, at }),
+        device: openSeqlock({ buffer, at: at + ENGINE_BYTES }),
+        ring,
+        pcm: /** @type {Uint8Array} */ (ring.viewOf(Uint8Array)),
+    };
+}
+
+/**
+ * Lays a new table out over `table` (`TABLE_BYTES`, at a multiple of 64): its
+ * words, and each slot's words and ring, every word 0. The arena is left as it
+ * is: it is read only where a voice wrote it.
+ *
+ * @param {Uint8Array} table @param {number} outputRate
+ */
+export function createTable(table, outputRate){
+    const buffer = sharedOf(table);
+    const { byteOffset } = table;
+    const rate = openSeqlock(createSeqlockMemory({ words: 1, memory: buffer, at: byteOffset }));
+    createSeqlockMemory({ words: GLOBAL_DEVICE_WORDS, memory: buffer,
+        at: byteOffset + GLOBAL_ENGINE_BYTES });
+    createTableMemory({ ...CLAIMS_SHAPE, memory: buffer, at: byteOffset + CLAIMS_AT });
+    for (let slot = 0; slot < SLOTS; slot++)
+    {
+        const at = byteOffset + slotOffset(slot);
+        createSeqlockMemory({ words: ENGINE_WORDS, memory: buffer, at });
+        createSeqlockMemory({ words: DEVICE_WORDS, memory: buffer, at: at + ENGINE_BYTES });
+        createRingMemory({ capacity: SLOT_BYTES, mode: 'bytes', memory: buffer,
+            at: at + ENGINE_BYTES + DEVICE_BYTES });
+    }
+    rate.write([outputRate]);
+}
+
+/**
+ * A table's parts as the engine opens them: its output rate, the device's
+ * counts, and each slot's words and ring; the arena (null for a table made
+ * without one, whose buffers play through queues alone).
+ *
+ * @param {Uint8Array} table
+ */
+export function tableViews(table){
+    const buffer = sharedOf(table);
+    const { byteOffset } = table;
+    const slots = [];
+    for (let slot = 0; slot < SLOTS; slot++)
+    {
+        slots.push(slotParts(table, slot));
+    }
+    return {
+        rate: openSeqlock({ buffer, at: byteOffset }),
+        counts: openSeqlock({ buffer, at: byteOffset + GLOBAL_ENGINE_BYTES }),
+        claims: openTable({ buffer, at: byteOffset + CLAIMS_AT, ...CLAIMS_SHAPE,
+            columns: ['type', 'owner'] }),
+        slots,
+        arena: table.byteLength >= ARENA_OFFSET + ARENA_BYTES
+            ? new Uint8Array(buffer, byteOffset + ARENA_OFFSET, ARENA_BYTES) : null,
+    };
+}
+
+/**
+ * Where a frame's samples are read from, set once a block for a slot: a
+ * queue's ring from where the device reads (`origin`, round `mask`), clamped
+ * to its last frame (`limit`), or a voice's mirror from its cursor (`start`
+ * frames past `origin`, round `wrap` frames); `tail` a queue's stereo frame
+ * before frame 0. Kept with the slot, so a block makes no closure to read through.
+ *
+ * @typedef {{ bytes: Uint8Array, mask: number, origin: number, start: number, wrap: number,
+ *     limit: number, stride: number, width: number, code: number,
+ *     tail: Float32Array | null }} Source
+ */
+
+/** @returns {Source} */
+const createSource = ()=>({ bytes: new Uint8Array(0), mask: -1, origin: 0, start: 0, wrap: 0,
+    limit: 0, stride: 1, width: 1, code: 16, tail: null });
+
+/**
+ * A slot as the device plays it: the engine's words as last seen whole, its
+ * own words, the ring, the seam and the source.
+ *
+ * @typedef {{ engine: ReturnType<typeof wordsOf>, device: ReturnType<typeof writerOf>,
+ *     ring: ReturnType<typeof openByteRing>, pcm: Uint8Array, seam: Seam,
+ *     source: Source }} PlayedSlot
+ */
+
+/**
+ * @typedef {Object} PlayedTable
+ * @property {ReturnType<typeof wordsOf>} rate
+ * @property {ReturnType<typeof writerOf>} counts
+ * @property {ReturnType<typeof openTable>} claims
+ * @property {PlayedSlot[]} slots
+ * @property {Uint8Array | null} arena
+ */
+
+/**
+ * A track table as the device opens it, once: everything a block reads,
+ * made here so that a block makes nothing.
+ *
+ * @param {Uint8Array} table
+ * @returns {PlayedTable}
+ */
+export function playedTable(table){
+    const views = tableViews(table);
+    return {
+        rate: wordsOf(views.rate),
+        counts: writerOf(views.counts),
+        claims: views.claims,
+        slots: views.slots.map(({ engine, device, ring, pcm })=>({
+            engine: wordsOf(engine), device: writerOf(device), ring, pcm,
+            seam: createSeam(), source: createSource(),
+        })),
+        arena: views.arena,
+    };
+}
+
+/** A centre or surround channel's share of a front one when folded to stereo: -3 dB. */
+const FOLD = Math.SQRT1_2;
+
+/**
+ * A sample of a frame of `source`.
+ *
+ * @param {Source} source @param {number} frame @param {number} channel
+ */
+function sampleOf(source, frame, channel){
+    const at = source.wrap > 0 ? (source.start + frame) % source.wrap
+        : Math.min(frame, source.limit);
+    return pcmSample(source.bytes, source.origin + at * source.stride + channel * source.width,
+        source.code, source.mask);
+}
+
+/**
+ * One side of the stereo output (0 left, 1 right) from a frame of a voice: a
+ * mono or stereo voice as it is; a surround one folded down as ITU-R BS.775
+ * does, that side's front with the centre and that side's surrounds at -3 dB
+ * and the LFE left out. Without the fold only the first two channels were
+ * heard, and a film mixed into 5.1 kept its voice in the centre: silence. The
+ * orders are the WAVEFORMATEXTENSIBLE default masks' - 3 FL FR FC, 4 FL FR
+ * BL BR, 5 FL FR FC BL BR, 6 FL FR FC LFE BL BR, 8 the six and SL SR. Before a
+ * queue's frame 0, the side the last block carried over, already folded.
+ *
+ * @param {Source} source @param {number} frame @param {number} side @param {number} channels
+ * @returns {number}
+ */
+function sideOf(source, frame, side, channels){
+    if (frame < 0 && source.tail)
+    {
+        return source.tail[side];
+    }
+    frame = Math.max(frame, 0);
+    if (channels <= 2)
+    {
+        return sampleOf(source, frame, Math.min(side, channels - 1));
+    }
+    let value = sampleOf(source, frame, side);
+    if (channels !== 4)
+    {
+        value += sampleOf(source, frame, 2) * FOLD;
+    }
+    const surround = channels === 4 ? 2 : channels === 5 ? 3 : channels >= 6 ? 4 : -1;
+    if (surround >= 0)
+    {
+        value += sampleOf(source, frame, surround + side) * FOLD;
+    }
+    if (channels >= 8)
+    {
+        value += sampleOf(source, frame, 6 + side) * FOLD;
+    }
+    return value;
 }
 
 /** Added to a slot's `BITS` when its samples are IEEE floats rather than integers. */
@@ -266,104 +504,86 @@ export function pcmSample(bytes, at, code, mask){
     return (value >= half ? value - 2 * half : value) / half;
 }
 
+
 /**
- * Resamples one slot's queued PCM into an output block of interleaved stereo
- * float, adding into whatever is already there, and advances the slot's
- * `READ` and `MIXED_FRAMES` by exactly what it consumed and produced.
+ * One slot into an output block of interleaved stereo float, added into what
+ * is there: a queue's PCM resampled off its ring and consumed by what it read,
+ * or a voice played from its mirror. A slot closed is emptied and its claim
+ * released once (`FREED`), so no mixer claims one the device still reads.
  *
- * A slot with less queued than the block needs contributes what it has and
- * leaves the rest of the block untouched -- silence, or another slot's sound.
- * A slot that is not open, or is paused, contributes nothing and touches
- * nothing.
+ * A queue with less than the block needs contributes what it has and leaves
+ * the rest of the block untouched. A slot paused contributes nothing.
  *
- * @param {Object} p
- * @param {Float32Array} p.block        Interleaved stereo, added into.
- * @param {number} p.blockFrames        Frames of `block` to fill, from 0.
- * @param {Int32Array} p.header         This slot's `SLOT_HEADER_INT32` ints.
- * @param {Uint8Array} p.pcm            This slot's `SLOT_BYTES` PCM ring.
- * @param {Uint8Array | null} [p.arena] The DMA voices' mirrors (`ARENA_BYTES`).
- * @param {number} p.outputRate
- * @param {Seam} p.seam
+ * @param {PlayedSlot} slot
+ * @param {ReturnType<typeof openTable>} claims
+ * @param {Float32Array} block  Interleaved stereo, added into.
+ * @param {number} blockFrames  Frames of `block` to fill, from 0.
+ * @param {Uint8Array | null} arena  The DMA voices' mirrors.
+ * @param {number} outputRate
  * @returns {number} output frames this slot produced
  */
-export function resampleInto({ block, blockFrames, header, pcm, arena, outputRate, seam }){
-    const state = Atomics.load(header, STATE);
-    const kind = Atomics.load(header, KIND);
-    if (state === STATE_OPEN && kind !== KIND_QUEUE)
+export function resampleInto(slot, claims, block, blockFrames, arena, outputRate){
+    const engine = slot.engine.look();
+    const { device, ring, seam, source } = slot;
+    const state = engine[STATE];
+    if (state !== STATE_OPEN)
+    {
+        if (device.words[FREED] !== engine[OPENING])
+        {
+            ring.consume(ring.available());
+            seam.generation = -1;
+            claims.release(engine[OPENING]);
+            device.set(FREED, engine[OPENING]);
+        }
+        return 0;
+    }
+    const kind = engine[KIND];
+    if (kind !== KIND_QUEUE)
     {
         // A voice, or a kind this reader does not know, which it leaves silent.
         return kind === KIND_DMA && arena
-            ? playVoice({ block, blockFrames, header, arena, outputRate, seam }) : 0;
+            ? playVoice(slot, engine, block, blockFrames, arena, outputRate) : 0;
     }
-    if (state === STATE_CLOSING)
-    {
-        // The engine is done feeding this slot; free it here, on the reader's
-        // side, so the engine can never reuse a slot before the reader has
-        // stopped touching its bytes.
-        Atomics.store(header, STATE, STATE_FREE);
-        return 0;
-    }
-    if (state !== STATE_OPEN || Atomics.load(header, PAUSED) !== 0)
+    if (engine[PAUSED] !== 0)
     {
         return 0;
     }
-
-    const generation = Atomics.load(header, GENERATION);
-    if (generation !== seam.generation)
+    if (engine[GENERATION] !== seam.generation)
     {
-        seam.generation = generation;
+        seam.generation = engine[GENERATION];
         seam.pos = 0;
         seam.tail = null;
-        const dropTo = Atomics.load(header, DROP_TO);
-        const read = Atomics.load(header, READ);
-        if (dropTo > read)
+        // Counts that wrap at 2^32, so the difference is formed in 32 bits.
+        const behind = (engine[DROP_TO] - ring.consumed()) | 0;
+        if (behind > 0)
         {
-            Atomics.store(header, READ, dropTo);
+            ring.consume(Math.min(behind, ring.available()));
         }
     }
 
-    const rate = Atomics.load(header, RATE);
-    const channels = Atomics.load(header, CHANNELS);
-    const bits = Atomics.load(header, BITS);
-    const gain = Atomics.load(header, GAIN) / GAIN_SCALE;
-    const leftGain = gain * (1 - Atomics.load(header, LEFT_CUT) / GAIN_SCALE);
-    const rightGain = gain * (1 - Atomics.load(header, RIGHT_CUT) / GAIN_SCALE);
-    const bytesPerSample = sampleBytes(bits);
-    const stride = bytesPerSample * channels;
-
-    const written = Atomics.load(header, WRITTEN);
-    const read0 = Atomics.load(header, READ);
-    // Formed as a wrapped 32-bit difference, not a plain subtraction of two
-    // doubles: WRITTEN and READ are bytes and cross 2^31 in 3.4 hours of
-    // continuous play at 44.1 kHz stereo, and past that point one of the two
-    // loads is negative while the other is not, which a plain subtraction
-    // reads as a huge span rather than the true, small one.
-    const availableFrames = Math.max(0, Math.floor(((written - read0) | 0) / stride));
+    const rate = engine[RATE];
+    const channels = engine[CHANNELS];
+    const gain = engine[GAIN] / GAIN_SCALE;
+    const leftGain = gain * (1 - engine[LEFT_CUT] / GAIN_SCALE);
+    const rightGain = gain * (1 - engine[RIGHT_CUT] / GAIN_SCALE);
+    const width = sampleBytes(engine[BITS]);
+    const stride = width * channels;
+    const there = ring.available();
+    const availableFrames = Math.floor(there / stride);
     if (availableFrames === 0)
     {
         return 0;
     }
-
-    /** @param {number} frame @param {number} channel @returns {number} */
-    const readSample = (frame, channel)=>{
-        if (frame < 0)
-        {
-            return seam.tail ? seam.tail[channel] : readSample(0, channel);
-        }
-        const clamped = Math.min(frame, availableFrames - 1);
-        return pcmSample(pcm, read0 + clamped * stride + channel * bytesPerSample, bits,
-            PCM_MASK);
-    };
-
-    /**
-     * A stereo side of a frame; before the first, the side the last block
-     * carried over, already folded.
-     *
-     * @param {number} frame @param {number} side
-     */
-    const readSide = (frame, side)=>(frame < 0 && seam.tail
-        ? seam.tail[side]
-        : sideOf(readSample, Math.max(frame, 0), side, channels));
+    source.bytes = slot.pcm;
+    source.mask = PCM_MASK;
+    source.origin = ring.peek(0, there);
+    source.start = 0;
+    source.wrap = 0;
+    source.limit = availableFrames - 1;
+    source.stride = stride;
+    source.width = width;
+    source.code = engine[BITS];
+    source.tail = seam.tail;
 
     /** @type {number} */
     let produced;
@@ -376,11 +596,8 @@ export function resampleInto({ block, blockFrames, header, pcm, arena, outputRat
         consumedFrames = Math.min(availableFrames, blockFrames);
         for (let frame = 0; frame < consumedFrames; frame++)
         {
-            for (let channel = 0; channel < 2; channel++)
-            {
-                block[frame * 2 + channel] += readSide(frame, channel)
-                    * (channel === 0 ? leftGain : rightGain);
-            }
+            block[frame * 2] += sideOf(source, frame, 0, channels) * leftGain;
+            block[frame * 2 + 1] += sideOf(source, frame, 1, channels) * rightGain;
         }
         produced = consumedFrames;
         seam.pos = 0;
@@ -395,11 +612,11 @@ export function resampleInto({ block, blockFrames, header, pcm, arena, outputRat
         {
             const left = Math.floor(pos);
             const blend = pos - left;
-            for (let channel = 0; channel < 2; channel++)
+            for (let side = 0; side < 2; side++)
             {
-                block[frame * 2 + channel] +=
-                    (readSide(left, channel) * (1 - blend) + readSide(left + 1, channel) * blend)
-                    * (channel === 0 ? leftGain : rightGain);
+                block[frame * 2 + side] += (sideOf(source, left, side, channels) * (1 - blend)
+                    + sideOf(source, left + 1, side, channels) * blend)
+                    * (side === 0 ? leftGain : rightGain);
             }
             pos += step;
             frame++;
@@ -421,89 +638,110 @@ export function resampleInto({ block, blockFrames, header, pcm, arena, outputRat
             // interpolation across it is not lost.
             consumedFrames = availableFrames;
             seam.pos = pos - availableFrames;
-            if (!seam.tail || seam.tail.length !== 2)
-            {
-                seam.tail = new Float32Array(2);
-            }
-            for (let channel = 0; channel < 2; channel++)
-            {
-                seam.tail[channel] = readSide(availableFrames - 1, channel);
-            }
+            const tail = seam.tail ?? new Float32Array(2);
+            const left = sideOf(source, availableFrames - 1, 0, channels);
+            const right = sideOf(source, availableFrames - 1, 1, channels);
+            tail[0] = left;
+            tail[1] = right;
+            seam.tail = tail;
         }
     }
 
     if (consumedFrames > 0)
     {
-        Atomics.store(header, READ, read0 + consumedFrames * stride);
+        ring.consume(consumedFrames * stride);
     }
     if (produced > 0)
     {
-        Atomics.add(header, MIXED_FRAMES, produced);
+        device.set(MIXED_FRAMES, device.words[MIXED_FRAMES] + produced);
     }
     return produced;
 }
 
 /**
- * A DMA voice into an output block: the mirror read from `POSITION` at the
- * voice's rate, gained and panned, added into the block; `POSITION` moved by
- * what was read, round the mirror while it loops, and the voice stopped at the
- * end -- `PLAYING` cleared, `POSITION` back to 0, `ENDS` counted -- when it
- * does not. What the engine thread does meanwhile does not matter to it.
+ * A DMA voice into an output block: the mirror read from the cursor at the
+ * voice's rate, gained and panned, added into the block; the cursor moved by
+ * what was read, round the mirror while it loops, and the Play ended at the
+ * end - `ENDED` its number, the cursor back to 0, `ENDS` counted - when it
+ * does not. What the engine thread does meanwhile does not matter to it: a
+ * Play or a cursor move made during the block is a number of its own, which
+ * the next block answers.
  *
- * @param {Object} p
- * @param {Float32Array} p.block @param {number} p.blockFrames
- * @param {Int32Array} p.header @param {Uint8Array} p.arena
- * @param {number} p.outputRate @param {Seam} p.seam
+ * @param {PlayedSlot} slot @param {Int32Array} engine
+ * @param {Float32Array} block @param {number} blockFrames
+ * @param {Uint8Array} arena @param {number} outputRate
  * @returns {number} output frames this voice produced
  */
-function playVoice({ block, blockFrames, header, arena, outputRate, seam }){
-    // Which Play this is: the engine stores a new number at every one, so
-    // the end of this block can tell its own Play from one made during it.
-    const playing = Atomics.load(header, PLAYING);
-    if (playing === 0)
+function playVoice(slot, engine, block, blockFrames, arena, outputRate){
+    const { device, seam } = slot;
+    const own = device.words;
+    const playing = engine[PLAY];
+    if (playing === 0 || playing === own[ENDED])
     {
         return 0;
     }
-    const generation = Atomics.load(header, GENERATION);
-    if (generation !== seam.generation)
+    device.begin();
+    if (engine[SEEK] !== own[SOUGHT])
     {
-        seam.generation = generation;
+        device.put(POSITION, engine[SEEK_TO]);
+        device.put(SOUGHT, engine[SEEK]);
+        seam.generation = -1;
+    }
+    if (engine[GENERATION] !== seam.generation)
+    {
+        seam.generation = engine[GENERATION];
         seam.pos = 0;
         seam.tail = null;
     }
-    const rate = Atomics.load(header, RATE);
-    const channels = Atomics.load(header, CHANNELS);
-    const bits = Atomics.load(header, BITS);
-    const base = Atomics.load(header, BASE);
-    const bytesPerSample = sampleBytes(bits);
-    const stride = bytesPerSample * channels;
-    const frames = Math.floor(Atomics.load(header, LENGTH) / stride);
+    const produced = playVoiceBlock(slot, engine, block, blockFrames, arena, outputRate, playing);
+    device.end();
+    return produced;
+}
+
+/**
+ * The block of `playVoice`, inside the device's one write of its words.
+ *
+ * @param {PlayedSlot} slot @param {Int32Array} engine
+ * @param {Float32Array} block @param {number} blockFrames
+ * @param {Uint8Array} arena @param {number} outputRate @param {number} playing
+ */
+function playVoiceBlock(slot, engine, block, blockFrames, arena, outputRate, playing){
+    const { device, seam, source } = slot;
+    const own = device.words;
+    const rate = engine[RATE];
+    const channels = engine[CHANNELS];
+    const width = sampleBytes(engine[BITS]);
+    const stride = width * channels;
+    const frames = Math.floor(engine[LENGTH] / stride);
     if (rate <= 0 || frames <= 0)
     {
         return 0;
     }
-    const looping = Atomics.load(header, LOOPING) !== 0;
-    const gain = Atomics.load(header, GAIN) / GAIN_SCALE;
-    const leftGain = gain * (1 - Atomics.load(header, LEFT_CUT) / GAIN_SCALE);
-    const rightGain = gain * (1 - Atomics.load(header, RIGHT_CUT) / GAIN_SCALE);
-    const cursor = Atomics.load(header, POSITION);
-    const start = Math.floor(cursor / stride) % frames;
-
-    /** @param {number} frame frames from `start` @param {number} channel @returns {number} */
-    const sample = (frame, channel)=>{
-        return pcmSample(arena,
-            base + ((start + frame) % frames) * stride + channel * bytesPerSample, bits, -1);
-    };
+    const looping = engine[LOOPING] !== 0;
+    const gain = engine[GAIN] / GAIN_SCALE;
+    const leftGain = gain * (1 - engine[LEFT_CUT] / GAIN_SCALE);
+    const rightGain = gain * (1 - engine[RIGHT_CUT] / GAIN_SCALE);
+    const start = Math.floor(own[POSITION] / stride) % frames;
+    source.bytes = arena;
+    source.mask = -1;
+    source.origin = engine[BASE];
+    source.start = start;
+    source.wrap = frames;
+    source.stride = stride;
+    source.width = width;
+    source.code = engine[BITS];
+    source.tail = null;
 
     // Past the last frame a voice that does not loop has nothing: the
     // interpolation holds that frame rather than reading round to the first.
     const end = looping ? Infinity : frames - 1 - start;
     // And a stream has nothing past what was written of it.
     let written = Infinity;
-    if (Atomics.load(header, STREAMING) !== 0)
+    const streaming = engine[STREAM] !== 0 && engine[STREAM] !== own[GAVE_UP];
+    if (streaming)
     {
-        const readAt = (Atomics.load(header, LAPS) * frames + start) * stride;
-        const ahead = (Atomics.load(header, FRESH) - readAt) | 0;
+        const readAt = (own[LAPS] * frames + start) * stride;
+        const ahead = (engine[FRESH] - readAt) | 0;
         written = Math.floor(Math.max(ahead, 0) / stride) - 1;
     }
     const last = Math.min(end, written);
@@ -521,12 +759,11 @@ function playVoice({ block, blockFrames, header, arena, outputRate, seam }){
         }
         const blend = pos - left;
         const right = Math.min(left + 1, last);
-        for (let channel = 0; channel < 2; channel++)
+        for (let side = 0; side < 2; side++)
         {
-            block[produced * 2 + channel] +=
-                (sideOf(sample, left, channel, channels) * (1 - blend)
-                    + sideOf(sample, right, channel, channels) * blend)
-                * (channel === 0 ? leftGain : rightGain);
+            block[produced * 2 + side] += (sideOf(source, left, side, channels) * (1 - blend)
+                + sideOf(source, right, side, channels) * blend)
+                * (side === 0 ? leftGain : rightGain);
         }
         pos += step;
         produced++;
@@ -540,13 +777,13 @@ function playVoice({ block, blockFrames, header, arena, outputRate, seam }){
     }
     if (!ended && produced < blockFrames)
     {
-        Atomics.add(header, HELD, blockFrames - produced);
+        device.put(HELD, own[HELD] + blockFrames - produced);
         // A writer gone this long has stopped streaming, not fallen behind:
         // the buffer plays on round the circle, as the hardware would.
         seam.held += blockFrames - produced;
-        if (seam.held > outputRate * Math.max(GIVE_UP_SECONDS, frames / rate))
+        if (streaming && seam.held > outputRate * Math.max(GIVE_UP_SECONDS, frames / rate))
         {
-            Atomics.store(header, STREAMING, 0);
+            device.put(GAVE_UP, engine[STREAM]);
             seam.held = 0;
         }
     }
@@ -554,111 +791,66 @@ function playVoice({ block, blockFrames, header, arena, outputRate, seam }){
     {
         seam.held = 0;
     }
-    // The engine runs while this block is made. Each write below is over
-    // what the block read and nothing newer: a Play or a SetCurrentPosition
-    // made meanwhile stands, and is what the next block plays.
     if (ended)
     {
         seam.pos = 0;
-        if (Atomics.compareExchange(header, PLAYING, playing, 0) === playing)
-        {
-            Atomics.compareExchange(header, POSITION, cursor, 0);
-            Atomics.add(header, ENDS, 1);
-        }
+        device.put(ENDED, playing);
+        device.put(POSITION, 0);
+        device.put(ENDS, own[ENDS] + 1);
     }
     else
     {
         const consumed = Math.floor(pos);
         seam.pos = pos - consumed;
         const reached = start + consumed;
-        const next = (reached % frames) * stride;
-        if (Atomics.compareExchange(header, POSITION, cursor, next) === cursor
-            && reached >= frames)
+        device.put(POSITION, (reached % frames) * stride);
+        if (reached >= frames)
         {
-            Atomics.add(header, LAPS, Math.floor(reached / frames));
+            device.put(LAPS, own[LAPS] + Math.floor(reached / frames));
         }
     }
     if (produced > 0)
     {
-        Atomics.add(header, MIXED_FRAMES, produced);
+        device.put(MIXED_FRAMES, own[MIXED_FRAMES] + produced);
     }
     return produced;
 }
 
 /**
- * One table's part of an output block: every slot resampled and added into it,
- * its block and starvation counters advanced. The caller zeroes the block once
- * and adds each process's table in turn, as two films playing at once meet only
- * at the speaker.
+ * One table's part of an output block: every slot played into it, the
+ * table's block and starvation counts moved on. The caller zeroes the block
+ * once and adds each process's table in turn, as two films playing at once
+ * meet only at the speaker.
  *
- * A block is starved -- the artifact a person hears as a click -- when no
- * slot had enough to fill it, exactly as the ring counted it before: an idle
- * title with nothing open counts too, because that is what the reader really
- * found.
+ * A block is starved - the artifact a person hears as a click - when no slot
+ * had enough to fill it: an idle title with nothing open counts too, because
+ * that is what the reader really found.
  *
- * @param {Object} p
- * @param {Int32Array} p.global          The table's `GLOBAL_HEADER_INT32` ints.
- * @param {{ header: Int32Array, pcm: Uint8Array }[]} p.slots
- * @param {Seam[]} p.seams                One per slot, same order.
- * @param {Float32Array} p.block          Added into; zeroed by the caller.
- * @param {number} p.blockFrames
- * @param {number} p.outputRate
- * @param {Uint8Array | null} [p.arena] The DMA voices' mirrors.
+ * @param {PlayedTable} played
+ * @param {Float32Array} block  Added into; zeroed by the caller.
+ * @param {number} blockFrames
  * @returns {number} the most any one slot produced
  */
-export function mixBlock({ global, slots, seams, block, blockFrames, outputRate, arena }){
-    Atomics.add(global, BLOCKS, 1);
+export function mixBlock(played, block, blockFrames){
+    const outputRate = played.rate.look()[OUTPUT_RATE];
     let maxProduced = 0;
-    for (let slot = 0; slot < slots.length; slot++)
+    for (let slot = 0; slot < played.slots.length; slot++)
     {
-        const produced = resampleInto({
-            block, blockFrames, header: slots[slot].header, pcm: slots[slot].pcm, arena,
-            outputRate, seam: seams[slot],
-        });
+        const produced = resampleInto(played.slots[slot], played.claims, block, blockFrames,
+            played.arena, outputRate);
         if (produced > maxProduced)
         {
             maxProduced = produced;
         }
     }
+    const counts = played.counts;
+    counts.begin();
+    counts.put(BLOCKS, counts.words[BLOCKS] + 1);
     if (maxProduced < blockFrames)
     {
-        Atomics.add(global, STARVED_BLOCKS, 1);
-        Atomics.add(global, STARVED_FRAMES, blockFrames - maxProduced);
+        counts.put(STARVED_BLOCKS, counts.words[STARVED_BLOCKS] + 1);
+        counts.put(STARVED_FRAMES, counts.words[STARVED_FRAMES] + blockFrames - maxProduced);
     }
+    counts.end();
     return maxProduced;
 }
-
-/**
- * A track table's parts as views of where it lies - a view of memory the run
- * holds, a span of its cache's segment, so every view starts at its offset:
- * the global header, each slot's header and ring, and the DMA voices'
- * mirrors after the last slot (null for a table made without them, whose
- * buffers play through queues alone). One reading of the layout for every
- * side that maps the table.
- *
- * @param {Uint8Array} table
- */
-export function tableViews(table){
-    const { buffer, byteOffset } = table;
-    const slots = [];
-    for (let slot = 0; slot < SLOTS; slot++)
-    {
-        slots.push({
-            header: new Int32Array(buffer, byteOffset + slotHeaderOffset(slot), SLOT_HEADER_INT32),
-            pcm: new Uint8Array(buffer, byteOffset + slotPcmOffset(slot), SLOT_BYTES),
-        });
-    }
-    return {
-        global: new Int32Array(buffer, byteOffset, GLOBAL_HEADER_INT32),
-        slots,
-        arena: table.byteLength >= ARENA_OFFSET + ARENA_BYTES
-            ? new Uint8Array(buffer, byteOffset + ARENA_OFFSET, ARENA_BYTES) : null,
-    };
-}
-
-/**
- * The table's bytes: the header, the slots and the arena. One body of the
- * run's cache, held whole for the output's life: memory the engine writes and
- * the device reads in place, counted with every other byte the run holds.
- */
-export const TABLE_BYTES = ARENA_OFFSET + ARENA_BYTES;

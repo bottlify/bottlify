@@ -5,13 +5,14 @@
  */
 
 import {
-    SLOT_BYTES, PCM_MASK,
-    STATE, GENERATION, RATE, CHANNELS, BITS, GAIN, PAUSED, WRITTEN, READ, DROP_TO, MIXED_FRAMES,
-    LEFT_CUT, RIGHT_CUT, KIND, KIND_QUEUE, KIND_DMA, BASE, LENGTH, POSITION, LOOPING, PLAYING,
-    LAPS, ENDS, FRESH, STREAMING, HELD, ARENA_BYTES, DEVICE_LEAD_MS,
-    STATE_FREE, STATE_OPEN, STATE_CLOSING, GAIN_SCALE,
-    OUTPUT_RATE, BLOCKS, STARVED_BLOCKS, STARVED_FRAMES,
-    FLOAT_SAMPLES, pcmSample, sampleBytes, tableViews,
+    PCM_MASK,
+    STATE, OPENING, GENERATION, RATE, CHANNELS, BITS, GAIN, PAUSED, DROP_TO, LEFT_CUT, RIGHT_CUT,
+    KIND, KIND_QUEUE, KIND_DMA, BASE, LENGTH, LOOPING, PLAY, PLAYS, SEEK, SEEK_TO, FRESH, STREAM,
+    STREAMS, MIXED_FRAMES, POSITION, LAPS, ENDS, HELD, ENDED, SOUGHT, GAVE_UP, OWNER_RUN,
+    OWNER_BESIDE, ENGINE_WORDS,
+    ARENA_BYTES, DEVICE_LEAD_MS, STATE_OPEN, STATE_CLOSED, GAIN_SCALE,
+    BLOCKS, STARVED_BLOCKS, STARVED_FRAMES,
+    FLOAT_SAMPLES, pcmSample, sampleBytes, tableViews, createTable, wordsOf, writerOf,
 } from './mix.js';
 
 /**
@@ -26,6 +27,9 @@ import {
  * shared "track table"; converting and mixing happen on the audio thread, in
  * `worklet.js`, which reads the same table in place.
  */
+
+/** The number after `number` of a command a slot's words give, never 0. @param {number} number */
+const nextNumber = number=>number % 0x7fffffff + 1;
 
 /** What comes out: the rate a browser's audio graph runs at anyway. */
 const OUTPUT_RATE_DEFAULT = 48000;
@@ -238,35 +242,94 @@ function createSharedMixer({ sampleRate = OUTPUT_RATE_DEFAULT, fill, memory, mad
     const table = kept.table;
     /** What lets the memory go, where this mixer's output was made over it (`release`). */
     let owned = kept === made ? made.release : undefined;
-    const { global, slots, arena } = tableViews(table);
     if (isFresh)
     {
-        // Memory held for it may hold what was there before: every header a
-        // reader goes by begins empty. A ring's or the arena's bytes are read
-        // only where a header says they were written, and are left untouched,
-        // so a page of them is memory only once a voice writes it.
-        global.fill(0);
-        for (const { header } of slots)
-        {
-            header.fill(0);
-        }
-        Atomics.store(global, OUTPUT_RATE, sampleRate);
+        // Memory held for it may hold what was there before: the table's words
+        // and rings are laid out anew. The arena's bytes are read only where a
+        // voice wrote them, so a page of them is memory only once one does.
+        createTable(table, sampleRate);
     }
+    const views = tableViews(table);
+    const arena = views.arena;
+    const counts = wordsOf(views.counts);
+    const { claims } = views;
+    /** Whose claims this mixer's are: a process beside another leaves the other's alone. */
+    const owner = beside ? OWNER_BESIDE : OWNER_RUN;
+    /**
+     * Each slot as the engine sees it: the device's words and the ring. A
+     * mixer that claims a slot writes its words until the device releases it.
+     */
+    const slots = views.slots.map(({ engine, device, ring, pcm })=>({
+        engine, device: wordsOf(device), ring, pcm,
+    }));
+    /** @typedef {typeof slots[number]} EngineSlot */
+    /**
+     * A free slot claimed, on whichever thread a mixer of the table runs:
+     * `{ slot, claim }`, or null where every slot is held.
+     */
+    const claimSlot = ()=>{
+        const claim = claims.claim(1, owner);
+        return claim === -1 ? null : { slot: claims.slot(claim), claim };
+    };
+    /**
+     * The slot's words written by this mixer from now on, as they stand, for
+     * an open: the numbers the slot gave before go on from where they were.
+     *
+     * @param {EngineSlot} slot @param {number} kind @param {number} claim
+     */
+    const takeSlot = (slot, kind, claim)=>{
+        const writer = writerOf(slot.engine);
+        const { words } = writer;
+        words[KIND] = kind;
+        words[GAIN] = GAIN_SCALE;
+        words[LEFT_CUT] = 0;
+        words[RIGHT_CUT] = 0;
+        words[PAUSED] = 0;
+        words[PLAY] = 0;
+        words[STREAM] = 0;
+        words[FRESH] = 0;
+        words[LOOPING] = 0;
+        words[DROP_TO] = slot.ring.written();
+        words[GENERATION]++;
+        words[OPENING] = claim;
+        words[STATE] = STATE_OPEN;
+        return writer;
+    };
+    /**
+     * Lets the slot go: the device empties it and frees it at its next block.
+     *
+     * @param {ReturnType<typeof writerOf>} writer
+     */
+    const closeSlot = writer=>{
+        writer.begin();
+        writer.put(PLAY, 0);
+        writer.put(GENERATION, writer.words[GENERATION] + 1);
+        writer.put(STATE, STATE_CLOSED);
+        writer.end();
+    };
 
     if (!isFresh && !beside)
     {
-        // A process replacement, not a device replacement: the parent's track
-        // objects are gone with it, but their slots are still STATE_OPEN with
-        // nothing left to ever mark them CLOSING. This machine is that slot's
-        // only writer now, so every slot it did not itself open is closed
-        // here, and the reader frees it at its next block -- the same handoff
-        // a released track gets.
-        for (const { header } of slots)
+        // A process replacement, not a device replacement: the replaced
+        // process's slots are still open with nothing left to close them, so
+        // they are closed here and the device releases them at its next block.
+        // Only its claims: a process beside it plays on. Its thread is gone, so
+        // a write it left half done is taken over.
+        for (const claim of claims.owned(OWNER_RUN))
         {
-            if (Atomics.load(header, STATE) !== STATE_FREE)
+            const { engine } = slots[claims.slot(claim)];
+            const words = new Int32Array(ENGINE_WORDS);
+            const whole = engine.tryRead(words) >= 0;
+            words[STATE] = STATE_CLOSED;
+            words[OPENING] = claim;
+            words[GENERATION]++;
+            if (whole)
             {
-                Atomics.add(header, GENERATION, 1);
-                Atomics.store(header, STATE, STATE_CLOSING);
+                engine.write(words);
+            }
+            else
+            {
+                engine.takeOver(words);
             }
         }
     }
@@ -362,11 +425,11 @@ function createSharedMixer({ sampleRate = OUTPUT_RATE_DEFAULT, fill, memory, mad
             {
                 throw new Error('audio: a track needs a rate and a channel count');
             }
-            const slot = slots.findIndex(s=>Atomics.load(s.header, STATE) === STATE_FREE);
-            const track = slot === -1
-                ? createFallbackTrack(format)
-                : createSlotTrack(format, slot, slots[slot]);
-            if (slot === -1)
+            const claimed = claimSlot();
+            const track = claimed
+                ? createSlotTrack(format, claimed.slot, slots[claimed.slot], claimed.claim)
+                : createFallbackTrack(format);
+            if (!claimed)
             {
                 fallbackTracks++;
             }
@@ -390,31 +453,41 @@ function createSharedMixer({ sampleRate = OUTPUT_RATE_DEFAULT, fill, memory, mad
             {
                 return null;
             }
-            const slot = slots.findIndex(s=>Atomics.load(s.header, STATE) === STATE_FREE);
-            const base = slot === -1 ? -1 : claimSpan(format.bytes);
-            if (base === -1)
+            const claimed = claimSlot();
+            const base = claimed ? claimSpan(format.bytes) : -1;
+            if (!claimed || base === -1)
             {
+                if (claimed)
+                {
+                    claims.release(claimed.claim);
+                }
                 refusedVoices++;
                 return null;
             }
-            const { header } = slots[slot];
-            for (const [field, value] of [
-                [KIND, KIND_DMA], [BASE, base], [LENGTH, format.bytes],
-                [RATE, format.sampleRate], [CHANNELS, format.channels],
-                [BITS, sampleCodeOf(format)],
-                [GAIN, GAIN_SCALE], [LEFT_CUT, 0], [RIGHT_CUT, 0], [PAUSED, 0],
-                [POSITION, 0], [LOOPING, 0], [PLAYING, 0], [MIXED_FRAMES, 0],
-                [FRESH, 0], [STREAMING, 0], [HELD, 0],
-            ])
-            {
-                Atomics.store(header, field, value);
-            }
-            Atomics.add(header, GENERATION, 1);
-            Atomics.store(header, STATE, STATE_OPEN);
+            const { slot } = claimed;
+            const { device } = slots[slot];
+            const writer = takeSlot(slots[slot], KIND_DMA, claimed.claim);
+            const { words } = writer;
+            words[BASE] = base;
+            words[LENGTH] = format.bytes;
+            words[RATE] = format.sampleRate;
+            words[CHANNELS] = format.channels;
+            words[BITS] = sampleCodeOf(format);
+            // The cursor at 0: a move the device makes before it plays.
+            words[SEEK] = nextNumber(words[SEEK]);
+            words[SEEK_TO] = 0;
+            writer.publish();
+            const heldBase = device.look()[HELD];
             voices++;
             let closed = false;
             let nextWrite = -1;
-            let plays = 0;
+            /** A stream the device has not stopped waiting for. */
+            const streaming = ()=>words[STREAM] !== 0 && device.look()[GAVE_UP] !== words[STREAM];
+            /** The cursor: one the engine moved and the device has not reached yet, or the device's. */
+            const position = ()=>{
+                const seen = device.look();
+                return words[SEEK] !== seen[SOUGHT] ? words[SEEK_TO] : seen[POSITION];
+            };
             const voice = {
                 slot,
                 /** Bytes of the program's buffer into the mirror, at `offset`. @param {number} offset @param {Uint8Array} data */
@@ -436,15 +509,10 @@ function createSharedMixer({ sampleRate = OUTPUT_RATE_DEFAULT, fill, memory, mad
                     {
                         return;
                     }
-                    // The cursor's lap and offset as one moment: read round
-                    // the lap count, since the device moves both.
-                    let laps = Atomics.load(header, LAPS);
-                    let at = Atomics.load(header, POSITION);
-                    if (laps !== Atomics.load(header, LAPS))
-                    {
-                        laps = Atomics.load(header, LAPS);
-                        at = Atomics.load(header, POSITION);
-                    }
+                    // The cursor's lap and offset as one moment: one copy of
+                    // the device's words.
+                    const laps = device.look()[LAPS];
+                    const at = position();
                     // A stream is written in sequence, each write where the
                     // last ended; a buffer rewritten once while it loops is not
                     // one, and is played round as it is. Once one, a write that
@@ -459,74 +527,90 @@ function createSharedMixer({ sampleRate = OUTPUT_RATE_DEFAULT, fill, memory, mad
                         // held the device silent at every lap's turn: a program
                         // that locks the whole buffer to mix into part of it
                         // plays round the circle, as the hardware would.
-                        Atomics.store(header, STREAMING, 0);
+                        if (words[STREAM] !== 0)
+                        {
+                            writer.set(STREAM, 0);
+                        }
                         return;
                     }
-                    if (!sequential && Atomics.load(header, STREAMING) === 0)
+                    const on = streaming();
+                    if (!sequential && !on)
                     {
                         return;
                     }
                     const ahead = ((offset + length - at) % size + size) % size || size;
                     const fresh = (laps * size + at + ahead) | 0;
-                    if (Atomics.load(header, STREAMING) === 0
-                        || ((fresh - Atomics.load(header, FRESH)) | 0) > 0)
+                    writer.begin();
+                    if (!on || ((fresh - words[FRESH]) | 0) > 0)
                     {
-                        Atomics.store(header, FRESH, fresh);
+                        writer.put(FRESH, fresh);
                     }
-                    Atomics.store(header, STREAMING, 1);
+                    if (!on)
+                    {
+                        writer.put(STREAMS, nextNumber(words[STREAMS]));
+                        writer.put(STREAM, words[STREAMS]);
+                    }
+                    writer.end();
                 },
                 /** Output frames the device waited, silent, for a stream to be written. */
                 get held(){
-                    return Atomics.load(header, HELD);
+                    return Math.max(0, (device.look()[HELD] - heldBase) | 0);
                 },
                 /** @param {boolean} looping */
                 play(looping){
-                    Atomics.store(header, STREAMING, 0);
                     nextWrite = -1;
-                    Atomics.store(header, LOOPING, looping ? 1 : 0);
-                    // A number of its own rather than 1, so that the device,
-                    // ending the Play before this one in a block it was part
-                    // way through, does not end this one with it.
-                    plays = plays % 0x7fffffff + 1;
-                    Atomics.store(header, PLAYING, plays);
+                    writer.begin();
+                    writer.put(STREAM, 0);
+                    writer.put(LOOPING, looping ? 1 : 0);
+                    // A number of its own, so that the device, ending the Play
+                    // before this one in a block it was part way through, does
+                    // not end this one with it.
+                    writer.put(PLAYS, nextNumber(words[PLAYS]));
+                    writer.put(PLAY, words[PLAYS]);
+                    writer.end();
                 },
                 stop(){
-                    Atomics.store(header, PLAYING, 0);
+                    writer.set(PLAY, 0);
                 },
                 get playing(){
-                    return Atomics.load(header, PLAYING) !== 0;
+                    return words[PLAY] !== 0 && device.look()[ENDED] !== words[PLAY];
                 },
                 /** The play cursor, bytes into the buffer: the device's. */
                 get position(){
-                    return Atomics.load(header, POSITION);
+                    return position();
                 },
                 /** Moves the cursor; the device starts its interpolation afresh there. */
                 set position(value){
-                    Atomics.store(header, STREAMING, 0);
                     nextWrite = -1;
-                    Atomics.store(header, POSITION, value);
-                    Atomics.add(header, GENERATION, 1);
+                    writer.begin();
+                    writer.put(STREAM, 0);
+                    writer.put(SEEK, nextNumber(words[SEEK]));
+                    writer.put(SEEK_TO, value);
+                    writer.put(GENERATION, words[GENERATION] + 1);
+                    writer.end();
                 },
                 get laps(){
-                    return Atomics.load(header, LAPS);
+                    return device.look()[LAPS];
                 },
                 get ends(){
-                    return Atomics.load(header, ENDS);
+                    return device.look()[ENDS];
                 },
                 /** @param {number} value */
                 set gain(value){
-                    Atomics.store(header, GAIN, Math.round(value * GAIN_SCALE));
+                    writer.set(GAIN, Math.round(value * GAIN_SCALE));
                 },
                 /** @param {number[]} sides */
                 set balance([left, right]){
-                    Atomics.store(header, LEFT_CUT, Math.round((1 - left) * GAIN_SCALE));
-                    Atomics.store(header, RIGHT_CUT, Math.round((1 - right) * GAIN_SCALE));
+                    writer.begin();
+                    writer.put(LEFT_CUT, Math.round((1 - left) * GAIN_SCALE));
+                    writer.put(RIGHT_CUT, Math.round((1 - right) * GAIN_SCALE));
+                    writer.end();
                 },
                 /** @param {number} rate */
                 retune(rate){
                     if (rate > 0)
                     {
-                        Atomics.store(header, RATE, rate);
+                        writer.set(RATE, rate);
                     }
                 },
                 close(){
@@ -535,9 +619,7 @@ function createSharedMixer({ sampleRate = OUTPUT_RATE_DEFAULT, fill, memory, mad
                         return;
                     }
                     closed = true;
-                    Atomics.store(header, PLAYING, 0);
-                    Atomics.add(header, GENERATION, 1);
-                    Atomics.store(header, STATE, STATE_CLOSING);
+                    closeSlot(writer);
                     returnSpan(base, format.bytes);
                     voices--;
                     openVoices.delete(voice);
@@ -577,7 +659,7 @@ function createSharedMixer({ sampleRate = OUTPUT_RATE_DEFAULT, fill, memory, mad
         },
 
         /** Not meaningful for a table with no single output cursor. */
-        consumed: ()=>Atomics.load(global, BLOCKS),
+        consumed: ()=>counts.look()[BLOCKS],
 
         /**
          * Calls `fill` -- the DirectSound feed -- and nothing else: no
@@ -603,9 +685,9 @@ function createSharedMixer({ sampleRate = OUTPUT_RATE_DEFAULT, fill, memory, mad
             ringFilled: [...openTracks].reduce((sum, track)=>sum + track.pending(), 0),
             produced: [...openTracks].reduce((sum, track)=>sum + track.played(), 0),
             consumed: [...openTracks].reduce((sum, track)=>sum + track.played(), 0),
-            deviceBlocks: Atomics.load(global, BLOCKS),
-            starvedBlocks: Atomics.load(global, STARVED_BLOCKS),
-            starvedFrames: Atomics.load(global, STARVED_FRAMES),
+            deviceBlocks: counts.look()[BLOCKS],
+            starvedBlocks: counts.look()[STARVED_BLOCKS],
+            starvedFrames: counts.look()[STARVED_FRAMES],
             shortfall: 0,
             perTrack: [...openTracks].map(t=>`pending=${t.pending()} played=${t.played()}`),
             idlePumps,
@@ -619,36 +701,31 @@ function createSharedMixer({ sampleRate = OUTPUT_RATE_DEFAULT, fill, memory, mad
 
     /**
      * @param {PcmFormat} format @param {number} slot
-     * @param {{ header: Int32Array, pcm: Uint8Array }} view
+     * @param {EngineSlot} view @param {number} claim
      */
-    function createSlotTrack(format, slot, view){
-        const { header, pcm } = view;
+    function createSlotTrack(format, slot, view, claim){
+        const { pcm, ring, device } = view;
         const bytesPerSample = sampleBytes(sampleCodeOf(format));
         const stride = bytesPerSample * format.channels;
+        const writer = takeSlot(view, KIND_QUEUE, claim);
+        const { words } = writer;
+        words[RATE] = format.sampleRate;
+        words[CHANNELS] = format.channels;
+        words[BITS] = sampleCodeOf(format);
+        writer.publish();
 
-        Atomics.store(header, KIND, KIND_QUEUE);
-        Atomics.store(header, RATE, format.sampleRate);
-        Atomics.store(header, CHANNELS, format.channels);
-        Atomics.store(header, BITS, sampleCodeOf(format));
-        Atomics.store(header, GAIN, GAIN_SCALE);
-        Atomics.store(header, LEFT_CUT, 0);
-        Atomics.store(header, RIGHT_CUT, 0);
-        Atomics.store(header, PAUSED, 0);
-        Atomics.store(header, WRITTEN, 0);
-        Atomics.store(header, READ, 0);
-        Atomics.store(header, DROP_TO, 0);
-        Atomics.store(header, MIXED_FRAMES, 0);
-        Atomics.add(header, GENERATION, 1);
-        Atomics.store(header, STATE, STATE_OPEN);
-
-        // Reset() restarts what playedBytes()/played() report without moving
-        // READ/MIXED_FRAMES themselves -- both are reader-owned and monotonic
-        // over the slot's whole life, including a track this slot held before
-        // a previous reset. The bases below are what gets subtracted back off.
-        let bytesBase = 0;
-        let framesBase = 0;
+        // What played() and playedBytes() report starts at the open and again
+        // at a reset; the ring's counts and MIXED_FRAMES go on over the slot's
+        // whole life, so the bases below are subtracted back off.
+        let bytesBase = ring.written();
+        let framesBase = device.look()[MIXED_FRAMES];
         /** What `playedBytes()` last told, held so it never goes back. */
         let told = 0;
+        /** Where the device reads from now: what it consumed, or the drop it was told of. */
+        const effectiveRead = ()=>{
+            const consumed = ring.consumed();
+            return ((words[DROP_TO] - consumed) | 0) > 0 ? words[DROP_TO] : consumed;
+        };
         const leadBytes = ()=>Math.round(track.format.sampleRate * DEVICE_LEAD_MS / 1000) * stride;
 
         const track = {
@@ -662,25 +739,26 @@ function createSharedMixer({ sampleRate = OUTPUT_RATE_DEFAULT, fill, memory, mad
             rate: sampleRate,
 
             get gain(){
-                return Atomics.load(header, GAIN) / GAIN_SCALE;
+                return words[GAIN] / GAIN_SCALE;
             },
             set gain(value){
-                Atomics.store(header, GAIN, Math.round(value * GAIN_SCALE));
+                writer.set(GAIN, Math.round(value * GAIN_SCALE));
             },
             /** @returns {number[]} */
             get balance(){
-                return [1 - Atomics.load(header, LEFT_CUT) / GAIN_SCALE,
-                    1 - Atomics.load(header, RIGHT_CUT) / GAIN_SCALE];
+                return [1 - words[LEFT_CUT] / GAIN_SCALE, 1 - words[RIGHT_CUT] / GAIN_SCALE];
             },
             set balance([left, right]){
-                Atomics.store(header, LEFT_CUT, Math.round((1 - left) * GAIN_SCALE));
-                Atomics.store(header, RIGHT_CUT, Math.round((1 - right) * GAIN_SCALE));
+                writer.begin();
+                writer.put(LEFT_CUT, Math.round((1 - left) * GAIN_SCALE));
+                writer.put(RIGHT_CUT, Math.round((1 - right) * GAIN_SCALE));
+                writer.end();
             },
             get paused(){
-                return Atomics.load(header, PAUSED) !== 0;
+                return words[PAUSED] !== 0;
             },
             set paused(value){
-                Atomics.store(header, PAUSED, value ? 1 : 0);
+                writer.set(PAUSED, value ? 1 : 0);
             },
 
             /**
@@ -693,27 +771,29 @@ function createSharedMixer({ sampleRate = OUTPUT_RATE_DEFAULT, fill, memory, mad
              * behind the 200 ms backlog policy, reached only when a turn's
              * backlog is already near that policy's own limit.
              *
-             * Room is sized against `READ` alone, never `DROP_TO`: `DROP_TO`
+             * Room is what the device has consumed, never `DROP_TO`: `DROP_TO`
              * is only the reader's next instruction and takes effect a whole
              * block later, so sizing against it lets a write land on bytes
-             * the reader is still mid-block on -- a torn block, heard as a
-             * click, once per drop. The real room reappears only once the
-             * reader has actually caught up.
+             * the reader is still mid-block on - a torn block, heard as a
+             * click, once per drop.
              *
              * @param {Uint8Array} data
-             * @returns {number} output frames the guest's bytes became -- the
+             * @returns {number} output frames the guest's bytes became - the
              *          same unit `played()`/`pending()` count in, not bytes
              */
             write(data){
-                const written = Atomics.load(header, WRITTEN);
-                const read = Atomics.load(header, READ);
-                const room = Math.max(0, SLOT_BYTES - ((written - read) | 0));
-                const take = Math.min(data.length, room);
-                for (let i = 0; i < take; i++)
+                const take = Math.min(data.length, ring.free());
+                if (take > 0)
                 {
-                    pcm[(written + i) & PCM_MASK] = data[i];
+                    // Copied byte by byte round the ring's end: a view of each
+                    // piece would be an object a call.
+                    const at = ring.reserve(take);
+                    for (let i = 0; i < take; i++)
+                    {
+                        pcm[(at + i) & PCM_MASK] = data[i];
+                    }
+                    ring.commit(take);
                 }
-                Atomics.store(header, WRITTEN, written + take);
                 return Math.round(take / stride * sampleRate / track.format.sampleRate);
             },
 
@@ -721,10 +801,7 @@ function createSharedMixer({ sampleRate = OUTPUT_RATE_DEFAULT, fill, memory, mad
              * Bytes the next `write` takes whole: a caller that must lose
              * nothing (a film's sound) offers that much and keeps the rest.
              */
-            room(){
-                return Math.max(0, SLOT_BYTES
-                    - ((Atomics.load(header, WRITTEN) - Atomics.load(header, READ)) | 0));
-            },
+            room: ()=>ring.free(),
 
             /**
              * Tells the reader the rate to resample from. It applies to what
@@ -736,34 +813,30 @@ function createSharedMixer({ sampleRate = OUTPUT_RATE_DEFAULT, fill, memory, mad
             retune(rate){
                 track.format = { ...track.format, sampleRate: rate };
                 track.capacityFrames = Math.round(rate / 5);
-                Atomics.store(header, RATE, rate);
+                writer.set(RATE, rate);
             },
 
             /** Output frames the audio thread has actually mixed from this slot. */
             played(){
-                return Math.max(0, (Atomics.load(header, MIXED_FRAMES) - framesBase) | 0);
+                return Math.max(0, (device.look()[MIXED_FRAMES] - framesBase) | 0);
             },
 
             /**
-             * Guest bytes played. `READ` is exactly that by construction: the
-             * audio thread only advances it over bytes it has resampled or
-             * folded into its seam, so a program waiting for one small buffer
-             * back is credited it whole the moment the audio thread has
-             * looked at it, not when a ledger decides to retire an entry.
+             * Guest bytes played. The ring's consumed count is exactly that:
+             * the audio thread consumes only bytes it has resampled or folded
+             * into its seam, so a program waiting for one small buffer back is
+             * credited it whole the moment the audio thread has looked at it.
+             * Less `bytesBase`, which `reset()` moves up to what was written
+             * then: a caller like `waveOutReset` expects the cursor to restart
+             * at zero.
              *
-             * Less `bytesBase`, which `reset()` moves up to `WRITTEN` at the
-             * moment it is called: `READ` itself stays monotonic over the
-             * slot's whole life, including whatever this track played before
-             * a previous reset, and a caller like `waveOutReset` expects the
-             * cursor to restart at zero, the way its own `trackBytes` does.
-             *
-             * Taken, not heard: `DEVICE_LEAD_MS` ahead of `READ` while the
+             * Taken, not heard: `DEVICE_LEAD_MS` ahead of the read while the
              * track is not held (a stream before its Start is), never past what
              * was written, and never back.
              */
             playedBytes(){
-                const written = Atomics.load(header, WRITTEN);
-                const read = Math.max(Atomics.load(header, READ), Atomics.load(header, DROP_TO));
+                const written = ring.written();
+                const read = effectiveRead();
                 const ahead = track.paused ? 0 : leadBytes();
                 const taken = Math.min((written - bytesBase) | 0, (read - bytesBase + ahead) | 0);
                 told = Math.max(told, taken, 0);
@@ -772,10 +845,7 @@ function createSharedMixer({ sampleRate = OUTPUT_RATE_DEFAULT, fill, memory, mad
 
             /** Guest frames of this track still queued, by its own rate. */
             pending(){
-                const written = Atomics.load(header, WRITTEN);
-                const effectiveRead =
-                    Math.max(Atomics.load(header, READ), Atomics.load(header, DROP_TO));
-                return Math.max(0, Math.floor(((written - effectiveRead) | 0) / stride));
+                return Math.max(0, Math.floor(((ring.written() - effectiveRead()) | 0) / stride));
             },
 
             /**
@@ -785,22 +855,22 @@ function createSharedMixer({ sampleRate = OUTPUT_RATE_DEFAULT, fill, memory, mad
              * and a caller that wants the same thing use this.
              */
             reset(){
-                bytesBase = Atomics.load(header, WRITTEN);
-                framesBase = Atomics.load(header, MIXED_FRAMES);
+                bytesBase = ring.written();
+                framesBase = device.look()[MIXED_FRAMES];
                 told = 0;
-                Atomics.store(header, DROP_TO, bytesBase);
-                Atomics.add(header, GENERATION, 1);
+                writer.begin();
+                writer.put(DROP_TO, bytesBase);
+                writer.put(GENERATION, words[GENERATION] + 1);
+                writer.end();
             },
 
             /**
-             * Marks the slot closing; the audio thread is the only one that
-             * may free it (`STATE_FREE`), once it has seen the mark and
-             * stopped touching the slot's bytes, so the engine can never
+             * Closes the slot; the audio thread frees it (`FREED`) once it
+             * has seen the close and emptied the ring, so the engine can never
              * reuse a slot the reader has not caught up on.
              */
             close(){
-                Atomics.add(header, GENERATION, 1);
-                Atomics.store(header, STATE, STATE_CLOSING);
+                closeSlot(writer);
                 openTracks.delete(track);
             },
         };

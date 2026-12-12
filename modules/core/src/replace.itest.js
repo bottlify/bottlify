@@ -19,10 +19,7 @@ import assert from 'node:assert/strict';
 import { createApp } from './app.js';
 import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
-import {
-    tableViews, PCM_MASK,
-    STATE, STATE_OPEN, RATE, CHANNELS, BITS, GAIN, GAIN_SCALE, WRITTEN, READ,
-} from './layers/audio/output/mix.js';
+import { tableViews } from './layers/audio/output/mix.js';
 
 /** @param {number} value @returns {number[]} */
 const u32 = value=>[
@@ -198,16 +195,11 @@ test('the reader keeps its level, its cursor and its sink across a child it star
         // the way `worklet.js`'s `resampleInto` would -- so the cursor the
         // reader holds is not at zero.
         const table = app.audio.table();
-        const { header, pcm } = tableViews(table).slots[0];
-        Atomics.store(header, STATE, STATE_OPEN);
-        Atomics.store(header, RATE, 48000);
-        Atomics.store(header, CHANNELS, 2);
-        Atomics.store(header, BITS, 16);
-        Atomics.store(header, GAIN, GAIN_SCALE);
-        pcm.set([0, 4, 0, 4, 0, 8, 0, 8], 0); // two stereo 16-bit frames; the values do not matter
-        Atomics.store(header, WRITTEN, 8);
-        Atomics.store(header, READ, 8); // the reader took both frames
-        const consumed = Atomics.load(header, READ);
+        const { ring } = tableViews(table).slots[0];
+        // Two stereo 16-bit frames; the values do not matter.
+        assert.ok(ring.write(new Uint8Array([0, 4, 0, 4, 0, 8, 0, 8])));
+        ring.consume(8); // the reader took both frames
+        const consumed = ring.consumed();
         assert.ok(consumed > 0, 'the reader is not at the start of the table');
 
         // The presenter is a service of the run: made once, above both machines,
@@ -270,16 +262,12 @@ test('the reader keeps its level, its cursor and its sink across a child it star
         // rather than making one of its own that nobody would read.
         const childTable = app.audio.table();
         assert.equal(childTable, table, 'the same table');
-        const { header: childHeader, pcm: childPcm } = tableViews(childTable).slots[0];
-        assert.equal(Atomics.load(childHeader, READ), consumed,
-            'the read cursor continued, not reset');
+        const { ring: childRing } = tableViews(childTable).slots[0];
+        assert.equal(childRing.consumed(), consumed, 'the read cursor continued, not reset');
 
-        const writtenBefore = Atomics.load(childHeader, WRITTEN);
-        childPcm.set([0, 12, 0, 12], writtenBefore & PCM_MASK);
-        Atomics.store(childHeader, WRITTEN, writtenBefore + 4);
-        Atomics.store(childHeader, READ, consumed + 4);
-        assert.equal(Atomics.load(childHeader, READ), consumed + 4,
-            'and the reader keeps counting');
+        assert.ok(childRing.write(new Uint8Array([0, 12, 0, 12])));
+        childRing.consume(4);
+        assert.equal(childRing.consumed(), consumed + 4, 'and the reader keeps counting');
     });
 
 /** The name a single-instance mutex is probed and created under, in both processes. */

@@ -13,10 +13,8 @@ import { buildSync } from 'esbuild';
 import { fileURLToPath } from 'node:url';
 
 import { createMixer } from './mixer.js';
-import {
-    GLOBAL_HEADER_INT32, BLOCKS, STARVED_BLOCKS, STARVED_FRAMES, READ, SLOT_HEADER_INT32,
-    slotHeaderOffset,
-} from './mix.js';
+import { openByteRing, openSeqlock, ringMemoryAt, seqlockBytes } from '@bottlify/cellar';
+import { ENGINE_WORDS, slotOffset, tableViews } from './mix.js';
 import { readSoundTable } from '../../../host/sound-meter.js';
 
 /**
@@ -27,9 +25,6 @@ import { readSoundTable } from '../../../host/sound-meter.js';
  * @param {K} Kind @param {Uint8Array} table @param {number} offset @param {number} length
  * @returns {InstanceType<K>}
  */
-const tableView = (Kind, table, offset, length)=>/** @type {InstanceType<K>} */ (
-    new Kind(/** @type {ArrayBuffer} */ (table.buffer), table.byteOffset + offset, length));
-
 const WORKLET_PATH = fileURLToPath(new URL('./worklet.js', import.meta.url));
 /** worklet.js with what it imports, as the build bundles it. */
 const bundleWorklet = ()=>buildSync({
@@ -166,13 +161,11 @@ test('a silent block counts STARVED_BLOCKS and STARVED_FRAMES', ()=>{
     const processor = new Processor({ processorOptions: { table: mixer.table, channels: 2 } });
     processor.process([], [outputBlock(16)]);
 
-    const global = tableView(Int32Array, mixer.table, 0, GLOBAL_HEADER_INT32);
-    assert.equal(Atomics.load(global, BLOCKS), 1);
-    assert.equal(Atomics.load(global, STARVED_BLOCKS), 1);
-    assert.equal(Atomics.load(global, STARVED_FRAMES), 16);
+    assert.deepEqual(readSoundTable(mixer.table),
+        { rate: 48000, blocks: 1, starvedBlocks: 1, starvedFrames: 16 });
 });
 
-test('MIXED_FRAMES and READ advance by exactly what was mixed', ()=>{
+test('MIXED_FRAMES and the ring\'s consumed count advance by exactly what was mixed', ()=>{
     const mixer = createMixer({ made: soundMemory(), sampleRate: 48000 });
     const track = mixer.open({ sampleRate: 48000, channels: 1, bitsPerSample: 16 });
     // More than one block's worth, at the direct rate: one frame in, one out.
@@ -180,15 +173,14 @@ test('MIXED_FRAMES and READ advance by exactly what was mixed', ()=>{
 
     const Processor = loadWorkletClass();
     const processor = new Processor({ processorOptions: { table: mixer.table, channels: 2 } });
-    const header = tableView(Int32Array, mixer.table,
-        slotHeaderOffset(track.slot), SLOT_HEADER_INT32);
+    const { ring } = tableViews(mixer.table).slots[track.slot];
     processor.process([], [outputBlock(16)]);
     assert.equal(track.played(), 16);
-    assert.equal(Atomics.load(header, READ), 32);
+    assert.equal(ring.consumed(), 32);
 
     processor.process([], [outputBlock(16)]);
     assert.equal(track.played(), 32);
-    assert.equal(Atomics.load(header, READ), 64);
+    assert.equal(ring.consumed(), 64);
 
     // The last 8 frames: a short block, the rest of the output left silent.
     const outputs = [outputBlock(16)];
@@ -212,4 +204,39 @@ test('a page reads the speaker\'s gaps off the table the worklet plays', ()=>{
     assert.deepEqual(readSoundTable(mixer.table),
         { rate: 48000, blocks: 3, starvedBlocks: 2, starvedFrames: 6 },
         'four frames, then two of four, then none: two blocks short by six frames');
+});
+
+test('each slot is Cellar\'s: the engine\'s words, the device\'s and a ring of bytes, each'
+    + ' written by one side', ()=>{
+    // A word written by both threads is a protocol of its own beside Cellar;
+    // each part here has one writer, and the device never writes the engine's.
+    const mixer = createMixer({ made: soundMemory(), sampleRate: 48000 });
+    const track = mixer.open({ sampleRate: 48000, channels: 1, bitsPerSample: 16 });
+    track.write(pcm16([1, 2, 3, 4]));
+    const buffer = /** @type {SharedArrayBuffer} */ (mixer.table.buffer);
+    const { byteOffset } = mixer.table;
+    const at = byteOffset + slotOffset(track.slot);
+    const engine = openSeqlock({ buffer, at });
+    const deviceAt = at + seqlockBytes({ words: ENGINE_WORDS });
+    const device = openSeqlock({ buffer, at: deviceAt });
+    const ringAt = deviceAt + seqlockBytes({ words: device.words });
+    const ring = openByteRing(ringMemoryAt(buffer, ringAt));
+    assert.equal(ring.available(), 8, 'the PCM the engine wrote is the ring\'s');
+
+    const engineBefore = engine.generation();
+    const deviceBefore = device.generation();
+    const Processor = loadWorkletClass();
+    const processor = new Processor({ processorOptions: { table: mixer.table, channels: 2 } });
+    processor.process([], [outputBlock(4)]);
+    assert.equal(engine.generation(), engineBefore, 'the device wrote none of the engine\'s words');
+    assert.ok(device.generation() > deviceBefore, 'it wrote its own');
+    assert.equal(ring.available(), 0, 'and consumed what it played');
+
+    // Closed by the engine, released by the device: a claim of Cellar's table.
+    const { claims } = tableViews(mixer.table);
+    assert.equal(claims.used(), 1);
+    track.close();
+    assert.equal(claims.used(), 1, 'held until the device has seen the close');
+    processor.process([], [outputBlock(4)]);
+    assert.equal(claims.used(), 0, 'the device released it');
 });
