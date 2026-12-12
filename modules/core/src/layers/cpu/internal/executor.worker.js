@@ -385,7 +385,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
                 if (now - fedAt >= FEED_MS)
                 {
                     fedAt = now;
-                    host.cork().translatePending().catch(()=>{});
+                    host.formPending();
                 }
             }
         }
@@ -409,7 +409,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         // The executor's own feed, as the process's is once a frame: what its
         // interpreters found hot is formed while it waits for the next slice.
         const feedFrom = performance.now();
-        host.cork().translatePending().catch(()=>{});
+        host.formPending();
         spent.feedMs += performance.now() - feedFrom;
         Atomics.store(words, Word.EMITTED, Math.round(host.cork().translatedHere?.() ?? 0));
     }

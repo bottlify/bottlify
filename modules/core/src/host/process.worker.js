@@ -383,7 +383,8 @@ export async function serveProcess(start, here, handlers){
                         call: (method, args)=>link.call('store', method, args),
                         tell: (method, args)=>tell('store', method, args),
                         post: toRun ?? undefined }, undefined,
-                    records ? recordsIn(cacheReader, records) : null)
+                    records ? recordsIn(cacheReader, records) : null,
+                    detail=>tell('events', 'emit', ['divergence', { api: 'cork', detail }]))
                     : options.cork?.config?.store,
                 doorbell: { posted, bell: link.bell.memory } } },
             onRunMemory: (/** @type {any} */ _run, /** @type {() => Promise<void>} */ macrotask)=>({

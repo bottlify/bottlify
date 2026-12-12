@@ -538,6 +538,24 @@ test('attaching with pointerLock asks the page canvas for the lock on a click', 
     await remote.dispose();
 });
 
+// A request the page sends and does not wait on (input attached, events asked for) that
+// fails is a loss the page's handlers hear, never dropped.
+test('a request the page does not wait on that fails is said to its loss handlers', async()=>{
+    const { remote, app } = await connect();
+    /** @type {any[]} */
+    const losses = [];
+    remote.on('loss', (/** @type {any} */ payload)=>losses.push(payload));
+    app.input.detach = ()=>{
+        throw new Error('no input to let go of');
+    };
+    remote.input.detach();
+    await settled();
+    assert.equal(losses.length, 1);
+    assert.equal(losses[0].api, 'page');
+    assert.match(losses[0].detail, /input was not detached: .*no input to let go of/);
+    await remote.dispose();
+});
+
 test('a DOM event captured on the page is scaled by the frame the worker presented', async()=>{
     const { remote, app, built } = await connect();
     // The page's canvas is 320x240 on screen and keeps saying so; the worker

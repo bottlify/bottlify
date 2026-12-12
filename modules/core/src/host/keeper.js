@@ -274,7 +274,9 @@ export function serveKeeper(port, options = {}){
             // A run's link: the one before it is let go of, with its run.
             link?.close();
             link = openLink(data.link, handlers);
-            link.serve().catch(()=>{});
+            // Said where the keeper's thread says things: the page's reads go unanswered.
+            link.serve().catch(e=>console.error('log keeper: the page\'s link stopped:'
+                + ` ${String(e?.stack ?? e)}`));
         }
     };
 

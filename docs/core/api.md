@@ -238,7 +238,7 @@ counts the frames that went so.
 | `clipboard` | `{ text }` | The program put text on the clipboard. |
 | `open-url` | `{ url }` | The program asked the shell to open an address (a link, a `.url` shortcut); the page decides whether to open it. |
 | `divergence` | `{ api, detail }` | A call answered differently from Windows: accepted, and not all of it done. Said once; journalled as a warning. |
-| `loss` | `{ api, detail, seen? }` | Something the program made did not happen at all: a draw or a frame dropped, an object the GPU refused. Said the first time and every 256th with `seen`, the count; journalled as an error. The program is not stopped. |
+| `loss` | `{ api, detail, seen? }` | Something the program made did not happen at all: a draw or a frame dropped, an object the GPU refused. Said the first time and every 256th with `seen`, the count; journalled as an error. The program is not stopped. With the engine in a worker, the page says its own as `api: 'page'` (a subscription or the input's attach that failed), on the console where no handler listens. |
 | `error` | the failure | A failure inside the engine. |
 | `windows` | `{ windows, because }` | `windows: 'auto'` chose this Windows for the run; `because` says what of the program's image decided it. |
 | `present-failed` | the failure | A frame could not be shown. |

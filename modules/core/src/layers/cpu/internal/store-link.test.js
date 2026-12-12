@@ -226,6 +226,22 @@ test('a lookup the link cannot answer is no answer, and the translator asks agai
         assert.equal(remote.getManyNow(['a', 'b']), undefined);
     });
 
+// A read across the link that fails answers a miss - the region is formed again - and is
+// said: it read as a record the store did not have.
+test('a record the link failed to read is a miss, and said', async()=>{
+    /** @type {string[]} */
+    const said = [];
+    const remote = remoteStore({ ask: ()=>{
+        throw new Error('the link is closed');
+    }, call: async()=>{
+        throw new Error('the store\'s thread went away');
+    }, tell: ()=>{} }, undefined, null, detail=>said.push(detail));
+    assert.equal(await remote.get('a'), null, 'a miss');
+    assert.equal(await remote.layRecord?.('b', ()=>assert.fail('laid')), null);
+    assert.equal(said.length, 2);
+    assert.match(said[0], /record a was not read .*went away/);
+});
+
 test('a process across the link sends each module it compiles to the store\'s thread, which '
     + 'keeps the ones used last up to its cap and still answers as the store it wraps', async()=>{
     const store = await opened();

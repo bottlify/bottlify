@@ -2169,6 +2169,15 @@ export function createCorkHost(config){
         : twoBlockRuntime(imageRuntime, createEngine({ ...engineEnv, layout: lowLayout,
             // The block profile lies past the first runtime's tables alone.
             config: { ...engineEnv.config, blockProfile: false } }));
+    /** A forming that failed: said, the code it would have formed left interpreted. */
+    const formingFailed = (/** @type {unknown} */ e)=>{
+        lose(`translating hot code failed, it runs interpreted: ${
+            /** @type {any} */ (e)?.stack ?? e}`);
+    };
+    /** Forms what was found hot (`translatePending`), not waited for. */
+    const formPending = ()=>{
+        runtime.translatePending().catch(formingFailed);
+    };
 
     // A translated read outside `precise` still wraps into RAM rather than
     // testing the range (`checkReads`): the interpreter and stores find it closed.
@@ -3136,7 +3145,7 @@ export function createCorkHost(config){
                 notedSinceFeed = false;
                 retiredAtFeed = interpretedSoFar();
                 const formAt = clock();
-                runtime.translatePending().catch(()=>{});
+                formPending();
                 formMs += clock() - formAt;
             }
             const at = eip();
@@ -3361,6 +3370,7 @@ export function createCorkHost(config){
     const host = {
         /** The translator's runtime, for the layer's sampler and diagnostics. */
         cork: ()=>runtime,
+        formPending,
         /** The memory's bytes past the guest's RAM: the engine's, every executor's. */
         engineBytes: ()=>engineBytes,
         /** What the translator was given to hold its modules in, if anything. */
@@ -3390,7 +3400,7 @@ export function createCorkHost(config){
                 {
                     // A hot start was noted: form it before the next slice so
                     // the hot body is not interpreted whole ahead of it.
-                    runtime.translatePending().catch(()=>{});
+                    formPending();
                 }
                 if (stepped === 0 && eip() === before && !feedDue)
                 {

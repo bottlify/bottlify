@@ -42,6 +42,7 @@
  */
 
 import { runsJavaScriptCore } from './gc-nudge.js';
+import { errorText } from '../../../system/error-text.js';
 
 /** @typedef {import('../engine.js').TranslationStore} TranslationStore */
 /** @typedef {{ take: (bytes: number) => boolean, give: (bytes: number) => void }} Charge */
@@ -180,10 +181,12 @@ export function withHeldModules(store, cap, { holderOf, agent = undefined, charg
  * @param {ReturnType<typeof import('./translation-store.js').recordsIn> | null} [records]
  *     the store's records read in place, where they lie in the run's cache: a lookup then
  *     crosses nothing, and only what is written goes across the link
+ * @param {(detail: string) => void} [said]  told of a record the link failed to read, which
+ *     answers a miss: its region is formed again
  * @returns {TranslationStore & {
  *     getManyNow: (keys: string[]) => (Uint8Array | null)[] | undefined }}
  */
-export function remoteStore(link, agent = undefined, records = null){
+export function remoteStore(link, agent = undefined, records = null, said = console.error){
     const post = keepsCodeByBytes(agent) ? link.post : undefined;
     /** What is written: across the link, to the store's thread, not waited on. */
     const written = {
@@ -223,6 +226,12 @@ export function remoteStore(link, agent = undefined, records = null){
             return undefined;
         }
     };
+    /** @param {string} key @param {unknown} e @returns {null} */
+    const unread = (key, e)=>{
+        said(`the translation store's record ${key} was not read across the link, its region`
+            + ` formed again: ${errorText(e)}`);
+        return null;
+    };
     return {
         alone: true,
         getManyNow,
@@ -236,11 +245,12 @@ export function remoteStore(link, agent = undefined, records = null){
          */
         layRecord: async(key, fill)=>{
             const now = getManyNow([key])?.[0];
-            const bytes = now !== undefined ? now : await link.call('get', [key]).catch(()=>null);
+            const bytes = now !== undefined ? now
+                : await link.call('get', [key]).catch(e=>unread(key, e));
             return bytes === null ? null : fill(bytes.length, into=>into.set(bytes));
         },
         /** @param {string} key */
-        get: key=>link.call('get', [key]).catch(()=>null),
+        get: key=>link.call('get', [key]).catch(e=>unread(key, e)),
         ...written,
     };
 }

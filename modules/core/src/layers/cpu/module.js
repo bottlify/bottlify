@@ -498,7 +498,7 @@ export function createCpuModule(){
                 }
                 // Always: the translator queues candidates of its own (the
                 // addresses it keeps leaving for) between feeds.
-                cork.translatePending().catch(()=>{});
+                state.host.formPending();
             };
 
             const frameCounters = log.metrics.counters('cpu', CPU_COUNTERS);

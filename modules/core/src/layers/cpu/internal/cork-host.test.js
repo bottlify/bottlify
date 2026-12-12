@@ -2359,3 +2359,16 @@ test('the host reads and writes guest memory where the frame table puts it, acro
     cpu.readU32sInto(0x2fff8, 4, words, 0);
     assert.equal(words[2] >>> 0, 0x4a494847);
 });
+
+// A forming of hot code that failed is said as a loss, not dropped: what the translator was
+// to form is left interpreted, and nobody would know why it ran slow.
+test('a forming of hot code that failed is said as a loss', async()=>{
+    /** @type {string[]} */
+    const lost = [];
+    const h = host({ onLoss: (/** @type {string} */ detail)=>lost.push(detail) });
+    h.cork().translatePending = ()=>Promise.reject(new Error('the translator went away'));
+    h.formPending();
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(lost.length, 1);
+    assert.match(lost[0], /translating hot code failed.*the translator went away/s);
+});

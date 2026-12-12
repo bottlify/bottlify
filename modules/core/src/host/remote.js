@@ -28,6 +28,7 @@ import { serveKeeper, MIRROR_CAPACITY } from './keeper.js';
 import { NO_TIMED_FRAME, frameDrops } from '../frame-drops.js';
 import { openPageEnd } from './page-link.js';
 import { tellOpen } from '../system/link-tell.js';
+import { errorText } from '../system/error-text.js';
 import { openLink } from '@bottlify/cellar';
 
 /**
@@ -238,6 +239,31 @@ export async function createRemoteApp(wiring){
         pageLink?.close();
     };
 
+    /**
+     * What the page asked of the engine and did not happen, said as the engine says a
+     * loss: to the page's `loss` handlers, or on the console where none listens. Not once
+     * the worker is gone: that was said (`abandon`).
+     *
+     * @param {string} what @returns {(e: unknown) => void}
+     */
+    const pageLoss = what=>e=>{
+        if (gone)
+        {
+            return;
+        }
+        const payload = { api: 'page', detail: `${what}: ${errorText(e)}` };
+        const listening = handlers.get('loss');
+        if (listening === undefined || listening.size === 0)
+        {
+            console.error(`bottlify: ${payload.detail}`);
+            return;
+        }
+        for (const handler of listening)
+        {
+            handler(payload);
+        }
+    };
+
     // The log keeper: a worker that owns the log, so this thread holds no
     // reader and polls nothing. Every read below is a request to it, and the
     // memory the engine publishes crosses to it as a share, not a copy.
@@ -370,7 +396,7 @@ export async function createRemoteApp(wiring){
             }
             keeperLink?.close();
             const toKeeper = openLink(message.keeper.a, {});
-            toKeeper.serve().catch(()=>{});
+            toKeeper.serve().catch(pageLoss('the log keeper\'s link stopped'));
             keeperLink = toKeeper;
             keeperEnd = message.keeper.b;
             for (const go of beforeKeeper.splice(0))
@@ -409,7 +435,7 @@ export async function createRemoteApp(wiring){
     {
         if (name !== 'frame')
         {
-            request('on', [name]).catch(()=>{});
+            request('on', [name]).catch(pageLoss(`the engine's ${name} events were not asked for`));
         }
     }
 
@@ -553,7 +579,8 @@ export async function createRemoteApp(wiring){
                 handlers.set(name, set);
                 if (name !== 'frame')
                 {
-                    request('on', [name]).catch(()=>{});
+                    request('on', [name]).catch(
+                        pageLoss(`the engine's ${name} events were not asked for`));
                 }
             }
             set.add(handler);
@@ -711,13 +738,13 @@ export async function createRemoteApp(wiring){
                     // page left them; the frame's size is what the worker said.
                     resolution: ()=>frame,
                 });
-                request('input.attach').catch(()=>{});
+                request('input.attach').catch(pageLoss('the input was not attached'));
                 return dom;
             },
             detach(){
                 dom?.detach();
                 dom = null;
-                request('input.detach').catch(()=>{});
+                request('input.detach').catch(pageLoss('the input was not detached'));
             },
             /** @param {import('../layers/input/router.js').HostInputEvent} event */
             send(event){
