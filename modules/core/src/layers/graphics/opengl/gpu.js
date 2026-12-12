@@ -2645,31 +2645,24 @@ export function createGpuRenderer(services){
     };
 
     /**
-     * The projection-times-modelview product, recomputed only when either
-     * factor has actually moved since the context's last draw. Both stacks
-     * replace `.current` with a fresh matrix on every push, pop or multiply
-     * (`matrix.js` never mutates one in place), so the identity of the two
-     * factors is already a value comparison, not a call-was-made one: a
-     * light re-drawn with the view and object it had last time reads the
-     * very Float64Arrays it read then.
+     * The projection-times-modelview product, recomputed only when a matrix
+     * of the context's moved since its last draw (`Scene.matrices`).
      *
-     * @type {WeakMap<object, { modelview: any, projection: any, mvp: Float64Array }>}
+     * @type {WeakMap<object, { version: number, mvp: Float64Array }>}
      */
     const mvpCache = new WeakMap();
     /**
-     * @param {object} context
      * @param {import('./pipeline.js').Scene} scene
      * @returns {Float64Array}
      */
-    const mvpFor = (context, scene)=>{
-        const cached = mvpCache.get(context);
-        if (cached && cached.modelview === scene.modelview
-            && cached.projection === scene.projection)
+    const mvpFor = scene=>{
+        const cached = mvpCache.get(scene.matrices);
+        if (cached && cached.version === scene.matrices.version)
         {
             return cached.mvp;
         }
         const mvp = multiply(scene.projection, scene.modelview);
-        mvpCache.set(context, { modelview: scene.modelview, projection: scene.projection, mvp });
+        mvpCache.set(scene.matrices, { version: scene.matrices.version, mvp });
         return mvp;
     };
 
@@ -2690,11 +2683,11 @@ export function createGpuRenderer(services){
     };
 
     /**
-     * Whether two scenes' active units read the same into the fixed block:
-     * the same units, in the same order, each with the same matrix and
-     * environment colour reference -- both replaced wholesale on an actual
-     * change (`matrix.js`'s stacks; `env.colour = [...]` in
-     * `context-textures.js`), never mutated in place, so identity already
+     * Whether two scenes' active units read the same into the fixed block
+     * but for their matrices, which the matrices' version answers for: the
+     * same units, in the same order, each with the same environment colour
+     * reference -- replaced wholesale on an actual change (`env.colour = [...]`
+     * in `context-textures.js`), never mutated in place, so identity already
      * means "unchanged". A unit with texture-coordinate generation active is
      * always read as changed: the plane arrays are stable but the generated
      * `modes` array is rebuilt fresh every `scene()` call, and the feature is
@@ -2712,7 +2705,7 @@ export function createGpuRenderer(services){
         {
             const ua = a[i];
             const ub = b[i];
-            if (ua.index !== ub.index || ua.matrix !== ub.matrix
+            if (ua.index !== ub.index
                 || ua.env.colour !== ub.env.colour || ua.generation !== null
                 || ub.generation !== null)
             {
@@ -2801,43 +2794,17 @@ export function createGpuRenderer(services){
      * The fixed uniform block of the last draw a context recorded, kept only
      * to be reused when nothing it was built from has moved.
      *
-     * @type {WeakMap<object, { mvp: Float64Array,
+     * @type {WeakMap<object, { matrices: object, matrixVersion: number,
      *           units: readonly import('./pipeline.js').SceneUnit[],
      *           current: import('./pipeline.js').Scene['current'],
      *           fog: import('./pipeline.js').Scene['fog'],
      *           alphaTest: import('./pipeline.js').Scene['alphaTest'],
      *           depthDirection: number, ySign: number, height: number,
      *           upperLeft: boolean, zeroToOne: boolean,
-     *           modelview: ArrayLike<number>,
      *           block: Float32Array, lit: boolean,
      *           clipPlanes: readonly (readonly number[])[] }>}
      */
     const fixedUniformsCache = new WeakMap();
-
-    /**
-     * Sixteen numbers compared as numbers: a matrix a program reloads with
-     * the same values is a new array on the stack and the same matrix here.
-     *
-     * @param {ArrayLike<number>} a @param {ArrayLike<number>} b
-     */
-    const sameMatrix = (a, b)=>{
-        if (a === b)
-        {
-            return true;
-        }
-        if (a.length !== b.length)
-        {
-            return false;
-        }
-        for (let i = 0; i < a.length; i++)
-        {
-            if (a[i] !== b[i])
-            {
-                return false;
-            }
-        }
-        return true;
-    };
 
     /**
      * The uniform block of a draw: the matrices, the current values and the
@@ -2847,10 +2814,11 @@ export function createGpuRenderer(services){
      * but most repeat between consecutive draws, and this block depends on
      * none of them directly -- it is the matrices, the per-unit texture
      * environment and the current vertex attributes that move, and every one
-     * of those is compared by value (see `sameMatrix`, `sameUnits`,
-     * `sameCurrent`, `sameFog`, `sameAlphaTest`): a `glLoadMatrixf` of the
-     * same sixteen numbers, which a program drawing a screen's text does
-     * once per glyph, is not a change. A draw that repeats every one of them
+     * of those is compared by value (the matrices by their version, which a
+     * value that did not change does not move; `sameUnits`, `sameCurrent`,
+     * `sameFog`, `sameAlphaTest`): a `glLoadMatrixf` of the same sixteen
+     * numbers, which a program drawing a screen's text does once per glyph,
+     * is not a change. A draw that repeats every one of them
      * gets back the very block the previous draw built, with no
      * `normalMatrix` call and no allocation -- and `joinLastDraw` can then
      * fold it into the draw before it.
@@ -2869,8 +2837,9 @@ export function createGpuRenderer(services){
         // a fresh record each draw; compare its values if lit draws ever
         // need to join one another.
         if (cached && !scene.lighting && !cached.lit
-            && sameClipPlanes(cached.clipPlanes, scene.clipPlanes) && sameMatrix(cached.mvp, mvp)
-            && sameMatrix(cached.modelview, scene.modelview)
+            && sameClipPlanes(cached.clipPlanes, scene.clipPlanes)
+            && cached.matrices === scene.matrices
+            && cached.matrixVersion === scene.matrices.version
             && sameUnits(cached.units, scene.units)
             && sameCurrent(cached.current, scene.current) && sameFog(cached.fog, scene.fog)
             && sameAlphaTest(cached.alphaTest, scene.alphaTest)
@@ -2967,7 +2936,8 @@ export function createGpuRenderer(services){
             block.set(scene.clipPlanes[plane], UNIFORM.clipPlanes + plane * 4);
         }
         fixedUniformsCache.set(context, {
-            mvp, modelview: scene.modelview, units: scene.units, current: scene.current,
+            matrices: scene.matrices, matrixVersion: scene.matrices.version, units: scene.units,
+            current: scene.current,
             fog: scene.fog, alphaTest: scene.alphaTest, depthDirection, block,
             lit: scene.lighting !== null, clipPlanes: scene.clipPlanes, ySign,
             height: target.height, upperLeft, zeroToOne,
@@ -3016,42 +2986,18 @@ export function createGpuRenderer(services){
     };
 
     /**
-     * The state matrix a `'matrix'`-sourced slot reads, before its modifier:
-     * the same selection `stateMatrixRow` makes, kept separate so a cache can
-     * ask "is the input the same" without inverting or transposing it.
-     *
-     * @param {import('./pipeline.js').Scene} scene
-     * @param {import('./arb-wgsl.js').ParamSlot} slot
-     * @param {Float64Array} mvp
-     * @returns {ArrayLike<number>}
-     */
-    const matrixRefFor = (scene, slot, mvp)=>{
-        switch (slot.matrix)
-        {
-            case 'modelview':
-                return slot.number === 0 ? scene.modelview : IDENTITY;
-            case 'projection':
-                return scene.projection;
-            case 'mvp':
-                return mvp;
-            default:
-                return scene.textureMatrices[slot.number ?? 0] ?? IDENTITY;
-        }
-    };
-
-    /**
      * A stage's uniform block, kept per `needs` object -- itself already
      * cached per generated draw state (`generatedFor`), so the same `needs`
      * comes back for every draw that shares a pipeline. Reused when the
      * program is the same load, its local and environment files have not
      * changed value since (`localVersion`/`envVersion`, bumped only on an
-     * actual write -- see `context-programs.js`), every `'matrix'`-sourced
-     * slot reads the same matrix reference as last time, and every generic
+     * actual write -- see `context-programs.js`), the context's matrices
+     * kept their version where a slot reads one, and every generic
      * attribute fallback still reads the same four floats.
      *
      * @type {WeakMap<import('./arb-wgsl.js').StageNeeds, { programName: number,
      *           programVersion: number, envVersion: number, localVersion: number,
-     *           matrixRefs: (ArrayLike<number> | undefined)[],
+     *           matrices: object, matrixVersion: number,
      *           generic: (readonly number[] | null)[], block: Float32Array }>}
      */
     const programUniformsCache = new WeakMap();
@@ -3078,8 +3024,8 @@ export function createGpuRenderer(services){
             for (let i = 0; same && i < needs.params.length; i++)
             {
                 const slot = needs.params[i];
-                if (slot.source === 'matrix'
-                    && matrixRefFor(scene, slot, mvp) !== cached.matrixRefs[i])
+                if (slot.source === 'matrix' && (cached.matrices !== scene.matrices
+                    || cached.matrixVersion !== scene.matrices.version))
                 {
                     same = false;
                 }
@@ -3106,8 +3052,6 @@ export function createGpuRenderer(services){
         stats.programUniformsBuilt++;
         const parameterCount = Math.max(1, needs.params.length);
         const block = new Float32Array((parameterCount + needs.genericFallbacks.length) * 4);
-        /** @type {(ArrayLike<number> | undefined)[]} */
-        const matrixRefs = new Array(needs.params.length);
         needs.params.forEach((slot, index)=>{
             const at = (/** @type {number} */ (slot.index)) * 4;
             switch (slot.source)
@@ -3121,12 +3065,9 @@ export function createGpuRenderer(services){
                 case 'constant':
                     block.set(/** @type {readonly number[]} */ (slot.values), index * 4);
                     break;
-                case 'matrix': {
-                    const ref = matrixRefFor(scene, slot, mvp);
-                    matrixRefs[index] = ref;
+                case 'matrix':
                     block.set(stateMatrixRow(scene, slot, mvp), index * 4);
                     break;
-                }
                 default:
                     break;
             }
@@ -3146,7 +3087,7 @@ export function createGpuRenderer(services){
         programUniformsCache.set(needs, {
             programName: program.name, programVersion: program.version,
             envVersion: program.envVersion, localVersion: program.localVersion,
-            matrixRefs, generic, block,
+            matrices: scene.matrices, matrixVersion: scene.matrices.version, generic, block,
         });
         return block;
     };
@@ -3548,7 +3489,7 @@ export function createGpuRenderer(services){
         // same state matrix, instead of each reader multiplying it out again
         // -- and, when the view and the object are both what the previous
         // draw had, the one that draw already computed.
-        const mvp = mvpFor(context, scene);
+        const mvp = mvpFor(scene);
         const uniforms = uniformsOf(context, scene, mvp, target);
         const glslStages = generated.glsl ?? null;
         const vertexUniforms = glslStages && executable
@@ -4109,8 +4050,8 @@ export function createGpuRenderer(services){
      * program's values, the matrices the state reads and the attributes'
      * values stay what they were.
      *
-     * @type {WeakMap<object, { id: number, version: number, refs: any[],
-     *     values: number[], block: Float32Array }>}
+     * @type {WeakMap<object, { id: number, version: number, matrices: object,
+     *     matrixVersion: number, values: number[], block: Float32Array }>}
      */
     const glslBlocks = new WeakMap();
     /**
@@ -4123,7 +4064,6 @@ export function createGpuRenderer(services){
         const numbers = [idBias, drawNumbers.baseVertex, drawNumbers.baseInstance,
             drawNumbers.drawID];
         const matricesOnly = plan.state.every(s=>MATRIX_ONLY.test(s.name));
-        const refs = plan.state.length === 0 ? [] : [scene.modelview, scene.projection, mvp];
         /** @type {number[]} */
         const values = [];
         for (const attrib of plan.attribs)
@@ -4140,7 +4080,8 @@ export function createGpuRenderer(services){
         }
         const cached = glslBlocks.get(plan);
         if (cached && cached.id === executable.id && cached.version === executable.version
-            && matricesOnly && cached.refs.every((ref, k)=>ref === refs[k])
+            && matricesOnly && (plan.state.length === 0 || cached.matrices === scene.matrices
+                && cached.matrixVersion === scene.matrices.version)
             && sameNumbers(cached.values, values))
         {
             stats.glslUniformsReused++;
@@ -4179,8 +4120,8 @@ export function createGpuRenderer(services){
         {
             new Int32Array(block.buffer).set(numbers, plan.idBias);
         }
-        glslBlocks.set(plan, { id: executable.id, version: executable.version, refs, values,
-            block });
+        glslBlocks.set(plan, { id: executable.id, version: executable.version,
+            matrices: scene.matrices, matrixVersion: scene.matrices.version, values, block });
         return block;
     };
 
@@ -5896,7 +5837,7 @@ export function createGpuRenderer(services){
         },
         attached: context=>drawables.has(context),
         recordingOf: context=>recordingOf(context),
-        mvpFor: (context, scene)=>mvpFor(context, scene),
+        mvpFor,
         // A compute stage has no window to flip into.
         uniformsOf: (context, scene, mvp)=>uniformsOf(context, scene, mvp,
             { flipped: false, height: 1 }),

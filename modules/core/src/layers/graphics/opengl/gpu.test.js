@@ -1725,6 +1725,35 @@ test('a program block is reused when a redundant env-parameter write repeats the
             'the fragment block, untouched, still reused');
     });
 
+test('a program block reading a matrix is reused for the same values loaded again, and'
+    + ' rebuilt with the new row when the matrix changes between two draws', async()=>{
+    const r = rig();
+    programRig(r);
+    const { context } = r;
+    /** The first row of state.matrix.mvp in the last vertex block drawn. */
+    const mvpRow = ()=>{
+        const blocks = uniformBlocks(r).filter(w=>w.size === 5 * 4 * 4);
+        const last = blocks[blocks.length - 1];
+        return [...new Float32Array(last.bytes.buffer, last.bytes.byteOffset, 4)];
+    };
+    context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 0x2000);
+    // A program loading its matrix before every draw, whether or not it moved.
+    context.glLoadMatrixf(Float32Array.from(context.glGetFloatv(GL.MODELVIEW_MATRIX)));
+    context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 0x2000);
+    await r.swap();
+    let diag = r.renderer.diagnostics();
+    assert.equal(diag.programUniformsBuilt, 2, 'each stage\'s block built once');
+    assert.equal(diag.programUniformsReused, 2, 'the same values loaded again reuse both');
+    assert.deepEqual(mvpRow(), [2 / 64, 0, 0, -1], 'the first row of the orthographic mvp');
+
+    context.glTranslatef(16, 0, 0);
+    context.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 0x2000);
+    await r.swap();
+    diag = r.renderer.diagnostics();
+    assert.equal(diag.programUniformsBuilt, 3, 'the vertex block, whose matrix moved, rebuilt');
+    assert.deepEqual(mvpRow(), [2 / 64, 0, 0, -0.5], 'and it carries the moved matrix');
+});
+
 test('a re-specified program is a new pipeline', async()=>{
     const r = rig();
     programRig(r);

@@ -242,7 +242,7 @@ export function createGlMemory(services){
  * @property {any} backend
  * @property {(context: object) => any} recordingOf
  * @property {(context: object) => boolean} attached
- * @property {(context: object, scene: any) => Float64Array} mvpFor
+ * @property {(scene: any) => Float64Array} mvpFor
  * @property {(context: object, scene: any, mvp: Float64Array) => Float32Array} uniformsOf
  * @property {(plan: any, executable: any, scene: any, mvp: Float64Array) => ArrayBufferView}
  *     glslUniforms
@@ -354,7 +354,7 @@ export function createGlCompute(services){
             return true;
         }
         const recording = services.recordingOf(context);
-        const mvp = services.mvpFor(context, scene);
+        const mvp = services.mvpFor(scene);
         /** @param {ArrayBufferView} view */
         const uniform = view=>{
             const written = services.uniform(view);

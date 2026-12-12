@@ -328,6 +328,7 @@ export function createSceneBuilder(kernel){
         const built = {
             modelview,
             projection: kernel.stacks.projection.current,
+            matrices: kernel.matrices,
             viewport: record(GL.VIEWPORT).values,
             depthRange: record(GL.DEPTH_RANGE).values,
             clipControl: { upperLeft: record(GL.CLIP_ORIGIN).values[0] === GL.UPPER_LEFT,

@@ -366,6 +366,8 @@ export function createGlContext(options = {}){
     let destroyed = false;
 
     const stacks = createMatrixStacks();
+    /** What the caches of a draw's matrices are keyed by (`ContextKernel.matrices`). */
+    const matrices = { version: 0 };
     /** @type {number} */
     let matrixMode = GL.MODELVIEW;
 
@@ -575,6 +577,7 @@ export function createGlContext(options = {}){
         inPrimitive: ()=>primitive !== null,
         scissorBox,
         stacks,
+        matrices,
         drawVertices,
         // A draw by arrays reaches the device unless it is being compiled
         // into a list -- a list holds vertices, not pointers -- or refused by
@@ -1483,13 +1486,13 @@ export function createGlContext(options = {}){
                 setError(GL.STACK_UNDERFLOW);
                 return;
             }
-            stack.current = previous;
+            settle(stack, previous);
         },
 
         glLoadIdentity(){
             if (enter('glLoadIdentity', []))
             {
-                currentStack().current = identity();
+                settle(currentStack(), identity());
             }
         },
 
@@ -1497,7 +1500,7 @@ export function createGlContext(options = {}){
         glLoadMatrixf(m){
             if (enter('glLoadMatrixf', args1(m)))
             {
-                currentStack().current = copyOf(m);
+                settle(currentStack(), copyOf(m));
             }
         },
 
@@ -1506,7 +1509,7 @@ export function createGlContext(options = {}){
             if (enter('glMultMatrixf', [m]))
             {
                 const stack = currentStack();
-                stack.current = multiply(stack.current, m);
+                settle(stack, multiply(stack.current, m));
             }
         },
 
@@ -1515,7 +1518,7 @@ export function createGlContext(options = {}){
             if (enter('glTranslatef', [x, y, z]))
             {
                 const stack = currentStack();
-                stack.current = multiply(stack.current, translation(x, y, z));
+                settle(stack, multiply(stack.current, translation(x, y, z)));
             }
         },
 
@@ -1529,7 +1532,7 @@ export function createGlContext(options = {}){
             if (enter('glRotatef', [angle, x, y, z]))
             {
                 const stack = currentStack();
-                stack.current = multiply(stack.current, rotation(angle, x, y, z));
+                settle(stack, multiply(stack.current, rotation(angle, x, y, z)));
             }
         },
 
@@ -1538,7 +1541,7 @@ export function createGlContext(options = {}){
             if (enter('glScalef', [x, y, z]))
             {
                 const stack = currentStack();
-                stack.current = multiply(stack.current, scaling(x, y, z));
+                settle(stack, multiply(stack.current, scaling(x, y, z)));
             }
         },
 
@@ -2226,7 +2229,28 @@ export function createGlContext(options = {}){
             return;
         }
         const stack = currentStack();
-        stack.current = multiply(stack.current, m);
+        settle(stack, multiply(stack.current, m));
+    }
+
+    /**
+     * `next` made the stack's current matrix. The version every stack shares
+     * (`ContextKernel.matrices`) moves only where a value did: a program that
+     * loads the same sixteen numbers again changes nothing a draw reads, and
+     * the caches keyed by the version keep what they built.
+     *
+     * @param {import('./matrix.js').MatrixStack} stack @param {Float64Array} next
+     */
+    function settle(stack, next){
+        const current = stack.current;
+        for (let i = 0; i < 16; i++)
+        {
+            if (current[i] !== next[i])
+            {
+                matrices.version++;
+                break;
+            }
+        }
+        stack.current = next;
     }
 
     /** @param {number} name */

@@ -137,6 +137,8 @@ import { stippleKeeps } from './legacy-state.js';
  * @typedef {Object} Scene
  * @property {ArrayLike<number>} modelview
  * @property {ArrayLike<number>} projection
+ * @property {{ version: number }} matrices  the context's matrices, whose version moves
+ *           where any stack's current matrix changed value (`ContextKernel.matrices`)
  * @property {readonly number[]} viewport   x, y, width, height
  * @property {readonly number[]} depthRange
  * @property {{ upperLeft: boolean, zeroToOne: boolean }} [clipControl]  glClipControl's
