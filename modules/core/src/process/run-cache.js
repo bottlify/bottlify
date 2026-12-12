@@ -220,12 +220,26 @@ export async function openRunCache(opened = {}){
      * bodies the rounding to blocks costs.
      */
     const spaces = new Set();
+    /** Each space with its '/', looked for first: a reserve under a known one makes nothing. @type {string[]} */
+    const spaceHeads = [];
+    /** Whether `name` lies under a space already known. @param {string} name */
+    const knownSpace = name=>{
+        for (const head of spaceHeads)
+        {
+            if (name.startsWith(head))
+            {
+                return true;
+            }
+        }
+        return false;
+    };
     /** @type {import('@bottlify/cellar').KeeperCalls['reserve']} */
     const reserve = (name, length, flags, place, owner = 0, writer = 0)=>{
         const slash = name.indexOf('/');
-        if (slash > 0)
+        if (slash > 0 && !knownSpace(name))
         {
             spaces.add(name.slice(0, slash));
+            spaceHeads.push(name.slice(0, slash + 1));
         }
         return keeper.reserve(name, length, flags, place, owner, writer);
     };

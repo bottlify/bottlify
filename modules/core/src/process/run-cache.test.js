@@ -536,3 +536,33 @@ test('the store\'s other versions go as it opens', async()=>{
     run.close();
     assert.deepEqual(opfs.names('').sort(), ['bottlify-runs', STORE_FOLDER].sort());
 });
+
+test('a reserve under a space already known makes no string', async()=>{
+    // Thousands a frame of the translator's and the graphics layer's: garbage the
+    // tab's collector pays for. Counted where the run cache makes it.
+    const run = await openRunCache({ budget: 16 << 20 });
+    try
+    {
+        assert.ok(run.reader.reserve('translations/a', 100, 0));
+        const slice = String.prototype.slice;
+        let made = 0;
+        String.prototype.slice = function(/** @type {any[]} */ ...args){
+            made += new Error().stack?.includes('run-cache.js') ? 1 : 0;
+            return slice.apply(this, /** @type {any} */ (args));
+        };
+        try
+        {
+            assert.ok(run.reader.reserve('translations/b', 100, 0));
+        }
+        finally
+        {
+            String.prototype.slice = slice;
+        }
+        assert.equal(made, 0);
+        assert.deepEqual(Object.keys(run.figures().spaces), ['translations']);
+    }
+    finally
+    {
+        run.close();
+    }
+});
