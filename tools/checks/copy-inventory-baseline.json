@@ -93,6 +93,9 @@
    "block into a JS array (Array.from)": 1,
    "block copied (.slice)": 1
   },
+  "src/layers/cpu/internal/store-relay.js": {
+   "block copied (.slice)": 2
+  },
   "src/layers/cpu/internal/executor.js": {
    "cloned to another thread (postMessage)": 2
   },
@@ -268,9 +271,6 @@
    "block into block (.set)": 2
   },
   "src/layers/graphics/remote/draw-check.js": {
-   "block into block (.set)": 1
-  },
-  "src/layers/graphics/remote/in-place.js": {
    "block into block (.set)": 1
   },
   "src/layers/graphics/remote/replay.js": {
@@ -652,7 +652,8 @@
   },
   "src/layers/win32/advapi32/registry.js": {
    "block into block (.set)": 1,
-   "block into a JS array ([...])": 1
+   "block into a JS array ([...])": 1,
+   "block copied (.slice)": 2
   },
   "src/layers/win32/kernel32/debug.js": {
    "guest -> host, string": 2
@@ -2094,6 +2095,9 @@
   "src/layers/win32/msvcrt/known-routines.js": {
    "block into a JS array ([...])": 1
   },
+  "src/layers/cpu/internal/store-link.js": {
+   "block copied (.slice)": 1
+  },
   "src/host/process-worker.js": {
    "cloned to another thread (postMessage)": 2
   },
@@ -2105,6 +2109,9 @@
   },
   "src/layers/filesystem/internal/volume-link.js": {
    "block into block (.set)": 1
+  },
+  "src/system-link.js": {
+   "block copied (.slice)": 1
   },
   "src/bundle-fetch.js": {
    "block into block (.set)": 1

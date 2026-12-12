@@ -321,17 +321,12 @@ const BODY_WAIT_MS = 5000;
 
 /**
  * A file read where it lies in the run's cache (`BodiesPlace`), on any thread: a body
- * not there answers false, and `wait` asks `warm` to bring back the last one missing.
- * Where it comes through another thread (an executor's, the process fetching it),
- * `wait` waits for it by name (`waits`); a thread whose own event loop brings it
- * cannot, and makes the access again at its next slice.
- *
+ * missing is asked back (`warm`), and waited for by name where another thread fetches it.
  * @param {{ with: <T>(key: string, read: (body: Uint8Array) => T,
  *     options?: { wait?: boolean }) => T | undefined,
  *     waitFor?: (key: string, timeoutMs: number) => boolean }} reader  the place's space
- * @param {BodiesPlace} place
- * @param {(name: string) => boolean} [warm]
- * @param {boolean} [waits]  whether the body comes through another thread, waited for here
+ * @param {BodiesPlace} place @param {(name: string) => boolean} [warm]
+ * @param {boolean} [waits]  whether the body comes through another thread
  * @returns {FileReader}
  */
 export function bodiesFile(reader, place, warm, waits = false){

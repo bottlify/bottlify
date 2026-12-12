@@ -58,7 +58,8 @@ export function createInPlace({ borrower, forward }){
             const before = told[lend % LEND_SLOTS];
             throw new Error(`remote: a lend of ${length} bytes at 0x${address.toString(16)}`
                 + ` not lent (lend ${lend}${before?.lend === lend ? ', told before' : ''};`
-                + ` the lending's ${JSON.stringify(lends.figures())})`);
+                + ` the lending's ${Object.entries(lends.figures()).map(([name, count])=>
+                    `${name} ${count}`).join(', ')})`);
         }
         told[lend % LEND_SLOTS] = { lend, address, length };
         stamps.mark(address, length);

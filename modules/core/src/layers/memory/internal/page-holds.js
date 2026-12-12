@@ -5,19 +5,12 @@
  */
 
 /**
- * Pages of the program's memory held from its writes while another thread
- * still has to read them where they lie: the graphics worker, which reads an
- * upload's source after the call that handed it over has returned
- * (`graphics/remote/fence.js`). A held page is closed to the program's
- * stores, whichever executor runs them; a store there, or a host write over
- * it, has the readers claim it - a lend not read stashed, one being read waited
- * out (Cellar's `claim`) - the page is opened again, and the write goes on.
- *
- * Who reads what is the readers' to say, from their own index of lends
- * (`PageReader.reads`, Cellar's `outOver`): nothing here keeps a lend. What is
- * kept is the ranges closed, in the order closed, so pages nothing reads any
- * more are opened without a store trapping on each: a few are looked at as
- * each hold or trapped store comes, one still read going to the back.
+ * Pages of the program's memory held from its stores while the graphics worker
+ * reads them where they lie (`graphics/remote/fence.js`). A store there, or a host
+ * write, has the readers claim the page (Cellar's `claim`), opens it and goes on.
+ * Who reads what is the readers' own index (`PageReader.reads`, Cellar's `outOver`);
+ * kept here are only the ranges closed, a few looked at per hold or trapped store,
+ * so pages nothing reads any more open without a trap each.
  */
 
 /**
@@ -40,12 +33,9 @@ const WALKED_PAGES = 16;
 
 /**
  * @param {Object} options
- * @param {(address: number, length: number) => boolean} options.close
- *     closes whole pages to the program's stores, those held already left as they
- *     are: false, and none closed, when any of them cannot be (one the program
- *     closed, the engine's, past the RAM)
- * @param {(address: number, length: number) => void} options.open
- *     opens the held pages of a range
+ * @param {(address: number, length: number) => boolean} options.close  closes whole
+ *     pages, those held already as they are: false, none closed, where one cannot be
+ * @param {(address: number, length: number) => void} options.open  opens held pages
  * @param {(detail: string) => void} options.lost  a reader that did not finish in time:
  *     the write goes on over bytes it has not read
  */
