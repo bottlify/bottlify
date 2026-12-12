@@ -1183,8 +1183,9 @@ export function createCorkHost(config){
         quiet: /** @type {NonNullable<typeof section>} */ (section).quiet,
         pageFile: config.pageFile ?? null, prefix: `frames/${framesAt / 65536}/` });
     // Cellar's words: the process's executors set and read them, each its own opening.
-    const keptClosed = mapped ? openWords({ memory: /** @type {SharedArrayBuffer} */ (
-        reaching(memory, keptAt + keptClosedBytes)), at: keptAt, count: keptClosedWords }) : null;
+    // The buffer is taken as far as the words first: a stale one this thread holds is not.
+    const keptClosed = mapped && reaching(memory, keptAt + keptClosedBytes)
+        ? openWords({ memory, at: keptAt, count: keptClosedWords }) : null;
     /** The images' words (`IMAGE_SLOTS`), where the memory is a space. */
     const images = mapped ? new Int32Array(reaching(memory, keptAt + keptBytes),
         keptAt + keptClosedBytes, IMAGES_BYTES / 4) : null;
