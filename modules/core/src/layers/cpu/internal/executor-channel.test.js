@@ -12,22 +12,50 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BELL_BYTES, BUSY_BESIDE, Bell, SPARE_SPIN_MS, SPIN_MS, lookFor }
-    from './executor-channel.js';
+import { openWords } from '@bottlify/cellar';
+import { BUSY_BESIDE, Bell, SPARE_SPIN_MS, SPIN_MS, lookFor } from './executor-channel.js';
+import { createBell } from './executor.js';
+import { testRun } from '../testing.fixture.js';
 
 test('a wait looks long while the slices out leave a core free, briefly when they do not', ()=>{
-    const bell = new Int32Array(new SharedArrayBuffer(BELL_BYTES));
+    const placed = createBell(testRun);
+    // An executor's worker opens the same Cellar words over the bell's place.
+    const bell = openWords(placed.placed);
     const look = lookFor(bell, 4);
     // Nothing out: the process's executor and the graphics worker on two of four.
     assert.equal(look(), SPARE_SPIN_MS);
-    Atomics.store(bell, Bell.RUNNING, 4 - BUSY_BESIDE - 1);
+    bell.add(Bell.RUNNING, 4 - BUSY_BESIDE - 1);
     assert.equal(look(), SPARE_SPIN_MS, 'one core still free');
-    Atomics.store(bell, Bell.RUNNING, 4 - BUSY_BESIDE);
+    bell.add(Bell.RUNNING, 1);
     assert.equal(look(), SPIN_MS, 'every core taken');
-    Atomics.store(bell, Bell.RUNNING, 0);
+    bell.add(Bell.RUNNING, -(4 - BUSY_BESIDE));
+    assert.equal(placed.words.load(Bell.RUNNING), 0, 'the process sees the slices out');
     // An unknown host looks briefly.
     assert.equal(lookFor(bell, undefined)(), SPIN_MS);
     assert.equal(lookFor(null, 16)(), SPIN_MS);
     // A machine of two cores has none to spare beside the two threads.
     assert.equal(lookFor(bell, 2)(), SPIN_MS);
+    testRun.give(placed.placed.at);
+});
+
+test('the bell is Cellar words in the run\'s memory, each side\'s store seen by the other', ()=>{
+    const bell = createBell(testRun);
+    assert.deepEqual(bell.words.place, bell.placed);
+    assert.equal(bell.placed.memory, testRun.memory, 'placed in the run\'s memory');
+    const worker = openWords(bell.placed);
+    bell.goOn(true);
+    assert.equal(worker.load(Bell.GO_ON), 1);
+    bell.hold();
+    assert.equal(worker.load(Bell.GO_ON), 2);
+    bell.goOn(false);
+    assert.equal(worker.load(Bell.GO_ON), 0);
+    worker.add(Bell.RUNNING, 2);
+    bell.fence();
+    assert.equal(bell.words.load(Bell.RUNNING), 2, 'a fence changes nothing');
+    worker.add(Bell.RUNNING, -2);
+    // The doorbell's words are the block's first two: a ring moves its count.
+    const seen = bell.rung();
+    bell.ring();
+    assert.equal(worker.load(Bell.RUNG), (seen + 1) | 0);
+    testRun.give(bell.placed.at);
 });

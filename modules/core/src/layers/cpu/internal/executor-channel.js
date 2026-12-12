@@ -16,22 +16,17 @@
  */
 
 /**
- * The words of an executor's state, as indices into its `Int32Array`. `EPOCH`
- * counts the executor's runs of guest code, odd while one is on: a slice makes
- * it odd and its end even, and so do a trap's wait for its answer and the
- * answer - no test of a page's flags that stores rely on spans a call into the
- * host. The process's write watch reads it (`write-clock.js`). `RETIRED` is
- * what the slice out has retired so far, zeroed by the process as it starts
- * one: a slice runs on for a quarter of a second while nothing else wants the
- * executor, and the process's count of what it retired includes it. `PLAYS` is
- * the processor the executor plays, one more than its number, while it is not
- * its own (the kernel trades them), zero otherwise: the one `cpuid` names from
- * the next slice, set only between slices. `EMITTED` is the milliseconds its
- * translator emitted on its own thread, as it last wrote them: what a pool
- * lending it a worker reads as a want.
+ * An executor's state, Cellar words (`openWords`) both threads open. `EPOCH` counts its runs
+ * of guest code, odd while one is on - a slice and a trap's wait each make it odd and their end
+ * even, so no test of a page's flags spans a call into the host; the write watch reads it
+ * (`write-clock.js`). `RETIRED` is what the slice out has retired so far, zeroed as one starts:
+ * a slice runs on for a quarter of a second while nothing else wants the executor. `PLAYS` is the
+ * processor it plays, one more than its number, while not its own (the kernel trades them), else
+ * zero, set only between slices. `EMITTED` is the milliseconds its translator emitted on its own
+ * thread: what a pool lending it a worker reads as a want.
  */
 export const Word = Object.freeze({ EPOCH: 0, RETIRED: 1, PLAYS: 2, EMITTED: 3 });
-export const STATE_BYTES = 16;
+export const STATE_WORDS = 4;
 
 /** The bits of a reply's flags or a slice's end: the executor halted, its turn is to end, the
  * process's handler took the fault, a fault no handler took ended the slice. */
@@ -71,13 +66,13 @@ export const BUSY_BESIDE = 2;
 export const ANSWER_BOUNDS_US = Object.freeze([10, 25, 50, 100, 200, 500, 1000, 5000]);
 
 /**
- * The words of the process's bell, as indices into its `Int32Array`: a Cellar
+ * The words of the process's bell, as indices of its Cellar words: a Cellar
  * doorbell (the count of turns rung and the waits asleep on it), whether an
  * executor may go on with its thread past a slice (`goOn`, `hold` in
  * `executor.js`), and the executors with a slice out (`lookFor`).
  */
 export const Bell = Object.freeze({ RUNG: 0, SLEEPING: 1, GO_ON: 2, RUNNING: 3 });
-export const BELL_BYTES = 16;
+export const BELL_WORDS = 4;
 
 /**
  * How long a wait looks before it sleeps, asked as each wait begins:
@@ -85,7 +80,8 @@ export const BELL_BYTES = 16;
  * (`BUSY_BESIDE`) leave one of the host's `processors` free, and `SPIN_MS`
  * when they do not - or when the host does not say how many it has.
  *
- * @param {Int32Array | null} bell  the process's bell (`Bell.RUNNING`)
+ * @param {import('@bottlify/cellar').Words | null} bell  the process's bell's words
+ *     (`Bell.RUNNING`)
  * @param {number | undefined} processors  the host's (`navigator.hardwareConcurrency`)
  * @returns {() => number}
  */
@@ -94,6 +90,6 @@ export function lookFor(bell, processors){
     {
         return ()=>SPIN_MS;
     }
-    return ()=>(Atomics.load(bell, Bell.RUNNING) + BUSY_BESIDE < processors
+    return ()=>(bell.load(Bell.RUNNING) + BUSY_BESIDE < processors
         ? SPARE_SPIN_MS : SPIN_MS);
 }

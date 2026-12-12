@@ -19,13 +19,13 @@
  * stacks need no carrying.
  */
 
-import { BELL_BYTES, Bell, LINK_BYTES, STATE_BYTES, Said, Word, lookFor }
+import { BELL_WORDS, Bell, LINK_BYTES, STATE_WORDS, Said, Word, lookFor }
     from './executor-channel.js';
-import { openDoorbell } from '@bottlify/cellar';
+import { openDoorbell, openWords } from '@bottlify/cellar';
 import { answerStoreAsks } from './store-relay.js';
 import { reaching } from './cork-host.js';
 import { toldFailure } from '../../../system/error-text.js';
-import { placeWords, wordsAt } from '../../../system/placed-words.js';
+import { placeWords } from '../../../system/placed-words.js';
 
 /**
  * A worker, as a page's `Worker` or Node's `worker_threads` makes one, named
@@ -119,15 +119,17 @@ export function createBell(run){
     // own, whether an executor may go on with its thread past a slice (1 on, 0
     // not, 2 for a turn's length: `goOn`, `hold`), and the slices out, which the
     // executors count (`Bell.RUNNING`).
-    const placed = placeWords(run, BELL_BYTES / 4);
-    const word = wordsAt(placed);
-    const memory = { buffer: /** @type {SharedArrayBuffer} */ (word.buffer),
+    const placed = placeWords(run, BELL_WORDS);
+    const words = openWords(placed);
+    const memory = { buffer: /** @type {SharedArrayBuffer} */ (words.view.buffer),
         index: placed.at / 4 + Bell.RUNG };
     const doorbell = openDoorbell(memory);
-    const look = lookFor(word, /** @type {any} */ (globalThis).navigator?.hardwareConcurrency);
+    const look = lookFor(words, /** @type {any} */ (globalThis).navigator?.hardwareConcurrency);
     return {
         /** Its words' place, which each executor's worker opens. */
         placed,
+        /** Its words (`Bell`), as each executor's worker opens them over the same place. */
+        words,
         /** The doorbell's memory, the process's side of each executor's link. */
         memory,
         /** The count now: what a wait is from. */
@@ -168,7 +170,7 @@ export function createBell(run){
          * @param {boolean} on
          */
         goOn(on){
-            Atomics.store(word, Bell.GO_ON, on ? 1 : 0);
+            words.store(Bell.GO_ON, on ? 1 : 0);
         },
         /**
          * Ready threads wait for an executor, none of them at once: one whose
@@ -179,7 +181,7 @@ export function createBell(run){
          * four threads on two executors ran barely faster than on one.
          */
         hold(){
-            Atomics.store(word, Bell.GO_ON, 2);
+            words.store(Bell.GO_ON, 2);
         },
         /**
          * A sequentially consistent operation on memory every executor of the process
@@ -187,7 +189,7 @@ export function createBell(run){
          * loads after it, on every thread (`flushWrites`).
          */
         fence(){
-            Atomics.add(word, Bell.RUNNING, 0);
+            words.add(Bell.RUNNING, 0);
         },
     };
 }
@@ -237,8 +239,8 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         throw new Error('executor: another executor needs the process\'s memory shared');
     }
     // Its words in the run's memory for its life (`Word`), given back once it is closed.
-    const statePlaced = placeWords(run, STATE_BYTES / 4);
-    const state = wordsAt(statePlaced);
+    const statePlaced = placeWords(run, STATE_WORDS);
+    const state = openWords(statePlaced);
     const worker = await openWorker(workerUrl, `executor e${index}`);
     /** @type {string | null} */
     let failed = null;
@@ -576,7 +578,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                 throw new Error(`executor ${index}: busy with a slice`);
             }
             running = true;
-            Atomics.store(state, Word.RETIRED, 0);
+            state.store(Word.RETIRED, 0);
             link.request[0] = budget;
             try
             {
@@ -679,9 +681,9 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         /** The executor's block: the state of the thread it runs. */
         block: ()=>theirBlock,
         /** Its runs of guest code so far, odd while one is on (`Word.EPOCH`). */
-        epoch: ()=>Atomics.load(state, Word.EPOCH),
+        epoch: ()=>state.load(Word.EPOCH),
         /** What the slice out has retired so far; 0 with none out (`Word.RETIRED`). */
-        retiredSoFar: ()=>(running ? Atomics.load(state, Word.RETIRED) >>> 0 : 0),
+        retiredSoFar: ()=>(running ? state.load(Word.RETIRED) >>> 0 : 0),
         /** The process's side of its link: what it sent, and the executor's sleeps it woke. */
         waits: ()=>link.figures(),
         /**
@@ -691,7 +693,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
          * @param {number | undefined} processor
          */
         playProcessor(processor){
-            Atomics.store(state, Word.PLAYS, processor === undefined ? 0 : processor + 1);
+            state.store(Word.PLAYS, processor === undefined ? 0 : processor + 1);
         },
         /** What it has retired since it opened: the slices taken, and the one out so far. */
         retired: ()=>retiredTaken + executor.retiredSoFar(),
@@ -721,7 +723,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             worker.post({ type: 'recall', token });
         },
         /** The milliseconds its translator emitted on its own thread, ever. */
-        translatedHere: ()=>Atomics.load(state, Word.EMITTED),
+        translatedHere: ()=>state.load(Word.EMITTED),
         /** Why its worker went after it was ready, the process not ending it; null while it runs. */
         lost: ()=>lost,
         /**

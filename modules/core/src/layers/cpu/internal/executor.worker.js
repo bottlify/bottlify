@@ -23,10 +23,9 @@ import { createCorkHost } from './cork-host.js';
 import { startGcNudge } from './gc-nudge.js';
 import { storeClient } from './store-relay.js';
 import { ANSWER_BOUNDS_US, Bell, Said, Word, lookFor } from './executor-channel.js';
-import { joined } from '@bottlify/cellar';
+import { joined, openWords } from '@bottlify/cellar';
 import { UNBROKEN_STEP, UNBROKEN_STEPS, unbrokenTable } from './unbroken.js';
 import { errorText } from '../../../system/error-text.js';
-import { wordsAt } from '../../../system/placed-words.js';
 import { tellOpen } from '../../../system/link-tell.js';
 
 /**
@@ -196,14 +195,14 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     {
         startGcNudge(config.gcNudge);
     }
-    const bellWords = wordsAt(bell);
+    const bellWords = openWords(bell);
     const routines = unbroken === undefined ? null : unbrokenTable(unbroken);
     // How long a wait looks before it sleeps: longer while the host has a core
     // to spare, which the slices out say (`Bell.RUNNING`).
     const look = lookFor(bellWords, /** @type {any} */ (globalThis).navigator?.hardwareConcurrency);
     calls.look = look;
     calls.interrupt = ()=>host.interruptProcess();
-    const words = wordsAt(stateBuffer);
+    const words = openWords(stateBuffer);
     waits = link;
     /**
      * A slice, its run of guest code counted (`Word.EPOCH`), what it retired
@@ -211,12 +210,12 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
      * @param {number} budget
      */
     const runSlice = budget=>{
-        const plays = Atomics.load(words, Word.PLAYS);
+        const plays = words.load(Word.PLAYS);
         host.playProcessor(plays === 0 ? undefined : plays - 1);
-        Atomics.add(words, Word.EPOCH, 1);
+        words.add(Word.EPOCH, 1);
         const retired = host.runSlice(budget);
-        Atomics.add(words, Word.EPOCH, 1);
-        Atomics.add(words, Word.RETIRED, retired);
+        words.add(Word.EPOCH, 1);
+        words.add(Word.RETIRED, retired);
         return retired;
     };
     /**
@@ -253,13 +252,13 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     };
     host.onTrap((/** @type {number} */ value)=>{
         const asked = performance.now();
-        Atomics.add(words, Word.EPOCH, 1);
+        words.add(Word.EPOCH, 1);
         // The process's slice ends at its next back edge to answer (`afterSend`),
         // not at its next crossing or its end.
         link.request[0] = value;
         link.sendWords();
         link.waitWords();
-        Atomics.add(words, Word.EPOCH, 1);
+        words.add(Word.EPOCH, 1);
         noteWaited(performance.now() - asked);
         spent.traps++;
         const flags = link.answer[0];
@@ -348,7 +347,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         spent.slices++;
         // A core of the host's taken from here to the slice's end, waits for the
         // process's answers included (`lookFor`).
-        Atomics.add(bellWords, Bell.RUNNING, 1);
+        bellWords.add(Bell.RUNNING, 1);
         let retired = 0;
         try
         {
@@ -363,7 +362,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
             {
                 retired += runSlice(budget);
                 const now = performance.now();
-                const go = Atomics.load(bellWords, Bell.GO_ON);
+                const go = bellWords.load(Bell.GO_ON);
                 const end = host.halted() ? 'halted' : host.stopRequested() ? 'stopped'
                     : host.fault() !== null ? 'faulted'
                         : go === 0 ? 'released'
@@ -401,7 +400,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
             link.ask('executor', 'ended', [fault]);
             host.clearFault();
         }
-        Atomics.sub(bellWords, Bell.RUNNING, 1);
+        bellWords.add(Bell.RUNNING, -1);
         link.reply[0] = retired;
         link.reply[1] = (host.halted() ? Said.HALTED : 0) | (fault !== null ? Said.FAULTED : 0);
         // Taken now (`afterSend`), so this executor is given its next thread now.
@@ -411,7 +410,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         const feedFrom = performance.now();
         host.formPending();
         spent.feedMs += performance.now() - feedFrom;
-        Atomics.store(words, Word.EMITTED, Math.round(host.cork().translatedHere?.() ?? 0));
+        words.store(Word.EMITTED, Math.round(host.cork().translatedHere?.() ?? 0));
     }
 }
 
