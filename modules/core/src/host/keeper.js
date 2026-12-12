@@ -266,6 +266,9 @@ export function serveKeeper(port, options = {}){
         },
     } };
     port.onmessage = ({ data })=>{
+        // The block first: serving a link answers the calls already waiting in it
+        // at once, and those reads are about the block this message hands.
+        receive(data);
         if (data?.type === 'attach' && data.link)
         {
             // A run's link: the one before it is let go of, with its run.
@@ -273,7 +276,6 @@ export function serveKeeper(port, options = {}){
             link = openLink(data.link, handlers);
             link.serve().catch(()=>{});
         }
-        receive(data);
     };
 
     const state = { closed: false };

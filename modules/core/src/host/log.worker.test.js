@@ -292,3 +292,25 @@ test('the keeper follows the journal as records arrive, with no clock: it drains
     assert.equal(await link.call('keeper', 'request', ['lost', []]), 0, 'nothing lapped');
     assert.equal(drained.records.length, 64, 'its history full of what it followed');
 });
+
+test('a read waiting on the link when its block arrives is answered from it', async t=>{
+    // A page asks as soon as it hands the block; the keeper's thread may take the
+    // message later, and serving the link answers what waits in it at once.
+    const { serveKeeper } = await import('./keeper.js');
+    /** @type {any} */
+    const port = { postMessage: ()=>{}, onmessage: null };
+    const serving = serveKeeper(port, { follow: false, capacity: 64 });
+    const memory = createLinkMemory();
+    const link = openLink(memory.a, {});
+    link.serve().catch(()=>{});
+    t.after(()=>{
+        serving.close();
+        link.close();
+    });
+    const journal = createJournal({ now: ()=>0, capacity: 64 });
+    journal.write(Level.INFO, 'boot', 'one');
+    const asked = link.call('keeper', 'request', ['recent', [10]]);
+    port.onmessage({ data: { type: 'attach', memory: { journal: journal.memory() },
+        sequenceBase: 0, link: memory.b } });
+    assert.deepEqual((await asked).map(/** @param {any} r */ r=>r.text), ['one']);
+});
