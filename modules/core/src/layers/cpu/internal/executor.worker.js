@@ -22,7 +22,6 @@ import { joinedSpace } from '../../cache/module.js';
 import { createCorkHost } from './cork-host.js';
 import { startGcNudge } from './gc-nudge.js';
 import { storeClient } from './store-relay.js';
-import { idleSeen, nextTurn } from '../../../system/turn.js';
 import { ANSWER_BOUNDS_US, Bell, Said, Word, lookFor } from './executor-channel.js';
 import { joined } from '@bottlify/cellar';
 import { UNBROKEN_STEP, UNBROKEN_STEPS, unbrokenTable } from './unbroken.js';
@@ -288,45 +287,41 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     });
     // Its host stands, its state block laid out: the process may put a thread on it.
     link.call('executor', 'built', []).catch(()=>{});
-    // A turn of the event loop that waits for no timer (`turn.js`), and the
-    // store's answers it let in taken from the link.
+    // A turn of the event loop that waits for no timer (the doorbell's `turn`),
+    // and the store's answers it let in taken from the link.
     const yieldTurn = async()=>{
-        await nextTurn(link.bell);
+        await link.bell.turn();
         link.pump();
     };
     let yieldedAt = performance.now();
     spent.startedAt = yieldedAt;
+    /** The slice the process put on it, null while none. @type {Int32Array | null} */
+    let run = null;
+    /** Whether a slice came or the link ended: no idle wait then. */
+    const ready = ()=>{
+        run = link.takeWords();
+        return run !== null || link.closed();
+    };
     for (;;)
     {
         const idleFrom = performance.now();
-        let run = link.takeWords();
+        run = link.takeWords();
         for (let tries = 0; run === null && !link.closed(); tries++)
         {
-            // What the process sent before the count is read first (`idleSeen`):
-            // a call it is waiting on would otherwise wait for a ring already rung.
-            const seen = idleSeen(link, ()=>{
-                run = link.takeWords();
-                return run !== null || link.closed();
-            });
-            if (seen === null)
-            {
-                continue;
-            }
             if (tries === 0)
             {
                 // The process mostly asks again soon after a slice's end, and a
                 // wake through the event loop costs more: a short wait in place first.
-                link.bell.wait(seen, IDLE_MS, look());
+                link.idle(IDLE_MS, ready);
             }
-            else
+            // `idleAsync`: the event loop goes on meanwhile, and the
+            // translations the runtime asked for come back through it.
+            else if (await link.idleAsync(Infinity, ready) !== 'handled')
             {
-                // `waitAsync`: the event loop goes on meanwhile, and the
-                // translations the runtime asked for come back through it.
                 spent.asyncWaits++;
-                await link.bell.waitAsync(seen);
                 yieldedAt = performance.now();
             }
-            run = link.takeWords();
+            run ??= link.takeWords();
         }
         if (performance.now() - yieldedAt >= YIELD_MS)
         {

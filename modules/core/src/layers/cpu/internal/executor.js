@@ -22,7 +22,6 @@
 import { BELL_BYTES, Bell, LINK_BYTES, STATE_BYTES, Said, Word, lookFor }
     from './executor-channel.js';
 import { openDoorbell } from '@bottlify/cellar';
-import { idleSeen } from '../../../system/turn.js';
 import { answerStoreAsks } from './store-relay.js';
 import { reaching } from './cork-host.js';
 
@@ -514,15 +513,10 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         // A side that ended is pumped no more: a closed side refuses every call.
         while (!built.done())
         {
-            const seen = idleSeen({ bell: { seen: bell.rung }, pump: ()=>link.pump() },
-                ()=>built.done() || link.closed());
+            await link.idleAsync(50, ()=>built.done() || link.closed());
             if (link.closed())
             {
                 built.fail(new Error(failed ?? 'it closed its link'));
-            }
-            else if (seen !== null)
-            {
-                await bell.waitAsync(seen, 50);
             }
         }
         await built.promise;

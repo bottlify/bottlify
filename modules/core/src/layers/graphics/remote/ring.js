@@ -34,7 +34,6 @@
 
 import { RingClosed, createRingMemory, openRing, ringBytes } from '@bottlify/cellar';
 import { createWriter } from './wire.js';
-import { nextTurn } from '../../../system/turn.js';
 
 export { createRingMemory };
 
@@ -514,7 +513,7 @@ export function openRingIn(memory, take){
                 {
                     if (!held && ring.held() > 0)
                     {
-                        await nextTurn(ring.bell);
+                        await ring.bell.turn();
                     }
                     continue;
                 }

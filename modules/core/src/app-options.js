@@ -93,7 +93,7 @@
  *           page's link) and makes over them (the pacing), answered as options.
  * @property {() => Promise<void>} [turn]
  *           A turn of this thread's event loop, a wait on a doorbell of the run's
- *           memory (`system/turn.js`): set by the run.
+ *           memory (its `turn`): set by the run.
  * @property {number} [memoryHolder]
  *           The holder of both accounts a process in a worker of its own holds
  *           what it takes on, claimed by its parent: set by the run.

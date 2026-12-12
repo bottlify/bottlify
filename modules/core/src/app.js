@@ -61,7 +61,6 @@ import { SHARED_MODULE_BYTES, withHeldModules } from './layers/cpu/internal/stor
 import { runSharedCharge } from './layers/cpu/internal/cork-host.js';
 import { createDoorbell, createMemory, doorbellBytes, openAccount, openDoorbell }
     from '@bottlify/cellar';
-import { nextTurn } from './system/turn.js';
 import { PROGRAMS_LIBRARY, WINDOWS_DIRECTORY } from './layers/win32/programs/table.js';
 import { RUN_ONCE_ROUTINE } from './layers/win32/programs/functions.js';
 import { frameworkNeeded } from './layers/win32/mscoree/need.js';
@@ -3840,13 +3839,13 @@ export async function createApp(options){
     const runGiven = options.run;
     const run = runGiven ?? await runMemoryOf(options);
     // This thread's turns of its event loop wait on a doorbell of the run's memory
-    // (`turn.js`), placed for the run's life. What a starter makes over the run's
+    // (Cellar's `turn`), placed for the run's life. What a starter makes over the run's
     // memory and that turn - the page's link, the pacing - is made once, for every
     // machine of the run on this thread (`onRunMemory`).
     const turnBell = openDoorbell(createDoorbell({ memory: run.memory,
         at: run.place(doorbellBytes()) }));
     /** @type {() => Promise<void>} */
-    const turn = ()=>nextTurn(turnBell).then(()=>{});
+    const turn = ()=>turnBell.turn().then(()=>{});
     options = { ...options, run, turn, ...options.onRunMemory?.(run, turn) };
     // The run's graphics worker joins its memory as every worker of the run does.
     if (!runGiven && options.device?.worker)

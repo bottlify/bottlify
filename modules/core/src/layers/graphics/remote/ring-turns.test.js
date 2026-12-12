@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 /**
- * The thread's turns, as `setImmediate` hands them out to `nextTurn`: each one
+ * The thread's turns, as `setImmediate` hands them out to a doorbell's `turn`: each one
  * the test runs, so what happens between two is the test's to see. Taken over
  * only while the test looks.
  *
@@ -53,11 +53,18 @@ test('a ring served takes one record a task: the thread\'s other tasks run betwe
     await settled();
     assert.deepEqual(taken, [1], 'the first, then a turn of the thread');
     assert.equal(turns.length, 1);
-    /** @type {() => void} */ (turns.shift())();
-    await settled();
+    // A turn in Node is two immediates (the doorbell's `turn`): run until the ring takes again.
+    const oneTurn = async()=>{
+        const before = taken.length;
+        while (turns.length > 0 && taken.length === before)
+        {
+            /** @type {() => void} */ (turns.shift())();
+            await settled();
+        }
+    };
+    await oneTurn();
     assert.deepEqual(taken, [1, 2]);
-    /** @type {() => void} */ (turns.shift())();
-    await settled();
+    await oneTurn();
     assert.deepEqual(taken, [1, 2, 3]);
     assert.equal(turns.length, 0, 'nothing after the last: the ring\'s bell is waited on instead');
     out.close();

@@ -629,7 +629,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                 const posted = { buffer: /** @type {SharedArrayBuffer} */ (
                     /** @type {unknown} */ (run.memory.buffer)), index: run.place(4) / 4 };
                 return {
-                    pacing: ringPacing({ inbound: { bell: link.bell, drain: ()=>link.pump() },
+                    pacing: ringPacing({ inbound: link,
                         macrotask: turn, now: clock,
                         intervalMs: threaded ? WORKER_YIELD_MS : PAGE_YIELD_MS, posted }),
                     cork: { ...rest.cork,

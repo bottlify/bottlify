@@ -11,7 +11,6 @@
  */
 
 import { pacedYield } from '../app.js';
-import { idleSeen } from '../system/turn.js';
 
 /**
  * How long an idle engine sleeps on the doorbell before it gives its event
@@ -30,14 +29,15 @@ const IDLE_SLEEP_MS = 50;
  * nothing to run and nothing outstanding sleeps on the doorbell.
  *
  * @param {Object} deps
- * @param {{ bell: import('@bottlify/cellar').Doorbell, drain: () => number }}
- *     deps.inbound
+ * @param {Pick<import('@bottlify/cellar').Link, 'pump' | 'idle' | 'idleAsync'>} deps.inbound
+ *     the engine's side of the link: its waits pump it first and wait from the bell's count
+ *     taken before that pump (`idle`), so nothing written meanwhile is slept through
  * @param {() => Promise<void>} deps.macrotask
  * @param {() => number} deps.now
  * @param {number} deps.intervalMs
- * @param {(bell: import('@bottlify/cellar').Doorbell, seen: number,
- *     timeoutMs: number) => import('@bottlify/cellar').WaitEnd} [deps.sleep]
- *     a blocking wait, with no look first; the doorbell's own unless a test says
+ * @param {(inbound: Pick<import('@bottlify/cellar').Link, 'idle'>,
+ *     timeoutMs: number) => 'handled' | import('@bottlify/cellar').WaitEnd} [deps.sleep]
+ *     a blocking idle wait; the link's own unless a test says
  * @param {{ buffer: SharedArrayBuffer, index: number } | null} [deps.posted]
  *     A count the threads that post to this one -- the translation worker --
  *     raise after each message, ringing the inbound doorbell with it: a
@@ -46,7 +46,7 @@ const IDLE_SLEEP_MS = 50;
  * @returns {import('../app.js').RunPacing & { counts: () => Record<string, number> }}
  */
 export function ringPacing({ inbound, macrotask, now, intervalMs,
-    sleep = (bell, seen, timeoutMs)=>bell.wait(seen, timeoutMs, 0), posted = null })
+    sleep = (link, timeoutMs)=>link.idle(timeoutMs), posted = null })
 {
     const counts = { drained: 0, yields: 0, slept: 0, sleptMs: 0, woken: 0, heard: 0 };
     const postedWords = posted ? new Int32Array(posted.buffer) : null;
@@ -78,7 +78,7 @@ export function ringPacing({ inbound, macrotask, now, intervalMs,
         return macrotask();
     }, now, intervalMs, signalled });
     const drain = ()=>{
-        const taken = inbound.drain();
+        const taken = inbound.pump();
         counts.drained += taken;
         return taken;
     };
@@ -93,10 +93,9 @@ export function ringPacing({ inbound, macrotask, now, intervalMs,
             return yieldNow(pending);
         },
         wait({ sleep: idle, deadlineMs, wakes }){
-            // The count before the drain (`idleSeen`): a message written after it
-            // and before the sleep makes the sleep return at once.
-            const seen = idleSeen({ bell: inbound.bell, pump: drain });
-            if (seen === null)
+            // A message written after this drain is not slept through: each wait
+            // below pumps again from the bell's count taken before (`idle`).
+            if (drain() > 0)
             {
                 return Promise.resolve();
             }
@@ -120,8 +119,7 @@ export function ringPacing({ inbound, macrotask, now, intervalMs,
                 // five late a third of the time, and one tick in sixty past its
                 // whole period - a game's sound thread, refilled once a tick,
                 // starved by as much.
-                waits.push(inbound.bell.waitAsync(seen,
-                    Math.min(deadlineMs ?? IDLE_SLEEP_MS, IDLE_SLEEP_MS)));
+                waits.push(inbound.idleAsync(Math.min(deadlineMs ?? IDLE_SLEEP_MS, IDLE_SLEEP_MS)));
                 counts.yields++;
                 return Promise.race(waits).then(()=>{});
             }
@@ -139,7 +137,7 @@ export function ringPacing({ inbound, macrotask, now, intervalMs,
             if (limit > grain)
             {
                 const asked = limit - grain;
-                woken = sleep(inbound.bell, seen, asked) !== 'timed-out';
+                woken = sleep(inbound, asked) !== 'timed-out';
                 if (!woken)
                 {
                     const late = Math.max(0, now() - started - asked);
@@ -148,7 +146,7 @@ export function ringPacing({ inbound, macrotask, now, intervalMs,
             }
             while (!woken && now() < end)
             {
-                woken = inbound.bell.seen() !== seen;
+                woken = drain() > 0;
             }
             if (woken)
             {

@@ -26,7 +26,7 @@ function pacingOver(/** @type {any[]} */ received, deps = {}){
     let page = null;
     let macrotasks = 0;
     const pacing = ringPacing({
-        inbound: { bell: engine.bell, drain: ()=>engine.pump() },
+        inbound: engine,
         macrotask: ()=>{
             macrotasks++;
             return new Promise(resolve=>setImmediate(resolve));
@@ -51,14 +51,11 @@ test('an idle engine sleeps on the doorbell and a write from another thread wake
         // threads' steps fall.
         const asleep = new Int32Array(new SharedArrayBuffer(4));
         const { memory, pacing, macrotasks } = pacingOver(received, {
-            /**
-             * @param {import('@bottlify/cellar').Doorbell} bell
-             * @param {number} seen @param {number} timeoutMs
-             */
-            sleep: (bell, seen, timeoutMs)=>{
+            /** @param {any} link @param {number} timeoutMs */
+            sleep: (link, timeoutMs)=>{
                 Atomics.add(asleep, 0, 1);
                 Atomics.notify(asleep, 0);
-                return bell.wait(seen, timeoutMs, 0);
+                return link.idle(timeoutMs);
             },
         });
         const writer = new Worker(`
@@ -97,8 +94,8 @@ test('a timed sleep that ends a timer\'s grain late is learned, and the wait sti
     const asked = [];
     const { pacing } = pacingOver([], {
         now: ()=>(clock += 0.05),
-        /** @param {any} _bell @param {number} _seen @param {number} timeoutMs */
-        sleep: (_bell, _seen, timeoutMs)=>{
+        /** @param {any} _link @param {number} timeoutMs */
+        sleep: (_link, timeoutMs)=>{
             asked.push(timeoutMs);
             clock += timeoutMs + 12;
             return 'timed-out';
