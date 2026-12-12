@@ -12,6 +12,7 @@ import {
     postAsItIs, serveEngine, watchFrom, WORKER_YIELD_MS,
 } from './serve.js';
 import { serveKeeper } from './keeper.js';
+import { openFrameClock } from './frame-clock.js';
 import { PAGE_YIELD_MS } from '../app.js';
 import { createEvents } from '../events.js';
 import { createJournal, Level } from '../layers/log/internal/journal.js';
@@ -576,6 +577,21 @@ test('a DOM event captured on the page is scaled by the frame the worker present
     remote.input.detach();
     await settled();
     assert.equal(app.attached.length, 2);
+    await remote.dispose();
+});
+
+test('the frame clock lies in the run\'s memory and reaches the page as its range', async()=>{
+    const { remote, built } = await connect();
+    const clock = built().device.frameClock;
+    clock.tick(10);
+    const reader = openFrameClock(await remote.frameClock());
+    /** @type {number[]} */
+    const times = [];
+    assert.equal(reader.read(0, times), 1);
+    clock.tick(26.5);
+    assert.equal(reader.read(0, times), 2, 'the same memory: ticked there, read here');
+    assert.deepEqual(times, [10, 26.5]);
+    assert.equal((await remote.presented()).count, 2);
     await remote.dispose();
 });
 

@@ -14,7 +14,7 @@
  */
 
 import { createApp } from '/sandbox/src/index.js';
-import { readFrameClock } from '/sandbox/src/host/frame-clock.js';
+import { openFrameClock } from '/sandbox/src/host/frame-clock.js';
 
 /** @type {{ state: string, frames: number, ended: string | null, errors: string[] }} */
 const gate = { state: 'starting', frames: 0, ended: null, errors: [] };
@@ -37,9 +37,11 @@ try
     gate.state = 'running';
     app.on('divergence', (/** @type {any} */ said)=>gate.errors.push(`divergence: ${
         said?.message ?? JSON.stringify(said)}`));
-    const buffer = await app.frameClock();
+    const clock = openFrameClock(await app.frameClock());
+    /** @type {number[]} */
+    const times = [];
     setInterval(()=>{
-        gate.frames = readFrameClock(buffer).count;
+        gate.frames = clock.read(gate.frames, times);
     }, 100);
     app.run({ maxTurns: Number.MAX_SAFE_INTEGER }).then(
         code=>{

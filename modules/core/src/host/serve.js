@@ -362,11 +362,15 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
     /** @type {import('./messages.js').Presented[]} */
     const presented = [];
     // Every frame on this worker's canvas, read by the page's fps meter
-    // straight from the buffer; the count a program's run reports is the
-    // frames since it started.
-    const frameClock = createFrameClock();
-    let framesAtStart = 0;
-    const frames = ()=>frameClock.count() - framesAtStart;
+    // straight from the run's memory; the count a program's run reports is the
+    // frames since it started, a clock a run.
+    /**
+     * The run's clock, made with its memory: none before a program starts.
+     *
+     * @type {ReturnType<typeof createFrameClock> | null}
+     */
+    let frameClock = null;
+    const frames = ()=>frameClock?.count() ?? 0;
     /** @type {import('./messages.js').StartOptions | null} */
     let started = null;
     /**
@@ -555,7 +559,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                 throw new Error('this worker is already running a program');
             }
             viewport = canvas ?? viewport;
-            framesAtStart = frameClock.count();
+            frameClock = null;
             presented.length = 0;
             const opened = viewport ? await openDevice(options) : null;
             device = opened?.device ?? null;
@@ -611,25 +615,29 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             }
             const soundOptions = rest.audio ?? {};
             /**
-             * What rests on the run's memory, made as it is: the page's link, and
-             * the pacing over it - with concurrency a ring pacing that waits on the
-             * link's bell, which the translation worker rings too after each batch
-             * it posts; otherwise the page's, which yields as the bell moves.
+             * What rests on the run's memory, made as it is: the page's link, the
+             * frame clock the presenter ticks, and the pacing over the link - with
+             * concurrency a ring pacing that waits on the link's bell, which the
+             * translation worker rings too after each batch it posts; otherwise the
+             * page's, which yields as the bell moves.
              *
              * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number }} run
              * @param {() => Promise<void>} turn @param {(ms: number) => Promise<unknown>} nap
              */
             const onRunMemory = (run, turn, nap)=>{
                 const { link } = linkPage(run);
+                frameClock = createFrameClock(run);
+                const clocked = deviceOptions ? { device: { ...deviceOptions, frameClock } } : {};
                 if ((rest.concurrency ?? 1) <= 1)
                 {
-                    return { pacing: pagePacing({ macrotask: turn, hidden: ()=>hidden, now: clock,
-                        signalled, yieldMs: threaded ? WORKER_YIELD_MS : undefined,
+                    return { ...clocked, pacing: pagePacing({ macrotask: turn, hidden: ()=>hidden,
+                        now: clock, signalled, yieldMs: threaded ? WORKER_YIELD_MS : undefined,
                         nap: typeof setImmediate === 'function' ? null : nap }) };
                 }
                 const posted = { buffer: /** @type {SharedArrayBuffer} */ (
                     /** @type {unknown} */ (run.memory.buffer)), index: run.place(4) / 4 };
                 return {
+                    ...clocked,
                     pacing: ringPacing({ inbound: link,
                         macrotask: turn, now: clock,
                         intervalMs: threaded ? WORKER_YIELD_MS : PAGE_YIELD_MS, posted }),
@@ -652,6 +660,44 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                 progress: (/** @type {object} */ state)=>emit('bundle-preload',
                     { ...state, layer: layer.id }),
             });
+            // The frame clock joins these as the run's memory is made (`onRunMemory`).
+            const deviceOptions = opened
+                ? {
+                    ...deviceKnobs,
+                    worker: drawing ?? undefined,
+                    device,
+                    queue: device.queue,
+                    adapter,
+                    // The canvas and its context cross to the presenter the
+                    // app makes. The copy itself belongs to the run's
+                    // presenter -- configured once, surviving a replacement
+                    // -- while the account a page reads stays here, where
+                    // the port to that page is.
+                    canvas: viewport,
+                    screen,
+                    now: clock,
+                    /** @param {any} payload */
+                    onFrame: payload=>{
+                        emit('frame', {
+                            width: payload.width, height: payload.height,
+                            presented: payload.presented,
+                        });
+                    },
+                    // A diagnostic's ring, which a production bundle keeps
+                    // none of.
+                    onPresented: import.meta.BOTTLIFY_DIAGNOSTICS !== false
+                        ? (/** @type {any} */ record)=>{
+                            presented.push(record);
+                            if (presented.length > PRESENT_HISTORY)
+                            {
+                                presented.shift();
+                            }
+                        }
+                        : undefined,
+                    /** @param {any} payload */
+                    onPresentFailed: payload=>emit('present-failed', payload),
+                }
+                : undefined;
             app = await createApp({
                 ...rest,
                 onRunMemory,
@@ -674,44 +720,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                     : storage,
                 watchImport: watch ? watchFrom(watch) : undefined,
                 pageHidden: ()=>hidden,
-                device: opened
-                    ? {
-                        ...deviceKnobs,
-                        worker: drawing ?? undefined,
-                        device,
-                        queue: device.queue,
-                        adapter,
-                        // The canvas and its context cross to the presenter the
-                        // app makes. The copy itself belongs to the run's
-                        // presenter -- configured once, surviving a replacement
-                        // -- while the account a page reads stays here, where
-                        // the port to that page is.
-                        canvas: viewport,
-                        screen,
-                        now: clock,
-                        /** @param {any} payload */
-                        onFrame: payload=>{
-                            emit('frame', {
-                                width: payload.width, height: payload.height,
-                                presented: payload.presented,
-                            });
-                        },
-                        // A diagnostic's ring, which a production bundle keeps
-                        // none of.
-                        onPresented: import.meta.BOTTLIFY_DIAGNOSTICS !== false
-                            ? (/** @type {any} */ record)=>{
-                                presented.push(record);
-                                if (presented.length > PRESENT_HISTORY)
-                                {
-                                    presented.shift();
-                                }
-                            }
-                            : undefined,
-                        /** @param {any} payload */
-                        onPresentFailed: payload=>emit('present-failed', payload),
-                        frameClock,
-                    }
-                    : undefined,
+                device: deviceOptions,
             });
             started = options;
             volumeMoved = false;
@@ -845,9 +854,10 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
         'debug.read': async(/** @type {number} */ address, /** @type {number} */ length)=>
             (await app.debug.read(address, length)).slice(),
         presented: ()=>({ count: frames(), history: presented.slice() }),
-        // The buffer itself: shared, so the page reads every frame's time
-        // without asking again (`host/frame-clock.js`).
-        frameClock: ()=>frameClock.buffer,
+        // The clock's range of the run's memory, which the link carries as the
+        // range: the page reads every frame's time without asking again
+        // (`host/frame-clock.js`); null before a program starts.
+        frameClock: ()=>frameClock?.memory ?? null,
         /*
          * An engine's account of where the guest ran, by address. Only the
          * engine's own thread can start it, and the run worth taking an account

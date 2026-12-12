@@ -1,12 +1,6 @@
 {
  "about": "Sites that make shared or large memory outside the machine buffer in core and cork today (check-machine-buffer.mjs), by file and kind: a count and why. Only shrinks: move a site into a region of the machine buffer (roadmap/one-machine-buffer.md), then --write.",
  "files": {
-  "modules/core/src/host/frame-clock.js": {
-   "createJournalMemory()": {
-    "count": 1,
-    "reason": "frame-time journal, 1024 slots x 16 bytes: task 6"
-   }
-  },
   "modules/core/src/layers/cpu/internal/gc-nudge.js": {
    "new ArrayBuffer(n)": {
     "count": 2,

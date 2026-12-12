@@ -20,10 +20,11 @@
  * (`performance.now()` of the presenting thread, which shares its time origin
  * with nothing - only the gaps between them mean anything): the presenter
  * never waits for a reader, and a reader on the page is never handed a time
- * being written over.
+ * being written over. The journal lies in the run's memory, a clock a run; what
+ * crosses to the page is a view of its range, which a link carries as the range.
  */
 
-import { createJournalMemory, openJournal } from '@bottlify/cellar';
+import { bufferReaching, createJournalMemory, journalBytes, openJournal } from '@bottlify/cellar';
 
 /** Frames the clock keeps, the one being written next included: a little over 17 s at 60 fps. */
 export const SLOTS = 1024;
@@ -31,17 +32,25 @@ export const SLOTS = 1024;
 /** A frame's record: its time. */
 const RECORD = 8;
 
+/** The newest SLOTS - 1 times are read: 16 bytes each with a journal's header. */
+const SHAPE = { records: SLOTS - 1, bytes: SLOTS * 16 };
+
 /** @param {DataView} record */
 const timeOf = record=>record.getFloat64(0, true);
 
-/** A clock to tick: its buffer goes to whoever reads it. */
-export function createFrameClock(){
-    // The newest SLOTS - 1 times are read, as the ring before kept them; their
-    // records (16 bytes with a journal's header) fill SLOTS * 16 bytes.
-    const memory = createJournalMemory({ records: SLOTS - 1, bytes: SLOTS * 16 });
-    const journal = openJournal(memory);
+/**
+ * A run's clock to tick, placed in its memory for the run's life.
+ *
+ * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number }} run
+ */
+export function createFrameClock(run){
+    const length = journalBytes(SHAPE);
+    const place = run.place(length);
+    const journal = openJournal(createJournalMemory({ ...SHAPE, memory: run.memory,
+        at: place }));
     return {
-        buffer: /** @type {SharedArrayBuffer} */ (memory.buffer),
+        /** The clock's range of the run's memory, what a reader is handed. */
+        memory: new Uint8Array(bufferReaching(run.memory, place + length), place, length),
         /** @param {number} at when the frame was put on the canvas */
         tick(at){
             journal.draft(RECORD).setFloat64(0, at, true);
@@ -53,26 +62,34 @@ export function createFrameClock(){
 }
 
 /**
- * The frames shown so far and the times of the newest of them, oldest first:
- * at most `SLOTS - 1`, and only those after the `since`-th frame when it is
- * given. A time the presenter wrote over while it was read is left out.
+ * A page's reader of a clock: the frames shown so far, and the times of the newest
+ * of them into a caller's array, oldest first - at most `SLOTS - 1`, and only those
+ * after the `since`-th frame. A time the presenter wrote over while it was read is
+ * left out.
  *
- * @param {SharedArrayBuffer} buffer
- * @param {number} [since]  a count read before
- * @returns {{ count: number, times: number[] }}
+ * @param {Uint8Array} memory  the clock's range (`frameClock()`)
  */
-export function readFrameClock(buffer, since = 0){
-    const journal = openJournal({ buffer });
-    const count = journal.written();
-    const from = Math.max(since, journal.oldest());
-    const times = [];
-    for (let n = from; n < count; n++)
-    {
-        const time = journal.read(n, timeOf);
-        if (time !== undefined)
-        {
-            times.push(time);
-        }
-    }
-    return { count, times };
+export function openFrameClock(memory){
+    const journal = openJournal({ buffer: memory.buffer, at: memory.byteOffset,
+        bytes: memory.byteLength });
+    return {
+        /**
+         * @param {number} since  a count read before, or 0
+         * @param {number[]} times  emptied, then filled
+         * @returns {number} the frames shown so far
+         */
+        read(since, times){
+            times.length = 0;
+            const count = journal.written();
+            for (let n = Math.max(since, journal.oldest()); n < count; n++)
+            {
+                const time = journal.read(n, timeOf);
+                if (time !== undefined)
+                {
+                    times.push(time);
+                }
+            }
+            return count;
+        },
+    };
 }
