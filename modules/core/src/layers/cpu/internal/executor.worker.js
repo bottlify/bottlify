@@ -176,6 +176,8 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         cacheSpace: cache ? (/** @type {string} */ name)=>joinedSpace(cache, name).space : null,
         warmBody: (/** @type {string} */ space, /** @type {string} */ key)=>
             across('warm', [space, key]) === true,
+        // The process fetches what it is asked back: this thread waits for it by name.
+        waitForBodies: true,
         cork: { ...config.cork,
             ...store === true && storeRelay !== null ? { store: storeRelay.store } : {},
             ...kept === null ? {} : { kept } } });

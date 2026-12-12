@@ -35,6 +35,9 @@ import { createScratches } from './scratch.js';
  * @property {<T>(key: string, read: (body: Uint8Array) => T, options?: { wait?: boolean })
  *     => T | undefined} with  the body read in place inside `read`, never kept past it;
  *     undefined on a miss
+ * @property {(key: string, timeoutMs: number) => boolean} [waitFor]  blocks until the key has a
+ *     body some thread commits (Cellar's `reader.waitFor`): false where the time ran out. On a
+ *     thread that may not block it throws `CannotWait`
  * @property {(key: string, bytes: Uint8Array) => boolean} put  a copy kept: false where there
  *     was no room
  * @property {(key: string, length: number, write: (into: Uint8Array) => void) => boolean} fill
@@ -133,6 +136,7 @@ export function cacheSpace(reader, name, { onlyCopy = false, disk = 'never', idl
     return {
         look: key=>reader.look(named(key)),
         with: (key, read, options)=>reader.with(named(key), read, options),
+        waitFor: (key, timeoutMs)=>reader.waitFor(named(key), timeoutMs),
         put: (key, bytes)=>reader.put(named(key), bytes, flags),
         fill: (key, length, write)=>{
             const whole = named(key);

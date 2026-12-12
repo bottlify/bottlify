@@ -2913,8 +2913,11 @@ file whose blocks do not all stay, or one the program wrote, is written where it
 before. The run's cache may still let a block go later, under room; a fill that finds its block
 gone asks it fetched again (`cache.bring`) and the access is made again at its thread's next slice
 (`frameLater` in `cork-host.js`), the thread never held in a wait its own event loop must end
-(2026-12-11). This goes once Cellar's reader waits for a body by name: then a fill answers `later`
-and the frame's thread waits for its block, and nothing is fetched ahead. *2026-12-10.*
+(2026-12-11). Another executor asks the process to fetch it and waits for it by name (Cellar 1.5's
+`reader.waitFor`, `waitForBodies`) since 2026-12-12. What keeps the fetch ahead is the process's
+own executor, which runs on the thread whose event loop fetches: it goes once that thread can
+park the guest thread until the body commits (`waitForAsync`) rather than end a slice per look,
+so a start that maps its images lazily costs no slice a missing block. *2026-12-10.*
 
 **A298. A thread resumed in two turns and suspended again before each ended takes the processor at
 its next resume.** A turn is counted in retired instructions (`threads.js`), so a thread that

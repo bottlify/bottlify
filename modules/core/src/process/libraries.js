@@ -695,8 +695,8 @@ export async function imageLies(filesystem, blocks, path){
             const { space, prefix, firstBlock, blockSize, size } = place;
             return { space, prefix, firstBlock, blockSize, size };
         }
-        // Cellar gap: no wait for a body by name, replace with a fill that answers
-        // 'later' and the reader's wait for the name when it exists.
+        // Fetched ahead (decisions.md A297): the process's own executor, on this thread,
+        // cannot wait for a fetch its own event loop runs, only make the access again.
         await blocks.fetch(place.missing);
     }
     return null;

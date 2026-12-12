@@ -316,17 +316,25 @@ export function readMapped(words, at){
     };
 }
 
+/** How long a thread waits for a body fetched again elsewhere before its next slice. */
+const BODY_WAIT_MS = 5000;
+
 /**
  * A file read where it lies in the run's cache (`BodiesPlace`), on any thread: a body
  * not there answers false, and `wait` asks `warm` to bring back the last one missing.
+ * Where it comes through another thread (an executor's, the process fetching it),
+ * `wait` waits for it by name (`waits`); a thread whose own event loop brings it
+ * cannot, and makes the access again at its next slice.
  *
  * @param {{ with: <T>(key: string, read: (body: Uint8Array) => T,
- *     options?: { wait?: boolean }) => T | undefined }} reader  the place's space
+ *     options?: { wait?: boolean }) => T | undefined,
+ *     waitFor?: (key: string, timeoutMs: number) => boolean }} reader  the place's space
  * @param {BodiesPlace} place
  * @param {(name: string) => boolean} [warm]
+ * @param {boolean} [waits]  whether the body comes through another thread, waited for here
  * @returns {FileReader}
  */
-export function bodiesFile(reader, place, warm){
+export function bodiesFile(reader, place, warm, waits = false){
     const { prefix, firstBlock, blockSize, size } = place;
     /** @type {string | null} */
     let missing = null;
@@ -355,15 +363,17 @@ export function bodiesFile(reader, place, warm){
             }
             return here;
         },
-        // Cellar gap: no wait for a body by name, replace with the reader's wait for a
-        // name when it exists. Until then a body is made present before its image is
-        // mapped (decisions.md A297, `imageLies`), and one cold or gone since asked back
-        // of the thread that can (`warm`): a cold one brought back now, a gone one
-        // fetched again for the access's next slice.
+        // A body cold or gone is asked back of the thread that can (`warm`): a cold one
+        // brought back now, a gone one fetched again and, where that is another thread,
+        // waited for here by name.
         wait(){
             const name = missing;
             missing = null;
-            return name !== null && warm !== undefined && warm(name);
+            if (name === null || warm === undefined)
+            {
+                return false;
+            }
+            return warm(name) || (waits && reader.waitFor?.(name, BODY_WAIT_MS) === true);
         },
     };
 }

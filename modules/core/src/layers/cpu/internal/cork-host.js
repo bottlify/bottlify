@@ -356,13 +356,17 @@ export const reaching = (memory, end)=>{
  *     frames go and come back from (the run's cache's keeper, here or across its link);
  *     none: no frame of this thread's goes out or comes back
  * @property {((name: string) => { with: <T>(key: string, read: (body: Uint8Array) => T,
- *     options?: { wait?: boolean }) => T | undefined }) | null} [cacheSpace]  A space of the
- *     run's cache by its name, read in place: where an image mapped from a file is read
- *     (`mapFile`)
+ *     options?: { wait?: boolean }) => T | undefined,
+ *     waitFor?: (key: string, timeoutMs: number) => boolean }) | null} [cacheSpace]  A space
+ *     of the run's cache by its name, read in place: where an image mapped from a file is
+ *     read (`mapFile`)
  * @property {(space: string, key: string) => boolean} [warmBody]  A body of a space an
  *     image's frame is filled from, brought back by the thread that can (an executor's,
  *     across its link to the process): true where it is here now; false where it was
  *     asked for and comes later, for the access's next slice
+ * @property {boolean} [waitForBodies]  Whether a body `warmBody` asked for comes through
+ *     another thread (an executor's, the process fetching it), so a fill waits for it by
+ *     name here rather than at the thread's next slice
  * @property {(detail: string) => void} [onLoss]  Says what the guest lost (a frame that
  *     could not come back); without it the loss throws
  * @property {'length' | 'given'} [guestCharge]  How the guest's memory is counted
@@ -1477,7 +1481,8 @@ export function createCorkHost(config){
             ?? spaces.set(named, /** @type {NonNullable<typeof bodies>} */ (bodies)(named))
                 .get(named);
         return laidSource(bodiesFile(/** @type {NonNullable<typeof reader>} */ (reader),
-            image.place, config.warmBody && (key=>config.warmBody?.(named, key) === true)),
+            image.place, config.warmBody && (key=>config.warmBody?.(named, key) === true),
+            config.waitForBodies === true),
         image.layout);
     };
     const bodies = config.cacheSpace ?? null;

@@ -51,7 +51,20 @@ function blocksOf(file, cold = new Set()){
             const body = cold.has(key) ? undefined : bodies.get(key);
             return body === undefined ? undefined : read(body);
         },
+        /**
+         * The wait for a body another thread commits (Cellar's `reader.waitFor`): here
+         * that thread commits it as the wait begins.
+         *
+         * @param {string} key
+         */
+        waitFor: key=>{
+            waited.push(key);
+            cold.delete(key);
+            return true;
+        },
     };
+    /** @type {string[]} */
+    const waited = [];
     /** @type {string[]} */
     const warmed = [];
     /** @param {string} _space @param {string} key */
@@ -59,7 +72,7 @@ function blocksOf(file, cold = new Set()){
         warmed.push(key);
         return cold.delete(key);
     };
-    return { reads, cacheSpace: ()=>space, warm, warmed };
+    return { reads, cacheSpace: ()=>space, warm, warmed, waited };
 }
 
 /** @param {Record<string, any>} config */
@@ -174,6 +187,40 @@ test('an image whose relocations are cold when another executor first faults it 
     }
     assert.ok(warmed.length > 0, 'the relocations were asked back');
     assert.equal(cold.size, 0, 'and came');
+});
+
+// A block of the image gone from the run's cache, faulted on another executor: the process
+// is asked to fetch it again (`warmBody`), and the executor's thread waits for it by name
+// (`waitForBodies`, Cellar's `reader.waitFor`), the access made again at once.
+test('an image whose blocks left the run\'s cache is read on another executor once the process'
+    + ' fetched them again, waited for there by name', async()=>{
+    const { file } = syntheticImage(2);
+    const image = parsePe(file, { wide: true });
+    const base = 0x40000000;
+    const layout = imageLayout(image, base, file.length);
+    const whole = layOutWhole(file, base);
+    const run = await createMemory({ memory: { hot: RAM } });
+    /** @type {Set<string>} */
+    const gone = new Set();
+    const { cacheSpace, waited } = blocksOf(file, gone);
+    /** @type {string[]} */
+    const asked = [];
+    const first = host({ run, cacheSpace });
+    const other = host({ run, cacheSpace, executor: 1, slotAt: first.slotAt(),
+        warmBody: (/** @type {string} */ _space, /** @type {string} */ key)=>{
+            asked.push(key);
+            return false;
+        }, waitForBodies: true });
+    const place = { space: 'blocks', prefix: 'f/', firstBlock: 0, blockSize: BLOCK,
+        size: file.length };
+    assert.equal(first.mapFile(base, base + whole.length, { layout, place }), true);
+    for (let block = 0; block * BLOCK < file.length; block++)
+    {
+        gone.add(`f/${block}`);
+    }
+    assert.deepEqual(other.readPhysical(base, 0x1000), whole.subarray(0, 0x1000));
+    assert.ok(asked.length > 0, 'the process asked to fetch it again');
+    assert.deepEqual(waited, asked, 'each waited for by name, as it was asked');
 });
 
 // A block of the image no longer in the run's cache comes back only through the process's

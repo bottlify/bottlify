@@ -45,7 +45,9 @@ image of a bundle file is mapped so (`mapFile`): its layout as plain data and wh
 in the run's cache go into the process's own range, which every executor reads before it faults, so
 each fills a frame of the image itself, reading the blocks where they lie; the blocks are fetched
 before the image is mapped, and one the run's cache let go of since is fetched again when a fill
-finds it gone (`cache.bring`, decisions.md A297). A process gone ends
+finds it gone (`cache.bring`, decisions.md A297): another executor waits for it by name (Cellar's
+`reader.waitFor`, `waitForBodies`), the process's own makes the access again at its next slice.
+A process gone ends
 its space, giving back its pages and its range to the account and to the machine's memory. Otherwise (`cpu.space:
 false`, a large-address-aware program in a bottle past 2 GiB) the memory holds only the RAM the program has been
 given and grows as it is given more, by powers of two (256 MiB at the start); cork's tables and the other executors' pages then lie in a range of the program's own
