@@ -13,17 +13,27 @@ test('a plain view goes to the queue as it is', ()=>{
     assert.equal(uploadable(view), view);
 });
 
-test('the guest\'s bytes cross through one buffer that every upload reuses', ()=>{
+test('a view of fixed-length shared memory - the guest\'s - goes to the queue as it is', ()=>{
     const guest = new Uint8Array(new SharedArrayBuffer(64));
-    guest.set([9, 8, 7, 6], 16);
-    const first = uploadable(guest.subarray(16, 20));
+    const view = guest.subarray(16, 20);
+    assert.equal(uploadable(view), view);
+    const memory = new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true });
+    const words = new Uint32Array(memory.buffer, 0, 4);
+    assert.equal(uploadable(words), words);
+});
+
+test('a growable buffer\'s bytes cross through one buffer that every upload reuses', ()=>{
+    const growing = new Uint8Array(new /** @type {any} */ (SharedArrayBuffer)(64,
+        { maxByteLength: 4096 }));
+    growing.set([9, 8, 7, 6], 16);
+    const first = uploadable(growing.subarray(16, 20));
     assert.ok(!(first.buffer instanceof SharedArrayBuffer));
     assert.deepEqual([...first], [9, 8, 7, 6]);
-    guest.set([1, 2], 32);
-    const second = uploadable(guest.subarray(32, 34));
+    growing.set([1, 2], 32);
+    const second = uploadable(growing.subarray(32, 34));
     assert.equal(second.buffer, first.buffer, 'no array of its own per upload');
     assert.deepEqual([...second], [1, 2]);
-    const words = uploadable(new Uint32Array(guest.buffer, 0, 4));
+    const words = uploadable(new Uint32Array(growing.buffer, 0, 4));
     assert.equal(words.constructor, Uint32Array);
     assert.equal(words.length, 4);
 });
