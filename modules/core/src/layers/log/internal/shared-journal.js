@@ -19,27 +19,23 @@
  *
  *  - the records, a Cellar journal (`@bottlify/cellar`): one writer, readers by
  *    sequence, the oldest written over and a reader lapped mid-read told so;
- *  - a dictionary of strings written once each -- templates, categories, and
- *    any name a table wants to refer to by number -- so that a record carries
- *    ids and the reader looks the words up.
+ *  - a Cellar dictionary of strings written once each -- templates, categories,
+ *    and any name a table wants to refer to by number -- so that a record
+ *    carries words (from 1) and the reader looks them up in place.
  *
- * A record is its time, level, argument count, topic and template id, then
+ * A record is its time, level, argument count, topic and template word, then
  * the template inline when the dictionary had no room for it, then its
- * arguments, each a number or a string. The dictionary is published by
- * `Atomics.store` of its count, after its bytes.
+ * arguments, each a number or a string.
  *
  * Both parts lie in the run's memory (`run.place`), under its one budget and
  * report; what crosses to a reader is their places.
  */
 
-import { createJournalMemory as createRecords, journalBytes, openJournal } from '@bottlify/cellar';
-import { placeWords, wordsAt } from '../../../system/placed-words.js';
+import { createDictionaryMemory, createJournalMemory as createRecords,
+    dictionaryBytes, journalBytes, openDictionary, openJournal } from '@bottlify/cellar';
 
-/** Dictionary control words, at the start of its buffer. */
-const DICT_COUNT = 0;
-const DICT_HEAD = 1;
-const DICT_REFUSED = 2;
-const DICT_CONTROL_BYTES = 16;
+/** The dictionary's entries for its bytes: a name takes some 32 bytes on average. */
+const BYTES_AN_ENTRY = 32;
 
 /** A template the dictionary had no room for travels inline instead. */
 export const INLINE_TEMPLATE = 0xffffffff;
@@ -54,23 +50,31 @@ const RECORD_HEADER = 16;
 
 /**
  * What a journal's memory is handed over as: its records and its dictionary,
- * each a place of the run's memory.
+ * each a place of the run's memory (the dictionary's by the run's memory itself,
+ * which a thread opens as far as it reaches).
  *
  * @typedef {{ records: import('@bottlify/cellar').JournalMemory,
- *     dictionary: import('../../../system/placed-words.js').PlacedWords }} JournalBuffers
+ *     dictionary: { memory: WebAssembly.Memory | SharedArrayBuffer, at: number } }}
+ *     JournalBuffers
  */
 
 /**
  * @typedef {Object} JournalViews
  * @property {JournalBuffers} buffer  what is handed to a reader
  * @property {import('@bottlify/cellar').Journal} journal
- * @property {Int32Array} dictControl
- * @property {DataView} dictView
+ * @property {ReturnType<typeof openDictionary>} names  the dictionary, opened to read
  * @property {number} records
  * @property {number} ringBytes
- * @property {number} dictBytes
  * @property {number} sequenceBase
  */
+
+/**
+ * The dictionary's memory as Cellar opens it: the run's memory as this thread sees it now.
+ *
+ * @param {JournalBuffers['dictionary']} place
+ */
+const dictionaryMemory = ({ memory, at })=>({ at, buffer: /** @type {SharedArrayBuffer} */ (
+    memory instanceof WebAssembly.Memory ? memory.buffer : memory) });
 
 /**
  * @typedef {Object} DecodedRecord
@@ -89,16 +93,12 @@ const RECORD_HEADER = 16;
  */
 export function openJournalMemory(buffer){
     const journal = openJournal(buffer.records);
-    const words = wordsAt(buffer.dictionary);
-    const dictBytes = words.byteLength - DICT_CONTROL_BYTES;
     return {
         buffer,
         journal,
-        dictControl: words.subarray(0, DICT_CONTROL_BYTES / 4),
-        dictView: new DataView(words.buffer, words.byteOffset + DICT_CONTROL_BYTES, dictBytes),
+        names: openDictionary(dictionaryMemory(buffer.dictionary)),
         records: journal.records,
         ringBytes: journal.maxRecord + 8,
-        dictBytes,
         sequenceBase: journal.first(),
     };
 }
@@ -128,26 +128,27 @@ export function placeJournalMemory(run, options = {}){
     };
     const records = createRecords({ ...shape, memory: run.memory,
         at: run.place(journalBytes(shape)) });
-    // A place starts as zeros: a dictionary with no words and nothing refused.
-    const dictBytes = align(Math.max(256, options.dictionary ?? 512 * 1024), 8);
-    const dictionary = placeWords(run, (DICT_CONTROL_BYTES + dictBytes) / 4);
-    return openJournalMemory({ records, dictionary });
+    const bytes = Math.max(256, Math.floor(options.dictionary ?? 512 * 1024));
+    const names = { entries: Math.ceil(bytes / BYTES_AN_ENTRY), bytes };
+    const at = createDictionaryMemory({ ...names, memory: run.memory,
+        at: run.place(dictionaryBytes(names)) }).at;
+    return openJournalMemory({ records, dictionary: { memory: run.memory, at } });
 }
 
 /** @param {number} value @param {number} to */
 const align = (value, to)=>Math.ceil(value / to) * to;
 
 /**
- * The single writer. One per journal: two writers would race for its head.
+ * The single writer of the records: two would race for the journal's head. Its
+ * names go into the dictionary under its thread's identity, which any thread may
+ * share.
  *
  * @param {JournalViews} memory
+ * @param {import('@bottlify/cellar').Identity} identity  the writing thread's
  */
-export function createJournalWriter(memory){
-    const { journal, dictControl, dictView, dictBytes } = memory;
-    /** @type {Map<string, number>} */
-    const interned = new Map();
-    let dictHead = 0;
-    let dictCount = 0;
+export function createJournalWriter(memory, identity){
+    const { journal } = memory;
+    const names = openDictionary(dictionaryMemory(memory.buffer.dictionary), { identity });
     /** Records too big for the journal, which cannot be written at all. */
     let oversized = 0;
 
@@ -175,35 +176,26 @@ export function createJournalWriter(memory){
 
     const writer = {
         /**
-         * The id of a string, written into the dictionary the first time it is
+         * The word of a string in the dictionary, added the first time it is
          * seen. For words that recur -- a template, a category, a thread's
-         * name -- not for values. A dictionary with no room left refuses, and
-         * the caller sends the text inline instead.
+         * name -- not for values. A dictionary with no room left refuses
+         * (counted there), and the caller sends the text inline instead.
          *
          * @param {string} text
-         * @returns {number} the id, or -1 when refused
+         * @returns {number} the word, from 1, or -1 when refused
          */
         intern(text){
-            const known = interned.get(text);
-            if (known !== undefined)
+            try
             {
-                return known;
+                return names.intern(text);
             }
-            const bytes = stringBytes(text);
-            if (dictHead + bytes > dictBytes)
-            {
-                Atomics.add(dictControl, DICT_REFUSED, 1);
-                return -1;
+            catch (e){
+                if (e instanceof RangeError)
+                {
+                    return -1;
+                }
+                throw e;
             }
-            packText(dictView, dictHead, text, STRING_UNITS);
-            dictHead += bytes;
-            const id = dictCount++;
-            interned.set(text, id);
-            // The bytes first, then the head, then the count that publishes
-            // them: a reader that sees the count sees the entry.
-            Atomics.store(dictControl, DICT_HEAD, dictHead);
-            Atomics.store(dictControl, DICT_COUNT, dictCount);
-            return id;
         },
 
         /**
@@ -270,7 +262,7 @@ export function createJournalWriter(memory){
 
         written: ()=>journal.written(),
         oversized: ()=>oversized,
-        refused: ()=>Atomics.load(dictControl, DICT_REFUSED),
+        refused: ()=>names.figures().refused,
     };
 
     /**
@@ -380,41 +372,18 @@ function decode(view, length){
 }
 
 /**
- * A reader's view of the journal: the dictionary as it grows, and the
- * records by sequence. Stateless apart from the dictionary cache, so any
- * number of these can read one journal; what each has and has not seen is
- * its caller's cursor.
+ * A reader's view of the journal: the dictionary and the records by
+ * sequence, both read where they lie. Stateless, so any number of these can
+ * read one journal; what each has and has not seen is its caller's cursor.
  *
  * @param {JournalViews} memory
  */
 export function createJournalCursor(memory){
-    const { journal, dictControl, dictView } = memory;
-    /** @type {string[]} */
-    const words = [];
-    let dictRead = 0;
-
-    /** Catches the cache up with what the writer has published. */
-    const dictionary = ()=>{
-        const count = Atomics.load(dictControl, DICT_COUNT);
-        while (words.length < count)
-        {
-            const text = unpackText(dictView, dictRead, STRING_UNITS);
-            if (text === null)
-            {
-                break;
-            }
-            words.push(text);
-            dictRead += align(4 + text.length * 2, 4);
-        }
-        return words;
-    };
+    const { journal, names } = memory;
 
     return {
-        /** @param {number} id */
-        word(id){
-            const known = dictionary();
-            return id >= 0 && id < known.length ? known[id] : `#${id}`;
-        },
+        /** @param {number} word  a dictionary word; one not published reads as `#word` */
+        word: (/** @type {number} */ word)=>names.text(word) ?? `#${word}`,
 
         /** The sequence this journal starts from; 0 unless it took over from one. */
         base: ()=>journal.first(),

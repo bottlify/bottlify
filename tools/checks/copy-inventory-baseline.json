@@ -564,7 +564,8 @@
    "block into block (.set)": 3
   },
   "src/layers/log/internal/shared-journal.js": {
-   "guest -> host (readMemory)": 3
+   "guest -> host (readMemory)": 2,
+   "guest -> host, string": 1
   },
   "src/layers/log/module.js": {
    "guest -> host (readMemory)": 2

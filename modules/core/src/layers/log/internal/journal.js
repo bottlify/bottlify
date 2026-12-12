@@ -142,7 +142,9 @@ export function formatText(message, args){
 /**
  * @param {Object} options
  * @param {{ memory: WebAssembly.Memory | SharedArrayBuffer,
- *     place: (bytes: number) => number }} options.run  where the journal lies
+ *     place: (bytes: number) => number,
+ *     identity: import('@bottlify/cellar').Identity }} options.run  where the journal lies,
+ *     and the writing thread's identity, which its dictionary's interns take
  * @param {() => number} options.now
  * @param {number} [options.capacity]   Records held before the oldest is lapped.
  * @param {number} [options.bytes]      Bytes of record storage behind them.
@@ -160,7 +162,7 @@ export function createJournal(options){
         dictionary: options.dictionary,
         sequenceBase: options.sequenceBase,
     });
-    const writer = createJournalWriter(memory);
+    const writer = createJournalWriter(memory, options.run.identity);
     // This thread's own reader, for the sinks and the calls that still ask
     // the engine directly. It costs nothing until one of them is made.
     const cursor = createJournalCursor(memory);
@@ -171,8 +173,6 @@ export function createJournal(options){
     // A cell rather than a variable, so a caller that checks it on every host
     // call reads an element instead of calling in here (`revisionCell`).
     const revision = new Int32Array(1);
-    /** @type {Map<string, number>} */
-    const topics = new Map();
     /** @type {Map<string, { message: string, category: string, level: number, count: number }>} */
     const templates = new Map();
     /** @type {((records: FormattedRecord[]) => void)[]} */
@@ -192,16 +192,14 @@ export function createJournal(options){
 
     const levelOf = (/** @type {string} */ category)=>levels.get(category) ?? fallback;
 
-    /** @param {string} category */
+    /**
+     * A category's word, looked up in the dictionary where it lies.
+     *
+     * @param {string} category
+     */
     const topicOf = category=>{
-        let id = topics.get(category);
-        if (id === undefined)
-        {
-            const given = writer.intern(category);
-            id = given < 0 || given > UNNAMED_TOPIC ? UNNAMED_TOPIC : given;
-            topics.set(category, id);
-        }
-        return id;
+        const given = writer.intern(category);
+        return given < 0 || given > UNNAMED_TOPIC ? UNNAMED_TOPIC : given;
     };
 
     /**

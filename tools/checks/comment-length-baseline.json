@@ -406,7 +406,7 @@
  "modules/core/src/layers/log/internal/profiler.js": 5,
  "modules/core/src/layers/log/internal/reader.js": 1,
  "modules/core/src/layers/log/internal/ring.js": 1,
- "modules/core/src/layers/log/internal/shared-journal.js": 3,
+ "modules/core/src/layers/log/internal/shared-journal.js": 2,
  "modules/core/src/layers/log/module.js": 4,
  "modules/core/src/layers/media/internal/decoder.js": 6,
  "modules/core/src/layers/media/internal/gif.js": 2,

@@ -14,6 +14,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
+import { openDictionary } from '@bottlify/cellar';
 import {
     createJournalCursor, createJournalWriter, INLINE_TEMPLATE, placeJournalMemory,
 } from './shared-journal.js';
@@ -22,7 +23,8 @@ import { threadCpuMs } from '../../../../../../tools/fixtures/cpu-time.mjs';
 
 const open = (/** @type {any} */ options = {})=>{
     const memory = placeJournalMemory(testRun, options);
-    return { memory, writer: createJournalWriter(memory), cursor: createJournalCursor(memory) };
+    return { memory, writer: createJournalWriter(memory, testRun.identity),
+        cursor: createJournalCursor(memory) };
 };
 
 test('a record round-trips with its numbers as numbers and its words by id', ()=>{
@@ -50,26 +52,33 @@ test('the memory is laid out from what it was made with', ()=>{
     const { memory } = open({ records: 8, bytes: 8192, dictionary: 1024 });
     assert.equal(memory.records, 8);
     assert.equal(memory.ringBytes, 8192);
-    assert.equal(memory.dictBytes, 1024);
+    assert.equal(memory.names.figures().roomBytes, 1024);
 });
 
-test('the records and the dictionary lie in the run\'s memory', ()=>{
-    const { memory, writer, cursor } = open({ records: 8, bytes: 8192, dictionary: 1024 });
-    const { records } = memory.buffer;
-    assert.ok(inRun(records.buffer, records.at ?? 0), 'the records are a place of the run');
-    assert.ok(inRun(memory.dictView.buffer, memory.dictView.byteOffset),
-        'and so is the dictionary');
-    assert.ok(inRun(memory.dictControl.buffer, memory.dictControl.byteOffset));
-    writer.write(1, 3, writer.intern('loader'), 'loaded {0}', 1, 'a.dll',
-        undefined, undefined, undefined);
-    const record = cursor.read(0);
-    assert.equal(cursor.word(/** @type {any} */ (record).topic), 'loader');
-    assert.deepEqual(record?.args, ['a.dll']);
-});
+test('the records and the dictionary lie in the run\'s memory, the names Cellar\'s dictionary',
+    ()=>{
+        const { memory, writer, cursor } = open({ records: 8, bytes: 8192, dictionary: 1024 });
+        const { records, dictionary } = memory.buffer;
+        assert.ok(inRun(records.buffer, records.at ?? 0), 'the records are a place of the run');
+        assert.equal(dictionary.memory, testRun.memory, 'and so is the dictionary');
+        const topic = writer.intern('loader');
+        writer.write(1, 3, topic, 'loaded {0}', 1, 'a.dll', undefined, undefined, undefined);
+        const record = cursor.read(0);
+        assert.equal(cursor.word(/** @type {any} */ (record).topic), 'loader');
+        assert.deepEqual(record?.args, ['a.dll']);
+        // Any thread opens the same dictionary over the place and reads it there.
+        const names = openDictionary({ buffer: /** @type {any} */ (testRun.memory).buffer,
+            at: dictionary.at });
+        assert.equal(topic, 1, 'a word, from 1');
+        assert.equal(names.text(topic), 'loader');
+        assert.equal(names.wordOf('loaded {0}'), /** @type {any} */ (record).template);
+        assert.equal(names.count(), 2);
+        assert.equal(writer.intern('loader'), topic, 'the same word again');
+    });
 
 test('a template the dictionary cannot hold travels inline and still reads', ()=>{
     const { writer, cursor } = open({ dictionary: 256 });
-    const long = 'x'.repeat(200);
+    const long = 'x'.repeat(300);
     writer.write(0, 3, 0, long, 1, 7, undefined, undefined, undefined);
     const record = cursor.read(0);
     assert.ok(record);
