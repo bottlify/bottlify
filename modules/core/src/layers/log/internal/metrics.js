@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { createTableMemory, openTable, tableBytes } from '@bottlify/cellar';
+import { NoRoom, createTableMemory, openTable, tableBytes } from '@bottlify/cellar';
 
 /**
  * The registry of what the layers publish as numbers.
@@ -27,18 +27,14 @@ import { createTableMemory, openTable, tableBytes } from '@bottlify/cellar';
  * milliseconds times 1e6), a share or an amount in parts per million
  * (`…Ppm`). The reader turns them back (`reader.js`, `readable`).
  *
- * The tables lie in the run's memory, carved one after another from one place
- * of the registry's (`BLOCK_BYTES`): a place per table would spend the run's
- * few runs of pages on a few hundred bytes each. A table that does not fit what
- * is left takes a further place. `dispose` gives them all back with the
- * process; a table read after it reads memory that is someone else's.
+ * The tables lie in the run's memory, one after another in one place of the
+ * registry's, grown in place by each table (`run.grow`): a place per table would
+ * spend the run's few runs of pages on a few hundred bytes each, and a place
+ * made large ahead would hold room no table asked for. Where the place cannot
+ * grow (`NoRoom` `'after'`), the table starts the next place, and the tables
+ * after it grow that one. `dispose` gives them all back with the process; a
+ * table read after it reads memory that is someone else's.
  */
-
-/**
- * The room a registry places at once: every table a process's layers publish,
- * a 4 GiB guest's page table included, fits, so one place is the usual.
- */
-const BLOCK_BYTES = 1 << 20;
 
 /**
  * @typedef {Object} MetricsRegistry
@@ -56,11 +52,11 @@ const BLOCK_BYTES = 1 << 20;
 
 /**
  * @param {{ memory: WebAssembly.Memory | SharedArrayBuffer, place: (bytes: number) => number,
+ *     grow: (at: number, bytes: number) => number,
  *     give: (at: number) => void }} run  where the tables lie
- * @param {number} [blockBytes]  The room placed at once; a table past it gets a place its size.
  * @returns {MetricsRegistry}
  */
-export function createMetrics(run, blockBytes = BLOCK_BYTES){
+export function createMetrics(run){
     if (!run)
     {
         throw new Error('log: the metrics tables lie in the run\'s memory, and none was given'
@@ -70,23 +66,34 @@ export function createMetrics(run, blockBytes = BLOCK_BYTES){
     const layers = new Map();
     /** @type {(() => void)[]} */
     const samplers = [];
-    /** @type {number[]} the places the tables were carved from, given back by `dispose` */
+    /** @type {number[]} the places the tables lie in, given back by `dispose` */
     const places = [];
-    let free = 0;
-    let end = 0;
+    /** The place the next table grows, -1 before the first; and its bytes taken. */
+    let last = -1;
+    let used = 0;
 
     /** @param {number} bytes @returns {number} where a table of that many bytes lies */
     const carve = bytes=>{
-        if (end - free < bytes)
+        if (last >= 0)
         {
-            const size = Math.max(blockBytes, bytes);
-            free = run.place(size);
-            end = free + size;
-            places.push(free);
+            try
+            {
+                run.grow(last, used + bytes);
+                const at = last + used;
+                used += bytes;
+                return at;
+            }
+            catch (e){
+                if (!(e instanceof NoRoom && e.reason === 'after'))
+                {
+                    throw e;
+                }
+            }
         }
-        const at = free;
-        free += bytes;
-        return at;
+        last = run.place(bytes);
+        places.push(last);
+        used = bytes;
+        return last;
     };
 
     /** @param {string} layer @param {string} name */
@@ -185,8 +192,8 @@ export function createMetrics(run, blockBytes = BLOCK_BYTES){
                 run.give(at);
             }
             places.length = 0;
-            free = 0;
-            end = 0;
+            last = -1;
+            used = 0;
             layers.clear();
             samplers.length = 0;
         },

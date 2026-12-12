@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMetrics } from './metrics.js';
-import { openTable } from '@bottlify/cellar';
+import { NoRoom, openTable, tableBytes } from '@bottlify/cellar';
 import { inRun, testRun } from '../testing.fixture.js';
 
 test('a layer registers its counters once and updates them in place', ()=>{
@@ -42,44 +42,69 @@ test('a sampler runs when asked and not otherwise', ()=>{
     assert.equal(samples, 2);
 });
 
-test('the tables lie in the run\'s memory, carved from one place, and go back at dispose', ()=>{
-    assert.throws(()=>createMetrics(/** @type {any} */ (undefined)), /run's memory/);
-    /** @type {number[]} */
-    const placed = [];
-    /** @type {number[]} */
-    const given = [];
-    const run = {
-        memory: testRun.memory,
-        place: (/** @type {number} */ bytes)=>{
-            const at = testRun.place(bytes);
-            placed.push(at);
-            return at;
-        },
-        give: (/** @type {number} */ at)=>{
-            given.push(at);
-            testRun.give(at);
-        },
-    };
-    const metrics = createMetrics(run, 64 << 10);
-    const a = metrics.table('cpu', 'a', { rows: 16, columns: ['x', 'y'] });
-    const b = metrics.counters('memory', ['z']);
-    for (const made of [a, b])
-    {
-        const at = made.memory.at ?? 0;
-        assert.ok(inRun(made.memory.buffer, at), 'a table is a range of the run');
-        assert.ok(at >= placed[0] && at < placed[0] + (64 << 10), 'inside the registry\'s place');
-    }
-    assert.equal(placed.length, 1, 'two tables, one place');
-    a.set(3, 1, 7);
-    b.add(0, 0, 2);
-    assert.equal(a.get(3, 1), 7);
-    assert.equal(b.get(0, 0), 2, 'carved apart: one table\'s cells are not another\'s');
+test('the tables lie in the run\'s memory, one place grown by each, and go back at dispose',
+    ()=>{
+        assert.throws(()=>createMetrics(/** @type {any} */ (undefined)), /run's memory/);
+        /** @type {number[]} */
+        const placed = [];
+        /** @type {number[]} */
+        const sizes = [];
+        /** @type {number[]} */
+        const given = [];
+        /** Whether the place's next grow finds the pages after it held. */
+        let held = false;
+        const run = {
+            memory: testRun.memory,
+            place: (/** @type {number} */ bytes)=>{
+                const at = testRun.place(bytes);
+                placed.push(at);
+                sizes.push(bytes);
+                return at;
+            },
+            grow: (/** @type {number} */ at, /** @type {number} */ bytes)=>{
+                if (held)
+                {
+                    throw new NoRoom('a place', bytes, 'after', { what: 'memory', detail: 'held' });
+                }
+                sizes[placed.indexOf(at)] = bytes;
+                return testRun.grow(at, bytes);
+            },
+            give: (/** @type {number} */ at)=>{
+                given.push(at);
+                testRun.give(at);
+            },
+        };
+        const metrics = createMetrics(run);
+        const aShape = { rows: 16, columns: ['x', 'y'] };
+        const a = metrics.table('cpu', 'a', aShape);
+        assert.deepEqual(sizes, [tableBytes(aShape)], 'placed at its size, nothing ahead');
+        const b = metrics.counters('memory', ['z']);
+        assert.equal(placed.length, 1, 'two tables, one place');
+        assert.deepEqual(sizes, [tableBytes(aShape) + tableBytes({ rows: 1, columns: ['z'] })],
+            'grown by the second');
+        for (const made of [a, b])
+        {
+            const at = made.memory.at ?? 0;
+            assert.ok(inRun(made.memory.buffer, at), 'a table is a range of the run');
+            assert.ok(at >= placed[0] && at < placed[0] + sizes[0], 'inside the registry\'s place');
+        }
+        a.set(3, 1, 7);
+        b.add(0, 0, 2);
+        assert.equal(a.get(3, 1), 7);
+        assert.equal(b.get(0, 0), 2, 'one after another: one table\'s cells are not another\'s');
 
-    const large = metrics.table('kernel', 'pages', { rows: 0x4000, columns: ['instructions'] });
-    assert.equal(placed.length, 2, 'a table past what is left takes a place its size');
-    assert.ok((large.memory.at ?? 0) >= placed[1]);
+        held = true;
+        const pagesShape = { rows: 0x4000, columns: ['instructions'] };
+        const large = metrics.table('kernel', 'pages', pagesShape);
+        assert.equal(placed.length, 2, 'a place that cannot grow: the table starts the next');
+        assert.equal(large.memory.at, placed[1]);
+        assert.equal(sizes[1], tableBytes(pagesShape));
+        held = false;
+        const c = metrics.counters('cpu', ['w']);
+        assert.equal(placed.length, 2, 'and the next grows that one');
+        assert.equal(c.memory.at, placed[1] + tableBytes(pagesShape));
 
-    metrics.dispose();
-    assert.deepEqual(given, placed, 'every place given back with the process');
-    assert.deepEqual(metrics.describe(), {});
-});
+        metrics.dispose();
+        assert.deepEqual(given, placed, 'every place given back with the process');
+        assert.deepEqual(metrics.describe(), {});
+    });

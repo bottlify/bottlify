@@ -9,7 +9,6 @@ import {
     FRAME_COLUMNS, FRAME_MIRROR, PHASE_COLUMNS, PHASE_ROWS, PhaseKind, createProfiler,
 } from './internal/profiler.js';
 import { createMetrics } from './internal/metrics.js';
-import { tableBytes } from '@bottlify/cellar';
 
 /**
  * log -- what the engine says about itself while it runs, and where its time
@@ -69,7 +68,7 @@ const noProfile = ()=>({
 });
 
 /**
- * The run's profiler's frame and phase tables, in one place of exactly their
+ * The run's profiler's frame and phase tables, in a place of exactly their
  * size that no process gives back: the run's close does.
  *
  * @param {any} run @param {number} frames  rows of the frame table
@@ -79,7 +78,7 @@ const runTables = (run, frames)=>{
         frames: { rows: frames, columns: FRAME_COLUMNS },
         phases: { rows: PHASE_ROWS, columns: PHASE_COLUMNS },
     };
-    const lasting = createMetrics(run, tableBytes(shapes.frames) + tableBytes(shapes.phases));
+    const lasting = createMetrics(run);
     return {
         frames: lasting.table('log', 'frames', shapes.frames),
         phases: lasting.table('log', 'phases', shapes.phases),
