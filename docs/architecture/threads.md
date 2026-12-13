@@ -105,7 +105,10 @@ flowchart LR
   of shared memory per executor carry its turns. The process asks for a slice, and every call into
   Win32 or the kernel and every fault the slice reaches waits while the process's thread answers it
   with its own handlers, the executor's registers swapped into its state block for the answer
-  (`executor.js`). How the executors share translations and the store is in section 5. Each
+  (`executor.js`). A report's question to an executor - its translator's diagnostics - goes on
+  the same Cellar link and is answered between its runs of guest code; while no slice is out
+  the process pumps its side for the answer, woken by its bell. How the executors share
+  translations and the store is in section 5. Each
   executor also counts its runs of guest code in those words, which the graphics recorder's write
   watch reads (section 7), and `FlushProcessWriteBuffers` waits on: it returns once every executor
   running guest code when it was called has ended that run, an atomic operation that orders the

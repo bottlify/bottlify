@@ -33,7 +33,7 @@ import { placeWords } from '../../../system/placed-words.js';
  *
  * @param {URL} url @param {string} name
  */
-async function openWorker(url, name){
+export async function openWorker(url, name){
     if (typeof globalThis.Worker === 'function')
     {
         const worker = new globalThis.Worker(url, { type: 'module', name });
@@ -149,17 +149,22 @@ export function createBell(run){
             doorbell.wait(seen, ms, look());
         },
         /**
-         * The same wait without blocking: for a caller whose other wake comes
-         * through the event loop, which a blocking wait holds back.
-         *
-         * Cellar's own promise, not one of this function's made around it: a
-         * yield looks at the bell every few milliseconds.
+         * The same wait without blocking, for a caller whose other wake comes through the
+         * event loop; Cellar's own promise, as a yield looks at the bell every few ms.
          *
          * @param {number} seen @param {number} ms
+         * @param {{ asleep: boolean, ended: boolean }} [quit]  ends it at once (`quit`)
          * @returns {Promise<import('@bottlify/cellar').WaitEnd>}
          */
-        waitAsync(seen, ms){
-            return doorbell.waitAsync(seen, ms);
+        waitAsync(seen, ms, quit){
+            return doorbell.waitAsync(seen, ms, quit);
+        },
+        /**
+         * Ends the wait `waitAsync` was handed `quit` for, at once.
+         * @param {{ asleep: boolean, ended: boolean }} quit
+         */
+        quit(quit){
+            doorbell.quit(quit);
         },
         /**
          * Whether no ready thread waits for an executor: then one whose slice
@@ -200,7 +205,7 @@ export function createBell(run){
  * @param {{ host: any, index: number, engineUrl: string,
  *     run: import('@bottlify/cellar').MemoryHandle,
  *     config: Omit<import('./cork-host.js').CorkHostConfig, 'engine' | 'memory' | 'executor'>,
- *     workerUrl?: URL, bell?: ReturnType<typeof createBell>,
+ *     workerUrl?: URL, open?: typeof openWorker, bell?: ReturnType<typeof createBell>,
  *     unbroken?: import('../../../system/placed-words.js').PlacedWords,
  *     store?: import('../engine.js').TranslationStore | null,
  *     cache?: { join: import('../../cache/module.js').Join,
@@ -212,7 +217,8 @@ export function createBell(run){
  *         lost: (detail: string) => void },
  *     storeFailed: (detail: string) => void }} options
  *     host: the process's cork host, made for `config.executors`; run: the run's memory as
- *     the process's thread opened it, which attaches the executor's worker; config: the
+ *     the process's thread opened it, which attaches the executor's worker; open: how its
+ *     worker is opened (`openWorker`, one a test watches); config: the
  *     configuration it was made with; bell: the one its executors share, when it waits on several;
  *     unbroken: the routines no slice ends inside (`unbroken.js`), the process's table;
  *     store: the run's translation store, which the executor's translator asks through here;
@@ -224,8 +230,9 @@ export function createBell(run){
  *     asked for that was not written or read, said as a loss
  */
 export async function createRemoteExecutor({ host, index, engineUrl, config, run,
-    workerUrl = new URL('./executor.worker.js', import.meta.url), bell = createBell(run),
-    unbroken = undefined, store = null, cache = null, account, storeFailed })
+    workerUrl = new URL('./executor.worker.js', import.meta.url), open = openWorker,
+    bell = createBell(run), unbroken = undefined, store = null, cache = null, account,
+    storeFailed })
 {
     // Its pages zeroed first where a gone process left its engine's state there.
     if (host.makeRoomFor?.(index) === false)
@@ -241,12 +248,9 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     // Its words in the run's memory for its life (`Word`), given back once it is closed.
     const statePlaced = placeWords(run, STATE_WORDS);
     const state = openWords(statePlaced);
-    const worker = await openWorker(workerUrl, `executor e${index}`);
+    const worker = await open(workerUrl, `executor e${index}`);
     /** @type {string | null} */
     let failed = null;
-    /** Diagnostics asked for and not yet answered, by id. @type {Map<number, (value: any) => void>} */
-    const asked = new Map();
-    let asks = 0;
     /**
      * The run's cache joined for its worker, which reads the records put in it
      * there: null where the process reaches no cache.
@@ -334,11 +338,6 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             failed ??= data.message;
             lose(data.message, false);
             bell.ring();
-        }
-        else if (data?.type === 'diagnostics')
-        {
-            asked.get(data.id)?.(data.value);
-            asked.delete(data.id);
         }
     });
     const own = /** @type {Uint8Array} */ (host.block());
@@ -698,15 +697,39 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         /** What it has retired since it opened: the slices taken, and the one out so far. */
         retired: ()=>retiredTaken + executor.retiredSoFar(),
         /**
-         * Its translator's diagnostics, answered between slices.
+         * Its translator's diagnostics, asked on its link and answered between its runs of
+         * guest code. A slice out has its side pumped by `step`; between slices nothing
+         * else does, so this pumps it, woken by the bell every send to it rings.
+         *
          * @returns {Promise<Record<string, any> | null>}
          */
-        diagnostics(){
-            const id = ++asks;
-            return new Promise(resolve=>{
-                asked.set(id, resolve);
-                worker.post({ type: 'diagnostics', id });
-            });
+        async diagnostics(){
+            const asked = link.call('worker', 'diagnostics', []);
+            const quit = { asleep: false, ended: false };
+            let settled = false;
+            const done = ()=>{
+                settled = true;
+                bell.quit(quit);
+            };
+            asked.then(done, done);
+            for (;;)
+            {
+                if (settled)
+                {
+                    return asked;
+                }
+                if (lost !== null || closing)
+                {
+                    throw new Error(`executor ${index}: ${lost ?? 'closed'} before it answered`);
+                }
+                const seen = bell.rung();
+                if (!running)
+                {
+                    link.pump();
+                }
+                quit.ended = false;
+                await bell.waitAsync(seen, Infinity, quit);
+            }
         },
         /**
          * A worker of the run's translation pool lent to this executor's
@@ -750,6 +773,8 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             if (closed === null)
             {
                 closing = true;
+                // What waits on the bell for it (`diagnostics`) waits no more.
+                bell.ring();
                 // Ended and said gone in the run's memory: its link closed, its place given
                 // back. One whose worker exited was said gone by its attach as it went, one
                 // that failed by `lose`. Its words go back once its worker can touch them no

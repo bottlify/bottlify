@@ -17,7 +17,7 @@ import { test } from 'node:test';
 import { Worker } from 'node:worker_threads';
 import assert from 'node:assert/strict';
 import { createCorkHost } from './cork-host.js';
-import { createBell, createRemoteExecutor } from './executor.js';
+import { createBell, createRemoteExecutor, openWorker } from './executor.js';
 import { UNBROKEN_WORDS, unbrokenTable } from './unbroken.js';
 import { placeWords } from '../../../system/placed-words.js';
 import * as engine from '../../../../../cork/src/index.js';
@@ -201,6 +201,72 @@ test('programs run on another executor in a worker leave what they leave on the 
             remote.close();
         }
     });
+
+/**
+ * An executor's worker opened as `openWorker` opens it, with every message the process
+ * posts it (`posted`) and every one it posts back (`heard`) kept: what crosses beside
+ * the link.
+ */
+function watchedWorkers(){
+    /** @type {any[]} */
+    const posted = [];
+    /** @type {any[]} */
+    const heard = [];
+    /** @type {typeof openWorker} */
+    const open = async(url, name)=>{
+        const worker = await openWorker(url, name);
+        /** @type {any} */ (worker.raw).on('message', (/** @type {any} */ data)=>heard.push(data));
+        return { ...worker, post: (message, transfer)=>{
+            posted.push(message);
+            worker.post(message, transfer);
+        } };
+    };
+    return { open, posted, heard };
+}
+
+test('an executor\'s diagnostics are asked and answered on its link, between slices and inside'
+    + ' one, and no message crosses for them', async()=>{
+    const process = createCorkHost({ ...CONFIG, engine, executors: 2 });
+    handle(process);
+    const { open, posted, heard } = watchedWorkers();
+    const remote = await createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
+        account: testAccountCalls, host: process, index: 1, engineUrl: ENGINE_URL,
+        config: { ...CONFIG, executors: 2 }, open });
+    try
+    {
+        // Idle, no slice ever out: nothing but this asking pumps the process's side.
+        const idle = await remote.diagnostics();
+        assert.equal(idle?.spent.slices, 0, 'answered by the worker before any slice');
+        const next = random(0xd1a6);
+        begin(process, program(next), random(next(1 << 30)));
+        remote.block().set(process.block());
+        /** @type {Promise<any>[]} */
+        const asked = [];
+        let slices = 0;
+        for (let slice = null; slice?.halted !== true; slices++)
+        {
+            remote.start(500);
+            // Asked with the slice out: answered once its run of guest code is over.
+            asked.push(remote.diagnostics());
+            slice = null;
+            while (slice === null)
+            {
+                await settle();
+                slice = remote.step();
+            }
+        }
+        const answers = await Promise.all(asked);
+        // Each asked as its slice was asked for: answered as it was taken or after it ran.
+        answers.forEach((value, at)=>assert.ok(value?.spent.slices >= at, `answer ${at}`));
+        assert.ok(slices > 1);
+        assert.deepEqual([...posted, ...heard].filter(message=>message?.type === 'diagnostics'),
+            [], 'none asked or answered by a message');
+    }
+    finally
+    {
+        await remote.close();
+    }
+});
 
 test('an answer to another executor leaves the process\'s own count where it is', async()=>{
     // The retired-instruction word is each executor's own: a handler that reads

@@ -132,6 +132,28 @@ const spent = { startedAt: 0, slicesMs: 0, answerWaitMs: 0, heldWaitMs: 0, fault
     ends: { halted: 0, stopped: 0, faulted: 0, released: 0, turned: 0, chained: 0 },
     answerWaits: new Array(ANSWER_BOUNDS_US.length + 1).fill(0), answerBoundsUs: ANSWER_BOUNDS_US };
 
+/** Whether guest code runs here: a slice is on, perhaps waiting in a trap's answer. */
+let inGuest = false;
+/**
+ * Diagnostics the process asked for while guest code ran - a trap's wait serves the link -
+ * answered once that run is over, as between slices.
+ * @type {((value: any) => void)[]}
+ */
+const reportsAsked = [];
+
+/** What its translator did and where its time went, for the process's account. */
+const report = ()=>(running === null ? null : { ...running.cork().diagnostics(),
+    spent: { ...spent, wallMs: performance.now() - spent.startedAt,
+        waits: waits?.figures() ?? null },
+    storeRecords: { ...storeRelay?.counts } });
+
+/** What the process asks of this worker on its link, beside its slices. */
+const handlers = { worker: {
+    diagnostics: ()=>(inGuest ? new Promise(resolve=>{
+        reportsAsked.push(resolve);
+    }) : report()),
+} };
+
 /**
  * The executor's side of its link, opened as the process attached it: its waits look
  * as long as the slices out say (`look`), and each send interrupts the process's own
@@ -213,9 +235,19 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         const plays = words.load(Word.PLAYS);
         host.playProcessor(plays === 0 ? undefined : plays - 1);
         words.add(Word.EPOCH, 1);
+        inGuest = true;
         const retired = host.runSlice(budget);
+        inGuest = false;
         words.add(Word.EPOCH, 1);
         words.add(Word.RETIRED, retired);
+        if (reportsAsked.length > 0)
+        {
+            const value = report();
+            for (const resolve of reportsAsked.splice(0))
+            {
+                resolve(value);
+            }
+        }
         return retired;
     };
     /**
@@ -420,7 +452,8 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
  */
 function bind(listen, send){
     // Before its own listener: the process's attach is the first message (Cellar's `joined`).
-    joined({ calls: { spinMs: ()=>calls.look(), afterSend: ()=>calls.interrupt() } }).then(
+    joined({ handlers,
+        calls: { spinMs: ()=>calls.look(), afterSend: ()=>calls.interrupt() } }).then(
         here=>serve(here.extra, here, send).catch(e=>{
             send({ type: 'failed', message: errorText(e) });
             // Said on the link too, ahead of its close: the process reads why
@@ -457,15 +490,6 @@ function bind(listen, send){
             {
                 running?.cork().detachTranslator?.(adapter);
             }
-        }
-        else if (data?.type === 'diagnostics')
-        {
-            // Between slices: what its translator did, for the process's account.
-            send({ type: 'diagnostics', id: data.id,
-                value: running === null ? null : { ...running.cork().diagnostics(),
-                    spent: { ...spent, wallMs: performance.now() - spent.startedAt,
-                        waits: waits?.figures() ?? null },
-                    storeRecords: { ...storeRelay?.counts } } });
         }
     });
 }
