@@ -651,6 +651,7 @@ From `node tools/checks/duplicate-code.mjs --top 4 on this repository, 2026-11-2
 - [`checks/check-out-before-park.mjs`](checks/check-out-before-park.mjs) - A handler writes guest memory or its last error only as its wait ends, never before it parks (`npm run check:boundaries`)
 - [`checks/check-is-main.mjs`](checks/check-is-main.mjs) - No script decides it was started by comparing paths itself (`npm run check:boundaries`)
 - [`checks/check-link-slots.mjs`](checks/check-link-slots.mjs) - One machine a slot of a process's link (`npm run check:boundaries`)
+- [`checks/check-run-links.mjs`](checks/check-run-links.mjs) - Every Cellar link core opens goes through linkSide (`npm run check:boundaries`)
 - [`checks/check-lock-release.mjs`](checks/check-lock-release.mjs) - A locked word is not released by a plain store (`npm run check:boundaries`)
 - [`checks/check-overlapped-layout.mjs`](checks/check-overlapped-layout.mjs) - OVERLAPPED's offsets are written in one file (`npm run check:boundaries`)
 - [`checks/check-struct-tables.mjs`](checks/check-struct-tables.mjs) - no structure's offsets are written down by hand past the baseline (`node tools/checks/check-struct-tables.mjs [--write] [--list]`)

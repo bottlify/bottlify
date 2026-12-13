@@ -12,6 +12,7 @@
  */
 
 import { joined } from '@bottlify/cellar';
+import { linkSide } from '../system/run-link.js';
 import { GRAPHICS_LINK, serveGraphics } from '../layers/graphics/remote/worker.js';
 import { nudgeWhenAsked } from '../layers/cpu/internal/gc-nudge.js';
 
@@ -22,5 +23,8 @@ nudgeWhenAsked(/** @type {any} */ (globalThis));
  * @type {Record<string, Record<string, (...args: any[]) => any>>}
  */
 const handlers = {};
+// Its side of the run's link as core opens every one (`linkSide`).
+const side = linkSide({ handlers, lost: detail=>console.error(`graphics worker: ${detail}`) });
 serveGraphics(/** @type {any} */ (globalThis), { gpu: /** @type {any} */ (navigator).gpu,
-    handlers, run: joined({ handlers, calls: GRAPHICS_LINK }) });
+    handlers, run: joined({ handlers: side.handlers, calls: GRAPHICS_LINK }).then(here=>
+        Object.assign(Object.create(here), { parent: side.open(here.parent, here) })) });

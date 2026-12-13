@@ -17,6 +17,7 @@
 import { createSender, sharedNow } from './channel.js';
 import { CALLS_BYTES, REPLIES_BYTES, placeRing } from './ring.js';
 import { mayWait } from '@bottlify/cellar';
+import { linkSide } from '../../../system/run-link.js';
 import { errorText, toldFailure } from '../../../system/error-text.js';
 import { placeLending } from './lending.js';
 import { SHOWN_BYTES, openShown } from './shown.js';
@@ -242,17 +243,19 @@ const WORKER_LINK_SHAPE = Object.freeze({ capacity: 64 << 10, stash: 4 << 10 });
  * thread's side of the link that makes, which the worker's frames come on (`worker.js`);
  * what fails of it is `said`.
  *
- * @param {{ attach: (worker: any, options: any) =>
- *     Promise<{ link: import('@bottlify/cellar').Link }> }} run
+ * @param {import('../../../system/run-link.js').PlacingRun & { attach: (worker: any,
+ *     options: any) => Promise<{ link: import('@bottlify/cellar').Link }> }} run
  * @param {any} worker @param {(text: string) => void} [said]
  * @returns {Promise<WorkerLink>}
  */
 export async function attachGraphicsWorker(run, worker, said = console.error){
     /** @type {WorkerLink['handlers']} */
     const handlers = {};
-    const { link } = await run.attach(worker, { link: WORKER_LINK_SHAPE, handlers,
-        calls: { onTellFailure: (/** @type {unknown} */ e, /** @type {string} */ target,
-            /** @type {string} */ method)=>said(toldFailure(e, target, method)) } });
+    const side = linkSide({ handlers, run, lost: said });
+    const link = side.open((await run.attach(worker, { link: WORKER_LINK_SHAPE,
+        handlers: side.handlers, calls: { onTellFailure: (/** @type {unknown} */ e,
+            /** @type {string} */ target, /** @type {string} */ method)=>said(toldFailure(e,
+            target, method)) } })).link);
     link.serve().catch(e=>said(`the graphics worker's link stopped: ${errorText(e)}`));
     return { link, handlers };
 }

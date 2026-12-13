@@ -20,7 +20,13 @@ import {
 import { openRunCache } from '../../../process/run-cache.js';
 import { createDirectoryTranslationStore } from '../../../process/directory-translation-store.js';
 import { remoteStore, storeHandlers, withHeldModules } from './store-link.js';
-import { openAccount } from '@bottlify/cellar';
+import { createLinkMemory, createMemory, linkBytes, openAccount, openLink }
+    from '@bottlify/cellar';
+import { CACHE_CALLS } from '../../../process/run-cache.js';
+import { linkSide } from '../../../system/run-link.js';
+
+/** The run's memory a process's link to the run lies in. */
+const placing = await createMemory({ memory: { hot: 64 << 20 } });
 import { sharedModulesOf } from '@bottlify/cork';
 import { testAccount } from '../testing.fixture.js';
 import { runSharedCharge } from './cork-host.js';
@@ -346,5 +352,56 @@ test('the run\'s kept modules hold the tab\'s account, never the guest\'s room; 
     finally
     {
         run.close();
+    }
+});
+
+// A translated module of a game - 2.2 MB of Doom 3's - runs past the 1 MiB a process's link to
+// the run gathers a record in, and a batch's lookups answered together further still: Cellar
+// refused the answer at the run's side, and the failure reached the program inside a host call.
+test('records longer than a process\'s link to the run gathers cross it whole both ways: put,'
+    + ' added to, looked up one by one and a batch at once', async()=>{
+    const store = await opened();
+    const memory = createLinkMemory({ ...CACHE_CALLS, memory: placing.memory,
+        at: placing.place(linkBytes(CACHE_CALLS)) });
+    // Both sides as the run and the process open theirs (`beside.js`, `process.worker.js`).
+    const lost = (/** @type {string} */ detail)=>assert.fail(detail);
+    const systemSide = linkSide({ handlers: storeHandlers(store), lost, run: placing });
+    const processSide = linkSide({ handlers: {}, lost, run: placing });
+    const system = systemSide.open(openLink(memory.a, systemSide.handlers));
+    const process = processSide.open(openLink(memory.b, processSide.handlers));
+    system.serve().catch(()=>{});
+    process.serve().catch(()=>{});
+    try
+    {
+        const remote = remoteStore({
+            ask: (method, args)=>process.ask('store', method, args),
+            call: (method, args)=>process.call('store', method, args),
+            tell: (method, args)=>process.tell('store', method, args) }, undefined, null,
+        detail=>assert.fail(detail));
+        const { small, runBytes } = placing.figures().places;
+        /** @param {Uint8Array | null | undefined} bytes */
+        const digest = bytes=>(bytes ? `${bytes.length}:${bytes.reduce((sum, b, at)=>
+            (sum + b * (at % 251 + 1)) >>> 0, 0)}` : String(bytes));
+        const record = Uint8Array.from({ length: 2224143 }, (_, i)=>(i * 31) ^ (i >>> 9));
+        await remote.put('m/1', record.slice());
+        await remote.append?.('blocks', record.slice(0, 2 << 20));
+        const reached = async()=>(await store.get('m/1')) !== null
+            && (await store.get('blocks')) !== null;
+        for (let turn = 0; turn < 500 && !await reached(); turn++)
+        {
+            await new Promise(resolve=>setTimeout(resolve, 1));
+        }
+        assert.equal(digest(await store.get('m/1')), digest(record), 'put whole');
+        assert.equal((await store.get('blocks'))?.length, 2 << 20, 'added to whole');
+        assert.equal(digest(await remote.get('m/1')), digest(record), 'looked up whole');
+        assert.deepEqual(remote.getManyNow(['m/1', 'none', 'm/1'])?.map(digest),
+            [digest(record), 'null', digest(record)], 'a batch looked up whole');
+        const after = placing.figures().places;
+        assert.equal(after.small.used + after.runBytes, small.used + runBytes,
+            'every place given back');
+    }
+    finally
+    {
+        system.close();
     }
 });

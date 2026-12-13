@@ -881,6 +881,17 @@
    ]
   },
   {
+   "path": "tools/checks/check-run-links.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Every Cellar link core opens goes through linkSide",
+   "command": "npm run check:boundaries",
+   "tests": [
+    "tools/checks/check-run-links.test.js"
+   ]
+  },
+  {
    "path": "tools/checks/check-lock-release.mjs",
    "category": "checks",
    "kind": "check",

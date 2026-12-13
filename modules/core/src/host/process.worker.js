@@ -27,6 +27,7 @@
 import { createApp } from '../app.js';
 import { joined } from '@bottlify/cellar';
 import { remoteSystem } from '../system-link.js';
+import { linkSide } from '../system/run-link.js';
 import { remoteStore } from '../layers/cpu/internal/store-link.js';
 import { recordsIn } from '../layers/cpu/internal/translation-store.js';
 import { ringPacing } from './ring-pacing.js';
@@ -177,6 +178,7 @@ export const plainOf = (read, failed = ()=>null)=>{
  *     here  the run's memory as this worker joined it, and its side of the link
  * @param {Record<string, Record<string, (...args: any[]) => any>>} handlers  what that side
  *     answers with, filled here
+ * @param {import('@bottlify/cellar').Link} link  that side as core uses it (`linkSide`)
  *     `memories`: the run's memories of gone processes (`SpareMemory`) the
  *     process takes from, and puts its own back into as it goes; `records`: where the
  *     run's translation store keeps its records in the run's cache, read here in place
@@ -185,10 +187,9 @@ export const plainOf = (read, failed = ()=>null)=>{
  *     code, its layers' diagnostics as it ended and the system libraries it knew, as
  *     plain data, or null
  */
-export async function serveProcess(start, here, handlers){
+export async function serveProcess(start, here, handlers, link){
     const { volume, graphics, display, options, run, windowCells = null,
         memories = [], cache, records = null } = start;
-    const link = here.parent;
     /** @type {any} */
     let app = null;
     /**
@@ -502,24 +503,29 @@ const bind = (listen, send)=>{
      */
     const handlers = {};
     // Before its own listener: the run's attach is the first message (Cellar's `joined`).
-    // What the run tells it that fails here is said there, as a loss.
+    // What the run tells it that fails here, and what its link met that no caller could be
+    // told, is said there, as a loss.
     /** @type {import('@bottlify/cellar').Link | null} */
     let parent = null;
-    joined({ handlers, calls: { onTellFailure: (e, target, method)=>{
+    /** @param {string} detail */
+    const lost = detail=>{
         if (parent)
         {
-            tellOpen(parent, 'events', 'emit', ['loss', { api: 'process',
-                detail: toldFailure(e, target, method) }]);
+            tellOpen(parent, 'events', 'emit', ['loss', { api: 'process', detail }]);
         }
-    } } }).then(here=>{
-        parent = here.parent;
+    };
+    const side = linkSide({ handlers, lost });
+    joined({ handlers: side.handlers, calls: { onTellFailure: (e, target, method)=>lost(
+        toldFailure(e, target, method)) } }).then(here=>{
+        parent = side.open(here.parent, here);
         const data = here.extra;
         const graphics = data.graphics ?? null;
         const display = data.display ?? null;
         // What the process ran in and left goes back with its exit: the run's
         // next process takes it rather than a memory of its own.
         const memories = Array.isArray(data.memories) ? data.memories : [];
-        return serveProcess({ ...data, graphics, display, memories }, here, handlers).then(
+        return serveProcess({ ...data, graphics, display, memories }, here, handlers,
+            parent).then(
             ({ code, diagnostics, systemLibraries, journal })=>
                 send({ type: 'exited', code, diagnostics, systemLibraries, journal,
                     memories: memories.splice(0) }),

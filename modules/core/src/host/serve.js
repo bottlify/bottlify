@@ -429,7 +429,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
     /**
      * Places the page's link in a run's memory and hands the page its end, once.
      *
-     * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number }} run
+     * @param {import('../system/run-link.js').PlacingRun} run
      */
     const linkPage = run=>{
         const memory = placePageLink(run);
@@ -443,7 +443,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             {
                 console.error(text);
             }
-        });
+        }, run);
         // And the page's link to its log keeper, both ends the page's to hand on.
         post({ type: 'page-link', end: memory.b, keeper: placePageLink(run) });
         for (const [name, payload] of toldEarly.splice(0))
@@ -621,7 +621,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
              * translation worker rings too after each batch it posts; otherwise the
              * page's, which yields as the bell moves.
              *
-             * @param {{ memory: WebAssembly.Memory, place: (bytes: number) => number }} run
+             * @param {import('../system/run-link.js').PlacingRun} run
              * @param {() => Promise<void>} turn @param {(ms: number) => Promise<unknown>} nap
              */
             const onRunMemory = (run, turn, nap)=>{

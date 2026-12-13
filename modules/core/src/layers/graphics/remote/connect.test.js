@@ -15,6 +15,7 @@ import { openGraphicsWorker } from '../../../host/graphics-worker.js';
 import { openRunCache } from '../../../process/run-cache.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { lendingOver } from './lending.fixture.js';
+import { linkSide } from '../../../system/run-link.js';
 import { GRAPHICS_LINK } from './worker.js';
 import { createLinkMemory, linkBytes, openLink } from '@bottlify/cellar';
 
@@ -269,14 +270,19 @@ function linkedWorker(){
     const handlers = {};
     /** @type {any[][]} */
     const said = [];
-    const worker = openLink(ends.b, { graphics: {
+    // Both sides as core opens every link of the run (`linkSide`).
+    const lost = (/** @type {string} */ detail)=>assert.fail(detail);
+    const workerSide = linkSide({ run: testRun.run, lost, handlers: { graphics: {
         showing: (/** @type {number} */ at)=>said.push(['showing', at]),
         frames: (/** @type {string} */ mode)=>said.push(['frames', mode]),
         memory: (/** @type {number} */ root, /** @type {number} */ at,
             /** @type {number} */ length, /** @type {number} */ number)=>
             said.push(['memory', root, at, length, number]),
-    } }, GRAPHICS_LINK);
-    return { link: { link: openLink(ends.a, handlers), handlers }, worker, said };
+    } } });
+    const worker = workerSide.open(openLink(ends.b, workerSide.handlers, GRAPHICS_LINK));
+    const thisSide = linkSide({ run: testRun.run, lost, handlers });
+    return { link: { link: thisSide.open(openLink(ends.a, thisSide.handlers)), handlers },
+        worker, said };
 }
 
 test('on the run\'s link a frame read back comes as its place in the run\'s memory and is read'
@@ -357,6 +363,29 @@ test('on the run\'s link the worker\'s GPU lost, a frame refused and one unshown
                 + ' buffer 1', 'loss'],
         ]);
         assert.equal(lost, 1);
+    }
+    finally
+    {
+        end.dispose();
+        linked.worker.close();
+    }
+});
+
+test('on the run\'s link the GPU lost with more made before it than the link gathers is said'
+    + ' whole', ()=>{
+    const worker = fakeWorker();
+    const linked = linkedWorker();
+    /** @type {string[]} */
+    const said = [];
+    const end = connectIn({ worker, link: linked.link, device: fakeDevice(), presentTo: ()=>{},
+        divergence: (_api, detail)=>said.push(detail), lost: ()=>{} });
+    try
+    {
+        const made = Array.from({ length: 6000 }, (_, i)=>`texture ${i} of 1024 by 1024`);
+        linked.worker.tell('display', 'lost', ['unknown', 'the adapter went away', made]);
+        linked.link.link.pump();
+        assert.equal(said.length, 1);
+        assert.ok(said[0].endsWith('texture 5999 of 1024 by 1024'), 'all it made, said');
     }
     finally
     {

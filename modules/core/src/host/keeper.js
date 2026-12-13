@@ -33,6 +33,7 @@
  */
 
 import { openLink } from '@bottlify/cellar';
+import { linkSide } from '../system/run-link.js';
 import { createLogReader } from '../layers/log/reader.js';
 import { linkable } from './page-link.js';
 
@@ -367,7 +368,11 @@ export function serveKeeper(port, options = {}){
         {
             // A run's link: the one before it is let go of, with its run.
             link?.close();
-            link = openLink(data.link, handlers);
+            // As core opens every link of the run (`linkSide`): this thread holds no part of
+            // the run's memory, so it reads what is placed there and places nothing.
+            const side = linkSide({ handlers, lost: detail=>console.error(
+                `log keeper: ${detail}`) });
+            link = side.open(openLink(data.link, side.handlers));
             // Said where the keeper's thread says things: the page's reads go unanswered.
             link.serve().catch(e=>console.error('log keeper: the page\'s link stopped:'
                 + ` ${String(e?.stack ?? e)}`));

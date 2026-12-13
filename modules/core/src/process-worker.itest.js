@@ -694,3 +694,40 @@ test('a program in a worker of its own that is stopped leaves the run its tables
         const cpu = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'cpu');
         assert.ok(cpu?.metrics.instructions > 0, 'what it ran is still read');
     });
+
+test('a program in a worker of its own whose tables run past what its link gathers is asked'
+    + ' them while it runs, and answers them whole', { timeout: 120000 }, async t=>{
+    // Cork with a game's wide diagnostics: its tables come to some 2 MB, past the 1 MiB its
+    // link to the run gathers a record in. Cellar refused the answer, and the throw ended the
+    // program with a fault of its own.
+    const engine = new URL('../../cork/src/index.js', import.meta.url).href;
+    const wideEngine = `data:text/javascript,${encodeURIComponent(`
+        import { createEngine as createCork } from '${engine}';
+        export * from '${engine}';
+        export function createEngine(env){
+            const runtime = createCork(env);
+            const own = runtime.diagnostics.bind(runtime);
+            runtime.diagnostics = ()=>({ ...own(), exitsWide: Array.from({ length: 50000 },
+                (_, i)=>({ target: '0x' + (0x401000 + i * 16).toString(16), count: i })) });
+            return runtime;
+        }`)}`;
+    // Sleep(3000); ExitProcess(7)
+    const program = buildExe({
+        imports: { 'KERNEL32.dll': ['Sleep', 'ExitProcess'] },
+        code: ({ iat })=>[0x68, ...u32(3000), 0xff, 0x15, ...u32(iat('Sleep')),
+            0x6a, 7, 0xff, 0x15, ...u32(iat('ExitProcess'))],
+    });
+    const app = await createApp({ executable: program, imagePath: 'C:\\wide.exe',
+        concurrency: 2, cork: { moduleUrl: wideEngine } });
+    t.after(()=>app.dispose());
+    const running = app.run({ timeoutMs: 90_000 });
+    let wide = 0;
+    for (let turn = 0; turn < 200 && wide === 0; turn++)
+    {
+        await new Promise(resolve=>setTimeout(resolve, 20));
+        const cpu = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'cpu');
+        wide = JSON.stringify(cpu ?? null).match(/"exitsWide":\[/g)?.length ?? 0;
+    }
+    assert.ok(wide > 0, 'its tables came whole while it ran');
+    assert.equal(await running, 7, 'and it ran to its end');
+});

@@ -30,6 +30,7 @@ import { openPageEnd } from './page-link.js';
 import { tellOpen } from '../system/link-tell.js';
 import { errorText } from '../system/error-text.js';
 import { openLink } from '@bottlify/cellar';
+import { linkSide } from '../system/run-link.js';
 
 /**
  * A file of the exit as the worker sent it, in the volume's pieces, with the
@@ -418,7 +419,8 @@ export async function createRemoteApp(wiring){
                 use(link);
             }
             keeperLink?.close();
-            const toKeeper = openLink(message.keeper.a, {});
+            const keeperSide = linkSide({ handlers: {}, lost: pageLoss('the log keeper\'s link') });
+            const toKeeper = keeperSide.open(openLink(message.keeper.a, keeperSide.handlers));
             toKeeper.serve().catch(pageLoss('the log keeper\'s link stopped'));
             keeperLink = toKeeper;
             keeperPageEnd = message.keeper.a;

@@ -82,3 +82,34 @@ test('a burst of events longer than the ring crosses whole, none refused; one af
     engine.event('after', 0);
     assert.equal(engine.figures().eventsLost, 0, 'what the close fails is not a loss');
 });
+
+test('an event and an answer longer than the page gathers a record in reach it whole, and the'
+    + ' run\'s memory they crossed in comes back', async()=>{
+    const run = await createMemory({ memory: { hot: 16 << 20 } });
+    /** @type {string[]} */
+    const said = [];
+    const memory = placePageLink(run);
+    // A report of a game runs past the 256 KiB the page gathers a record in.
+    const report = { tables: Array.from({ length: 20000 }, (_, i)=>({ name: `table ${i}` })) };
+    const engine = openEngineEnd(memory.a, { engine: { request: ()=>report } },
+        text=>said.push(text), run);
+    /** @type {any[]} */
+    const heard = [];
+    const page = openPageEnd(memory.b, (_name, payload)=>{
+        heard.push(payload);
+    }, text=>said.push(text));
+    const held = ()=>run.figures().places.small.used + run.figures().places.runBytes;
+    const before = held();
+    engine.event('report', report);
+    assert.deepEqual(await page.call('engine', 'request', ['report', []]), report,
+        'answered whole');
+    for (let turn = 0; turn < 500 && (heard.length < 1 || held() !== before); turn++)
+    {
+        await new Promise(resolve=>setTimeout(resolve, 1));
+    }
+    assert.deepEqual(heard, [report], 'told whole');
+    assert.equal(held(), before, 'every place given back, by the page through the engine');
+    assert.deepEqual(said, []);
+    engine.close();
+    page.close();
+});

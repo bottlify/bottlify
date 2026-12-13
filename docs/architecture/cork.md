@@ -276,8 +276,7 @@ reads, which do not test their page, are not made to test from then on.
     each trap and fault the slice raises over a link of their own (Cellar's `link`: a call of a
     few shared words for a slice and for a trap, a value call for a fault), the executor waiting
     in the middle of its instruction ([`executor-channel.js`](../../modules/core/src/layers/cpu/internal/executor-channel.js));
-    a report asks its translator's diagnostics on the same link, answered between its slices
-    as a place of the run's memory the report is laid in, not as a value the link must gather.
+    a report asks its translator's diagnostics on the same link, answered between its slices.
     Their translations are shared: made for the
     process's shared layout (`sharedLayout`), which addresses the state block and the tables from
     two bases each instance is given, their bytes are the same on each of them - how deep a

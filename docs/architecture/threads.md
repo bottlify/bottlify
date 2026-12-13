@@ -76,6 +76,17 @@ flowchart LR
   own. What crosses is the place, and each thread opens Cellar's words over it (`openWords`: its
   loads, stores, `add` and waits, one mechanism for every such word). A journal is the run's and its maker never gives it back: every
   process of a thread writes into the first one's, and its places go with the thread's hold on the run.
+- **Every Cellar link of the run** - page, log keeper, graphics thread, a process in a worker of
+  its own, an executor - is opened through one side of core's (`system/run-link.js`
+  `linkSide`). A value that may measure past 16 KiB (an upper bound of what the codec writes,
+  taken on the value as it goes: a report, a record of the store, a file read) crosses in a place
+  of the run's memory, named by its range, and the side that reads it gives the place back - the
+  page and the log keeper, which hold no part of the run's memory, through the side that laid
+  it; Cellar copies a value through its ring only up to the record the other side gathers (64 KiB
+  to 1 MiB here) and refuses a longer one at the sender. What a pump, a serve or an idle turn
+  meets sending a record Cellar gave up is said as a loss and the side goes on: a pump inside a
+  host call never becomes a fault of the program. The page and the keeper place nothing, so what
+  they send is bounded by the record the other side gathers.
 - **Page ⇄ engine.** As the run's memory is made, the engine places a Cellar link in it and hands
   the page its end, once (`host/page-link.js`). Every request but `start` and `run`, input,
   visibility, and what the engine tells the page (`frame` and the events it subscribed to) go on
@@ -112,9 +123,7 @@ flowchart LR
   Win32 or the kernel and every fault the slice reaches waits while the process's thread answers it
   with its own handlers, the executor's registers swapped into its state block for the answer
   (`executor.js`). A report's question to an executor - its translator's diagnostics - goes on
-  the same Cellar link and is answered between its runs of guest code, the report laid in a
-  place of the run's memory and named by it (a game's runs past any record the link gathers),
-  which the process reads and gives back; while no slice is out
+  the same Cellar link and is answered between its runs of guest code; while no slice is out
   the process pumps its side for the answer, woken by its bell. How the executors share
   translations and the store is in section 5. Each
   executor also counts its runs of guest code in those words, which the graphics recorder's write

@@ -23,8 +23,7 @@ import { BELL_WORDS, Bell, LINK_BYTES, STATE_WORDS, Said, Word, lookFor }
     from './executor-channel.js';
 import { openDoorbell, openWords } from '@bottlify/cellar';
 import { answerStoreAsks } from './store-relay.js';
-import { readPlaced } from '../../../system/placed-bytes.js';
-import { decodeValue } from '@bottlify/cellar/advanced';
+import { linkSide } from '../../../system/run-link.js';
 import { reaching } from './cork-host.js';
 import { toldFailure } from '../../../system/error-text.js';
 import { placeWords } from '../../../system/placed-words.js';
@@ -449,6 +448,45 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     // and how it ended; a trap's value, answered with what the answer did to it.
     /** @type {import('@bottlify/cellar').Link} */
     let link;
+    // Its values whose length no protocol bounds - a report, a record of the store - cross
+    // in places of the run's memory (`linkSide`).
+    const side = linkSide({ run, lost: detail=>account.lost(`executor ${index}: ${detail}`),
+        handlers: { executor: {
+            fault: (/** @type {any} */ record)=>answerAround(()=>(host.offerFault(record)
+                ? Said.CLAIMED : 0)),
+            // A held page this executor's thread found: waited out where the hold was made.
+            held: (/** @type {number} */ address)=>(host.offerHeldPage?.(address)
+                ? Said.CLAIMED : 0),
+            room: (/** @type {number} */ bytes)=>account.room?.(bytes) ?? false,
+            // Its frames' page file is the process's, a frame named by where it lies.
+            evict: (/** @type {string} */ name, /** @type {number} */ at,
+                /** @type {number} */ length)=>account.pageFile?.evict(name,
+                frameView(at, length)) ?? false,
+            restore: (/** @type {string} */ name, /** @type {number} */ at,
+                /** @type {number} */ length)=>account.pageFile?.restore(name,
+                frameView(at, length)) ?? false,
+            drop: (/** @type {string} */ name)=>{
+                account.pageFile?.drop(name);
+            },
+            // A cold body an image of the process is read from, brought back here.
+            warm: (/** @type {string} */ space, /** @type {string} */ key)=>
+                account.warm?.(space, key) === true,
+            lost: (/** @type {string} */ detail)=>{
+                account.lost(detail);
+            },
+            refused: (/** @type {any} */ refusal)=>{
+                account.refused(refusal);
+            },
+            ended: (/** @type {any} */ record)=>{
+                endFault = record;
+            },
+            // Why it failed, said just before it closes its side.
+            failed: (/** @type {string} */ message)=>{
+                failed ??= message;
+                lose(message, false);
+            },
+            built: ()=>built.settle(),
+        }, store: storeAsks.handlers } });
     try
     {
         ({ link } = await run.attach(worker.raw, {
@@ -460,47 +498,13 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                 config: { ...config, run: undefined, executor: index,
                     ...host.slotAt?.() >= 0 ? { slotAt: host.slotAt() } : {} } },
             link: { capacity: LINK_BYTES, words: 2, bellA: bell.memory },
-            handlers: { executor: {
-                fault: (/** @type {any} */ record)=>answerAround(()=>(host.offerFault(record)
-                    ? Said.CLAIMED : 0)),
-                // A held page this executor's thread found: waited out where the hold was made.
-                held: (/** @type {number} */ address)=>(host.offerHeldPage?.(address)
-                    ? Said.CLAIMED : 0),
-                room: (/** @type {number} */ bytes)=>account.room?.(bytes) ?? false,
-                // Its frames' page file is the process's, a frame named by where it lies.
-                evict: (/** @type {string} */ name, /** @type {number} */ at,
-                    /** @type {number} */ length)=>account.pageFile?.evict(name,
-                    frameView(at, length)) ?? false,
-                restore: (/** @type {string} */ name, /** @type {number} */ at,
-                    /** @type {number} */ length)=>account.pageFile?.restore(name,
-                    frameView(at, length)) ?? false,
-                drop: (/** @type {string} */ name)=>{
-                    account.pageFile?.drop(name);
-                },
-                // A cold body an image of the process is read from, brought back here.
-                warm: (/** @type {string} */ space, /** @type {string} */ key)=>
-                    account.warm?.(space, key) === true,
-                lost: (/** @type {string} */ detail)=>{
-                    account.lost(detail);
-                },
-                refused: (/** @type {any} */ refusal)=>{
-                    account.refused(refusal);
-                },
-                ended: (/** @type {any} */ record)=>{
-                    endFault = record;
-                },
-                // Why it failed, said just before it closes its side.
-                failed: (/** @type {string} */ message)=>{
-                    failed ??= message;
-                    lose(message, false);
-                },
-                built: ()=>built.settle(),
-            }, store: storeAsks.handlers },
+            handlers: side.handlers,
             calls: { words: (request, reply)=>{
                 trapped = request[0] >>> 0;
                 reply[0] = answerAround(raiseTrapped);
             }, onTellFailure: (e, target, method)=>account.lost(`executor ${index}: `
                 + toldFailure(e, target, method)) } }));
+        link = side.open(link);
     }
     catch (e){
         // What failed to start holds the process's memory: let it go.
@@ -699,9 +703,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
          * @returns {Promise<Record<string, any> | null>}
          */
         async diagnostics(){
-            // Laid in a place of the run's memory by the worker, read and given back here.
-            const asked = link.call('worker', 'diagnostics', []).then((/** @type {any} */ placed)=>
-                (placed === null ? null : readPlaced(run, placed, decodeValue)));
+            const asked = link.call('worker', 'diagnostics', []);
             const quit = { asleep: false, ended: false };
             let settled = false;
             const done = ()=>{

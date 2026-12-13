@@ -11,6 +11,7 @@ import { STEAM_PATH, announceSteamClient } from '../layers/win32/steamclient/fun
 import { CACHE_CALLS } from './run-cache.js';
 import { toldFailure } from '../system/error-text.js';
 import { tellOpen } from '../system/link-tell.js';
+import { linkSide } from '../system/run-link.js';
 import { comHandlers } from '../com-link.js';
 import { pipeHandlers } from '../system-pipes.js';
 import { dropUnclaimed } from '../layers/win32/kernel32/pipes.js';
@@ -364,6 +365,10 @@ export function processesBeside(deps){
                 },
             },
         };
+        // Its values whose length no protocol bounds - a report, a record of the store, a
+        // value read - cross in places of the run's memory (`linkSide`).
+        const side = linkSide({ handlers, run: options.run, lost: detail=>events.emit('loss',
+            { api: 'process', detail: `process ${request.id}: ${detail}` }) });
         /** Its link served until it closes, once attached. @type {Promise<void> | null} */
         let answering = null;
         /**
@@ -510,7 +515,8 @@ export function processesBeside(deps){
             held.holder = claimHolder();
             // Attached by the run's memory, the process's start its `extra`: the worker
             // joins it, opens the memory and its side of the link, and runs.
-            ({ link } = await options.run.attach(worker.raw, { link: CACHE_CALLS, handlers,
+            ({ link } = await options.run.attach(worker.raw, { link: CACHE_CALLS,
+                handlers: side.handlers,
                 calls: { words: cacheAcross?.words, onTellFailure: (/** @type {unknown} */ e,
                     /** @type {string} */ target, /** @type {string} */ method)=>events.emit(
                     'loss', { api: 'process',
@@ -559,14 +565,17 @@ export function processesBeside(deps){
                             .filter(([, value])=>typeof value !== 'function')) : undefined,
                         // The translator's store is the run's, asked across the
                         // link; the doorbell is this thread's.
-                        cork: { config: { ...options.cork?.config, ...lentConfig,
-                            store: translationStore ? 'run' : null, doorbell: undefined } },
+                        // The run's translator, by the URL the run loads it from.
+                        cork: { moduleUrl: options.cork?.moduleUrl,
+                            config: { ...options.cork?.config, ...lentConfig,
+                                store: translationStore ? 'run' : null, doorbell: undefined } },
                     },
                     run: {
                         maxTurns: runOptionsNow()?.maxTurns,
                         timeoutMs: runOptionsNow()?.timeoutMs,
                     },
                 } }));
+            link = side.open(link);
             held.attached = true;
             answering = link.serve();
             // Sent: its image lies in its worker's memory from here, and the

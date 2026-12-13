@@ -14,6 +14,7 @@
 
 import { LinkClosed, createLinkMemory, linkBytes, openLink } from '@bottlify/cellar';
 import { errorText, toldFailure } from '../system/error-text.js';
+import { linkSide } from '../system/run-link.js';
 
 /** Each way's ring: events are a few hundred bytes, a frame's a few dozen. */
 const PAGE_LINK_BYTES = 256 << 10;
@@ -136,18 +137,19 @@ export const linkable = (value, depth = 0)=>{
 };
 
 /**
- * The engine's end: `event` tells the page, never waiting for it; `handlers`
- * answer the page's `engine.request`, `input` and `visibility`. An event the
- * link refuses is lost, counted (`figures`) and said once (`said`); one
- * refused because the link closed is not: its run is over.
- *
- * @param {import('@bottlify/cellar').LinkEnd} end
+ * The engine's end: `event` tells the page, never waiting for it; `handlers` answer the
+ * page's `engine.request`, `input` and `visibility`. An event the link refuses is lost,
+ * counted (`figures`) and said once (`said`); one refused because the link closed is not:
+ * its run is over. A long value goes in a place of `run`, this thread's part of the run's
+ * memory (`linkSide`).
+ * @param {import('@bottlify/cellar').LinkEnd} end @param {(text: string) => void} [said]
  * @param {Record<string, Record<string, (...args: any[]) => unknown>>} handlers
- * @param {(text: string) => void} [said]
+ * @param {import('../system/run-link.js').PlacingRun | null} [run]
  */
-export function openEngineEnd(end, handlers, said = ()=>{}){
-    const link = openLink(end, handlers, { onTellFailure: (e, target, method)=>
-        said(toldFailure(e, target, method)) });
+export function openEngineEnd(end, handlers, said = ()=>{}, run = null){
+    const side = linkSide({ handlers, run, lost: said });
+    const link = side.open(openLink(end, side.handlers, { onTellFailure: (e, target, method)=>
+        said(toldFailure(e, target, method)) }));
     link.serve().catch(e=>said(`the page's link stopped: ${errorText(e)}`));
     const figures = { eventsLost: 0, lastLost: '' };
     /** @param {string} name @param {unknown} e */
@@ -189,8 +191,11 @@ export function openEngineEnd(end, handlers, said = ()=>{}){
  * @param {(text: string) => void} [said]
  */
 export function openPageEnd(end, event, said = console.error){
-    const link = openLink(end, { page: { event } }, { onTellFailure: (e, target, method)=>
-        said(toldFailure(e, target, method)) });
+    // The page holds no part of the run's memory: it reads what the engine placed, and
+    // gives it back through the engine.
+    const side = linkSide({ handlers: { page: { event } }, lost: said });
+    const link = side.open(openLink(end, side.handlers, { onTellFailure: (e, target, method)=>
+        said(toldFailure(e, target, method)) }));
     link.serve().catch(e=>said(`the engine's link stopped: ${errorText(e)}`));
     return link;
 }

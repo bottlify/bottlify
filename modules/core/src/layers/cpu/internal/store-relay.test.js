@@ -9,7 +9,9 @@ import assert from 'node:assert/strict';
 import { KEPT_OPTIONS, KEPT_SPACE, STORE_SPACE, answerStoreAsks, storeClient }
     from './store-relay.js';
 import { testCache } from '../../cache/testing.fixture.js';
-import { createLinkMemory, openLink } from '@bottlify/cellar';
+import { createLinkMemory, createMemory, linkBytes, openLink } from '@bottlify/cellar';
+import { LINK_BYTES } from './executor-channel.js';
+import { linkSide } from '../../../system/run-link.js';
 
 /** The links opened here, closed once the tests end: a link served keeps node alive. */
 const links = /** @type {import('@bottlify/cellar').Link[]} */ ([]);
@@ -273,3 +275,72 @@ test('a record asked to be read in place of a relay with no cache to lay it in i
     assert.equal(said.length, 1);
     assert.match(said[0], /could not read m\/1/);
 });
+
+/** The run's memory an executor's link lies in, as the run's attach places it. */
+const inRun = await createMemory({ memory: { hot: 64 << 20 } });
+
+/**
+ * The executor's store over a link of the executor's shape in the run's memory, both sides
+ * opened as the executor and its process open theirs (`linkSide`) and served on this thread.
+ *
+ * @param {Omit<Parameters<typeof answerStoreAsks>[0], 'run'>} options
+ */
+function linkedInRun(options){
+    const shape = { capacity: LINK_BYTES, words: 2 };
+    const memory = createLinkMemory({ ...shape, memory: inRun.memory,
+        at: inRun.place(linkBytes(shape)) });
+    const lost = (/** @type {string} */ detail)=>assert.fail(detail);
+    const processSide = linkSide({ handlers: { store: answerStoreAsks(options).handlers }, lost,
+        run: inRun });
+    const executorSide = linkSide({ handlers: {}, lost, run: inRun });
+    const process = processSide.open(openLink(memory.a, processSide.handlers));
+    const executor = executorSide.open(openLink(memory.b, executorSide.handlers));
+    links.push(process, executor);
+    process.serve().catch(()=>{});
+    executor.serve().catch(()=>{});
+    return storeClient({ call: (method, args)=>executor.call('store', method, args),
+        tell: (method, args)=>executor.tell('store', method, args) });
+}
+
+// A translated module, a relink's above all, is often longer than the 64 KiB the executor's
+// link gathers a record in, and longer than its stash (256 KiB) it never fits: Cellar refused
+// it at the sender.
+for (const length of [300 << 10, 3 << 20])
+{
+    test(`a record of ${length} bytes crosses the executor's link whole both ways: asked,`
+        + ' put, added to and kept', async()=>{
+        const record = new Uint8Array(length).map((_, i)=>(i * 31) ^ (i >>> 8));
+        /** @type {[string, string, number][]} */
+        const reached = [];
+        const client = linkedInRun({ failed: detail=>assert.fail(detail),
+            kept: entries=>entries.forEach(({ name, bytes })=>reached.push(['keep', name,
+                bytes.length])),
+            store: {
+                get: async key=>(key === 'r/1' ? record.slice() : null),
+                put: async(key, bytes)=>{
+                    reached.push(['put', key, bytes.length]);
+                    assert.deepEqual(bytes, record, 'put whole');
+                },
+                append: async(key, bytes)=>{
+                    reached.push(['append', key, bytes.length]);
+                },
+            } });
+        const { small, runBytes } = inRun.figures().places;
+        const got = await client.store.get('r/1');
+        assert.ok(got !== null, 'asked: not a miss');
+        assert.deepEqual(got, record, 'asked: whole');
+        client.join({ shared: /** @type {any} */ ((await testCache()).keeper).shared });
+        client.store.put('r/2', record);
+        client.store.append?.('blocks', record);
+        client.kept()?.space.put('f1', record);
+        for (let turn = 0; turn < 200 && reached.length < 3; turn++)
+        {
+            await new Promise(resolve=>setTimeout(resolve, 1));
+        }
+        assert.deepEqual(reached, [['put', 'r/2', length], ['append', 'blocks', length],
+            ['keep', 'f1', length]]);
+        const now = inRun.figures().places;
+        assert.equal(now.small.used + now.runBytes, small.used + runBytes,
+            'every place given back');
+    });
+}

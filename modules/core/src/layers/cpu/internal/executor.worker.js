@@ -22,7 +22,7 @@ import { joinedSpace } from '../../cache/module.js';
 import { createCorkHost } from './cork-host.js';
 import { startGcNudge } from './gc-nudge.js';
 import { storeClient } from './store-relay.js';
-import { placeValue } from '../../../system/placed-bytes.js';
+import { linkSide } from '../../../system/run-link.js';
 import { ANSWER_BOUNDS_US, Bell, Said, Word, lookFor } from './executor-channel.js';
 import { joined, openWords } from '@bottlify/cellar';
 import { UNBROKEN_STEP, UNBROKEN_STEPS, unbrokenTable } from './unbroken.js';
@@ -105,7 +105,6 @@ const portTranslator = port=>({
         port.close();
     },
 });
-/** @typedef {import('../../../system/placed-bytes.js').PlacingRun} PlacingRun */
 /** Its side of the link, whose diagnostics say its sends and sleeps, once started. @type {any} */
 let waits = null;
 
@@ -143,26 +142,28 @@ let inGuest = false;
  */
 const reportsAsked = [];
 
-/** The run's memory as this worker joined it, once it did. @type {PlacingRun | null} */
-let placing = null;
+/** What its translator did and where its time went, for the process's account. */
+const report = ()=>(running === null ? null : { ...running.cork().diagnostics(),
+    spent: { ...spent, wallMs: performance.now() - spent.startedAt,
+        waits: waits?.figures() ?? null },
+    storeRecords: { ...storeRelay?.counts } });
 
 /**
- * What its translator did and where its time went, for the process's account: encoded
- * and laid in a place of the run's memory, which the process reads and gives back. A
- * game's runs to hundreds of KB, past any record the link gathers.
+ * Its side of the link to the process (`linkSide`): what the process asks of this worker
+ * beside its slices, a report of a game's translator running to hundreds of KB.
  */
-const report = ()=>(running === null || placing === null ? null : placeValue(placing,
-    { ...running.cork().diagnostics(),
-        spent: { ...spent, wallMs: performance.now() - spent.startedAt,
-            waits: waits?.figures() ?? null },
-        storeRecords: { ...storeRelay?.counts } }));
-
-/** What the process asks of this worker on its link, beside its slices. */
-const handlers = { worker: {
+const side = linkSide({ handlers: { worker: {
     diagnostics: ()=>(inGuest ? new Promise(resolve=>{
         reportsAsked.push(resolve);
     }) : report()),
-} };
+} }, lost: detail=>{
+    if (opened !== null)
+    {
+        tellOpen(opened, 'executor', 'lost', [detail]);
+    }
+} });
+/** That side, once the process attached this worker. @type {import('@bottlify/cellar').Link | null} */
+let opened = null;
 
 /**
  * The executor's side of its link, opened as the process attached it: its waits look
@@ -179,8 +180,8 @@ const calls = { look: ()=>0, interrupt: ()=>{} };
 async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbroken, store,
     cache }, here)
 {
-    const link = here.parent;
-    placing = here;
+    const link = side.open(here.parent, here);
+    opened = link;
     storeRelay = storeClient({ call: (method, args)=>link.call('store', method, args),
         tell: (method, args)=>link.tell('store', method, args) });
     storeRelay.join(cache);
@@ -453,12 +454,12 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
 /** @param {(handler: (data: any) => void) => void} listen */
 function bind(listen){
     // Before its own listener: the process's attach is the first message (Cellar's `joined`).
-    joined({ handlers,
+    joined({ handlers: side.handlers,
         calls: { spinMs: ()=>calls.look(), afterSend: ()=>calls.interrupt() } }).then(
         here=>serve(here.extra, here).catch(e=>{
             // Said on the link ahead of its close: the process reads why as it
             // finds the link closed.
-            tellOpen(here.parent, 'executor', 'failed', [errorText(e)]);
+            tellOpen(opened ?? here.parent, 'executor', 'failed', [errorText(e)]);
             here.parent.close();
         }),
         e=>{
