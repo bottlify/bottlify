@@ -298,6 +298,8 @@ export function serveGraphics(scope, deps){
         snapped: (id, shot)=>{
             scope.postMessage({ type: 'snapped', id, ...shot }, [shot.data.buffer]);
         },
+        /** The figures of each OpenGL renderer played here (`app.debug.devices`). @type {Set<() => any>} */
+        devices: new Set(),
         /** @param {string[]} lines @param {number} frame */
         written: (lines, frame)=>{
             const dumped = { type: 'dumped', lines, frame };
@@ -1313,6 +1315,12 @@ export function serveGraphics(scope, deps){
                     }).then(result=>scope.postMessage({ type: 'picked', result }),
                         (/** @type {any} */ e)=>scope.postMessage({ type: 'picked',
                             error: String(e?.message ?? e) }));
+                }
+                if (data.devices === true)
+                {
+                    // Plain figures only: what a renderer says is cloned through JSON.
+                    scope.postMessage({ type: 'devices', devices: [...liveDump.devices]
+                        .map(figures=>JSON.parse(JSON.stringify(figures()))) });
                 }
                 if ('freeze' in data)
                 {

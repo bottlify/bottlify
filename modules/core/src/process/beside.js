@@ -524,6 +524,9 @@ export function processesBeside(deps){
                 transfer: [...graphics ? [graphics.port1] : [], ...display ? [display.port2] : []],
                 extra: {
                     graphics: graphics?.port1 ?? null, display: display?.port2 ?? null,
+                    // The run's diagnostic knobs of its devices, data only: the device
+                    // itself stays with the run.
+                    knobs: portable(options.device) ?? null,
                     memories: handed ? [handed] : [],
                     volume: { revisions: system.volume.revisions ?? null,
                         sharing: system.volume.sharingMemory ?? null },

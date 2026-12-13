@@ -107,6 +107,24 @@ export function liveDumpOf(worker, control){
             });
         },
         /**
+         * The figures of every OpenGL renderer the graphics worker plays, its frames
+         * written down (`dumpEvery`) among them; an empty list without a worker.
+         *
+         * @returns {Promise<any[]>}
+         */
+        devices: ()=>(worker ? new Promise(resolve=>{
+            /** @param {{ data: any }} event */
+            const take = event=>{
+                if (event.data?.type === 'devices')
+                {
+                    worker.removeEventListener('message', take);
+                    resolve(event.data.devices ?? []);
+                }
+            };
+            worker.addEventListener('message', take);
+            worker.postMessage({ type: 'debug', devices: true });
+        }) : Promise.resolve([])),
+        /**
          * A texture as the GPU holds it at the end of the next frame -- `t4414`
          * as a frame dump names it, its top level, in its GPU format -- for
          * `snapped` to hand over: what an intermediate target or a shadow

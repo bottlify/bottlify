@@ -173,7 +173,8 @@ export const plainOf = (read, failed = ()=>null)=>{
  *     graphics?: MessagePort | null,
  *     display?: MessagePort | null, options: any, run?: any,
  *     windowCells?: Int32Array | null, memories?: any[],
- *     records?: string | null, cache: import('../layers/cache/module.js').Joined }} start
+ *     records?: string | null, cache: import('../layers/cache/module.js').Joined,
+ *     knobs?: Record<string, any> | null }} start
  * @param {import('@bottlify/cellar').MemoryHandle & { parent: import('@bottlify/cellar').Link }}
  *     here  the run's memory as this worker joined it, and its side of the link
  * @param {Record<string, Record<string, (...args: any[]) => any>>} handlers  what that side
@@ -189,7 +190,7 @@ export const plainOf = (read, failed = ()=>null)=>{
  */
 export async function serveProcess(start, here, handlers, link){
     const { volume, graphics, display, options, run, windowCells = null,
-        memories = [], cache, records = null } = start;
+        memories = [], cache, records = null, knobs = null } = start;
     /** @type {any} */
     let app = null;
     /**
@@ -360,6 +361,7 @@ export async function serveProcess(start, here, handlers, link){
                 handle=>ask('inherited', 'position', [handle]),
                 (handle, at)=>ask('inherited', 'setPosition', [handle, at])),
             graphics: { ...options.graphics, worker: graphics ? portEnd(graphics) : undefined,
+                knobs,
                 display: display ? sendFrames(display, frames?.space.hold ?? null,
                     detail=>tell('events', 'emit', ['loss', { api: 'graphics', detail }]))
                     : undefined },

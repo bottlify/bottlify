@@ -2334,7 +2334,8 @@ export function createHarness(canvas, how = {}){
                                         .pixels)),
                             }))),
                 }
-                : null,
+                // An OpenGL device played in the graphics worker answers there.
+                : graphicsWorker?.worker ? (await app.debug.devices())[0] ?? null : null,
             presenter: graphics.presenter ?? null,
             // How the textures travelled: a staged upload is a block-compressed
             // one or a render-target-ordered one on the Direct3D path, so this

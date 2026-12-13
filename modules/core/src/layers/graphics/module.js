@@ -562,6 +562,12 @@ export function createGraphicsModule(){
              */
             const drawing = config?.draw !== false;
             const device = drawing ? config?.device ?? null : null;
+            /**
+             * The run's diagnostic knobs (`dumpDraws`, `dumpEvery`, `maxDraws`, ...): on the
+             * device handle, or, in a process in a worker of its own, which has none, as
+             * the run handed them (`config.knobs`).
+             */
+            const knobs = drawing ? device ?? config?.knobs ?? null : null;
 
             // Data, not code: whether a title's kept-block-compressed art travels as
             // BC blocks is a configuration decision, not something the adapter's
@@ -893,15 +899,15 @@ export function createGraphicsModule(){
                     // layer exactly as the assembling caller wrote it, and a
                     // per-draw account of a frame is a thing only that caller can
                     // decide it wants: it costs a transform of every vertex.
-                    dumpDraws: device?.dumpDraws === true,
-                    dumpEvery: device?.dumpEvery,
-                    maxDraws: device?.maxDraws,
+                    dumpDraws: knobs?.dumpDraws === true,
+                    dumpEvery: knobs?.dumpEvery,
+                    maxDraws: knobs?.maxDraws,
                     divergence: config?.divergence,
-                    skipTexture: device?.skipTexture,
-                    probeTexture: device?.probeTexture,
-                    fog: device?.fog,
-                    mips: device?.mips,
-                    nanProbe: device?.nanProbe,
+                    skipTexture: knobs?.skipTexture,
+                    probeTexture: knobs?.probeTexture,
+                    fog: knobs?.fog,
+                    mips: knobs?.mips,
+                    nanProbe: knobs?.nanProbe,
                     driverRules: config?.driverRules,
                     ...profileBehaviour(device?.adapter),
                     verifyDynamic: config?.verifyDynamic,
@@ -946,15 +952,15 @@ export function createGraphicsModule(){
                     free: config?.free,
                     // The same per-draw account and the same knobs Direct3D 8
                     // takes, for the same reason.
-                    dumpDraws: device?.dumpDraws === true,
-                    dumpEvery: device?.dumpEvery,
-                    maxDraws: device?.maxDraws,
+                    dumpDraws: knobs?.dumpDraws === true,
+                    dumpEvery: knobs?.dumpEvery,
+                    maxDraws: knobs?.maxDraws,
                     divergence: config?.divergence,
-                    skipTexture: device?.skipTexture,
-                    probeTexture: device?.probeTexture,
-                    fog: device?.fog,
-                    mips: device?.mips,
-                    nanProbe: device?.nanProbe,
+                    skipTexture: knobs?.skipTexture,
+                    probeTexture: knobs?.probeTexture,
+                    fog: knobs?.fog,
+                    mips: knobs?.mips,
+                    nanProbe: knobs?.nanProbe,
                     driverRules: config?.driverRules,
                     ...profileBehaviour(device?.adapter),
                     verifyDynamic: config?.verifyDynamic,
@@ -1003,12 +1009,12 @@ export function createGraphicsModule(){
                     // The same per-draw account the Direct3D 8 device takes, on
                     // the device handle for the same reason: only the assembling
                     // caller decides it wants one.
-                    dumpDraws: device?.dumpDraws === true,
-                    dumpEvery: device?.dumpEvery,
-                    maxDraws: device?.maxDraws,
-                    skipTexture: device?.skipTexture,
-                    probeTexture: device?.probeTexture,
-                    keepImages: device?.keepImages,
+                    dumpDraws: knobs?.dumpDraws === true,
+                    dumpEvery: knobs?.dumpEvery,
+                    maxDraws: knobs?.maxDraws,
+                    skipTexture: knobs?.skipTexture,
+                    probeTexture: knobs?.probeTexture,
+                    keepImages: knobs?.keepImages,
                     // Which window a DC belongs to is GDI's knowledge, and the
                     // pixel format belongs to the window: without this every DC
                     // would be a drawable of its own and a format set on one
@@ -1587,11 +1593,11 @@ export function createGraphicsModule(){
                         ? (/** @type {any} */ descriptor)=>device.device.createSampler(descriptor)
                         : undefined,
                     // The same per-draw account Direct3D 8 and 9 take.
-                    dumpDraws: device?.dumpDraws === true,
-                    dumpEvery: device?.dumpEvery,
-                    maxDraws: device?.maxDraws,
-                    skipTexture: device?.skipTexture,
-                    probeTexture: device?.probeTexture,
+                    dumpDraws: knobs?.dumpDraws === true,
+                    dumpEvery: knobs?.dumpEvery,
+                    maxDraws: knobs?.maxDraws,
+                    skipTexture: knobs?.skipTexture,
+                    probeTexture: knobs?.probeTexture,
                     driverRules: config?.driverRules,
                     presenter: state.shown,
                     scratches,

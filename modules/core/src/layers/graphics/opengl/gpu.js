@@ -258,7 +258,7 @@ const ASTC_FORMATS = Object.freeze({
  * @property {number} [maxDraws]    stop a frame after this many draws
  * @property {string | null} [skipTexture]  drop draws sampling these ids
  * @property {{ dumpFrames: number, skipTexture?: string, snapshot?: string,
- *     written?: (lines: string[], frame: number) => void,
+ *     written?: (lines: string[], frame: number) => void, devices?: Set<() => any>,
  *     snapped?: (id: string, shot: { width: number, height: number, data: Uint8Array,
  *         format: string, info?: string }) => void } | null} [liveDump]
  *           the graphics worker's switches a running program's page sets
@@ -6001,7 +6001,7 @@ export function createGpuRenderer(services){
         diverge: (detail, severity)=>(severity === 'loss' ? lose(detail) : diverge(detail)),
     });
 
-    return {
+    const renderer = {
         /**
          * A compute dispatch of the current program (4.3 chapter 19),
          * recorded in its turn among the context's draws.
@@ -6574,9 +6574,14 @@ export function createGpuRenderer(services){
             // frame's draws land on its lines as the replay resolves them.
             lastDump,
             // The same, every `dumpEvery`-th frame.
+            dumpEvery,
             ...(dumpEvery > 0
                 ? { dumps: dumps.map(({ frame, lines })=>({ frame, lines: lines.slice() })) }
                 : {}),
         }),
     };
+    // Where this renderer is played in the graphics worker, its figures are asked there
+    // (`app.debug.devices`): the recorded side's answer may not cross at a run's end.
+    liveDump?.devices?.add(renderer.diagnostics);
+    return renderer;
 }
