@@ -32,6 +32,10 @@
  *                                    there, let go of at its showing; `at` -1 under
  *                                    'count', every frame presented, with no picture
  *   format(name)                     the format of the frames told after it
+ *   unshown(message)                 a frame read back found no room in the run's cache
+ *   lost(reason, message, recent)    the GPU device went away, with the last things it made
+ *   refused(message, seen)           the GPU refused a command buffer, said the first
+ *                                    time and every 256th
  *
  * Messages to the worker:
  *   { type: 'open', frames, capture } `frames` 'bitmap' sends each presented
@@ -88,8 +92,8 @@
  *                                    they took to come and the frames the shared word
  *                                    let go before them (`early`). A frame read back
  *                                    goes on the link with the same numbers
- *   { type: 'unshown', message }     a frame read back found no room in the run's cache
- *   { type: 'lost', reason }
+ *   { type: 'lost', reason, message, recent }, { type: 'refused', message, seen }
+ *                                    on a client's port, as on the link
  *   { type: 'captured', bytes, counts }  the capture, ended, as `{ type: 'debug',
  *                                    captured: true }` asked; `bytes` null without one
  *
@@ -390,14 +394,31 @@ export function serveGraphics(scope, deps){
             back: { count: back.count, ms: Math.round(back.ms * 100) / 100,
                 maxMs: Math.round(back.maxMs * 100) / 100, early: back.early } };
     };
+    /**
+     * Tells the showing thread `method` on the link: nothing where no run joined this thread,
+     * and nothing past the run's end, which closed the link.
+     *
+     * @param {string} method @param {any[]} args
+     */
+    const tellDisplay = (method, args)=>{
+        try
+        {
+            display?.tell('display', method, args);
+        }
+        catch (e){
+            if (!(e instanceof LinkClosed))
+            {
+                throw e;
+            }
+        }
+    };
     /** The arguments of a frame told (`GRAPHICS_LINK`), filled anew for each. */
     const toldFrame = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     /** The format told last: a frame of another tells its own first. */
     let toldFormat = '';
     /**
      * Tells the showing thread a frame on the link: its bytes at `at` of the run's memory,
-     * or, at -1 and with no slot, one counted only. Nothing where no run joined this thread,
-     * and nothing past the run's end, which closed the link.
+     * or, at -1 and with no slot, one counted only.
      *
      * @param {number} frameIndex @param {number | undefined} source @param {number} at
      * @param {number} bytesPerRow @param {Slot | null} surface @param {number} serial
@@ -407,36 +428,27 @@ export function serveGraphics(scope, deps){
         {
             return;
         }
-        try
+        if (surface !== null && surface.format !== toldFormat)
         {
-            if (surface !== null && surface.format !== toldFormat)
-            {
-                display.tell('display', 'format', [surface.format]);
-                toldFormat = surface.format;
-            }
-            const sentAt = surface === null ? 0 : sharedNow();
-            toldFrame[0] = frameIndex;
-            toldFrame[1] = source ?? -1;
-            toldFrame[2] = at;
-            toldFrame[3] = bytesPerRow;
-            toldFrame[4] = surface?.width ?? 0;
-            toldFrame[5] = surface?.height ?? 0;
-            toldFrame[6] = dropped;
-            toldFrame[7] = serial;
-            toldFrame[8] = sentAt;
-            toldFrame[9] = surface === null ? 0 : Math.max(0, sentAt - surface.presentedAt);
-            toldFrame[10] = back.count;
-            toldFrame[11] = Math.round(back.ms * 100) / 100;
-            toldFrame[12] = Math.round(back.maxMs * 100) / 100;
-            toldFrame[13] = back.early;
-            display.tell('display', 'frame', toldFrame);
+            tellDisplay('format', [surface.format]);
+            toldFormat = surface.format;
         }
-        catch (e){
-            if (!(e instanceof LinkClosed))
-            {
-                throw e;
-            }
-        }
+        const sentAt = surface === null ? 0 : sharedNow();
+        toldFrame[0] = frameIndex;
+        toldFrame[1] = source ?? -1;
+        toldFrame[2] = at;
+        toldFrame[3] = bytesPerRow;
+        toldFrame[4] = surface?.width ?? 0;
+        toldFrame[5] = surface?.height ?? 0;
+        toldFrame[6] = dropped;
+        toldFrame[7] = serial;
+        toldFrame[8] = sentAt;
+        toldFrame[9] = surface === null ? 0 : Math.max(0, sentAt - surface.presentedAt);
+        toldFrame[10] = back.count;
+        toldFrame[11] = Math.round(back.ms * 100) / 100;
+        toldFrame[12] = Math.round(back.maxMs * 100) / 100;
+        toldFrame[13] = back.early;
+        tellDisplay('frame', toldFrame);
     };
     /** Whether the frame sent last has been shown. */
     const shownAlready = ()=>shownBy !== null && ((shownBy.serial() - sent) | 0) >= 0;
@@ -621,8 +633,8 @@ export function serveGraphics(scope, deps){
                 sending = false;
                 if (unshown++ === 0)
                 {
-                    scope.postMessage({ type: 'unshown', message: `a frame of ${bytesPerRow
-                        * height} bytes found no room in the run's cache, and is not shown` });
+                    tellDisplay('unshown', [`a frame of ${bytesPerRow * height} bytes found no`
+                        + ' room in the run\'s cache, and is not shown']);
                 }
                 return;
             }
@@ -691,7 +703,7 @@ export function serveGraphics(scope, deps){
             losers.clear();
             lostWith = { type: 'lost', reason: info?.reason ?? 'unknown',
                 message: String(info?.message ?? ''), recent: ledger?.recent() ?? [] };
-            scope.postMessage(lostWith);
+            tellDisplay('lost', [lostWith.reason, lostWith.message, lostWith.recent]);
             for (const client of clients)
             {
                 client.postMessage(lostWith);
@@ -714,8 +726,8 @@ export function serveGraphics(scope, deps){
             {
                 return;
             }
+            tellDisplay('refused', [message, seen]);
             const refused = { type: 'refused', message, seen };
-            scope.postMessage(refused);
             for (const client of clients)
             {
                 client.postMessage(refused);
@@ -1162,6 +1174,11 @@ export function serveGraphics(scope, deps){
         display = here.parent ?? null;
         display?.serve().catch(e=>console.error(`graphics worker: the run's link stopped: ${
             errorText(e)}`));
+        // A GPU lost before the run joined is told as it does.
+        if (lostWith)
+        {
+            tellDisplay('lost', [lostWith.reason, lostWith.message, lostWith.recent]);
+        }
     }, ()=>{});
 
     scope.onmessage = ({ data })=>{

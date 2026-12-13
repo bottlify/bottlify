@@ -332,6 +332,36 @@ test('on the run\'s link a frame read back comes as its place in the run\'s memo
     }
 });
 
+test('on the run\'s link the worker\'s GPU lost, a frame refused and one unshown are each a loss'
+    + ' here', ()=>{
+    const worker = fakeWorker();
+    const linked = linkedWorker();
+    /** @type {any[][]} */
+    const said = [];
+    let lost = 0;
+    const end = connectIn({ worker, link: linked.link, device: fakeDevice(), presentTo: ()=>{},
+        divergence: (...seen)=>said.push(seen), lost: ()=>lost++ });
+    try
+    {
+        linked.worker.tell('display', 'unshown', ['a frame of 64 bytes found no room']);
+        linked.worker.tell('display', 'refused', ['Invalid CommandBuffer', 256]);
+        linked.worker.tell('display', 'lost', ['unknown', 'the adapter went away', ['buffer 1']]);
+        linked.link.link.pump();
+        assert.deepEqual(said, [
+            ['graphics', 'a frame of 64 bytes found no room', 'loss'],
+            ['graphics', 'the GPU refused a frame: Invalid CommandBuffer (x256)', 'loss'],
+            ['graphics', 'the GPU device was lost (unknown): the adapter went away; last made:'
+                + ' buffer 1', 'loss'],
+        ]);
+        assert.equal(lost, 1);
+    }
+    finally
+    {
+        end.dispose();
+        linked.worker.close();
+    }
+});
+
 test('two processes on one graphics worker show its frame once, and say so once', ()=>{
     const worker = fakeWorker();
     /** @type {string[]} */

@@ -462,7 +462,21 @@ function join(worker, connection, run, link){
         };
         if (link)
         {
-            link.handlers.display = toldFrames(run, frame);
+            link.handlers.display = {
+                ...toldFrames(run, frame),
+                /** @param {string} reason @param {string} message @param {string[]} recent */
+                lost: (reason, message, recent)=>{
+                    for (const each of [...connections])
+                    {
+                        each.lost(reason, message, recent);
+                    }
+                },
+                /** @param {string} message */
+                unshown: message=>showing(connections)?.unshown(message),
+                // One GPU, told once, by whichever connection shows it.
+                /** @param {string} message @param {number} seen */
+                refused: (message, seen)=>showing(connections)?.refused(message, seen),
+            };
         }
         /** @param {{ data: any }} event */
         const listener = ({ data })=>{

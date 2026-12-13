@@ -55,8 +55,8 @@ const LINK_SHAPE = { capacity: 64 << 10, stash: 4 << 10 };
 /**
  * The run's link between a worker served here and the thread that shows its frames, both
  * sides on this thread, in the run's memory: `run` is the worker's part of the run with its
- * side (`parent`) and `handlers` what the worker fills; `told` keeps every frame the worker
- * told, as a message would have carried it; `showing` tells the worker where frames are said
+ * side (`parent`) and `handlers` what the worker fills; `told` keeps every frame and loss the
+ * worker told, as a message would have carried it; `showing` tells the worker where frames are said
  * taken (`shown.js`) and answers the call that says one taken.
  */
 const linked = ()=>{
@@ -80,6 +80,12 @@ const linked = ()=>{
                 bytesPerRow, width, height, frameIndex, format, dropped, source: whose, serial,
                 sentAt, waitedMs, back: { count, ms, maxMs, early } });
         },
+        /** @param {string} reason @param {string} message @param {string[]} recent */
+        lost: (reason, message, recent)=>told.push({ type: 'lost', reason, message, recent }),
+        /** @param {string} message @param {number} seen */
+        refused: (message, seen)=>told.push({ type: 'refused', message, seen }),
+        /** @param {string} message */
+        unshown: message=>told.push({ type: 'unshown', message }),
     };
     const shows = openLink(ends.a, { display });
     shows.serve().catch(()=>{});
@@ -768,7 +774,8 @@ test('a client port takes roots as the worker does, and is told when the GPU goe
         /** @type {any} */
         const scope = { postMessage: (/** @type {any} */ message)=>posted.push(message),
             onmessage: null };
-        serveGraphics(scope, { hold: roomyHold, run: joined,
+        const linking = linked();
+        serveGraphics(scope, { hold: roomyHold, run: linking.run, handlers: linking.handlers,
             gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
                 requestDevice: async()=>gpu.device }) },
             canvas: (width, height)=>Object.assign(gpu.canvas, { width, height,
@@ -806,12 +813,15 @@ test('a client port takes roots as the worker does, and is told when the GPU goe
                 'and its devices are lost with the GPU');
             assert.ok(told[0].recent.some((/** @type {string} */ made)=>/^buffer /.test(made)),
                 `with the last large things the device made: ${told[0].recent.join('; ')}`);
-            assert.ok(posted.some(message=>message.type === 'lost'));
+            assert.ok(linking.told.some(message=>message.type === 'lost'),
+                'the run\'s thread told on its link');
+            assert.ok(!posted.some(message=>message.type === 'lost'), 'not by message');
         }
         finally
         {
             sender.close();
             client.port1.close();
+            linking.close();
         }
     });
 
@@ -905,23 +915,35 @@ test('a validation error of the worker\'s GPU is sent on, once and then every 25
     /** @type {any} */
     const scope = { postMessage: (/** @type {any} */ message)=>posted.push(message),
         onmessage: null };
-    serveGraphics(scope, { hold: roomyHold, run: joined,
+    const linking = linked();
+    serveGraphics(scope, { hold: roomyHold, run: linking.run, handlers: linking.handlers,
         gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
             requestDevice: async()=>gpu.device }) },
         canvas: ()=>gpu.canvas,
     });
     scope.onmessage({ data: { type: 'open', frames: 'none' } });
     await settle();
-    assert.equal(listeners.length, 1, 'the worker listens');
-    for (let time = 0; time < 300; time++)
+    try
     {
-        listeners[0]({ error: {
-            message: `Invalid  CommandBuffer "frame#${time}"\n is invalid.` } });
+        assert.equal(listeners.length, 1, 'the worker listens');
+        for (let time = 0; time < 300; time++)
+        {
+            listeners[0]({ error: {
+                message: `Invalid  CommandBuffer "frame#${time}"\n is invalid.` } });
+        }
+        await settle();
+        assert.deepEqual(linking.told, [
+            { type: 'refused', message: 'Invalid CommandBuffer "frame#0" is invalid.', seen: 1 },
+            { type: 'refused', message: 'Invalid CommandBuffer "frame#255" is invalid.',
+                seen: 256 },
+        ], 'told on the run\'s link, counted alike whichever frame it names');
+        assert.deepEqual(posted.filter(message=>message.type === 'refused'), [],
+            'and none posted');
     }
-    assert.deepEqual(posted.filter(message=>message.type === 'refused'), [
-        { type: 'refused', message: 'Invalid CommandBuffer "frame#0" is invalid.', seen: 1 },
-        { type: 'refused', message: 'Invalid CommandBuffer "frame#255" is invalid.', seen: 256 },
-    ], 'counted alike whichever frame it names');
+    finally
+    {
+        linking.close();
+    }
 });
 
 test('frozen on a shown frame, the worker sends what a message can carry', async()=>{

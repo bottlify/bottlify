@@ -2223,7 +2223,7 @@
    "block into block (.set)": 2
   },
   "src/layers/graphics/remote/worker.js": {
-   "cloned to another thread (postMessage)": 18,
+   "cloned to another thread (postMessage)": 15,
    "block into block (.set)": 2
   },
   "src/host/process.worker.js": {
