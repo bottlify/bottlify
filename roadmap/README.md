@@ -2,6 +2,7 @@
 
 - [One machine](one-machine-buffer.md) - plan: the bottle is the RAM, a page file beyond it, as Windows has; Cellar the pager.
 - [The MMU](mmu.md) - plan: a page table maps 64 KiB frames of the address space to the RAM; cork, the interpreter and the host through it, in five steps.
+- **[`cork-plan.md`](cork-plan.md):** cork's speed taken back, then direct calls, function regions and tiers (a plan).
 - **[`x64.md`](x64.md):** 64-bit programs.
 - **[`direct3d.md`](direct3d.md):** Direct3D 11 and 12.
 - **[`opengl.md`](opengl.md):** OpenGL 2.0 to 4.6.
