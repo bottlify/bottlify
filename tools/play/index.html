@@ -16,17 +16,33 @@
   /?bottle=<id> names the bottle; &mode=<name> the run mode (tools/play/modes.js),
   chosen too by the buttons under Start or `bottlifyMode('<name>')` in the
   console, which reload the page in that mode. `bottlifyMode()` lists them.
+  &screen=<w>x<h> sets the display the program is told it has.
+
+  A bottle's directory may carry first-run.json, `[{ "path": "C:\\...",
+  "file": "first-run/save.dat" }]`: files the first run starts with where
+  this browser has saved none of its own, a save brought from another install.
 -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- Added to an iPhone's home screen it opens with no browser around it: the
+     one way to play fullscreen there, where Safari fullscreens only a video. -->
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Bottlify player</title>
 <style>
   :root { color-scheme: dark; }
   body { margin: 0; min-height: 100vh; display: grid; place-items: center;
-    background: #111; color: #ddd; font: 14px system-ui, sans-serif; }
-  canvas { display: block; background: #000; max-width: 100vw; }
+    background: #000; color: #ddd; font: 14px system-ui, sans-serif; overflow: hidden; }
+  /* The whole screen, the picture's own proportions kept: the program's
+     backbuffer changes size as it starts (640x360, then 640x480). The input
+     layer outlines the canvas while it has the focus, inline; over a game
+     filling the screen that ring is noise, hence the !important. */
+  canvas { display: block; background: #000; width: 100vw; height: 100vh;
+    height: 100dvh; object-fit: contain; outline: none !important; touch-action: none; }
+  canvas[hidden] { display: none; }
   #status { position: fixed; left: 8px; bottom: 8px; opacity: 0.8; }
   button { font: inherit; padding: 8px 20px; }
   #modes { position: fixed; left: 8px; top: 8px; display: flex; gap: 4px; flex-wrap: wrap; }
@@ -40,7 +56,7 @@
 <canvas id="screen" width="640" height="480" hidden></canvas>
 <div id="status"></div>
 <script type="module">
-import { createApp } from '/bottlify/core.js';
+import { createApp, keepScreenAwake, requestFullscreen } from '/bottlify/core.js';
 import { MODES, modeOf } from '/modes.js';
 
 const query = new URLSearchParams(location.search);
@@ -56,6 +72,11 @@ const corkConfig = query.has('cork')
 // `drive=1`: host calls written as steps call the guest in the slice they came
 // in (`driveGuestCalls`), off by default, for an A/B of the same run.
 const drive = query.get('drive') === '1';
+// `screen=1920x1080`: the display the program is told it has (the engine's
+// own default is 640x480, right for the oldest titles). A game that sizes its
+// picture to the display draws a sharp one at the size asked, rather than a
+// small one the page then stretches.
+const screenSize = /^(\d+)x(\d+)$/.exec(query.get('screen') ?? '');
 
 /**
  * Reloads the page in mode `name`, the bottle kept and any override dropped;
@@ -101,8 +122,13 @@ const say = text=>{
 
 async function play(){
     start.hidden = true;
+    // Inside the click: a browser grants fullscreen and the wake lock only to
+    // a person's gesture. On an iPhone there is none, and the page goes on.
+    requestFullscreen(document.documentElement);
+    keepScreenAwake();
     say('loading');
     const manifest = await (await fetch(`${base}/manifest.json`)).json();
+    const firstRunFiles = await loadFirstRunFiles();
     const executable = new Uint8Array(await (await fetch(`${base}/entry`)).arrayBuffer());
 
     // Sound: the worklet mixes from shared memory on an isolated page, and
@@ -126,10 +152,13 @@ async function play(){
             indexSha256: manifest.bundle?.indexSha256 },
         // Saves and settings are kept in this browser, per bottle.
         storage: 'opfs',
+        firstRunFiles,
         id,
         ...executors ? { executors } : {},
         ...corkConfig ? { cork: { config: corkConfig } } : {},
         ...drive ? { driveGuestCalls: true } : {},
+        ...screenSize ? { screen: { width: Number(screenSize[1]),
+            height: Number(screenSize[2]), bitsPerPixel: 32 } } : {},
         audio: { drained: true, sampleRate: audio.sampleRate,
             ...(sound ? { port: sound.port2 } : {}) },
     });
@@ -145,15 +174,37 @@ async function play(){
     node.connect(audio.destination);
 
     app.input.attach(canvas);
-    app.on('frame', ({ width, height })=>say(`${manifest.title ?? id} ${width}×${height}`
-        + ` · ${mode.name}`));
+    // Focused now, the Start click being the gesture that means "playing": a
+    // gamepad is read only while the game has the focus, and a person holding
+    // a pad may never touch the canvas.
+    canvas.focus();
+    // The status line goes once the game draws: over the picture it is noise.
+    app.on('frame', ()=>say(''));
     // A message box gets its default button; a real player would show it.
     app.on('message-box', box=>app.answerMessageBox(box.id, box.defaultButton));
     app.on('output', ({ text })=>console.log(text));
     window.bottlify = app;
-    const code = await app.run();
+    // A game runs until it exits: the turn cap is for a test's bounded run.
+    const code = await app.run({ maxTurns: Number.POSITIVE_INFINITY });
     say(`exited with ${code}`);
     await app.dispose();
+}
+
+/**
+ * The bottle's first-run files (first-run.json), or none where it has none.
+ *
+ * @returns {Promise<{ path: string, bytes: Uint8Array }[]>}
+ */
+async function loadFirstRunFiles(){
+    const listed = await fetch(`${base}/first-run.json`);
+    if (!listed.ok)
+    {
+        return [];
+    }
+    return Promise.all((await listed.json()).map(async({ path, file })=>({
+        path,
+        bytes: new Uint8Array(await (await fetch(`${base}/${file}`)).arrayBuffer()),
+    })));
 }
 
 if (!id)

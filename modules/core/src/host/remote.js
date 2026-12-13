@@ -403,6 +403,15 @@ export async function createRemoteApp(wiring){
 
     /** @type {ReturnType<typeof createDomInput> | null} */
     let dom = null;
+    /** The display frame the gamepad is next read at, while a canvas is attached. */
+    let padFrame = 0;
+    const stopPadReading = ()=>{
+        if (padFrame !== 0 && typeof cancelAnimationFrame === 'function')
+        {
+            cancelAnimationFrame(padFrame);
+        }
+        padFrame = 0;
+    };
     /** @type {Map<(handle: number, text: string) => void, () => void>} */
     const sinks = new Map();
 
@@ -683,6 +692,19 @@ export async function createRemoteApp(wiring){
              */
             attach(viewport, mode){
                 dom?.detach();
+                stopPadReading();
+                // A gamepad has no events, only a snapshot someone asks for, and
+                // with the engine in a worker the asking is the page's: the
+                // worker has no navigator.getGamepads, and nothing else on the
+                // page ticks. Read once a display frame while attached.
+                if (typeof requestAnimationFrame === 'function')
+                {
+                    const read = ()=>{
+                        dom?.poll();
+                        padFrame = requestAnimationFrame(read);
+                    };
+                    padFrame = requestAnimationFrame(read);
+                }
                 dom = createDomInput({
                     canvas: viewport,
                     pointerLock: mode?.pointerLock ?? false,
@@ -700,6 +722,7 @@ export async function createRemoteApp(wiring){
                 return dom;
             },
             detach(){
+                stopPadReading();
                 dom?.detach();
                 dom = null;
                 request('input.detach').catch(()=>{});
@@ -754,6 +777,7 @@ export async function createRemoteApp(wiring){
                 clearInterval(feeder);
             }
             stopWatching?.();
+            stopPadReading();
             dom?.detach();
             dom = null;
             try
