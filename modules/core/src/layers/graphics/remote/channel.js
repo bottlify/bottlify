@@ -25,6 +25,8 @@
  * Receiver to sender, each a value (`KIND.VALUE`):
  *                      { type: 'answer', serial, answer, outs, counts? }
  *                      { type: 'fenced', serial }      every record before a FENCE played
+ *                      { type: 'blockCompression', took }  what the played device took of
+ *                                                      DXT blocks (`blockTexturesOn`), once
  *                      { type: 'presented', count, times?, phases?, figures? }
  *                                                      a present played: the frames' times
  *                                                      (`WorkerFrameTimes`), where the thread's
@@ -300,6 +302,8 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
     let latency = null;
     /** What the worker's device held, as it said last (`ledger.js`). @type {any} */
     let gpuMemory = null;
+    /** What the worker's device took of DXT blocks (`blockTexturesOn`), as it said. @type {any} */
+    let blockCompression = null;
     /** The played side's frame times as of its last present (`WorkerFrameTimes`). */
     /** @type {WorkerFrameTimes | null} */
     let frameTimes = null;
@@ -440,6 +444,10 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
             }
             case 'fenced':
                 fenced = Math.max(fenced, message.serial);
+                break;
+            // Said once, as the played side is made.
+            case 'blockCompression':
+                blockCompression = message.took ?? null;
                 break;
             case 'diagnostics':
                 diagnostics = message.diagnostics;
@@ -851,6 +859,9 @@ export function createSender({ rings, serve = true, framesAhead = 2, later = que
 
         /** What the worker's device held with its last diagnostics, or null. */
         gpuMemory: ()=>gpuMemory,
+
+        /** What the worker's device took of DXT blocks, or null before it said. */
+        blockCompression: ()=>blockCompression,
 
         /**
          * The graphics worker's buffers of a megabyte or more as its last

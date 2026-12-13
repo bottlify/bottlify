@@ -7,8 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { OPTIONAL_GPU_FEATURES, RAISED_GPU_LIMITS, gpuFeaturesOf, gpuLimitsOf }
-    from './features.js';
+import { OPTIONAL_GPU_FEATURES, RAISED_GPU_LIMITS, blockTexturesOn, gpuFeaturesOf,
+    gpuLimitsOf } from './features.js';
 
 test('a device asks for the optional features its adapter has, and no others', ()=>{
     const adapter = { features: new Set(['clip-distances', 'shader-f16']) };
@@ -51,4 +51,20 @@ test('a device asks for its adapter\'s limits, not WebGPU\'s defaults', ()=>{
     assert.deepEqual(gpuLimitsOf({}), {});
     // An alignment is a limit asked for at its least, never its most.
     assert.ok(RAISED_GPU_LIMITS.every(name=>name.startsWith('max')));
+});
+
+test('DXT blocks are kept as the configuration asks and the drawing device grants: BC, else'
+    + ' ASTC, else decoded', ()=>{
+    const bc = new Set(['texture-compression-bc', 'texture-compression-astc']);
+    const astc = new Set(['texture-compression-astc']);
+    assert.deepEqual(blockTexturesOn(true, bc), { asked: true, deviceHasBc: true,
+        deviceHasAstc: true, on: true, astc: false });
+    assert.deepEqual(blockTexturesOn(true, astc), { asked: true, deviceHasBc: false,
+        deviceHasAstc: true, on: false, astc: true });
+    assert.deepEqual(blockTexturesOn(true, new Set()), { asked: true, deviceHasBc: false,
+        deviceHasAstc: false, on: false, astc: false });
+    assert.deepEqual(blockTexturesOn(false, bc), { asked: false, deviceHasBc: true,
+        deviceHasAstc: true, on: false, astc: false });
+    assert.deepEqual(blockTexturesOn(true, null), { asked: true, deviceHasBc: 'no device',
+        deviceHasAstc: 'no device', on: false, astc: false });
 });

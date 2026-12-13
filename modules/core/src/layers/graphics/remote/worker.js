@@ -123,7 +123,7 @@ import { playedOpengl } from './opengl.js';
 import { playedDirect3D7 } from './d3d7.js';
 import { playedDirect3D10 } from './d3d10.js';
 import { createDirect3D10 } from '../d3d10/root.js';
-import { gpuFeaturesOf, gpuLimitsOf } from '../webgpu/features.js';
+import { blockTexturesOn, gpuFeaturesOf, gpuLimitsOf } from '../webgpu/features.js';
 import { channelSpace } from '../../cache/module.js';
 import { createScratches } from '../../cache/scratch.js';
 import { listedFrom, watchBuffers } from '../../../system/buffers.js';
@@ -782,6 +782,10 @@ export function serveGraphics(scope, deps){
         let memoryNumber = 0;
         let waitingFor = 0;
         const { device, backend: shared } = await /** @type {Promise<any>} */ (opened);
+        // A root brings what was asked of DXT blocks; this device grants it, for every API.
+        const blocks = blockTexturesOn(options.compressedTextures === true,
+            device.features ?? new Set());
+        const granted = { ...options, compressedTextures: blocks.on, astcTextures: blocks.astc };
         // A bound of its own, as a Direct3D device has. It counts a frame done
         // when this thread hears so from the browser's GPU process, which a
         // driver's fence does not wait on: the run's `maxFrameLatency` decides
@@ -900,7 +904,7 @@ export function serveGraphics(scope, deps){
         if (api === 'd3d7')
         {
             played = playedDirect3D7({
-                ...options,
+                ...granted,
                 cacheLink: undefined,
                 texelCache,
                 ...roomServices,
@@ -915,16 +919,13 @@ export function serveGraphics(scope, deps){
         else if (api === 'd3d10')
         {
             played = playedDirect3D10(createDirect3D10, {
-                ...options,
+                ...granted,
                 cacheLink: undefined,
                 ...roomServices,
                 liveDump,
                 backend,
                 createSampler: (/** @type {any} */ descriptor)=>device.createSampler(descriptor),
                 createTexture: (/** @type {any} */ descriptor)=>device.createTexture(descriptor),
-                // Blocks are kept as blocks only where this device samples them.
-                compressedTextures: options.compressedTextures === true
-                    && device.features?.has?.('texture-compression-bc') === true,
                 depthClipControl: options.depthClipControl === true
                     && device.features?.has?.('depth-clip-control') === true,
                 writeBack: wrote,
@@ -938,7 +939,7 @@ export function serveGraphics(scope, deps){
         else if (api === 'opengl')
         {
             played = playedOpengl(createOpenglRoot, {
-                ...options,
+                ...granted,
                 cacheLink: undefined,
                 run: here,
                 texelCache,
@@ -947,11 +948,6 @@ export function serveGraphics(scope, deps){
                 liveDump,
                 backend: ()=>backend,
                 createSampler: (/** @type {any} */ descriptor)=>device.createSampler(descriptor),
-                // Blocks are uploaded as blocks only where this device takes them.
-                compressedTextures: options.compressedTextures === true
-                    && device.features?.has?.('texture-compression-bc') === true,
-                astcTextures: options.astcTextures === true
-                    && device.features?.has?.('texture-compression-astc') === true,
                 writeBack: wrote,
                 // What a call reads, lent where it lies until it is played.
                 borrower,
@@ -963,7 +959,7 @@ export function serveGraphics(scope, deps){
         else
         {
             played = playedDirect3D(FACTORIES[api], {
-                ...options,
+                ...granted,
                 cacheLink: undefined,
                 texelCache,
                 ...roomServices,
@@ -1026,6 +1022,7 @@ export function serveGraphics(scope, deps){
                         + String(/** @type {any} */ (e)?.stack ?? e) });
                 }
             } });
+        post({ type: 'blockCompression', took: blocks });
         rootsOpen++;
         let ended = false;
         /** The root goes: by its rings' close, or with its client's process. */

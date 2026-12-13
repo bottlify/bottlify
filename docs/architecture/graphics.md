@@ -347,7 +347,9 @@ flowchart TB
   every WebGPU device filters and blends; DXT-compressed ones are decoded on the CPU by
   default (`graphics.compressedTextures` in [`core/configuration.md`](../core/configuration.md#graphics)),
   through the one S3TC codec D3DX reads and writes them with too (media's `internal/s3tc.js`).
-  In Direct3D 10 and 11 a DXT volume stays compressed only where the GPU has
+  Asked to keep them, the device that draws grants it (`webgpu/features.js` `blockTexturesOn`):
+  a root played in the graphics worker carries the ask there and that worker's device decides,
+  as the program's own thread has no device or not the one that draws. In Direct3D 10 and 11 a DXT volume stays compressed only where the GPU has
   `texture-compression-bc-sliced-3d`, and a 16-bit normalised texture is kept in 32-bit floats
   where those filter: a browser samples its 16-bit normalised formats unfiltered alone. A
   format of three 32-bit channels (`R32G32B32_FLOAT`, `_UINT`, `_SINT`), which WebGPU has no

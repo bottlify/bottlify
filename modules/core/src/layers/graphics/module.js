@@ -5,6 +5,7 @@
  */
 
 import { createBackend } from './webgpu/backend.js';
+import { blockTexturesOn } from './webgpu/features.js';
 import { createDirectDraw } from './ddraw/objects.js';
 import { createDirect3D8 } from './d3d8/device.js';
 import { publishFigures } from './figures.js';
@@ -569,28 +570,11 @@ export function createGraphicsModule(){
              */
             const knobs = drawing ? device ?? config?.knobs ?? null : null;
 
-            // Data, not code: whether a title's kept-block-compressed art travels as
-            // BC blocks is a configuration decision, not something the adapter's
-            // feature bit alone should switch on for every title on this build --
-            // a change that is faster on paper and jams the GPU process on some
-            // hardware is not a fix until it is asked for. The feature bit still
-            // has the final say either way: a device without it never samples BC.
-            const hasBcFeature = device?.device?.features?.has('texture-compression-bc') === true;
-            const compressedTextures = config?.compressedTextures === true && hasBcFeature;
-            // Asked, and with no BC but ASTC -- a phone's GPU -- OpenGL's DXT1
-            // textures travel as ASTC blocks instead (`webgpu/internal/astc.js`).
-            const hasAstcFeature =
-                device?.device?.features?.has('texture-compression-astc') === true;
-            const astcTextures = config?.compressedTextures === true && !hasBcFeature
-                && hasAstcFeature;
-            // What a report says of it: asked, offered, and so taken or not.
-            state.blockCompression = { asked: config?.compressedTextures === true,
-                deviceHasBc: device ? hasBcFeature : 'no device',
-                deviceHasAstc: device ? hasAstcFeature : 'no device', on: compressedTextures,
-                astc: astcTextures };
-            /** A factory's own override still cannot ask for BC on a device that cannot sample it. */
-            const gatedCompressedTextures = (/** @type {any} */ caps)=>
-                (caps?.compressedTextures ?? compressedTextures) && hasBcFeature;
+            // Whether DXT art stays blocks on the GPU is asked by the configuration
+            // (BC uploads once jammed the GPU process on some hardware) and granted
+            // by the device that draws (`blockTexturesOn`).
+            const askedBlocks = config?.compressedTextures === true;
+            const ownFeatures = device?.device ? device.device.features ?? new Set() : null;
 
             /**
              * The GPU going away. WebGPU settles `device.lost` once, for good; the
@@ -696,6 +680,23 @@ export function createGraphicsModule(){
                 })
                 : null;
             state.remote = remote;
+            /**
+             * What a root's DXT blocks become, for a factory's own ask or the
+             * configuration's. A root drawn in the graphics worker carries the ask
+             * there, and that worker's device grants it (`remote/worker.js`): this
+             * thread may have no device, or not the one that draws.
+             *
+             * @param {any} [caps]
+             * @returns {{ on: boolean, astc: boolean }}
+             */
+            const blocksFor = caps=>{
+                const asked = caps?.compressedTextures ?? askedBlocks;
+                return remote ? { on: asked, astc: asked } : blockTexturesOn(asked, ownFeatures);
+            };
+            // What a report says of it: here, what this thread's device took; with
+            // a graphics worker, what the worker's said it took (`diagnostics`).
+            state.blockCompression = remote ? { asked: askedBlocks }
+                : blockTexturesOn(askedBlocks, ownFeatures);
             /**
              * Names of the run's cache a root drawn on this thread keeps its
              * texels under (`internal/texel-store.js`), as a root in the
@@ -863,14 +864,10 @@ export function createGraphicsModule(){
                 /** @returns {any} */
                 d3d8: (/** @type {any} */ caps)=>direct3d('d3d8', createDirect3D8, {
                     ...caps,
-                    // What the configuration asks for and the adapter actually
-                    // offers, rather than a default that says yes on every machine
-                    // with the feature. A device that can sample compressed blocks
-                    // lets a program keep its art compressed: four to eight times
-                    // less to upload, and it spares the program decompressing every
-                    // texture in its own code -- once the configuration says the
-                    // path is safe to take on this build.
-                    compressedTextures: gatedCompressedTextures(caps),
+                    // Asked by the configuration, granted by the device that
+                    // draws: kept blocks are four to eight times less to upload
+                    // and to hold, and spare the program decoding every texture.
+                    compressedTextures: blocksFor(caps).on,
                     videoMemory,
                     // Asked for only when this build has a GPU, as Direct3D 9's
                     // is: a device made in a headless assembly still keeps and
@@ -925,12 +922,9 @@ export function createGraphicsModule(){
                     ...caps,
                     // The adapter shown with a profile has that profile's shaders.
                     ...profileCaps(device?.adapter),
-                    // The same configuration-and-adapter answer Direct3D 8 gets:
-                    // Direct3D 9 put the question in CheckDeviceFormat rather than
-                    // a cap bit, and a title that never asks still expects its DXT
-                    // art to load. A device told no decompresses on its own CPU, in
-                    // emulated x86, and hands over surfaces four times the size.
-                    compressedTextures: gatedCompressedTextures(caps),
+                    // The answer Direct3D 8 gets. DXT is legal whatever it is
+                    // (CheckDeviceFormat): a device told no decodes the blocks.
+                    compressedTextures: blocksFor(caps).on,
                     videoMemory,
                     backend: device && !remote ? api.backend() : undefined,
                     // Nothing drawn on purpose: an occlusion query answers that
@@ -989,12 +983,10 @@ export function createGraphicsModule(){
                     createSampler: device
                         ? (/** @type {any} */ descriptor)=>device.device.createSampler(descriptor)
                         : undefined,
-                    // The same configuration-and-adapter answer the other APIs get:
-                    // kept blocks are four to eight times fewer bytes to upload,
-                    // and spare the processor decoding every S3TC texture in the
-                    // guest's own code.
-                    compressedTextures,
-                    astcTextures,
+                    // The answer the other APIs get, and ASTC for DXT1 where the
+                    // device has no BC.
+                    compressedTextures: blocksFor(options).on,
+                    astcTextures: blocksFor(options).astc,
                     // Made only where the contexts draw here, on a device or on
                     // the processor: a root in the graphics worker is given names
                     // of its own there.
@@ -1080,8 +1072,8 @@ export function createGraphicsModule(){
                         ? (/** @type {any} */ descriptor)=>device.device.createTexture(descriptor)
                         : undefined,
                     divergence: config?.divergence,
-                    // The configuration-and-adapter answer the other APIs get.
-                    compressedTextures: gatedCompressedTextures(caps),
+                    // The answer the other APIs get.
+                    compressedTextures: blocksFor(caps).on,
                     // A timestamp query is read against the program's own timers,
                     // which run on the guest's clock, as the raster does.
                     now: config?.guestNow,
@@ -1112,7 +1104,8 @@ export function createGraphicsModule(){
                     guest: services.guest,
                     backend: ()=>api.backend(),
                     screen: ()=>services.screen,
-                    compressedTextures,
+                    // Drawn on this thread's device only.
+                    compressedTextures: blockTexturesOn(askedBlocks, ownFeatures).on,
                     adapter: ()=>api.adapter(),
                     divergence: config?.divergence,
                     ...options,
@@ -1586,6 +1579,8 @@ export function createGraphicsModule(){
                             remote.root('d3d7', ()=>null, { ...renderServices, ddraw })
                         : undefined,
                     backend: device && !remote ? api.backend() : undefined,
+                    // A DXT surface's blocks, kept as Direct3D 8 and 9 keep them.
+                    compressedTextures: blocksFor().on,
                     // What a draw reads; a lock, a device context or a blit of a
                     // render target brings what the GPU drew back there first.
                     guest: services.guest,
@@ -1947,8 +1942,12 @@ export function createGraphicsModule(){
                     workerAnswers: worker ? worker.answers : null,
                     // Direct3D 10's and 11's rings, flat for the same reason.
                     d3d10Rings: ringLine(seam?.direct3d10),
-                    // DXT textures kept as BC blocks on the GPU, or decoded first.
-                    blockCompression: instance.blockCompression,
+                    // DXT textures kept as BC blocks on the GPU, or decoded first:
+                    // as the device that draws took them, the worker's where it draws.
+                    blockCompression: worker
+                        ? worker.blockCompression ?? { ...instance.blockCompression,
+                            on: 'not said: no root in the graphics worker has answered' }
+                        : instance.blockCompression,
                     seam,
                     // What this layer holds of the tab's memory (`memory-zones.js`).
                     bytesHeld: bytesHeldOf(worker),

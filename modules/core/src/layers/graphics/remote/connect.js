@@ -938,6 +938,9 @@ export function connectGraphicsWorker(options){
                 latency: latencyOf(senders),
                 // One device serves the worker's roots: the first that said.
                 gpuMemory: senders.map(sender=>sender.gpuMemory()).find(held=>held) ?? null,
+                // What it took of DXT blocks, as the first root that said.
+                blockCompression: senders.map(sender=>sender.blockCompression())
+                    .find(took=>took) ?? null,
                 // The worker's buffers, one thread's: the first root that listed them.
                 buffers: senders.map(sender=>sender.buffers()).find(listed=>listed) ?? null,
                 answers: senders.map(sender=>sender.answers()).join(' '),

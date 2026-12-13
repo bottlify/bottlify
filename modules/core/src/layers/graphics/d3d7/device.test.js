@@ -755,12 +755,14 @@ test('the material, clip status and clip planes read back as copies', ()=>{
  *
  * @param {{ driverRules?: 'legacy' | 'current',
  *     divergence?: (api: string, detail: string, severity?: 'loss') => any,
- *     reuse?: boolean }} [options]
- *     Whether the device may write guest memory, the renderer's rules, where it diverges, and
- *     whether the heap hands a freed address out again.
+ *     reuse?: boolean, compressedTextures?: boolean }} [options]
+ *     Whether the device may write guest memory, the renderer's rules, where it diverges,
+ *     whether the heap hands a freed address out again, and whether DXT blocks stay blocks
+ *     (on a GPU that samples BC).
  */
 function recorded(options = {}){
-    const gpu = createFakeDevice();
+    const gpu = createFakeDevice(options.compressedTextures
+        ? { features: ['texture-compression-bc'] } : {});
     const backend = createBackend({
         scratches: testScratch,
         device: gpu.device,
@@ -793,6 +795,7 @@ function recorded(options = {}){
         createSampler: descriptor=>({ kind: 'sampler', descriptor }),
         ...(options.driverRules ? { driverRules: options.driverRules } : {}),
         ...(options.divergence ? { divergence: options.divergence } : {}),
+        compressedTextures: options.compressedTextures === true,
         presenter: {
             claim: buffer=>claimed.push(buffer),
             release: buffer=>released.push(buffer),
@@ -1599,6 +1602,36 @@ test('recorded: a DXT1 texture is drawn; a palettised one is drawn without, said
         assert.equal(target.release(), 0);
         assert.equal(root.release('IDirectDraw7'), 0);
     });
+
+test('recorded: a DXT1 texture asked to stay blocks goes to a GPU that samples BC as BC1 blocks,'
+    + ' as Direct3D 8 and 9 send theirs', async()=>{
+    for (const compressedTextures of [true, false])
+    {
+        const { device, gpu, root, target } = recorded({ compressedTextures });
+        // 'DXT1', 8 by 8: four blocks.
+        const dxt = surface(root, { caps: DDSCAPS_TEXTURE, width: 8, height: 8,
+            pixelFormat: { size: 0x20, flags: DDPF_FOURCC, fourCC: 0x31545844, bitCount: 0,
+                redMask: 0, greenMask: 0, blueMask: 0, alphaMask: 0 } });
+        assert.equal(device.SetTexture(0, dxt), D3D_OK);
+        assert.equal(device.BeginScene(), D3D_OK);
+        assert.equal(device.DrawPrimitive(D3DPT.TRIANGLESTRIP, FVF_TL_TEX,
+            vertices([[0, 0, 0, 0], [8, 0, 1, 0], [0, 8, 0, 1], [8, 8, 1, 1]], true), 4),
+        D3D_OK);
+        assert.equal(device.EndScene(), D3D_OK);
+        device.present(target.buffer);
+        await device.idle();
+        const made = gpu.of('createTexture').map(call=>call.descriptor)
+            .filter(descriptor=>descriptor.label === 'texture');
+        assert.deepEqual(made.map(descriptor=>descriptor.format),
+            [compressedTextures ? 'bc1-rgba-unorm' : 'bgra8unorm']);
+        assert.deepEqual(gpu.errors, []);
+        assert.equal(device.SetTexture(0, null), D3D_OK);
+        assert.equal(dxt.release(), 0);
+        assert.equal(device.release(), 0);
+        assert.equal(target.release(), 0);
+        assert.equal(root.release('IDirectDraw7'), 0);
+    }
+});
 
 test('the earlier interfaces\' sampler render states are kept on IDirect3DDevice7, and said', ()=>{
     /** @type {string[]} */

@@ -43,6 +43,37 @@ export const OPTIONAL_GPU_FEATURES = Object.freeze(['texture-compression-bc',
     ...(import.meta.BOTTLIFY_DIAGNOSTICS !== false ? ['timestamp-query'] : [])]);
 
 /**
+ * @typedef {Object} BlockTextures
+ * @property {boolean} asked  the configuration's `compressedTextures`
+ * @property {boolean | 'no device'} deviceHasBc  the drawing device has texture-compression-bc
+ * @property {boolean | 'no device'} deviceHasAstc  and texture-compression-astc
+ * @property {boolean} on  DXT blocks stay blocks, as BC
+ * @property {boolean} astc  no BC, and OpenGL's DXT1 blocks go as ASTC (`internal/astc.js`)
+ */
+
+/**
+ * What becomes of the DXT blocks a program hands over: asked by the configuration,
+ * granted by the device that draws them - BC, else ASTC, else decoded to RGBA.
+ * Answered where that device is: the run's thread, or the graphics worker.
+ *
+ * @param {boolean} asked
+ * @param {{ has?: (name: string) => boolean } | null} features  the drawing device's;
+ *     null where there is none
+ * @returns {BlockTextures}
+ */
+export const blockTexturesOn = (asked, features)=>{
+    if (!features)
+    {
+        return { asked, deviceHasBc: 'no device', deviceHasAstc: 'no device', on: false,
+            astc: false };
+    }
+    const bc = features.has?.('texture-compression-bc') === true;
+    const astc = features.has?.('texture-compression-astc') === true;
+    return { asked, deviceHasBc: bc, deviceHasAstc: astc, on: asked && bc,
+        astc: asked && !bc && astc };
+};
+
+/**
  * The optional features an adapter has.
  *
  * @param {{ features: { has: (name: string) => boolean } }} adapter

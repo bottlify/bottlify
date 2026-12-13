@@ -104,6 +104,8 @@ const FILTER_NUMBERING = Object.freeze({
  *     Which pages of a range were written since a look: what a buffer's unlock
  *     uploads, compared against nothing. Absent where nothing can say.
  * @property {(descriptor: any) => any} [createSampler]
+ * @property {boolean} [compressedTextures]  A DXT surface's blocks stay blocks on the GPU,
+ *     as Direct3D 8 and 9 keep them; granted by the drawing device (`blockTexturesOn`).
  * @property {{ claim: (buffer: number, show: () => void) => void,
  *              release: (buffer: number) => void }} [presenter]
  *     Where a flipped surface gets shown from. The device claims the address
@@ -391,6 +393,7 @@ export function createDirect3D7(ddraw, services = {}){
             scratches: services.scratches,
             holds: services.holds,
             texelCache: services.texelCache ?? null,
+            compressedTextures: services.compressedTextures === true,
         })
         : null;
 
