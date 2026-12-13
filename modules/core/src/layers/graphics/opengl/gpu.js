@@ -253,6 +253,8 @@ const ASTC_FORMATS = Object.freeze({
  * @property {(descriptor: any) => any} createSampler
  * @property {(detail: string, severity?: 'loss') => void} [divergence]
  * @property {boolean} [dumpDraws]  describe every draw of the last frame
+ * @property {number} [dumpEvery]  the same for every this-many-th frame, the last
+ *           `DUMPS_KEPT` of them kept (`diagnostics().dumps`)
  * @property {number} [maxDraws]    stop a frame after this many draws
  * @property {string | null} [skipTexture]  drop draws sampling these ids
  * @property {{ dumpFrames: number, skipTexture?: string, snapshot?: string,
@@ -328,6 +330,50 @@ function describeBlock(block){
  * read-backs, and a texture every light samples is in hundreds of draws.
  */
 const PROBE_LIMIT = 4;
+
+/** How many frames `dumpEvery` keeps. */
+const DUMPS_KEPT = 120;
+/** How many of a dumped frame's draws have their vertices and indices read back. */
+const CHECKED_DRAWS = 48;
+/** The most of one range a check reads back: a draw from a large buffer reads its start. */
+const CHECKED_BYTES = 1 << 18;
+
+/**
+ * A range a dumped draw reads, to be read back from the GPU after the frame:
+ * where it lies there, and what the program had there at the call.
+ *
+ * @typedef {{ buffer: any, offset: number, size: number, name: string,
+ *     expected: Uint8Array }} CheckedRange
+ */
+
+/**
+ * What the GPU held for a draw's ranges against what the program had at the call,
+ * as one clause of its dump line.
+ *
+ * @param {CheckedRange[]} ranges @param {Uint8Array[]} held
+ */
+export const describeHeld = (ranges, held)=>{
+    /** @type {string[]} */
+    const differing = [];
+    ranges.forEach((range, k)=>{
+        const gpu = held[k];
+        let count = 0;
+        let first = -1;
+        for (let at = 0; at < range.size; at++)
+        {
+            if (gpu[at] !== range.expected[at])
+            {
+                count++;
+                first = first < 0 ? at : first;
+            }
+        }
+        if (count > 0)
+        {
+            differing.push(`${range.name} ${count}/${range.size} bytes, first at ${first}`);
+        }
+    });
+    return differing.length === 0 ? 'gpu=same' : `gpu=differs(${differing.join('; ')})`;
+};
 
 /**
  * Where a snapshot of the target is read: a spread of points across the
@@ -602,14 +648,17 @@ export function createGpuRenderer(services){
     // what the run asked at its start, or what a page asked of the running
     // program since -- changed at a frame's end, never in the middle of one.
     const fixedDump = services.dumpDraws === true;
+    const dumpEvery = Math.max(0, Math.floor(services.dumpEvery ?? 0));
     /** @type {Set<string>} */
     const fixedSkips = new Set((services.skipTexture ?? '').split(',').filter(Boolean));
-    const liveSwitches = ()=>({
-        dumping: fixedDump || (liveDump?.dumpFrames ?? 0) > 0,
+    /** @param {number} frame  the frame about to be recorded */
+    const liveSwitches = frame=>({
+        dumping: fixedDump || (liveDump?.dumpFrames ?? 0) > 0
+            || (dumpEvery > 0 && frame % dumpEvery === 0),
         skips: liveDump?.skipTexture
             ? new Set(liveDump.skipTexture.split(',').filter(Boolean)) : fixedSkips,
     });
-    let { dumping: dumpDraws, skips: skipTextures } = liveSwitches();
+    let { dumping: dumpDraws, skips: skipTextures } = liveSwitches(0);
     const maxDraws = services.maxDraws === undefined ? -1 : services.maxDraws;
     /**
      * Which draws a probe reads around: a texture id, optionally followed by
@@ -637,6 +686,15 @@ export function createGpuRenderer(services){
     /** The last presented frame's dump; empty unless the build asked for one. */
     /** @type {string[]} */
     let lastDump = [];
+    /** The frames `dumpEvery` wrote down, the last `DUMPS_KEPT`. @type {{ frame: number, lines: string[] }[]} */
+    const dumps = [];
+    /**
+     * Whether a dumped draw's vertices and indices are read back from the GPU and
+     * compared with what the program had at the call: only where the run asked for
+     * dumps at its start, as the buffers it reads are made readable (`COPY_SRC`) then.
+     */
+    const checking = fixedDump || dumpEvery > 0;
+    const CHECK_USAGE = checking ? BufferUsage.COPY_SRC : 0;
     /** @type {Set<string>} */
     const diverged = new Set();
     /** @param {string} detail */
@@ -710,6 +768,7 @@ export function createGpuRenderer(services){
      * @property {number} id
      * @property {string[]} dump     the frame's lines, when one was asked for
      * @property {Set<string>} dumped  the program texts the dump already holds
+     * @property {number} checked  the dumped draws whose data is read back (`CHECKED_DRAWS`)
      * @property {Map<string, any>} locked  the locked ranges this frame copied
      *     (`lockedFor`), by epoch, slot base and stride
      * @property {{ draws: number, clears: number, copies: number, refused: number,
@@ -1182,9 +1241,9 @@ export function createGpuRenderer(services){
     // Storage too: what a pass before a geometry shader reads a draw's
     // arrays and indices out of.
     const scratchVertices = ring('gl-scratch-vertices',
-        BufferUsage.VERTEX | BufferUsage.STORAGE | BufferUsage.COPY_DST, 1 << 20);
+        BufferUsage.VERTEX | BufferUsage.STORAGE | BufferUsage.COPY_DST | CHECK_USAGE, 1 << 20);
     const scratchIndices = ring('gl-scratch-indices',
-        BufferUsage.INDEX | BufferUsage.STORAGE | BufferUsage.COPY_DST, 1 << 18);
+        BufferUsage.INDEX | BufferUsage.STORAGE | BufferUsage.COPY_DST | CHECK_USAGE, 1 << 18);
     // The uniforms of the passes a geometry shader's draw runs, at the
     // offsets a uniform binding may start at.
     // Storage too: the list and the arguments stream output reads after a
@@ -2345,6 +2404,7 @@ export function createGpuRenderer(services){
                 /** @type {Map<string, any>} */
                 locked: new Map(),
                 dumped: new Set(),
+                checked: 0,
                 counts: {
                     draws: 0, clears: 0, copies: 0, refused: 0, skipped: 0, cut: 0, merged: 0,
                 },
@@ -4584,7 +4644,7 @@ export function createGpuRenderer(services){
             {
                 const buffer = backend.createDynamicBuffer({ size: entry.length,
                     usage: BufferUsage.VERTEX | BufferUsage.INDEX | BufferUsage.STORAGE
-                        | BufferUsage.COPY_DST,
+                        | BufferUsage.COPY_DST | CHECK_USAGE,
                     label: 'gl-kept-client-range', keep: false,
                     source: ()=>entry.source });
                 entry.buffer = buffer;
@@ -4744,12 +4804,32 @@ export function createGpuRenderer(services){
         const { from, reads } = lock
             ? clientReads(layout.slots, lock.first, lock.first + lock.count - 1)
             : clientReads(layout.slots, min, max);
+        /**
+         * What a dumped draw reads, checked against the GPU after the frame: the
+         * program's bytes at the call - its memory as this side reads it, a buffer
+         * object's store - beside where the GPU has them.
+         *
+         * @type {CheckedRange[] | null}
+         */
+        const checks = dumpDraws && checking && recordingOf(context).checked < CHECKED_DRAWS
+            ? [] : null;
+        /**
+         * @param {{ gpu: any, offset: number }} bound @param {Uint8Array} expected
+         * @param {string} name
+         */
+        const check = (bound, expected, name)=>{
+            const size = Math.min(expected.byteLength, CHECKED_BYTES);
+            checks?.push({ buffer: bound.gpu, offset: bound.offset, size, name,
+                expected: expected.slice(0, size) });
+            return bound;
+        };
         const slots = layout.slots.map((slot, index)=>{
             if (slot.divisor > 0)
             {
                 return instanceSlot(request, slot, instances, baseInstance);
             }
             const read = reads[index];
+            const name = read ? `v${index}@${hex(read.at)}` : '';
             if (read && lock)
             {
                 const copies = recordingOf(context).locked;
@@ -4757,11 +4837,12 @@ export function createGpuRenderer(services){
                 const kept = copies.get(key);
                 if (kept)
                 {
-                    return kept;
+                    return checks
+                        ? check(kept, request.read(read.at, read.length), `${name}(locked)`) : kept;
                 }
                 const copy = scratchVertices.write(request.read(read.at, read.length));
                 copies.set(key, copy);
-                return copy;
+                return checks ? check(copy, request.read(read.at, read.length), name) : copy;
             }
             if (read && request.keep)
             {
@@ -4769,7 +4850,8 @@ export function createGpuRenderer(services){
                 const bound = keptCopy(entry, bytes);
                 if (bound)
                 {
-                    return bound;
+                    return checks ? check(bound, request.read(read.at, read.length),
+                        bytes ? name : `${name}(kept)`) : bound;
                 }
                 lose(`a draw's vertices at 0x${read.at.toString(16)} were neither handed over`
                     + ' nor kept');
@@ -4777,12 +4859,25 @@ export function createGpuRenderer(services){
             }
             if (read)
             {
-                return scratchVertices.write(request.read(read.at, read.length));
+                const bytes = request.read(read.at, read.length);
+                const copy = scratchVertices.write(bytes);
+                return checks ? check(copy, bytes, name) : copy;
             }
-            const gpuBuffer = bufferFor(/** @type {any} */ (request.bufferObject(slot.buffer)));
+            const object = /** @type {any} */ (request.bufferObject(slot.buffer));
+            const gpuBuffer = bufferFor(object);
             const recording = recordingOf(context);
             gpuBuffer.reads.note(recording.id, slot.base + min * slot.stride,
                 slot.base + (max + 1) * slot.stride);
+            if (checks)
+            {
+                const start = slot.base + min * slot.stride;
+                const end = Math.min(slot.base + (max + 1) * slot.stride, object.data.byteLength);
+                if (end > start)
+                {
+                    check({ gpu: gpuBuffer.gpu.gpu, offset: start }, object.data.subarray(start,
+                        end), `v${index}:buffer${object.name}+${start}`);
+                }
+            }
             return { gpu: gpuBuffer.gpu.gpu, offset: slot.base };
         });
         /** @type {{ gpu: any, offset: number, format: string, count: number } | null} */
@@ -4790,11 +4885,27 @@ export function createGpuRenderer(services){
         if (keptList)
         {
             indices = { ...keptList.bound, format: keptList.scanned.format, count: request.count };
+            const kept = /** @type {NonNullable<DrawRequest['indices']>} */ (request.indices);
+            if (checks)
+            {
+                check(keptList.bound, request.read(kept.offset, kept.length ?? 0),
+                    `i@${hex(kept.offset)}(kept)`);
+            }
         }
         else if (scanned && list)
         {
             indices = { ...scratchIndices.write(scanned.indices), format: scanned.format,
                 count: scanned.indices.length };
+            const given = /** @type {NonNullable<DrawRequest['indices']>} */ (request.indices);
+            if (checks && given.bytes)
+            {
+                // What the GPU has is the indices as scanned, from the scan cache where the
+                // buffer is unchanged: a fresh scan of the program's bytes says what it should be.
+                const fresh = scanIndices(given.bytes, given.type, request.count).indices;
+                check(indices, new Uint8Array(fresh.buffer, fresh.byteOffset, fresh.byteLength),
+                    given.buffer ? `i:buffer${given.buffer.name}+${given.offset}`
+                        : `i@${hex(given.offset)}`);
+            }
         }
         else if (expanded)
         {
@@ -4829,11 +4940,25 @@ export function createGpuRenderer(services){
             dispatchAll(recordingOf(context), [made.pass]);
             counted = made.args;
         }
+        const recording = recordingOf(context);
+        const drawsBefore = recording.counts.draws;
         record(context, drawn, layout, slots,
             indices, indices ? indices.count : request.count, first, baseVertex,
             geometryLayout ? GEOMETRY_TOPOLOGIES[geometryLayout.outputVertices]
                 : tessLayout ? tessellatedTopology(tessLayout)
                     : topologyOf(request.mode), instances, from, counted);
+        if (dumpDraws && !checking && recording.counts.draws > drawsBefore)
+        {
+            recording.dump[recording.dump.length - 1] += ' gpu=not measured (the run asked for'
+                + ' no dump at its start, so its buffers cannot be read back)';
+        }
+        else if (checks && checks.length > 0 && recording.counts.draws > drawsBefore)
+        {
+            // Read back once the frame is replayed, onto the draw's line.
+            recording.checked++;
+            recording.commands.push({ kind: 'check', dump: recording.dump.length - 1,
+                ranges: checks, done: false });
+        }
         return true;
     };
 
@@ -5347,6 +5472,13 @@ export function createGpuRenderer(services){
          */
         const tallies = [];
         /**
+         * The dumped draws' ranges read back (`check`), compared once the frame is
+         * submitted.
+         *
+         * @type {{ command: any, readBack: () => Promise<Uint8Array[]> }[]}
+         */
+        const checks = [];
+        /**
          * The draws through the tessellator, whose asked room is read back
          * after the frame (`createGlTessellation`'s grow).
          *
@@ -5463,6 +5595,15 @@ export function createGpuRenderer(services){
                 if (command.kind === 'clearCounts')
                 {
                     frame.copyBuffer(geometryPasses.zeros(), 0, geometryPasses.counters(), 0, 8);
+                    pass = null;
+                    continue;
+                }
+                if (command.kind === 'check')
+                {
+                    if (!command.done)
+                    {
+                        checks.push({ command, readBack: frame.copyOut(command.ranges) });
+                    }
                     pass = null;
                     continue;
                 }
@@ -5728,6 +5869,14 @@ export function createGpuRenderer(services){
                 + ` census=[${probe.command.bindings
                     .map((/** @type {RecordedBinding} */ b)=>describeCensus(b.texture))
                     .join(' ')}]`;
+        }
+        for (const { command, readBack } of checks)
+        {
+            // Once: a frame replayed again (a frozen frame) has its line already.
+            command.done = true;
+            const held = await readBack().catch(error=>String(error?.message ?? error));
+            recording.dump[command.dump] += typeof held === 'string'
+                ? ` gpu=not measured (${held})` : ` ${describeHeld(command.ranges, held)}`;
         }
         for (const { command, readBack } of tallies)
         {
@@ -6048,6 +6197,15 @@ export function createGpuRenderer(services){
                     + ` skipped=${c.skipped} cut=${c.cut}`
                     + (maxDraws >= 0 ? ` (max-draws ${maxDraws})` : ''));
                 lastDump = recording.dump;
+                if (dumpEvery > 0 && (stats.frames - 1) % dumpEvery === 0)
+                {
+                    // The lines themselves: the checks land on them once the frame is replayed.
+                    dumps.push({ frame: stats.frames - 1, lines: recording.dump });
+                    if (dumps.length > DUMPS_KEPT)
+                    {
+                        dumps.shift();
+                    }
+                }
                 if (liveDump !== null && liveDump.dumpFrames > 0)
                 {
                     liveDump.dumpFrames--;
@@ -6057,7 +6215,7 @@ export function createGpuRenderer(services){
                     }
                 }
             }
-            ({ dumping: dumpDraws, skips: skipTextures } = liveSwitches());
+            ({ dumping: dumpDraws, skips: skipTextures } = liveSwitches(stats.frames));
             const shown = target.shown[target.current];
             target.current ^= 1;
             // The frame's surfaces as it was drawn: the swap below hands the
@@ -6415,6 +6573,10 @@ export function createGpuRenderer(services){
             // Empty unless the build asked for a dump; the probe texts of the
             // frame's draws land on its lines as the replay resolves them.
             lastDump,
+            // The same, every `dumpEvery`-th frame.
+            ...(dumpEvery > 0
+                ? { dumps: dumps.map(({ frame, lines })=>({ frame, lines: lines.slice() })) }
+                : {}),
         }),
     };
 }

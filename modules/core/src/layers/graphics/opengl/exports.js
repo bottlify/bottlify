@@ -470,6 +470,7 @@ const LIST_TYPES = new Map([
  *           Describe every draw of the last frame in the diagnostics: a
  *           per-draw account is a thing only the assembling caller decides it
  *           wants, and it costs a line and a uniform print per draw.
+ * @property {number} [dumpEvery]  The same for every this-many-th frame (`gpu.js`).
  * @property {number} [maxDraws]
  *           Stop each frame after this many draws, for bisecting which one
  *           painted a region.
@@ -589,6 +590,7 @@ export function createOpengl(services){
         // A remote root's sides make their own (`remote/opengl.js`).
         keep: guest && !services.remote ? localKeep(guest, services.watchWrites) : undefined,
         dumpDraws: services.dumpDraws,
+        dumpEvery: services.dumpEvery,
         maxDraws: services.maxDraws,
         skipTexture: services.skipTexture,
         probeTexture: services.probeTexture,

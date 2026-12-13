@@ -2973,6 +2973,13 @@ the run as it stands: ${path}`;
                 .join(''));
             delete result.graphics.device.dumps;
         }
+        else if (options.dumpEvery > 0)
+        {
+            // Direct3D 7 to 9 and OpenGL keep them; any other API, or a run whose device
+            // made no frame, has none to give.
+            console.log(`dump-every: not measured for ${(result.graphics?.created ?? []).join(', ')
+                || 'this run (no graphics API was made)'}`);
+        }
         if (result.graphics)
         {
             delete result.graphics.keptImages;

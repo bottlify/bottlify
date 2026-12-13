@@ -18,6 +18,7 @@ import { dxt1ToAstc } from '../webgpu/internal/astc.js';
 import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { glRun } from './run.fixture.js';
+import { localKeep } from './kept-ranges.js';
 
 /**
  * A context on a renderer on a backend on a recording device: what the
@@ -1980,6 +1981,82 @@ test('a refused program draw is dumped with its reason and what was bound', asyn
     assert.match(dump[dump.length - 1], /refused=1/);
     assert.ok(r.divergences.some(d=>/refused and drew nothing/.test(d)));
 });
+
+test('dump-every writes down every N-th frame, each draw checked against what the GPU was given',
+    async()=>{
+        const r = rig({ dumpEvery: 2 });
+        const { context } = r;
+        triangle(r, 0x1000);
+        context.glEnableClientState(GL.VERTEX_ARRAY);
+        context.glVertexPointer(3, GL.FLOAT, STRIDE, 0x1000);
+        context.glGenBuffersARB(1);
+        context.glBindBufferARB(GL.ARRAY_BUFFER, 1);
+        context.glBufferDataARB(GL.ARRAY_BUFFER, 3 * STRIDE, 0x1000, GL.STATIC_DRAW);
+        for (let frame = 0; frame < 4; frame++)
+        {
+            context.glBindBufferARB(GL.ARRAY_BUFFER, 0);
+            context.glVertexPointer(3, GL.FLOAT, STRIDE, 0x1000);
+            context.glDrawArrays(GL.TRIANGLES, 0, 3);
+            context.glBindBufferARB(GL.ARRAY_BUFFER, 1);
+            context.glVertexPointer(3, GL.FLOAT, STRIDE, 0);
+            context.glDrawArrays(GL.TRIANGLES, 0, 3);
+            await r.swap();
+        }
+        const dumps = /** @type {any[]} */ (r.renderer.diagnostics().dumps);
+        assert.deepEqual(dumps.map((/** @type {any} */ one)=>one.frame), [0, 2]);
+        const line = String(dumps[1].lines.find((/** @type {string} */ text)=>
+            text.startsWith('draw 0:')));
+        assert.match(line, /gpu=same$/, 'a client array copied for the draw holds its bytes');
+        const fromBuffer = String(dumps[1].lines.find((/** @type {string} */ text)=>
+            text.startsWith('draw 1:')));
+        assert.match(fromBuffer, /gpu=same$/, 'and a buffer object its store\'s');
+        const copied = r.gpu.of('copyBufferToBuffer').map((/** @type {any} */ call)=>call.source);
+        assert.ok(copied.length > 0, 'the draw\'s vertices were read back');
+        assert.ok(copied.every((/** @type {any} */ buffer)=>(buffer.descriptor.usage
+            & r.backend.BufferUsage.COPY_SRC) !== 0), 'from buffers a GPU lets be read back');
+    });
+
+test('a dumped draw bound from a kept range the program wrote unseen says the GPU differs',
+    async()=>{
+        const gpu = createFakeDevice();
+        const backend = createBackend({ scratches: testScratch, device: gpu.device,
+            queue: gpu.queue, presentTo: ()=>{} });
+        const renderer = createGpuRenderer({ backend, texelCache: roomy.api.owner('texels'),
+            createSampler: descriptor=>({ kind: 'sampler', descriptor }), dumpEvery: 1 });
+        const bytes = new Uint8Array(0x10000);
+        const guest = portOver(bytes);
+        // A write watch that misses every write: the kept copy is bound as it was.
+        const blind = ()=>({ take: ()=>[] });
+        /** @type {any} */
+        const context = createGlContext({ run: glRun, holds: roomy.api.hold, memory: { guest },
+            gpu: renderer, keep: localKeep(guest, blind) });
+        context.attach({ width: 64, height: 32, doubleBuffered: true, depthBits: 24 });
+        const view = new DataView(bytes.buffer);
+        const vertices = (/** @type {number} */ scale)=>{
+            for (let i = 0; i < 9; i++)
+            {
+                view.setFloat32(0x1000 + i * 4, i * scale, true);
+            }
+        };
+        vertices(1);
+        context.glEnableClientState(GL.VERTEX_ARRAY);
+        context.glVertexPointer(3, GL.FLOAT, 12, 0x1000);
+        context.glDrawArrays(GL.TRIANGLES, 0, 3);
+        renderer.present(context);
+        await renderer.settled();
+        vertices(2);
+        context.glDrawArrays(GL.TRIANGLES, 0, 3);
+        renderer.present(context);
+        await renderer.settled();
+
+        const [first, second] = /** @type {any[]} */ (renderer.diagnostics().dumps)
+            .map((/** @type {any} */ one)=>one.lines.find((/** @type {string} */ text)=>
+                text.startsWith('draw 0:')));
+        assert.match(first, /gpu=same$/, 'taken at its first draw');
+        // Each float doubled changes its two high bytes; the first is the second float's.
+        assert.match(second, /gpu=differs\(v0@0x1000\(kept\) 13\/36 bytes, first at 6\)$/,
+            'bound from the copy the watch did not refresh');
+    });
 
 test('max-draws cuts a frame short and the dump counts the cut', async()=>{
     const r = rig({ dumpDraws: true, maxDraws: 1 });

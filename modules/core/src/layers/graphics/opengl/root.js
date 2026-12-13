@@ -51,6 +51,7 @@ const SPILL_SWAPS = 60;
  * @property {(name: string, length: number) => import('../../cache/scratch.js').Held} [holds]
  *     memory its contexts hold for an object's life (`GlContextOptions.holds`)
  * @property {boolean} [dumpDraws]
+ * @property {number} [dumpEvery]  the same for every this-many-th frame (`gpu.js`)
  * @property {number} [maxDraws]
  * @property {string | null} [skipTexture]
  * @property {string | null} [probeTexture]
@@ -141,6 +142,7 @@ export function createOpenglRoot(services){
                     createSampler: services.createSampler,
                     divergence: services.divergence,
                     dumpDraws: services.dumpDraws,
+                    dumpEvery: services.dumpEvery,
                     maxDraws: services.maxDraws,
                     skipTexture: services.skipTexture,
                     probeTexture: services.probeTexture,
