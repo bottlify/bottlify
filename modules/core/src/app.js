@@ -407,6 +407,11 @@ const hashText = (hash, text)=>{
  *           session's at every start: a realm list, a line of configuration.
  *           They win over what the program last saved, and the bundle itself
  *           is never changed.
+ * @property {{ path: string, bytes: Uint8Array }[]} [firstRunFiles]
+ *           Files the run starts with only where the session has none of its
+ *           own: a save brought over from the same game installed elsewhere.
+ *           Laid under the session's files, so once the program saves, its
+ *           own copy is the one every later start finds.
  * @property {import('./discs.js').DiscOption[]} [discs]
  *           Disc images, each mounted as a CD-ROM drive: D:, or the first free
  *           letter after it, unless `letter` names one. An image is a `Blob`
@@ -3739,6 +3744,12 @@ async function furnishVolume({ options, events, filesystem, blocks, seeded, regi
     // holds once the machine's own disk is mounted.
     await mountDiscs({ discs: options.discs, filesystem, events });
 
+    // First-run files first, so a file the session saved under the same path covers
+    // them: a save brought from elsewhere starts the first run and no other.
+    if (options.firstRunFiles && options.firstRunFiles.length > 0)
+    {
+        filesystem.apply(options.firstRunFiles);
+    }
     // The session's files go onto the volume once the bundle is under it, so
     // that a saved file the bundle also carries is the one the program sees.
     if (seeded.files.length > 0)
@@ -8712,8 +8723,9 @@ const EXIT_NOTICE_TYPE = 0x40;
  * process reaches across its link, and what a process is handed of its own.
  */
 const SYSTEM_OPTIONS = new Set(['system', 'relay', 'pacing', 'device', 'bundle', 'storage',
-    'discs', 'files', 'seed', 'events', 'spawned', 'logSinks', 'win32', 'watchImport', 'hooks',
-    'executable', 'standardFiles', 'fallback', 'graphics', 'audio', 'cork', 'log', 'com']);
+    'discs', 'files', 'firstRunFiles', 'seed', 'events', 'spawned', 'logSinks', 'win32',
+    'watchImport', 'hooks', 'executable', 'standardFiles', 'fallback', 'graphics', 'audio',
+    'cork', 'log', 'com']);
 
 /**
  * A value as it crosses to another thread's start: data -- numbers, strings,
