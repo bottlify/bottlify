@@ -13,8 +13,9 @@
  * inflated and a zstd one unpacked as it is fetched -- so a read copies a
  * block once, from where the keeper holds it into what the program asked for,
  * and decodes nothing. Hot, it is in the run cache's shared memory, within its
- * one budget beside every other body of the run; idle 30 s, or pushed out for
- * room, it goes cold into the origin's store (`layers/cache/store.js`), a body
+ * one budget beside every other body of the run; idle 10 s (`IDLE_MS` of
+ * `process/run-cache.js`), or pushed out for room, it goes cold into the
+ * origin's store (`layers/cache/store.js`), a body
  * kept for later runs (`disk: 'kept'`), and a read brings it back from there
  * at once, as it waits for nothing but the disk. The run's cache saves the
  * index naming it every few seconds and at the end (`persist`), and the next
