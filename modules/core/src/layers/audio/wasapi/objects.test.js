@@ -108,7 +108,11 @@ function setup({ withTrack = true } = {}){
     };
 }
 
-/** Walks the enumerator to an audio client and returns the client object. */
+/**
+ * Walks the enumerator to an audio client and returns the client object.
+ *
+ * @param {ReturnType<typeof setup>} s
+ */
 function activeClient(s){
     const enumerator = s.enumerator();
     assert.equal(s.call(enumerator, ids.IID_IMMDEVICEENUMERATOR, 'GetDefaultAudioEndpoint',
@@ -167,7 +171,11 @@ test('the mix format is float32 stereo at the mixer rate, as a WAVEFORMATEXTENSI
     assert.equal(s.call(client, AUDCLNT, 'IsFormatSupported', [0, at, s.out + 8]), 0);
 });
 
-/** Initializes a shared, event-driven client on the mix format and returns the format's address. */
+/**
+ * Initializes a shared, event-driven client on the mix format and returns the format's address.
+ *
+ * @param {ReturnType<typeof setup>} s @param {any} client
+ */
 function initialize(s, client, { duration = 200000, flags = ids.STREAMFLAGS_EVENTCALLBACK } = {}){
     s.call(client, AUDCLNT, 'GetMixFormat', [s.out]);
     const format = s.view.getUint32(s.out, true);
@@ -213,7 +221,11 @@ test('methods before Initialize say so, and Start needs the event handle', ()=>{
     assert.equal(s.call(client, AUDCLNT, 'Stop'), 1);
 });
 
-/** GetService for the render client, returning its object. */
+/**
+ * GetService for the render client, returning its object.
+ *
+ * @param {ReturnType<typeof setup>} s @param {any} client
+ */
 function renderOf(s, client){
     assert.equal(s.call(client, AUDCLNT, 'GetService',
         [s.guid(0x600, ids.IID_IAUDIORENDERCLIENT), s.out + 16]), 0);
