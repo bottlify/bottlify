@@ -28,13 +28,20 @@
 
 import { describe as describeSlots } from './vtables.js';
 import { createEffectSeam } from './d3d10-effect.js';
+import { attachCom } from '../d3d10/com.js';
+import {
+    ID3D11DEVICECHILD_SLOTS, ID3D11DEVICECONTEXT_SLOTS, ID3D11DEVICE_SLOTS,
+    ID3D11RESOURCE_DESC_SLOTS,
+}
+    from '../d3d11/vtables.js';
 import { readGuid } from './ddraw.js';
 import { describeAdapter } from './adapter.js';
 import { createFields } from './structs.js';
 import {
     D3D10_LIMITS, D3D10_MAP, D3D10_MAP_FLAG_DO_NOT_WAIT, D3D10_RESOURCE_DIMENSION,
     DXGI_ERROR_INVALID_CALL, DXGI_ERROR_MORE_DATA, DXGI_ERROR_UNSUPPORTED, E_FAIL, E_INVALIDARG,
-    E_NOTIMPL, E_OUTOFMEMORY, IID, S_OK, formatPitch,
+    D3D10_IID_OF, D3D10_SDK_VERSION, D3D11_IID_OF, D3D11_SDK_VERSION, D3D_FEATURE_LEVEL, E_NOTIMPL,
+    E_OUTOFMEMORY, IID, S_OK, formatPitch,
 } from '../d3d10/constants.js';
 import {
     D3D10CreateDevice, D3D10CreateDevice1, D3D10CreateDeviceAndSwapChain,
@@ -567,10 +574,109 @@ export const ID3D10DEVICE1_SLOTS = /** @type {[string, number][]} */ ([
 /**
  * @param {Deps} deps
  */
-export function createDirect3D10Seam({ publisher, memory, allocate, free, deviceOptions,
-    factoryOptions: given, screen, identity, videoMemory, resolution, gdi })
+export function createDirect3D10Seam({ publisher: basePublisher, memory, allocate, free,
+    deviceOptions, factoryOptions: given, screen, identity, videoMemory, resolution, gdi })
 {
     const fields = createFields(memory);
+
+    // --- Direct3D 11 flavour ---
+    //
+    // A device made through d3d11.dll hands out the same objects, but their
+    // vtables are Direct3D 11's: where the two are laid out alike the 10 table is
+    // published under the 11 name, and the buffers and textures, whose tables
+    // differ (no Map, no Unmap), take the descriptors in `resource11`.
+
+    /** Direct3D 11's replacement for a Direct3D 10 descriptor, by the 10 name. @type {Map<string, any>} */
+    const resource11 = new Map();
+    /** @type {WeakMap<any, any>} */
+    const renamed = new WeakMap();
+    /** @type {WeakMap<any, any[]>} */
+    const converted = new WeakMap();
+    /** @type {WeakMap<any, boolean>} */
+    const flavour = new WeakMap();
+
+    /** @param {any} descriptor */
+    const rename = descriptor=>{
+        let clone = renamed.get(descriptor);
+        if (!clone)
+        {
+            const shared = descriptor.sharedWith;
+            clone = resource11.get(descriptor.id) ?? {
+                ...descriptor,
+                id: D3D11_IID_OF[descriptor.id],
+                ...(shared ? { sharedWith: D3D11_IID_OF[shared] ?? shared } : {}),
+            };
+            renamed.set(descriptor, clone);
+        }
+        return clone;
+    };
+
+    /** @param {any[]} interfaces */
+    const toEleven = interfaces=>{
+        let list = converted.get(interfaces);
+        if (!list)
+        {
+            const ids = new Set(interfaces.map(entry=>entry.id));
+            /** @type {Map<string, any>} */
+            const byName = new Map();
+            for (const entry of interfaces)
+            {
+                // The 10.1 view and blend tables are the 11 ones: the plain
+                // description is narrower than what an 11 program passes.
+                if ((entry.id === IID.ID3D10ShaderResourceView
+                    && ids.has(IID.ID3D10ShaderResourceView1))
+                    || (entry.id === IID.ID3D10BlendState && ids.has(IID.ID3D10BlendState1)))
+                {
+                    continue;
+                }
+                const answer = D3D11_IID_OF[entry.id] ? rename(entry) : entry;
+                if (!byName.has(answer.id))
+                {
+                    byName.set(answer.id, answer);
+                }
+            }
+            list = [...byName.values()];
+            converted.set(interfaces, list);
+        }
+        return list;
+    };
+
+    /** @param {any} object */
+    const isD3d11 = object=>{
+        if (object === null || typeof object !== 'object')
+        {
+            return false;
+        }
+        let known = flavour.get(object);
+        if (known === undefined)
+        {
+            known = object.d3d11 === true;
+            if (!known && typeof object.GetDevice === 'function')
+            {
+                /** @type {{ device?: any }} */
+                const held = {};
+                object.GetDevice(held);
+                known = held.device?.d3d11 === true;
+                held.device?.release?.();
+            }
+            flavour.set(object, known);
+        }
+        return known;
+    };
+
+    const publisher = Object.create(basePublisher);
+    /** @param {any} object @param {any[]} interfaces @param {string} id */
+    publisher.publish = (object, interfaces, id)=>{
+        if (id === IID.ID3D10Device && object?.d3d11 === true)
+        {
+            return basePublisher.publish(object, interfaces, IID.ID3D11Device);
+        }
+        if (interfaces.some(entry=>D3D11_IID_OF[entry.id]) && isD3d11(object))
+        {
+            return basePublisher.publish(object, toEleven(interfaces), D3D11_IID_OF[id] ?? id);
+        }
+        return basePublisher.publish(object, interfaces, id);
+    };
     /** @type {import('../d3d10/dxgi.js').FactoryOptions} */
     const factoryOptions = {
         ...(screen ? { display: ()=>screen() } : {}),
@@ -1034,7 +1140,8 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, device
             const id = readGuid(memory, guid);
             /** @type {{ buffer?: any }} */
             const held = {};
-            const hr = swapChain.GetBuffer(index >>> 0, id, held);
+            // A Direct3D 11 program names the buffer by its own interface.
+            const hr = swapChain.GetBuffer(index >>> 0, D3D10_IID_OF[id] ?? id, held);
             if (hr !== S_OK)
             {
                 fields.writeU32(out, 0);
@@ -2781,6 +2888,309 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, device
         }),
     ];
 
+    const d3d10DeviceMethods = /** @type {Map<string, any>} */ (new Map([
+        ...(deviceInterfaces.find(entry=>entry.id === IID.ID3D10Device1)?.methods ?? []),
+        ...(deviceInterfaces.find(entry=>entry.id === IID.ID3D10Device)?.methods ?? []),
+    ].map(method=>[method.name, method.invoke])));
+
+    /**
+     * A Direct3D 11 table over Direct3D 10 behaviour: the slots are 11's, the
+     * method of a name is the 10 one unless overridden.
+     *
+     * @param {any} source  The 10 descriptor, whose methods are borrowed.
+     * @param {any} id
+     * @param {[string, number][]} slots
+     * @param {Record<string, any>} [overrides]
+     */
+    const retable = (source, id, slots, overrides = {})=>{
+        const borrowed = Object.fromEntries(source.methods.map(
+            (/** @type {any} */ method)=>[method.name, method.invoke]));
+        return describeSlots(id, slots, { ...borrowed, ...overrides });
+    };
+
+    // Buffers and textures: the Map and Unmap slots of Direct3D 10 are the
+    // context's in 11, so the table is the resource's and a description.
+    for (const source of [...bufferInterfaces, ...texture1DInterfaces, ...texture2DInterfaces,
+        ...texture3DInterfaces])
+    {
+        if (/** @type {string[]} */ ([IID.ID3D10Buffer, IID.ID3D10Texture1D,
+            IID.ID3D10Texture2D, IID.ID3D10Texture3D]).includes(source.id))
+        {
+            resource11.set(source.id, retable(source, D3D11_IID_OF[source.id],
+                /** @type {[string, number][]} */ ([...ID3D11RESOURCE_DESC_SLOTS])));
+        }
+    }
+    // A shader resource view's description is the 10.1 one in 11, and a blend
+    // state's the 10.1 one: both answer GetDesc with it.
+    for (const source of shaderResourceViewInterfaces)
+    {
+        if (source.id === IID.ID3D10ShaderResourceView1)
+        {
+            resource11.set(source.id, retable(source, IID.ID3D11ShaderResourceView,
+                ID3D10VIEW_SLOTS,
+                { GetDesc: source.methods.find(m=>m.name === 'GetDesc1')?.invoke }));
+        }
+    }
+    for (const source of blendStateInterfaces)
+    {
+        if (source.id === IID.ID3D10BlendState1)
+        {
+            resource11.set(source.id, retable(source, IID.ID3D11BlendState, ID3D10STATE_SLOTS,
+                { GetDesc: source.methods.find(m=>m.name === 'GetDesc1')?.invoke }));
+        }
+    }
+    for (const source of depthStencilViewInterfaces)
+    {
+        if (source.id === IID.ID3D10DepthStencilView)
+        {
+            resource11.set(source.id, retable(source, IID.ID3D11DepthStencilView,
+                ID3D10VIEW_SLOTS, {
+                /** @param {any} view @param {number[]} args */
+                    GetDesc: (view, [out])=>{
+                    /** @type {{ desc?: any }} */
+                        const held = {};
+                        view.GetDesc(held);
+                        writeViewDesc(memory, out, VIEW_UNION.DEPTH_STENCIL11, held.desc);
+                    },
+                }));
+        }
+    }
+    const contextByDevice = new WeakMap();
+    /** @type {Record<string, (target: any, args: any[]) => any>} */
+    const d3d11ContextMethods = {};
+    const d3d11ContextNames = new Set(ID3D11DEVICECONTEXT_SLOTS.map(([name])=>name));
+
+    for (const [name] of ID3D11DEVICECONTEXT_SLOTS)
+    {
+        const delegated = d3d10DeviceMethods.get(name);
+        if (delegated)
+        {
+            d3d11ContextMethods[name] = (context, args)=>delegated(context, args);
+        }
+    }
+
+    // D3D11_VIEWPORT is six floats where D3D10_VIEWPORT has integer corners
+    // and size: the same 24 bytes, read the other way. Reading 11's floats as
+    // 10's integers turns a 1280-wide viewport into one a billion wide.
+    const VIEWPORT_FLOATS = ['TopLeftX', 'TopLeftY', 'Width', 'Height', 'MinDepth', 'MaxDepth'];
+    d3d11ContextMethods.RSSetViewports = (context, [count, viewports])=>{
+        if ((count >>> 0) > D3D10_LIMITS.VIEWPORT_AND_SCISSOR_SLOTS)
+        {
+            return;
+        }
+        /** @type {object[]} */
+        const read = [];
+        for (let index = 0; index < (count >>> 0); index++)
+        {
+            read.push(fields.readStruct(viewports + index * D3D10_VIEWPORT.SIZE, D3D10_VIEWPORT,
+                VIEWPORT_FLOATS));
+        }
+        context.RSSetViewports(read);
+    };
+    d3d11ContextMethods.RSGetViewports = (context, [countAt, out])=>{
+        /** @type {{ count?: number, viewports?: any[] }} */
+        const held = {};
+        context.RSGetViewports(held);
+        const room = fields.readU32(countAt);
+        if ((out >>> 0) === 0)
+        {
+            fields.writeU32(countAt, held.count ?? 0);
+            return;
+        }
+        const bound = (held.viewports ?? []).slice(0, room);
+        bound.forEach((viewport, index)=>{
+            fields.writeStruct(out + index * D3D10_VIEWPORT.SIZE, D3D10_VIEWPORT, viewport,
+                VIEWPORT_FLOATS);
+        });
+        memory.writeMemory(out + bound.length * D3D10_VIEWPORT.SIZE,
+            new Uint8Array((Math.min(room, D3D10_LIMITS.VIEWPORT_AND_SCISSOR_SLOTS)
+                - Math.min(bound.length, room)) * D3D10_VIEWPORT.SIZE));
+        fields.writeU32(countAt, bound.length);
+    };
+
+    d3d11ContextMethods.GetDevice = (context, [out])=>{
+        if ((out >>> 0) === 0)
+        {
+            return E_INVALIDARG;
+        }
+        context.device.addRef();
+        return handBack(context.device, deviceInterfaces, IID.ID3D11Device, out);
+    };
+    d3d11ContextMethods.GetPrivateData = privateDataMethods.GetPrivateData;
+    d3d11ContextMethods.SetPrivateData = privateDataMethods.SetPrivateData;
+    d3d11ContextMethods.SetPrivateDataInterface = privateDataMethods.SetPrivateDataInterface;
+    d3d11ContextMethods.Map = (context, [resourceAt, subresource, mapType, flags, out])=>{
+        if ((out >>> 0) === 0)
+        {
+            return E_INVALIDARG;
+        }
+        const resource = publisher.objectAt(resourceAt);
+        if (!resource)
+        {
+            return E_INVALIDARG;
+        }
+        return whenMappable(resource, flags >>> 0, ()=>{
+            const mapped = mapInto(resource, subresource >>> 0, mapType >>> 0, flags >>> 0);
+            if (mapped.hr !== S_OK)
+            {
+                return mapped.hr;
+            }
+            fields.writeU32(out, mapped.address);
+            fields.writeU32(out + 4, mapped.rowPitch);
+            fields.writeU32(out + 8, mapped.depthPitch);
+            return S_OK;
+        });
+    };
+    d3d11ContextMethods.Unmap = (_context, [resourceAt, subresource])=>{
+        const resource = publisher.objectAt(resourceAt);
+        if (!resource)
+        {
+            report('ID3D11DeviceContext::Unmap: invalid resource; E_INVALIDARG');
+            return E_INVALIDARG;
+        }
+        unmapFrom(resource, subresource >>> 0);
+    };
+
+    /**
+     * @param {string} id @param {readonly [string, number][]} slots
+     * @param {Record<string, any>} implemented
+     */
+    const loggedMethods = (id, slots, implemented)=>Object.fromEntries(slots.map(([name])=>[
+        name,
+        implemented[name] ?? (()=>{
+            report(`${id}::${name}: E_NOTIMPL`);
+            return E_NOTIMPL;
+        }),
+    ]));
+
+    // What an immediate context answers where Direct3D 10 has no such call.
+    d3d11ContextMethods.GetType = ()=>0;
+    d3d11ContextMethods.GetContextFlags = ()=>0;
+    d3d11ContextMethods.FinishCommandList = (_context, [, out])=>{
+        if ((out >>> 0) !== 0)
+        {
+            fields.writeU32(out, 0);
+        }
+        return DXGI_ERROR_INVALID_CALL;
+    };
+    for (const name of ['VSGetShader', 'PSGetShader', 'GSGetShader'])
+    {
+        const delegated = d3d11ContextMethods[name];
+        d3d11ContextMethods[name] = (context, args)=>{
+            if ((args[2] >>> 0) !== 0)
+            {
+                fields.writeU32(args[2], 0);
+            }
+            return delegated(context, args);
+        };
+    }
+    // Render targets and unordered access views at once: with no UAVs it is a
+    // plain OMSetRenderTargets, and the KEEP values leave the other half alone.
+    d3d11ContextMethods.OMSetRenderTargetsAndUnorderedAccessViews = (context, args)=>{
+        const [count, targets, depth, , uavCount] = args;
+        if ((uavCount >>> 0) !== 0 && (uavCount >>> 0) !== 0xffffffff)
+        {
+            report('ID3D11DeviceContext::OMSetRenderTargetsAndUnorderedAccessViews:'
+                + ' unordered access views are not supported; E_NOTIMPL');
+            return E_NOTIMPL;
+        }
+        if ((count >>> 0) !== 0xffffffff)
+        {
+            d3d11ContextMethods.OMSetRenderTargets(context, [count, targets, depth]);
+        }
+    };
+    d3d11ContextMethods.OMGetRenderTargetsAndUnorderedAccessViews = (context, args)=>{
+        const [count, targets, depth, , uavCount, uavs] = args;
+        d3d11ContextMethods.OMGetRenderTargets(context, [count, targets, depth]);
+        if ((uavs >>> 0) !== 0)
+        {
+            for (let index = 0; index < (uavCount >>> 0); ++index)
+            {
+                fields.writeU32((uavs >>> 0) + index * 4, 0);
+            }
+        }
+    };
+
+    const contextInterfaces = [
+        describeSlots(IID.ID3D11DeviceChild,
+            /** @type {[string, number][]} */ ([...ID3D11DEVICECHILD_SLOTS]),
+            loggedMethods('ID3D11DeviceChild', ID3D11DEVICECHILD_SLOTS, d3d11ContextMethods)),
+        describeSlots(IID.ID3D11DeviceContext,
+            /** @type {[string, number][]} */ ([...ID3D11DEVICECONTEXT_SLOTS]),
+            loggedMethods('ID3D11DeviceContext', ID3D11DEVICECONTEXT_SLOTS, d3d11ContextMethods)),
+    ];
+    /** @param {any} device */
+    const immediateContext = device=>{
+        let context = contextByDevice.get(device);
+        if (!context)
+        {
+            /** @type {Record<string, any>} */
+            const api = { device };
+            for (const name of d3d11ContextNames)
+            {
+                if (typeof device[name] === 'function')
+                {
+                    api[name] = (/** @type {any[]} */ ...args)=>device[name](...args);
+                }
+            }
+            context = attachCom(api, {
+                interfaces: [IID.ID3D11DeviceChild, IID.ID3D11DeviceContext],
+                parent: device,
+                implicit: true,
+                onFirstRef: ()=>device.addRef(),
+                onLastRef: ()=>device.release(),
+            });
+            contextByDevice.set(device, context);
+        }
+        return context;
+    };
+
+    /** @type {Record<string, (target: any, args: any[]) => any>} */
+    const d3d11DeviceMethods = {};
+    // What Direct3D 10 publishes under a different shape in 11 is not borrowed:
+    // queries and predicates move their Begin, End and GetData to the context.
+    const notBorrowed = new Set(['CreateQuery', 'CreatePredicate', 'CreateCounter',
+        'CheckCounter', 'CheckCounterInfo', 'CreateGeometryShaderWithStreamOutput']);
+    for (const [name] of ID3D11DEVICE_SLOTS)
+    {
+        const delegated = d3d10DeviceMethods.get(name);
+        if (delegated && !notBorrowed.has(name))
+        {
+            d3d11DeviceMethods[name] = (device, args)=>delegated(device, args);
+        }
+    }
+    // Direct3D 11's blend and shader-resource-view descriptions are the 10.1 ones.
+    d3d11DeviceMethods.CreateBlendState = (device, args)=>
+        d3d10DeviceMethods.get('CreateBlendState1')(device, args);
+    d3d11DeviceMethods.CreateShaderResourceView = (device, args)=>
+        d3d10DeviceMethods.get('CreateShaderResourceView1')(device, args);
+    d3d11DeviceMethods.CreateDepthStencilView = viewCreate('CreateDepthStencilView',
+        depthStencilViewInterfaces, IID.ID3D10DepthStencilView, VIEW_UNION.DEPTH_STENCIL11);
+    // The extra arguments of 11's shader creation are class linkage, which no
+    // shader model 4 program has; the geometry shader's stream output is not built.
+    for (const name of ['CreateVertexShader', 'CreatePixelShader', 'CreateGeometryShader'])
+    {
+        const delegated = d3d10DeviceMethods.get(name);
+        d3d11DeviceMethods[name] = (device, args)=>
+            delegated(device, [args[0], args[1], args[3]]);
+    }
+    d3d11DeviceMethods.GetFeatureLevel = ()=>D3D_FEATURE_LEVEL.LEVEL_11_0;
+    d3d11DeviceMethods.GetImmediateContext = (device, [out])=>{
+        if ((out >>> 0) === 0)
+        {
+            return;
+        }
+        const context = immediateContext(device);
+        context.addRef();
+        const pointer = publisher.publish(context, contextInterfaces, IID.ID3D11DeviceContext);
+        fields.writeU32(out, pointer);
+    };
+
+    deviceInterfaces.push(describeSlots(IID.ID3D11Device,
+        /** @type {[string, number][]} */ ([...ID3D11DEVICE_SLOTS]),
+        loggedMethods('ID3D11Device', ID3D11DEVICE_SLOTS, d3d11DeviceMethods)));
+    deviceInterfaces.push(...contextInterfaces);
+
     // --- blobs and reflection ---
 
     /**
@@ -3326,6 +3736,108 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, device
     /** @type {any[]} */
     const created = [];
 
+    /** @param {number[]} args @param {boolean} withSwapChain */
+    const d3d11DeviceEntry = (args, withSwapChain)=>{
+        const [adapterAt, requestedType, software, flags, levelsAt, levelCount, sdk] = args;
+        const [descAt, chainAt, deviceAt, featureAt, contextAt] = withSwapChain
+            ? args.slice(7, 12)
+            : [0, 0, args[7], args[8], args[9]];
+        const adapter = publisher.objectAt(adapterAt);
+        const driverType = requestedType >>> 0;
+        const selectedLevel = (levelsAt >>> 0) === 0 && (levelCount >>> 0) === 0
+            ? D3D_FEATURE_LEVEL.LEVEL_11_0
+            : (levelsAt >>> 0) === 0
+                ? 0
+                : Array.from({ length: Math.min(levelCount >>> 0, 32) }, (_, index)=>
+                    fields.readU32((levelsAt >>> 0) + index * 4))
+                    .find(level=>level === D3D_FEATURE_LEVEL.LEVEL_11_0) ?? 0;
+
+        for (const address of [chainAt, deviceAt, contextAt])
+        {
+            if ((address >>> 0) !== 0)
+            {
+                fields.writeU32(address, 0);
+            }
+        }
+        if ((featureAt >>> 0) !== 0)
+        {
+            fields.writeU32(featureAt, 0);
+        }
+        if ((sdk >>> 0) !== D3D11_SDK_VERSION
+            || ((levelsAt >>> 0) === 0 && (levelCount >>> 0) !== 0)
+            || (adapter && driverType !== 0xffffffff)
+            || (!adapter && driverType === 0xffffffff))
+        {
+            return E_INVALIDARG;
+        }
+        if (selectedLevel === 0)
+        {
+            return DXGI_ERROR_UNSUPPORTED;
+        }
+
+        const normalizedDriver = driverType === 0xffffffff ? 0 : driverType;
+        const module = (software >>> 0) === 0 ? null : { module: software >>> 0 };
+        const options = {
+            ...deviceOptions(),
+            d3d11: true,
+            featureLevel: selectedLevel,
+            factoryOptions,
+        };
+        /** @type {{ device?: any }} */
+        const deviceOut = {};
+        /** @type {{ swapChain?: any }} */
+        const chainOut = {};
+        const hr = withSwapChain
+            ? D3D10CreateDeviceAndSwapChain(adapter, normalizedDriver, module, flags >>> 0,
+                D3D10_SDK_VERSION,
+                (descAt >>> 0) === 0 ? null : readSwapChainDesc(memory, descAt),
+                chainOut, deviceOut, options)
+            : D3D10CreateDevice(adapter, normalizedDriver, module, flags >>> 0,
+                D3D10_SDK_VERSION, deviceOut, options);
+        if (hr !== S_OK)
+        {
+            return hr;
+        }
+
+        const device = deviceOut.device;
+        created.push(device);
+        if (withSwapChain && chainOut.swapChain)
+        {
+            swapChainDevices.set(chainOut.swapChain, device);
+            if ((chainAt >>> 0) !== 0)
+            {
+                fields.writeU32(chainAt,
+                    publisher.publish(chainOut.swapChain, swapChainInterfaces, IID.IDXGISwapChain));
+            }
+            else
+            {
+                chainOut.swapChain.release();
+            }
+        }
+
+        if ((deviceAt >>> 0) !== 0)
+        {
+            fields.writeU32(deviceAt,
+                publisher.publish(device, deviceInterfaces, IID.ID3D11Device));
+        }
+        if ((contextAt >>> 0) !== 0)
+        {
+            const context = immediateContext(device);
+            context.addRef();
+            fields.writeU32(contextAt,
+                publisher.publish(context, contextInterfaces, IID.ID3D11DeviceContext));
+        }
+        if ((featureAt >>> 0) !== 0)
+        {
+            fields.writeU32(featureAt, selectedLevel);
+        }
+        if ((deviceAt >>> 0) === 0)
+        {
+            device.release();
+        }
+        return S_OK;
+    };
+
     /** d3d10.dll's exports, which d3d10_1.dll forwards but for its own two creates. */
     const d3d10Exports = {
         /**
@@ -3525,6 +4037,23 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, device
             + ' kept here'),
     };
 
+    const d3d11Exports = {
+        /** HRESULT D3D11CreateDevice(adapter, type, software, flags, levels, count,
+         *     SDKVersion, device, featureLevel, immediateContext). */
+        D3D11CreateDevice: {
+            argBytes: 40,
+            /** @param {number[]} args */
+            handler: args=>d3d11DeviceEntry(args, false),
+        },
+        /** HRESULT D3D11CreateDeviceAndSwapChain(adapter, type, software, flags, levels,
+         *     count, SDKVersion, desc, swapChain, device, featureLevel, immediateContext). */
+        D3D11CreateDeviceAndSwapChain: {
+            argBytes: 48,
+            /** @param {number[]} args */
+            handler: args=>d3d11DeviceEntry(args, true),
+        },
+    };
+
     return {
         deviceInterfaces,
         swapChainInterfaces,
@@ -3558,6 +4087,7 @@ export function createDirect3D10Seam({ publisher, memory, allocate, free, device
                     name !== 'D3D10CreateDevice' && name !== 'D3D10CreateDeviceAndSwapChain')),
             },
             'D3D10.dll': d3d10Exports,
+            'D3D11.dll': d3d11Exports,
             'DXGI.dll': {
                 /** HRESULT CreateDXGIFactory(REFIID, void**) */
                 CreateDXGIFactory: {

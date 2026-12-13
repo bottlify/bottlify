@@ -340,7 +340,9 @@ export function createGraphicsLibraries(
         traps: new Set(guestTraps), ringBytes,
         identity: ()=>graphics.adapter?.() ?? null,
     }));
-    const d3d10 = built('D3D10.dll', ()=>createDirect3D10Seam({
+    const wantsD3d10 = !only || only.includes('D3D10.dll');
+    const wantsD3d11 = !only || only.includes('D3D11.dll');
+    const d3d10 = wantsD3d10 || wantsD3d11 ? createDirect3D10Seam({
         publisher, memory, allocate, free, screen, resolution, gdi,
         identity: ()=>graphics.adapter?.() ?? null,
         videoMemory: ()=>graphics.videoMemory?.() ?? null,
@@ -348,7 +350,13 @@ export function createGraphicsLibraries(
         // A back buffer asked for at zero takes the window's client area; the
         // display stands in only for a window this layer cannot measure.
         factoryOptions: { windowClientSize: window=>windowClientSize?.(window) ?? screen() },
-    }));
+    }) : null;
+    const d3d10Libraries = Object.fromEntries(Object.entries(d3d10?.libraries ?? {}).filter(
+        ([name])=>!only
+            || (name === 'D3D11.dll' && wantsD3d11)
+            || (['D3D10.dll', 'D3D10_1.dll'].includes(name) && wantsD3d10)
+            || (name === 'DXGI.dll' && only.includes(name)),
+    ));
     const vulkan = built('vulkan-1.dll',
         ()=>createVulkanSeam({ graphics, memory, divergence, resolution }));
     const d3d7 = built('DDRAW.dll', ()=>createDirect3D7Seam({
@@ -646,7 +654,7 @@ export function createGraphicsLibraries(
             },
         },
 
-        ...d3d10?.libraries,
+        ...d3d10Libraries,
 
         'vulkan-1.dll': vulkan?.library,
 
