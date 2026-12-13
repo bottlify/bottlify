@@ -29,9 +29,18 @@
  * A uniform vector form whose elements are not a power of two bytes wide
  * (`glUniform3fv`, `glUniformMatrix3fv`) is the host's: a record's copy is
  * a count of elements of `1 << shift` bytes.
+ *
+ * A draw rides the ring while every array it may read is a buffer object's:
+ * one of the program's memory would be read when the ring is played, after
+ * the program may have written it again. Its indices are copied when no
+ * element buffer is bound. The routines of the calls that bind buffers, set
+ * pointers and enable arrays keep what the draw's routine checks in the
+ * context's block (`GL_MIRRORS`), and the host writes the context's own after
+ * each of its entries (`drawSources`).
  */
 
 import { commandSet } from '../d3d8/commands.js';
+import { GL_MIRRORS } from '../seam/routines/command.js';
 import { GL } from './constants.js';
 
 const bits = new DataView(new ArrayBuffer(8));
@@ -250,6 +259,20 @@ const matrix = method=>({
  */
 const BUFFER_BYTES = 16 * 1024;
 
+/** And the most of a draw's indices: no more than the ring's slack (`COMMAND_SLACK`). */
+const ELEMENT_BYTES = 16 * 1024;
+
+/**
+ * An elements draw's indices as the context reads them (`ringIndices`): the
+ * copy, when the record holds one.
+ *
+ * @param {any} context @param {import('../d3d8/commands.js').CommandArgs} c
+ * @param {string} name @param {number} count @param {number} type @param {number} indices
+ */
+const ringed = (context, c, name, count, type, indices)=>context.ringIndices(name,
+    c.arg(count) | 0, c.arg(type) >>> 0, c.arg(indices) >>> 0,
+    c.bytes > 0 ? c.view(c.bytes) : null);
+
 const NONE = new Set();
 const VERTEX = [0, 0, 0, 1];
 const COLOUR = [0, 0, 0, 1];
@@ -259,16 +282,21 @@ const TABLE = {
     // --- capabilities, bindings, selectors ---
     glEnable: same('u', 'glEnable'),
     glDisable: same('u', 'glDisable'),
-    glEnableClientState: same('u', 'glEnableClientState'),
-    glDisableClientState: same('u', 'glDisableClientState'),
+    glEnableClientState: { ...same('u', 'glEnableClientState'),
+        mirror: GL_MIRRORS.enableClientState },
+    glDisableClientState: { ...same('u', 'glDisableClientState'),
+        mirror: GL_MIRRORS.disableClientState },
     glBindTexture: same('uu', 'glBindTexture'),
     glActiveTextureARB: same('u', 'glActiveTextureARB'),
-    glClientActiveTextureARB: same('u', 'glClientActiveTextureARB'),
-    glBindBufferARB: same('uu', 'glBindBufferARB'),
+    glClientActiveTextureARB: { ...same('u', 'glClientActiveTextureARB'),
+        mirror: GL_MIRRORS.clientUnit },
+    glBindBufferARB: { ...same('uu', 'glBindBufferARB'), mirror: GL_MIRRORS.bind },
     glBindProgramARB: same('uu', 'glBindProgramARB'),
     glMatrixMode: same('u', 'glMatrixMode'),
-    glEnableVertexAttribArrayARB: same('u', 'glEnableVertexAttribArrayARB'),
-    glDisableVertexAttribArrayARB: same('u', 'glDisableVertexAttribArrayARB'),
+    glEnableVertexAttribArrayARB: { ...same('u', 'glEnableVertexAttribArrayARB'),
+        mirror: GL_MIRRORS.enableAttrib },
+    glDisableVertexAttribArrayARB: { ...same('u', 'glDisableVertexAttribArrayARB'),
+        mirror: GL_MIRRORS.disableAttrib },
     glActiveStencilFaceEXT: same('u', 'glActiveStencilFaceEXT'),
     // --- fixed state ---
     glCullFace: same('u', 'glCullFace'),
@@ -297,11 +325,28 @@ const TABLE = {
     glPointSize: same('f', 'glPointSize'),
     glClear: same('u', 'glClear'),
     // --- where arrays are drawn from: the pointer is kept, not read ---
-    glVertexPointer: same('iuiu', 'glVertexPointer'),
-    glTexCoordPointer: same('iuiu', 'glTexCoordPointer'),
-    glColorPointer: same('iuiu', 'glColorPointer'),
-    glNormalPointer: same('uiu', 'glNormalPointer'),
-    glVertexAttribPointerARB: same('uiubiu', 'glVertexAttribPointerARB'),
+    glVertexPointer: { ...same('iuiu', 'glVertexPointer'), mirror: GL_MIRRORS.vertexPointer },
+    glTexCoordPointer: { ...same('iuiu', 'glTexCoordPointer'),
+        mirror: GL_MIRRORS.texCoordPointer },
+    glColorPointer: { ...same('iuiu', 'glColorPointer'), mirror: GL_MIRRORS.colorPointer },
+    glNormalPointer: { ...same('uiu', 'glNormalPointer'), mirror: GL_MIRRORS.normalPointer },
+    glVertexAttribPointerARB: { ...same('uiubiu', 'glVertexAttribPointerARB'),
+        mirror: GL_MIRRORS.attribPointer },
+    // --- draws from buffer objects, their indices copied ---
+    glDrawArrays: { args: 3, arrays: true,
+        make: (context, c)=>{
+            context.ringArrays('glDrawArrays');
+            return context.glDrawArrays(c.arg(0) >>> 0, c.arg(1) | 0, c.arg(2) | 0);
+        } },
+    glDrawElements: { args: 4, kept: true,
+        elements: { count: 1, type: 2, indices: 3, most: ELEMENT_BYTES },
+        make: (context, c)=>context.glDrawElements(c.arg(0) >>> 0, c.arg(1) | 0, c.arg(2) >>> 0,
+            ringed(context, c, 'glDrawElements', 1, 2, 3)) },
+    glDrawRangeElementsEXT: { args: 6, kept: true,
+        elements: { count: 3, type: 4, indices: 5, most: ELEMENT_BYTES },
+        make: (context, c)=>context.glDrawRangeElementsEXT(c.arg(0) >>> 0, c.arg(1) >>> 0,
+            c.arg(2) >>> 0, c.arg(3) | 0, c.arg(4) >>> 0,
+            ringed(context, c, 'glDrawRangeElementsEXT', 3, 4, 5)) },
     // --- buffer data: the bytes copied, up to what a record holds ---
     glBufferDataARB: { args: 4, pointer: 2, nullable: 'any', kept: true,
         count: { arg: 1, shift: 0, most: BUFFER_BYTES },
@@ -384,13 +429,13 @@ TABLE.glTexGenfv = {
 // --- OpenGL 1.3 to 2.0 under their core names, and the GLSL program's ---
 Object.assign(TABLE, {
     glActiveTexture: same('u', 'glActiveTextureARB'),
-    glClientActiveTexture: same('u', 'glClientActiveTextureARB'),
-    glBindBuffer: same('uu', 'glBindBufferARB'),
+    glClientActiveTexture: TABLE.glClientActiveTextureARB,
+    glBindBuffer: TABLE.glBindBufferARB,
     glBufferData: TABLE.glBufferDataARB,
     glBufferSubData: TABLE.glBufferSubDataARB,
-    glVertexAttribPointer: same('uiubiu', 'glVertexAttribPointerARB'),
-    glEnableVertexAttribArray: same('u', 'glEnableVertexAttribArrayARB'),
-    glDisableVertexAttribArray: same('u', 'glDisableVertexAttribArrayARB'),
+    glVertexAttribPointer: TABLE.glVertexAttribPointerARB,
+    glEnableVertexAttribArray: TABLE.glEnableVertexAttribArrayARB,
+    glDisableVertexAttribArray: TABLE.glDisableVertexAttribArrayARB,
     glBlendFuncSeparate: same('uuuu', 'glBlendFuncSeparate'),
     glBlendEquation: same('u', 'glBlendEquation'),
     glBlendEquationSeparate: same('uu', 'glBlendEquationSeparate'),

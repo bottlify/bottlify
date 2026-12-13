@@ -81,7 +81,8 @@ const DATA = [0x30000, 0x40000];
 const ARRAYS = [0x50000, 0x52000];
 /** Where a getter answers, one place per library. */
 const OUT = [0x58000, 0x5c000];
-const SCRATCH = { direct: 0x100000, ring: 0x400000, bytes: 0x300000 };
+/** Where each library makes its rings, a megabyte a context, frames and strings: up to the next. */
+const SCRATCH = { direct: 0x100000, ring: 0x600000, end: 0xf00000 };
 const HDCS = [0x900d, 0x900e];
 const SIDE = 8;
 /** A double-buffered format with depth and stencil. */
@@ -435,6 +436,10 @@ const pair = (processor, mode)=>{
     /** @param {number} from @param {boolean} routines */
     const library = (from, routines)=>{
         let next = from;
+        /** The spans made, by where, and those given back, by size. @type {Map<number, number>} */
+        const sizes = new Map();
+        /** @type {Map<number, number[]>} */
+        const freed = new Map();
         /** @type {string[]} */
         const divergences = [];
         /** What each swap presented. @type {string[]} */
@@ -452,12 +457,26 @@ const pair = (processor, mode)=>{
             screen: ()=>({ width: SIDE, height: SIDE }),
             currentThread: ()=>calling.thread + 1,
             currentTeb: routines ? ()=>TEBS[calling.thread] : undefined,
-            scratch: { allocate: bytes=>{
-                const at = next;
-                next += (bytes + 0xfff) & ~0xfff;
-                assert.ok(next <= from + SCRATCH.bytes, 'the scratch holds what is made');
-                return at;
-            } },
+            scratch: {
+                allocate: bytes=>{
+                    const size = (bytes + 0xfff) & ~0xfff;
+                    const again = freed.get(size)?.pop();
+                    if (again !== undefined)
+                    {
+                        return again;
+                    }
+                    const at = next;
+                    next += size;
+                    sizes.set(at, size);
+                    assert.ok(next <= (routines ? SCRATCH.end : SCRATCH.ring),
+                        'the scratch holds what is made');
+                    return at;
+                },
+                free: at=>{
+                    const size = /** @type {number} */ (sizes.get(at));
+                    freed.set(size, [...freed.get(size) ?? [], at]);
+                },
+            },
             divergence: (api, detail)=>divergences.push(detail),
             present: frame=>presented.push(`${frame.width}x${frame.height} `
                 + (gpu ? '' : digest(host.readPhysical(frame.buffer >>> 0,
@@ -1030,12 +1049,12 @@ function generate(seed, length, shared){
             const count = pick([3, 6]);
             if (below(2) === 0)
             {
-                call(on, 'glDrawArrays', [GL.TRIANGLES, below(VERTICES - count), count]);
+                ring(on, 'glDrawArrays', [GL.TRIANGLES, below(VERTICES - count), count]);
             }
             else
             {
-                // From the bound index buffer, or the thread's own indices.
-                call(on, 'glDrawElements', [GL.TRIANGLES, count, GL.UNSIGNED_SHORT,
+                // From the bound index buffer, or the thread's own indices, copied.
+                ring(on, 'glDrawElements', [GL.TRIANGLES, count, GL.UNSIGNED_SHORT,
                     inIndices[context] ? 2 * below(INDICES - count) : DATA[on]],
                 { data: indexBytes(below(1000), count) });
             }

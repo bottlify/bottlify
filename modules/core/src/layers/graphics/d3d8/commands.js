@@ -83,6 +83,7 @@ const first = (kind, length)=>{
  *     of its own, for a method that keeps them or reads more than the scratch holds
  * @property {(bytes: number, from?: number) => Uint8Array} view  the same bytes in place,
  *     `from` bytes into the copy, for a method that copies what it reads before it returns
+ * @property {number} bytes  how many bytes the record copied, whole dwords
  */
 
 /**
@@ -127,6 +128,11 @@ const first = (kind, length)=>{
  * @property {'empty' | 'any'} [nullable]  its pointer may be null: with a count of zero
  *     alone, or whatever the count
  * @property {boolean} [draws]
+ * @property {boolean} [arrays]  an OpenGL draw by the arrays (`commandCode`)
+ * @property {{ count: number, type: number, indices: number, most: number }} [elements]
+ *     and by indices, copied when no element buffer is bound (`commandCode`)
+ * @property {readonly import('../seam/routines/assemble.js').Part[]} [mirror]  what the
+ *     routine keeps of the state in the block (`commandCode`)
  * @property {(arg: (index: number) => number) => number} [copiedObjects]
  *     how many of the copy's first words name objects of the device's, given its
  *     arguments: an array of interfaces a call binds, resolved after `objects`
@@ -311,6 +317,7 @@ export function commandSet(slots, table){
             call: /** @type {any} */ (null),
         };
         run.call = {
+            bytes: 0,
             arg: index=>run.all[run.at + ARGS + index],
             object: ()=>run.objects[run.next++],
             words,
@@ -364,6 +371,7 @@ export function commandSet(slots, table){
                 words[i] = all[data + i];
             }
             run.at = at;
+            call.bytes = copied * 4;
             const hr = entry.make(device, call);
             made++;
             if (traced.limit > 0)

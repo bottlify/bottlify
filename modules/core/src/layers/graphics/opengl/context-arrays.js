@@ -25,6 +25,7 @@ import { createBufferObject } from './objects.js';
 import { SIZED_FORMATS, TEX } from './formats.js';
 import { clientBytes, transferError, unpackToStorage } from './texture-transfer.js';
 import { TEXTURE_COORDS } from './state.js';
+import { GL_ARRAY_BIT } from '../seam/block.js';
 import { CLIENT_BITS, queriesSavedBy } from './attributes.js';
 import { drawsGeometryInput, expandMode, indicesAsTheyLie } from './gpu-layout.js';
 import { TESS, tessellationTakes } from './context-tessellation.js';
@@ -166,6 +167,9 @@ const accessOfBits = bits=>((bits & GL.MAP_READ_BIT) === 0 ? GL.WRITE_ONLY
  * @type {Readonly<Record<string, number>>}
  */
 const GENERIC_OF = Object.freeze({ vertex: 0, normal: 2, color: 3, secondary: 4, fogCoord: 5 });
+
+/** The conventional arrays a generic attribute aliases, but the vertex array (`drawSources`). */
+const SOURCE_ARRAYS = /** @type {const} */ (['normal', 'color', 'secondary', 'fogCoord']);
 
 /** @type {Instancing} */
 const ONE_INSTANCE = Object.freeze({ instances: 1, baseInstance: 0 });
@@ -325,6 +329,8 @@ export function installArrayCalls(context, kernel){
     pointers.color.normalised = 1;
     pointers.secondary.normalised = 1;
     let clientActive = 0;
+    /** What `drawSources` answers, made once: a draw the ring carries reads it. */
+    const sources = new Uint32Array(5);
     /** @type {{ first: number, count: number, epoch: number } | null} */
     let locked = null;
     /** How many locks the arrays have had: the epoch the next one is. */
@@ -1634,6 +1640,51 @@ export function installArrayCalls(context, kernel){
         });
     }
 
+    /**
+     * What a draw's routine checks in the context's block (`GL_BLOCK`): the array
+     * and element buffer bindings, the client-active unit, and by `GL_ARRAY_BIT` the
+     * arrays enabled and those whose pointer is the program's memory. The words are
+     * the context's own, rewritten on each call; the exports read them as the
+     * context's `drawSources`, a property, which a recorded context does not send.
+     *
+     * @returns {Uint32Array}
+     */
+    function drawSources(){
+        let enabled = 0;
+        let client = 0;
+        /** @param {number} bit @param {number} on @param {{ buffer: number }} array */
+        const note = (bit, on, array)=>{
+            enabled |= on !== 0 ? 1 << bit : 0;
+            client |= array.buffer === 0 ? 1 << bit : 0;
+        };
+        note(GENERIC_OF.vertex, record(GL.VERTEX_ARRAY).values[0], pointers.vertex);
+        for (const name of SOURCE_ARRAYS)
+        {
+            note(GENERIC_OF[name], record(ARRAYS[name].enable).values[0], pointers[name]);
+        }
+        for (let unit = 0; unit < TEXTURE_COORDS; unit++)
+        {
+            note(GL_ARRAY_BIT.TEXTURE + unit, texCoordEnabled[unit], texCoordPointers[unit]);
+        }
+        const generic = kernel.side.programs?.attribArrays ?? [];
+        for (let index = 0; index < generic.length; index++)
+        {
+            if (!aliasRecord(index))
+            {
+                note(index, generic[index].enabled, generic[index]);
+            }
+        }
+        note(GL_ARRAY_BIT.EDGE_FLAG, record(GL.EDGE_FLAG_ARRAY).values[0], pointers.edgeFlag);
+        note(GL_ARRAY_BIT.INDEX, record(GL.INDEX_ARRAY).values[0], pointers.index);
+        sources[0] = record(GL.ARRAY_BUFFER_BINDING).values[0];
+        sources[1] = record(GL.ELEMENT_ARRAY_BUFFER_BINDING).values[0];
+        sources[2] = clientActive;
+        sources[3] = enabled;
+        sources[4] = client;
+        return sources;
+    }
+    Object.defineProperty(context, 'drawSources', { get: drawSources });
+
     Object.assign(context, {
         /**
          * glPrimitiveRestartIndex (3.1): the index that restarts while
@@ -1875,6 +1926,45 @@ export function installArrayCalls(context, kernel){
          */
         glDrawElements(mode, count, type, indices){
             drawElementsWith('glDrawElements', mode, count, type, indices, 0, ONE_INSTANCE);
+        },
+
+        /**
+         * A draw the command ring carried: its routine took it as reading no array
+         * of the program's memory, by what the routines kept of the state. One that
+         * reads one here is said: it reads the memory now, not when it was made.
+         *
+         * @param {string} name
+         */
+        ringArrays(name){
+            const words = drawSources();
+            if ((words[3] & words[4]) !== 0)
+            {
+                kernel.diverge(`${name} the command ring carried read client arrays when the`
+                    + ' ring was played, not when it was made: the routines kept another state');
+            }
+        },
+
+        /**
+         * An elements draw's indices as the command ring carried them: the offset the
+         * program passed into the bound element buffer, or the copy the routine made
+         * when it found none bound. A routine that kept another binding is said, and
+         * the draw takes them as the context's binding says.
+         *
+         * @param {string} name @param {number} count @param {number} type
+         * @param {number} indices @param {Uint8Array | null} copy
+         * @returns {number | Uint8Array}
+         */
+        ringIndices(name, count, type, indices, copy){
+            context.ringArrays(name);
+            const bound = record(GL.ELEMENT_ARRAY_BUFFER_BINDING).values[0] !== 0;
+            const bytes = INDEX_TYPES.has(type) && count > 0 ? count * componentBytes(type) : 0;
+            if (bound ? copy === null : copy !== null && copy.length >= bytes)
+            {
+                return copy ?? indices;
+            }
+            kernel.diverge(`${name} the command ring carried found ${bound ? '' : 'no '}element`
+                + ' buffer bound when it was played: the routines kept another binding');
+            return indices;
         },
 
         /**

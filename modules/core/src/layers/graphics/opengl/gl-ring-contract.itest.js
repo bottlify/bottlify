@@ -33,6 +33,7 @@ import { createCorkHost } from '../../cpu/internal/cork-host.js';
 import { runToHalt } from '../../cpu/internal/halt.fixture.js';
 import * as cork from '../../../../../cork/src/index.js';
 import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
+import { GL_BLOCK } from '../seam/block.js';
 import { commandCode } from '../seam/routines/command.js';
 import { GL_COMMANDS } from './commands.js';
 import { createOpengl } from './exports.js';
@@ -52,8 +53,8 @@ const DATA = 0x30000;
 const SETUP = 0x38000;
 /** Where a getter answers, one place per library so the two answers can be compared. */
 const OUT = [0x3c000, 0x3e000];
-/** Where each library makes its rings, frames and strings. */
-const SCRATCH = { direct: 0x100000, ring: 0x400000, bytes: 0x300000 };
+/** Where each library makes its rings, a megabyte a context, frames and strings: up to the next. */
+const SCRATCH = { direct: 0x100000, ring: 0x600000, end: 0xf00000 };
 const STACK = 0x0f0000;
 const HDC = 0x900d;
 const SIDE = 8;
@@ -193,6 +194,10 @@ const pair = processor=>{
      */
     const library = (from, routines)=>{
         let next = from;
+        /** The spans made, by where, and those given back, by size. @type {Map<number, number>} */
+        const sizes = new Map();
+        /** @type {Map<number, number[]>} */
+        const freed = new Map();
         /** @type {string[]} */
         const divergences = [];
         const opengl = createOpengl({
@@ -203,12 +208,26 @@ const pair = processor=>{
             screen: ()=>({ width: SIDE, height: SIDE }),
             currentThread: ()=>calling.thread + 1,
             currentTeb: routines ? ()=>TEBS[calling.thread] : undefined,
-            scratch: { allocate: bytes=>{
-                const at = next;
-                next += (bytes + 0xfff) & ~0xfff;
-                assert.ok(next <= from + SCRATCH.bytes, 'the scratch holds what is made');
-                return at;
-            } },
+            scratch: {
+                allocate: bytes=>{
+                    const size = (bytes + 0xfff) & ~0xfff;
+                    const again = freed.get(size)?.pop();
+                    if (again !== undefined)
+                    {
+                        return again;
+                    }
+                    const at = next;
+                    next += size;
+                    sizes.set(at, size);
+                    assert.ok(next <= (routines ? SCRATCH.end : SCRATCH.ring),
+                        'the scratch holds what is made');
+                    return at;
+                },
+                free: at=>{
+                    const size = /** @type {number} */ (sizes.get(at));
+                    freed.set(size, [...freed.get(size) ?? [], at]);
+                },
+            },
             divergence: (api, detail)=>divergences.push(detail),
         });
         const table = /** @type {Table} */ (/** @type {unknown} */ (opengl.table));
@@ -448,8 +467,15 @@ function once(processor, name, one){
     {
         ring.table[name].handler(trapped);
     }
-    // The error flag, read through the export: a host entry, which plays the ring first.
+    // The error flag, read through the export: a host entry, which plays the ring first
+    // and writes what a draw's routine checks, which the routines kept as the call left it.
+    const kept = drawWords(processor);
     const errors = [direct.gl('glGetError'), ring.gl('glGetError')];
+    if (errors[1] === GL.NO_ERROR && !equal(kept, drawWords(processor)))
+    {
+        wrong.push(`${where}: the routines kept ${JSON.stringify(kept)} for a draw to check,`
+            + ` the host ${JSON.stringify(drawWords(processor))}`);
+    }
     if (errors[0] !== errors[1])
     {
         wrong.push(`${where}: glGetError ${hex(errors[0])} made at once, ${hex(errors[1])} `
@@ -492,6 +518,20 @@ function once(processor, name, one){
 }
 
 /**
+ * What a draw's routine checks in the first thread's block (`GL_BLOCK`), or
+ * null with no context current there.
+ *
+ * @param {ReturnType<typeof machine>} processor
+ */
+const drawWords = processor=>{
+    const word = (/** @type {number} */ at)=>new DataView(processor.host.readPhysical(at, 4)
+        .slice().buffer).getUint32(0, true);
+    const block = word(TEBS[0] + TEB_GL_CONTEXT);
+    return block === 0 ? null : Object.entries(GL_BLOCK).map(([name, at])=>[name,
+        word(block + at)]);
+};
+
+/**
  * Fills what a run decodes a record's copy through with values no case
  * passes: the scratch outlives a record, and a routine that copied less than
  * its call reads would otherwise be read the rest of an earlier case's data
@@ -520,6 +560,42 @@ const buffer = (size = 32, target = GL.ARRAY_BUFFER)=>(/** @type {Gl} */ gl)=>{
     gl('glBufferDataARB', target, size,
         gl.put(Uint8Array.from({ length: size }, (unused, i)=>i + 100)), GL.STATIC_DRAW);
 };
+
+/** A triangle over the whole picture, three positions of three floats. */
+const COVER = floats([-1, -1, 0, 3, -1, 0, -1, 3, 0]);
+
+/**
+ * A draw's state: the triangle's positions in a buffer object (`client`: in
+ * the program's memory), the vertex array on, a colour, and with `elements`
+ * its indices in an element buffer, as shorts.
+ *
+ * @param {{ client?: boolean, elements?: boolean }} [how]
+ */
+const drawable = ({ client = false, elements = false } = {})=>(/** @type {Gl} */ gl)=>{
+    if (client)
+    {
+        gl('glVertexPointer', 3, GL.FLOAT, 0, gl.put(COVER));
+    }
+    else
+    {
+        gl('glBindBufferARB', GL.ARRAY_BUFFER, 1);
+        gl('glBufferDataARB', GL.ARRAY_BUFFER, 36, gl.put(COVER), GL.STATIC_DRAW);
+        gl('glVertexPointer', 3, GL.FLOAT, 0, 0);
+    }
+    gl('glEnableClientState', GL.VERTEX_ARRAY);
+    gl('glColor4f', ...floats([1, 0.5, 0.25, 1]));
+    if (elements)
+    {
+        gl('glBindBufferARB', GL.ELEMENT_ARRAY_BUFFER, 2);
+        gl('glBufferDataARB', GL.ELEMENT_ARRAY_BUFFER, 6, gl.put(Uint8Array.of(0, 0, 1, 0, 2, 0)),
+            GL.STATIC_DRAW);
+    }
+};
+
+/** Three indices as shorts, bytes and ints. */
+const SHORTS = Uint8Array.of(0, 0, 1, 0, 2, 0);
+const BYTES = Uint8Array.of(0, 1, 2);
+const INTS = [0, 1, 2];
 
 /** @param {number} count */
 const pushes = count=>(/** @type {Gl} */ gl)=>{
@@ -777,6 +853,71 @@ const CASES = {
         { label: 'five components', args: [0, 5, GL.FLOAT, 0, 0, DATA],
             error: GL.INVALID_VALUE },
         { label: 'a type there is not', args: [0, 4, BAD, 0, 0, DATA], error: GL.INVALID_ENUM },
+    ],
+    // --- draws: their indices copied from the program's memory, or an offset ---
+    glDrawElements: [
+        { label: 'shorts of the program\'s memory', args: [GL.TRIANGLES, 3, GL.UNSIGNED_SHORT,
+            'data'], data: SHORTS, before: drawable(), error: GL.NO_ERROR },
+        { label: 'bytes, a copy not whole dwords', args: [GL.TRIANGLES, 3, GL.UNSIGNED_BYTE,
+            'data'], data: BYTES, before: drawable(), error: GL.NO_ERROR },
+        { label: 'ints', args: [GL.TRIANGLES, 3, GL.UNSIGNED_INT, 'data'], data: INTS,
+            before: drawable(), error: GL.NO_ERROR },
+        { label: 'from the element buffer', args: [GL.TRIANGLES, 3, GL.UNSIGNED_SHORT, 0],
+            before: drawable({ elements: true }), error: GL.NO_ERROR },
+        { label: 'from the element buffer, a mode there is not', args: [BAD, 3,
+            GL.UNSIGNED_SHORT, 0], before: drawable({ elements: true }), error: GL.INVALID_ENUM },
+        { label: 'positions of the program\'s memory', args: [GL.TRIANGLES, 3, GL.UNSIGNED_SHORT,
+            'data'], data: SHORTS, before: drawable({ client: true }), error: GL.NO_ERROR },
+        { label: 'positions of the program\'s memory, the array off', args: [GL.TRIANGLES, 3,
+            GL.UNSIGNED_SHORT, 'data'], data: SHORTS, before: gl=>{
+            drawable({ client: true })(gl);
+            gl('glDisableClientState', GL.VERTEX_ARRAY);
+        }, error: GL.NO_ERROR },
+        { label: 'texture coordinates of the program\'s memory on the second unit',
+            args: [GL.TRIANGLES, 3, GL.UNSIGNED_SHORT, 'data'], data: SHORTS, before: gl=>{
+                drawable()(gl);
+                gl('glBindBufferARB', GL.ARRAY_BUFFER, 0);
+                gl('glClientActiveTextureARB', GL.TEXTURE1);
+                gl('glTexCoordPointer', 2, GL.FLOAT, 0, gl.put(COVER));
+                gl('glEnableClientState', GL.TEXTURE_COORD_ARRAY);
+            }, error: GL.NO_ERROR },
+        { label: 'a generic attribute of the program\'s memory', args: [GL.TRIANGLES, 3,
+            GL.UNSIGNED_SHORT, 'data'], data: SHORTS, before: gl=>{
+            drawable()(gl);
+            gl('glBindBufferARB', GL.ARRAY_BUFFER, 0);
+            gl('glVertexAttribPointerARB', 6, 3, GL.FLOAT, 0, 0, gl.put(COVER));
+            gl('glEnableVertexAttribArrayARB', 6);
+        }, error: GL.NO_ERROR },
+        { label: 'no indices and no element buffer', args: [GL.TRIANGLES, 3, GL.UNSIGNED_SHORT,
+            0], before: drawable() },
+        { label: 'none', args: [GL.TRIANGLES, 0, GL.UNSIGNED_SHORT, 'data'], data: SHORTS,
+            before: drawable(), error: GL.NO_ERROR },
+        { label: 'a negative count', args: [GL.TRIANGLES, -3, GL.UNSIGNED_SHORT, 'data'],
+            data: SHORTS, before: drawable(), error: GL.INVALID_VALUE },
+        { label: 'a type there is not', args: [GL.TRIANGLES, 3, GL.FLOAT, 'data'],
+            data: SHORTS, before: drawable(), error: GL.INVALID_ENUM },
+        { label: 'the most a record copies', args: [GL.TRIANGLES, 8192, GL.UNSIGNED_SHORT,
+            'data'], data: new Uint8Array(16384), before: drawable(), error: GL.NO_ERROR },
+        { label: 'an index past it', args: [GL.TRIANGLES, 8193, GL.UNSIGNED_SHORT, 'data'],
+            data: new Uint8Array(16386), before: drawable(), error: GL.NO_ERROR },
+    ],
+    glDrawRangeElementsEXT: [
+        { label: 'shorts of the program\'s memory', args: [GL.TRIANGLES, 0, 2, 3,
+            GL.UNSIGNED_SHORT, 'data'], data: SHORTS, before: drawable(), error: GL.NO_ERROR },
+        { label: 'from the element buffer', args: [GL.TRIANGLES, 0, 2, 3, GL.UNSIGNED_SHORT, 0],
+            before: drawable({ elements: true }), error: GL.NO_ERROR },
+        { label: 'an end before the start', args: [GL.TRIANGLES, 2, 0, 3, GL.UNSIGNED_SHORT,
+            'data'], data: SHORTS, before: drawable(), error: GL.INVALID_VALUE },
+    ],
+    glDrawArrays: [
+        { label: 'from a buffer object', args: [GL.TRIANGLES, 0, 3], before: drawable(),
+            error: GL.NO_ERROR },
+        { label: 'from the program\'s memory', args: [GL.TRIANGLES, 0, 3],
+            before: drawable({ client: true }), error: GL.NO_ERROR },
+        { label: 'a negative count', args: [GL.TRIANGLES, 0, -1], before: drawable(),
+            error: GL.INVALID_VALUE },
+        { label: 'a mode there is not', args: [BAD, 0, 3], before: drawable(),
+            error: GL.INVALID_ENUM },
     ],
     glBufferDataARB: [
         { label: 'ten bytes', args: [GL.ARRAY_BUFFER, 10, 'data', GL.STATIC_DRAW],
@@ -1307,8 +1448,11 @@ test('every OpenGL call the ring takes leaves the context as the same call made 
  * entry on the ring's side but the steps': what differed, and each step's
  * answer as the ring's side got it.
  *
+ * The words a draw's routine checks are compared at each glGetError that
+ * answers no error: what the routines kept against what the host writes.
+ *
  * @param {Step[]} steps
- * @returns {{ wrong: string[], answers: unknown[], trapped: number }}
+ * @returns {{ wrong: string[], answers: unknown[], trapped: number, taken: Set<string> }}
  */
 function sequence(steps){
     const processor = machine();
@@ -1320,6 +1464,8 @@ function sequence(steps){
     /** @type {string[]} */
     const wrong = [];
     let trapped = 0;
+    /** @type {Set<string>} */
+    const taken = new Set();
     steps.forEach((step, at)=>{
         const { ring: routine, host, args = [], data = [], on = 0, expect, out = 0, keep } = step;
         calling.thread = on;
@@ -1343,6 +1489,10 @@ function sequence(steps){
                     trapped++;
                     side.table[routine].handler(left);
                 }
+                else
+                {
+                    taken.add(routine);
+                }
                 if (expect && expect !== (left ? 'trap' : 'taken'))
                 {
                     wrong.push(`${where}: ${left ? 'left to the trap' : 'taken'}, not ${expect}`);
@@ -1351,7 +1501,14 @@ function sequence(steps){
             else if (host)
             {
                 processor.host.writePhysical(OUT[index], new Uint8Array(out));
+                const kept = index === 1 && on === 0 ? drawWords(processor) : null;
                 const answer = side.table[host].handler(values);
+                if (kept && host === 'glGetError' && answer === GL.NO_ERROR
+                    && !equal(kept, drawWords(processor)))
+                {
+                    wrong.push(`${where}: the routines kept ${JSON.stringify(kept)} for a draw`
+                        + ` to check, the host ${JSON.stringify(drawWords(processor))}`);
+                }
                 answers[index].push(out ? [answer, [...processor.host.readPhysical(OUT[index],
                     out)]] : answer);
                 if (keep)
@@ -1379,7 +1536,7 @@ function sequence(steps){
         wrong.push(`reported ${JSON.stringify(direct.divergences)} made at once, `
             + `${JSON.stringify(ring.divergences)} through the ring`);
     }
-    return { wrong, answers: answers[1], trapped };
+    return { wrong, answers: answers[1], trapped, taken };
 }
 
 /** A float's bytes, as a getter writes it. @param {number[]} values */
@@ -1445,13 +1602,14 @@ test('a ring that fills leaves the call to the host after the ones before it, an
         /** @type {Step[]} */
         const steps = [
             { ring: 'glBindBufferARB', args: [GL.ARRAY_BUFFER, 1], expect: 'taken' },
-            { ring: 'glBufferDataARB', args: [GL.ARRAY_BUFFER, 4096, 0, GL.DYNAMIC_DRAW],
+            { ring: 'glBufferDataARB', args: [GL.ARRAY_BUFFER, 16384, 0, GL.DYNAMIC_DRAW],
                 expect: 'taken' },
         ];
+        // A record of twelve kilobytes a step: the ring's megabyte fills three times.
         for (let i = 0; i < 300; i++)
         {
-            steps.push({ ring: 'glBufferSubDataARB', args: [GL.ARRAY_BUFFER, (i * 37) % 3000,
-                1001, 'data'], data: Uint8Array.from({ length: 1001 }, (unused, k)=>k + i) });
+            steps.push({ ring: 'glBufferSubDataARB', args: [GL.ARRAY_BUFFER, (i * 37) % 4000,
+                12001, 'data'], data: Uint8Array.from({ length: 12001 }, (unused, k)=>k + i) });
             if (i % 50 === 7)
             {
                 steps.push({ ring: 'glEnable', args: [BAD] });
@@ -1523,3 +1681,139 @@ test('a scalar form given a parameter only the vector form takes is GL_INVALID_E
         assert.deepEqual(wrong, []);
         assert.deepEqual(answers, [GL.INVALID_ENUM, GL.INVALID_ENUM, GL.INVALID_ENUM]);
     });
+
+/** A seeded generator of numbers in [0, 1) (mulberry32). @param {number} seed */
+const seeded = seed=>()=>{
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+
+/**
+ * Where a step's data holds what a pointer of the program's memory reads: the
+ * same positions, colours and coordinates each step, past 64 bytes of the
+ * step's own (indices, a buffer's bytes) that the next step writes over.
+ */
+const VERTICES = 64;
+const COLOURS = VERTICES + 36;
+const COORDS = COLOURS + 12;
+/** The array buffer's store: the same three arrays, from 0. */
+const STORE = 72;
+
+/**
+ * A program of client-array state, buffer data and draws, `length` steps long,
+ * every call one the context takes: the indices a draw copies and the bytes a
+ * buffer takes change step by step, so a record read late draws otherwise.
+ *
+ * @param {() => number} random @param {number} length
+ * @returns {Step[]}
+ */
+function arraysProgram(random, length){
+    const pick = (/** @type {readonly any[]} */ list)=>list[Math.floor(random() * list.length)];
+    const arrays = new Uint8Array(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]).buffer);
+    const fixed = new Uint8Array(STORE);
+    fixed.set(arrays, 0);
+    fixed.set([255, 0, 0, 64, 0, 255, 0, 64, 0, 0, 255, 64], 36);
+    fixed.set(new Uint8Array(new Float32Array([0, 0, 1, 0, 0, 1]).buffer), 48);
+    /** A step's data: its own bytes, then the arrays. @param {number[]} own */
+    const data = (own = [])=>{
+        const bytes = new Uint8Array(VERTICES + STORE);
+        bytes.set(Uint8Array.from({ length: VERTICES }, ()=>Math.floor(random() * 256)));
+        bytes.set(own.slice(0, VERTICES));
+        bytes.set(fixed, VERTICES);
+        return bytes;
+    };
+    /** @param {number} offset @param {number} client */
+    const where = (offset, client)=>(bound.array ? offset : client);
+    const bound = { array: 0, element: 0 };
+    /** @type {Step[]} */
+    const steps = [
+        { host: 'glEnable', args: [GL.BLEND] },
+        { host: 'glBlendFunc', args: [GL.SRC_ALPHA, GL.ONE_MINUS_SRC_ALPHA] },
+        { host: 'glBindBufferARB', args: [GL.ARRAY_BUFFER, 1] },
+        { host: 'glBufferDataARB', args: [GL.ARRAY_BUFFER, STORE, 'data', GL.STREAM_DRAW],
+            data: fixed },
+        { host: 'glBindBufferARB', args: [GL.ELEMENT_ARRAY_BUFFER, 2] },
+        { host: 'glBufferDataARB', args: [GL.ELEMENT_ARRAY_BUFFER, 6, 'data', GL.STATIC_DRAW],
+            data: SHORTS },
+        { host: 'glBindBufferARB', args: [GL.ELEMENT_ARRAY_BUFFER, 0] },
+        { host: 'glBindBufferARB', args: [GL.ARRAY_BUFFER, 0] },
+        { host: 'glColor4f', args: floats([0.1, 0.2, 0.3, 0.4]) },
+    ];
+    /** @type {Record<string, () => Step>} */
+    const makers = {
+        bindArray: ()=>{
+            bound.array = pick([0, 1]);
+            return { ring: 'glBindBufferARB', args: [GL.ARRAY_BUFFER, bound.array] };
+        },
+        bindElements: ()=>{
+            bound.element = pick([0, 2]);
+            return { ring: pick(['glBindBufferARB', 'glBindBuffer']),
+                args: [GL.ELEMENT_ARRAY_BUFFER, bound.element] };
+        },
+        vertex: ()=>({ ring: 'glVertexPointer',
+            args: [3, GL.FLOAT, 0, where(0, DATA + VERTICES)] }),
+        colour: ()=>({ ring: 'glColorPointer',
+            args: [4, GL.UNSIGNED_BYTE, 0, where(36, DATA + COLOURS)] }),
+        coords: ()=>({ ring: 'glTexCoordPointer',
+            args: [2, GL.FLOAT, 0, where(48, DATA + COORDS)] }),
+        attribute: ()=>({ ring: pick(['glVertexAttribPointerARB', 'glVertexAttribPointer']),
+            args: [pick([1, 6, 7, 9]), 2, GL.FLOAT, 0, 0, where(48, DATA + COORDS)] }),
+        enable: ()=>({ ring: pick(['glEnableClientState', 'glDisableClientState']),
+            args: [pick([GL.VERTEX_ARRAY, GL.VERTEX_ARRAY, GL.COLOR_ARRAY, GL.TEXTURE_COORD_ARRAY,
+                GL.NORMAL_ARRAY])] }),
+        enableAttribute: ()=>({ ring: pick(['glEnableVertexAttribArrayARB',
+            'glDisableVertexAttribArrayARB', 'glDisableVertexAttribArray']),
+        args: [pick([1, 6, 7, 9])] }),
+        unit: ()=>({ ring: 'glClientActiveTextureARB', args: [GL.TEXTURE0 + pick([0, 1, 2])] }),
+        elements: ()=>{
+            const order = pick([[0, 1, 2], [2, 1, 0], [1, 2, 0]]);
+            const type = bound.element ? GL.UNSIGNED_SHORT
+                : pick([GL.UNSIGNED_BYTE, GL.UNSIGNED_SHORT, GL.UNSIGNED_INT]);
+            const size = type === GL.UNSIGNED_BYTE ? 1 : type === GL.UNSIGNED_SHORT ? 2 : 4;
+            const own = order.flatMap((/** @type {number} */ index)=>[index, 0, 0, 0].slice(0, size));
+            return pick([
+                { ring: 'glDrawElements', args: [GL.TRIANGLES, 3, type,
+                    bound.element ? 0 : 'data'], data: data(own) },
+                { ring: 'glDrawRangeElementsEXT', args: [GL.TRIANGLES, 0, 2, 3, type,
+                    bound.element ? 0 : 'data'], data: data(own) },
+            ]);
+        },
+        arrays: ()=>({ ring: 'glDrawArrays', args: [GL.TRIANGLES, 0, 3] }),
+        store: ()=>(bound.array
+            ? { ring: 'glBufferSubDataARB', args: [GL.ARRAY_BUFFER, 0, 36, 'data'],
+                data: data([...new Uint8Array(new Float32Array(Array.from({ length: 9 },
+                    ()=>random() * 2 - 1)).buffer)]) }
+            : { ring: 'glBindBufferARB', args: [GL.ARRAY_BUFFER, 0] }),
+        check: ()=>({ host: 'glGetError' }),
+    };
+    const kinds = Object.keys(makers);
+    for (let i = 0; i < length; i++)
+    {
+        const step = makers[pick(kinds)]();
+        steps.push({ data: data(), ...step });
+    }
+    steps.push({ host: 'glGetError' });
+    return steps;
+}
+
+test('seeded programs of arrays, bindings and draws leave the contexts and their pictures '
+    + 'as made at once', { timeout: 300000 }, ()=>{
+    /** @type {Set<string>} */
+    const taken = new Set();
+    for (let seed = 1; seed <= 12; seed++)
+    {
+        const outcome = sequence(arraysProgram(seeded(seed), 150));
+        assert.deepEqual(outcome.wrong, [], `seed ${seed}`);
+        assert.ok(outcome.answers.at(-1) === GL.NO_ERROR, `seed ${seed}: every call was taken`);
+        outcome.taken.forEach(name=>taken.add(name));
+    }
+    for (const name of ['glDrawElements', 'glDrawRangeElementsEXT', 'glDrawArrays',
+        'glVertexPointer', 'glColorPointer', 'glTexCoordPointer', 'glVertexAttribPointerARB',
+        'glEnableClientState', 'glDisableClientState', 'glEnableVertexAttribArrayARB',
+        'glClientActiveTextureARB', 'glBindBufferARB', 'glBufferSubDataARB'])
+    {
+        assert.ok(taken.has(name), `the routine of ${name} took some of its calls`);
+    }
+});

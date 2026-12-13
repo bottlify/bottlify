@@ -19,8 +19,9 @@ import {
 } from './assemble.js';
 import {
     COMMAND, D3DFMT_D24S8, D3DUSAGE_RENDERTARGET, DRAW, FLAG_DRAW_STALE, FLAG_SLOW_PATH, FLAG_STALE,
-    SHADOW, SURFACE, VERTEX_BUFFER7, WORLD_SLOT, WORLD_TYPE,
+    GL_ARRAY_BIT, GL_BLOCK, SHADOW, SURFACE, VERTEX_BUFFER7, WORLD_SLOT, WORLD_TYPE,
 } from '../block.js';
+import { GL } from '../../opengl/constants.js';
 import { ANSWERED_TRANSFORMS, TRANSFORMS_7 } from './getters.js';
 
 /** @typedef {import('./assemble.js').Part} Part */
@@ -239,7 +240,7 @@ export const RECT_BYTES = 16;
  *     ('empty'), or whatever the count ('any')
  * @property {readonly number[]} [objects]  the arguments naming an object of the
  *     device's, as an interface pointer
- * @property {Part[]} [mirror]  guest code run first, with the block in ECX, that keeps what
+ * @property {readonly Part[]} [mirror]  guest code run first, with the block in ECX, that keeps what
  *     a getter in the guest reads current; it may leave for the host through
  *     `out`, and leaves ECX and the stack as it found them
  * @property {{ arg: number, cases: readonly [number, number][], otherwise: number }} [choose]
@@ -281,6 +282,12 @@ export const RECT_BYTES = 16;
  *     ring may have changed (`FLAG_DRAW_STALE`), and waits for the host when it may have
  * @property {boolean} [draws]  a draw: a lock in the guest that may overwrite
  *     what it reads waits for the host to make it
+ * @property {boolean} [arrays]  an OpenGL draw by the arrays: taken only while no array
+ *     enabled is the program's memory (`GL_BLOCK`), which the host would read late
+ * @property {{ count: number, type: number, indices: number, most: number }} [elements]
+ *     and by indices: copied after the arguments, `count` of the width the `type`
+ *     argument names, at most `most` bytes, when no element buffer is bound, and the
+ *     arguments recorded as the program passed them - with one bound, nothing copied
  * @property {boolean} [thread]  a function rather than a method: no `this`, and
  *     the block is the calling thread's (`threadPrologue`)
  * @property {'rect' | 'box'} [dirty]  a texture's AddDirtyRect or AddDirtyBox, its
@@ -424,7 +431,7 @@ const vertexBytesOf = (indexed, reg, argIndex, pushed)=>[
  */
 export function commandCode(at, trap, shape, width = I386){
     const { slot, args, pointer = -1, bytes = 0, count, choose, vertices, mirror = [],
-        indexedVertices: indexed,
+        indexedVertices: indexed, elements, arrays = elements !== undefined,
         draws = false, thread = false, self = false, stale = false, staleDraws = false,
         nullable = false, fresh = false, rects = [] } = shape;
     if (rects.length > 0 && (pointer >= 0 || self || thread))
@@ -438,7 +445,7 @@ export function commandCode(at, trap, shape, width = I386){
     const header = COMMAND.ARGS + 4 * args;
     // A copy counted in bytes need not be whole dwords: the record is rounded
     // up and the tail copied a byte at a time, never read past.
-    const ragged = count !== undefined && count.shift < 2;
+    const ragged = (count !== undefined && count.shift < 2) || elements !== undefined;
     /** ESI = the record's length, the copy's bytes in EDX: whole dwords, or rounded up. */
     const recordLength = ragged
         ? [[0x8d, 0xb2, ...imm32(header + 3)], [0x83, 0xe6, 0xfc]] // lea esi, [edx+h+3]; and -4
@@ -495,6 +502,11 @@ export function commandCode(at, trap, shape, width = I386){
         ...[...objectArgs].map(arg=>highAt(argIndex(arg), 'out')),
         ...commandChecks(shape, argIndex),
         ...mirror,
+        ...(arrays ? [
+            [0x8b, 0x81, ...imm32(GL_BLOCK.ARRAYS)],             // mov eax, [ecx+ARRAYS]
+            [0x85, 0x81, ...imm32(GL_BLOCK.CLIENT_ARRAYS)],      // test [ecx+CLIENT_ARRAYS], eax
+            { jcc: 0x75, to: 'out', near: true },                // jnz out: one read late
+        ] : []),
     ];
     if (pointer >= 0)
     {
@@ -638,6 +650,36 @@ export function commandCode(at, trap, shape, width = I386){
             [0x81, 0xfa, ...imm32(most)],                        // cmp edx, most
             { jcc: 0x77, to: 'out', near: true });               // ja out
     }
+    else if (elements)
+    {
+        // Nothing with an element buffer bound; else indices there, more than none, of a
+        // type there is, at most `most` bytes. Anything else is the host's.
+        const { most } = elements;
+        parts.push(
+            [0x31, 0xd2],                                        // xor edx, edx
+            [0x83, 0xb9, ...imm32(GL_BLOCK.ELEMENT_BUFFER), 0x00], // cmp dword [ecx+disp], 0
+            { jcc: 0x75, to: 'sized', near: true },              // jne sized
+            pointerAt(EAX, argIndex(elements.indices)),          // mov eax, [esp+indices]
+            testPointerOf(EAX),                                  // test eax, eax
+            { jcc: 0x74, to: 'out', near: true },                // jz out
+            argAt([0x8b], EDX, argIndex(elements.count)),        // mov edx, [esp+count]
+            [0x85, 0xd2],                                        // test edx, edx
+            { jcc: 0x7e, to: 'out', near: true },                // jle out
+            [0x81, 0xfa, ...imm32(most)],                        // cmp edx, most
+            { jcc: 0x77, to: 'out', near: true },                // ja out
+            argAt([0x8b], EAX, argIndex(elements.type)),         // mov eax, [esp+type]
+            [0x3d, ...imm32(GL.UNSIGNED_BYTE)],                  // cmp eax, UNSIGNED_BYTE
+            { jcc: 0x74, to: 'sized', near: true },              // je sized
+            [0x01, 0xd2],                                        // add edx, edx
+            [0x3d, ...imm32(GL.UNSIGNED_SHORT)],                 // cmp eax, UNSIGNED_SHORT
+            { jcc: 0x74, to: 'sized', near: true },              // je sized
+            [0x01, 0xd2],                                        // add edx, edx
+            [0x3d, ...imm32(GL.UNSIGNED_INT)],                   // cmp eax, UNSIGNED_INT
+            { jcc: 0x75, to: 'out', near: true },                // jne out
+            { label: 'sized' },
+            [0x81, 0xfa, ...imm32(most)],                        // cmp edx, most
+            { jcc: 0x77, to: 'out', near: true });               // ja out
+    }
     else if (count)
     {
         parts.push(
@@ -753,6 +795,22 @@ export function commandCode(at, trap, shape, width = I386){
                 [0x83, 0xe1, 0x03],                              // and ecx, 3
                 [0xf3, 0xa4],                                    // rep movsb
             ] : []),
+            [0x89, 0xc7],                                        // mov edi, eax
+            ...recordLength);
+    }
+    if (elements)
+    {
+        // The indices, none with an element buffer bound; never read past.
+        parts.push(
+            [0x89, 0xf8],                                        // mov eax, edi
+            pointerAt(ESI, argIndex(elements.indices), 3),       // mov esi, [esp+pushed+4i]
+            [0x8d, 0xbf, ...imm32(header)],                      // lea edi, [edi+header]
+            [0x89, 0xd1],                                        // mov ecx, edx
+            [0xc1, 0xe9, 0x02],                                  // shr ecx, 2
+            [0xf3, 0xa5],                                        // rep movsd
+            [0x89, 0xd1],                                        // mov ecx, edx
+            [0x83, 0xe1, 0x03],                                  // and ecx, 3
+            [0xf3, 0xa4],                                        // rep movsb
             [0x89, 0xc7],                                        // mov edi, eax
             ...recordLength);
     }
@@ -1354,3 +1412,115 @@ export const stageStateMirror = types=>[
     ...storeState(SHADOW.STAGE_STATES),
 ];
 
+
+/**
+ * EAX = the bit (`GL_ARRAY_BIT`) of the client-active unit's texture coordinates; a unit
+ * past them is the host's.
+ */
+const unitBit = Object.freeze([
+    [0x8b, 0x81, ...imm32(GL_BLOCK.CLIENT_UNIT)],                // mov eax, [ecx+CLIENT_UNIT]
+    [0x83, 0xf8, GL_ARRAY_BIT.GENERICS - GL_ARRAY_BIT.TEXTURE],  // cmp eax, units
+    { jcc: 0x73, to: 'out', near: true },                        // jae out
+    [0x83, 0xc0, GL_ARRAY_BIT.TEXTURE],                          // add eax, TEXTURE
+]);
+
+/** EAX = the bit of the generic attribute the first argument names; one past them is the host's. */
+const genericBit = Object.freeze([
+    argAt([0x8b], EAX, 0),                                       // mov eax, [esp+4]
+    [0x83, 0xf8, GL_ARRAY_BIT.GENERICS],                         // cmp eax, GENERICS
+    { jcc: 0x73, to: 'out', near: true },                        // jae out
+]);
+
+/** @param {number} bit @returns {Part[]} EAX = a fixed array's bit */
+const fixedBit = bit=>[[0xb8, ...imm32(bit)]];                   // mov eax, bit
+
+/** The arrays glEnableClientState names by a capability, but the texture coordinates'. */
+const CAPABILITY_BITS = Object.freeze([[GL.VERTEX_ARRAY, 0], [GL.NORMAL_ARRAY, 2],
+    [GL.COLOR_ARRAY, 3], [GL.SECONDARY_COLOR_ARRAY, 4], [GL.FOG_COORDINATE_ARRAY, 5],
+    [GL.EDGE_FLAG_ARRAY, GL_ARRAY_BIT.EDGE_FLAG], [GL.INDEX_ARRAY, GL_ARRAY_BIT.INDEX]]);
+
+/** EAX = the bit of the array the first argument names as a capability; another is the host's. */
+const capabilityBit = Object.freeze([
+    argAt([0x8b], EDX, 0),                                       // mov edx, [esp+4]
+    [0x81, 0xfa, ...imm32(GL.TEXTURE_COORD_ARRAY)],              // cmp edx, TEXTURE_COORD_ARRAY
+    { jcc: 0x74, to: 'unit', near: true },                       // je unit
+    ...CAPABILITY_BITS.flatMap(([capability, bit])=>[
+        [0xb8, ...imm32(bit)],                                   // mov eax, bit
+        [0x81, 0xfa, ...imm32(capability)],                      // cmp edx, capability
+        { jcc: 0x74, to: 'named', near: true }]),                // je named
+    { jcc: 0xeb, to: 'out', near: true },                        // jmp out
+    { label: 'unit' },
+    ...unitBit,
+    { label: 'named' },
+]);
+
+/**
+ * An array's pointer set: the array reads the program's memory when no array
+ * buffer is bound, as the context takes its buffer then.
+ *
+ * @param {readonly Part[]} bit  EAX = the array's bit
+ * @returns {Part[]}
+ */
+const pointerMirror = bit=>[
+    ...bit,
+    [0x8b, 0x91, ...imm32(GL_BLOCK.CLIENT_ARRAYS)],              // mov edx, [ecx+CLIENT_ARRAYS]
+    [0x0f, 0xab, 0xc2],                                          // bts edx, eax
+    [0x83, 0xb9, ...imm32(GL_BLOCK.ARRAY_BUFFER), 0x00],         // cmp dword [ecx+disp], 0
+    { jcc: 0x74, to: 'client' },                                 // je client
+    [0x0f, 0xb3, 0xc2],                                          // btr edx, eax
+    { label: 'client' },
+    [0x89, 0x91, ...imm32(GL_BLOCK.CLIENT_ARRAYS)],              // mov [ecx+CLIENT_ARRAYS], edx
+];
+
+/**
+ * An array enabled or disabled.
+ *
+ * @param {readonly Part[]} bit  EAX = the array's bit @param {boolean} on
+ * @returns {Part[]}
+ */
+const enableMirror = (bit, on)=>[
+    ...bit,
+    [0x8b, 0x91, ...imm32(GL_BLOCK.ARRAYS)],                     // mov edx, [ecx+ARRAYS]
+    [0x0f, on ? 0xab : 0xb3, 0xc2],                              // bts / btr edx, eax
+    [0x89, 0x91, ...imm32(GL_BLOCK.ARRAYS)],                     // mov [ecx+ARRAYS], edx
+];
+
+/**
+ * What the OpenGL routines that change what a draw's routine checks
+ * (`GL_BLOCK`) keep of it, by entry point: as the context takes a call it does
+ * not refuse. The host writes the context's own after each of its entries
+ * (`drawSources`), so a call it made or refused is accounted for there.
+ */
+export const GL_MIRRORS = Object.freeze({
+    /** The array and element buffer bindings; another target changes neither. */
+    bind: Object.freeze([
+        argAt([0x8b], EAX, 0),                                   // mov eax, [esp+4]
+        argAt([0x8b], EDX, 1),                                   // mov edx, [esp+8]
+        [0x3d, ...imm32(GL.ARRAY_BUFFER)],                       // cmp eax, ARRAY_BUFFER
+        { jcc: 0x75, to: 'elements' },                           // jne elements
+        [0x89, 0x91, ...imm32(GL_BLOCK.ARRAY_BUFFER)],           // mov [ecx+ARRAY_BUFFER], edx
+        { jcc: 0xeb, to: 'bound' },                              // jmp bound
+        { label: 'elements' },
+        [0x3d, ...imm32(GL.ELEMENT_ARRAY_BUFFER)],               // cmp eax, ELEMENT_ARRAY_BUFFER
+        { jcc: 0x75, to: 'bound' },                              // jne bound
+        [0x89, 0x91, ...imm32(GL_BLOCK.ELEMENT_BUFFER)],         // mov [ecx+ELEMENT_BUFFER], edx
+        { label: 'bound' },
+    ]),
+    /** The client-active unit; one past the units is the host's. */
+    clientUnit: Object.freeze([
+        argAt([0x8b], EAX, 0),                                   // mov eax, [esp+4]
+        [0x2d, ...imm32(GL.TEXTURE0)],                           // sub eax, TEXTURE0
+        [0x83, 0xf8, GL_ARRAY_BIT.GENERICS - GL_ARRAY_BIT.TEXTURE], // cmp eax, units
+        { jcc: 0x73, to: 'out', near: true },                    // jae out
+        [0x89, 0x81, ...imm32(GL_BLOCK.CLIENT_UNIT)],            // mov [ecx+CLIENT_UNIT], eax
+    ]),
+    vertexPointer: Object.freeze(pointerMirror(fixedBit(0))),
+    normalPointer: Object.freeze(pointerMirror(fixedBit(2))),
+    colorPointer: Object.freeze(pointerMirror(fixedBit(3))),
+    texCoordPointer: Object.freeze(pointerMirror(unitBit)),
+    attribPointer: Object.freeze(pointerMirror(genericBit)),
+    enableClientState: Object.freeze(enableMirror(capabilityBit, true)),
+    disableClientState: Object.freeze(enableMirror(capabilityBit, false)),
+    enableAttrib: Object.freeze(enableMirror(genericBit, true)),
+    disableAttrib: Object.freeze(enableMirror(genericBit, false)),
+});

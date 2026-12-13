@@ -257,6 +257,16 @@ flowchart TB
   storage, whose written pages the host takes in its turn (decision A74). Every other buffer
   has a block too, with no storage, for its whole updates: an `UpdateSubresource` of a buffer
   with no box, up to 4 KiB, is a record carrying the bytes, copied as the call is made.
+- **OpenGL's command ring.** A context's state calls, buffer data up to 16 KiB and its draws
+  go into a ring of a megabyte in the context's block, found through the calling thread's TEB
+  (`graphics/opengl/commands.js`, `seam/routines/command.js`), and the host plays it on its
+  way into any other GL call. A draw (`glDrawArrays`, `glDrawElements`,
+  `glDrawRangeElementsEXT`) is the guest's while every array enabled is a buffer object's: one
+  of the program's memory would be read when the ring is played, after the program may have
+  written it again. Its indices, up to 16 KiB, are copied when no element buffer is bound. The
+  routines that bind buffers, set pointers and enable arrays keep what the draw's routine
+  checks in the block (`GL_BLOCK`), and the host writes the context's own after each of its
+  entries (`drawSources`); a draw played under another state is said.
 - **Direct3D 11 over the same device.** Direct3D 10 put the pipeline on the device; 11 moved it
   to a context. Here one device serves both (`d3d10/device.js`): Direct3D 11's immediate context
   is the device's own pipeline under another interface (`d3d11/context.js`), so a call through

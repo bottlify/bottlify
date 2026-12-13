@@ -67,7 +67,7 @@ import { imageBytes, unpackImage } from './texture.js';
 import { packImage } from './context-pixels.js';
 import { createCommandReader, placeCommandRing } from '../seam/shadow.js';
 import { TEB_GL_CONTEXT } from '../seam/routines/assemble.js';
-import { COMMAND_RING_BYTES } from '../seam/block.js';
+import { DEVICE_RING_BYTES, GL_BLOCK } from '../seam/block.js';
 import { readToTerminator } from '../../win32/common/scan-windows.js';
 import { toBase64 } from '../../../system/base64.js';
 import { wholeAddress } from '../../../system/address.js';
@@ -708,7 +708,8 @@ export function createOpengl(services){
      * host's reader of what they wrote. Made when the context is first made
      * current; none where there is no guest memory to make one in.
      *
-     * @type {WeakMap<any, { block: number, reader: ReturnType<typeof createCommandReader> }>}
+     * @type {WeakMap<any, { span: number, block: number,
+     *     reader: ReturnType<typeof createCommandReader> }>}
      */
     const rings = new WeakMap();
     /** Calls the rings carried past the bridge, every context's. */
@@ -722,7 +723,7 @@ export function createOpengl(services){
         {
             return made ?? null;
         }
-        const span = services.scratch.allocate(COMMAND_RING_BYTES + 3 * RING_PAGE);
+        const span = services.scratch.allocate(DEVICE_RING_BYTES + 3 * RING_PAGE);
         if (span === 0)
         {
             return null;
@@ -731,9 +732,9 @@ export function createOpengl(services){
         const block = (span + RING_PAGE - 1) & ~(RING_PAGE - 1);
         const ring = block + RING_PAGE;
         services.guest.fill(block, 0, RING_PAGE);
-        placeCommandRing(block, ring, services.guest);
+        placeCommandRing(block, ring, services.guest, DEVICE_RING_BYTES);
         const reader = createCommandReader({
-            block, ring, guest: services.guest,
+            block, ring, guest: services.guest, bytes: DEVICE_RING_BYTES,
             shared: services.sharedMemory, placedRun: services.placedRun,
             take: records=>{
                 const calls = context.commands(records);
@@ -742,7 +743,7 @@ export function createOpengl(services){
             },
             refuse: detail=>services.divergence?.('OpenGL', detail),
         });
-        const entry = { block, reader };
+        const entry = { span, block, reader };
         rings.set(context, entry);
         return entry;
     };
@@ -773,6 +774,19 @@ export function createOpengl(services){
             }
         }
         rings.get(context)?.reader.take();
+    };
+    /**
+     * Writes what a draw's routine checks (`GL_BLOCK`) into the block of the
+     * calling thread's context as the context holds it, after each entry into
+     * the host: the routines keep it only for the calls they take.
+     */
+    const publishSources = ()=>{
+        const context = current();
+        const block = context ? rings.get(context)?.block : undefined;
+        if (block !== undefined)
+        {
+            guest.set32s(block + GL_BLOCK.ARRAY_BUFFER, context.drawSources);
+        }
     };
     /**
      * Tells the calling thread's routines which block to write: the one of
@@ -1641,6 +1655,14 @@ export function createOpengl(services){
             {
                 guest.set32(teb + TEB_GL_CONTEXT, 0);
                 tebsOf.delete(context);
+            }
+            // Its ring was played when it stopped being current, or by this entry; one
+            // current on another thread may be written there still, and is left.
+            const ring = rings.get(context);
+            if (ring && (teb === undefined || teb === services.currentTeb?.()))
+            {
+                rings.delete(context);
+                services.scratch?.free?.(ring.span);
             }
             // The handle is not reused: a program that deletes a context and
             // then uses the stale handle must be told it is stale, not handed
@@ -2563,7 +2585,14 @@ export function createOpengl(services){
             if (--untilTimed > 0)
             {
                 drain();
-                return handler(args);
+                try
+                {
+                    return handler(args);
+                }
+                finally
+                {
+                    publishSources();
+                }
             }
             untilTimed = TIMED_EVERY;
             const began = performance.now();
@@ -2575,6 +2604,7 @@ export function createOpengl(services){
             }
             finally
             {
+                publishSources();
                 timed.ringMs += (drained - began) * TIMED_EVERY;
                 timed.callMs += (performance.now() - drained) * TIMED_EVERY;
             }
@@ -2602,7 +2632,14 @@ export function createOpengl(services){
         withContext(body){
             drain();
             const context = current();
-            return context ? body(context) : null;
+            try
+            {
+                return context ? body(context) : null;
+            }
+            finally
+            {
+                publishSources();
+            }
         },
 
         /**
@@ -2636,6 +2673,7 @@ export function createOpengl(services){
          */
         swapBuffers(hdc){
             drain();
+            publishSources();
             if (!wgl.SwapBuffers(hdc >>> 0))
             {
                 return false;

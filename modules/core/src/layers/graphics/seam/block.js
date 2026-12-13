@@ -289,6 +289,35 @@ export const DRAW = Object.freeze({
     STENCIL: 32,
 });
 
+/**
+ * An OpenGL context's block (`opengl/exports.js`): the command ring's words
+ * where `SHADOW` has them, then what a draw's routine checks, kept by the
+ * routines of the calls that change it and written by the host after each of
+ * its own entries (`drawSources`).
+ */
+export const GL_BLOCK = Object.freeze({
+    /** The ARRAY_BUFFER and ELEMENT_ARRAY_BUFFER bindings. */
+    ARRAY_BUFFER: 32,
+    ELEMENT_BUFFER: 36,
+    /** The client-active texture unit, from 0. */
+    CLIENT_UNIT: 40,
+    /** The arrays enabled, and those whose pointer is the program's memory (`GL_ARRAY_BIT`). */
+    ARRAYS: 44,
+    CLIENT_ARRAYS: 48,
+});
+
+/**
+ * Each array's bit in `GL_BLOCK.ARRAYS` and `CLIENT_ARRAYS`: a generic
+ * attribute's index, which the conventional array it aliases shares (the
+ * vertex array 0, the normal 2, the colour 3, the secondary colour 4, the fog
+ * coordinate 5, a unit's texture coordinates 8 on), then the two arrays no
+ * attribute aliases. `HOST` is the host's alone: set in both words, no draw
+ * is the guest's.
+ */
+export const GL_ARRAY_BIT = Object.freeze({
+    GENERICS: 16, TEXTURE: 8, EDGE_FLAG: 16, INDEX: 17, HOST: 31,
+});
+
 /** A command's head: the method's slot, and the record's length in bytes, its own included. */
 export const COMMAND = { SLOT: 0, BYTES: 4, ARGS: 8 };
 
@@ -475,9 +504,9 @@ export const FLAG_DRAW_STALE = 4;
  */
 export const COMMAND_RING_BYTES = 64 * 1024;
 /**
- * A Direct3D 8 or 9 device's: it holds a frame. A ring that fills sends its
- * next call to the host, and a frame of Call of Duty 4's first level
- * writes some 13 000 records.
+ * A Direct3D 8 or 9 device's, and an OpenGL context's: it holds a frame. A
+ * ring that fills sends its next call to the host, and a frame of Call of
+ * Duty 4's first level writes some 13 000 records.
  */
 export const DEVICE_RING_BYTES = 1024 * 1024;
 
