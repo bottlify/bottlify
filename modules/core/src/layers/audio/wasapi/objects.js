@@ -132,7 +132,7 @@ export function createWasapi(host){
 
     const counters = {
         clients: 0, initialized: 0, starts: 0, events: 0, releasedFrames: 0, silentFrames: 0,
-        tooLarge: 0, peakPadding: 0, rejectedFormats: 0,
+        tooLarge: 0, peakPadding: 0, rejectedFormats: 0, peak: 0, nonZeroSamples: 0,
     };
     /** @type {Set<any>} */
     const clients = new Set();
@@ -266,6 +266,35 @@ export function createWasapi(host){
             output.setInt16(i * 2, clipped, true);
         }
         return out;
+    };
+
+    /**
+     * What a program actually sent: the largest sample and how many were not
+     * zero, so a stream that runs and carries silence is told from one that
+     * carries sound.
+     *
+     * @param {Uint8Array} pcm @param {StreamFormat} format
+     */
+    const measure = (pcm, format)=>{
+        if (format.bits === 8)
+        {
+            for (const byte of pcm)
+            {
+                counters.nonZeroSamples += byte === 128 ? 0 : 1;
+                counters.peak = Math.max(counters.peak, Math.abs(byte - 128) * 256);
+            }
+            return;
+        }
+        const view = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+        for (let at = 0; at + 1 < pcm.length; at += 2)
+        {
+            const value = view.getInt16(at, true);
+            if (value !== 0)
+            {
+                counters.nonZeroSamples++;
+                counters.peak = Math.max(counters.peak, Math.abs(value));
+            }
+        }
     };
 
     /** @param {any} device */
@@ -536,7 +565,9 @@ export function createWasapi(host){
                     {
                         const bytes = memory.readBytes(client.bufferAddress,
                             frames * client.format.blockAlign);
-                        client.track.write(toPcm16(bytes, client.format, frames, silent));
+                        const pcm = toPcm16(bytes, client.format, frames, silent);
+                        measure(pcm, client.format);
+                        client.track.write(pcm);
                     }
                     else
                     {
