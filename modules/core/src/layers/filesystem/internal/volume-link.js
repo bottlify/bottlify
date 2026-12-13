@@ -21,6 +21,7 @@
  * writable layer's own pieces -- is not offered: it is the system's to do.
  */
 
+import { decodeValue, encodeValue } from '@bottlify/cellar/advanced';
 import { createSharing } from './handles.js';
 import { openSharedSharing } from './shared-sharing.js';
 
@@ -75,15 +76,6 @@ export function volumeHandlers(volume){
     };
 }
 
-/**
- * An answer to `stat`, `list` or `size` as the caller may change it: an
- * entry, a listing of entries, a number.
- *
- * @param {any} answer
- */
-const copyOf = answer=>(Array.isArray(answer) ? answer.map(entry=>({ ...entry }))
-    : answer !== null && typeof answer === 'object' ? { ...answer } : answer);
-
 /** What a process only reads of a drive, and may keep while the drive stands still. */
 const READS = new Set(['stat', 'list', 'size']);
 
@@ -122,37 +114,42 @@ const LONG_READ = 1 << 20;
  * the word was read is no older than the word, so one kept under it is
  * current for as long as the word has not moved.
  *
- * A file's chunks are bodies of the run's cache, named by the drive and its
- * word: read in place, by every process standing on the drive at that word,
- * and let go of for room under the run's one budget. A chunk lives no longer
- * than its word: the first process to see the word move drops every chunk
- * under the word it saw, whoever put it, since no process asks for one again.
+ * What is kept - a file's chunks, the answers to `stat`, `list` and `size` - is
+ * bodies of the run's cache named by the drive and its word: read in place by
+ * every process on the drive at that word, let go of for room under the run's
+ * one budget, and dropped, whoever put them, by the first process to see the
+ * word move, since no process asks for them again.
  *
  * @param {(operation: string, args: any[]) => any} ask
  * @param {Int32Array} words @param {number} index
- * @param {import('./page-file.js').PieceSpace | null} space  where the chunks are
- *     kept; none keeps no chunk
+ * @param {import('./page-file.js').PieceSpace | null} space  where they are kept;
+ *     none keeps nothing
  */
 function keptDrive(ask, words, index, space){
     let revision = Atomics.load(words, index) - 1;
-    /** Answers to `stat`, `list` and `size`, by what was asked. @type {Map<string, any>} */
-    const answers = new Map();
+    /** `dropped`: the moves of the word this process saw, what was kept under each let go. */
     const counts = { hits: 0, misses: 0, dropped: 0 };
+    let looked = false;
     /** The word now; what was kept under another is dropped. */
     const current = ()=>{
         const now = Atomics.load(words, index);
         if (now !== revision)
         {
-            if (answers.size > 0)
-            {
-                counts.dropped++;
-            }
-            answers.clear();
+            counts.dropped += looked ? 1 : 0;
+            looked = true;
             space?.dropPrefix(`${index}.${revision}\0`);
             revision = now;
         }
         return now;
     };
+    /**
+     * The answer to `stat`, `list` or `size` kept under `key`, read where it lies in
+     * the values the link carried it in (Cellar's codec), the caller's own to change;
+     * undefined where none is kept.
+     *
+     * @param {string} key
+     */
+    const keptAnswer = key=>(space ? space.with(key, decodeValue) : undefined);
     /**
      * A range read across as it is, handed to `put`; how many bytes.
      *
@@ -169,17 +166,19 @@ function keptDrive(ask, words, index, space){
         /** @param {string} operation @param {any[]} args */
         answer(operation, args){
             const asked = current();
-            const key = answerKey(operation, args);
-            if (answers.has(key))
+            // Beside the chunks: a chunk's name goes on with a path, which never begins '?'.
+            const key = `${index}.${asked}\0?${answerKey(operation, args)}`;
+            const found = keptAnswer(key);
+            if (found !== undefined)
             {
                 counts.hits++;
-                return copyOf(answers.get(key));
+                return found;
             }
             counts.misses++;
             const answer = ask(operation, args);
-            if (Atomics.load(words, index) === asked)
+            if (space && Atomics.load(words, index) === asked)
             {
-                answers.set(key, copyOf(answer));
+                space.put(key, encodeValue(answer));
             }
             return answer;
         },

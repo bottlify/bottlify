@@ -190,6 +190,59 @@ test('the chunks a process reads from afar are the run cache\'s: another process
     assert.equal(chunks.look(`${key}0`), null, 'what was kept before the change is let go');
 });
 
+test('what a process was answered of a drive from afar lies in the run\'s cache: another process'
+    + ' is answered from there, and a change lets it go', async()=>{
+    // Each process kept its answers in a Map of its own, beside the run's cache.
+    const run = { pageFile: await testPageFile(), drives: new Map(), volumes: new Map(),
+        writables: new Map(),
+        watchers: new Set(), revisions: new Int32Array(new SharedArrayBuffer(26 * 4)) };
+    const here_ = await createFilesystemModule().create({ pageFile: await testPageFile(),
+        volume: run }, await logHost());
+    here_.createDirectory('C:\\Data');
+    const file = here_.open('C:\\Data\\a.bin', { write: true,
+        disposition: here_.Disposition.CREATE_NEW });
+    here_.write(file, new Uint8Array(300));
+    here_.close(file);
+    const handlers = volumeHandlers(run).volume;
+    const chunks = freshSpace('volume');
+    /** @type {string[]} */
+    const asked = [];
+    const process_ = async()=>createFilesystemModule().create({
+        volume: remoteVolume((method, args)=>{
+            asked.push(method === 'call' ? args[1] : method);
+            return /** @type {any} */ (handlers)[method](...args);
+        }, { revisions: run.revisions, chunks }) }, await logHost());
+    /** @param {any} there */
+    const look = there=>[there.stat('C:\\Data\\a.bin')?.size, there.stat('C:\\Data\\none.bin'),
+        there.list('C:\\Data').map((/** @type {any} */ entry)=>[entry.name, entry.size])];
+    const one = await process_();
+    const two = await process_();
+    asked.length = 0;
+    const seen = look(one);
+    assert.deepEqual(seen, [300, null, [['a.bin', 300]]]);
+    const first = asked.filter(name=>name === 'stat' || name === 'list').length;
+    assert.ok(first > 0, 'the first asks across');
+    const word = Atomics.load(run.revisions, 2);
+    assert.equal(chunks.look(`2.${word}\0?${answerKey('stat', [['Data', 'a.bin']])}`), 'hot',
+        'kept in the run\'s cache');
+    asked.length = 0;
+    assert.deepEqual(look(two), seen, 'the other process is answered the same');
+    assert.deepEqual(asked.filter(name=>name === 'stat' || name === 'list'), [],
+        'from the run\'s cache, nothing asked across');
+    const answer = two.stat('C:\\Data\\a.bin');
+    answer.size = 1;
+    assert.equal(two.stat('C:\\Data\\a.bin')?.size, 300, 'an answer is the caller\'s own');
+
+    const writing = here_.open('C:\\Data\\a.bin', { write: true, shareRead: true });
+    here_.write(writing, new Uint8Array(400));
+    here_.close(writing);
+    asked.length = 0;
+    assert.deepEqual(look(one), [400, null, [['a.bin', 400]]], 'a change here is seen there');
+    assert.equal(asked.filter(name=>name === 'stat' || name === 'list').length, first);
+    assert.equal(chunks.look(`2.${word}\0?${answerKey('stat', [['Data', 'a.bin']])}`), null,
+        'what was kept before the change is let go');
+});
+
 // A chunk's name carries its drive's word: once the word moves no process asks for it again.
 // A process that goes leaves what it read for the others; the first to see the word move drops
 // every chunk under the word it saw, whoever put it, so none is left holding the run's room.

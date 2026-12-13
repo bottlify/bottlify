@@ -206,10 +206,10 @@ kept for it (the port each served it, its graphics roots, their rings closed, an
 its memory), whether it said goodbye or failed.
 
 A process thread seldom asks the volume: every change to a drive moves that drive's word in the
-run's memory (one word per drive letter), and the process thread keeps what it read of a drive (sizes,
-entries, listings) until that word moves; the 64 KB pieces of files it read are bodies of the run's
-cache, named by the drive's word, which every process standing on the drive reads in place; the
-process that put a piece lets it go when the word moves or when it ends. The sharing every open is
+run's memory (one word per drive letter), and what a process thread read of a drive - its sizes,
+entries and listings, and the 64 KB pieces of its files - is bodies of the run's cache, named by
+the drive's word, which every process standing on the drive reads in place until that word moves;
+the first process to see it move lets them go. The sharing every open is
 settled against is a table in the run's memory under a lock, and a process thread settles its own
 opens against it ([`core/src/layers/filesystem/internal/volume-link.js`](../../modules/core/src/layers/filesystem/internal/volume-link.js), `shared-sharing.js`).
 
