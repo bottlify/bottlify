@@ -22,6 +22,7 @@ import {
     CLOCK, queryPerformanceCounterCode, queryPerformanceFrequencyCode, tickCountCode,
 } from './process.js';
 import { testAccount } from '../../cpu/testing.fixture.js';
+import { createSeqlockMemory, openSeqlock, seqlockBytes } from '@bottlify/cellar';
 
 const PROGRAM = 0x8000;
 const COUNTER = 0x8100;
@@ -208,3 +209,65 @@ test('the counter read off the time-stamp counter moves while the guest clock st
 
     host.stop();
 });
+
+test('the counter is read whole from the seqlock Cellar writes: a write under way is waited out',
+    async()=>{
+        const host = createCorkHost({ memoryBudget: testAccount(),
+            engine: cork,
+            memorySize: 64 * 1024 * 1024,
+            trapPort: 0xb077,
+            entryVector: 0x7000,
+            initialStack: STACK,
+            cork: { sliceMs: Infinity },
+        });
+        host.writePhysical(COUNTER, queryPerformanceCounterCode(COUNTER, TRAP, BLOCK));
+        host.writePhysical(TRAP, new Uint8Array([0xf4]));
+        host.writePhysical(BLOCK, new Uint8Array(CLOCK.SIZE));
+        const start = PROGRAM + 1;
+        host.writePhysical(PROGRAM, new Uint8Array([0xf4, ...call(start, COUNTER, [OUT])]));
+        host.writePhysical(0x7000, new Uint8Array(u32(PROGRAM)));
+        runToHalt(host, 1000);
+
+        // The engine's seqlock (`openSeqlock`), as the process lays it at the block,
+        // copied into the guest's block between its slices.
+        const bytes = seqlockBytes({ words: CLOCK.WORDS });
+        const shared = new SharedArrayBuffer(bytes);
+        const lock = openSeqlock(createSeqlockMemory({ words: CLOCK.WORDS, memory: shared }));
+        const publish = ()=>host.writePhysical(BLOCK, new Uint8Array(shared).slice());
+        /** @param {bigint} ticks */
+        const words = ticks=>[Number(ticks & 0xffffffffn) | 0, Number(ticks >> 32n) | 0, 0];
+        /** @param {number} at */
+        const read = at=>new DataView(host.readPhysical(at, 8).slice().buffer)
+            .getBigUint64(0, true);
+        const begin = ()=>{
+            host.writeReg32('eip', start);
+            host.writeReg32('esp', STACK);
+            host.wake();
+        };
+
+        lock.write(words(0xffff_fff0n));
+        publish();
+        begin();
+        runToHalt(host, 1000);
+        assert.equal(read(OUT), 0xffff_fff0n, 'the counter Cellar wrote');
+
+        // Past a wrap of the low word: a write under way has the new low word and the
+        // old high one, the generation odd.
+        assert.equal(lock.begin(), true);
+        lock.store(0, 0x10);
+        publish();
+        assert.equal(host.readPhysical(BLOCK + CLOCK.SEQUENCE, 1)[0] & 1, 1, 'odd while written');
+        begin();
+        for (let slice = 0; slice < 20; slice++)
+        {
+            host.runSlice(1000);
+        }
+        assert.equal(host.halted(), false, 'the routine waits while the write is under way');
+        lock.store(1, 1);
+        lock.end();
+        publish();
+        runToHalt(host, 1000);
+        assert.equal(read(OUT), 0x1_0000_0010n, 'and reads the counter whole once it is done');
+
+        host.stop();
+    });

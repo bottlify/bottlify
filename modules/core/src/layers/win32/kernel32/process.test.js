@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import { longMachine, callLong } from '../../../../scripts/guest-code/long.mjs';
 import assert from 'node:assert/strict';
+import { openSeqlock, seqlockBytes } from '@bottlify/cellar';
 import { guestOver } from '../common/guest.fixture.js';
 import { TEB, TEB64 } from './teb.js';
 import { testProcessors } from '../kernel.fixture.js';
@@ -43,7 +44,8 @@ const FILETIME_AT_UNIX_EPOCH = 116444736000000000n;
  *     build where every clock export stays a trap.
  */
 function fakeHost({ arena = 0 } = {}){
-    const bytes = new Uint8Array(0x2000 + arena);
+    // Shared, as the RAM the memory layer hands words of (`wordsOver`) is.
+    const bytes = new Uint8Array(new SharedArrayBuffer(0x2000 + arena));
     const view = new DataView(bytes.buffer);
     /** @type {{ first: { id: number, tebAddress?: number }, second: { id: number, tebAddress?: number } }} */
     const threads = {
@@ -1076,14 +1078,51 @@ for (const words of [false, true])
             last = now;
         }
         // Even between writes: a reader on another executor takes the words only
-        // between two looks that find the same even sequence.
+        // between two looks that find the same even sequence. RAM of the process's
+        // own has no other executor, and its sequence stays even.
         const sequence = host.view.getUint32(block + CLOCK.SEQUENCE, true);
         assert.equal(sequence % 2, 0, 'the sequence even once the engine has written');
         host.refreshes[0]();
-        assert.equal(host.view.getUint32(block + CLOCK.SEQUENCE, true), sequence + 2,
-            'moved twice by a write: odd while it wrote');
+        assert.equal(host.view.getUint32(block + CLOCK.SEQUENCE, true), sequence + (words ? 2 : 0),
+            'moved twice by a write over shared RAM: odd while it wrote');
     });
 }
+
+test('the clock block is a seqlock of Cellar\'s: its reader copies what the engine wrote, and the'
+    + ' guest reads its generation and words where Cellar lays them', ()=>{
+    const { host, fns } = setup({ arena: 0x4000 });
+    Object.assign(host, { wordsOver: (/** @type {number} */ address,
+        /** @type {number} */ length)=>new Int32Array(host.bytes.buffer, address,
+        Math.ceil(length / 4)) });
+    // Garbage where the block will be: the seqlock and the last answer begin at none.
+    host.bytes.fill(0xff, 0x2000);
+    host.clock.uptimeMs = 0x1_2345_6789 / 1e6 * 1e3;
+    const counter = boundTo(fns.QueryPerformanceCounter, { register: ()=>0x7f000010 });
+    const block = host.view.getUint32(counter + 19, true) - CLOCK.SEQUENCE;
+    assert.ok(seqlockBytes({ words: CLOCK.WORDS }) <= CLOCK.LAST,
+        'the last answer past the seqlock, which the engine never writes');
+    assert.equal(host.view.getBigUint64(block + CLOCK.LAST, true), 0n);
+    const lock = openSeqlock({ buffer: /** @type {SharedArrayBuffer} */ (host.bytes.buffer),
+        at: block });
+    assert.equal(lock.words, CLOCK.WORDS);
+    for (const uptime of [1500, 0x1_0000_0000 / 1e6, 4_294_968, 9999.5])
+    {
+        host.clock.uptimeMs = uptime;
+        host.refreshes[0]();
+        const copy = new Int32Array(CLOCK.WORDS);
+        const generation = lock.tryRead(copy);
+        assert.ok(generation > 0 && generation % 2 === 0, `${uptime}: a whole copy`);
+        assert.equal(host.view.getUint32(block + CLOCK.SEQUENCE, true), generation,
+            'the guest\'s sequence is the seqlock\'s generation');
+        const ticks = BigInt(Math.round(uptime * 1e6));
+        assert.deepEqual([...copy], [Number(ticks & 0xffffffffn) | 0, Number(ticks >> 32n) | 0,
+            Math.floor(uptime) | 0], `${uptime}: the counter's two words and the ticks`);
+        assert.equal(host.view.getBigUint64(block + CLOCK.COUNTER, true), ticks,
+            'where the guest reads the counter');
+        assert.equal(host.view.getUint32(block + CLOCK.TICKS, true), Math.floor(uptime) >>> 0,
+            'and the ticks');
+    }
+});
 
 test('the counter answers later each time it is asked, whether the clock moved or not', ()=>{
     // The guest's clock is credited between slices, so two reads inside one

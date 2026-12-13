@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { createSeqlockMemory, openSeqlock } from '@bottlify/cellar';
 import { TEB, TEB64, blockLayouts } from './teb.js';
 import { pointerWidth, wholeAddress } from '../common/pointers.js';
 import { setCondition, verifyVersion, windowsVersion } from './versions.js';
@@ -106,25 +107,25 @@ export const PERFORMANCE_FREQUENCY = 1_000_000_000n;
  */
 export const CLOCK = {
     /**
-     * Odd while the engine writes the block: the counter's two words are read
-     * between two looks at it that found it the same and even. A thread on
-     * another executor otherwise read the low word before a move and the high
-     * after it -- 4.3 seconds ahead at a wrap, kept as the last answer, and
-     * the counter stood still that long.
+     * A seqlock of Cellar's (`openSeqlock`) at the block's start: its generation word,
+     * odd while the engine writes the block. The counter's two words are read between
+     * two looks at it that found it the same and even. A thread on another executor
+     * otherwise read the low word before a move and the high after it -- 4.3 seconds
+     * ahead at a wrap, kept as the last answer, and the counter stood still that long.
      */
-    SEQUENCE: 0,
-    /** Milliseconds since boot, as GetTickCount and timeGetTime answer it: one word, read whole. */
-    TICKS: 4,
-    /** The performance counter, 64-bit, in performance-frequency ticks. */
-    COUNTER: 8,
+    SEQUENCE: 8,
+    /** The performance counter, 64-bit, in performance-frequency ticks: the seqlock's words 0 and 1. */
+    COUNTER: 16,
+    /** Milliseconds since boot, as GetTickCount and timeGetTime answer it: word 2, read whole. */
+    TICKS: 24,
+    /** The seqlock's words: the counter's two and the ticks. */
+    WORDS: 3,
     /**
-     * The counter's last answer, 64-bit and 8-aligned: the next is always
-     * later, every thread's, moved by `lock cmpxchg8b`.
+     * The counter's last answer, 64-bit and 8-aligned, past the seqlock: the next is
+     * always later, every thread's, moved by `lock cmpxchg8b`.
      */
-    LAST: 16,
-    /** What the engine writes when the clock moves, the sequence aside: the ticks and the counter. */
-    WRITTEN: 12,
-    SIZE: 24,
+    LAST: 64,
+    SIZE: 72,
 };
 
 /**
@@ -171,10 +172,11 @@ const ERROR_NOACCESS = 998;
  *     code reads it and moves inside a slice.
  * @property {import('../common/guest.js').Guest} guest
  * @property {(address: number, expected: bigint, value: bigint) => bigint} [compareExchangeU64]
- * @property {(address: number, length: number) => Int32Array | null} [wordsOver]
- *     the dwords of a block the engine keeps, over the RAM itself, where it can be had
  *     A quadword swapped only if it holds `expected`, indivisible against the
  *     guest's `lock cmpxchg8b` on the process's other executors; answers what it held.
+ * @property {(address: number, length: number) => Int32Array | null} [wordsOver]
+ *     the dwords of a block the engine keeps, over the shared RAM itself, where it can
+ *     be had: the clock's seqlock is laid there
  * @property {() => any} currentThread     The record per-thread state hangs on.
  * @property {() => number} now            Guest milliseconds since boot.
  * @property {() => number} systemTimeMs   Guest wall clock, milliseconds since 1970.
@@ -1006,9 +1008,8 @@ export function createProcessFunctions(host){
      * @type {number}
      */
     let clockAt = 0;
-    /** One buffer, because this is written every time the clock moves. */
-    const clockBytes = new Uint8Array(CLOCK.WRITTEN);
-    const clockView = new DataView(clockBytes.buffer);
+    /** The seqlock's words as the engine writes them, made once: the clock moves at every turn. */
+    const clockWords = new Int32Array(CLOCK.WORDS);
     /** @param {number} milliseconds */
     const ticksOf = milliseconds=>BigInt(
         Math.round(milliseconds * performanceFrequency / 1000));
@@ -1047,45 +1048,37 @@ export function createProcessFunctions(host){
             last = was;
         }
     };
-    /** The block's sequence, the engine's alone to move: even, odd while it writes. */
-    let sequence = 0;
     /**
-     * The block's dwords over the RAM itself, where the memory layer has them:
-     * written at every turn, through the memory's checked path that was the
-     * largest of a turn's costs when threads took turns on one executor.
+     * The block's seqlock over the RAM itself (Cellar's), where the memory layer has
+     * its words shared: written at every turn by Atomics, its generation odd while it
+     * is, which the guest's routines read as the block's sequence.
      *
-     * @type {Int32Array | null}
+     * @type {ReturnType<typeof openSeqlock> | null}
      */
-    let clockWords = null;
+    let clockLock = null;
     const refreshClock = ()=>{
         if (clockAt === 0)
         {
             return;
         }
         const milliseconds = host.now();
-        if (clockWords !== null)
+        // In plain numbers, exact to 2^53 ticks: a BigInt here was four
+        // allocations wherever guest time moved, thousands of times a second.
+        const counter = Math.round(milliseconds * performanceFrequency / 1000);
+        clockWords[0] = counter % 0x100000000 | 0;
+        clockWords[1] = Math.floor(counter / 0x100000000) | 0;
+        clockWords[2] = Math.floor(milliseconds) | 0;
+        if (clockLock !== null)
         {
-            // In plain numbers, exact to 2^53 ticks: a BigInt here was four
-            // allocations wherever guest time moved, thousands of times a second.
-            const counter = Math.round(milliseconds * performanceFrequency / 1000);
-            // The sequence odd before the words move and even after, every
-            // word by Atomics: a plain store may reach a reader on another
-            // executor ahead of the odd sequence on a host that reorders
-            // stores (arm64), and the reader would take half a counter.
-            Atomics.store(clockWords, CLOCK.SEQUENCE >> 2, ++sequence);
-            Atomics.store(clockWords, CLOCK.TICKS >> 2, Math.floor(milliseconds));
-            Atomics.store(clockWords, CLOCK.COUNTER >> 2, counter % 0x100000000 | 0);
-            Atomics.store(clockWords, (CLOCK.COUNTER >> 2) + 1,
-                Math.floor(counter / 0x100000000) | 0);
-            Atomics.store(clockWords, CLOCK.SEQUENCE >> 2, ++sequence);
+            clockLock.write(clockWords);
             return;
         }
-        // The span written runs from the ticks to the counter's end.
-        clockView.setUint32(0, Math.floor(milliseconds) >>> 0, true);
-        clockView.setBigUint64(CLOCK.COUNTER - CLOCK.TICKS, ticksOf(milliseconds), true);
-        guest.set32(clockAt + CLOCK.SEQUENCE, ++sequence);
-        guest.setBytes(clockAt + CLOCK.TICKS, clockBytes);
-        guest.set32(clockAt + CLOCK.SEQUENCE, ++sequence);
+        // RAM of the process's own, which no other executor reads: the words
+        // written between its turns, the sequence left even.
+        for (let word = 0; word < CLOCK.WORDS; word++)
+        {
+            guest.set32(clockAt + CLOCK.COUNTER + 4 * word, clockWords[word]);
+        }
     };
     /**
      * The block, taken once and alone on its page, with the engine told where
@@ -1105,7 +1098,14 @@ export function createProcessFunctions(host){
             return 0;
         }
         clockAt = (span + PAGE - 1) & ~(PAGE - 1);
-        clockWords = host.wordsOver?.(clockAt, CLOCK.SIZE) ?? null;
+        const words = host.wordsOver?.(clockAt, CLOCK.SIZE) ?? null;
+        if (words !== null)
+        {
+            // A seqlock begins at generation 0, the last answer at none.
+            words.fill(0);
+            clockLock = openSeqlock(createSeqlockMemory({ words: CLOCK.WORDS,
+                memory: /** @type {SharedArrayBuffer} */ (words.buffer), at: words.byteOffset }));
+        }
         refreshClock();
         host.publishClock(refreshClock);
         return clockAt;
