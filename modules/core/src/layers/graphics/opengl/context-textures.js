@@ -83,6 +83,16 @@ export const TEXTURE_CALLS_NOT_COMPILED = Object.freeze([
 export const compressedDigest = { count: 0, bytes: 0, hash: FNV_OFFSET };
 
 /**
+ * Each of those uploads in order, up to `DIGESTS_KEPT`: `level:widthxheight@address:hash`,
+ * so the first that differs between two sides names its level and where it was read.
+ * @type {string[]}
+ */
+export const compressedDigests = [];
+
+/** How many uploads the lists of digests keep. */
+const DIGESTS_KEPT = 20000;
+
+/**
  * The same for the uncompressed images, one entry an upload in order --
  * `target:level:widthxheight:hash` -- up to a few thousand: the images a
  * program computes for itself (a normalisation cube, a lookup table) are
@@ -108,11 +118,18 @@ const hashOf = bytes=>{
     return fnv1a(bytes).toString(16);
 };
 
-/** @param {Uint8Array} bytes */
-function digestBlocks(bytes){
+/**
+ * @param {Uint8Array} bytes
+ * @param {string} what  the upload's level, size and the address it was read from
+ */
+function digestBlocks(bytes, what){
     compressedDigest.hash = fnv1a(bytes, compressedDigest.hash);
     compressedDigest.count++;
     compressedDigest.bytes += bytes.length;
+    if (compressedDigests.length < DIGESTS_KEPT)
+    {
+        compressedDigests.push(`${what}:${hashOf(bytes)}`);
+    }
 }
 
 /**
@@ -2675,7 +2692,8 @@ export function installTextureCalls(context, kernel){
         }
         if (bytes)
         {
-            digestBlocks(bytes);
+            digestBlocks(bytes, `${level}:${width}x${height}@${typeof data === 'number'
+                ? (data >>> 0).toString(16) : '-'}`);
         }
         // A list keeps the blocks, which its replay hands back to this call.
         const args = [target, level, internal, width, height, border, size, bytes];
@@ -2851,7 +2869,8 @@ export function installTextureCalls(context, kernel){
         const bytes = guestBytes(data, size);
         if (bytes)
         {
-            digestBlocks(bytes);
+            digestBlocks(bytes, `${level}:${width}x${height}@${typeof data === 'number'
+                ? (data >>> 0).toString(16) : '-'}`);
         }
         const three = IMAGE_TARGETS[3].has(target);
         if (!enter(name, [target, level, internal, width, height, ...(three ? [depth] : []),

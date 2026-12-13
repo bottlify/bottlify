@@ -2273,6 +2273,7 @@ export function createHarness(canvas, how = {}){
         };
 
         const graphics = metrics('graphics');
+        const played = graphicsWorker?.worker ? await app.debug.devices() : null;
         result.graphics = {
             created: graphics.created ?? [],
             // count:bytes:hash of every compressed block handed to OpenGL.
@@ -2335,7 +2336,12 @@ export function createHarness(canvas, how = {}){
                             }))),
                 }
                 // An OpenGL device played in the graphics worker answers there.
-                : graphicsWorker?.worker ? (await app.debug.devices())[0] ?? null : null,
+                : played?.devices[0] ?? null,
+            // The texels OpenGL was handed as the graphics worker read them, beside
+            // `compressedTextures` and `imageDigests`, the recording's.
+            playedTextures: played ? { compressed: played.compressed, images: played.images,
+                compressedList: played.compressedList } : null,
+            compressedList: graphics.seam?.compressedList ?? [],
             presenter: graphics.presenter ?? null,
             // How the textures travelled: a staged upload is a block-compressed
             // one or a render-target-ordered one on the Direct3D path, so this

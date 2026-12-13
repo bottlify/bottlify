@@ -108,9 +108,11 @@ export function liveDumpOf(worker, control){
         },
         /**
          * The figures of every OpenGL renderer the graphics worker plays, its frames
-         * written down (`dumpEvery`) among them; an empty list without a worker.
+         * written down (`dumpEvery`) among them, and the digests of the texels its
+         * contexts were handed (`compressed`, `images`); nothing without a worker.
          *
-         * @returns {Promise<any[]>}
+         * @returns {Promise<{ devices: any[], compressed: string | null,
+         *     compressedList: string[], images: string[] }>}
          */
         devices: ()=>(worker ? new Promise(resolve=>{
             /** @param {{ data: any }} event */
@@ -118,12 +120,15 @@ export function liveDumpOf(worker, control){
                 if (event.data?.type === 'devices')
                 {
                     worker.removeEventListener('message', take);
-                    resolve(event.data.devices ?? []);
+                    resolve({ devices: event.data.devices ?? [],
+                        compressed: event.data.compressed ?? null,
+                        compressedList: event.data.compressedList ?? [],
+                        images: event.data.images ?? [] });
                 }
             };
             worker.addEventListener('message', take);
             worker.postMessage({ type: 'debug', devices: true });
-        }) : Promise.resolve([])),
+        }) : Promise.resolve({ devices: [], compressed: null, compressedList: [], images: [] })),
         /**
          * A texture as the GPU holds it at the end of the next frame -- `t4414`
          * as a frame dump names it, its top level, in its GPU format -- for

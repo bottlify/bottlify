@@ -333,8 +333,8 @@ const PROBE_LIMIT = 4;
 
 /** How many frames `dumpEvery` keeps. */
 const DUMPS_KEPT = 120;
-/** How many of a dumped frame's draws have their vertices and indices read back. */
-const CHECKED_DRAWS = 48;
+/** The bytes of a dumped frame's vertices and indices read back, from its first draw on. */
+const CHECKED_FRAME_BYTES = 32 << 20;
 /** The most of one range a check reads back: a draw from a large buffer reads its start. */
 const CHECKED_BYTES = 1 << 18;
 
@@ -768,7 +768,7 @@ export function createGpuRenderer(services){
      * @property {number} id
      * @property {string[]} dump     the frame's lines, when one was asked for
      * @property {Set<string>} dumped  the program texts the dump already holds
-     * @property {number} checked  the dumped draws whose data is read back (`CHECKED_DRAWS`)
+     * @property {number} checked  the bytes of its draws read back (`CHECKED_FRAME_BYTES`)
      * @property {Map<string, any>} locked  the locked ranges this frame copied
      *     (`lockedFor`), by epoch, slot base and stride
      * @property {{ draws: number, clears: number, copies: number, refused: number,
@@ -4811,8 +4811,8 @@ export function createGpuRenderer(services){
          *
          * @type {CheckedRange[] | null}
          */
-        const checks = dumpDraws && checking && recordingOf(context).checked < CHECKED_DRAWS
-            ? [] : null;
+        const checks = dumpDraws && checking
+            && recordingOf(context).checked < CHECKED_FRAME_BYTES ? [] : null;
         /**
          * @param {{ gpu: any, offset: number }} bound @param {Uint8Array} expected
          * @param {string} name
@@ -4955,7 +4955,7 @@ export function createGpuRenderer(services){
         else if (checks && checks.length > 0 && recording.counts.draws > drawsBefore)
         {
             // Read back once the frame is replayed, onto the draw's line.
-            recording.checked++;
+            recording.checked += checks.reduce((sum, range)=>sum + range.size, 0);
             recording.commands.push({ kind: 'check', dump: recording.dump.length - 1,
                 ranges: checks, done: false });
         }

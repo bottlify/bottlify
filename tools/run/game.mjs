@@ -1528,6 +1528,23 @@ function describe(result, context, calls, symbols){
             // given different data by the program itself.
             say(`    compressed textures handed over: ${graphics.compressedTextures}`);
         }
+        if (graphics.playedTextures)
+        {
+            // The same as the graphics worker read them: a digest that differs is texels
+            // that changed between the call and the worker's read.
+            const played = graphics.playedTextures;
+            say(`    compressed textures the graphics worker read: ${played.compressed}`
+                + (played.compressed === graphics.compressedTextures ? ' (the same)'
+                    : ' (DIFFERENT from what was handed over)'));
+            say(`    uncompressed images the graphics worker read: ${played.images.length}`);
+            // The uploads whose blocks differ, the first few: level, size, where read.
+            const handed = graphics.compressedList ?? [];
+            const differ = (played.compressedList ?? []).map((one, k)=>[k, handed[k], one])
+                .filter(([, mine, theirs])=>mine !== theirs);
+            say(`    compressed uploads that differ: ${differ.length} of`
+                + ` ${handed.length}${differ.length > 0 ? `, first: ${differ.slice(0, 8)
+                    .map(([k, mine, theirs])=>`#${k} ${mine} -> ${theirs}`).join('; ')}` : ''}`);
+        }
         if (graphics.uploads)
         {
             say(`    texture uploads=${graphics.uploads.textures}`

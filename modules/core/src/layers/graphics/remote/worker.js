@@ -107,6 +107,8 @@ import { createDirect3D8 } from '../d3d8/device.js';
 import { dumpDigits, srgbHonoured } from '../d3d8/render.js';
 import { createDirect3D9 } from '../d3d9/device.js';
 import { createOpenglRoot } from '../opengl/root.js';
+import { compressedDigest, compressedDigests, imageDigests }
+    from '../opengl/context-textures.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFrameLatency } from '../webgpu/internal/latency.js';
 import { trackDevice } from '../webgpu/ledger.js';
@@ -1318,9 +1320,14 @@ export function serveGraphics(scope, deps){
                 }
                 if (data.devices === true)
                 {
-                    // Plain figures only: what a renderer says is cloned through JSON.
+                    // Plain figures only: what a renderer says is cloned through JSON. With
+                    // them the digests of the texels OpenGL was handed as read here, to set
+                    // beside the recording's (`compressedTextures`, `imageDigests`).
                     scope.postMessage({ type: 'devices', devices: [...liveDump.devices]
-                        .map(figures=>JSON.parse(JSON.stringify(figures()))) });
+                        .map(figures=>JSON.parse(JSON.stringify(figures()))),
+                    compressed: `${compressedDigest.count}:${compressedDigest.bytes}:`
+                        + compressedDigest.hash.toString(16),
+                    compressedList: compressedDigests.slice(), images: imageDigests.slice() });
                 }
                 if ('freeze' in data)
                 {
