@@ -85,11 +85,14 @@ flowchart TD
   theirs that does not fit has its keeper let cold bodies go to the run's folder, or out, first.
   The engine's own parts and the translator's modules are the tab's account, and take no room of
   the machine's.
-  A block a read waits on that the cache has no room for is held for that read beside it, 16 MiB
-  of such blocks at most (`UNKEPT_BYTES`), so the read gets its bytes rather than a miss. A
-  session's piece a read waits on is put as room that must be had (Cellar's urgent room: busy
-  bodies waited for, the least recently used let go); one the cache cannot hold even so is nowhere
-  else, and the read fails, said as a loss with Cellar's reason.
+  A block a read waits on asks its room as room that must be had (Cellar's urgent room: busy
+  bodies waited for, the least recently used let go, and where the run's memory is held by spaces
+  of frames, their coldest frames put out to the cache's disk for it, as the run's cache is opened
+  with the memory's account of pages); a block fetched ahead of any read asks plain room and is
+  passed over without one. A block a read waits on that the cache refuses even so is held for that
+  read beside it, 16 MiB of such blocks at most (`UNKEPT_BYTES`). A session's piece a read waits
+  on is put as room that must be had too; one the cache cannot hold even so is nowhere else, and
+  the read fails, said as a loss with Cellar's reason.
 
 Where to look in the code: [`core/src/layers/filesystem/internal/bundle/cache.js`](../../modules/core/src/layers/filesystem/internal/bundle/cache.js) (blocks),
 [`core/src/process/bundle-mount.js`](../../modules/core/src/process/bundle-mount.js) (fetching them),

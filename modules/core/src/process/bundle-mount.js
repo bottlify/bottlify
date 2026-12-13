@@ -22,6 +22,8 @@ import { crc32 } from '../system/hash.js';
 import { placesLength } from '../bundle-fetch.js';
 import { createUnionSource } from '../layers/filesystem/internal/union-source.js';
 import { keepOriginStorageWithin } from '../storage-budget.js';
+import { URGENT } from '../layers/filesystem/internal/urgent.js';
+import { NoRoom } from '@bottlify/cellar';
 
 /**
  * @typedef {{ source: any, fetch: (needed: any[]) => Promise<void>,
@@ -887,6 +889,32 @@ async function mountOneBundle(deps){
     }
 
     /**
+     * A block's room in the run's cache, or its `packed` bytes' memory there:
+     * room that must be had where a read waits on it (Cellar's urgent room,
+     * which pages cold frames out for it), plain room for one fetched ahead.
+     * Null where there is none.
+     *
+     * @param {{ block: any, length: number, wanted: boolean }} one @param {boolean} packed
+     * @returns {Uint8Array | null}
+     */
+    const roomOf = (one, packed)=>{
+        const { block } = one;
+        const urgent = one.wanted ? URGENT : undefined;
+        try
+        {
+            return packed ? cache.packed(block.index, block.packed, urgent)
+                : cache.room(block.index, one.length, urgent);
+        }
+        catch (e){
+            if (!(e instanceof NoRoom))
+            {
+                throw e;
+            }
+            return null;
+        }
+    };
+
+    /**
      * Brings in one run of blocks: one request, each block's bytes landing
      * where they are kept.
      *
@@ -894,11 +922,11 @@ async function mountOneBundle(deps){
      * cache and its place: a stored block's is its room, a zstd one's memory
      * in the cache for its packed bytes (`packed`), a deflated one's an array
      * of its own, which the platform's inflate takes as it is; a compressed
-     * block is decoded into its room once its bytes are in. One the cache has
-     * no room for is put in an array of its own where a read waits on it
-     * (`hold`), and passed over where none does: it is fetched again when
-     * wanted. So no array of the range is made, and a stored block is written
-     * once, by its source.
+     * block is decoded into its room once its bytes are in. A block a read
+     * waits on asks room that must be had (`roomOf`); one refused even so is
+     * put in an array of its own (`hold`). One fetched ahead with no room is
+     * passed over: it is fetched again when wanted. So no array of the range
+     * is made, and a stored block is written once, by its source.
      *
      * The checksums are per block and checked where the bytes landed, before
      * anything is committed; a group with one bad block is asked for again
@@ -930,7 +958,7 @@ async function mountOneBundle(deps){
             for (const one of landings)
             {
                 const { block } = one;
-                one.room = block.elsewhere === true ? null : cache.room(block.index, one.length);
+                one.room = block.elsewhere === true ? null : roomOf(one, false);
                 if (one.room === null && !one.wanted)
                 {
                     continue;
@@ -943,8 +971,14 @@ async function mountOneBundle(deps){
                 // The platform's inflate takes no view of shared memory and would
                 // copy one: a deflated block's packed bytes are an array of the
                 // block's own, the platform's to read. zstd reads them in place.
-                const packed = one.codec === Codec.ZSTD
-                    ? cache.packed(block.index, block.packed) : null;
+                const packed = one.codec === Codec.ZSTD ? roomOf(one, true) : null;
+                if (one.codec === Codec.ZSTD && packed === null && !one.wanted)
+                {
+                    // Fetched ahead with nowhere to land its packed bytes: passed over.
+                    cache.abandon(block.index);
+                    one.room = null;
+                    continue;
+                }
                 one.held = packed !== null;
                 one.into = packed ?? new Uint8Array(block.packed);
             }

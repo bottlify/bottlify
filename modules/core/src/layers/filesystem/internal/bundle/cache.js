@@ -194,17 +194,17 @@ export function createBlockCache(options){
         },
 
         /**
-         * Block `index`'s room in the run's cache, `length` bytes reserved for
-         * it, filled where it lies - by its source, or by its decoder - then
-         * `commit`, or `abandon` where its bytes did not arrive whole. Null
-         * where the cache has no room: a block a read waits on is then `held`.
+         * Block `index`'s room in the run's cache, filled where it lies, then
+         * `commit`, or `abandon` where its bytes did not arrive whole. Null where
+         * the cache has no room; asked with `URGENT` (`urgent.js`), room that must
+         * be had, a refusal thrown as Cellar's `NoRoom`.
          *
          * @param {number} index @param {number} length
-         * @returns {Uint8Array | null}
+         * @param {{ urgent?: boolean }} [asked] @returns {Uint8Array | null}
          */
-        room(index, length){
+        room(index, length, asked){
             forget(index);
-            return blocks.reserve(nameOf(index), length, flags);
+            return blocks.reserve(nameOf(index), length, flags, asked);
         },
 
         /** The block written into its `room` made readable; false where it came too late. @param {number} index */
@@ -252,12 +252,14 @@ export function createBlockCache(options){
         /**
          * Memory in the run's cache for block `index` as it is stored - a
          * compressed block's packed bytes, between their arrival and their
-         * decoding - let go with `release`. Null where there is none.
+         * decoding - let go with `release`. Null where there is none; asked
+         * with `URGENT` as `room` is.
          *
          * @param {number} index @param {number} packed
+         * @param {{ urgent?: boolean }} [asked]
          * @returns {Uint8Array | null}
          */
-        packed: (index, packed)=>blocks.hold(packedName(index), packed),
+        packed: (index, packed, asked)=>blocks.hold(packedName(index), packed, asked),
 
         /** A block's `packed` memory let go. @param {number} index */
         release(index){
@@ -332,12 +334,14 @@ export function createBlockCache(options){
  * @property {(index: number) => boolean} kept
  * @property {(index: number) => boolean} has
  * @property {<T>(index: number, read: (body: Uint8Array) => T) => T | undefined} with
- * @property {(index: number, length: number) => Uint8Array | null} room
+ * @property {(index: number, length: number, options?: { urgent?: boolean })
+ *     => Uint8Array | null} room
  * @property {(index: number) => boolean} commit
  * @property {(index: number) => void} abandon
  * @property {(index: number, bytes: Uint8Array) => void} hold
  * @property {(index: number) => void} unhold
- * @property {(index: number, packed: number) => Uint8Array | null} packed
+ * @property {(index: number, packed: number, options?: { urgent?: boolean })
+ *     => Uint8Array | null} packed
  * @property {(index: number) => void} release
  * @property {(index: number) => void} demanded
  * @property {() => number[]} order

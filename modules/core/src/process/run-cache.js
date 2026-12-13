@@ -112,7 +112,8 @@ export function joinedScratches(joined){
  *     onTail?: (tail: import('../layers/cache/module.js').OwnerTail) => void,
  *     onLoss?: (detail: string) => void, onFull?: (reason: string) => void,
  *     sweepMs?: number, now?: () => number,
- *     memory?: import('@bottlify/cellar').KeeperOptions['memory'] }} [opened]
+ *     memory?: import('@bottlify/cellar').KeeperOptions['memory'],
+ *     pages?: import('@bottlify/cellar').Pages }} [opened]
  *     `account`: the machine's (`createRunAccount`), by default the keeper's own of
  *     the cache's segments at most `budget`;
  *     `store`: the directory the origin's store is made in (`originRoot`, a
@@ -131,11 +132,14 @@ export function joinedScratches(joined){
  *     `now`: the keeper's clock, for a test;
  *     `memory`: where everything the keeper holds lies - the guest's memory, its pages
  *     taken from the account the guest's frames are (Cellar's `pageArena`); a memory of
- *     the keeper's own where none is given
+ *     the keeper's own where none is given;
+ *     `pages`: that memory's account of pages, whose spaces of frames room that must be
+ *     had (Cellar's urgent room) asks for the pages the memory refused the keeper - their
+ *     coldest frames put out to this cache's disk
  */
 export async function openRunCache(opened = {}){
     const { budget, store = null, runFolder = null, onTail = ()=>{}, onLoss = ()=>{},
-        onFull = ()=>{}, sweepMs = SWEEP_MS, now, memory } = opened;
+        onFull = ()=>{}, sweepMs = SWEEP_MS, now, memory, pages } = opened;
     /** Why the store last refused a body for room, once it has. @type {string | null} */
     let full = null;
     const onQuota = (/** @type {string} */ reason)=>{
@@ -266,6 +270,7 @@ export async function openRunCache(opened = {}){
             },
             release: prefix=>keeper.release(prefix),
         },
+        pages,
     });
     /**
      * The channels a worker that writes calls the keeper through, served here.

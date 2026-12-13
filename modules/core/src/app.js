@@ -4012,6 +4012,7 @@ export async function createApp(options){
     // account the guest's frames are where the run is a space: the cache is guest memory.
     const runCache = options.system ? null : await openRunCache({
         memory: run.arena,
+        pages: run.pages,
         store: await storeRootOf(options),
         // Opened only where the origin's store is not the cache's disk.
         runFolder: ()=>openRunFolderOf(options, events),

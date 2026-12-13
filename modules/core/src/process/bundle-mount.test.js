@@ -232,6 +232,82 @@ test('an answer short or long is a failure asked for again', async()=>{
     }
 });
 
+/**
+ * A run's cache in a run's memory whose RAM a space of frames holds whole, its
+ * cold frames going to that cache's disk as Cellar's frames put them out; the
+ * space gives for a taker's demand at its slow path, run here while the
+ * thread waits. `close` ends all of it.
+ */
+async function fullOfFrames(){
+    const { createMemory, framesBytes, mapFrame, openFrames, openQuiet, quietBytes, reserveFlags,
+        whileWaiting } = await import('@bottlify/cellar');
+    const { fakeOpfs } = await import('../layers/filesystem/internal/opfs.fixture.js');
+    const run = await createMemory({ memory: { hot: 8 << 20, limit: 24 << 20 }, threads: 4 });
+    const home = await openRunCache({ memory: run.arena, pages: run.pages,
+        store: fakeOpfs().root, sweepMs: Infinity });
+    const frames = 1024;
+    // The keeper's index grown first for the names the frames are put out under,
+    // as Cellar's own test of this does: grown under a full RAM, it would take
+    // the pages a put-out frees, and a put-out needing it fails.
+    for (let n = 0; n < 2 * frames; n++)
+    {
+        assert.equal(home.reader.put(`warm/${n}`, new Uint8Array(16), 0), true);
+    }
+    for (let n = 0; n < 2 * frames; n++)
+    {
+        home.reader.drop(`warm/${n}`);
+    }
+    const nullFrame = run.place(65536);
+    const table = new Uint32Array(run.memory.buffer, run.place(frames * 4), frames);
+    for (let frame = 0; frame < frames; frame++)
+    {
+        mapFrame(table, nullFrame, frame, -1);
+    }
+    const quiet = openQuiet({ memory: run.memory, at: run.place(quietBytes(8)), slots: 8,
+        identity: run.identity });
+    const space = openFrames({ memory: run.memory, table,
+        at: run.place(framesBytes(frames, run.pages.count)), nullFrame, pages: run.pages, quiet,
+        pageFile: /** @type {any} */ (home.pageFile) });
+    for (let frame = 0; run.pages.free() > 0; frame++)
+    {
+        assert.equal(space.map(frame * 65536, 65536), 'ok');
+    }
+    // What room the keeper's segments still had taken by bodies that cannot leave.
+    const stay = reserveFlags({ onlyCopy: true, disk: 'never' });
+    for (let n = 0; home.reader.put(`stay/${n}`, new Uint8Array(BLOCK), stay); n++)
+    {
+        // Until the keeper has no room left of its own.
+    }
+    whileWaiting(()=>space.settle());
+    return { home, space, run, close(){
+        whileWaiting(null);
+        run.close();
+    } };
+}
+
+test('a block a read waits on is room that must be had: the run\'s memory full of cold frames,'
+    + ' they go to the page file for it', async()=>{
+    const { file, container } = await containerOf('SSSS');
+    const ram = await fullOfFrames();
+    const run = await mounted(fromBytes(container), { home: ram.home });
+    try
+    {
+        assert.equal(ram.run.pages.free(), 0, 'the RAM is the frames\'');
+        assert.deepEqual(await readOf(run.bundle, BLOCK, BLOCK), file.subarray(BLOCK, 2 * BLOCK));
+        const place = run.bundle.source.placeOf('game.dat');
+        const nameOf = (/** @type {number} */ index)=>
+            `${place.space}/${place.prefix}${place.firstBlock + index}`;
+        assert.equal(ram.home.reader.look(nameOf(1)), 'hot',
+            'the block a read waited on is a body of the run\'s cache');
+        assert.ok(ram.space.figures().pagesOut >= 1, 'cold frames went out for it');
+    }
+    finally
+    {
+        run.close();
+        ram.close();
+    }
+});
+
 test('with no room in the cache, a block a read waits on is held for it and one nobody waits on '
     + 'is passed over', async()=>{
     const { file, container } = await containerOf('SSDZSS');
