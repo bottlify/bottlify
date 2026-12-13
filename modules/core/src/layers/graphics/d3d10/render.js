@@ -1599,6 +1599,11 @@ export function createRenderer(services){
             {
                 const buffer = stage.constantBuffers[entry.binding] ?? null;
                 const backing = buffer ? backingOf(buffer) : null;
+                // The draw reads this buffer when the frame replays, so a write
+                // into it between two draws (UpdateSubresource, a map without
+                // discard) has to rename it rather than land under the draws
+                // recorded before it.
+                backing?.gpu?.markRead();
                 return {
                     binding: entry.binding,
                     resource: backing && backing.gpu

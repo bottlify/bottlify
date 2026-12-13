@@ -239,6 +239,7 @@ const SRV_ARRAY = Object.freeze(['MostDetailedMip', 'MipLevels', 'FirstArraySlic
 
 /**
  * @typedef {Object} ViewUnion
+ * @property {number} [head]  Words before the members: 2, or 3 where a word of flags follows.
  * @property {Readonly<Record<string, number>>} dimensions  The kind's dimension enumeration.
  * @property {Readonly<Record<string, readonly string[]>>} members  Per dimension name.
  * @property {number} size  The whole description's size in bytes.
@@ -271,6 +272,20 @@ export const VIEW_UNION = Object.freeze({
             TEXTURE2DMSARRAY: RANGE_MS_ARRAY,
         }),
         size: 0x14,
+    }),
+    /** Direct3D 11's: a word of flags between the dimension and the members. */
+    DEPTH_STENCIL11: Object.freeze({
+        dimensions: D3D10_DSV_DIMENSION,
+        head: 3,
+        members: Object.freeze({
+            TEXTURE1D: RANGE_1D,
+            TEXTURE1DARRAY: RANGE_ARRAY,
+            TEXTURE2D: RANGE_1D,
+            TEXTURE2DARRAY: RANGE_ARRAY,
+            TEXTURE2DMS: RANGE_MS,
+            TEXTURE2DMSARRAY: RANGE_MS_ARRAY,
+        }),
+        size: 0x18,
     }),
     SHADER_RESOURCE: Object.freeze({
         dimensions: D3D10_SRV_DIMENSION,
@@ -328,11 +343,16 @@ export function viewUnionMembers(union, viewDimension){
  */
 export function readViewDesc(memory, address, union){
     const ViewDimension = readU32(memory, address + 4);
+    const head = union.head ?? 2;
     /** @type {Record<string, number>} */
     const desc = { Format: readU32(memory, address), ViewDimension };
     (viewUnionMembers(union, ViewDimension) ?? []).forEach((name, index)=>{
-        desc[name] = readU32(memory, address + 8 + index * 4);
+        desc[name] = readU32(memory, address + head * 4 + index * 4);
     });
+    if (head > 2)
+    {
+        desc.Flags = readU32(memory, address + 8);
+    }
     return desc;
 }
 
@@ -350,8 +370,13 @@ export function writeViewDesc(memory, address, union, desc){
     const words = new Uint32Array(union.size / 4);
     words[0] = desc.Format;
     words[1] = desc.ViewDimension;
+    const head = union.head ?? 2;
+    if (head > 2)
+    {
+        words[2] = desc.Flags ?? 0;
+    }
     (viewUnionMembers(union, desc.ViewDimension) ?? []).forEach((name, index)=>{
-        words[2 + index] = desc[name] ?? 0;
+        words[head + index] = desc[name] ?? 0;
     });
     const bytes = new Uint8Array(union.size);
     const view = new DataView(bytes.buffer);

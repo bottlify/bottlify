@@ -1546,6 +1546,35 @@ const semanticKey = element=>`${element.name.toUpperCase()}${element.index}`;
  */
 
 /**
+ * What a pixel shader output is: a render target, depth, or something else.
+ *
+ * The signature's system-value field is not the only way an output is named.
+ * Compilers that write SV_Target or SV_Depth often leave that field undefined
+ * and name the output by its semantic alone, and a shader built for the 9_x
+ * feature levels can still call its outputs COLOR or DEPTH. The semantic is the
+ * contract either way, so an undefined field defers to the name.
+ *
+ * @param {{ name?: string, systemValue: number }} element
+ * @returns {number} a SYSTEM_VALUE
+ */
+function pixelOutputKind(element){
+    if (element.systemValue !== SYSTEM_VALUE.UNDEFINED)
+    {
+        return element.systemValue;
+    }
+    const name = (element.name ?? '').toUpperCase();
+    if (name === 'SV_TARGET' || name === 'COLOR')
+    {
+        return SYSTEM_VALUE.TARGET;
+    }
+    if (name === 'SV_DEPTH' || name === 'DEPTH')
+    {
+        return SYSTEM_VALUE.DEPTH;
+    }
+    return SYSTEM_VALUE.UNDEFINED;
+}
+
+/**
  * Writes the two entry points around a vertex and a pixel shader body, with the
  * interface between them numbered once for both.
  *
@@ -1621,6 +1650,8 @@ export function linkProgram(vs, ps, options = {}){
     /** @type {string[]} */
     const vsReturn = [];
     let position = false;
+    /** @type {Map<number, { location: number, scalar: string }>} */
+    const registerVaryings = new Map();
     for (const element of vs.outputs)
     {
         const register = `o${element.register}`;
@@ -1642,9 +1673,19 @@ export function linkProgram(vs, ps, options = {}){
         {
             continue;
         }
+        // Compilers pack small outputs into one register (TEXCOORD0 in o2.xy,
+        // TEXCOORD1 in o2.zw). The register is what crosses to the pixel
+        // stage, whole, so a second semantic in it shares the first's location.
+        const sharing = registerVaryings.get(element.register);
+        if (sharing)
+        {
+            varyings.set(key, sharing);
+            continue;
+        }
         const scalar = scalarOf(element.componentType);
-        const location = varyings.size;
+        const location = registerVaryings.size;
         varyings.set(key, { location, scalar });
+        registerVaryings.set(element.register, { location, scalar });
         // An integer varying cannot be interpolated and WGSL says so; a
         // float one is interpolated the way the rasteriser always did.
         const interpolate = scalar === 'f32' ? '' : ' @interpolate(flat)';
@@ -1661,13 +1702,16 @@ export function linkProgram(vs, ps, options = {}){
     const psIn = [];
     /** @type {string[]} */
     const psLoad = [];
+    // A pixel input register holding two packed semantics is read once.
+    /** @type {Set<number>} */
+    const loadedInputs = new Set();
     for (let index = 0; index < ps.inputRegisters; index++)
     {
         psLoad.push(`    var v${index}: ${REG} = ${REG}(0u);`);
     }
     for (const element of ps.inputs)
     {
-        if (element.register >= ps.inputRegisters)
+        if (element.register >= ps.inputRegisters || loadedInputs.has(element.register))
         {
             continue;
         }
@@ -1699,6 +1743,7 @@ export function linkProgram(vs, ps, options = {}){
             continue;
         }
         const interpolate = varying.scalar === 'f32' ? '' : ' @interpolate(flat)';
+        loadedInputs.add(element.register);
         psIn.push(`    @location(${varying.location})${interpolate} ${name}: `
             + `vec4<${varying.scalar}>,`);
         psLoad.push(`    ${name} = ${varying.scalar === 'u32'
@@ -1718,7 +1763,7 @@ export function linkProgram(vs, ps, options = {}){
         const value = element.register < ps.outputRegisters
             ? `o${element.register}`
             : `${REG}(0u)`;
-        if (element.systemValue === SYSTEM_VALUE.TARGET)
+        if (pixelOutputKind(element) === SYSTEM_VALUE.TARGET)
         {
             targets.push(element.index);
             if (options.targets && !options.targets.includes(element.index))
@@ -1730,7 +1775,7 @@ export function linkProgram(vs, ps, options = {}){
             psReturn.push(scalar === 'u32' ? value : `bitcast<vec4<${scalar}>>(${value})`);
             continue;
         }
-        if (element.systemValue === SYSTEM_VALUE.DEPTH)
+        if (pixelOutputKind(element) === SYSTEM_VALUE.DEPTH)
         {
             psOut.push('    @builtin(frag_depth) depth: f32,');
             psReturn.push('oDepth');

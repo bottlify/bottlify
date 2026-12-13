@@ -51,6 +51,9 @@ export const D3D10_SDK_VERSION = 29;
 /** The version tag Direct3D 10.1's entry points are compiled with. */
 export const D3D10_1_SDK_VERSION = 0x20;
 
+/** Version tag compiled into D3D11CreateDevice callers. */
+export const D3D11_SDK_VERSION = 7;
+
 export const D3D_FEATURE_LEVEL = Object.freeze({
     LEVEL_9_1: 0x9100,
     LEVEL_9_2: 0x9200,
@@ -404,6 +407,26 @@ export const IID = Object.freeze({
     IDXGIDevice: '{54EC77FA-1377-44E6-8C32-88FD5F44C84C}',
     IDXGIDevice1: '{77DB970F-6276-48BA-BA28-070143B4392C}',
     ID3D10Device: '{9B7E4C0F-342C-4106-A19F-4F2704F689F0}',
+    ID3D11Device: '{DB6F6DDB-AC77-4E88-8253-819DF9BBF140}',
+    ID3D11DeviceChild: '{1841E5C8-16B0-489B-BCC8-44CFB0D5DEAE}',
+    ID3D11Resource: '{DC8E63F3-D12B-4952-B47B-5E45026A862D}',
+    ID3D11Buffer: '{48570B85-D1EE-4FCD-A250-EB350722B037}',
+    ID3D11Texture1D: '{F8FB5C27-C6B3-4F75-A4C8-439AF2EF564C}',
+    ID3D11Texture2D: '{6F15AAF2-D208-4E89-9AB4-489535D34F9C}',
+    ID3D11Texture3D: '{037E866E-F56D-4357-A8AF-9DABBE6E250E}',
+    ID3D11View: '{839D1216-BB2E-412B-B7F4-A9DBEBE08ED1}',
+    ID3D11RenderTargetView: '{DFDBA067-0B8D-4865-875B-D7B4516CC164}',
+    ID3D11DepthStencilView: '{9FDAC92A-1876-48C3-AFAD-25B94F84A9B6}',
+    ID3D11ShaderResourceView: '{B0E06FE0-8192-4E1A-B1CA-36D7414710B2}',
+    ID3D11BlendState: '{75B68FAA-347D-4159-8F45-A0640F01CD9A}',
+    ID3D11DepthStencilState: '{03823EFB-8D8F-4E1C-9AA2-F64BB2CBFDF1}',
+    ID3D11RasterizerState: '{9BB4AB81-AB1A-4D8F-B506-FC04200B6EE7}',
+    ID3D11SamplerState: '{DA6FEA51-564C-4487-9810-F0D0F9B4E3A5}',
+    ID3D11InputLayout: '{E4819DDC-4CF0-4025-BD26-5DE82A3E07B7}',
+    ID3D11VertexShader: '{3B301D64-D678-4289-8897-22F8928B72F3}',
+    ID3D11PixelShader: '{EA82E40D-51DC-4F33-93D4-DB7C9125AE8C}',
+    ID3D11GeometryShader: '{38325B96-EFFB-4022-BA02-2E795B70275C}',
+    ID3D11DeviceContext: '{C0BFA96C-E089-44FB-8EAF-26F8796190DA}',
     ID3D10Device1: '{9B7E4C8F-342C-4106-A19F-4F2704F689F0}',
     ID3D10Multithread: '{9B7E4E00-342C-4106-A19F-4F2704F689F0}',
     ID3D10DeviceChild: '{9B7E4C00-342C-4106-A19F-4F2704F689F0}',
@@ -716,3 +739,37 @@ export const D3D10_DEFAULTS = Object.freeze({
 
 /** `~0u` in a view description: "as many as the resource has left". */
 export const ALL_REMAINING = 0xffffffff;
+
+/**
+ * The Direct3D 11 interface each Direct3D 10 one stands for, where the two
+ * tables are laid out alike: a device made through d3d11.dll publishes its
+ * children under the right-hand names.
+ */
+export const D3D11_IID_OF = /** @type {Readonly<Record<string, string>>} */ (Object.freeze({
+    [IID.ID3D10DeviceChild]: IID.ID3D11DeviceChild,
+    [IID.ID3D10Resource]: IID.ID3D11Resource,
+    [IID.ID3D10Buffer]: IID.ID3D11Buffer,
+    [IID.ID3D10Texture1D]: IID.ID3D11Texture1D,
+    [IID.ID3D10Texture2D]: IID.ID3D11Texture2D,
+    [IID.ID3D10Texture3D]: IID.ID3D11Texture3D,
+    [IID.ID3D10View]: IID.ID3D11View,
+    [IID.ID3D10RenderTargetView]: IID.ID3D11RenderTargetView,
+    [IID.ID3D10DepthStencilView]: IID.ID3D11DepthStencilView,
+    [IID.ID3D10ShaderResourceView]: IID.ID3D11ShaderResourceView,
+    [IID.ID3D10ShaderResourceView1]: IID.ID3D11ShaderResourceView,
+    [IID.ID3D10BlendState]: IID.ID3D11BlendState,
+    [IID.ID3D10BlendState1]: IID.ID3D11BlendState,
+    [IID.ID3D10DepthStencilState]: IID.ID3D11DepthStencilState,
+    [IID.ID3D10RasterizerState]: IID.ID3D11RasterizerState,
+    [IID.ID3D10SamplerState]: IID.ID3D11SamplerState,
+    [IID.ID3D10InputLayout]: IID.ID3D11InputLayout,
+    [IID.ID3D10VertexShader]: IID.ID3D11VertexShader,
+    [IID.ID3D10PixelShader]: IID.ID3D11PixelShader,
+    [IID.ID3D10GeometryShader]: IID.ID3D11GeometryShader,
+}));
+
+/** The way back, for an interface a program names to a call that takes a Direct3D 10 one. */
+export const D3D10_IID_OF = /** @type {Readonly<Record<string, string>>} */ (Object.freeze(
+    Object.fromEntries(
+        Object.entries(D3D11_IID_OF).reverse().map(([ten, eleven])=>[eleven, ten]),
+    )));

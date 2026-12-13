@@ -130,6 +130,8 @@ const PREDICATE_QUERIES = new Set([
  * @property {import('../webgpu/internal/latency.js').FrameQueued} [frameQueued]
  *     Told of every frame a swap chain's present queues; what it answers is
  *     what the present waits on before it answers the program.
+ * @property {number} [featureLevel]  The feature level this API surface reports.
+ * @property {boolean} [d3d11]  Whether the device also exposes ID3D11Device.
  */
 
 /**
@@ -1821,9 +1823,12 @@ export function createDevice(options = {}){
             pipeline.predicateValue = false;
         },
 
-        /** @returns {number} always 10.0, the one level any entry point makes a device at */
+        /** Whether d3d11.dll made it, so what it hands out is published as Direct3D 11's. */
+        d3d11: options.d3d11 === true,
+
+        /** @returns {number} 10.0, or what d3d11.dll was asked for */
         GetFeatureLevel(){
-            return D3D_FEATURE_LEVEL.LEVEL_10_0;
+            return options.featureLevel ?? D3D_FEATURE_LEVEL.LEVEL_10_0;
         },
 
         /** @returns {number} the flags the device was created with */
@@ -1959,7 +1964,8 @@ export function createDevice(options = {}){
         },
     }, {
         interfaces: [IID.ID3D10Device, IID.ID3D10Device1, IID.ID3D10Multithread, IID.IDXGIObject,
-            IID.IDXGIDevice, IID.IDXGIDevice1],
+            IID.IDXGIDevice, IID.IDXGIDevice1,
+            ...(options.d3d11 ? [IID.ID3D11Device] : [])],
         parent: adapter,
         // The adapter is the device's to hold: a program that releases its own
         // reference to the adapter and keeps the device must still be able to
