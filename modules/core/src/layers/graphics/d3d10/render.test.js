@@ -542,6 +542,45 @@ test('a discard map between two draws renames the buffer, so each draw keeps its
         assert.equal(h.gpu.count('draw'), 2);
     });
 
+test('an UpdateSubresource between two draws renames a constant buffer, so each draw '
+    + 'keeps its bytes', async()=>{
+    const h = harness();
+    const { device } = h;
+    bindTriangle(h, TRIANGLE, [0, 0, 1, 1]);
+    /** @type {{ shader?: any }} */
+    const ps = {};
+    assert.equal(device.CreatePixelShader(assemble({
+        kind: SHADER_KIND.PIXEL,
+        outputs: [{ name: 'SV_TARGET', systemValue: SYSTEM_VALUE.TARGET, register: 0 }],
+        instructions: [dclConstantBuffer(0, 1), dclOutput(o(0)), mov(o(0), cb(0, 0)), ret()],
+    }), ps), S_OK);
+    device.PSSetShader(ps.shader);
+    /** @type {{ resource?: any }} */
+    const constants = {};
+    assert.equal(device.CreateBuffer({
+        ByteWidth: 16,
+        Usage: D3D10_USAGE.DEFAULT,
+        BindFlags: D3D10_BIND.CONSTANT_BUFFER,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+    }, null, constants), S_OK);
+    const buffer = constants.resource;
+    device.PSSetConstantBuffers(0, [buffer]);
+    device.UpdateSubresource(buffer, 0, null, floatBytes([1, 0, 0, 1]), 0, 0);
+    device.Draw(3, 0);
+    // The second draw's constants must not land under the first draw,
+    // which replays only when the frame is presented.
+    device.UpdateSubresource(buffer, 0, null, floatBytes([0, 1, 0, 1]), 0, 0);
+    device.Draw(3, 0);
+    await h.present();
+
+    const backing = h.backend.diagnostics().buffers.find((/** @type {any} */ entry)=>
+        entry.label.startsWith('d3d10:buffer#16'));
+    assert.ok(backing);
+    assert.ok(backing.renames >= 1, 'the write after a draw that reads the buffer renames it');
+    assert.equal(h.gpu.count('draw'), 2);
+});
+
 // --- textures ---
 
 const TEXTURE_2X2 = Object.freeze({
