@@ -217,6 +217,8 @@ const EMITTED = {
     203: '3f3c8f607ae7b1e2',
     // A call's depth limit read from the thread's state, not compiled in.
     204: '37af6f7ec366be59',
+    // A window in a frame with a closed page keeps the page it found open while it stays there.
+    205: 'cfc1cbcdacb92f7d',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

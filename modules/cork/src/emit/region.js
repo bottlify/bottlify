@@ -1799,7 +1799,7 @@ export class RegionEmitter {
      *
      * @param {number} type @param {'whole' | 'scratch' | 'second' | 'address' | 'to' | 'from'
      *     | 'runAt' | 'runEnd' | 'runDelta' | 'stackLimit' | 'stackMissed' | 'frameEntry'
-     *     | 'fixedBits'} use
+     *     | 'fixedBits' | 'pageLow' | 'pageHigh' | 'openPage' | 'pagesShut'} use
      */
     lazyLocal(type, use){
         const key = `${use}${type}`;
@@ -2750,6 +2750,12 @@ export class RegionEmitter {
             }
             if (kind === 'frames')
             {
+                // A page known open holds no longer than to here (`closedUnder`).
+                const open = this.lazyLocals.get(`openPage${ValType.i32}`);
+                if (open !== undefined)
+                {
+                    b.i32const(0).localSet(open);
+                }
                 // Each delta without the entry's bits; whether one may not be taken, gathered
                 // for `fixedCheck`.
                 const bits = this.lazyLocal(ValType.i32, 'fixedBits');

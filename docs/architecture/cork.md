@@ -188,7 +188,9 @@ reads, which do not test their page, are not made to test from then on.
   half (a closed page, paged out, trimmed), so every path takes its delta as `deltaOf`, the entry
   less its low 16 bits. A closed page keeps the rest of its frame translated: a block's window
   or an address the code fixes in such a frame tests its own pages, and leaves only where one of
-  them is closed. A frame paged out or trimmed is read on no tier: translated code and the
+  them is closed; a loop's window keeps the page it found open while it stays in it, until the
+  run leaves translated code or a call comes back, so a page the program closes in a host call
+  faults on the next turn and one another executor closes at this one's next slice. A frame paged out or trimmed is read on no tier: translated code and the
   wasm interpreter leave at the access, and the JS interpreter asks the host to bring the frame
   back (`frameAway`) before it reads. Outside
   precise mode reads of a mapped frame are not checked until the program first touches a page it

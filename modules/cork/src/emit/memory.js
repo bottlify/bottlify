@@ -2995,13 +2995,8 @@ function checkedWindow(e, width, first, whole = false, pages = 'leave'){
         entryOf(e, first).i32const(FRAME_CHECK).op(I32.and).op(I32.and);
         if (pages === 'test')
         {
-            // Or a closed page under the window, which its first and last bytes lie in.
-            entryOf(e, first).i32const(FRAME_CHECK).op(I32.and);
-            pageIndex(e, 0, whole);
-            loadFlags(e, pageFlagsAt(e.layout), 'i32_8u');
-            pageIndex(e, width - 1, whole);
-            loadFlags(e, pageFlagsAt(e.layout), 'i32_8u').op(I32.or)
-                .i32const(PageFlag.INACCESSIBLE).op(I32.and).op(I32.and).op(I32.or);
+            closedUnder(e, first, width, whole);
+            b.op(I32.or);
         }
     }
     if (width > 1)
@@ -3014,6 +3009,45 @@ function checkedWindow(e, width, first, whole = false, pages = 'leave'){
     b.else().i32const(0).end();
     // Either way its delta now, of the whole address: its high half added.
     addHigh(e, first, whole);
+}
+
+/**
+ * Pushes whether a closed page lies under a window of `width` bytes at `addr`, whose first
+ * and last bytes lie in the pages it spans, in a frame whose entry `first` holds: 0 without
+ * CHECK. A window in one page found open leaves that page known open (`openPage`, the page
+ * plus one) until the run leaves translated code or a call comes back (`loadState`), so the
+ * turns of a loop in a frame with a closed page elsewhere load no flags while they stay in
+ * it: x64 lz's windows tested two pages' flags at every turn. A page the program closes is
+ * closed in a host call, which the run leaves for; one another executor closes is found at
+ * this one's next slice, as a frame it remaps is (Cellar's quiet points).
+ *
+ * @param {E} e @param {number} first @param {number} width @param {boolean | number} whole
+ */
+function closedUnder(e, first, width, whole){
+    const { b } = e;
+    const [low, high, open, shut] = /** @type {const} */ (['pageLow', 'pageHigh', 'openPage',
+        'pagesShut']).map(use=>e.lazyLocal(ValType.i32, use));
+    const table = pageFlagsAt(e.layout);
+    entryOf(e, first).i32const(FRAME_CHECK).op(I32.and);
+    b.if(ValType.i32);
+    pageIndex(e, 0, whole);
+    b.localTee(low);
+    pageIndex(e, width - 1, whole);
+    b.localTee(high).op(I32.ne);
+    b.localGet(low).i32const(1).op(I32.add).localGet(open).op(I32.ne).op(I32.or);
+    b.if(ValType.i32);
+    b.localGet(low);
+    loadFlags(e, table, 'i32_8u');
+    b.localGet(high);
+    loadFlags(e, table, 'i32_8u').op(I32.or).i32const(PageFlag.INACCESSIBLE).op(I32.and)
+        .localTee(shut);
+    b.op(I32.eqz).localGet(low).localGet(high).op(I32.eq).op(I32.and);
+    b.if(EMPTY);
+    b.localGet(low).i32const(1).op(I32.add).localSet(open);
+    b.end();
+    b.localGet(shut);
+    b.else().i32const(0).end();
+    b.else().i32const(0).end();
 }
 
 /**

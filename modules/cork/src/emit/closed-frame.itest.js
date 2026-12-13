@@ -332,3 +332,59 @@ for (const placing of PLACINGS.slice(0, 2))
         assert.equal(off.exits, 0);
     });
 }
+
+/**
+ * A walk of loads over one open page of the frame with a closed page (`closedUnder` keeps
+ * that page known open between turns), which at turn `at` goes out to the trap port: the
+ * host closes the page the walk is in, as the program's own VirtualProtect would, and the
+ * next turn's load must fault where the interpreter's does.
+ *
+ * @param {Record<string, unknown>} config
+ */
+async function closedMidWalk(config){
+    const port = 0xb077;
+    const page = CLOSED + 0x2000;
+    // mov eax, page; xor edi, edi; mov ecx, 3000
+    const code = [0xb8, ...le(page), 0x31, 0xff, 0xb9, ...le(3000)];
+    const top = code.length;
+    code.push(0x8b, 0x14, 0xb8, 0x03, 0x54, 0xb8, 0x04);   // mov edx, [eax+edi*4]; add edx, [..+4]
+    code.push(0x47, 0x81, 0xe7, ...le(0x3fd));              // inc edi; and edi, 0x3fd
+    code.push(0x01, 0xd3);                                  // add ebx, edx
+    code.push(0x81, 0xf9, ...le(1000), 0x75, 0x07);         // cmp ecx, 1000; jne +7
+    code.push(0x52, 0xba, ...le(port), 0xef, 0x5a);         // push edx; mov edx, port; out; pop edx
+    code.push(0x49, 0x0f, 0x85, ...le(top - (code.length + 7)), 0xf4); // dec ecx; jnz top; hlt
+    const m = createMachine({ trapPort: port, config: { hotThreshold: 2, ...config } });
+    try
+    {
+        m.load(CODE, code);
+        m.load(CLOSED, Array.from({ length: FRAME - 0x1000 }, (_, i)=>(i * 131 + 7) & 0xff));
+        m.runtime.pages.markRange(CLOSED + FRAME - 0x1000, 0x1000, PageFlag.INACCESSIBLE);
+        markFrameClosed(new Int32Array(m.memory.buffer, mmuAt(m.layout), 2 ** 16),
+            nullFrameOf(m.layout), CLOSED >>> 16, true);
+        m.setReg('esp', STACK);
+        m.setReg('eip', CODE);
+        const first = await m.run({ maxInstructions: 1_000_000 });
+        assert.equal(first.reason, 'trap');
+        m.runtime.pages.markRange(page, 0x1000, PageFlag.INACCESSIBLE);
+        const stop = await m.run({ maxInstructions: 1_000_000 });
+        return {
+            stop: stop.reason,
+            registers: Object.fromEntries(REGISTERS.map(name=>[name,
+                name === 'eflags' ? m.reg(name) & ~STATUS : m.reg(name)])),
+            translated: first.translated,
+        };
+    }
+    finally
+    {
+        m.dispose();
+    }
+}
+
+test('a page closed while a window\'s loop is in it faults the next turn where the interpreter'
+    + ' does', async()=>{
+    const interpreted = await closedMidWalk({ translate: false });
+    const translated = await closedMidWalk({});
+    assert.equal(interpreted.stop, 'fault');
+    assert.ok(translated.translated > 2000 * 9 * 0.9, `${translated.translated} translated`);
+    assert.deepEqual({ ...translated, translated: 0 }, { ...interpreted, translated: 0 });
+});
