@@ -87,9 +87,12 @@ export const heldTable = zone=>`held.${zone}`;
  * @param {{ memory: WebAssembly.Memory | SharedArrayBuffer, place: (bytes: number) => number,
  *     grow: (at: number, bytes: number) => number,
  *     give: (at: number) => void }} run  where the tables lie
+ * @param {(detail: string) => void} [refused]  told once a cell, a figure its table refused
+ *     (past 2^53, not a number): the cell keeps what it had and the writer goes on, as a
+ *     figure written never fails what the program asked
  * @returns {MetricsRegistry}
  */
-export function createMetrics(run){
+export function createMetrics(run, refused = ()=>{}){
     if (!run)
     {
         throw new Error('log: the metrics tables lie in the run\'s memory, and none was given'
@@ -150,8 +153,8 @@ export function createMetrics(run){
     const table = (layer, name, { rows, columns, counting })=>{
         const tables = tablesOf(layer, name);
         const shape = { rows, columns, counting };
-        const made = openTable(createTableMemory({ ...shape, memory: run.memory,
-            at: carve(tableBytes(shape)) }));
+        const made = refusing(openTable(createTableMemory({ ...shape, memory: run.memory,
+            at: carve(tableBytes(shape)) })), `${layer} ${name}`, refused);
         tables.set(name, made);
         return made;
     };
@@ -275,4 +278,53 @@ export function createMetrics(run){
             samplers.length = 0;
         },
     };
+}
+
+/**
+ * A table whose `set` and `add` take a figure the table cannot hold (Cellar's
+ * RangeError) as said, once a cell, and the cell left as it was.
+ *
+ * @param {import('@bottlify/cellar').Table} made @param {string} named
+ * @param {(detail: string) => void} refused
+ * @returns {import('@bottlify/cellar').Table}
+ */
+function refusing(made, named, refused){
+    /** The cells refused, said once each. @type {Set<number>} */
+    const said = new Set();
+    /** @param {unknown} e @param {number} at @param {number} column @param {number} value */
+    const refuse = (e, at, column, value)=>{
+        if (!(e instanceof RangeError))
+        {
+            throw e;
+        }
+        const cell = at * made.width + column;
+        if (!said.has(cell))
+        {
+            said.add(cell);
+            refused(`${named}: ${made.columns[column]} (row ${at}) refused ${value}, a figure`
+                + ' the table cannot hold: the cell keeps what it had');
+        }
+    };
+    const safe = Object.create(made);
+    /** @param {number} at @param {number} column @param {number} value */
+    safe.set = (at, column, value)=>{
+        try
+        {
+            made.set(at, column, value);
+        }
+        catch (e){
+            refuse(e, at, column, value);
+        }
+    };
+    /** @param {number} at @param {number} column @param {number} amount */
+    safe.add = (at, column, amount)=>{
+        try
+        {
+            made.add(at, column, amount);
+        }
+        catch (e){
+            refuse(e, at, column, amount);
+        }
+    };
+    return safe;
 }

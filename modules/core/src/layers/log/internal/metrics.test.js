@@ -108,3 +108,20 @@ test('the tables lie in the run\'s memory, one place grown by each, and go back 
         assert.deepEqual(given, placed, 'every place given back with the process');
         assert.deepEqual(metrics.describe(), {});
     });
+
+test('a figure a table cannot hold is said once a cell and the writer goes on', ()=>{
+    /** @type {string[]} */
+    const said = [];
+    const metrics = createMetrics(testRun, detail=>void said.push(detail));
+    const table = metrics.table('graphics', 'refused', { rows: 2, columns: ['ms', 'count'] });
+    table.set(0, 0, 5);
+    // A difference of two counters one of which fell, in millionths: past 2^53.
+    table.set(0, 0, -11406539974 * 1e6);
+    table.set(0, 0, -11406539974 * 1e6);
+    table.add(1, 1, Number.NaN);
+    assert.equal(table.get(0, 0), 5, 'the cell keeps what it had');
+    assert.equal(said.length, 2, 'once a cell');
+    assert.match(said[0], /graphics refused: ms \(row 0\) refused -11406539974000000/);
+    table.set(1, 0, 7);
+    assert.equal(table.get(1, 0), 7, 'and writes on');
+});

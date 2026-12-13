@@ -72,13 +72,14 @@ const noProfile = ()=>({
  * size that no process gives back: the run's close does.
  *
  * @param {any} run @param {number} frames  rows of the frame table
+ * @param {(detail: string) => void} [refused]  told of a figure its tables refuse
  */
-const runTables = (run, frames)=>{
+const runTables = (run, frames, refused = ()=>{})=>{
     const shapes = {
         frames: { rows: frames, columns: FRAME_COLUMNS },
         phases: { rows: PHASE_ROWS, columns: PHASE_COLUMNS },
     };
-    const lasting = createMetrics(run);
+    const lasting = createMetrics(run, refused);
     return {
         frames: lasting.table('log', 'frames', shapes.frames),
         phases: lasting.table('log', 'phases', shapes.phases),
@@ -174,7 +175,9 @@ export function createLogModule(){
                 sequenceBase: config?.sequenceBase,
             });
             state.journal = journal;
-            const registry = createMetrics(config.run);
+            // A figure a table refuses is said in the journal, once a cell.
+            const refused = (/** @type {string} */ detail)=>journal.write(Level.ERROR, 'log', detail);
+            const registry = createMetrics(config.run, refused);
             state.registry = registry;
             const own = registry.counters('log', ['rejected', 'unbalancedPhases']);
             // The profiler and its tables are a measurement nothing the machine
@@ -185,7 +188,7 @@ export function createLogModule(){
             // leaves to the run; a process handed one publishes that one's.
             const tables = import.meta.BOTTLIFY_DIAGNOSTICS === false ? null
                 : config?.profiler ? config.profiler.tables ?? null
-                    : runTables(config.run, config?.frames ?? 240);
+                    : runTables(config.run, config?.frames ?? 240, refused);
             if (tables)
             {
                 registry.adopt('log', 'frames', tables.frames);

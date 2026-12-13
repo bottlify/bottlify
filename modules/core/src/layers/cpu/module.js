@@ -181,11 +181,13 @@ const FEED_INSTRUCTIONS = 2 ** 24;
  * count and what the others' slices retired, so a total is every thread's
  * together however many executors ran them.
  *
- * @param {{ host: any, remotes: any[] }} instance
+ * @param {{ host: any, remotes: any[], lostRemotes?: any[] }} instance
  */
 const retiredEverywhere = instance=>{
     let total = instance.host.instructionCount();
-    for (const remote of instance.remotes)
+    // A lost executor's block stays readable: what it retired stays counted, or the
+    // total would fall when its worker goes.
+    for (const remote of [...instance.remotes, ...instance.lostRemotes ?? []])
     {
         total += remote.retired?.() ?? 0;
     }
