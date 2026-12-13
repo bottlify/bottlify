@@ -2201,6 +2201,27 @@ export function createCorkHost(config){
         lose(`translating hot code failed, it runs interpreted: ${
             /** @type {any} */ (e)?.stack ?? e}`);
     };
+    /**
+     * Whether every store into `[address, address + length)` tests its pages
+     * (`storesTested` of the runtimes).
+     *
+     * @param {number} address @param {number} length
+     */
+    const storesTested = (address, length)=>{
+        if (length <= 0 || typeof runtime.storesTested !== 'function')
+        {
+            return true;
+        }
+        const last = Math.floor((address + length - 1) / 4096);
+        for (let page = Math.floor(address / 4096); page <= last; page++)
+        {
+            if (!runtime.storesTested(page))
+            {
+                return false;
+            }
+        }
+        return true;
+    };
     /** Forms what was found hot (`translatePending`), not waited for. */
     const formPending = ()=>{
         runtime.translatePending().catch(formingFailed);
@@ -4058,8 +4079,9 @@ export function createCorkHost(config){
          * handler (`onHeldPage`), which waits the hold out, and is made again.
          * Translated reads, which do not test their page, read it as before.
          * A page held already stays as it is. Answers whether it held them: not
-         * where any page is closed by the program, the engine's, past the RAM held
-         * or below `closedBelow`.
+         * where any page is closed by the program, the engine's, past the RAM held,
+         * below `closedBelow`, or one whose stores go untested (a thread's stack
+         * while stores through esp test no page).
          *
          * @param {number} address @param {number} length  page-aligned
          * @param {boolean} hold
@@ -4102,6 +4124,11 @@ export function createCorkHost(config){
                     return false;
                 }
             }
+            if (!storesTested(start, end - start))
+            {
+                // A store through esp there would not stop at the hold.
+                return false;
+            }
             // A held page is pinned, a pin a page: its frame stays where the reader
             // reads it, never evicted, discarded or unmapped under it.
             /** @type {number[]} */
@@ -4128,6 +4155,14 @@ export function createCorkHost(config){
             }
             return true;
         },
+        /**
+         * Whether every store into the range tests its pages: not a thread's stack while
+         * stores through esp go untested (cork's `looseStacks`), where a hold or a closed
+         * page would not stop them.
+         *
+         * @param {number} address @param {number} length
+         */
+        storesTested: (address, length)=>storesTested(address, length),
         /**
          * Whether any page of the range is held (`holdPages`): a host write over none
          * has nothing to wait for.
@@ -4568,6 +4603,9 @@ function twoBlockRuntime(image, low){
         },
         noteHot: byRip('noteHot'),
         missAt: byRip('missAt'),
+        /** @param {number} page */
+        storesTested: page=>image.storesTested?.(page) !== false
+            && low.storesTested?.(page) !== false,
         forcedStep: byRip('forcedStep'),
         interpretedAt: byRip('interpretedAt'),
         translatePending: ()=>Promise.all([image.translatePending(), low.translatePending()]),

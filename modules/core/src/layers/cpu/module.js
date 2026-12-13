@@ -2139,6 +2139,16 @@ export function createCpuModule(){
                 holdPages: (address, length, hold)=>
                     state.host?.holdPages?.(address, length, hold) ?? false,
                 /**
+                 * Whether every store into the range tests its pages (the host's
+                 * `storesTested`): not a thread's stack while stores through esp go
+                 * untested, where a hold would not stop them.
+                 *
+                 * @param {number} address @param {number} length
+                 * @returns {boolean}
+                 */
+                storesTested: (address, length)=>
+                    state.host?.storesTested?.(address, length) ?? true,
+                /**
                  * Whether any page of the range is held (the host's `pagesHeld`).
                  *
                  * @param {number} address @param {number} length

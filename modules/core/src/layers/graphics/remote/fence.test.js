@@ -35,13 +35,17 @@ import { glRun } from '../opengl/run.fixture.js';
  * memory a RAM in a run's memory, the played side's batches played when the
  * program asks (`play`).
  *
- * @param {{ remote?: boolean, holdsWait?: boolean, apart?: number, watch?: boolean }} [options]
+ * @param {{ remote?: boolean, holdsWait?: boolean, apart?: number, watch?: boolean,
+ *     stack?: { address: number, length: number } }} [options]
  *     `remote` false: the contexts draw themselves, no played side, the reference;
  *     `holdsWait` false: a write over a held page goes on at once, as a program's would
  *     with no lock; `apart`, a frame placed apart from the one before it; `watch`, the
- *     engine's write watch over the program's writes (`watchWrites`)
+ *     engine's write watch over the program's writes (`watchWrites`); `stack`, a range whose
+ *     stores test no page, as a thread's stack's through esp, so no hold stops them
  */
-async function harness({ remote = true, holdsWait = true, apart = -1, watch = false } = {}){
+async function harness({ remote = true, holdsWait = true, apart = -1, watch = false,
+    stack = { address: 0, length: 0 } } = {})
+{
     const stamps = createWriteStamps();
     // The frame table in the RAM's last 256 KiB, every frame where it is but `apart`,
     // whose bytes lie a frame up from it: a space's heap over frames placed apart.
@@ -74,6 +78,8 @@ async function harness({ remote = true, holdsWait = true, apart = -1, watch = fa
             }
         },
         lost: detail=>losses.push(detail),
+        untested: (address, length)=>address < stack.address + stack.length
+            && stack.address < address + length,
     });
     const lent = { lending, identity: run.identity, ramAt: bytes.byteOffset,
         ramBytes: bytes.length, frames };
@@ -946,4 +952,49 @@ test('seeded draws from client arrays and buffers written between them draw the 
         assert.ok(arrays[1] < arrays[0], `seed ${seed}: kept ranges lent less`
             + ` (${arrays[1]} of ${arrays[0]} bytes)`);
     }
+});
+
+test('glBufferData from a thread\'s stack, whose stores no hold stops, reaches the device as it'
+    + ' was handed over though the program stores over it at once, and its call waits for'
+    + ' nothing', async()=>{
+    // A stack array a caller filled: the next call's frame grows down over its end, and a
+    // translated store through esp tests no page, so nothing holds it.
+    const source = 0x109960;
+    const length = 90752;
+    const stack = { address: 0x100000, length: 0x20000 };
+    /** @type {string[][]} */
+    const runs = [];
+    for (const remote of [false, true])
+    {
+        const h = await harness({ remote, stack });
+        try
+        {
+            h.bytes.fill(0x41, source, source + length);
+            h.gl('glGenBuffersARB', 1, 0x3800);
+            h.gl('glBindBufferARB', GL.ARRAY_BUFFER, h.view.getUint32(0x3800, true));
+            h.gl('glBufferDataARB', GL.ARRAY_BUFFER, length, source, GL.STATIC_DRAW);
+            assert.equal(h.closed.size, 0, 'no page of the stack closed');
+            h.bytes.fill(0x7e, source + length - 96, source + length + 64);
+            h.gl('glEnableClientState', GL.VERTEX_ARRAY);
+            h.gl('glVertexPointer', 2, GL.FLOAT, 0, 0);
+            h.gl('glDrawArrays', GL.TRIANGLES, 0, 3);
+            h.play();
+            if (remote)
+            {
+                assert.equal(h.sent().fences, 0, 'no fence');
+                assert.equal(h.lentBy().buffers, length, 'lent whole');
+                assert.equal(h.holds.figures().untested, 1);
+            }
+            runs.push(bufferWrites(h));
+            assert.deepEqual(h.losses, []);
+        }
+        finally
+        {
+            h.close();
+        }
+    }
+    const handed = runs[0].map(bytes=>Buffer.from(bytes, 'base64'));
+    assert.ok(handed.some(bytes=>bytes.length >= length && bytes.subarray(0, length)
+        .every(byte=>byte === 0x41)), 'the data as it was handed over');
+    assert.deepEqual(runs[1], runs[0]);
 });

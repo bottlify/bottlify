@@ -1406,7 +1406,9 @@ function describe(result, context, calls, symbols){
     const holds = (result.layers ?? []).find(layer=>layer.name === 'memory')?.metrics?.pageHolds;
     say(holds ? `  page holds: ${holds.waited} stores waited, ${holds.waitedMs.toFixed(1)} ms`
         + ` in all, ${holds.maxWaitMs.toFixed(1)} ms at most, ${holds.timedOut} past their limit,`
-        + ` ${holds.refused} holds refused, ${(holds.held / 1048576).toFixed(1)} MB held so far,`
+        + ` ${holds.refused} holds refused, ${holds.untested === undefined ? 'not measured'
+            : holds.untested} over pages whose stores test none,`
+        + ` ${(holds.held / 1048576).toFixed(1)} MB held so far,`
         + ` ${holds.holds} ranges closed not looked at since; waits by what was lent: ${
             holds.waitedBy === undefined ? 'not measured' : holds.waitedBy || 'none'}`
         : '  page holds: not measured');

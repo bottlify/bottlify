@@ -2248,6 +2248,27 @@ for (const translated of [false, true])
     });
 }
 
+// A translated store through esp tests no page while stacks are loose (cork's `looseStacks`):
+// a hold there would not stop it, and a reader would read what the program stored after the
+// lend - a stack array handed to glBufferData overwritten by the next call's frame.
+for (const loose of [true, false])
+{
+    test(`a page of a thread's stack is ${loose ? 'not held while its stores through esp go'
+        + ' untested' : 'held once every store there tests its page'}`, ()=>{
+        const machine = host({ cork: { looseStacks: loose } });
+        const stack = 0x200000;
+        machine.noteStack(stack, 0x4000);
+        assert.equal(machine.holdPages(stack + 0x3000, 0x2000, true), !loose,
+            'a range reaching the stack\'s top page');
+        assert.equal(machine.holdPages(stack + 0x4000, 0x1000, true), true, 'a page past it');
+        if (!loose)
+        {
+            machine.holdPages(stack + 0x3000, 0x2000, false);
+        }
+        machine.holdPages(stack + 0x4000, 0x1000, false);
+    });
+}
+
 test('an access another executor found held is offered to the holder at its whole address:'
     + ' a 64-bit one past 4 GiB is not its low dword', ()=>{
     const machine = host({ bits: 64, memorySize: 16 << 20 });

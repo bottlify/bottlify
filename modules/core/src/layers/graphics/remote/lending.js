@@ -46,6 +46,12 @@ const WHOLE = Object.freeze({});
  */
 const AHEAD = Object.freeze({ pieces: true, room: true });
 
+/**
+ * A call's lend over pages whose stores no hold would stop (`untested`): whole, as a call's,
+ * its copy's room taken at the lend, and stashed at once.
+ */
+const STASHED = Object.freeze({ room: true });
+
 /** A lend made ahead with no room to hold: its claim's copy in pieces where it must be. */
 const AHEAD_ROOMLESS = Object.freeze({ pieces: true });
 
@@ -115,12 +121,15 @@ export const placeLending = run=>createLendingMemory({ memory: run.memory,
 
 /**
  * @typedef {Object} Lender
- * @property {(address: number, length: number, kind?: string, ahead?: boolean) => number} lend
+ * @property {(address: number, length: number, kind?: string, ahead?: boolean,
+ *     stashed?: boolean) => number} lend
  *     a lend of the range, or -1 where it is not whole in the memory or Cellar refused it
  *     (no slot free, a frame that would not pin): then the call is fenced. One made `ahead`
  *     of the call that reads it may never be read: it takes its copy's room at the lend, so
  *     its claim never waits for that read; where the stash has none it is lent without
- *     (`aheadRoomless`), and its claim waits for the read as any lend's
+ *     (`aheadRoomless`), and its claim waits for the read as any lend's. One `stashed`
+ *     lies on pages no hold guards: claimed at once, its copy's room taken at the lend, and
+ *     refused where the stash has none (`stashRoomless`)
  * @property {(address: number, length: number, into: number[]) => number[]} pieces  the
  *     range as runs of frames that lie together in the memory, an address and a length
  *     each, into the caller's array: what `lend` takes whole
@@ -182,7 +191,8 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
      * the longest Cellar takes (`tooLong`), refused by Cellar for every slot out
      * (`noSlot`) or a frame that would not pin (`unpinned`).
      */
-    const refusals = { unplaced: 0, tooLong: 0, noSlot: 0, unpinned: 0, aheadRoomless: 0 };
+    const refusals = { unplaced: 0, tooLong: 0, noSlot: 0, unpinned: 0, aheadRoomless: 0,
+        stashRoomless: 0, stashedAtOnce: 0 };
     /**
      * A claim that could not wait - past its limit, or on a thread that may not block -
      * said as a loss; anything else thrown on.
@@ -304,7 +314,7 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
         closed: ()=>closed,
     };
     return {
-        lend(address, length, kind = 'other', ahead = false){
+        lend(address, length, kind = 'other', ahead = false, stashed = false){
             if (length <= 0 || length > LEND_MOST)
             {
                 refusals.tooLong++;
@@ -317,7 +327,12 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
                 refusals.unplaced++;
                 return -1;
             }
-            let lend = lender.lend(ramAt + at, length, ahead ? AHEAD : WHOLE);
+            let lend = lender.lend(ramAt + at, length, ahead ? AHEAD : stashed ? STASHED : WHOLE);
+            if (lend < 0 && stashed && !ahead && lender.figures().outstanding < LEND_SLOTS)
+            {
+                refusals.stashRoomless++;
+                return -1;
+            }
             if (lend < 0 && ahead && lender.figures().outstanding < LEND_SLOTS)
             {
                 // The stash holds no room for it: lent without, as a call's own lend.
@@ -332,6 +347,13 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
             }
             kinds[lend % LEND_SLOTS] = kind;
             unsent.push(lend);
+            if (stashed)
+            {
+                // Its room taken at the lend, the copy is made now, before the program
+                // runs on to store there.
+                refusals.stashedAtOnce++;
+                claim(address, length);
+            }
             return lend;
         },
         pieces(address, length, pieces){

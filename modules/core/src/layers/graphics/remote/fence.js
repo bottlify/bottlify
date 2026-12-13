@@ -12,16 +12,20 @@
  * page - the program's own data beside the range included - asks the lender
  * whether a lend reads it in place and claims it, which stashes it where the
  * played side has not begun and waits out a read under way; a page nothing reads
- * any more opens.
+ * any more opens. Pages whose stores no hold would stop (a thread's stack while
+ * stores through esp go untested) are not held: a range there is stashed at once.
  */
 
 /**
  * @typedef {Object} PageHold
  * @property {(address: number, length: number,
- *     reader: import('./lending.js').PageReader) => { lend: number } | null} hold
+ *     reader: import('./lending.js').PageReader) => { lend: number, untested?: boolean }
+ *     | null} hold
  *     the pages, whole and page-aligned, held from the program's writes while `reader`
- *     reads them: the hold, told the lend it is for (`lend`); null when any of them
- *     cannot be (closed, outside the RAM), and then none is held
+ *     reads them: the hold, told the lend it is for (`lend`); one `untested` where a store
+ *     there would not stop at a hold (a thread's stack while stores through esp test no
+ *     page), none held; null when any of them cannot be (closed, outside the RAM), and
+ *     then none is held
  */
 
 /**
@@ -58,6 +62,12 @@ export function createLocker({ lender, pages }){
         if (hold === null)
         {
             return -1;
+        }
+        if (hold.untested)
+        {
+            // No hold would stop the program's next store there: the lend is stashed at
+            // once, the copy a store's claim would have made.
+            return lender.lend(address, length, kind, ahead, true);
         }
         const slot = lender.lend(address, length, kind, ahead);
         if (slot >= 0)

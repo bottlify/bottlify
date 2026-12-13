@@ -33,10 +33,12 @@
 /**
  * A range closed: its reader, and the lend it was closed for once it is made (`lend`,
  * -1 before), whether it still reads in place the cheap look before the reader is asked; `walked`
- * where it was walked page by page already.
+ * where it was walked page by page already; `untested` for one not closed at all, whose
+ * stores test no page (a thread's stack while stores through esp go untested): its reader
+ * is to take its own copy at once.
  *
  * @typedef {{ address: number, length: number, reader: PageReader, lend: number,
- *     walked: boolean }} Hold
+ *     walked: boolean, untested?: boolean }} Hold
  */
 
 /** Closed ranges looked at, at each hold or trapped store. */
@@ -54,8 +56,10 @@ const WALKED_PAGES = 16;
  *     the write goes on over bytes it has not read
  * @param {(address: number, length: number) => boolean} [options.held]  whether any page of
  *     a range is held: a host write over none has nothing to claim
+ * @param {(address: number, length: number) => boolean} [options.untested]  whether a store
+ *     into the range may test no page, so no closing would stop it
  */
-export function createPageHolds({ close, open, lost, held = ()=>true }){
+export function createPageHolds({ close, open, lost, held = ()=>true, untested = ()=>false }){
     /** Who holds pages: each asked of every page a write or a store reaches. @type {Set<PageReader>} */
     const readers = new Set();
     /** The ranges closed and not looked at since, from `head`. @type {Hold[]} */
@@ -64,9 +68,10 @@ export function createPageHolds({ close, open, lost, held = ()=>true }){
     /**
      * Bytes held so far; stores that waited on a held page, the milliseconds they
      * waited in all and at most; waits past their limit; holds refused (a page that
-     * could not be closed).
+     * could not be closed); holds over pages whose stores test none (`untested`).
      */
-    const figures = { held: 0, waited: 0, waitedMs: 0, maxWaitMs: 0, timedOut: 0, refused: 0 };
+    const figures = { held: 0, waited: 0, waitedMs: 0, maxWaitMs: 0, timedOut: 0, refused: 0,
+        untested: 0 };
     /** The stores that waited and their milliseconds, by what the lend was. @type {Record<string, { waited: number, ms: number }>} */
     const waitedBy = {};
 
@@ -196,7 +201,8 @@ export function createPageHolds({ close, open, lost, held = ()=>true }){
     return {
         /**
          * Holds whole pages while `reader` reads them: the hold, whose `lend` the caller
-         * sets once it lent the range, or null where they cannot be held.
+         * sets once it lent the range; one marked `untested`, closing nothing, where a
+         * store there would not stop at the hold; or null where they cannot be held.
          *
          * @param {number} address @param {number} length  page-aligned
          * @param {PageReader} reader
@@ -210,6 +216,11 @@ export function createPageHolds({ close, open, lost, held = ()=>true }){
             }
             readers.add(reader);
             lookAt(LOOKED_AT);
+            if (untested(address, length))
+            {
+                figures.untested++;
+                return { address, length, reader, lend: -1, walked: false, untested: true };
+            }
             if (!close(address, length))
             {
                 figures.refused++;

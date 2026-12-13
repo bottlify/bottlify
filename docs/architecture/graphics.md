@@ -86,7 +86,10 @@ flowchart TB
   (`holdPages`, `memory/internal/page-holds.js`) keep no lend: which lends read a page in place
   is the lender's own index to answer (`outOver`, through `Lender.reader`), so a lend the worker
   never reads keeps only its own pages closed, and a store's look costs its pages, not the lends
-  outstanding. The memory layer keeps the ranges it closed, a few looked at as each hold or
+  outstanding. A thread's stack is not held while its stores through `esp` go untested (cork's
+  `looseStacks`), as no closed page would stop them: a range there - a stack array handed to
+  `glBufferData` - is lent and stashed at once, its copy's room taken at the lend (`untested`,
+  `lending.js` `stashed`), the copy a store's claim would have made. The memory layer keeps the ranges it closed, a few looked at as each hold or
   trapped store comes - first whether the range's own lend still reads in place (one load,
   Cellar's `readsInPlace`: a lend stashed reads the stash), the lender's index asked only once
   it does not - and opens those nothing reads in place any more; a trapped store

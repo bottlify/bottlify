@@ -92,7 +92,7 @@ export function createCorkRuntime(env){
     join(rt, createModules(rt));
     const { heldOnEntry, closedIn, copiesWanted } = join(rt, createRegions(rt));
     const { readsFaulted, precisionMissed, floatMissed, heldMissed, shapeMissed, stackCodeSeen,
-        frameMissed
+        frameMissed, watchable
     } = join(rt, createVariants(rt));
     const { liftVolatile, invalidatePage, storeIntoBlock, translatable, stored,
         codeWritten,
@@ -505,6 +505,14 @@ export function createCorkRuntime(env){
         seenWith,
         /** @param {number} page */
         holdsPage: page=>(pages.get(page) & PageFlag.HAS_CODE) !== 0,
+        /**
+         * Whether every store into the page tests its flags: not a thread's stack
+         * while stores through esp go untested (`looseStacks`), so a page closed
+         * there would not stop them.
+         *
+         * @param {number} page
+         */
+        storesTested: watchable,
         noteStack,
         interpretedAt,
         forcedStep,

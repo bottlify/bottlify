@@ -792,6 +792,8 @@ export function engineContractProblem(engineModule, url){
  * @property {(what: string, since: number, floorMs?: number) => void} [noteStall]
  *     A hold of the engine thread since that `performance.now`, kept when over the floor.
  * @property {(page: number) => boolean} holdsPage  Whether a published region spans the page.
+ * @property {(page: number) => boolean} [storesTested]  Whether every store into the page
+ *     tests its flags: not a thread's stack while stores through esp go untested.
  * @property {(address: number, length: number) => number[]} [takeWrites]  The range's pages
  *     written since they were armed (or never armed, or on a stack whose stores go untested),
  *     each armed from now: a store finds an armed page by the flag its page check reads

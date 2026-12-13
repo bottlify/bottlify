@@ -153,6 +153,7 @@ export function createMemoryModule(){
                     machine.holdPages?.(address, length, false);
                 },
                 held: (address, length)=>machine.pagesHeld?.(address, length) ?? true,
+                untested: (address, length)=>machine.storesTested?.(address, length) === false,
                 lost: detail=>{
                     if (config?.divergence)
                     {

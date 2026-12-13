@@ -104,7 +104,7 @@ test('a store that waits on a held page is counted with how long it waited and b
     const holds = createPageHolds({ close: ()=>closable, open: ()=>{},
         lost: detail=>void lost.push(detail) });
     assert.deepEqual(holds.figures(), { held: 0, waited: 0, waitedMs: 0, maxWaitMs: 0,
-        timedOut: 0, refused: 0, holds: 0, waitedBy: '' });
+        timedOut: 0, refused: 0, untested: 0, holds: 0, waitedBy: '' });
     const { reader, lend } = lendsReader();
     const slow = lend(0x1000, 0x2000, 'texels');
     const claim = reader.claim;
@@ -135,6 +135,22 @@ test('a store that waits on a held page is counted with how long it waited and b
     assert.equal(holds.figures().refused, 1, 'a page that could not be closed');
     assert.deepEqual(lost, []);
 });
+
+test('a range whose stores test no page is answered untested, none of it closed, and counted',
+    ()=>{
+        /** @type {number[]} */
+        const closed = [];
+        const holds = createPageHolds({ close: address=>closed.push(address) > 0,
+            open: ()=>{}, lost: detail=>assert.fail(detail),
+            untested: (address, length)=>address < 0x20000 && address + length > 0x10000 });
+        const { reader } = lendsReader();
+        const hold = holds.hold(0x1f000, 0x2000, reader);
+        assert.equal(hold?.untested, true);
+        assert.deepEqual(closed, [], 'no page closed');
+        assert.equal(holds.hold(0x20000, 0x1000, reader)?.untested, undefined, 'a range past it');
+        assert.deepEqual(closed, [0x20000]);
+        assert.deepEqual([holds.figures().untested, holds.figures().held], [1, 0x1000]);
+    });
 
 for (const [width, base] of /** @type {const} */ ([[32, 0x10000000], [64, 0x7ff600000000]]))
 {
