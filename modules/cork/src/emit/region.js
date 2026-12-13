@@ -385,6 +385,8 @@ const recordFieldsOf = layout=>{
  *     finds another precision set
  * @property {boolean} [atomic]  locked instructions as wasm atomics (`locked.js`)
  * @property {boolean} [checkReads]  an instruction that only reads tests its pages too
+ * @property {boolean} [flat]  guest memory addressed flat, the address its place in the RAM
+ *     with no frame table read (`Body.frames` null): while the table is the identity
  * @property {boolean} [precise]  every relaxation off (the runtime's `precise`): the x87
  *     exception flags, the signalling-NaN tests, the underflow test and C1 kept as the processor
  *     keeps them, the flags an instruction leaves undefined keeping the values the
@@ -436,13 +438,15 @@ const recordFieldsOf = layout=>{
  *     countTransfers?: boolean, wide?: boolean, narrow?: boolean, blockProfile?: boolean,
  *     precise?: boolean, place?: number, profileCalls?: boolean,
  *     resume?: boolean, callReturn?: boolean, linkedCalls?: boolean,
- *     looseStacks?: boolean, atomic?: boolean, checkReads?: boolean,
+ *     looseStacks?: boolean, atomic?: boolean, checkReads?: boolean, flat?: boolean,
  *     expansion?: ExpansionNote | null, markBlocks?: boolean, crossTailCalls?: boolean }}
  *     [options]  expansion: told every instruction's wasm bytes as it is emitted
  *     (`tools/translator/cork-asm.mjs --expansion`), in a diagnostic build only; markBlocks: each block
  *     marked for the machine code (`blockMark`), likewise; checkReads: an
  *     instruction that only reads tests its pages too, so a page the program cannot read
- *     faults (a reservation not committed, PAGE_NOACCESS) rather than reading RAM;
+ *     faults (a reservation not committed, PAGE_NOACCESS) rather than reading RAM; flat:
+ *     every access at its address in the RAM, no frame's entry read, which only the
+ *     runtime's own variant knows to hold (the table the identity);
  *     atomic: locked instructions as wasm atomics (`locked.js`), for a process
  *     whose threads run on more than one executor; looseStacks: a store through esp alone
  *     tests no page (`emitGroupChecks`), which holds while no translated code lies on a
@@ -466,7 +470,7 @@ export function prepareModule(m, layout, features, memory = {},
         wide = false, narrow = false, blockProfile = false, precise = false,
         place = 0, profileCalls = false, resume = false, callReturn = false,
         linkedCalls = true, looseStacks = false, atomic = false,
-        checkReads = false, expansion = null, markBlocks = false,
+        checkReads = false, flat = false, expansion = null, markBlocks = false,
         crossTailCalls = true } = {})
 {
     const width = widthOf(layout, features);
@@ -603,6 +607,15 @@ export function prepareModule(m, layout, features, memory = {},
     if (checkReads)
     {
         context.checkReads = true;
+    }
+    if (flat)
+    {
+        if (layout.address === 'i64' || layout.space !== undefined)
+        {
+            throw new Error('emit: flat addressing over a memory64 or a space, whose table is'
+                + ' never the identity');
+        }
+        context.flat = true;
     }
     if (atomic)
     {
@@ -1278,16 +1291,18 @@ export class RegionEmitter {
          * `roadmap/mmu.md`): where it lies, and the locals an access's address
          * and a store's value are held in while it is looked up.
          */
-        this.frames = { at: mmuAt(this.layout),
+        /** @param {number} type @param {number} [second] */
+        const scratch = (type, second = 0)=>emitter.lazyLocal(type, second ? 'second' : 'scratch');
+        // Null where the module is flat (`ModuleContext.flat`): each access site's own way.
+        this.frames = context.flat === true ? null : { at: mmuAt(this.layout),
             base: this.layout.ramBase,
             address: ()=>emitter.lazyLocal(ValType.i32, 'address'),
-            /** @param {number} type @param {number} [second] */
-            scratch: (type, second = 0)=>emitter.lazyLocal(type, second ? 'second' : 'scratch'),
+            scratch,
             armed: -1 };
         this.b.frames = this.frames;
         this.b.range = this.width.range ?? -1;
         /** A memory64's (`Body.memory64`): a store's values held in the frames' scratch. */
-        this.memory64 = memory64Of(this.layout, this.frames.scratch);
+        this.memory64 = memory64Of(this.layout, scratch);
         this.b.memory64 = this.memory64;
         /** Each access group's frame delta local (`frameDelta`). @type {Map<object, number>} */
         this.frameDeltas = new Map();

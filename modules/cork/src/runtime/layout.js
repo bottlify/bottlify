@@ -17,7 +17,8 @@
  */
 
 import { FNV_OFFSET, fnv1aString } from '../hash.js';
-import { FRAME_CHECK, deltaOf, markSeams } from '@bottlify/cellar';
+import { FRAME_CHECK, FRAME_CLOSED, FRAME_SEAM, deltaOf, frameBits, frameDelta as entryDelta,
+    markSeams } from '@bottlify/cellar';
 
 /** Bytes the state block takes in cork's own layout. */
 export const STATE_BLOCK_SIZE = 512;
@@ -746,6 +747,49 @@ export function closeFramesPastRam(memory, layout){
     {
         flags[page] |= INACCESSIBLE_PAGE;
     }
+}
+
+/**
+ * Whether flat addressing (`ModuleContext.flat`) finds frames [from, to) where their entries
+ * put them: each frame of the RAM at its own address (CHECK only with CLOSED, its pages'
+ * flags telling which), each past it at the null frame or where an untested read wraps it
+ * (`mapFramesThrough`); and whether one has a closed page, which only a tested read finds.
+ * @param {WebAssembly.Memory} memory @param {number} [from] @param {number} [to]  frames
+ * @param {{ tables: number, mmu?: number, ramBase: number, ramSize: number, space?: number,
+ *     entryBytes?: number, address?: string }} layout
+ * @returns {{ flat: boolean, closed: boolean }}
+ */
+export function flatAddressing(memory, layout, from = 0, to = Infinity){
+    if (layout.space !== undefined || layout.address === 'i64')
+    {
+        return { flat: false, closed: false };
+    }
+    const table = frameTableOf(memory, layout);
+    const nullFrame = nullFrameOf(layout);
+    const ramFrames = Math.ceil(layout.ramSize / 0x10000);
+    let closed = false;
+    for (let frame = Math.max(0, from); frame < Math.min(to, table.length); frame++)
+    {
+        const bits = frameBits(table, frame) & 0xffff;
+        const delta = entryDelta(table, frame);
+        const address = frame * 0x10000;
+        if (frame < ramFrames)
+        {
+            const checked = (bits & FRAME_CHECK) !== 0;
+            if (delta !== 0 || (bits & ~(FRAME_CHECK | FRAME_CLOSED | FRAME_SEAM)) !== 0
+                || checked !== ((bits & FRAME_CLOSED) !== 0))
+            {
+                return { flat: false, closed };
+            }
+            closed ||= checked;
+        }
+        else if (!((bits & FRAME_CHECK) !== 0 && ((address + delta) >>> 0) === nullFrame)
+            && delta !== ((wrappedAddress(address, layout.ramSize) - address) >>> 0))
+        {
+            return { flat: false, closed };
+        }
+    }
+    return { flat: true, closed };
 }
 
 /**

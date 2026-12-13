@@ -192,7 +192,14 @@ reads, which do not test their page, are not made to test from then on.
   run leaves translated code or a call comes back, so a page the program closes in a host call
   faults on the next turn and one another executor closes at this one's next slice. A frame paged out or trimmed is read on no tier: translated code and the
   wasm interpreter leave at the access, and the JS interpreter asks the host to bring the frame
-  back (`frameAway`) before it reads. Outside
+  back (`frameAway`) before it reads. While the table is the identity - no space
+  (`cpu.space` false), or a table no host has written past it - translated code addresses guest
+  memory flat, each access at its address in the RAM with no entry read, an untested read
+  wrapping into the RAM as before the frame table, and a frame with a closed page turning every
+  read tested. A host tells the runtime what it wrote (`framesWritten`), as it tells page flags;
+  at the first entry flat addressing does not reproduce, the flat regions go as code written
+  over does, every executor follows at its next slice, and regions read the table from then on,
+  the addressing a part of each translation's store key. Outside
   precise mode reads of a mapped frame are not checked until the program first touches a page it
   cannot reach; from that fault on, every region tests the pages it reads. Every write checks the page's flag byte (the accesses a block makes off one register once
   for all of them, as one window). A store through `esp` alone goes unchecked while no translated

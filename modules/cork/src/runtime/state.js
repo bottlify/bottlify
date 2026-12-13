@@ -293,6 +293,7 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * @property {boolean} [anyTop]  no x87 in it: kept in the store at any top (`regionKey`)
  * @property {boolean} [byHash]  kept in the store under its bytes' hash too (`storeKey`)
  * @property {boolean} [wrapped]  compiled with its reads wrapped into RAM, untested
+ * @property {boolean} [flat]  compiled with guest memory addressed flat, no frame's entry read
  * @property {boolean} [checked]  an x87 region whose entries test nothing of the stack's shape
  * @property {boolean} [copies]  its blocks inside its loops are entered through copies
  *     (`emitRegion`); without, they have no entry (`closed`)

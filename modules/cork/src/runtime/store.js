@@ -136,10 +136,10 @@ export function createStore(state){
      * there stands for it, and one a lookup found of other bytes than that record's goes
      * beside it (`storeKey`); what forming made of it is in its record (`shapeOf`).
      * A region with no x87 in it is the same code at every top, and is kept at any
-     * (`anyTop`, found once for the formed region): of a warm Far Cry run's 2 072 misses,
-     * 362 were entries the store had at another top.
+     * (`anyTop`): of a warm Far Cry run's 2 072 misses, 362 were at another top.
      * @param {{ region: { entry: number, blocks?: import('../region.js').Block[] },
-     *     entryTop: number, loose?: boolean, wrapped?: boolean, anyTop?: boolean }} one */
+     *     entryTop: number, loose?: boolean, wrapped?: boolean, flat?: boolean,
+     *     anyTop?: boolean }} one */
     const regionKey = one=>{
         // A candidate not formed yet is named by its entry alone, and asked at both.
         one.anyTop ??= ('summary' in one.region || one.region.blocks !== undefined)
@@ -148,7 +148,7 @@ export function createStore(state){
             version: cacheVersion, features: found, variant, layoutId: emitLayout.id,
             bundleId: settings.bundleId ?? 'unknown', entry: one.region.entry,
             kept: `${one.anyTop ? 'x' : one.entryTop}${one.loose ? '-s' : ''}`
-                + `${one.wrapped === false ? '-q' : ''}`,
+                + `${one.wrapped === false ? '-q' : ''}${one.flat === true ? '-f' : ''}`,
         });
     };
     /**
@@ -836,7 +836,7 @@ export function createStore(state){
     /** A candidate's store key at the top it is entered at, or at any top.
      * @param {number} eip @param {number} entryTop @param {boolean} anyTop */
     const candidateKey = (eip, entryTop, anyTop)=>regionKey({ region: { entry: eip }, entryTop,
-        loose: rt.loose, wrapped: !rt.readsChecked, anyTop });
+        loose: rt.loose, wrapped: !rt.readsChecked, flat: !rt.mapped, anyTop });
     /**
      * The keys of the batch's candidates from `from` on, both of each (its top's and
      * any top's), that the step has no answer for yet.

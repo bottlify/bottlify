@@ -93,7 +93,8 @@ export function createPublish(state){
      * @param {{ region: import('../region.js').Region, entryTop: number, stamp: string,
      *     wide?: boolean, narrow?: boolean, floats?: boolean, checked?: boolean,
      *     frameFallback?: number, ownWindows?: boolean, copies?: boolean,
-     *     loose?: boolean, wrapped?: boolean, anyTop?: boolean, byHash?: boolean,
+     *     loose?: boolean, wrapped?: boolean, flat?: boolean, anyTop?: boolean,
+     *     byHash?: boolean,
      *     replaces?: RegionRecord, targets?: [number, number[]][], copying?: boolean,
      *     sites?: number[], waited?: boolean }} one
      *     replaces: the region it is formed again from, with the callees of its indirect calls
@@ -133,6 +134,7 @@ export function createPublish(state){
             || (one.floats === true && roundedKeys.has(keyOf(region.entry, one.entryTop)))
             || (one.loose && !rt.loose)
             || (one.wrapped && rt.readsChecked)
+            || (one.flat && rt.mapped)
             || (one.checked !== true && checkedAt(region, one.entryTop))
             || (((one.frameFallback ?? 0)
                 & (rt.frameFallbacks.get(keyOf(region.entry, one.entryTop)) ?? 0))
@@ -211,7 +213,7 @@ export function createPublish(state){
             ...(summary === null ? {} : { summaryText: JSON.stringify(summary) }),
             entryTop: one.entryTop, hash: region.hash, labels: JSON.stringify(built.labels),
             linked: built.linked === true, wide: one.wide === true, loose: one.loose === true,
-            wrapped: one.wrapped === true,
+            wrapped: one.wrapped === true, flat: one.flat === true,
             narrow: one.narrow === true, floats: one.floats === true,
             frameFallback: one.frameFallback, checked: one.checked === true,
             ownWindows: one.ownWindows === true,
@@ -646,7 +648,7 @@ export function createPublish(state){
                 floats: record.floats, checked: record.checked, copies: record.copies,
                 frameFallback: record.frameFallback, ownWindows: record.ownWindows,
                 loose: record.loose,
-                wrapped: record.wrapped, targets: record.targets,
+                wrapped: record.wrapped, flat: record.flat, targets: record.targets,
                 anyTop: record.anyTop, byHash: record.byHash,
                 ...(record.summaryText === undefined ? {}
                     : { summary: JSON.parse(record.summaryText) }) };
@@ -926,6 +928,7 @@ export function createPublish(state){
             Object.assign(one, precisionFlags(one.region, one.entryTop));
             one.loose = rt.loose;
             one.wrapped = !rt.readsChecked;
+            one.flat = !rt.mapped;
             one.checked = checkedAt(one.region, one.entryTop);
         }
         const translator = unbuilt.length > 0 ? freeTranslator() : null;

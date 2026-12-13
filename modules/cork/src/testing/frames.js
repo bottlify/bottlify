@@ -87,6 +87,25 @@ export function scrambleFrames(memory, layout, seed, runs = []){
 }
 
 /**
+ * `scrambleFrames` with each frame's bytes moved to where its entry puts it, so a program
+ * running across it cannot tell: the scramble a run may meet half way.
+ *
+ * @param {WebAssembly.Memory} memory
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @param {number} seed @param {[number, number][]} [runs]
+ */
+export function scrambleFramesMoving(memory, layout, seed, runs = []){
+    const count = Math.floor(layout.ramSize / FRAME);
+    const bytes = new Uint8Array(memory.buffer);
+    const before = placeFrames(memory, layout);
+    const held = Array.from({ length: count }, (_, frame)=>bytes.slice(
+        layout.ramBase + before(frame * FRAME), layout.ramBase + before(frame * FRAME) + FRAME));
+    scrambleFrames(memory, layout, seed, runs);
+    const after = placeFrames(memory, layout);
+    held.forEach((frame, at)=>bytes.set(frame, layout.ramBase + after(at * FRAME)));
+}
+
+/**
  * `length` bytes of guest memory from `address`, read where each lies.
  *
  * @param {Uint8Array} bytes  the whole memory

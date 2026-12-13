@@ -414,6 +414,12 @@ export function createCorkRuntime(env){
         readsFaulted,
         /** Whether translated reads test their pages now. */
         readsChecked: ()=>rt.readsChecked,
+        /**
+         * The host wrote the frame table's entries of frames [from, to), as it tells page
+         * flags: regions read the table from the first entry flat addressing does not
+         * reproduce (`framesWritten` in variants.js).
+         */
+        framesWritten: rt.framesWritten,
         noteHot(eip, top = 0, hotness = 0){
             if (!settings.translate)
             {

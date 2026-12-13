@@ -34,7 +34,8 @@ import { PageFlag } from '../runtime/pages.js';
 import { FRAME_CHECK, FRAME_CLOSED, FRAME_OUT, FRAME_TRIMMED, mapFrame, markSeams }
     from '@bottlify/cellar';
 import { createMachine } from '../machine.js';
-import { placeFrames, scrambleFrames, writePlaced } from '../testing/frames.js';
+import { placeFrames, scrambleFrames, scrambleFramesMoving, writePlaced }
+    from '../testing/frames.js';
 
 const CODE = 0x401000;
 const STACK = 0xf00000;
@@ -130,14 +131,15 @@ function generate(seed){
  *
  * @param {{ code: number[], table: number[] }} program @param {number | null} order
  */
-async function run({ code, table }, order, config = { hotThreshold: 2 }){
+async function run({ code, table }, order, config = { hotThreshold: 2 }, midway = 0){
     const m = createMachine({ ramSize: 16 << 20, config });
     try
     {
-        if (order !== null)
+        if (order !== null && midway === 0)
         {
             // The stack is one reservation: one run of frames.
             scrambleFrames(m.memory, m.layout, order, [[STACK - STACK_RUN, STACK + STACK_RUN]]);
+            m.runtime.framesWritten?.();
         }
         m.load(CODE, code);
         m.load(POINTERS, table);
@@ -150,10 +152,35 @@ async function run({ code, table }, order, config = { hotThreshold: 2 }){
         writeStackBounds(new DataView(m.memory.buffer), m.layout, STACK - STACK_RUN,
             STACK + STACK_RUN);
         m.setReg('eip', CODE);
-        const stop = await m.run({ maxInstructions: 2_000_000 });
+        let translated = 0;
+        /** Whether it ran flat before its frames moved: null where they never did. */
+        let flatBefore = null;
+        /** @type {Awaited<ReturnType<typeof m.run>> | null} */
+        let ended = null;
+        if (order !== null && midway > 0)
+        {
+            // Run on the identity table, then every frame moved, its bytes with it; a
+            // program that ended before it is done.
+            const first = await m.run({ maxInstructions: midway });
+            if (first.reason === 'limit')
+            {
+                translated += first.translated;
+                flatBefore = m.runtime.diagnostics().framesMapped === false;
+                scrambleFramesMoving(m.memory, m.layout, order, [[STACK - STACK_RUN,
+                    STACK + STACK_RUN]]);
+                m.runtime.framesWritten?.();
+            }
+            else
+            {
+                ended = first;
+            }
+        }
+        const stop = ended ?? await m.run({ maxInstructions: 2_000_000 });
+        translated += stop.translated;
         return {
             stop: stop.reason,
-            translated: stop.translated,
+            translated,
+            flatBefore,
             registers: REGISTERS.map(name=>m.reg(name) >>> 0),
             memory: AREAS.map(area=>[...m.read(area - SPAN, 3 * SPAN)]),
         };
@@ -182,6 +209,33 @@ test('a program cannot tell where the table put its frames, translated or interp
     }
     assert.ok(translated > 0, 'translated code ran');
 });
+
+
+test('a program cannot tell its frames were moved half way, run flat before and framed after',
+    async()=>{
+        let translated = 0;
+        let moving = 0;
+        let flat = 0;
+        for (let seed = 1; seed <= 100; seed++)
+        {
+            const code = generate(seed);
+            const where = await run(code, null);
+            const moved = await run(code, seed * 7919, undefined, 1500);
+            assert.equal(moved.stop, where.stop, `seed ${seed}: how it ended`);
+            assert.deepEqual(moved.registers, where.registers, `seed ${seed}: registers`);
+            for (let k = 0; k < AREAS.length; k++)
+            {
+                assert.deepEqual(moved.memory[k], where.memory[k],
+                    `seed ${seed}: the bytes about 0x${AREAS[k].toString(16)}`);
+            }
+            translated += moved.translated;
+            moving += moved.flatBefore === null ? 0 : 1;
+            flat += moved.flatBefore === true ? 1 : 0;
+        }
+        assert.ok(translated > 0, 'translated code ran');
+        assert.ok(moving > 50, `${moving} of 100 programs ran on past the move`);
+        assert.equal(flat, moving, 'every run was flat until its frames moved');
+    });
 
 
 /** Compile a single test region and return its entry invocation.
@@ -526,6 +580,7 @@ for (const atEntry of [false, true])
             const { memory, layout } = machine;
             const view = new DataView(memory.buffer);
             view.setUint32(mmuAt(layout) + 4 * 4, 0x20000, true);
+            machine.runtime.framesWritten?.(4, 5);
             view.setUint32(layout.ramBase + 0x60000, 0x12345678, true);
             view.setUint32(layout.ramBase + 0x40000, 0x87654321, true);
             view.setUint32(/** @type {number} */ (layout.stackLo), STACK - 0x10000, true);
@@ -701,6 +756,8 @@ test('a hot fixed-address load runs translated after its frame requires CHECK', 
         view.setUint32(mmuAt(layout) + (address >>> Tables.MMU_SHIFT) * 4,
             FRAME_CHECK | FRAME_CLOSED, true);
         view.setUint8(pageFlagsAt(layout) + (address >>> 12) + 1, PageFlag.INACCESSIBLE);
+        machine.runtime.framesWritten?.(address >>> Tables.MMU_SHIFT,
+            (address >>> Tables.MMU_SHIFT) + 1);
         machine.setReg('eip', CODE);
         const second = await machine.run({ maxInstructions: 30000 });
         assert.equal(second.reason, 'halt');
@@ -722,6 +779,7 @@ for (const indexed of [false, true])
             const { layout, memory } = machine;
             const view = new DataView(memory.buffer);
             view.setUint32(mmuAt(layout) + 4 * 4, 0x20000, true);
+            machine.runtime.framesWritten?.(4, 5);
             view.setUint32(layout.ramBase + 0x60000, 0x12345678, true);
             view.setUint32(layout.ramBase + 0x40000, 0x87654321, true);
             view.setUint32(/** @type {number} */ (layout.stackLo), 0x30000, true);
@@ -751,6 +809,7 @@ test('balanced pushes below a fiber stack top write the previous virtual frame',
         const { layout, memory } = machine;
         const view = new DataView(memory.buffer);
         view.setUint32(mmuAt(layout) + 4 * 4, 0x20000, true);
+        machine.runtime.framesWritten?.(4, 5);
         view.setUint32(/** @type {number} */ (layout.stackLo), STACK - 0x10000, true);
         view.setUint32(/** @type {number} */ (layout.stackHi), STACK + 0x10000, true);
         // mov ecx,100; loop: push ecx; pop ebx; dec ecx; jnz loop; hlt
@@ -799,6 +858,7 @@ async function sumLoop(order, start, count, stride){
         {
             scrambleFrames(machine.memory, machine.layout, order, [[STACK - STACK_RUN,
                 STACK + STACK_RUN]]);
+            machine.runtime.framesWritten?.();
         }
         // mov edx, 20; outer: mov esi, start; mov ecx, count; xor eax, eax;
         // inner: add eax, [esi]; add esi, stride; dec ecx; jnz inner;

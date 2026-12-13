@@ -497,6 +497,10 @@ export function createCodeWrites(state){
         {
             readsFaulted();
         }
+        if ((raised & SharedSwitch.FRAMES_MAPPED) !== 0)
+        {
+            rt.framesMapped();
+        }
         return codeShared?.take((address, size)=>{
             if (size === 0xffffffff)
             {

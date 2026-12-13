@@ -53,6 +53,7 @@ test('a frame the table moves is read and written where it lies, by translated c
         put(m, PHYSICAL, le(0x22222222));
         new DataView(m.memory.buffer).setUint32(
             mmuAt(m.layout) + (VIRTUAL >>> Tables.MMU_SHIFT) * 4, PHYSICAL - VIRTUAL, true);
+        m.runtime.framesWritten?.(VIRTUAL >>> Tables.MMU_SHIFT, (VIRTUAL >>> Tables.MMU_SHIFT) + 1);
         m.setReg('esp', STACK);
         m.setReg('eip', CODE);
         const stop = await m.run({ maxInstructions: 1_000_000 });
@@ -81,6 +82,7 @@ test('a displacement past its base register frame finds the frame it lands in', 
         put(m, PHYSICAL + 8, le(0x22222222));
         new DataView(m.memory.buffer).setUint32(
             mmuAt(m.layout) + (VIRTUAL >>> Tables.MMU_SHIFT) * 4, PHYSICAL - VIRTUAL, true);
+        m.runtime.framesWritten?.(VIRTUAL >>> Tables.MMU_SHIFT, (VIRTUAL >>> Tables.MMU_SHIFT) + 1);
         m.setReg('esp', STACK);
         m.setReg('eip', CODE);
         const stop = await m.run({ maxInstructions: 1_000_000 });
@@ -107,6 +109,7 @@ test('the interpreter reaches a moved frame where it lies too', async()=>{
         put(m, PHYSICAL, le(0x22222222));
         new DataView(m.memory.buffer).setUint32(
             mmuAt(m.layout) + (VIRTUAL >>> Tables.MMU_SHIFT) * 4, PHYSICAL - VIRTUAL, true);
+        m.runtime.framesWritten?.(VIRTUAL >>> Tables.MMU_SHIFT, (VIRTUAL >>> Tables.MMU_SHIFT) + 1);
         m.setReg('esp', STACK);
         m.setReg('eip', CODE);
         const stop = await m.run({ maxInstructions: 1000 });

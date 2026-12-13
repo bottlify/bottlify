@@ -115,7 +115,7 @@ function contextKey(layout, features, options, leaveOut){
         options.atomic === true,
         options.resume === true, options.callReturn === true,
         options.linkedCalls !== false, options.looseStacks === true,
-        options.checkReads === true, options.expansion != null,
+        options.checkReads === true, options.flat === true, options.expansion != null,
         options.crossTailCalls !== false, [...leaveOut].sort()]);
 }
 
@@ -206,7 +206,7 @@ function jobKey(job){
  *     precise?: boolean, profileCalls?: boolean, resume?: boolean,
  *     atomic?: boolean,
  *     callReturn?: boolean, linkedCalls?: boolean, crossTailCalls?: boolean,
- *     looseStacks?: boolean, checkReads?: boolean,
+ *     looseStacks?: boolean, checkReads?: boolean, flat?: boolean,
  *     memory?: { shared?: boolean, maxPages?: number },
  *     expansion?: import('../emit/region.js').ExpansionNote | null,
  *     progress?: (index: number) => void }}
@@ -244,6 +244,7 @@ export function emitBatch(jobs, layout, features, options = {}, cache = undefine
         linkedCalls: options.linkedCalls !== false,
         looseStacks: options.looseStacks === true,
         checkReads: options.checkReads === true,
+        flat: options.flat === true,
         crossTailCalls: options.crossTailCalls !== false,
         leaveOut,
         expansion: options.expansion ?? null,

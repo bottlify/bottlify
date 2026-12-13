@@ -219,6 +219,7 @@ export function createDiagnostics(state){
         takenUnformed: 0, sharedModules: 0,
         toStoredRegion: 0, precisionSwitches: 0,
         readSwitches: 0,
+        mapSwitches: 0,
         stackCode: 0,
         // Stacks tested from a stack found past 4 GiB in far chunks (`stackCodeSeen`).
         stackFar: 0,
@@ -514,7 +515,8 @@ export function createDiagnostics(state){
                     + `/${(pages.get(value >>> 12) ?? 0).toString(16)}`).join(' ')
                     + (owner === undefined ? '' : ` in 0x${owner.entry.toString(16)}`
                         + `@${owner.entryTop}${owner.loose ? ' loose' : ''}`
-                        + `${owner.wrapped ? ' wrapped' : ''}${owner.checked ? ' checked' : ''}`
+                        + `${owner.wrapped ? ' wrapped' : ''}${owner.flat ? ' flat' : ''}`
+                        + `${owner.checked ? ' checked' : ''}`
                         + ` ${spanCount(owner.spans)} blocks`) };
             one.count++;
             forcedAt.set(at, one);
@@ -686,6 +688,10 @@ export function createDiagnostics(state){
             // Reads tested since the program's first fault on a page it
             // cannot reach (1), or not (0).
             readSwitches: counts.readSwitches,
+            // Switches from flat addressing to the frame table (`framesWritten`), and whether
+            // regions read it now.
+            mapSwitches: counts.mapSwitches,
+            framesMapped: rt.mapped,
             // Whether stores through esp go untested (`looseStacks`), and how
             // often code on a stack switched that off (once at most).
             looseStacks: rt.loose,

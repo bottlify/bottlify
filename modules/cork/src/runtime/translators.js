@@ -164,6 +164,7 @@ export function createTranslators(state){
         resume: resumable,
         precise: settings.precise === true,
         checkReads: rt.readsChecked,
+        flat: !rt.mapped,
         atomic: settings.atomic === true,
         looseStacks: rt.loose,
         leaveOut,

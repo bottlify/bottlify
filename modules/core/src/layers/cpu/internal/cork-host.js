@@ -1229,6 +1229,7 @@ export function createCorkHost(config){
             }
             markFrameClosed(table, engine.nullFrameOf(layout), frame, closed);
         }
+        runtime.framesWritten?.(frameOf(from), Math.ceil(to / 0x10000));
     };
     /**
      * Whether the guest access that faulted last found its frame not back yet and waits
@@ -1379,6 +1380,7 @@ export function createCorkHost(config){
             opened.locked(()=>markFrameClosed(frameTable(), engine.nullFrameOf(layout), frame,
                 closed));
         }
+        runtime.framesWritten?.(first, end);
     };
     /**
      * Backs the space's frames of [from, to) with zeroed pages where they have none, a
@@ -2246,6 +2248,7 @@ export function createCorkHost(config){
         for (const [from, to] of readThrough)
         {
             engine.mapFramesThrough?.(memory, layout, from, to);
+            runtime.framesWritten?.(frameOf(from) - 1, Math.ceil(to / 0x10000));
         }
     }
     if (mapped && executor === 0)
@@ -2260,6 +2263,7 @@ export function createCorkHost(config){
             mapFrame(table, engine.nullFrameOf(layout), frame, -1);
             runtime.pages?.markRange(frame * 0x10000, 0x10000, PAGE_INACCESSIBLE);
         }
+        runtime.framesWritten?.();
     }
     // A growing memory's pages past the RAM it holds: closed until it grows,
     // so every access translated code tests faults there rather than reaching
@@ -4633,6 +4637,11 @@ function twoBlockRuntime(image, low){
         seenWith: seen=>{
             image.seenWith?.(seen);
             low.seenWith?.(seen);
+        },
+        /** @param {number} [from] @param {number} [to] */
+        framesWritten: (from, to)=>{
+            image.framesWritten?.(from, to);
+            low.framesWritten?.(from, to);
         },
         /** @param {any} entry @param {() => number} entered */
         interpretWith: (entry, entered)=>{

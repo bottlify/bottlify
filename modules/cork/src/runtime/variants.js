@@ -5,18 +5,17 @@
  */
 
 /**
- * The variants a region is formed in, and the switches between them: the x87
- * precision control it is compiled for (`precisionAt`), floats computed in
- * f32 or rounded from doubles, a test of the x87 stack's shape at its entries,
- * reads tested against their pages (`checkReads`) and stores through esp
- * untested (`looseStacks`). Each starts at its fast end; a region that leaves
- * because the guest ran under another variant - an exit the run loop names
- * (`precisionMissed`, `floatMissed`, `shapeMissed`), a fault on a closed page,
- * code met on a stack - moves its code, or the whole program, to the variant
- * that holds, and the code formed for the old one goes.
+ * The variants a region is formed in, each from its fast end: the x87
+ * precision control (`precisionAt`), floats in f32 or rounded from doubles,
+ * the x87 stack's shape tested at entries, reads tested (`checkReads`), stores
+ * through esp untested (`looseStacks`), memory addressed flat while the frame
+ * table is the identity (`flat`). What the guest ran under - an exit the run
+ * loop names, a closed page, code on a stack, a frame mapped - moves the code,
+ * or the whole program, to the variant that holds; the old code goes.
  */
 
 import { keyOf } from './entries.js';
+import { flatAddressing } from './layout.js';
 import { SharedSwitch } from './shared-code.js';
 import { throughStack, usesX87 } from './summary.js';
 import { spansHold } from './spans.js';
@@ -39,7 +38,7 @@ const HELD_OWN = 64;
  */
 export function createVariants(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { codeShared, entries, layout, settings, view
+    const { codeShared, entries, layout, memory, settings, view
     } = /** @type {import('./state.js').Base} */ (state);
     const { byPage, counts, recordOf, regions, unpublish } = rt;
     /**
@@ -212,6 +211,10 @@ export function createVariants(state){
         readsChecked = true;
         counts.readSwitches++;
         codeShared?.raise(SharedSwitch.READS_CHECKED);
+        dropWrapped();
+    };
+    /** The regions that wrapped their reads into RAM go. */
+    const dropWrapped = ()=>{
         const on = new Set([...regions].filter(record=>record.wrapped)
             .flatMap(record=>[...record.pages]));
         for (const page of on)
@@ -219,6 +222,57 @@ export function createVariants(state){
             rt.invalidatePage(page);
         }
     };
+
+    /**
+     * Whether a host has written the frame table to more than flat addressing finds
+     * (`flatAddressing`): regions read each frame's entry from then on, and until then are
+     * made flat, with no table read. One-way: a run's table, once mapped, stays so.
+     */
+    let mapped = false;
+    /** A frame has a closed page while code is flat: its reads are tested (`readsChecked`). */
+    let closedUnderFlat = false;
+    /**
+     * A host wrote frames [from, to) (`Runtime.framesWritten`), as it tells page flags. Past
+     * what flat addressing finds, the flat regions go as code written over does and regions
+     * read the table from then on; another executor follows at its next slice. A closed page
+     * has flat code test its reads (`closedUnderFlat`), as a framed read faults there at once.
+     *
+     * @param {number} [from] @param {number} [to]  frames
+     */
+    const framesWritten = (from = 0, to = Infinity)=>{
+        if (mapped)
+        {
+            return;
+        }
+        const { flat, closed } = flatAddressing(memory, layout, from, to);
+        if (!flat)
+        {
+            framesMapped();
+        }
+        else if (closed && !closedUnderFlat && settings.checkReads !== false)
+        {
+            closedUnderFlat = true;
+            dropWrapped();
+        }
+    };
+    const framesMapped = ()=>{
+        if (mapped)
+        {
+            return;
+        }
+        mapped = true;
+        counts.mapSwitches++;
+        codeShared?.raise(SharedSwitch.FRAMES_MAPPED);
+        const on = new Set([...regions].filter(record=>record.flat)
+            .flatMap(record=>[...record.pages]));
+        for (const page of on)
+        {
+            rt.invalidatePage(page);
+        }
+    };
+    // What a host wrote before this runtime was made, the runtime's own frames past the RAM
+    // among it (`closeFramesPastRam`).
+    framesWritten();
 
     /**
      * A region left before a rounding instruction because the machine has
@@ -371,7 +425,10 @@ export function createVariants(state){
         roundedKeys,
         precisionFlags,
         precisionJob,
-        get readsChecked(){ return readsChecked; },
+        get readsChecked(){ return readsChecked || closedUnderFlat && !mapped; },
+        get mapped(){ return mapped; },
+        framesWritten,
+        framesMapped,
         get loose(){ return loose; },
         stackPages,
         watchable,

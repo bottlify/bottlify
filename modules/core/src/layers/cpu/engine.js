@@ -609,6 +609,9 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [lookedUpLater]  Batches it answered a turn of the event loop later.
  * @property {number} [lookedUpInPart]  Calls that left a batch's answers half read (`holdMs`).
  * @property {number} [readSwitches]  1 once translated reads test their pages after a fault.
+ * @property {number} [mapSwitches]  1 once translated code reads the frame table, a host having
+ *     written it past what flat addressing finds (`framesWritten`).
+ * @property {boolean} [framesMapped]  Whether translated code reads the frame table now.
  * @property {number} [precisionSwitches]  Times an x87 entry went to another precision control,
  *     or from one to a test at every rounding operation.
  * @property {number} [interpretedRelaxedReads]  x87 status words the interpreter tier in wasm
@@ -747,6 +750,10 @@ export function engineContractProblem(engineModule, url){
  * @property {() => void} [readsFaulted]  The program faulted on a page it cannot reach: translated
  *     reads test their pages from now on (`checkReads` left unset).
  * @property {() => boolean} [readsChecked]  Whether translated reads test their pages now.
+ * @property {(from?: number, to?: number) => void} [framesWritten]  The host wrote the frame
+ *     table's entries of frames [from, to) (all of them unsaid), as it tells page flags:
+ *     translated code addresses guest memory flat, with no table read, until an entry is one
+ *     flat addressing does not find, and reads through the table from then on.
  * @property {(address: number, x87Top?: number, held?: boolean) => void} missAt  One
  *     untranslated exit to an address at an x87 top; it becomes a candidate once enough land
  *     there at that top -- unless the region left it to the host on purpose (`held`).

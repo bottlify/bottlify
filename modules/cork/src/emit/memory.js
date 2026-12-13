@@ -3012,14 +3012,11 @@ function checkedWindow(e, width, first, whole = false, pages = 'leave'){
 }
 
 /**
- * Pushes whether a closed page lies under a window of `width` bytes at `addr`, whose first
- * and last bytes lie in the pages it spans, in a frame whose entry `first` holds: 0 without
- * CHECK. A window in one page found open leaves that page known open (`openPage`, the page
- * plus one) until the run leaves translated code or a call comes back (`loadState`), so the
- * turns of a loop in a frame with a closed page elsewhere load no flags while they stay in
- * it: x64 lz's windows tested two pages' flags at every turn. A page the program closes is
- * closed in a host call, which the run leaves for; one another executor closes is found at
- * this one's next slice, as a frame it remaps is (Cellar's quiet points).
+ * Pushes whether a closed page lies under a `width`-byte window at `addr` in a frame whose
+ * entry `first` holds (0 without CHECK). A page found open stays known open (`openPage`,
+ * plus one) until the run leaves or a call comes back (`loadState`), so a loop's turns in
+ * it load no flags. The program closes a page in a host call, which the run leaves for;
+ * another executor's close is found at this one's next slice, as a frame it remaps is.
  *
  * @param {E} e @param {number} first @param {number} width @param {boolean | number} whole
  */

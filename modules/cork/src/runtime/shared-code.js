@@ -49,9 +49,11 @@ export const SHARED_CODE_BYTES = STACKS_AT + STACK_WORDS * 4;
 /**
  * What a runtime switches to for good and every executor of the process with it:
  * stores through esp tested (code was translated on a stack page), reads tested
- * (the program reached a page it cannot read).
+ * (the program reached a page it cannot read), the frame table read (a host mapped
+ * it past what flat addressing finds).
  */
-export const SharedSwitch = Object.freeze({ STACKS_TESTED: 1, READS_CHECKED: 2 });
+export const SharedSwitch = Object.freeze({ STACKS_TESTED: 1, READS_CHECKED: 2,
+    FRAMES_MAPPED: 4 });
 
 /**
  * The journal at `at` of `memory`, made by the first runtime that opens it - the process's own

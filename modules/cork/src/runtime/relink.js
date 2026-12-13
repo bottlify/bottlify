@@ -735,7 +735,7 @@ export function createRelink(state){
             counts.predictQuiet += quiet.size;
             formed.push({ region, entryTop: record.entryTop, stamp: stamp(region.pages),
                 cached: null, ...precisionFlags(region, record.entryTop), loose: rt.loose,
-                wrapped: !rt.readsChecked,
+                wrapped: !rt.readsChecked, flat: !rt.mapped,
                 checked: record.checked === true, copies: record.copies === true,
                 replaces: record, targets: [...targets], sites: [...added.keys(), ...quiet] });
         }
@@ -782,7 +782,7 @@ export function createRelink(state){
                 translatable: formableFrom(record.entry), ...formedWith(record) });
             formed.push({ region, entryTop: record.entryTop, stamp: stamp(region.pages),
                 cached: null, ...precisionFlags(region, record.entryTop), loose: rt.loose,
-                wrapped: !rt.readsChecked,
+                wrapped: !rt.readsChecked, flat: !rt.mapped,
                 checked: record.checked === true, copies: true, copying: true, replaces: record,
                 ...(record.targets === undefined ? {} : { targets: record.targets }) });
             if (formed.length >= settings.batchRegions)

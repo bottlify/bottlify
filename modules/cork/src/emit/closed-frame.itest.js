@@ -102,6 +102,7 @@ async function run(code, config){
         m.runtime.pages.markRange(CLOSED + FRAME - 0x1000, 0x1000, PageFlag.INACCESSIBLE);
         markFrameClosed(new Int32Array(m.memory.buffer, mmuAt(m.layout), 2 ** 16),
             nullFrameOf(m.layout), CLOSED >>> 16, true);
+        m.runtime.framesWritten?.(CLOSED >>> 16, (CLOSED >>> 16) + 1);
         m.setReg('esp', STACK);
         m.setReg('eip', CODE);
         const stop = await m.run({ maxInstructions: 1_000_000 });
@@ -361,6 +362,7 @@ async function closedMidWalk(config){
         m.runtime.pages.markRange(CLOSED + FRAME - 0x1000, 0x1000, PageFlag.INACCESSIBLE);
         markFrameClosed(new Int32Array(m.memory.buffer, mmuAt(m.layout), 2 ** 16),
             nullFrameOf(m.layout), CLOSED >>> 16, true);
+        m.runtime.framesWritten?.(CLOSED >>> 16, (CLOSED >>> 16) + 1);
         m.setReg('esp', STACK);
         m.setReg('eip', CODE);
         const first = await m.run({ maxInstructions: 1_000_000 });

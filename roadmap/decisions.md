@@ -809,7 +809,11 @@ everywhere, for FMOD's mixer thread, which reads NULL+0x54 before its creator se
 and 3DMark2001 SE's getters on a null object. *2026-11-05, reads faulting 2026-11-20.* Under the
 frame table ([`mmu.md`](mmu.md)) a read past the RAM no longer wraps into it: its frame is the
 null frame with CHECK up, and the read faults; the read folding the wrap allowed went with it.
-*2026-12-03.*
+*2026-12-03.* While the table is the identity (no space, or no host has mapped a frame
+elsewhere), translated code addresses the RAM flat and a read past it wraps into it again, as
+before the table; a frame with a closed page - the null range's among them - then has every
+read tested from the start, so a read through NULL still faults where the interpreter faults.
+*2026-12-13.*
 
 **A80. Temporary: D3D11CreateDevice refuses D3D11_CREATE_DEVICE_VIDEO_SUPPORT with
 DXGI_ERROR_UNSUPPORTED.** A game that plays its videos through Media Foundation or D3D11 video
