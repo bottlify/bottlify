@@ -524,9 +524,11 @@ export function processesBeside(deps){
                 transfer: [...graphics ? [graphics.port1] : [], ...display ? [display.port2] : []],
                 extra: {
                     graphics: graphics?.port1 ?? null, display: display?.port2 ?? null,
-                    // The run's diagnostic knobs of its devices, data only: the device
+                    // The run's diagnostic knobs of its devices, by name: the device
                     // itself stays with the run.
-                    knobs: portable(options.device) ?? null,
+                    knobs: options.device ? Object.fromEntries(DEVICE_KNOBS
+                        .filter(name=>options.device[name] !== undefined)
+                        .map(name=>[name, portable(options.device[name])])) : null,
                     memories: handed ? [handed] : [],
                     volume: { revisions: system.volume.revisions ?? null,
                         sharing: system.volume.sharingMemory ?? null },
@@ -1314,6 +1316,13 @@ const SYSTEM_OPTIONS = new Set(['system', 'relay', 'pacing', 'device', 'bundle',
     'executable', 'inheritedFiles', 'startup', 'graphics', 'audio', 'cork', 'log',
     'com', 'memoryCredit', 'memoryHolder', 'run', 'turn',
     'onRunMemory']);
+
+/**
+ * The device options a process in a worker of its own takes as they are: what a run
+ * asks its devices to write down or leave out (`layers/graphics/module.js` `knobs`).
+ */
+const DEVICE_KNOBS = ['dumpDraws', 'dumpEvery', 'maxDraws', 'skipTexture', 'probeTexture',
+    'keepImages', 'fog', 'mips', 'nanProbe'];
 
 /**
  * A value as it crosses to another thread's start: data -- numbers, strings,
