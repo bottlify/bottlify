@@ -150,7 +150,7 @@ test('diagnostics report both halves of the layer', async()=>{
     const metrics = /** @type {any} */ (inputModule.diagnostics().metrics);
     assert.deepEqual(metrics.libraries,
         ['DINPUT.dll', 'DINPUT8.dll', 'XINPUT9_1_0.dll', 'XINPUT1_3.dll', 'XINPUT1_4.dll']);
-    assert.deepEqual(metrics.xinput, { asked: 0, enabled: true });
+    assert.deepEqual(metrics.xinput, { asked: 0, enabled: true, connected: false, packet: 0 });
     assert.deepEqual(metrics.devices, [], 'nothing has asked for a device yet');
     assert.deepEqual(metrics.keysDown, ['Space']);
     // Focus posts nothing, and nothing here wired input to a window, so the
@@ -264,4 +264,36 @@ test('SetCooperativeLevel asks win32 what a window handle names', async()=>{
     assert.equal(call(mouse, 'SetCooperativeLevel', [0x42, FOREGROUND_NONEXCLUSIVE]), E_HANDLE);
 
     await inputModule.dispose();
+});
+
+test('a pad the page has is XInput slot 0, and windows hear of its arrival', async()=>{
+    const queue = createMessageQueue();
+    const { api, memory } = await open({ win32: {
+        queue: ()=>queue,
+        windows: ()=>[{ hwnd: '0x100', child: false }, { hwnd: '0x200', child: true }],
+    } });
+    const getState = api.libraries()['XINPUT1_4.dll'].XInputGetState;
+    assert.equal(getState.handler([0, 0x100]), 1167, 'no pad yet');
+
+    api.send({ kind: 'padConnected' });
+    const posted = [];
+    for (;;)
+    {
+        const entry = queue.peek({ hwnd: ANY_WINDOW, first: 0, last: 0, remove: true });
+        if (!entry)
+        {
+            break;
+        }
+        posted.push(entry);
+    }
+    assert.deepEqual(posted.map(entry=>[entry.hwnd, entry.message, entry.wParam]),
+        [[0x100, 0x0219, 0x0007]], 'WM_DEVICECHANGE, DBT_DEVNODES_CHANGED, top-level only');
+
+    api.send({ kind: 'padButton', index: 0, down: true });
+    api.send({ kind: 'padAxis', axis: 1, value: -1 });
+    assert.equal(getState.handler([0, 0x100]), 0);
+    const view = new DataView(memory.readBytes(0x100, 16).slice().buffer);
+    assert.equal(view.getUint16(4, true), 0x1000, 'A');
+    assert.equal(view.getInt16(10, true), 32767, 'stick up is positive in XInput');
+    assert.equal(getState.handler([1, 0x100]), 1167, 'only slot 0 holds the pad');
 });

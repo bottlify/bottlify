@@ -94,7 +94,7 @@ const BUTTONS = Object.freeze({
 /**
  * @typedef {Object} HostInputEvent
  * @property {'key' | 'text' | 'type' | 'paste' | 'pointerMove' | 'pointerButton' | 'wheel'
- *           | 'focus' | 'padAxis' | 'padButton'} kind
+ *           | 'focus' | 'padAxis' | 'padButton' | 'padConnected' | 'padDisconnected'} kind
  * @property {string} [code]     For `key`: a `KeyboardEvent.code`.
  * @property {number} [vk]       For `key` with no `code`: a virtual key,
  *           `SendInput`'s own way of naming one -- resolved to the physical
@@ -121,6 +121,8 @@ const BUTTONS = Object.freeze({
  * @property {number} [axis]     For `padAxis` and `padButton`.
  * @property {number} [value]
  * @property {number} [index]    For `padButton`.
+ * @property {number} [analog]   For `padButton`: how far it is pressed, 0..1, for the
+ *           triggers; absent, `down` says it all.
  */
 
 /**
@@ -174,6 +176,9 @@ const BUTTONS = Object.freeze({
  *     Whether DirectInput holds that device exclusively, in which case its
  *     events reach the program through DirectInput and the window gets none
  *     of its messages. Absent, the window always gets them.
+ * @property {() => void} [deviceChange]
+ *     A pad came or went: WM_DEVICECHANGE (DBT_DEVNODES_CHANGED) to the
+ *     top-level windows, which is how a program learns to look again.
  * @property {(report: RawReport) => void} [rawInput]
  *     Where each event goes as the device reported it, for the WM_INPUT of a
  *     program that registered for raw input: user32 decides who is told.
@@ -190,7 +195,8 @@ const BUTTONS = Object.freeze({
  * @param {RouterDeps} deps
  */
 export function createInputRouter(
-    { post, device, now, target, bounds, compose, trace, paste, exclusive, rawInput, moved },
+    { post, device, now, target, bounds, compose, trace, paste, exclusive, rawInput, moved,
+        deviceChange },
 )
 {
     /** The configured screen, or nothing: what the cursor falls back to. */
@@ -279,6 +285,19 @@ export function createInputRouter(
     const padAxes = [];
     /** @type {number[]} */
     const padButtons = [];
+    /** How far each pad button is pressed, 0..1: what a trigger is read by. @type {number[]} */
+    const padValues = [];
+    // Whether the page has a pad. A pad at rest sends no events, so this is
+    // told by padConnected, and anything the pad sends implies it.
+    let padPresent = false;
+    /** The pad arrives: the program is told the way Windows tells it. */
+    const padSeen = ()=>{
+        if (!padPresent)
+        {
+            padPresent = true;
+            deviceChange?.();
+        }
+    };
 
     /**
      * The lParam of the key that is producing characters right now.
@@ -796,10 +815,26 @@ export function createInputRouter(
                 case 'focus':
                     return focus(event);
                 case 'padAxis':
+                    padSeen();
                     padAxes[event.axis ?? 0] = event.value ?? 0;
                     return true;
                 case 'padButton':
+                    padSeen();
                     padButtons[event.index ?? 0] = event.down ? 1 : 0;
+                    padValues[event.index ?? 0] = event.analog ?? (event.down ? 1 : 0);
+                    return true;
+                case 'padConnected':
+                    padSeen();
+                    return true;
+                case 'padDisconnected':
+                    if (padPresent)
+                    {
+                        padPresent = false;
+                        padAxes.length = 0;
+                        padButtons.length = 0;
+                        padValues.length = 0;
+                        deviceChange?.();
+                    }
                     return true;
                 default:
                     dropped++;
@@ -869,12 +904,13 @@ export function createInputRouter(
         cursor: ()=>({ x: cursor.x, y: cursor.y }),
 
         /**
-         * The pad, as the last poll left it. There is no DirectInput joystick
-         * device yet, so nothing reads this; it is kept because the alternative
-         * is a host adapter holding state the layer that will need it cannot
-         * see.
+         * The pad, as the last poll left it, for XInput to answer from. There
+         * is no DirectInput joystick device yet.
          */
-        pad: ()=>({ axes: [...padAxes], buttons: [...padButtons] }),
+        pad: ()=>({
+            connected: padPresent, axes: [...padAxes], buttons: [...padButtons],
+            values: [...padValues],
+        }),
 
         diagnostics: ()=>({
             posted,

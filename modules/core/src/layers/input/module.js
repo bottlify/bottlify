@@ -110,8 +110,6 @@ export function createInputModule(){
                 }),
             });
 
-            const xinput = createXInput();
-
             // The queue is win32's, and this is the seam it exists for: a keystroke
             // is not a window operation, so it arrives from outside and is posted
             // like any other message.
@@ -130,7 +128,45 @@ export function createInputModule(){
                 }
             })();
 
-            const router = createInputRouter({
+            // Declared before the router, which XInput reads the pad from.
+            /** @type {ReturnType<typeof createInputRouter> | null} */
+            let routed = null;
+            const xinput = createXInput({
+                pad: ()=>routed?.pad() ?? { connected: false, axes: [], buttons: [], values: [] },
+                /** @param {number} address @param {Uint8Array} bytes */
+                write: (address, bytes)=>memory.writeBytes(address, bytes),
+            });
+
+            const router = routed = createInputRouter({
+                // A pad came or went. Windows tells every top-level window with
+                // WM_DEVICECHANGE / DBT_DEVNODES_CHANGED, and a program that
+                // scanned for controllers once at start looks again on it.
+                deviceChange: ()=>{
+                    if (!queue)
+                    {
+                        return;
+                    }
+                    /** @type {{ hwnd: string, child: boolean }[]} */
+                    let listed;
+                    try
+                    {
+                        listed = win32.windows();
+                    }
+                    catch {
+                        return;
+                    }
+                    for (const entry of listed)
+                    {
+                        if (entry.child)
+                        {
+                            continue;
+                        }
+                        queue.post({
+                            hwnd: Number(entry.hwnd) >>> 0, message: 0x0219, wParam: 0x0007,
+                            lParam: 0, time: (config?.now ?? Date.now)() >>> 0, x: 0, y: 0,
+                        });
+                    }
+                },
                 /** @param {any} message */
                 post: message=>queue?.post(message),
                 /** @param {number} character @param {number} lParam */

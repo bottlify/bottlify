@@ -136,5 +136,79 @@ test('XInputEnable takes one argument and is remembered, for whoever measures', 
     assert.equal(enable.argBytes, 4);
     enable.handler([0]);
     xinput.libraries['XINPUT1_4.dll'].XInputGetState.handler([0, OUT]);
-    assert.deepEqual(xinput.diagnostics(), { asked: 1, enabled: false });
+    assert.deepEqual(xinput.diagnostics(),
+        { asked: 1, enabled: false, connected: false, packet: 0 });
+});
+
+/** A pad as the router reports it. @param {Partial<import('./xinput.js').PadState>} [over] */
+const padOf = (over = {})=>({ connected: true, axes: [], buttons: [], values: [], ...over });
+
+/** An XInput whose memory is a plain array and whose pad is the one given. */
+function withPad(/** @type {any} */ pad){
+    const memory = new Uint8Array(0x100);
+    const xinput = createXInput({
+        pad: ()=>pad,
+        write: (address, bytes)=>memory.set(bytes, address),
+    });
+    return { xinput, memory, view: new DataView(memory.buffer) };
+}
+
+test('the standard mapping becomes XINPUT_GAMEPAD', ()=>{
+    const pad = padOf({
+        buttons: [1, 0, 0, 1, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 1, 1],
+        values: [], axes: [-1, -1, 0.5, 1],
+    });
+    pad.values[6] = 0.5;
+    pad.values[7] = 1;
+    const { xinput, view, memory } = withPad(pad);
+    const lib = xinput.libraries['XINPUT1_4.dll'];
+    assert.equal(lib.XInputGetState.handler([0, 0x10]), 0);
+    // A, Y, RB, BACK, START, dpad up and right; no guide through GetState.
+    assert.equal(view.getUint16(0x14, true),
+        0x1000 | 0x8000 | 0x0200 | 0x0020 | 0x0010 | 0x0001 | 0x0008);
+    assert.equal(memory[0x16], 128, 'a half-pulled trigger');
+    assert.equal(memory[0x17], 255);
+    assert.equal(view.getInt16(0x18, true), -32768, 'left stick, left');
+    assert.equal(view.getInt16(0x1a, true), 32767, 'browser up is negative, XInput up positive');
+    assert.equal(view.getInt16(0x1c, true), 16384);
+    assert.equal(view.getInt16(0x1e, true), -32768);
+    lib.XInputGetStateEx.handler([0, 0x40]);
+    assert.equal(view.getUint16(0x44, true) & 0x0400, 0x0400, 'the guide is only in GetStateEx');
+});
+
+test('the packet number moves only when what a program reads has', ()=>{
+    const pad = padOf();
+    const { xinput, view } = withPad(pad);
+    const get = ()=>{
+        xinput.libraries['XINPUT1_4.dll'].XInputGetState.handler([0, 0x10]);
+        return view.getUint32(0x10, true);
+    };
+    const first = get();
+    assert.equal(get(), first, 'a pad at rest');
+    pad.buttons[0] = 1;
+    assert.equal(get(), first + 1);
+    assert.equal(get(), first + 1);
+    pad.axes[0] = 0.0000001;
+    assert.equal(get(), first + 1, 'a change below one step of 16 bits is not one');
+});
+
+test('a connected pad answers capabilities, battery and vibration; others stay empty', ()=>{
+    const { xinput, memory } = withPad(padOf());
+    const lib = xinput.libraries['XINPUT1_4.dll'];
+    assert.equal(lib.XInputGetCapabilities.handler([0, 0, 0x10]), 0);
+    assert.deepEqual([memory[0x10], memory[0x11]], [1, 1]);
+    assert.equal(lib.XInputGetCapabilitiesEx.handler([1, 0, 0, 0x40]), 0);
+    assert.equal(lib.XInputSetState.handler([0, 0x10]), 0);
+    assert.equal(lib.XInputGetBatteryInformation.handler([0, 0, 0x60]), 0);
+    assert.equal(lib.XInputGetState.handler([1, 0x10]), ERROR_DEVICE_NOT_CONNECTED);
+    assert.equal(lib.XInputGetCapabilities.handler([3, 0, 0x10]), ERROR_DEVICE_NOT_CONNECTED);
+    assert.equal(lib.XInputGetState.handler([0, 0]), ERROR_BAD_ARGUMENTS);
+});
+
+test('XInputEnable(FALSE) reads as a pad at rest', ()=>{
+    const { xinput, view } = withPad(padOf({ buttons: [1] }));
+    const lib = xinput.libraries['XINPUT1_4.dll'];
+    lib.XInputEnable.handler([0]);
+    assert.equal(lib.XInputGetState.handler([0, 0x10]), 0);
+    assert.equal(view.getUint16(0x14, true), 0);
 });
