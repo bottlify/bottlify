@@ -18,21 +18,35 @@ export const URGENT = Object.freeze({ urgent: true });
  * @param {() => boolean} put @param {string} what  what was not kept
  */
 export function keptForRead(put, what){
+    let kept;
     try
     {
-        if (put())
-        {
-            return;
-        }
+        kept = put();
     }
     catch (e){
-        if (!(e instanceof NoRoom))
-        {
-            throw e;
-        }
-        throw new Error(`${what} not kept for the read waiting on it: the run's cache has no`
-            + ` room (${e.reason})`, { cause: e });
+        throw notKept(e, what);
     }
-    throw new Error(`${what} not kept for the read waiting on it: its room was taken back`
-        + ' before it was written');
+    if (!kept)
+    {
+        throw notKept(null, what);
+    }
+}
+
+/**
+ * The failure of a read whose bytes (`what`) the run's cache did not keep in
+ * room that must be had: its refusal (`NoRoom`), its reason said, or, with
+ * none (null), their room taken back before they were written. Any other
+ * error is answered as it is.
+ *
+ * @param {unknown} refusal @param {string} what
+ * @returns {unknown}
+ */
+export function notKept(refusal, what){
+    if (refusal === null)
+    {
+        return new Error(`${what} not kept for the read waiting on it: its room was taken back`
+            + ' before it was written');
+    }
+    return refusal instanceof NoRoom ? new Error(`${what} not kept for the read waiting on it:`
+        + ` the run's cache has no room (${refusal.reason})`, { cause: refusal }) : refusal;
 }

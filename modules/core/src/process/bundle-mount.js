@@ -22,8 +22,7 @@ import { crc32 } from '../system/hash.js';
 import { placesLength } from '../bundle-fetch.js';
 import { createUnionSource } from '../layers/filesystem/internal/union-source.js';
 import { keepOriginStorageWithin } from '../storage-budget.js';
-import { URGENT } from '../layers/filesystem/internal/urgent.js';
-import { NoRoom } from '@bottlify/cellar';
+import { URGENT, notKept } from '../layers/filesystem/internal/urgent.js';
 
 /**
  * @typedef {{ source: any, fetch: (needed: any[]) => Promise<void>,
@@ -897,29 +896,43 @@ async function mountOneBundle(deps){
     }
 
     /**
-     * A block's room in the run's cache, or its `packed` bytes' memory there:
-     * room that must be had where a read waits on it (Cellar's urgent room,
-     * which pages cold frames out for it), plain room for one fetched ahead.
-     * Null where there is none.
+     * A block's room in the run's cache, or its `packed` bytes' memory there.
+     * One fetched ahead asks plain room, null where there is none. One a read
+     * waits on asks room that must be had (Cellar's urgent room, which pages
+     * cold frames out for it), and refused even so it is lost: said as a loss
+     * and thrown, so the read fails as a read error - never held elsewhere.
      *
      * @param {{ block: any, length: number, wanted: boolean }} one @param {boolean} packed
      * @returns {Uint8Array | null}
      */
     const roomOf = (one, packed)=>{
         const { block } = one;
-        const urgent = one.wanted ? URGENT : undefined;
+        if (!one.wanted)
+        {
+            return packed ? cache.packed(block.index, block.packed)
+                : cache.room(block.index, one.length);
+        }
+        /** @type {unknown} */
+        let refusal = null;
         try
         {
-            return packed ? cache.packed(block.index, block.packed, urgent)
-                : cache.room(block.index, one.length, urgent);
+            const room = packed ? cache.packed(block.index, block.packed, URGENT)
+                : cache.room(block.index, one.length, URGENT);
+            if (room !== null)
+            {
+                return room;
+            }
         }
         catch (e){
-            if (!(e instanceof NoRoom))
-            {
-                throw e;
-            }
-            return null;
+            refusal = e;
         }
+        const lost = notKept(refusal, `block ${block.index} of bundle ${id}${packed
+            ? `, its ${block.packed} packed bytes,` : ` (${one.length} bytes)`}`);
+        if (lost !== refusal)
+        {
+            events.emit('loss', { api: 'bundle', detail: /** @type {Error} */ (lost).message });
+        }
+        throw lost;
     };
 
     /**
@@ -931,10 +944,10 @@ async function mountOneBundle(deps){
      * in the cache for its packed bytes (`packed`), a deflated one's an array
      * of its own, which the platform's inflate takes as it is; a compressed
      * block is decoded into its room once its bytes are in. A block a read
-     * waits on asks room that must be had (`roomOf`); one refused even so is
-     * put in an array of its own (`hold`). One fetched ahead with no room is
-     * passed over: it is fetched again when wanted. So no array of the range
-     * is made, and a stored block is written once, by its source.
+     * waits on asks room that must be had (`roomOf`), and one refused even so
+     * fails the request, a loss; one fetched ahead with no room is passed
+     * over: it is fetched again when wanted. So no array of the range is made,
+     * and a stored block is written once, by its source.
      *
      * The checksums are per block and checked where the bytes landed, before
      * anything is committed; a group with one bad block is asked for again
@@ -966,28 +979,27 @@ async function mountOneBundle(deps){
             {
                 const { block } = one;
                 one.room = roomOf(one, false);
-                if (one.room === null && !one.wanted)
+                if (one.room === null || one.codec === Codec.STORED)
                 {
+                    one.into = one.room;
                     continue;
                 }
-                if (one.codec === Codec.STORED)
+                if (one.codec === Codec.DEFLATE_RAW)
                 {
-                    one.into = one.room ?? new Uint8Array(one.length);
+                    // The platform's inflate takes no view of shared memory and would
+                    // copy one: a deflated block's packed bytes are an array of the
+                    // block's own, the platform's to read. zstd reads them in place.
+                    one.into = new Uint8Array(block.packed);
                     continue;
                 }
-                // The platform's inflate takes no view of shared memory and would
-                // copy one: a deflated block's packed bytes are an array of the
-                // block's own, the platform's to read. zstd reads them in place.
-                const packed = one.codec === Codec.ZSTD ? roomOf(one, true) : null;
-                if (one.codec === Codec.ZSTD && packed === null && !one.wanted)
+                one.into = roomOf(one, true);
+                one.held = one.into !== null;
+                if (one.into === null)
                 {
                     // Fetched ahead with nowhere to land its packed bytes: passed over.
                     cache.abandon(block.index);
                     one.room = null;
-                    continue;
                 }
-                one.held = packed !== null;
-                one.into = packed ?? new Uint8Array(block.packed);
             }
             if (landings.every(one=>one.into === null))
             {
@@ -1044,10 +1056,8 @@ async function mountOneBundle(deps){
                         throw new Error(`Block ${block.index} of this bundle decoded to `
                             + `${bytes.length} bytes, not ${one.length}`);
                     }
-                    keep(one, bytes);
-                    continue;
                 }
-                keep(one, into);
+                keep(one);
             }
         }
         finally
@@ -1067,21 +1077,14 @@ async function mountOneBundle(deps){
     };
 
     /**
-     * A block's bytes in, where they landed: its room committed, or, with
-     * none, held for the read waiting on it.
+     * A block's bytes in, where they landed: its room committed. A commit too
+     * late (the keeper took the room back) leaves the block absent: a read
+     * that wants it fetches it again.
      *
-     * @param {{ block: any, room: Uint8Array | null, done: boolean }} one
-     * @param {Uint8Array} bytes
+     * @param {{ block: any, done: boolean }} one
      */
-    const keep = (one, bytes)=>{
+    const keep = one=>{
         one.done = true;
-        if (one.room === null)
-        {
-            cache.hold(one.block.index, bytes);
-            return;
-        }
-        // A commit too late (the keeper took the room back) leaves the block
-        // absent: a read that wants it fetches it again.
         cache.commit(one.block.index);
     };
 

@@ -89,9 +89,12 @@ async function mounted(fetch, { budget = 4 << 20, local = false, retry = QUICK, 
     /** @type {any[]} */
     const retries = [];
     events.on('bundle-retry', (/** @type {any} */ payload)=>retries.push(payload));
+    /** @type {any[]} */
+    const losses = [];
+    events.on('loss', (/** @type {any} */ payload)=>losses.push(payload));
     const bundle = /** @type {any} */ (await mountBundle({ options: { bundle: {
         fetch, store: null, prefetch: false, prefix: '', local, retry } }, events, home: run }));
-    return { run, bundle, retries, close(){
+    return { run, bundle, retries, losses, close(){
         bundle.stop();
         run.close();
     } };
@@ -308,9 +311,9 @@ test('a block a read waits on is room that must be had: the run\'s memory full o
     }
 });
 
-test('with no room in the cache, a block a read waits on is held for it and one nobody waits on '
-    + 'is passed over', async()=>{
-    const { file, container } = await containerOf('SSDZSS');
+test('a block a read waits on that the run\'s cache refuses even as room that must be had is a'
+    + ' loss: the read fails saying why, and nothing of it lands outside the cache', async()=>{
+    const { container } = await containerOf('SSDZSS');
     const { asked, fetch } = recording(container);
     const { testAccount } = await import('../layers/cpu/testing.fixture.js');
     const { openAccount } = await import('@bottlify/cellar');
@@ -322,18 +325,21 @@ test('with no room in the cache, a block a read waits on is held for it and one 
     const run = await mounted(fetch, { home });
     try
     {
-        // Blocks 1 and 3 only: the rest of the window is fetched ahead of any read.
-        assert.deepEqual(await readOf(run.bundle, BLOCK, BLOCK), file.subarray(BLOCK, 2 * BLOCK));
-        assert.deepEqual(await readOf(run.bundle, 3 * BLOCK, BLOCK),
-            file.subarray(3 * BLOCK, 4 * BLOCK));
-        const blocks = asked.filter(({ offset })=>inBlocks(offset, container));
-        assert.ok(blocks.length > 0);
-        const views = blocks.flatMap(({ places })=>places).filter(place=>typeof place !== 'number');
-        // Block 1 and block 3 (zstd, its packed bytes), and the deflated block 2's packed
-        // bytes the platform reads: the rest passed over.
-        assert.ok(views.length <= 3, `${views.length} places for two blocks a read waited on`);
-        assert.ok(views.every(view=>view.buffer.byteLength === view.length),
-            'no room: arrays of their own');
+        // Block 1 (stored), then block 3 (zstd): the rest of the window fetched ahead.
+        for (const index of [1, 3])
+        {
+            const lost = new RegExp(`block ${index} of bundle bundle \\(${BLOCK} bytes\\) not kept`
+                + ' for the read waiting on it: the run\'s cache has no room \\(nothing\\)');
+            await assert.rejects(readOf(run.bundle, index * BLOCK, BLOCK), lost);
+            assert.equal(run.losses.length, index === 1 ? 1 : 2, 'said as a loss');
+            assert.deepEqual(run.losses.at(-1).api, 'bundle');
+            assert.match(run.losses.at(-1).detail, lost);
+        }
+        assert.deepEqual(asked.filter(({ offset })=>inBlocks(offset, container)), [],
+            'nothing asked for: no room, no array of its own to land in');
+        assert.equal(run.run.under('blocks/').bodies, 0);
+        assert.throws(()=>run.bundle.source.readInto('game.dat', BLOCK, BLOCK, ()=>{}),
+            (/** @type {any} */ e)=>e.code === BLOCK_MISS, 'and no bytes of it held elsewhere');
     }
     finally
     {

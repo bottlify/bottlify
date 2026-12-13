@@ -90,10 +90,10 @@ flowchart TD
   bodies waited for, the least recently used let go, and where the run's memory is held by spaces
   of frames, their coldest frames put out to the cache's disk for it, as the run's cache is opened
   with the memory's account of pages); a block fetched ahead of any read asks plain room and is
-  passed over without one. A block a read waits on that the cache refuses even so is held for that
-  read beside it, 16 MiB of such blocks at most (`UNKEPT_BYTES`). A session's piece a read waits
-  on is put as room that must be had too; one the cache cannot hold even so is nowhere else, and
-  the read fails, said as a loss with Cellar's reason.
+  passed over without one. A session's piece a read waits on is put as room that must be had too.
+  A block or a piece the cache refuses even so is kept nowhere else, and the read waiting on it
+  fails as a device error does, with Cellar's reason (`ReadFile` answers FALSE with
+  ERROR_IO_DEVICE, said as a loss); a block so refused is said as a loss of the bundle's as well.
 
 Where to look in the code: [`core/src/layers/filesystem/internal/bundle/cache.js`](../../modules/core/src/layers/filesystem/internal/bundle/cache.js) (blocks),
 [`core/src/process/bundle-mount.js`](../../modules/core/src/process/bundle-mount.js) (fetching them),
