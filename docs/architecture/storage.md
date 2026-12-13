@@ -61,8 +61,9 @@ flowchart TD
   decoded; a deflated block's are an array of its own, as the platform's inflate takes no view
   of shared memory. A range that fails, short or damaged, is asked for again into the same
   rooms, and nothing is committed before its checksums pass. A room is one request's: a block on
-  its way is waited for, and a read of a bottle on this device that wants one is given it in an
-  array of its own rather than wait for the wider read behind it.
+  its way is waited for, and a read of a bottle on this device that wants one waits for that
+  request's commit of that block alone (Cellar's `waitForAsync`, woken by the commit), not for the
+  wider read behind it; where that request ends without it, the read fetches it itself.
 - **The block cache does not keep the bundle in memory:** a program can be larger than a gigabyte.
   What is hot is under the keeper's budget; the rest is on the disk, or fetched again.
 - **Synchronous handles** (`createSyncAccessHandle`) exist only in a worker. In return, a read from

@@ -587,8 +587,9 @@ function buildScatteredReaderExe(path, count){
 /** The stride of `buildScatteredReaderExe`'s reads, as a shift: 512 KiB. */
 const SCATTER_SHIFT = 19;
 
-test('a read of a bundle in a file on this device waits for its own blocks alone, what is '
-    + 'around and ahead of them read behind it', { timeout: 60000 }, async t=>{
+test('a read of a bundle in a file on this device asks for its own blocks alone, what is '
+    + 'around and ahead of them read behind it, and one on its way is waited for to its commit',
+{ timeout: 60000 }, async t=>{
     // A bottle kept in the browser is read from its file a range at a time; a miss widened
     // to a window there was waited for whole, eight blocks for each one asked, and a game
     // seeking through its films stood still for all of them at each.
@@ -596,14 +597,20 @@ test('a read of a bundle in a file on this device waits for its own blocks alone
     const source = await bundleWith(PLANTED, READS << SCATTER_SHIFT);
     t.after(()=>source.cleanup());
     // A read of more than the two blocks one ReadFile of 16 KiB can span is one around or
-    // ahead of a miss: it never answers, so a read that waited for one never ends.
+    // ahead of a miss, and slow: a read whose blocks are in one waits for its commit of
+    // them, and asks for none of them again.
     let behind = 0;
+    let own = 0;
     /** @param {number} offset @param {number} length */
-    const file = (offset, length)=>{
+    const file = async(offset, length)=>{
         if (length > 2 * BLOCK_SIZE && source.fetched.calls > 0)
         {
             behind++;
-            return new Promise(()=>{});
+            await new Promise(resolve=>setTimeout(resolve, 20));
+        }
+        else if (source.fetched.calls > 0)
+        {
+            own++;
         }
         return source.read(offset, length);
     };
@@ -617,6 +624,7 @@ test('a read of a bundle in a file on this device waits for its own blocks alone
     assert.equal(await app.run({ maxTurns: 200000, timeoutMs: 20000 }), 0);
     assert.ok(source.fetched.bytes - opened >= READS * BLOCK_SIZE, 'every read reached the file');
     assert.ok(behind > 0, 'the blocks around a miss were asked for, behind its read');
+    assert.ok(own < READS, `a read whose blocks were on their way asked for none (${own} asked)`);
 });
 
 for (const local of [false, true])

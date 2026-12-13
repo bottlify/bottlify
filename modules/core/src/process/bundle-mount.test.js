@@ -367,19 +367,25 @@ test('a compressed block\'s packed bytes are held where its decoder reads them, 
     }
 });
 
-test('a block of a file on this device that is on its way is read for the read that wants it, '
-    + 'never into a room another request holds', async()=>{
+test('a block of a file on this device that is on its way is waited for to its commit by the read'
+    + ' that wants it: no array of its own, no second room', async()=>{
     const { file, container } = await containerOf('SSSS');
     const fetch = fromBytes(container);
     let requests = 0;
     /** @type {(() => void)[]} */
     const held = [];
+    /** @type {import('../bundle-fetch.js').Places[]} */
+    const asked = [];
     /** @type {import('../bundle-fetch.js').BundleFetch} */
     const slow = async(offset, places)=>{
         // What comes in behind the first read waits until the test lets it go.
-        if (inBlocks(offset, container) && ++requests === 2)
+        if (inBlocks(offset, container))
         {
-            await new Promise(resolve=>held.push(()=>resolve(undefined)));
+            asked.push(places);
+            if (++requests === 2)
+            {
+                await new Promise(resolve=>held.push(()=>resolve(undefined)));
+            }
         }
         await fetch(offset, places);
     };
@@ -390,14 +396,16 @@ test('a block of a file on this device that is on its way is read for the read t
         assert.deepEqual(await readOf(run.bundle, 0, BLOCK), file.subarray(0, BLOCK));
         assert.equal(held.length, 1, 'the blocks behind the read are on their way');
         const reading = readOf(run.bundle, BLOCK, BLOCK);
-        const read = await Promise.race([reading,
-            new Promise(resolve=>setTimeout(()=>resolve(null), 2000))]);
-        assert.deepEqual(read, file.subarray(BLOCK, 2 * BLOCK),
-            'the read did not wait for the request behind it');
+        const early = await Promise.race([reading.then(()=>'read'),
+            new Promise(resolve=>setTimeout(()=>resolve('waiting'), 100))]);
+        assert.equal(early, 'waiting', 'the read waits for the request its block is on');
+        assert.equal(requests, 2, 'and asks for nothing itself');
         held[0]();
-        await new Promise(resolve=>setTimeout(resolve, 50));
-        // A second reservation of block 1 would have let the first go: the request
-        // behind would have lost its block.
+        assert.deepEqual(await reading, file.subarray(BLOCK, 2 * BLOCK),
+            'the bytes the other request committed');
+        assert.equal(requests, 2);
+        assert.ok(asked.flat().every(place=>typeof place === 'number'
+            || place.buffer instanceof SharedArrayBuffer), 'each block landed in the run\'s cache');
         assert.equal(run.run.under('blocks/').bodies, 4, 'the request behind kept its blocks');
         assert.deepEqual(await readOf(run.bundle, 0, file.length), file);
     }

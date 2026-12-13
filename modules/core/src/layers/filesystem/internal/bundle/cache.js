@@ -207,6 +207,15 @@ export function createBlockCache(options){
             return blocks.reserve(nameOf(index), length, flags, asked);
         },
 
+        /**
+         * Whether block `index` is committed within `timeoutMs`, by whichever
+         * request holds its room: a wait on the run cache's commit word, woken by
+         * a commit, never a poll.
+         *
+         * @param {number} index @param {number} timeoutMs @returns {Promise<boolean>}
+         */
+        made: (index, timeoutMs)=>blocks.waitForAsync(nameOf(index), timeoutMs),
+
         /** The block written into its `room` made readable; false where it came too late. @param {number} index */
         commit: index=>blocks.commit(nameOf(index)),
 
@@ -336,6 +345,7 @@ export function createBlockCache(options){
  * @property {<T>(index: number, read: (body: Uint8Array) => T) => T | undefined} with
  * @property {(index: number, length: number, options?: { urgent?: boolean })
  *     => Uint8Array | null} room
+ * @property {(index: number, timeoutMs: number) => Promise<boolean>} made
  * @property {(index: number) => boolean} commit
  * @property {(index: number) => void} abandon
  * @property {(index: number, bytes: Uint8Array) => void} hold

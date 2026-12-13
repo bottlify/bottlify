@@ -151,6 +151,14 @@ const MAX_CONCURRENT_REQUESTS = 6;
 const IDLE_CHECK_MS = 50;
 
 /**
+ * The bound of a wait for a block on its way in another request
+ * (`madeElsewhere`). The read stops waiting once that request ends, but
+ * Cellar's wait cannot be withdrawn: one whose block nobody commits after
+ * (its fetch failed twice) ends here, not at the run's end.
+ */
+const MADE_ELSEWHERE_MS = 60_000;
+
+/**
  * Turns blocks into range requests.
  *
  * This is what decides how many times the network is asked, and it matters far
@@ -933,9 +941,8 @@ async function mountOneBundle(deps){
      * whole. Damage is rare enough that paying for the neighbours beats
      * tracking which part to re-ask for.
      *
-     * A block's room is one request's: one whose room another request holds
-     * (`elsewhere`) lands in an array of its own, held for the read that
-     * wanted it.
+     * A block's room is one request's: a read that wants a block on its way
+     * in another waits for that request's commit of it (`madeElsewhere`).
      *
      * @param {{ start: number, end: number, blocks: any[] }} group
      */
@@ -958,7 +965,7 @@ async function mountOneBundle(deps){
             for (const one of landings)
             {
                 const { block } = one;
-                one.room = block.elsewhere === true ? null : roomOf(one, false);
+                one.room = roomOf(one, false);
                 if (one.room === null && !one.wanted)
                 {
                     continue;
@@ -1099,6 +1106,16 @@ async function mountOneBundle(deps){
      * @type {Map<number, Promise<void>>}
      */
     const inFlight = new Map();
+    /**
+     * Block `index`, on its way in another request, waited for to that request's
+     * commit of it, on the run cache's commit word (`made`). Its request ending
+     * without it (fetched ahead and passed over, or failed) ends the wait too:
+     * the read that wants it comes back and fetches it itself.
+     *
+     * @param {number} index
+     */
+    const madeElsewhere = index=>Promise.race([cache.made(index, MADE_ELSEWHERE_MS),
+        /** @type {Promise<void>} */ (inFlight.get(index))]);
 
     // What a read is waiting on right now. The background filler stands aside
     // whenever this is above zero: a block a parked thread wants is worth more
@@ -1147,23 +1164,22 @@ async function mountOneBundle(deps){
         // blocks alone, and what is around and ahead of them comes in behind it. Waited
         // for, that was eight blocks for each one asked, and a game seeking through its
         // films stood still for all of them at each. So one of its blocks already on its
-        // way is read again, but into an array of its own held for the read (`elsewhere`):
-        // its room is the other request's, and a room reserved twice is the second taking
-        // the first's place while its bytes are still arriving.
+        // way is waited for alone, to its commit (`madeElsewhere`): its room is the other
+        // request's, and a room reserved twice is the second taking the first's place
+        // while its bytes are still arriving.
         const local = spec.local === true;
         const asked = new Set(absent.map(block=>block.index));
         for (const index of asked)
         {
             waitedOn.add(index);
         }
-        const borrowed = local ? [] : [...new Set(reaching.map(block=>inFlight.get(block.index)))]
-            .filter(promise=>promise !== undefined);
-        const own = local
-            ? absent.map(block=>(inFlight.has(block.index) ? { ...block, elsewhere: true } : block))
-            : reaching.filter(block=>!inFlight.has(block.index));
-        const owned = own.filter(block=>block.elsewhere !== true);
+        const borrowed = local ? absent.filter(block=>inFlight.has(block.index))
+            .map(block=>madeElsewhere(block.index))
+            : [...new Set(reaching.map(block=>inFlight.get(block.index)))]
+                .filter(promise=>promise !== undefined);
+        const owned = (local ? absent : reaching).filter(block=>!inFlight.has(block.index));
         waiting++;
-        const request = inParallel(groupBlocks(own), MAX_CONCURRENT_REQUESTS, fetchGroup);
+        const request = inParallel(groupBlocks(owned), MAX_CONCURRENT_REQUESTS, fetchGroup);
         for (const block of owned)
         {
             inFlight.set(block.index, request);
