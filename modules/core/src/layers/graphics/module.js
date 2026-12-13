@@ -658,6 +658,9 @@ export function createGraphicsModule(){
             const remote = workerEnd
                 ? connectGraphicsWorker({
                     worker: workerEnd,
+                    // The run's link to it, where this thread is the run's: its frames
+                    // read back come on it.
+                    link: device?.link ?? null,
                     device: device?.device,
                     presentTo: device?.presentTo,
                     framePlayed: config?.framePlayed,

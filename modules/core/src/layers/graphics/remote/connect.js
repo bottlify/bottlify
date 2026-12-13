@@ -10,12 +10,14 @@
  * one whose twin the worker plays, over two rings of its own (`ring.js`), and
  * each frame the worker presents comes back as a picture that is copied into
  * a texture of this thread's device and presented as a frame drawn here would
- * be.
+ * be. A frame read back comes on the run's link to the worker (`attachGraphicsWorker`),
+ * its bytes read where they lie in the run's memory.
  */
 
 import { createSender, sharedNow } from './channel.js';
 import { CALLS_BYTES, REPLIES_BYTES, placeRing } from './ring.js';
 import { mayWait } from '@bottlify/cellar';
+import { errorText, toldFailure } from '../../../system/error-text.js';
 import { placeLending } from './lending.js';
 import { SHOWN_BYTES, openShown } from './shown.js';
 import { recordedDirect3D } from './direct3d.js';
@@ -222,6 +224,40 @@ const latencyOf = senders=>{
 };
 
 /**
+ * The shape of the run's link to its graphics worker: a frame told is some sixty bytes and
+ * the rest is rarer still, so its rings are small and nothing is lent through its stash.
+ */
+const WORKER_LINK_SHAPE = Object.freeze({ capacity: 64 << 10, stash: 4 << 10 });
+
+/**
+ * This thread's side of the run's link to its graphics worker, and what it answers there,
+ * filled by the connections on this thread (`join`).
+ *
+ * @typedef {{ link: import('@bottlify/cellar').Link,
+ *     handlers: Record<string, Record<string, (...args: any[]) => unknown>> }} WorkerLink
+ */
+
+/**
+ * Joins the run's graphics worker to the run's memory (Cellar's `attach`) and serves this
+ * thread's side of the link that makes, which the worker's frames come on (`worker.js`);
+ * what fails of it is `said`.
+ *
+ * @param {{ attach: (worker: any, options: any) =>
+ *     Promise<{ link: import('@bottlify/cellar').Link }> }} run
+ * @param {any} worker @param {(text: string) => void} [said]
+ * @returns {Promise<WorkerLink>}
+ */
+export async function attachGraphicsWorker(run, worker, said = console.error){
+    /** @type {WorkerLink['handlers']} */
+    const handlers = {};
+    const { link } = await run.attach(worker, { link: WORKER_LINK_SHAPE, handlers,
+        calls: { onTellFailure: (/** @type {unknown} */ e, /** @type {string} */ target,
+            /** @type {string} */ method)=>said(toldFailure(e, target, method)) } });
+    link.serve().catch(e=>said(`the graphics worker's link stopped: ${errorText(e)}`));
+    return { link, handlers };
+}
+
+/**
  * A message port as `connectGraphicsWorker` takes a worker: a process's way
  * in to the graphics worker, or the way its own pictures come in.
  *
@@ -283,7 +319,8 @@ export function lendBackend(worker, cache){
  * worker told once that it was, or the next would be sent twice over and a
  * transferred picture copied after it was given back.
  *
- * @type {WeakMap<object, { connections: Connection[], listener: (event: { data: any }) => void }>}
+ * @type {WeakMap<object, { connections: Connection[], listener: (event: { data: any }) => void,
+ *     link: WorkerLink | null }>}
  */
 const onWorker = new WeakMap();
 
@@ -309,17 +346,92 @@ const showing = connections=>{
 
 /**
  * Where this thread says which frame of a sender it took (`shown.js`), a place
- * of the run's memory handed to the sender once. Held for this thread's life:
+ * of the run's memory handed to the sender once: told on the run's link where
+ * there is one, else posted on the sender's port. Held for this thread's life:
  * the sender may read it until it is told another.
  *
  * @param {{ postMessage: (message: any) => void }} worker
  * @param {RunMemory} run
+ * @param {WorkerLink | null} link
  */
-const shownFor = (worker, run)=>{
+const shownFor = (worker, run, link)=>{
     const at = run.place(SHOWN_BYTES);
     const buffer = /** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (run.memory.buffer));
-    worker.postMessage({ type: 'showing', buffer, at });
-    return openShown(buffer, at, true);
+    const shown = openShown(buffer, at, true);
+    if (link)
+    {
+        link.link.tell('graphics', 'showing', [at]);
+    }
+    else
+    {
+        worker.postMessage({ type: 'showing', buffer, at });
+    }
+    return shown;
+};
+
+/**
+ * What the graphics worker tells of its frames on the run's link (`worker.js`'s
+ * `display`), handed to `frame` as a frame posted is: one object of each kind, filled anew
+ * for each frame, and its bytes a view of the run's memory made again only where they
+ * moved.
+ *
+ * @param {RunMemory} run @param {(data: any) => void} frame
+ */
+const toldFrames = (run, frame)=>{
+    const back = { count: 0, ms: 0, maxMs: 0, early: 0 };
+    /** @type {{ frameIndex: number, source: number | undefined }} */
+    const counted = { frameIndex: 0, source: undefined };
+    /** @type {{ pixels: Uint8Array, bytesPerRow: number, width: number, height: number,
+     *     frameIndex: number, format: string, dropped: number, source: number | undefined,
+     *     serial: number, sentAt: number, waitedMs: number, back: typeof back }} */
+    const readBack = { pixels: new Uint8Array(0), bytesPerRow: 0, width: 0, height: 0,
+        frameIndex: 0, format: '', dropped: 0, source: undefined, serial: 0, sentAt: 0,
+        waitedMs: 0, back };
+    return {
+        /** @param {string} name */
+        format: name=>{
+            readBack.format = name;
+        },
+        /**
+         * @param {number} frameIndex @param {number} source @param {number} at
+         * @param {number} bytesPerRow @param {number} width @param {number} height
+         * @param {number} dropped @param {number} serial @param {number} sentAt
+         * @param {number} waitedMs @param {number} backCount @param {number} backMs
+         * @param {number} backMaxMs @param {number} backEarly
+         */
+        frame: (frameIndex, source, at, bytesPerRow, width, height, dropped, serial, sentAt,
+            waitedMs, backCount, backMs, backMaxMs, backEarly)=>
+        {
+            if (at < 0)
+            {
+                counted.frameIndex = frameIndex;
+                counted.source = source < 0 ? undefined : source;
+                frame(counted);
+                return;
+            }
+            const buffer = run.memory.buffer;
+            const length = bytesPerRow * height;
+            const { pixels } = readBack;
+            if (pixels.buffer !== buffer || pixels.byteOffset !== at || pixels.length !== length)
+            {
+                readBack.pixels = new Uint8Array(buffer, at, length);
+            }
+            readBack.bytesPerRow = bytesPerRow;
+            readBack.width = width;
+            readBack.height = height;
+            readBack.frameIndex = frameIndex;
+            readBack.dropped = dropped;
+            readBack.source = source < 0 ? undefined : source;
+            readBack.serial = serial;
+            readBack.sentAt = sentAt;
+            readBack.waitedMs = waitedMs;
+            back.count = backCount;
+            back.ms = backMs;
+            back.maxMs = backMaxMs;
+            back.early = backEarly;
+            frame(readBack);
+        },
+    };
 };
 
 /**
@@ -327,29 +439,37 @@ const shownFor = (worker, run)=>{
  *     addEventListener: (type: 'message', listener: (event: { data: any }) => void) => void,
  *     removeEventListener: (type: 'message', listener: (event: { data: any }) => void) => void }}
  *     worker
- * @param {Connection} connection
- * @param {RunMemory} run
+ * @param {Connection} connection @param {RunMemory} run
+ * @param {WorkerLink | null} link  the run's link to the worker; none for a sender on a port
  * @returns {() => void}  leaves
  */
-function join(worker, connection, run){
+function join(worker, connection, run, link){
     let shared = onWorker.get(worker);
     if (!shared)
     {
         /** @type {Connection[]} */
         const connections = [];
-        const shown = shownFor(worker, run);
+        const shown = shownFor(worker, run, link);
+        /** @param {any} data */
+        const frame = data=>{
+            showing(connections)?.frame(data);
+            // The sender sends the next once this one is on this thread's queue,
+            // and lets go of the memory a frame sent as bytes was held in.
+            if (typeof data.serial === 'number')
+            {
+                shown.show(data.serial, sharedNow());
+            }
+        };
+        if (link)
+        {
+            link.handlers.display = toldFrames(run, frame);
+        }
         /** @param {{ data: any }} event */
         const listener = ({ data })=>{
             switch (data?.type)
             {
                 case 'frame':
-                    showing(connections)?.frame(data);
-                    // The sender sends the next once this one is on this thread's queue,
-                    // and lets go of the memory a frame sent as bytes was held in.
-                    if (typeof data.serial === 'number')
-                    {
-                        shown.show(data.serial, sharedNow());
-                    }
+                    frame(data);
                     break;
                 case 'lost':
                     for (const each of [...connections])
@@ -369,11 +489,11 @@ function join(worker, connection, run){
                     break;
             }
         };
-        shared = { connections, listener };
+        shared = { connections, listener, link };
         onWorker.set(worker, shared);
         worker.addEventListener('message', listener);
     }
-    const { connections, listener } = shared;
+    const { connections, listener, link: served } = shared;
     connections.push(connection);
     return ()=>{
         const at = connections.indexOf(connection);
@@ -385,6 +505,10 @@ function join(worker, connection, run){
         if (connections.length === 0)
         {
             worker.removeEventListener('message', listener);
+            if (served)
+            {
+                delete served.handlers.display;
+            }
             onWorker.delete(worker);
         }
     };
@@ -396,6 +520,8 @@ function join(worker, connection, run){
  *     addEventListener: (type: 'message', listener: (event: { data: any }) => void) => void,
  *     removeEventListener: (type: 'message', listener: (event: { data: any }) => void) => void }}
  *     options.worker  a graphics worker that has answered `open`
+ * @param {WorkerLink | null} [options.link]  this thread's side of the run's link to that
+ *     worker (`attachGraphicsWorker`), where it is the run's own: none for a port
  * @param {any} [options.device]  this thread's GPU device, which a frame is copied onto
  * @param {(frame: { surface: any, frameIndex: number, source?: number }) => void}
  *     [options.presentTo]  where a frame goes, as the backend of this thread hands its
@@ -439,8 +565,8 @@ function join(worker, connection, run){
  * @returns {GraphicsWorkerEnd}
  */
 export function connectGraphicsWorker(options){
-    const { worker, device, presentTo, framePlayed, guest, sharedMemory, framesAt, ramInRun, run,
-        memoryGrown, adoptMemory, holdPages, divergence, lost,
+    const { worker, link = null, device, presentTo, framePlayed, guest, sharedMemory, framesAt,
+        ramInRun, run, memoryGrown, adoptMemory, holdPages, divergence, lost,
         failed, source, maxFrameLatency, pointerSize = 4 } = options;
     /**
      * A root's lending placed in the run's memory; null, said, where it has no room: the
@@ -546,7 +672,14 @@ export function connectGraphicsWorker(options){
                 {
                     throw e;
                 }
-                worker.postMessage({ type: 'frames', frames: 'pixels' });
+                if (link)
+                {
+                    link.link.tell('graphics', 'frames', ['pixels']);
+                }
+                else
+                {
+                    worker.postMessage({ type: 'frames', frames: 'pixels' });
+                }
                 return;
             }
             bitmap.close?.();
@@ -620,7 +753,7 @@ export function connectGraphicsWorker(options){
         refused: (message, seen)=>divergence?.('graphics', `the GPU refused a frame: ${message}`
             + (seen > 1 ? ` (x${seen})` : ''), 'loss'),
     };
-    const leave = join(worker, connection, run);
+    const leave = join(worker, connection, run, link);
 
     return {
         /**

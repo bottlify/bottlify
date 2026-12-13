@@ -16,18 +16,32 @@
  * presenter to show as it shows every other: the canvas, the gamma ramp and
  * the cursor stay where they are.
  *
+ * On the run's link (Cellar's `attach`, its side here `joined`'s `parent`), from the thread
+ * that shows the frames, to `graphics`:
+ *   showing(at)                      where that thread says which frame it took last
+ *                                    (`shown.js`), a place of the run's memory: the next
+ *                                    goes once the one sent last was, read at each present
+ *                                    and waited on while a frame is in flight
+ *   frames(mode)                     that thread could not take a picture: 'pixels' from
+ *                                    here on
+ * and to it, at `display`:
+ *   frame(frameIndex, source, at, bytesPerRow, width, height, dropped, serial, sentAt,
+ *     waitedMs, backCount, backMs, backMaxMs, backEarly)
+ *                                    a frame read back, its bytes at `at` of the run's
+ *                                    memory, held in the run's cache and read in place
+ *                                    there, let go of at its showing; `at` -1 under
+ *                                    'count', every frame presented, with no picture
+ *   format(name)                     the format of the frames told after it
+ *
  * Messages to the worker:
- *   { type: 'showing', buffer, at }  where the program's thread says which frame it
- *                                    took last (`shown.js`): the next goes once the one
- *                                    sent last was, read at each present and waited on
- *                                    while a frame is in flight
  *   { type: 'open', frames, capture } `frames` 'bitmap' sends each presented
  *                                    frame back as a picture, 'pixels' as its
  *                                    bytes read back, 'count' says only that
  *                                    one was presented; anything else keeps them.
  *                                    Answered every time it is asked. `capture`
  *                                    true writes down everything sent from then
- *                                    on (`capture.js`), for `tools/read/graphics-replay.mjs`
+ *                                    on (`capture.js`), for `tools/read/graphics-replay.mjs`.
+ *                                    A message: it comes before the run has memory
  *   { type: 'root', id, api, options, rings, memory, lending, source, frameLatency, cache }
  *                                    `id` the number the messages below name it by,
  *                                    `api` 'd3d7', 'd3d8', 'd3d9', 'd3d10' or 'opengl',
@@ -65,26 +79,22 @@
  * Messages from it -- what a root's played side says goes back on its ring:
  *   { type: 'opened', adapter } | { type: 'failed', message }
  *   { type: 'frame', bitmap, frameIndex, format, dropped, source, serial, sentAt, waitedMs,
- *     back }
- *   { type: 'frame', pixels, bytesPerRow, width, height, frameIndex, format, dropped, source,
- *     serial, sentAt, waitedMs, back }  `pixels` a view of memory held in the run's cache,
- *                                    read in place there and let go of at its `shown`
+ *     back }                         a frame as a picture, one at a time, the newest
+ *                                    presented of a process, the processes in turn;
+ *                                    `serial` counts the frames sent, `dropped` those a
+ *                                    newer one replaced unsent, `sentAt` when it went,
+ *                                    `waitedMs` how long since it was presented, and
+ *                                    `back` the `shown` answers so far, the milliseconds
+ *                                    they took to come and the frames the shared word
+ *                                    let go before them (`early`). A frame read back
+ *                                    goes on the link with the same numbers
  *   { type: 'unshown', message }     a frame read back found no room in the run's cache
- *   { type: 'frame', frameIndex, source }  under 'count', every frame presented
- *                                    one at a time, the newest presented of a process,
- *                                    the processes in turn; `serial` counts the frames
- *                                    sent, `dropped` those a newer one replaced unsent,
- *                                    `sentAt` when it went, `waitedMs` how long since it
- *                                    was presented, and `back` the `shown` answers so
- *                                    far, the milliseconds they took to come and the
- *                                    frames the shared word let go before them (`early`)
  *   { type: 'lost', reason }
  *   { type: 'captured', bytes, counts }  the capture, ended, as `{ type: 'debug',
  *                                    captured: true }` asked; `bytes` null without one
  *
- * Frames stay messages: a picture is an ImageBitmap, which only a message can
- * carry, and its bytes, where it goes as bytes, are moved with it; one is in
- * flight at a time.
+ * A picture stays a message: it is an ImageBitmap, which only a message can carry,
+ * and it moves between the two GPU devices without its bytes being read back.
  */
 
 import { createDirect3D8 } from '../d3d8/device.js';
@@ -109,9 +119,26 @@ import { gpuFeaturesOf, gpuLimitsOf } from '../webgpu/features.js';
 import { channelSpace } from '../../cache/module.js';
 import { createScratches } from '../../cache/scratch.js';
 import { listedFrom, watchBuffers } from '../../../system/buffers.js';
+import { errorText, toldFailure } from '../../../system/error-text.js';
+import { LinkClosed } from '@bottlify/cellar';
 
 /** @type {Record<string, (services: any) => any>} */
 const FACTORIES = { d3d8: createDirect3D8, d3d9: createDirect3D9 };
+
+/**
+ * This side's options of the run's link (`joined`'s `calls`): a frame is told as numbers of a
+ * fixed schema, so neither side encodes or makes a value for it; a call told here that fails
+ * is said, and the link serves on.
+ */
+export const GRAPHICS_LINK = Object.freeze({
+    methods: { display: { frame: {
+        args: /** @type {('f64' | 'i32' | 'u32')[]} */ (['f64', 'i32', 'f64', 'u32', 'u32',
+            'u32', 'u32', 'i32', 'f64', 'f64', 'u32', 'f64', 'f64', 'u32']),
+        answer: /** @type {'void'} */ ('void') } } },
+    onTellFailure: (/** @type {unknown} */ e, /** @type {string} */ target,
+        /** @type {string} */ method)=>console.error(`graphics worker: ${
+        toldFailure(e, target, method)}`),
+});
 
 /** GPUTextureUsage.COPY_SRC and COPY_DST, here without the browser's global. */
 const COPY_SRC = 0x01;
@@ -127,7 +154,9 @@ const MAP_READ = 0x01;
  * @param {{ gpu: any, canvas?: (width: number, height: number) => any, driven?: boolean,
  *     hold?: import('../../cache/scratch.js').Hold,
  *     run?: Promise<import('./lending.js').BorrowerRun
- *         & import('../opengl/matrix.js').MatrixRun> }} deps
+ *         & import('../opengl/matrix.js').MatrixRun
+ *         & { memory: WebAssembly.Memory, parent?: import('@bottlify/cellar').Link }>,
+ *     handlers?: Record<string, Record<string, (...args: any[]) => unknown>> }} deps
  *     `canvas` makes the canvas a frame is copied into to become a picture;
  *     `driven`, the roots' batches are played when `take` is called rather than
  *     as their bells ring: for a tool that times each batch's play on its own
@@ -135,7 +164,9 @@ const MAP_READ = 0x01;
  *     backend hold their memory when served on a thread that holds a cache of
  *     its own rather than by the run's names (a tool's, a test's); `run`, this thread
  *     joined to the run's memory (Cellar's `joined`), which a root that lends reads and an
- *     OpenGL root places its contexts' matrices in
+ *     OpenGL root places its contexts' matrices in, its `parent` the link to the thread that
+ *     shows the frames, opened with `handlers` and `GRAPHICS_LINK`; `handlers`, filled here
+ *     with what this side answers on it
  */
 export function serveGraphics(scope, deps){
     const { gpu, canvas = (width, height)=>new OffscreenCanvas(width, height),
@@ -143,6 +174,15 @@ export function serveGraphics(scope, deps){
     // A run that never joins this thread leaves its lending roots unplayed, said by each.
     const run = deps.run;
     run?.catch(()=>{});
+    /**
+     * The link to the thread that shows the frames, once the run joined this one; nothing
+     * is told before, as nothing is drawn before.
+     *
+     * @type {import('@bottlify/cellar').Link | null}
+     */
+    let display = null;
+    /** The memory of the run this thread joined, for a place told on the link. @type {WebAssembly.Memory | null} */
+    let runMemory = null;
     /** @type {Promise<{ device: any, backend: any, adapter: any }> | null} */
     let opened = null;
     /** Where frames go: back to the program's thread as pictures, or nowhere. */
@@ -350,6 +390,54 @@ export function serveGraphics(scope, deps){
             back: { count: back.count, ms: Math.round(back.ms * 100) / 100,
                 maxMs: Math.round(back.maxMs * 100) / 100, early: back.early } };
     };
+    /** The arguments of a frame told (`GRAPHICS_LINK`), filled anew for each. */
+    const toldFrame = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    /** The format told last: a frame of another tells its own first. */
+    let toldFormat = '';
+    /**
+     * Tells the showing thread a frame on the link: its bytes at `at` of the run's memory,
+     * or, at -1 and with no slot, one counted only. Nothing where no run joined this thread,
+     * and nothing past the run's end, which closed the link.
+     *
+     * @param {number} frameIndex @param {number | undefined} source @param {number} at
+     * @param {number} bytesPerRow @param {Slot | null} surface @param {number} serial
+     */
+    const tellFrame = (frameIndex, source, at, bytesPerRow, surface, serial)=>{
+        if (display === null)
+        {
+            return;
+        }
+        try
+        {
+            if (surface !== null && surface.format !== toldFormat)
+            {
+                display.tell('display', 'format', [surface.format]);
+                toldFormat = surface.format;
+            }
+            const sentAt = surface === null ? 0 : sharedNow();
+            toldFrame[0] = frameIndex;
+            toldFrame[1] = source ?? -1;
+            toldFrame[2] = at;
+            toldFrame[3] = bytesPerRow;
+            toldFrame[4] = surface?.width ?? 0;
+            toldFrame[5] = surface?.height ?? 0;
+            toldFrame[6] = dropped;
+            toldFrame[7] = serial;
+            toldFrame[8] = sentAt;
+            toldFrame[9] = surface === null ? 0 : Math.max(0, sentAt - surface.presentedAt);
+            toldFrame[10] = back.count;
+            toldFrame[11] = Math.round(back.ms * 100) / 100;
+            toldFrame[12] = Math.round(back.maxMs * 100) / 100;
+            toldFrame[13] = back.early;
+            display.tell('display', 'frame', toldFrame);
+        }
+        catch (e){
+            if (!(e instanceof LinkClosed))
+            {
+                throw e;
+            }
+        }
+    };
     /** Whether the frame sent last has been shown. */
     const shownAlready = ()=>shownBy !== null && ((shownBy.serial() - sent) | 0) >= 0;
 
@@ -406,7 +494,7 @@ export function serveGraphics(scope, deps){
         // counts the program's frames: every one, without its picture.
         if (frames === 'count')
         {
-            scope.postMessage({ type: 'frame', frameIndex: frame.frameIndex, source: playing });
+            tellFrame(frame.frameIndex, playing, -1, 0, null, 0);
             return;
         }
         if (frames !== 'pixels' && frames !== 'bitmap')
@@ -513,7 +601,7 @@ export function serveGraphics(scope, deps){
      * @param {{ surface: Slot, frameIndex: number, serial: number }} frame
      */
     const readPixels = (device, { surface, frameIndex, serial })=>{
-        const { width, height, format } = surface;
+        const { width, height } = surface;
         const bytesPerRow = Math.ceil(width * 4 / 256) * 256;
         const buffer = readBackFor(device, bytesPerRow * height);
         const encoder = device.createCommandEncoder();
@@ -541,9 +629,10 @@ export function serveGraphics(scope, deps){
             held.bytes.set(new Uint8Array(buffer.getMappedRange()));
             buffer.unmap();
             heldFrame = held.release;
-            scope.postMessage({ type: 'frame', pixels: held.bytes, bytesPerRow, width, height,
-                frameIndex, format, dropped, source: surface.source,
-                ...sentWith(surface, serial) });
+            // The run's cache lies in the run's memory (its keeper's arena is of its pages),
+            // which the link's other side maps too: the frame goes as its place.
+            tellFrame(frameIndex, surface.source, held.bytes.byteOffset, bytesPerRow, surface,
+                serial);
         }, ()=>{
             readBack?.buffer.destroy();
             readBack = null;
@@ -1040,6 +1129,41 @@ export function serveGraphics(scope, deps){
     /** The roots made through this worker's own messages; they end with their rings. */
     const ownEnds = new Set();
 
+    /** What this side answers on the run's link (`handlers.graphics`). */
+    const answers = {
+        /**
+         * Where the showing thread says the frame it took last, a place of the run's
+         * memory; a wait on the bell before goes on with this one.
+         *
+         * @param {number} at
+         */
+        showing: at=>{
+            const before = shownBy;
+            shownBy = openShown(/** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (
+                /** @type {WebAssembly.Memory} */ (runMemory).buffer)), at);
+            before?.bell.ring();
+            watchShown();
+        },
+        /**
+         * The showing thread could not take a picture: from here on the frames go as bytes.
+         *
+         * @param {string} mode
+         */
+        frames: mode=>{
+            frames = mode;
+        },
+    };
+    if (deps.handlers)
+    {
+        deps.handlers.graphics = answers;
+    }
+    run?.then(here=>{
+        runMemory = here.memory;
+        display = here.parent ?? null;
+        display?.serve().catch(e=>console.error(`graphics worker: the run's link stopped: ${
+            errorText(e)}`));
+    }, ()=>{});
+
     scope.onmessage = ({ data })=>{
         switch (data?.type)
         {
@@ -1069,20 +1193,6 @@ export function serveGraphics(scope, deps){
                 },
                 e=>scope.postMessage({ type: 'failed', message: String(e?.message ?? e) }));
                 break;
-            case 'frames':
-                // The program's thread could not take a picture: from here on
-                // the frames go as bytes.
-                frames = data.frames;
-                break;
-            case 'showing':
-            {
-                // A wait on the bell before goes on with this one.
-                const before = shownBy;
-                shownBy = openShown(data.buffer, data.at);
-                before?.bell.ring();
-                watchShown();
-                break;
-            }
             case 'root':
                 takeRoot(data, ownEnds, ownRoots);
                 break;

@@ -15,6 +15,8 @@ import { openGraphicsWorker } from '../../../host/graphics-worker.js';
 import { openRunCache } from '../../../process/run-cache.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { lendingOver } from './lending.fixture.js';
+import { GRAPHICS_LINK } from './worker.js';
+import { createLinkMemory, linkBytes, openLink } from '@bottlify/cellar';
 
 /**
  * The run's memory every root's rings and lending are placed in, and the RAM it
@@ -254,6 +256,81 @@ test('a picture this thread\'s device refuses has the worker send bytes from the
             'asked once');
         end.dispose();
     });
+
+/**
+ * The run's link to a graphics worker, both sides here in the run's memory: `link` this
+ * thread's (`WorkerLink`), `worker` the worker's side, whose `said` keeps what it was told.
+ */
+function linkedWorker(){
+    const shape = { capacity: 64 << 10, stash: 4 << 10 };
+    const ends = createLinkMemory({ ...shape, memory: testRun.run.memory,
+        at: testRun.run.place(linkBytes(shape)) });
+    /** @type {Record<string, any>} */
+    const handlers = {};
+    /** @type {any[][]} */
+    const said = [];
+    const worker = openLink(ends.b, { graphics: {
+        showing: (/** @type {number} */ at)=>said.push(['showing', at]),
+        frames: (/** @type {string} */ mode)=>said.push(['frames', mode]),
+    } }, GRAPHICS_LINK);
+    return { link: { link: openLink(ends.a, handlers), handlers }, worker, said };
+}
+
+test('on the run\'s link a frame read back comes as its place in the run\'s memory and is read'
+    + ' there, where frames are said taken is told there, and nothing is posted', ()=>{
+    const worker = fakeWorker();
+    const device = fakeDevice();
+    const linked = linkedWorker();
+    /** @type {any[]} */
+    const shown = [];
+    const end = connectIn({ worker, link: linked.link, device,
+        presentTo: frame=>shown.push(frame) });
+    try
+    {
+        linked.worker.pump();
+        assert.equal(linked.said.length, 1, 'where frames are said taken, told once');
+        const [[what, at]] = linked.said;
+        assert.equal(what, 'showing');
+        const taken = openShown(/** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (
+            testRun.run.memory.buffer)), at);
+        // A frame of 2 by 2, its rows 256 bytes apart, where the worker's cache holds it.
+        const place = testRun.run.place(512);
+        new Uint8Array(testRun.run.memory.buffer, place, 512).fill(0x5a);
+        linked.worker.tell('display', 'format', ['bgra8unorm']);
+        linked.worker.tell('display', 'frame', [4, -1, place, 256, 2, 2, 1, 7, sharedNow(), 3,
+            0, 0, 0, 0]);
+        linked.worker.tell('display', 'frame', [5, 0x30, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        linked.link.link.pump();
+        assert.deepEqual(shown.map(frame=>frame.frameIndex), [4, 5]);
+        assert.equal(shown[0].surface.format, 'bgra8unorm', 'in the format told before it');
+        const [, , bytes, layout, size] = device.calls[0];
+        assert.equal(device.calls[0][0], 'writeTexture');
+        assert.deepEqual([bytes.length, bytes[0], bytes[511], layout.bytesPerRow, size],
+            [512, 0x5a, 0x5a, 256, [2, 2]], 'its bytes read where they lie');
+        assert.equal(taken.serial(), 7, 'and said taken');
+        assert.deepEqual(shown[1], { surface: null, frameIndex: 5, source: 0x30 },
+            'a frame counted, with no picture');
+        assert.equal(end.diagnostics().handoff?.waitedMs, 3, 'its way timed');
+        assert.equal(end.diagnostics().dropped, 1);
+        // A picture this thread's device refuses: bytes from the next frame on, told there.
+        device.queue.copyExternalImageToTexture = ()=>{
+            throw Object.assign(new Error('External image state is not valid'),
+                { name: 'InvalidStateError' });
+        };
+        worker.answer({ type: 'frame', bitmap: { width: 2, height: 2, close: ()=>{} },
+            frameIndex: 6, format: 'bgra8unorm' });
+        linked.worker.pump();
+        assert.deepEqual(linked.said.at(-1), ['frames', 'pixels']);
+        assert.deepEqual(worker.posted.filter(message=>message.type !== 'root'), [],
+            'nothing posted to the worker');
+        testRun.run.give(place);
+    }
+    finally
+    {
+        end.dispose();
+        linked.worker.close();
+    }
+});
 
 test('two processes on one graphics worker show its frame once, and say so once', ()=>{
     const worker = fakeWorker();

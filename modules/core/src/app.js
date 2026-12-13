@@ -22,7 +22,8 @@ import { createPresenter } from './layers/graphics/webgpu/internal/presenter.js'
 import {
     baseOf, compositionPlan, needsComposing,
 } from './layers/graphics/webgpu/internal/compose.js';
-import { connectGraphicsWorker, lendBackend } from './layers/graphics/remote/connect.js';
+import { attachGraphicsWorker, connectGraphicsWorker, lendBackend }
+    from './layers/graphics/remote/connect.js';
 import {
     DIR_EXPORT, imageKind, parseExportDirectory, parsePe, readExports, readImports,
 } from './layers/loader/internal/pe.js';
@@ -3854,10 +3855,12 @@ export async function createApp(options){
     /** @param {number} ms */
     const nap = ms=>turnBell.waitAsync(turnBell.seen(), ms);
     options = { ...options, run, turn, nap, ...options.onRunMemory?.(run, turn, nap) };
-    // The run's graphics worker joins its memory as every worker of the run does.
+    // The run's graphics worker joins its memory as every worker of the run does, over a
+    // link its frames come back on, which the devices are handed with it.
     if (!runGiven && options.device?.worker)
     {
-        await run.attach(options.device.worker);
+        options = { ...options, device: { ...options.device,
+            link: await attachGraphicsWorker(run, options.device.worker) } };
     }
     if (options.memoryBudget === undefined)
     {
@@ -4428,8 +4431,8 @@ export async function createApp(options){
     // graphics worker to the machine that opened it; where no process stands
     // on this thread, the system takes those frames to the run's presenter.
     const shownHere = rootAcross && presenter && options.device?.worker && options.device.device
-        ? connectGraphicsWorker({ worker: options.device.worker, device: options.device.device,
-            presentTo: frame=>presenter.show(frame), run })
+        ? connectGraphicsWorker({ worker: options.device.worker, link: options.device.link,
+            device: options.device.device, presentTo: frame=>presenter.show(frame), run })
         : null;
     // The first process's journal is the run's: every process built after it,
     // beside it or in its place, writes there, and a reader of the facade's

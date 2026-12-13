@@ -267,13 +267,14 @@ test('a child in a worker of its own draws on the run\'s graphics worker, and th
         assert.equal(after.spaces.texels?.bodies ?? 0, 0, 'no texels left');
         assert.equal(after.ownerTails.owners, 0, 'and no tail');
         assert.deepEqual(losses, []);
-        const frames = fromWorker.filter(message=>message.type === 'frame');
-        assert.ok(frames.length >= 1, 'the child\'s device presented on the graphics worker');
-        assert.deepEqual([frames[0].width, frames[0].height], [64, 32],
+        // Read back, its frames come on the run's link to the worker, not by message.
+        assert.deepEqual(fromWorker.filter(message=>message.type === 'frame'), []);
+        const frames = app.presenter().presented().history
+            .filter((/** @type {any} */ record)=>!record.failed);
+        assert.ok(frames.length >= 1, 'the child\'s device presented on the graphics worker,'
+            + ' and the run showed what came back');
+        assert.deepEqual([frames[0].w, frames[0].h], [64, 32],
             'at the size of the child\'s back buffer');
-        const shown = app.presenter().presented();
-        assert.ok(shown.count >= frames.length,
-            `and the run showed what came back: ${shown.count} of ${frames.length}`);
     });
 
 test('a tool reads the frames and the memory of a program in a worker of its own from that worker',

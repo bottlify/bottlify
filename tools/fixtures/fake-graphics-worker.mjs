@@ -13,7 +13,8 @@
 
 import { parentPort } from 'node:worker_threads';
 import { joined } from '@bottlify/cellar';
-import { serveGraphics } from '../../modules/core/src/layers/graphics/remote/worker.js';
+import { GRAPHICS_LINK, serveGraphics }
+    from '../../modules/core/src/layers/graphics/remote/worker.js';
 import { createFakeDevice } from '../../modules/core/src/layers/graphics/webgpu/internal/fake-device.js';
 
 const gpu = createFakeDevice();
@@ -30,9 +31,17 @@ const scope = {
     postMessage: (message, transfer)=>parentPort?.postMessage(message, transfer),
     onmessage: null,
 };
+/**
+ * What this side answers on the run's link, filled by `serveGraphics`.
+ *
+ * @type {Record<string, Record<string, (...args: any[]) => any>>}
+ */
+const handlers = {};
 serveGraphics(/** @type {any} */ (scope), /** @type {any} */ ({
-    // The run that attaches this thread joins it to its memory, as the browser's worker.
-    run: joined(),
+    // The run that attaches this thread joins it to its memory, as the browser's worker,
+    // over a link its frames go back on.
+    handlers,
+    run: joined({ handlers, calls: GRAPHICS_LINK }),
     gpu: { requestAdapter: async()=>({ features: new Set(), info: {},
         requestDevice: async()=>gpu.device }) },
     canvas: (/** @type {number} */ width, /** @type {number} */ height)=>Object.assign(gpu.canvas,

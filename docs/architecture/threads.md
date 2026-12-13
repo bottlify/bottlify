@@ -61,7 +61,7 @@ flowchart LR
   P["Page"] -->|"postMessage ⇄<br/>OffscreenCanvas"| E["Engine thread"]
   P -->|"postMessage ⇄"| K["Log keeper"]
   E -->|"SAB: journal ring"| K
-  E -->|"two rings in SAB a root ⇄<br/>postMessage: frames, memory"| G["Graphics thread"]
+  E -->|"two rings in SAB a root ⇄<br/>link ⇄<br/>postMessage: pictures, roots, memory"| G["Graphics thread"]
   E -->|"MessagePort ⇄<br/>SAB: the run's cache, busy cells"| T["Translation threads"]
   E -->|"SAB: voice table<br/>or MessagePort: the mix"| A["AudioWorklet"]
   E -->|"link: two rings in SAB"| R["Process threads"]
@@ -94,9 +94,13 @@ flowchart LR
   back come the answers to calls only the renderer knows, the presents it played and what it says
   of itself. Neither side ever waits for room: what finds none waits on its side in order. The
   engine says each frame it took in the run's memory and rings a Cellar doorbell the graphics
-  thread waits on while a frame is in flight (`remote/shown.js`). Messages carry only what a
-  ring cannot: the frame as an `ImageBitmap`, the guest's memory grown, the run cache's one
-  memory once, and a root's making.
+  thread waits on while a frame is in flight (`remote/shown.js`). The run's `attach` of the
+  graphics thread places a Cellar link between the two (`remote/connect.js`
+  `attachGraphicsWorker`): on it go where frames are said taken, a frame read back - its place
+  in the run's memory and its numbers, a call of a fixed schema - and the switch to frames as
+  bytes. Messages carry the rest: the frame as an `ImageBitmap`, which only a message can move,
+  `open` and its answer, made before the run has memory, the guest's memory grown, the run
+  cache's channel once, a root's making, and the debugger's asks.
 - **Engine ⇄ translation.** Regions missing from the store go one way; module bytes and an already
   compiled `WebAssembly.Module` come back.
 - **Engine → AudioWorklet.** No messages at all. The voice table lives in shared memory: the page
