@@ -557,7 +557,8 @@ function drainSound(app, capture = null, elsewhere = undefined){
     }
     const { sampleRate, channels } = app.audio.format();
     const block = new Float32Array(ring.capacity * channels);
-    let readAt = performance.now();
+    const started = performance.now();
+    let readAt = started;
     setInterval(()=>{
         // By elapsed time rather than a fixed count per turn: this page's main
         // thread is inside the engine most of the time, so the reads are late
@@ -574,7 +575,17 @@ function drainSound(app, capture = null, elsewhere = undefined){
         // whatever it was late for would model a device running slow -- which
         // is indistinguishable, in a report, from an engine that cannot feed
         // one.
-        readAt += ring.read(block.subarray(0, frames * channels)) * 1000 / sampleRate;
+        const taken = ring.read(block.subarray(0, frames * channels));
+        // The same capture the shared table's drain makes, for the backend
+        // that has a ring: without it a run on this path can say the mixer
+        // was fed but never what it was fed.
+        const at = readAt - started;
+        if (capture && taken > 0 && at >= capture.fromMs && at < capture.toMs)
+        {
+            capture.blocks.push(Int16Array.from(block.subarray(0, taken * channels),
+                value=>Math.max(-32768, Math.min(32767, Math.round(value * 32767)))));
+        }
+        readAt += taken * 1000 / sampleRate;
     }, 20);
     return 'ring';
 }

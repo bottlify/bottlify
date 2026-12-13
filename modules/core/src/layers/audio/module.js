@@ -7,6 +7,7 @@
 import { createMp3AcmCodec } from './asi/mp3acm.js';
 import { createDirectSound } from './dsound/seam.js';
 import { registerDirectMusic } from './dmusic/classes.js';
+import { createWasapi } from './wasapi/objects.js';
 import { DSBSTATUS_PLAYING } from './dsound/buffers.js';
 import { createMixer } from './output/mixer.js';
 import { createMp3Provider } from './asi/provider.js';
@@ -283,6 +284,26 @@ export function createAudioModule(){
                 });
             }
 
+            // WASAPI: the class a program asks for by CLSID and streams through,
+            // on the same mixer as DirectSound's buffers. Without a sink there is
+            // no track to play on, and the client keeps its contract against the
+            // guest's clock.
+            const wasapi = com ? createWasapi({
+                registry: com,
+                memory: {
+                    readBytes: (/** @type {number} */ address, /** @type {number} */ length)=>
+                        memory.readBytes(address, length),
+                    writeBytes: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>
+                        memory.writeBytes(address, bytes),
+                },
+                publishInterface: config?.publishInterface ?? (()=>0),
+                allocate: config?.allocate,
+                now: config?.now ?? (()=>Date.now()),
+                signal: config?.signal,
+                output: ()=>drained ? output : null,
+                divergence: config?.divergence,
+            }) : null;
+
             // The MPEG decoder a sound library of this era loads beside a program
             // as a provider of its own. Hosted, because decoding it in the guest
             // costs a fifth of the machine; reached through the same library
@@ -351,6 +372,9 @@ export function createAudioModule(){
                 // that will play it is what keeps a wave's first frame from
                 // being a turn late.
                 dmusic?.tick?.();
+                // A stream's period event is owed like a buffer's notification:
+                // whether or not anything listens to the sound.
+                wasapi?.tick();
                 // Told first, and told whatever else happens here.
                 //
                 // A program that streams into a sound buffer does not poll it: it
@@ -612,6 +636,9 @@ export function createAudioModule(){
 
                 dsound: ()=>dsound,
 
+                /** WASAPI, for whoever is measuring its streams. */
+                wasapi: ()=>wasapi,
+
                 /** DirectMusic, for whoever is measuring its playback. */
                 dmusic: ()=>dmusic,
 
@@ -638,6 +665,7 @@ export function createAudioModule(){
                     // What DirectMusic played: mixer tracks opened, bytes
                     // handed over, and how many segments are still running.
                     dmusic: current?.dmusic?.()?.diagnostics?.() ?? null,
+                    wasapi: current?.wasapi?.()?.diagnostics?.() ?? null,
                     // Every sound buffer's own state. A count of buffers says a
                     // program made some; this says whether any of them is playing,
                     // where its cursor stands and how much of it was ever filled --
