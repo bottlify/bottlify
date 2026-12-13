@@ -485,7 +485,7 @@ test('polling reads the pad only while the game has focus', ()=>{
     const h = harness();
     const pad = {
         axes: [0, 0.5],
-        buttons: [{ pressed: false }, { pressed: true }],
+        buttons: [{ pressed: false, value: 0 }, { pressed: true, value: 1 }],
     };
     const navigator = /** @type {any} */ (globalThis.navigator);
     Object.defineProperty(navigator, 'getGamepads',
@@ -499,20 +499,30 @@ test('polling reads the pad only while the game has focus', ()=>{
         h.drain();
         h.adapter.poll();
         assert.deepEqual(h.drain(), [
+            { kind: 'padConnected' },
             { kind: 'padAxis', axis: 1, value: 0.5 },
-            { kind: 'padButton', index: 1, down: true },
+            { kind: 'padButton', index: 1, down: true, analog: 1 },
         ]);
 
         h.adapter.poll();
         assert.deepEqual(h.drain(), [], 'a pad that has not moved is not news');
 
         pad.axes[1] = -0.5;
-        pad.buttons[1] = { pressed: false };
+        pad.buttons[1] = { pressed: false, value: 0 };
         h.adapter.poll();
         assert.deepEqual(h.drain(), [
             { kind: 'padAxis', axis: 1, value: -0.5 },
-            { kind: 'padButton', index: 1, down: false },
+            { kind: 'padButton', index: 1, down: false, analog: 0 },
         ]);
+
+        pad.buttons[0] = { pressed: false, value: 0.5 };
+        h.adapter.poll();
+        assert.deepEqual(h.drain(), [{ kind: 'padButton', index: 0, down: false, analog: 0.5 }],
+            'a trigger half pulled is a change though it is not pressed');
+
+        Object.defineProperty(navigator, 'getGamepads', { value: ()=>[], configurable: true });
+        h.adapter.poll();
+        assert.deepEqual(h.drain(), [{ kind: 'padDisconnected' }]);
     }
     finally
     {

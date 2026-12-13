@@ -554,6 +554,51 @@ test('a DOM event captured on the page is scaled by the frame the worker present
     await remote.dispose();
 });
 
+test('with the engine in a worker the page reads the gamepad each display frame while attached',
+    async t=>{
+        // Nothing else on the page ticks: without a reading of its own the
+        // pad of a person who never touched the canvas reached no game.
+        /** @type {(() => void)[]} */
+        const queued = [];
+        const pressed = { value: false };
+        const pad = { axes: [0], buttons: [{ get pressed(){
+            return pressed.value;
+        } }] };
+        const saved = { raf: globalThis.requestAnimationFrame,
+            caf: globalThis.cancelAnimationFrame,
+            pads: Object.getOwnPropertyDescriptor(globalThis.navigator, 'getGamepads') };
+        Object.assign(globalThis, {
+            requestAnimationFrame: (/** @type {() => void} */ run)=>queued.push(run),
+            cancelAnimationFrame: ()=>queued.splice(0),
+        });
+        Object.defineProperty(globalThis.navigator, 'getGamepads',
+            { value: ()=>[pad], configurable: true });
+        t.after(()=>{
+            Object.assign(globalThis, { requestAnimationFrame: saved.raf,
+                cancelAnimationFrame: saved.caf });
+            if (saved.pads)
+            {
+                Object.defineProperty(globalThis.navigator, 'getGamepads', saved.pads);
+            }
+            else
+            {
+                delete (/** @type {any} */ (globalThis.navigator)).getGamepads;
+            }
+        });
+        const { remote, app } = await connect();
+        const viewport = fakeViewport({ width: 640, height: 480 });
+        remote.input.attach(viewport);
+        viewport.fire('focus', {});
+        pressed.value = true;
+        queued.shift()?.();
+        await settled();
+        assert.ok(app.sent.some(event=>event.kind === 'padButton' && event.index === 0
+            && event.down), 'the press read at the next display frame reached the engine');
+        remote.input.detach();
+        assert.equal(queued.length, 0, 'detached, the page stops reading');
+        await remote.dispose();
+    });
+
 test('a subscribed event reaches the page with its bytes intact', async()=>{
     const { remote, app } = await connect();
     /** @type {any[]} */

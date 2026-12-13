@@ -160,6 +160,9 @@ export function createDomInput({ canvas, send, pointerLock = false, resolution }
     const padAxes = [];
     /** @type {boolean[]} */
     const padButtons = [];
+    /** @type {number[]} */
+    const padAnalog = [];
+    let padHere = false;
 
     /** @param {string} type @param {(event: any) => void} handler @param {boolean} [passive] */
     const listen = (type, handler, passive = true)=>{
@@ -832,7 +835,23 @@ export function createDomInput({ canvas, send, pointerLock = false, resolution }
             const pad = [...pads].find(entry=>entry) ?? null;
             if (!pad)
             {
+                if (padHere)
+                {
+                    padHere = false;
+                    padAxes.length = 0;
+                    padButtons.length = 0;
+                    send({ kind: 'padDisconnected' });
+                }
                 return;
+            }
+            if (!padHere)
+            {
+                // A pad at rest sends nothing, so its arrival is its own event;
+                // what it holds now is sent as changes from a clean slate.
+                padHere = true;
+                padAxes.length = 0;
+                padButtons.length = 0;
+                send({ kind: 'padConnected' });
             }
             pad.axes.forEach((value, axis)=>{
                 if (Math.abs(value - (padAxes[axis] ?? 0)) <= AXIS_EPSILON)
@@ -843,12 +862,15 @@ export function createDomInput({ canvas, send, pointerLock = false, resolution }
                 send({ kind: 'padAxis', axis, value });
             });
             pad.buttons.forEach((entry, index)=>{
-                if (entry.pressed === (padButtons[index] ?? false))
+                const analog = padAnalog[index] ?? 0;
+                if (entry.pressed === (padButtons[index] ?? false)
+                    && Math.abs(entry.value - analog) <= AXIS_EPSILON)
                 {
                     return;
                 }
                 padButtons[index] = entry.pressed;
-                send({ kind: 'padButton', index, down: entry.pressed });
+                padAnalog[index] = entry.value;
+                send({ kind: 'padButton', index, down: entry.pressed, analog: entry.value });
             });
         },
 

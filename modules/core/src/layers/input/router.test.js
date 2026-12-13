@@ -747,8 +747,28 @@ test('a pad is remembered even though nothing reads it yet', ()=>{
     h.send({ kind: 'padAxis', axis: 1, value: -0.5 });
     h.send({ kind: 'padButton', index: 2, down: true });
     assert.deepEqual(h.router.pad(),
-        { axes: [undefined, -0.5], buttons: [undefined, undefined, 1] });
+        { connected: true, axes: [undefined, -0.5], buttons: [undefined, undefined, 1],
+            values: [undefined, undefined, 1] });
     assert.deepEqual(h.drain(), [], 'and produces no messages: Windows posts none either');
+});
+
+test('a pad arriving or leaving is told once, and a leaving pad is forgotten', ()=>{
+    let changes = 0;
+    const router = createInputRouter({
+        post: ()=>{}, device: ()=>false, now: ()=>0, target: ()=>HWND, bounds: null,
+        deviceChange: ()=>changes++,
+    });
+    router.send({ kind: 'padConnected' });
+    router.send({ kind: 'padConnected' });
+    router.send({ kind: 'padButton', index: 0, down: true });
+    assert.equal(changes, 1, 'the first word of a pad is the news, the rest is not');
+    assert.equal(router.pad().connected, true);
+    router.send({ kind: 'padDisconnected' });
+    router.send({ kind: 'padDisconnected' });
+    assert.equal(changes, 2);
+    assert.deepEqual(router.pad(), { connected: false, axes: [], buttons: [], values: [] });
+    router.send({ kind: 'padAxis', axis: 0, value: 1 });
+    assert.equal(changes, 3, 'a pad that comes back is news again');
 });
 
 test('every message carries the guest clock it happened at', ()=>{
