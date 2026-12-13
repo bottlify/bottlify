@@ -57,7 +57,7 @@ export const BLOCK_MISS = 'BLOCK_MISS';
  *     the block read in place inside `read`, brought back from the disk first
  *     where it went there; undefined where it is not here
  * @property {string} [prefix]  its blocks' names in the cache's space of blocks
- * @property {(index: number) => boolean} [kept]  whether a block is such a body
+ * @property {(index: number) => boolean} [has]  whether a block is such a body
  */
 
 /** The path separator, named so it is not confused with an escape. */
@@ -221,7 +221,7 @@ export function createBundleSource({
          */
         placeOf(path){
             const file = byPath.get(foldName(path));
-            if (!file || blocks.prefix === undefined || !blocks.kept)
+            if (!file || blocks.prefix === undefined || !blocks.has)
             {
                 return null;
             }
@@ -229,7 +229,7 @@ export function createBundleSource({
             const missing = [];
             for (let index = file.firstBlock; index < file.firstBlock + file.blocks; index++)
             {
-                if (!blocks.kept(index))
+                if (!blocks.has(index))
                 {
                     const block = bundle.block(index);
                     missing.push({ index, offset: block.offset, packed: block.packed });

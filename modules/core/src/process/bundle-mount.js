@@ -1406,9 +1406,9 @@ async function mountOneBundle(deps){
         source,
         fetch: demand,
         /**
-         * Block `name` of the cache's space of blocks fetched again as a body: one
-         * let go of for room, or held for a read the cache had no room for, which a
-         * thread reading it in place cannot read. Settled once it is there or lost.
+         * Block `name` of the cache's space of blocks fetched again as a body,
+         * one let go of for room, for a thread reading it in place. Settled once
+         * it is there or lost.
          *
          * @param {string} space @param {string} name @returns {Promise<void>}
          */
@@ -1416,11 +1416,10 @@ async function mountOneBundle(deps){
             const index = space === BLOCK_DIRECTORY && name.startsWith(cache.prefix)
                 ? Number(name.slice(cache.prefix.length)) : -1;
             if (!Number.isInteger(index) || index < 0 || index >= bundle.blockCount
-                || cache.kept(index))
+                || cache.has(index))
             {
                 return Promise.resolve();
             }
-            cache.unhold(index);
             const block = bundle.block(index);
             return demand([{ index, offset: block.offset, packed: block.packed }]).catch(e=>{
                 events.emit('loss', { api: 'bundle', detail: `block ${index} not fetched again`
