@@ -44,6 +44,7 @@
  */
 
 import { GL, VIEWPORT_COUNT } from './constants.js';
+import { fnv1a } from '../../../system/hash.js';
 import { ValueMap } from '../../../system/value-key.js';
 import { createBufferReads } from './buffer-reads.js';
 import { IDENTITY, invert, multiply, transpose } from './matrix.js';
@@ -338,17 +339,37 @@ const CHECKED_FRAME_BYTES = 32 << 20;
 /** The most of one range a check reads back: a draw from a large buffer reads its start. */
 const CHECKED_BYTES = 1 << 18;
 
+/** The bytes a check compares at once: what the program had is kept as a hash a block. */
+const CHECK_BLOCK = 16;
+
 /**
  * A range a dumped draw reads, to be read back from the GPU after the frame:
- * where it lies there, and what the program had there at the call.
+ * where it lies there, and what the program had there at the call, as a hash
+ * each `CHECK_BLOCK` bytes - no copy of the bytes is kept.
  *
  * @typedef {{ buffer: any, offset: number, size: number, name: string,
- *     expected: Uint8Array }} CheckedRange
+ *     expected: Uint32Array }} CheckedRange
  */
 
 /**
+ * The hash of each `CHECK_BLOCK` bytes of a range.
+ *
+ * @param {Uint8Array} bytes
+ */
+export const blockHashes = bytes=>{
+    const hashes = new Uint32Array(Math.ceil(bytes.length / CHECK_BLOCK));
+    for (let block = 0; block < hashes.length; block++)
+    {
+        const from = block * CHECK_BLOCK;
+        hashes[block] = fnv1a(bytes.subarray(from, from + CHECK_BLOCK));
+    }
+    return hashes;
+};
+
+/**
  * What the GPU held for a draw's ranges against what the program had at the call,
- * as one clause of its dump line.
+ * as one clause of its dump line: the blocks of each range that differ, and where the
+ * first begins.
  *
  * @param {CheckedRange[]} ranges @param {Uint8Array[]} held
  */
@@ -356,20 +377,21 @@ export const describeHeld = (ranges, held)=>{
     /** @type {string[]} */
     const differing = [];
     ranges.forEach((range, k)=>{
-        const gpu = held[k];
+        const gpu = blockHashes(held[k]);
         let count = 0;
         let first = -1;
-        for (let at = 0; at < range.size; at++)
+        for (let block = 0; block < range.expected.length; block++)
         {
-            if (gpu[at] !== range.expected[at])
+            if (gpu[block] !== range.expected[block])
             {
                 count++;
-                first = first < 0 ? at : first;
+                first = first < 0 ? block * CHECK_BLOCK : first;
             }
         }
         if (count > 0)
         {
-            differing.push(`${range.name} ${count}/${range.size} bytes, first at ${first}`);
+            differing.push(`${range.name} ${count}/${range.expected.length} blocks of`
+                + ` ${CHECK_BLOCK} bytes, first at ${first}`);
         }
     });
     return differing.length === 0 ? 'gpu=same' : `gpu=differs(${differing.join('; ')})`;
@@ -4820,7 +4842,7 @@ export function createGpuRenderer(services){
         const check = (bound, expected, name)=>{
             const size = Math.min(expected.byteLength, CHECKED_BYTES);
             checks?.push({ buffer: bound.gpu, offset: bound.offset, size, name,
-                expected: expected.slice(0, size) });
+                expected: blockHashes(expected.subarray(0, size)) });
             return bound;
         };
         const slots = layout.slots.map((slot, index)=>{

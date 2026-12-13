@@ -34,11 +34,9 @@ export const STASH_BYTES = 16 << 20;
 const LEND_MOST = 0x7fffffff;
 
 /**
- * A call's lend's options, made once: a claim's copy in one room of the stash, never in
- * pieces. The played side reads a call's lends by their number (`in-place.js`), and
- * Cellar's borrower reads one in pieces by its number only whole, ending it (`borrow`); a
- * claim whose copy finds no one room sends the batch and waits for the read, which the
- * call it goes with makes or gives back.
+ * A call's lend's options: a claim's copy in one room, never in pieces, as the played side
+ * reads a call's lends by number (`in-place.js`) and Cellar reads one in pieces by number
+ * only whole. A copy that finds no room waits for the call's read.
  */
 const WHOLE = Object.freeze({});
 
@@ -379,13 +377,11 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
 
 /**
  * @typedef {Object} Borrower
- * @property {ReturnType<typeof openBorrower>} lends  Cellar's reading side: a lend
- *     told (`expect`) and read by range (`readInto`, `viewOf`, `over`), by places of the
- *     lending's memory - where the lender found them
+ * @property {ReturnType<typeof openBorrower>} lends  Cellar's reading side, by places of
+ *     the lending's memory: a lend begun by number, or told and read by range
  * @property {(address: number, length: number) => number} placed  where a span of guest
  *     memory lies whole in the lending's memory, or -1
- * @property {() => Uint8Array} memory  the lending's memory whole, its places as offsets: the
- *     RAM and the stash a lend's bytes lie in
+ * @property {() => Uint8Array} memory  the lending's memory whole, a place an offset of it
  * @property {() => void} close  the side ended and the lending given back to the run
  */
 
@@ -416,7 +412,8 @@ export function createBorrower(lending, placed, run){
         memory: ()=>{
             const memory = lending.memory;
             const buffer = memory instanceof WebAssembly.Memory ? memory.buffer : memory;
-            return whole.buffer === buffer ? whole : (whole = new Uint8Array(buffer));
+            return whole.buffer === buffer ? whole
+                : (whole = new Uint8Array(buffer, 0, buffer.byteLength));
         },
         close(){
             lends.close();

@@ -284,7 +284,7 @@
   },
   "core/src/layers/graphics/remote/worker.js": {
    "postMessage": {
-    "count": 15,
+    "count": 12,
     "repeating": 0,
     "reason": "per frame sent, one in flight: a picture is an ImageBitmap, which only a message carries, and frames as bytes or counted go the same way; the rest open, lost, refused, snap, dump, pick, captured"
    }
@@ -508,7 +508,7 @@
   },
   "core/src/process/live-dump.js": {
    "postMessage": {
-    "count": 16,
+    "count": 1,
     "repeating": 0,
     "reason": "debug commands to the graphics worker, each on explicit request"
    }

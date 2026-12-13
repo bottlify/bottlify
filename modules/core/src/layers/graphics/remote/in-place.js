@@ -5,17 +5,13 @@
  */
 
 /**
- * The program's memory as a played device reads it: the RAM in place, through the
- * frame table, never a copy. A read takes each byte from the newest lend told over it
- * (`lending.js`), in place or in the stash, else the RAM. The lends a call was given are
- * read by their number, where Cellar's borrower says their bytes lie (`begin`), never by
- * where their range lies now: once a claim stashed one, the program may free the frame
- * under it and be given the range elsewhere, and the frame may come to hold another
- * range, before the call is played. Lends made ahead are kept by Cellar's borrower and
- * read where their range lies (`expect`, `readInto`, `viewOf`, `over`). A call's lends are
- * done once it is played, and one nothing will read - a call's own no read reached, one
- * made ahead under a newer one - is given back (`release`); the pages stay held meanwhile
- * (`fence.js`). Its watch answers the pages lent or written (`write-stamps.js`).
+ * The program's memory as a played device reads it: the RAM in place, never a copy, each
+ * byte from the newest lend over it (`lending.js`), else the RAM. A call's own lends are
+ * read by their number where Cellar's borrower says they lie (`begin`), not where their
+ * range lies now: once a claim stashed one, the program may free its frame and get the
+ * range back elsewhere before the call is played. Lends made ahead are read by place
+ * (`expect`, `readInto`, `viewOf`). A call's lends are done once it is played, or given
+ * back unread (`release`); the pages stay held meanwhile (`fence.js`).
  */
 
 import { IN_PLACE } from '@bottlify/cellar';
@@ -124,32 +120,28 @@ export function createInPlace({ borrower, forward }){
 
     /**
      * The bytes of the lends the call was given over `[address, address + length)` laid
-     * over `out`, the newest last.
+     * over `out`, the newest last: each run where it lies, a lend in place over frames
+     * apart a frame at a time.
      *
      * @param {number} address @param {number} length @param {Uint8Array} out
      */
     const overTaken = (address, length, out)=>{
         for (const one of taken)
         {
-            const from = Math.max(address, one.address);
             const to = Math.min(address + length, one.address + one.length);
-            if (from >= to)
+            for (let at = Math.max(address, one.address); at < to;)
             {
-                continue;
-            }
-            const view = takenView(one, from, to - from);
-            if (view)
-            {
-                out.set(view, from - address);
-                continue;
-            }
-            for (let at = from; at < to;)
-            {
-                const take = Math.min(FRAME - at % FRAME, to - at);
-                const place = placed(at, take);
-                if (place >= 0)
+                let take = to - at;
+                let view = takenView(one, at, take);
+                if (!view)
                 {
-                    out.set(borrower.memory().subarray(place, place + take), at - address);
+                    take = Math.min(FRAME - at % FRAME, take);
+                    const place = placed(at, take);
+                    view = place < 0 ? null : borrower.memory().subarray(place, place + take);
+                }
+                if (view)
+                {
+                    out.set(view, at - address);
                 }
                 at += take;
             }

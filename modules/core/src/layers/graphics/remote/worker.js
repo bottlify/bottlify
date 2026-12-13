@@ -1241,6 +1241,9 @@ export function serveGraphics(scope, deps){
                 }
                 break;
             case 'debug':
+            {
+                /** What the page asked answered, one message. @param {Record<string, unknown>} message */
+                const answer = message=>scope.postMessage(message);
                 if ('dumpFrames' in data)
                 {
                     liveDump.dumpFrames = Math.max(0, Math.floor(Number(data.dumpFrames) || 0));
@@ -1302,7 +1305,7 @@ export function serveGraphics(scope, deps){
                 }
                 if (data.shader)
                 {
-                    scope.postMessage({ type: 'shaderText', id: data.shader,
+                    answer({ type: 'shaderText', id: data.shader,
                         result: liveDump.shaderText?.(String(data.shader)) ?? null });
                 }
                 if (data.pick)
@@ -1314,20 +1317,20 @@ export function serveGraphics(scope, deps){
                             throw new Error('pick: no frame has been shown');
                         }
                         return liveDump.pick(x, y, tolerance, depth);
-                    }).then(result=>scope.postMessage({ type: 'picked', result }),
-                        (/** @type {any} */ e)=>scope.postMessage({ type: 'picked',
+                    }).then(result=>answer({ type: 'picked', result }),
+                        (/** @type {any} */ e)=>answer({ type: 'picked',
                             error: String(e?.message ?? e) }));
                 }
                 if (data.devices === true)
                 {
-                    // Plain figures only: what a renderer says is cloned through JSON. With
-                    // them the digests of the texels OpenGL was handed as read here, to set
-                    // beside the recording's (`compressedTextures`, `imageDigests`).
-                    scope.postMessage({ type: 'devices', devices: [...liveDump.devices]
-                        .map(figures=>JSON.parse(JSON.stringify(figures()))),
+                    // What each renderer says of itself, plain data, and the digests of the
+                    // texels OpenGL was handed as read here, to set beside the recording's
+                    // (`compressedTextures`, `imageDigests`).
+                    answer({ type: 'devices', devices: [...liveDump.devices]
+                        .map(figures=>figures()),
                     compressed: `${compressedDigest.count}:${compressedDigest.bytes}:`
                         + compressedDigest.hash.toString(16),
-                    compressedList: compressedDigests.slice(), images: imageDigests.slice() });
+                    compressedList: compressedDigests, images: imageDigests });
                 }
                 if ('freeze' in data)
                 {
@@ -1343,10 +1346,11 @@ export function serveGraphics(scope, deps){
                         // scene's surface, a GPU texture no message can carry.
                         const { lines, sceneDraws } = liveDump.shownDraws?.()
                             ?? { lines: [], sceneDraws: 0 };
-                        scope.postMessage({ type: 'frozen', lines, sceneDraws });
+                        answer({ type: 'frozen', lines, sceneDraws });
                     }
                 }
                 break;
+            }
             case 'client':
             {
                 /** @type {MessagePort} */

@@ -53,6 +53,12 @@ export function liveDumpOf(worker, control){
             }
         });
     };
+    /**
+     * A question or a switch for the graphics worker, one message.
+     *
+     * @param {Record<string, unknown>} fields
+     */
+    const debug = fields=>worker.postMessage({ type: 'debug', ...fields });
     /** @param {number} [frames] */
     const dumpFrames = (frames = 1)=>{
         if (!worker)
@@ -60,7 +66,7 @@ export function liveDumpOf(worker, control){
             throw new Error('dumpFrames: this run draws without a graphics worker');
         }
         listen();
-        worker.postMessage({ type: 'debug', dumpFrames: frames });
+        debug({ dumpFrames: frames });
         return frames;
     };
     return {
@@ -77,7 +83,7 @@ export function liveDumpOf(worker, control){
             {
                 throw new Error('captureFrames: this run draws without a graphics worker');
             }
-            worker.postMessage({ type: 'debug', captureFrames: frames });
+            debug({ captureFrames: frames });
             return frames;
         },
         /**
@@ -103,7 +109,7 @@ export function liveDumpOf(worker, control){
                     }
                 };
                 worker.addEventListener('message', take);
-                worker.postMessage({ type: 'debug', captured: true });
+                debug({ captured: true });
             });
         },
         /**
@@ -127,7 +133,7 @@ export function liveDumpOf(worker, control){
                 }
             };
             worker.addEventListener('message', take);
-            worker.postMessage({ type: 'debug', devices: true });
+            debug({ devices: true });
         }) : Promise.resolve({ devices: [], compressed: null, compressedList: [], images: [] })),
         /**
          * A texture as the GPU holds it at the end of the next frame -- `t4414`
@@ -144,7 +150,7 @@ export function liveDumpOf(worker, control){
             }
             listen();
             shots.delete(String(id));
-            worker.postMessage({ type: 'debug', snapshot: String(id) });
+            debug({ snapshot: String(id) });
             return String(id);
         },
         /**
@@ -165,7 +171,7 @@ export function liveDumpOf(worker, control){
             {
                 throw new Error('bufferLocks: this run draws without a graphics worker');
             }
-            worker.postMessage({ type: 'debug', bufferLocks: mode });
+            debug({ bufferLocks: mode });
             return mode;
         },
         /**
@@ -180,7 +186,7 @@ export function liveDumpOf(worker, control){
             {
                 throw new Error('skipTexture: this run draws without a graphics worker');
             }
-            worker.postMessage({ type: 'debug', skipTexture: ids });
+            debug({ skipTexture: ids });
             return ids;
         },
         /**
@@ -201,7 +207,7 @@ export function liveDumpOf(worker, control){
             {
                 throw new Error('dumpDigits: this run draws without a graphics worker');
             }
-            worker.postMessage({ type: 'debug', dumpDigits: digits });
+            debug({ dumpDigits: digits });
             return digits;
         },
         /**
@@ -215,7 +221,7 @@ export function liveDumpOf(worker, control){
             {
                 throw new Error('srgb: this run draws without a graphics worker');
             }
-            worker.postMessage({ type: 'debug', srgb: on });
+            debug({ srgb: on });
             return on;
         },
         skipShader: (ids = '')=>{
@@ -223,7 +229,7 @@ export function liveDumpOf(worker, control){
             {
                 throw new Error('skipShader: this run draws without a graphics worker');
             }
-            worker.postMessage({ type: 'debug', skipShader: ids });
+            debug({ skipShader: ids });
             return ids;
         },
         /**
@@ -246,7 +252,7 @@ export function liveDumpOf(worker, control){
             {
                 throw new Error('textureStats: this run draws without a graphics worker');
             }
-            worker.postMessage({ type: 'debug', textureStats: ids });
+            debug({ textureStats: ids });
             return ids;
         },
         stageLimit: (count = -1)=>{
@@ -254,7 +260,7 @@ export function liveDumpOf(worker, control){
             {
                 throw new Error('stageLimit: this run draws without a graphics worker');
             }
-            worker.postMessage({ type: 'debug', stageLimit: count });
+            debug({ stageLimit: count });
             return count;
         },
         /**
@@ -269,7 +275,7 @@ export function liveDumpOf(worker, control){
             {
                 throw new Error('maxDraws: this run draws without a graphics worker');
             }
-            worker.postMessage({ type: 'debug', maxDraws: count });
+            debug({ maxDraws: count });
             return count;
         },
         /**
@@ -284,7 +290,7 @@ export function liveDumpOf(worker, control){
             {
                 throw new Error('occlusion: this run draws without a graphics worker');
             }
-            worker.postMessage({ type: 'debug', occlusion: mode });
+            debug({ occlusion: mode });
             return mode;
         },
         dumped: ()=>last,
@@ -314,7 +320,7 @@ export function liveDumpOf(worker, control){
                 control?.resume();
                 frozePaused = false;
             }
-            worker.postMessage({ type: 'debug', freeze: on });
+            debug({ freeze: on });
             return on;
         },
         /**
@@ -340,7 +346,7 @@ export function liveDumpOf(worker, control){
                 }
             };
             worker.addEventListener('message', hear);
-            worker.postMessage({ type: 'debug', shader: id });
+            debug({ shader: id });
         }),
         /**
          * Which draw painted a pixel of the picture: the program is paused and
@@ -386,7 +392,7 @@ export function liveDumpOf(worker, control){
                         }
                     };
                     worker.addEventListener('message', hear);
-                    worker.postMessage({ type: 'debug',
+                    debug({
                         pick: { x, y, tolerance: options.tolerance, depth: options.depth } });
                 });
             }

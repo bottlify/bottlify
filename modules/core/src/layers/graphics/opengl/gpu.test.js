@@ -2053,8 +2053,9 @@ test('a dumped draw bound from a kept range the program wrote unseen says the GP
             .map((/** @type {any} */ one)=>one.lines.find((/** @type {string} */ text)=>
                 text.startsWith('draw 0:')));
         assert.match(first, /gpu=same$/, 'taken at its first draw');
-        // Each float doubled changes its two high bytes; the first is the second float's.
-        assert.match(second, /gpu=differs\(v0@0x1000\(kept\) 13\/36 bytes, first at 6\)$/,
+        // Each float doubled changes its two high bytes: every 16-byte block but the
+        // first float's, whose zero stays, from the second float on.
+        assert.match(second, /gpu=differs\(v0@0x1000\(kept\) 3\/3 blocks of 16 bytes, first at 0\)$/,
             'bound from the copy the watch did not refresh');
     });
 
