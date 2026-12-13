@@ -1394,8 +1394,11 @@ export function createCorkHost(config){
         const first = frameOf(from);
         const end = Math.ceil(to / 0x10000);
         let wanted = 0;
+        /** Which frames of the range are backed already. @type {boolean[]} */
+        const wasBacked = [];
         for (let frame = first; frame < end; frame++)
         {
+            wasBacked.push(isBacked(frame));
             wanted += isBacked(frame) ? 0 : 1;
         }
         if (wanted === 0)
@@ -1421,7 +1424,15 @@ export function createCorkHost(config){
             return false;
         }
         fitRam();
-        openBacked(first, end);
+        // Only the frames backed now open: one backed already keeps its pages' access,
+        // a held page's hold among it.
+        for (let frame = first; frame < end; frame++)
+        {
+            if (!wasBacked[frame - first])
+            {
+                openBacked(frame, frame + 1);
+            }
+        }
         return true;
     };
     /**

@@ -968,6 +968,36 @@ for (const spaced of [false, true])
     });
 }
 
+// An allocation backed over a frame given back and the held frame beside it (a heap's
+// block freed and placed again, a texture lent from the next frame): the held frame is
+// neither moved nor opened.
+test('a range backed again over a held frame leaves the held frame where it lies, held',
+    async()=>{
+        const h = spaceHost({ run: await spaceRun() });
+        assert.equal(h.back(0x40000000, 0x40020000), true);
+        assert.equal(h.back(0x20000, 0x30000), true, 'the code frame');
+        h.writePhysical(0x40010800, Uint8Array.of(0x5a, 0x5a, 0x5a, 0x5a));
+        const placedBefore = h.placed(0x40010800);
+        assert.equal(h.holdPages(0x40010000, 0x1000, true), true);
+        h.unback(0x40000000, 0x40010000);
+        assert.equal(h.back(0x40000ff0, 0x40010900), true);
+        assert.equal(h.placed(0x40010800), placedBefore, 'the held frame where it was');
+        // mov [0x40010800], eax; hlt
+        h.writePhysical(0x20000, Uint8Array.of(0xa3, 0x00, 0x08, 0x01, 0x40, 0xf4));
+        h.writeReg32('eax', 0x1234);
+        h.writeReg32('eip', 0x20000);
+        /** @type {number[]} */
+        const waited = [];
+        h.onHeldPage((/** @type {number} */ address)=>{
+            waited.push(address, h.readU32(0x40010800));
+            h.holdPages(0x40010000, 0x1000, false);
+            return true;
+        });
+        h.runSlice(100);
+        assert.equal(h.fault(), null);
+        assert.deepEqual(waited, [0x40010800, 0x5a5a5a5a], 'the store waited for the hold');
+    });
+
 // A region adds a stack's delta checking its bounds alone (decisions.md B13): a thread's
 // stack is pinned while it is one, and let go of as its frames are given back.
 test('the stack of a thread is pinned until its frames are given back', async()=>{
