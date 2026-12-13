@@ -99,7 +99,7 @@ flowchart LR
   `attachGraphicsWorker`): on it go where frames are said taken, a frame read back - its place
   in the run's memory and its numbers, a call of a fixed schema -, the switch to frames as
   bytes, the GPU's losses (lost, a frame refused, a frame with no room), and a lending root's
-  guest memory grown, as a range of the run's memory. Messages carry the rest: the frame as an
+  guest memory grown, as its place in the run's memory. Messages carry the rest: the frame as an
   `ImageBitmap`, which only a message can move, `open` and its answer, made before the run has
   memory, the run cache's channel once, a root's making, and the debugger's asks; a process in a
   worker of its own talks to it on a port.

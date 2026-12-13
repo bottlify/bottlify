@@ -272,8 +272,9 @@ function linkedWorker(){
     const worker = openLink(ends.b, { graphics: {
         showing: (/** @type {number} */ at)=>said.push(['showing', at]),
         frames: (/** @type {string} */ mode)=>said.push(['frames', mode]),
-        memory: (/** @type {number} */ root, /** @type {Uint8Array} */ memory,
-            /** @type {number} */ number)=>said.push(['memory', root, memory, number]),
+        memory: (/** @type {number} */ root, /** @type {number} */ at,
+            /** @type {number} */ length, /** @type {number} */ number)=>
+            said.push(['memory', root, at, length, number]),
     } }, GRAPHICS_LINK);
     return { link: { link: openLink(ends.a, handlers), handlers }, worker, said };
 }
@@ -364,7 +365,7 @@ test('on the run\'s link the worker\'s GPU lost, a frame refused and one unshown
     }
 });
 
-test('on the run\'s link a lending root is told of the guest\'s memory grown as a range of the'
+test('on the run\'s link a lending root is told of the guest\'s memory grown as its place in the'
     + ' run\'s memory, and nothing is posted', t=>{
     const worker = fakeWorker();
     const linked = linkedWorker();
@@ -386,10 +387,8 @@ test('on the run\'s link a lending root is told of the guest\'s memory grown as 
     linked.worker.pump();
     const told = linked.said.filter(([what])=>what === 'memory');
     assert.equal(told.length, 1);
-    const [[, id, view, number]] = told;
-    assert.deepEqual([id, number, view.byteOffset, view.length],
-        [root.id, 1, testRun.ram.byteOffset, testRun.ram.length], 'the longer view, the first');
-    assert.equal(view.buffer, testRun.run.memory.buffer, 'a range of the run\'s memory, no copy');
+    assert.deepEqual(told, [['memory', root.id, testRun.ram.byteOffset, testRun.ram.length, 1]],
+        'the longer view, the first, as its place in the run\'s memory');
     assert.deepEqual(worker.posted.filter(posted=>posted.type === 'memory'), [], 'none posted');
 });
 

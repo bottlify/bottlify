@@ -839,11 +839,13 @@ export function connectGraphicsWorker(options){
                     if (now !== null && !sender.closed())
                     {
                         grown++;
-                        // A view of the run's memory, which a lending root's RAM lies in:
-                        // on the link it crosses as its range.
+                        // A lending root's RAM lies in the run's memory (`lendable`): on the
+                        // link it goes as its place there. As a view it would span the link's
+                        // own stash, which the link copies rather than names.
                         if (link)
                         {
-                            link.link.tell('graphics', 'memory', [id, now, grown]);
+                            link.link.tell('graphics', 'memory',
+                                [id, now.byteOffset, now.length, grown]);
                         }
                         else
                         {

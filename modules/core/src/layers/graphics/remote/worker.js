@@ -24,9 +24,10 @@
  *                                    and waited on while a frame is in flight
  *   frames(mode)                     that thread could not take a picture: 'pixels' from
  *                                    here on
- *   memory(id, memory, number)       root `id`'s guest memory grew: the longer view, a
- *                                    range of the run's memory, the `number`th, which the
- *                                    batches sent after its mark wait for (`KIND.MARK`)
+ *   memory(id, at, length, number)   root `id`'s guest memory grew: the longer view,
+ *                                    `length` bytes at `at` of the run's memory, the
+ *                                    `number`th, which the batches sent after its mark
+ *                                    wait for (`KIND.MARK`)
  * and to it, at `display`:
  *   frame(frameIndex, source, at, bytesPerRow, width, height, dropped, serial, sentAt,
  *     waitedMs, backCount, backMs, backMaxMs, backEarly)
@@ -1166,12 +1167,13 @@ export function serveGraphics(scope, deps){
             frames = mode;
         },
         /**
-         * Root `root`'s guest memory grew: the longer view, a range of the run's memory, the
-         * `number`th, which the batches sent after its mark wait for (`KIND.MARK`).
+         * Root `id`'s guest memory grew: the longer view, `length` bytes at `at` of the run's
+         * memory, the `number`th, which the batches sent after its mark wait for.
          *
-         * @param {number} id @param {Uint8Array} memory @param {number} number
+         * @param {number} id @param {number} at @param {number} length @param {number} number
          */
-        memory: (id, memory, number)=>toRoot({ root: id, memory, number }, ownRoots),
+        memory: (id, at, length, number)=>toRoot({ root: id, number, memory: new Uint8Array(
+            /** @type {WebAssembly.Memory} */ (runMemory).buffer, at, length) }, ownRoots),
     };
     if (deps.handlers)
     {

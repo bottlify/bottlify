@@ -1203,14 +1203,13 @@ test('a batch sent after the guest\'s memory grew waits for the longer view, tol
         const held = on.frame();
         await settle();
         assert.equal(frames(), 1, 'the frame after the mark waits');
-        // A view of the run's memory, which a lending root's RAM lies in.
-        const grown = new Uint8Array(lent.run.memory.buffer, 0, 1 << 17);
-        linking.shows.tell('graphics', 'memory', [sender.id, grown, 1]);
+        // Its place in the run's memory, which a lending root's RAM lies in.
+        linking.shows.tell('graphics', 'memory', [sender.id, 0, 1 << 17, 1]);
         await held;
         await settle();
         assert.equal(frames(), 2, 'and is played once the view has come');
         // A view that came before its mark lets the mark pass at once.
-        linking.shows.tell('graphics', 'memory', [sender.id, grown, 2]);
+        linking.shows.tell('graphics', 'memory', [sender.id, 0, 1 << 17, 2]);
         await settle();
         sender.grew(2);
         await on.frame();
@@ -1234,8 +1233,7 @@ test('a view of the grown memory sent before its root is ready is given to the r
             memory });
         try
         {
-            linking.shows.tell('graphics', 'memory',
-                [sender.id, new Uint8Array(lent.run.memory.buffer, 0, 1 << 17), 1]);
+            linking.shows.tell('graphics', 'memory', [sender.id, 0, 1 << 17, 1]);
             sender.grew(1);
             const on = deviceOn(sender);
             await on.frame();
@@ -1267,8 +1265,7 @@ test('a texture made while the guest memory grows is played whole, its memory wi
                 const address = next;
                 next += Math.ceil(bytes / 0x1000) * 0x1000;
                 grown++;
-                linking.shows.tell('graphics', 'memory',
-                    [sender.id, new Uint8Array(lent.run.memory.buffer, 0, next), grown]);
+                linking.shows.tell('graphics', 'memory', [sender.id, 0, next, grown]);
                 sender.grew(grown);
                 return address;
             } });
