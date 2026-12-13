@@ -7,8 +7,8 @@
 /**
  * A process's mixer on a worker of its own, as `arena.itest.js` starts one:
  * joined to the run, beside the mixer that made the table it is handed, its
- * voices placed in the table's arena. It says how many it placed and where,
- * then waits to be ended, holding them.
+ * voices placed in the table's arena, written and playing. It says where they
+ * lie and in which slots, then waits to be ended, holding them.
  */
 
 import { parentPort } from 'node:worker_threads';
@@ -27,8 +27,10 @@ for (let i = 0; i < voices; i++)
         bytes: 64 << 10 });
     if (voice)
     {
+        voice.write(0, new Uint8Array(64 << 10).fill(0x10));
+        voice.play(true);
         const { engine } = views.slots[voice.slot];
-        placed.push(views.arenaStart + wordsOf(engine).look()[BASE]);
+        placed.push({ at: views.arenaStart + wordsOf(engine).look()[BASE], slot: voice.slot });
     }
 }
 parentPort?.postMessage({ id: here.identity.id, placed });

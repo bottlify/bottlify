@@ -9,8 +9,8 @@ import {
     PCM_MASK,
     STATE, OPENING, GENERATION, RATE, CHANNELS, BITS, GAIN, PAUSED, DROP_TO, LEFT_CUT, RIGHT_CUT,
     KIND, KIND_QUEUE, KIND_DMA, BASE, LENGTH, LOOPING, PLAY, PLAYS, SEEK, SEEK_TO, FRESH, STREAM,
-    STREAMS, MIXED_FRAMES, POSITION, LAPS, ENDS, HELD, ENDED, SOUGHT, GAVE_UP, OWNER_RUN,
-    OWNER_BESIDE, ENGINE_WORDS,
+    STREAMS, MIXED_FRAMES, POSITION, LAPS, ENDS, HELD, ENDED, SOUGHT, GAVE_UP, FREED, OWNER_RUN,
+    OWNER_BESIDE, ENGINE_WORDS, PLACER, SLOTS,
     ARENA_BYTES, TABLE_BYTES, DEVICE_LEAD_MS, STATE_OPEN, STATE_CLOSED, GAIN_SCALE,
     BLOCKS, STARVED_BLOCKS, STARVED_FRAMES,
     FLOAT_SAMPLES, pcmSample, sampleBytes, tableViews, createTable, wordsOf, writerOf,
@@ -326,12 +326,15 @@ function createSharedMixer(options){
     {
         // Memory placed for it may hold what was there before: the table's words
         // and rings are laid out anew, and the arena's place written among them.
-        createTable(table, sampleRate, kept.arena ?? { at: 0, start: 0 });
+        createTable(table, sampleRate, kept.arena ?? { at: 0, start: 0 }, run.identity.id);
     }
     const views = tableViews(table);
-    const { arena, arenaAt, arenaStart } = views;
+    const { arena, arenaAt, arenaStart, maker } = views;
     /** The arena's spans, this thread's opening: a voice's mirror is a span of them. */
     const spans = run.spansAt(arenaAt);
+    const me = run.identity.id;
+    /** @param {number} id */
+    const live = id=>run.identity.identities.live(id);
     const counts = wordsOf(views.counts);
     const { claims } = views;
     /** Whose claims this mixer's are: a process beside another leaves the other's alone. */
@@ -341,7 +344,7 @@ function createSharedMixer(options){
      * mixer that claims a slot writes its words until the device releases it.
      */
     const slots = views.slots.map(({ engine, device, ring, pcm })=>({
-        engine, device: wordsOf(device), ring, pcm,
+        engine, words: wordsOf(engine), device: wordsOf(device), ring, pcm,
     }));
     /** @typedef {typeof slots[number]} EngineSlot */
     /**
@@ -349,6 +352,7 @@ function createSharedMixer(options){
      * `{ slot, claim }`, or null where every slot is held.
      */
     const claimSlot = ()=>{
+        settle();
         const claim = claims.claim(1, owner);
         return claim === -1 ? null : { slot: claims.slot(claim), claim };
     };
@@ -373,6 +377,7 @@ function createSharedMixer(options){
         words[DROP_TO] = slot.ring.written();
         words[GENERATION]++;
         words[OPENING] = claim;
+        words[PLACER] = me;
         words[STATE] = STATE_OPEN;
         return writer;
     };
@@ -389,31 +394,70 @@ function createSharedMixer(options){
         writer.end();
     };
 
+    /**
+     * Closes a slot whose writer is gone - a process replaced, a thread said gone -
+     * under `claim`, taking over a write it left half done.
+     *
+     * @param {number} slot @param {number} claim
+     */
+    const closeLeft = (slot, claim)=>{
+        const { engine } = slots[slot];
+        const words = new Int32Array(ENGINE_WORDS);
+        const whole = engine.tryRead(words) >= 0;
+        words[STATE] = STATE_CLOSED;
+        words[OPENING] = claim;
+        words[GENERATION]++;
+        if (whole)
+        {
+            engine.write(words);
+        }
+        else
+        {
+            engine.takeOver(words);
+        }
+    };
+
     if (!isFresh && !beside)
     {
         // A process replacement, not a device replacement: the replaced
         // process's slots are still open with nothing left to close them, so
-        // they are closed here and the device releases them at its next block.
-        // Only its claims: a process beside it plays on. Its thread is gone, so
-        // a write it left half done is taken over.
+        // they are closed here and the device frees them at its next block.
+        // Only its claims: a process beside it plays on.
         for (const claim of claims.owned(OWNER_RUN))
         {
-            const { engine } = slots[claims.slot(claim)];
-            const words = new Int32Array(ENGINE_WORDS);
-            const whole = engine.tryRead(words) >= 0;
-            words[STATE] = STATE_CLOSED;
-            words[OPENING] = claim;
-            words[GENERATION]++;
-            if (whole)
-            {
-                engine.write(words);
-            }
-            else
-            {
-                engine.takeOver(words);
-            }
+            closeLeft(claims.slot(claim), claim);
         }
     }
+
+    /**
+     * What the table's slots need of the engine, on whatever thread a mixer of
+     * it runs: a voice's slot the device has freed has its claim released and
+     * its mirror given back, by whichever mixer releases the claim - never
+     * before, as the device may still be reading it. On the table's maker, a
+     * slot left open by a thread said gone is closed, so its mirror, lent to
+     * the maker and not given back by the gone, goes the same way.
+     */
+    const settle = ()=>{
+        for (let slot = 0; slot < SLOTS; slot++)
+        {
+            const words = slots[slot].words.look();
+            const claim = words[OPENING];
+            if (words[STATE] === STATE_OPEN)
+            {
+                const placer = words[PLACER];
+                if (maker === me && placer !== 0 && placer !== me && !live(placer)
+                    && claims.slot(claim) === slot)
+                {
+                    closeLeft(slot, claim);
+                }
+            }
+            else if (words[KIND] === KIND_DMA && claim !== 0
+                && slots[slot].device.look()[FREED] === claim && claims.release(claim))
+            {
+                spans.give(arenaStart + words[BASE]);
+            }
+        }
+    };
 
     /** @type {Set<any>} */
     const openTracks = new Set();
@@ -496,6 +540,12 @@ function createSharedMixer(options){
                 }
                 refusedVoices++;
                 return null;
+            }
+            // Lent to the table's maker: a gone of this thread then leaves it
+            // placed until the maker has closed its slot and the device freed it.
+            if (maker !== me && live(maker))
+            {
+                spans.lend(placed, maker);
             }
             const { slot } = claimed;
             const { device } = slots[slot];
@@ -648,23 +698,33 @@ function createSharedMixer(options){
                         writer.set(RATE, rate);
                     }
                 },
+                /** Its slot closed; its mirror goes back once the device freed it (`settle`). */
                 close(){
-                    if (!closed)
-                    {
-                        closeSlot(writer);
-                        voice.letGo();
-                    }
-                },
-                /** Its mirror given back, its slot left as it is: `letGo` below. */
-                letGo(){
                     if (closed)
                     {
                         return;
                     }
                     closed = true;
-                    spans.give(placed);
+                    closeSlot(writer);
                     voices--;
                     openVoices.delete(voice);
+                },
+                /**
+                 * Closed where its slot is still its own: a successor's sweep may
+                 * have closed it, and the device freed it and another claimed it.
+                 */
+                leave(){
+                    const now = slots[slot].words.look();
+                    if (now[OPENING] === claimed.claim && now[STATE] === STATE_OPEN)
+                    {
+                        voice.close();
+                    }
+                    else
+                    {
+                        closed = true;
+                        voices--;
+                        openVoices.delete(voice);
+                    }
                 },
             };
             openVoices.add(voice);
@@ -685,21 +745,25 @@ function createSharedMixer(options){
             {
                 voice.close();
             }
+            settle();
         },
 
         /**
-         * Gives back the arena's spans this mixer's voices hold and leaves
-         * their slots open: a process replaced, whose successor closes the
-         * slots it finds open (`createMixer`), and may have claimed them again
-         * already. On this thread its spans would otherwise be held for ever,
-         * as no thread of its is said gone.
+         * Closes the voices of a process replaced whose slots are still its
+         * own - its successor may have swept and claimed them already - so
+         * their mirrors go back once the device freed them; on this thread no
+         * gone would give them back.
          */
         letGo(){
             for (const voice of [...openVoices])
             {
-                voice.letGo();
+                voice.leave();
             }
+            settle();
         },
+
+        /** What the table's slots need of the engine now (`settle`): asked each turn too. */
+        settle,
 
         /** Not meaningful for a table with no single output cursor. */
         consumed: ()=>counts.look()[BLOCKS],
@@ -711,6 +775,7 @@ function createSharedMixer(options){
          */
         pump(){
             fill?.();
+            settle();
             pumps++;
             if (openTracks.size === 0)
             {

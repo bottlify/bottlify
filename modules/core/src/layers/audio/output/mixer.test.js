@@ -11,7 +11,8 @@ import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 
 import { createMixer } from './mixer.js';
 import {
-    DROP_TO, STATE, SLOTS, MIXED_FRAMES, SLOT_BYTES, RATE, resampleInto, FRESH, STREAM, BASE,
+    DROP_TO, STATE, GENERATION, SLOTS, MIXED_FRAMES, SLOT_BYTES, RATE, resampleInto, FRESH,
+    STREAM, BASE,
     STATE_OPEN, STATE_CLOSED, DEVICE_LEAD_MS, tableViews, playedTable, wordsOf, writerOf,
 } from './mix.js';
 
@@ -422,31 +423,93 @@ test('the arena is Cellar spans: the run\'s spans where the table names them see
 
     child.close();
     assert.equal(state(mine.slot), STATE_CLOSED, 'what the child held goes with it');
-    assert.equal(arena.spans.holds(childAt), false, 'its span given back');
     assert.equal(state(theirs.slot), STATE_OPEN, 'and the parent\'s does not');
+    slotView(child, mine.slot).play();
+    parent.settle();
+    assert.equal(arena.spans.holds(childAt), false, 'its span given back once the device freed it');
     assert.equal(arena.spans.holds(parentAt), true);
     theirs.close();
+    slotView(parent, theirs.slot).play();
+    parent.settle();
     assert.equal(arena.spans.figures().usedBytes, before, 'every span back once both closed');
 });
 
-test('a mixer replaced gives back its voices\' mirrors and leaves their slots to its successor\'s'
-    + ' sweep', ()=>{
-    // On one thread no gone gives a replaced process's spans back: its mixer does.
+/**
+ * One slot played alone by the device for a block, as the worklet plays it:
+ * what it produced, and whether anything of it reached the block.
+ *
+ * @param {import('./mix.js').PlayedTable} played @param {number} slot
+ */
+const playAlone = (played, slot)=>{
+    const block = new Float32Array(128 * 2);
+    const produced = resampleInto(played.slots[slot], played.claims, block, 128, played.arena,
+        48000);
+    return { produced, heard: block.some(sample=>sample !== 0) };
+};
+
+for (const [way, end] of /** @type {[string, (mixer: any, voice: any) => void][]} */ ([
+    ['closed', (mixer, voice)=>voice.close()],
+    ['let go of by a process replaced', mixer=>mixer.letGo()],
+]))
+{
+    test(`a voice ${way} keeps its mirror until the device freed its slot, and a voice placed in`
+        + ' its bytes after is never read through the old slot', ()=>{
+        const voice = { ...DIRECT, bytes: 4096 };
+        const old = createMixer({ made: soundMemory() });
+        const arena = arenaOf(old);
+        const played = playedTable(old.table);
+        const before = arena.spans.figures().usedBytes;
+        const playing = /** @type {any} */ (old.openVoice(voice));
+        playing.write(0, new Uint8Array(voice.bytes).fill(0x10));
+        playing.play(true);
+        assert.equal(playAlone(played, playing.slot).heard, true, 'it plays');
+        const at = arena.at(old, playing);
+
+        end(old, playing);
+        const other = createMixer({ memory: old.memory, run: soundRun, beside: true });
+        const early = /** @type {any} */ (other.openVoice(voice));
+        assert.equal(arena.spans.holds(at), true, 'its mirror still placed: the device reads it');
+        const earlyAt = arena.at(other, early);
+        assert.ok(earlyAt >= at + voice.bytes || earlyAt + voice.bytes <= at,
+            'a voice placed meanwhile lies elsewhere');
+        early.close();
+
+        assert.deepEqual(playAlone(played, playing.slot), { produced: 0, heard: false },
+            'the device finds its slot closed, and frees it');
+        playAlone(played, early.slot);
+        other.settle();
+        assert.equal(arena.spans.figures().usedBytes, before, 'both mirrors back once freed');
+
+        const next = /** @type {any} */ (other.openVoice(voice));
+        assert.equal(arena.at(other, next), at, 'the next voice placed in its bytes');
+        next.write(0, new Uint8Array(voice.bytes).fill(0x70));
+        next.play(true);
+        if (next.slot !== playing.slot)
+        {
+            assert.deepEqual(playAlone(played, playing.slot), { produced: 0, heard: false },
+                'and never read through the old slot');
+        }
+        assert.equal(playAlone(played, next.slot).heard, true, 'only through its own');
+        next.close();
+    });
+}
+
+test('a mixer replaced writes no slot its successor swept: those are no longer its own', ()=>{
     const voice = { ...DIRECT, bytes: 4096 };
     const replaced = createMixer({ made: soundMemory() });
-    const arena = arenaOf(replaced);
-    const before = arena.spans.figures().usedBytes;
-    const playing = /** @type {any} */ (replaced.openVoice(voice));
-    const at = arena.at(replaced, playing);
-    replaced.letGo();
-    assert.equal(arena.spans.holds(at), false, 'its mirror given back');
-    assert.equal(arena.spans.figures().usedBytes, before);
-    const state = ()=>slotView(replaced, playing.slot).engine.look()[STATE];
-    assert.equal(state(), STATE_OPEN, 'its slot left open: a successor may have claimed it');
+    const voices = [0, 1].map(()=>/** @type {any} */ (replaced.openVoice(voice)));
+    // The successor stands first, sweeps them, and the device frees them.
     createMixer({ memory: replaced.memory, run: soundRun });
-    assert.equal(state(), STATE_CLOSED, 'the successor\'s sweep closes it');
-    playing.close();
-    assert.equal(arena.spans.figures().usedBytes, before, 'a close after gives nothing twice');
+    const played = playedTable(replaced.table);
+    const words = ()=>voices.map(one=>slotView(replaced, one.slot).engine.look()[GENERATION]);
+    for (const one of voices)
+    {
+        playAlone(played, one.slot);
+    }
+    const swept = words();
+    replaced.letGo();
+    assert.deepEqual(words(), swept, 'a slot another may claim again is left as it is');
+    assert.equal(replaced.diagnostics().voices, 0, 'its voices closed all the same');
 });
 
 test('a voice the arena has no room for is refused, and plays through a queue', ()=>{

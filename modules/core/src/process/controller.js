@@ -1076,6 +1076,8 @@ export function processController(deps){
         audio: {
             /** The output made where it does not stand yet: its memory, or null where no room. */
             open: ()=>core.api('audio').openOutput()?.memory ?? null,
+            /** What the output's slots need of this thread now: a gone process's closed. */
+            settle: ()=>core.api('audio').output()?.settle(),
             /** Null until the program opened a sound device. */
             table: ()=>core.api('audio').output()?.table ?? null,
             memory: ()=>core.api('audio').output()?.memory ?? null,

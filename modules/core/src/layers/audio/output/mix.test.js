@@ -31,7 +31,7 @@ const pcm16 = samples=>{
  */
 function slot(){
     const { table, arena } = soundMemory();
-    createTable(table, 48000, /** @type {{ at: number, start: number }} */ (arena));
+    createTable(table, 48000, /** @type {{ at: number, start: number }} */ (arena), 1);
     const parts = tableViews(table).slots[0];
     const played = playedTable(table);
     const engine = writerOf(parts.engine);
@@ -174,7 +174,7 @@ test('a mixer over the table stays within TABLE_BYTES', ()=>{
  */
 function voice(samples, { looping = true, rate = 48000, channels = 1 } = {}){
     const { table, arena } = soundMemory();
-    createTable(table, 48000, /** @type {{ at: number, start: number }} */ (arena));
+    createTable(table, 48000, /** @type {{ at: number, start: number }} */ (arena), 1);
     tableViews(table).arena.set(pcm16(samples), 0);
     const played = playedTable(table);
     const engine = writerOf(tableViews(table).slots[0].engine);

@@ -644,6 +644,9 @@ export function processesBeside(deps){
                 // Once its link answers no more: an owner it did not let go of
                 // goes with it, said as a tail.
                 ()=>cacheAcross.end(),
+                // Its worker gone, the sound slots it left open are closed by the
+                // output's maker, which runs here.
+                ()=>current()?.audio?.settle?.(),
                 ()=>held.shown?.dispose(),
                 ()=>held.display?.port1.close(),
                 ()=>options.device?.worker?.postMessage({ type: 'forget', client: request.id }),

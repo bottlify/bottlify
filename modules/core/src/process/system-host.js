@@ -396,6 +396,8 @@ export async function buildSystemHost(deps){
         audio: {
             /** The output made where it does not stand yet: its memory, or null where no room. */
             open: ()=>openOutput()?.memory ?? null,
+            /** What the output's slots need of this thread now: a gone process's closed. */
+            settle: ()=>output?.settle(),
             table: ()=>output?.table ?? null,
             memory: ()=>output?.memory ?? null,
             format: ()=>outputFormat(options.audio?.sampleRate),

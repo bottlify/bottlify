@@ -64,10 +64,14 @@ flowchart TB
   Which slots are held is a Cellar table of slots: a mixer on any thread - a process in a worker
   of its own plays on the run's table - claims a free one, and the device releases the claim once
   it has emptied the closed slot. A voice's copy of the buffer is a span of the arena, placed by
-  the mixer of the process that plays it on whatever thread it runs (`spans.placeIfRoom`) and given
-  back when the voice closes; a process replaced gives its voices' spans back and leaves their
-  slots to its successor, and the spans of a thread said gone - a process's worker that died - are
-  given back by the run's repair. No process sets part of the arena aside for another. When the
+  the mixer of the process that plays it on whatever thread it runs (`spans.placeIfRoom`). It goes
+  back only once the AudioWorklet has freed the voice's slot: the device keeps a voice's claim, and
+  the mixer that releases it (`settle`, each turn and before a claim) gives the span back, so no
+  span is placed again while a slot still reads it. A process replaced closes the slots still its
+  own. A span placed on another thread than the table's maker's is lent to the maker, so the run's
+  repair of a thread said gone - a process's worker that died - leaves it placed; the maker closes
+  the slots that thread left open (its `settle`, when the process is gone), and the spans follow
+  once freed. No process sets part of the arena aside for another. When the
   engine first sees a buffer playing, it copies it whole; after that, only what the program
   changed between `Lock` and `Unlock`. `Stop` writes `PLAY = 0`.
 - **The play cursor** shows how far the AudioWorklet has read (`POSITION` and `LAPS`, or a `SEEK`
