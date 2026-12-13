@@ -23,6 +23,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { createApp } from './app.js';
+import { createLogReader } from './layers/log/reader.js';
 import {
     BOTTLE_REGISTRY_PATH, BOTTLE_SYSTEM_PATH, READ_AHEAD_BYTES,
 } from './process/bundle-mount.js';
@@ -126,6 +127,28 @@ test('a program reads a file out of a bundle, fetching only what it touches',
         assert.ok(source.fetched.calls <= 4,
             `a handful of requests brought it in (${source.fetched.calls})`);
     });
+
+test('the bundle\'s reads are published as they happen: the blocks the guest asked for and the'
+    + ' bytes its ranges spanned, as the report counts them', { timeout: 60_000 }, async t=>{
+    const source = await bundleWith(PLANTED);
+    t.after(()=>source.cleanup());
+    const app = await createApp({ executable: new Uint8Array(await readFile(FIXTURE)),
+        bundle: { fetch: source.fetch, prefix: '' } });
+    t.after(()=>app.dispose());
+    const reader = createLogReader({ memory: app.log.memory() });
+    assert.deepEqual(reader.counters('app'), { 'bundle.distinct': 0, 'bundle.rangeBytes': 0 },
+        'nothing read before the program runs');
+
+    assert.equal(await app.run({ maxTurns: 20000, timeoutMs: 60_000 }), 0);
+
+    const [table] = await app.diagnostics('app');
+    const { distinct, rangeBytes } = table.metrics.bundle;
+    assert.ok(distinct > 0 && rangeBytes > 0, `the program read the bundle (${distinct},`
+            + ` ${rangeBytes})`);
+    assert.ok(rangeBytes <= source.fetched.bytes, 'of what was fetched, the index aside');
+    assert.deepEqual(reader.counters('app'), { 'bundle.distinct': distinct,
+        'bundle.rangeBytes': rangeBytes });
+});
 
 test('a deflated block is inflated from where its bytes arrived, not from a copy of them',
     { timeout: 60_000 }, async t=>{

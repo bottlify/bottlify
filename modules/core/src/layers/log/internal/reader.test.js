@@ -9,7 +9,8 @@ import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
 import { Level, createJournal } from './journal.js';
 import { createLogReader } from './reader.js';
-import { createMetrics } from './metrics.js';
+import { NOT_MEASURED, createMetrics } from './metrics.js';
+import { accountBytes, createAccountMemory, openAccount } from '@bottlify/cellar';
 import { FRAME_MIRROR } from './profiler.js';
 import { logModule } from '../module.js';
 import { testRun } from '../testing.fixture.js';
@@ -139,6 +140,59 @@ test('a layer\'s counters and tables are read from the same memory the layer wri
     assert.equal(reader.word(rows[0].name), 'main');
     assert.equal(reader.table('audio', 'nothing'), null);
     assert.deepEqual(reader.counters('audio'), {});
+});
+
+test('the run\'s memory by zone is read where it lies: the accounts in place, every other zone'
+    + ' as the pools the layers published, what nothing measured said so', ()=>{
+    const journal = createJournal({ run: testRun, now: ()=>0 });
+    const metrics = createMetrics(testRun);
+    /** @param {Record<string, number>} kinds */
+    const placed = kinds=>createAccountMemory({ limit: Infinity, kinds, memory: testRun.memory,
+        at: testRun.place(accountBytes()) });
+    const machineMemory = placed({ guest: Infinity, cache: Infinity });
+    const tabMemory = placed({ engine: Infinity, translation: Infinity });
+    const machine = openAccount(machineMemory);
+    const tab = openAccount(tabMemory);
+    machine.claim();
+    tab.claim();
+    const read = ()=>createLogReader({ memory: { journal: journal.memory(),
+        tables: metrics.describe(), accounts: metrics.accounts() } }).zones();
+
+    // Nothing published: no zone measured, none read as nothing.
+    assert.equal(read().guest.bytes, NOT_MEASURED);
+    assert.equal(read().translation.bytes, NOT_MEASURED);
+    assert.equal(read().heaps, undefined);
+
+    metrics.account('cpu', 'machine', machineMemory);
+    metrics.account('cpu', 'tab', tabMemory);
+    const cpu = metrics.held('cpu', 'heaps', ['state', 'executors']);
+    const files = metrics.held('filesystem', 'heaps', ['writable']);
+    assert.deepEqual(read().heaps, { bytes: NOT_MEASURED,
+        pools: { 'cpu.state': NOT_MEASURED, 'cpu.executors': NOT_MEASURED,
+            'filesystem.writable': NOT_MEASURED },
+        notMeasured: ['cpu.state', 'cpu.executors', 'filesystem.writable'] },
+    'a pool published and never set is not measured');
+    assert.equal(read().guest.bytes, 0, 'the account, holding nothing yet');
+
+    machine.take(3 << 20, 'guest');
+    machine.take(1 << 20, 'cache');
+    tab.take(5 << 20, 'translation');
+    cpu.set('executors', 0);
+    files.set('writable', 7000);
+    const zones = read();
+    assert.equal(zones.guest.bytes, 3 << 20, 'the guest\'s kind, as the account holds it now');
+    assert.equal(zones.translation.bytes, 5 << 20);
+    assert.equal(zones.heaps.bytes, 7000, 'what was measured, summed');
+    assert.deepEqual(zones.heaps.notMeasured, ['cpu.state']);
+    assert.equal(zones.heaps.pools['cpu.executors'], 0, 'a zero measured is a zero');
+
+    machine.give(2 << 20, 'guest');
+    files.set('writable', NOT_MEASURED);
+    assert.equal(read().guest.bytes, 1 << 20, 'and moves as the account does');
+    assert.deepEqual(read().heaps.notMeasured, ['cpu.state', 'filesystem.writable']);
+    assert.equal(read().heaps.bytes, 0);
+    assert.throws(()=>cpu.set('nothing', 1), /no pool "nothing"/);
+    assert.throws(()=>metrics.account('cpu', 'tab', tabMemory), /already publishes/);
 });
 
 test('a reader on another thread drains the journal without the engine answering anything',

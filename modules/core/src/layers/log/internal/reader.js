@@ -5,7 +5,8 @@
  */
 
 import { createJournalCursor, openJournalMemory, INLINE_TEMPLATE } from './shared-journal.js';
-import { openTable } from '@bottlify/cellar';
+import { openAccount, openTable } from '@bottlify/cellar';
+import { ACCOUNTED_ZONES, NOT_MEASURED, heldTable } from './metrics.js';
 import { Level, formatText, levelName } from './journal.js';
 import { FRAME_DELTAS, NOTES_PER_FRAME, PhaseKind } from './profiler.js';
 
@@ -13,6 +14,8 @@ import { FRAME_DELTAS, NOTES_PER_FRAME, PhaseKind } from './profiler.js';
 const KINDS = [PhaseKind.HOST, PhaseKind.GUEST, PhaseKind.GPU, PhaseKind.PRESENT];
 /** The page size the kernel credits instructions by. */
 const PAGE = 0x10000;
+/** What a layer's table of its pools of a zone is named by (`metrics.js`). */
+const HELD = heldTable('');
 
 /**
  * A row as a reader takes it: a column in nanoseconds (`…Ns`) as milliseconds
@@ -129,6 +132,16 @@ function topBuckets(descriptor, count){
  * @typedef {Object} LogMemory
  * @property {import('./shared-journal.js').JournalBuffers} journal
  * @property {Record<string, Record<string, import('@bottlify/cellar').TableMemory>>} [tables]
+ * @property {Record<string, Record<string, import('@bottlify/cellar').AccountMemory>>} [accounts]
+ */
+
+/**
+ * A zone of the run's memory as a reader takes it: its bytes, or not measured;
+ * by `<layer>.<pool>`, what each pool published of it; and the pools nothing
+ * measured, which a zone's bytes do not hold.
+ *
+ * @typedef {{ bytes: number | string, pools: Record<string, number | string>,
+ *     notMeasured: string[] }} ZoneFigures
  */
 
 /**
@@ -138,6 +151,7 @@ function topBuckets(descriptor, count){
 export function createLogReader({ memory }){
     const cursor = createJournalCursor(openJournalMemory(memory.journal));
     const tables = memory.tables ?? {};
+    const accounts = memory.accounts ?? {};
     /** @type {Subscriber[]} */
     const subscribers = [];
     // A block that took over from another starts above zero; those sequences
@@ -310,6 +324,57 @@ export function createLogReader({ memory }){
         counters(layer){
             const descriptor = tables[layer]?.counters;
             return descriptor ? rowOf(descriptor) : {};
+        },
+
+        /**
+         * The run's memory by zone, read where it lies (`memory-zones.js`): an
+         * accounted zone as its account holds it now, any other as the sum of
+         * the pools the layers published of it, each pool nothing measured
+         * named in `notMeasured`. A zone nobody published is not measured.
+         *
+         * @returns {Record<string, ZoneFigures>}
+         */
+        zones(){
+            /** @type {Record<string, ZoneFigures>} */
+            const zones = {};
+            for (const [zone, [account, kind]] of Object.entries(ACCOUNTED_ZONES))
+            {
+                const placed = accounts.cpu?.[account];
+                const bytes = placed ? openAccount(placed).figures().kinds?.[kind]?.bytes
+                    : undefined;
+                zones[zone] = { bytes: typeof bytes === 'number' ? bytes : NOT_MEASURED,
+                    pools: {}, notMeasured: [] };
+            }
+            for (const [layer, named] of Object.entries(tables))
+            {
+                for (const [name, descriptor] of Object.entries(named))
+                {
+                    if (!name.startsWith(HELD))
+                    {
+                        continue;
+                    }
+                    const zone = name.slice(HELD.length);
+                    const into = zones[zone]
+                        ??= { bytes: NOT_MEASURED, pools: {}, notMeasured: [] };
+                    const table = openTable(descriptor);
+                    const [bytes, measured] = [table.row(0), table.row(1)];
+                    for (const pool of table.columns)
+                    {
+                        const key = `${layer}.${pool}`;
+                        into.pools[key] = measured[pool] === 1 ? bytes[pool] : NOT_MEASURED;
+                        if (measured[pool] !== 1)
+                        {
+                            into.notMeasured.push(key);
+                        }
+                        else if (!(zone in ACCOUNTED_ZONES))
+                        {
+                            into.bytes = (typeof into.bytes === 'number' ? into.bytes : 0)
+                                + bytes[pool];
+                        }
+                    }
+                }
+            }
+            return zones;
         },
 
         /**

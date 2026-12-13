@@ -280,6 +280,15 @@ export function createFilesystemModule(){
                 // Calls made as the system rather than the process, through no view.
                 bypass: 0,
             };
+            // What the writable layers hold of the heaps, into the run's memory once
+            // a frame: their pieces are counted by each store as it keeps them.
+            const heaps = log.metrics.held('filesystem', 'heaps', ['writable']);
+            log.metrics.onFrame(()=>{
+                if (!state.disposed)
+                {
+                    heaps.set('writable', writableHeld(state.writables.values()).heaps.writable);
+                }
+            });
             /**
              * A path resolved against the current directories, then through
              * the process's view.

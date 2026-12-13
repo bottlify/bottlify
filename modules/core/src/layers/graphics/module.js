@@ -1825,6 +1825,9 @@ export function createGraphicsModule(){
             // with every present; one on this thread is asked only where there
             // is no worker, since asking a recorded device would send the
             // question to the worker as a call.
+            // Its heaps, as `bytesHeldOf` says of them: nothing measures them yet,
+            // and a reader of the run's memory is told so.
+            log.metrics.held('graphics', 'heaps', ['engine', 'worker']);
             log.metrics.onFrame(publishFigures({
                 metrics: log.metrics,
                 intern: text=>log.intern(text),

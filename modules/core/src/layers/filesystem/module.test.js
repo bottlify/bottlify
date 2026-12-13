@@ -16,7 +16,8 @@ import { cacheSpace } from '../cache/module.js';
 import { buildIso } from './internal/iso/build.js';
 import { openIso } from './internal/iso/iso9660.js';
 import { createIsoSource } from './internal/iso/source.js';
-import { logHost } from '../log/testing.fixture.js';
+import { logHost, testRun } from '../log/testing.fixture.js';
+import { createMetrics } from '../log/internal/metrics.js';
 
 /** @param {string} text */
 const bytes = text=>Uint8Array.from([...text].map(character=>character.charCodeAt(0)));
@@ -693,8 +694,9 @@ test('a name the tree lists and its store has nothing at is left out of an expor
     /** @type {string[]} */
     const warned = [];
     const host = { requireApi: (/** @type {string} */ name)=>(name === 'log'
-        ? { warn: (/** @type {string} */ category, /** @type {string} */ message)=>
-            warned.push(`${category}: ${message}`) } : null) };
+        ? { metrics: createMetrics(testRun),
+            warn: (/** @type {string} */ category, /** @type {string} */ message)=>
+                warned.push(`${category}: ${message}`) } : null) };
     const fs = await filesystemModule.create({ pageFile: await testPageFile(),
         drives: { C: { writable } } }, host);
     for (const name of ['kept.txt', 'gone.sys'])

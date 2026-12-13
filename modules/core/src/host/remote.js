@@ -677,6 +677,12 @@ export async function createRemoteApp(wiring){
             /** @param {string} layer */
             counters: layer=>ask('counters', [layer]),
             /**
+             * The run's memory by zone - the guest's, the translation's, the
+             * heaps' - read where the run keeps it: null before the engine has
+             * published any (`docs/core/api.md`).
+             */
+            zones: ()=>ask('zones'),
+            /**
              * One published table, as the keeper read it: a snapshot of the
              * rows at the moment asked, not a view that keeps moving.
              *

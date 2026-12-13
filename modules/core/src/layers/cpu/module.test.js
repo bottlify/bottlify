@@ -8,7 +8,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { roomy } from '../cache/testing.fixture.js';
 import { CPU_COUNTERS, cpuModule } from './module.js';
-import { openTable } from '@bottlify/cellar';
+import { openAccount, openTable } from '@bottlify/cellar';
+import { createLogReader } from '../log/reader.js';
 import { testLog } from '../log/testing.fixture.js';
 import { testAccount } from './testing.fixture.js';
 
@@ -30,6 +31,29 @@ test('the cpu registers its counters with the log layer and samples them once a 
         assert.equal(openTable(table).row(0).instructions, 0);
         await cpuModule.dispose();
     });
+
+test('the cpu names the run\'s accounts where they lie, and its heaps as not measured until'
+    + ' they are', async()=>{
+    const log = await testLog();
+    const budget = testAccount();
+    await cpuModule.create({ memoryBudget: budget }, /** @type {any} */ ({
+        requireApi: (/** @type {string} */ name)=>(name === 'cache' ? roomy.api : log),
+        provide: ()=>{},
+    }));
+    const memory = log.memory();
+    assert.equal(memory.accounts?.cpu?.machine, budget.machine, 'the account itself, not a copy');
+    assert.equal(memory.accounts?.cpu?.tab, budget.tab);
+    const zones = createLogReader({ memory }).zones();
+    const machine = openAccount(budget.machine);
+    assert.equal(zones.guest.bytes, machine.figures().kinds.guest.bytes);
+    // No executor past the process's own: they hold nothing. The rest are walked
+    // only when a report is asked for.
+    assert.equal(zones.heaps.pools['cpu.executors'], 0);
+    assert.deepEqual(zones.heaps.notMeasured, ['cpu.translationState', 'cpu.translationStore']);
+    assert.deepEqual(CPU_COUNTERS.slice(-4),
+        ['gcNudging', 'gcNudges', 'gcNudgesRefused', 'executorReports']);
+    await cpuModule.dispose();
+});
 
 /** A cpu instance over a log of its own, for tests that never boot the machine. */
 async function open(){

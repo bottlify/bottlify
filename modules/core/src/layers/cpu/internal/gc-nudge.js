@@ -77,13 +77,12 @@ export function gcNudgeOf(asked, agent, memoryBytes = 0){
  * Makes and drops a buffer of `bytes` every `everyMs` until stopped, by a timer
  * and by `poke`: a thread that runs the guest for seconds without coming back
  * to its event loop, as the engine's does through a load, fires no timer, and
- * pokes from its own loop instead.
- *
+ * pokes from its own loop instead. `told` hears the counts as each one moves.
  * @param {{ everyMs: number, bytes: number }} nudge
  * @param {{ every?: (run: () => void, ms: number) => any, cancel?: (timer: any) => void,
- *     now?: () => number }} [clock]
+ *     now?: () => number }} [clock] @param {(made: number, refused: number) => void} [told]
  */
-export function startGcNudge(nudge, clock = {}){
+export function startGcNudge(nudge, clock = {}, told = ()=>{}){
     const every = clock.every ?? ((run, ms)=>setInterval(run, ms));
     const cancel = clock.cancel ?? (timer=>clearInterval(timer));
     const now = clock.now ?? (()=>performance.now());
@@ -104,6 +103,7 @@ export function startGcNudge(nudge, clock = {}){
         catch {
             refused++;
         }
+        told(made, refused);
     };
     const timer = every(make, nudge.everyMs);
     return {

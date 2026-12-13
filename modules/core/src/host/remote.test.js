@@ -812,6 +812,9 @@ test('the page reads the journal, the frames and the phases through the keeper',
     assert.ok(profile.phases.some((/** @type {any} */ phase)=>phase.name === 'turn'),
         'and the phase inside it');
     assert.deepEqual(await remote.log.counters('log'), { rejected: 0 });
+    // An engine that published no account and no pool: every zone not measured.
+    const unmeasured = { bytes: 'not measured', pools: {}, notMeasured: [] };
+    assert.deepEqual(await remote.log.zones(), { guest: unmeasured, translation: unmeasured });
     assert.equal((await remote.log.table('log', 'frames'))?.written, 1);
     assert.equal(typeof await remote.log.word(0), 'string');
     assert.deepEqual(await remote.log.threads(), []);

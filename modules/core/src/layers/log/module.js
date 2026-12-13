@@ -350,13 +350,14 @@ export function createLogModule(){
                 metrics: registry,
 
                 /**
-                 * Everything a reader elsewhere is built over: the journal's block
-                 * and every layer's tables. Made once, after every layer has
-                 * registered, and handed across a thread boundary as it is.
+                 * Everything a reader elsewhere is built over: the journal's block,
+                 * every layer's tables and the accounts they name. Made once, after
+                 * every layer has registered, and handed across a thread boundary as it is.
                  *
                  * @returns {import('./internal/reader.js').LogMemory}
                  */
-                memory: ()=>({ journal: journal.memory(), tables: registry.describe() }),
+                memory: ()=>({ journal: journal.memory(), tables: registry.describe(),
+                    accounts: registry.accounts() }),
                 /**
                  * @param {number} [since] @param {number} [limit]
                  * @returns {any}

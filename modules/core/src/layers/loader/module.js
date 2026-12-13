@@ -149,6 +149,9 @@ function bindSiteHook(entry, image, memory, register, resolveHandler, allocate, 
  * edge would point the loader at win32, inverting the graph.
  */
 
+/** What this layer publishes as numbers (`log.metrics`): the PE images it has loaded. */
+export const LOADER_COUNTERS = ['images'];
+
 /** The loader layer's module for one graph; see `defaultModules`. */
 export function createLoaderModule(){
     // What this graph's loader has loaded and bound. Every graph is given module
@@ -173,6 +176,14 @@ export function createLoaderModule(){
             // A process's own account: what the previous instance bound is not
             // what this one has.
             hookResults = { bound: [], refused: [], pending: [] };
+            // The images loaded, published as each is: a launcher's wait reads
+            // it without asking this thread.
+            const figures = host.requireApi('log').metrics.counters('loader', LOADER_COUNTERS);
+            /** @param {{ name?: string, base: number, entryPoint: number, unresolved: string[] }} record */
+            const took = record=>{
+                loaded.push(record);
+                figures.set(0, 0, loaded.length);
+            };
             /**
              * Where `mapImage` maps an image: its region made, and the guest's own
              * memory it is laid out and bound in.
@@ -260,7 +271,7 @@ export function createLoaderModule(){
                         entryPoint: image.entryPoint,
                         unresolved: image.unresolved,
                     };
-                    loaded.push(record);
+                    took(record);
                     return { ...record, unbound: image.unbound };
                 },
 
@@ -288,7 +299,7 @@ export function createLoaderModule(){
 
                     const record = { base: image.base, entryPoint: image.entryPoint,
                         unresolved: [], name };
-                    loaded.push(record);
+                    took(record);
                     return { image, record, name };
                 },
 
@@ -393,7 +404,7 @@ export function createLoaderModule(){
                     const entryAddress = module.entryPointRva === 0
                         ? 0 : base + module.entryPointRva;
                     const record = { base, entryPoint: entryAddress, unresolved: [], name };
-                    loaded.push(record);
+                    took(record);
                     let placed = !later;
                     return {
                         base,
@@ -437,7 +448,7 @@ export function createLoaderModule(){
                     const pending = `${region} (not placed)`;
                     memory.register({ name: pending, base, size,
                         kind: memory.RegionKind.RESERVED, access: memory.Access.NONE });
-                    loaded.push({ base, entryPoint, unresolved: [], name });
+                    took({ base, entryPoint, unresolved: [], name });
                     let placed = false;
                     return {
                         placed: ()=>placed,

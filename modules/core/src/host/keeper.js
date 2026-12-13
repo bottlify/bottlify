@@ -270,6 +270,8 @@ export function serveKeeper(port, options = {}){
                 };
             case 'counters':
                 return reader ? reader.counters(/** @type {string} */ (args[0])) : {};
+            case 'zones':
+                return reader ? reader.zones() : null;
             case 'table':
             {
                 const table = reader?.table(/** @type {string} */ (args[0]),

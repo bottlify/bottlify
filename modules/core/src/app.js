@@ -1354,6 +1354,13 @@ function handedDown(options){
 }
 
 /**
+ * What a process publishes of its bundle's reads (`log.metrics`, layer `app`):
+ * the distinct blocks its guest asked for, and the bytes the bundle's range
+ * requests have spanned as of the last wait on them.
+ */
+export const APP_COUNTERS = ['bundle.distinct', 'bundle.rangeBytes'];
+
+/**
  * One machine, running one image.
  *
  * `createApp` below is what a caller reaches for; this is what it builds, once
@@ -1931,6 +1938,15 @@ async function buildApp(options){
     const bundleReads = { requests: 0, blocks: 0, bytes: 0, again: 0, againBytes: 0 };
     /** By bundle and block: a layer's blocks are numbered from 0 as the bundle's are. @type {Set<string>} */
     const blocksSeen = new Set();
+    /**
+     * The same reads published as they happen (`APP_COUNTERS`), once the layers
+     * are made: a page's wait reads them without asking this thread.
+     *
+     * @type {import('@bottlify/cellar').Table | null}
+     */
+    let bundleFigures = null;
+    /** And the heaps its index takes, which no account counts. @type {any} */
+    let bundleHeld = null;
 
     // A call that is waiting -- a message loop with an empty queue -- is let go
     // once per scheduler turn to look again.
@@ -2114,6 +2130,7 @@ async function buildApp(options){
                 blocksSeen.add(seen);
             }
         }
+        bundleFigures?.set(0, 0, blocksSeen.size);
         fetching++;
         if (fetching === 1)
         {
@@ -2130,6 +2147,9 @@ async function buildApp(options){
             events.emit('bundle-fetching', { fetching: true });
         }
         return blocks.fetch(needed).finally(()=>{
+            // What the bundle's ranges have spanned, as they stand once the wait is over.
+            bundleFigures?.set(0, 1, blocks?.ranges().bytes ?? 0);
+            bundleHeld?.set('bundleIndex', blocks?.held?.().blockIndex ?? NOT_MEASURED);
             fetching--;
             if (fetching === 0)
             {
@@ -2192,6 +2212,8 @@ async function buildApp(options){
     }
 
     const journal = core.api('log');
+    bundleFigures = journal.metrics.counters('app', APP_COUNTERS);
+    bundleHeld = journal.metrics.held('app', 'heaps', ['bundleIndex']);
     // The run's processes share one event bus and one journal, so only the
     // machine that made the journal writes the bus into it, and straight into
     // the journal rather than through its own view: that view closes with the

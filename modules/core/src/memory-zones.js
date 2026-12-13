@@ -19,14 +19,17 @@
  * is a table that says nothing of what it holds. A zone of no tab's -- what a
  * device holds in the GPU's process, the page file's disk -- is reported
  * beside them, not summed.
+ *
+ * This is the report a person asks for. What a run reads while it goes - the
+ * same zones, nothing asked of the engine - is published in the run's memory
+ * (`log.metrics`: the accounts in place, every other zone's pools in `held`)
+ * and read by the log's reader (`zones`).
  */
 
-/** What a pool says when nothing can measure it. */
-export const NOT_MEASURED = 'not measured';
+import { ACCOUNTED_ZONES, NOT_MEASURED } from './layers/log/internal/metrics.js';
 
-/** The zones a layer names that are kinds of the run's accounts: the account, the kind. */
-const ACCOUNTED_ZONES = Object.freeze({ guest: ['machine', 'guest'],
-    translation: ['tab', 'translation'] });
+export { NOT_MEASURED };
+
 /** The zones of the tab no account counts. */
 const UNACCOUNTED_ZONES = Object.freeze(['heaps']);
 

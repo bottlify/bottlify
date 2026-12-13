@@ -9,7 +9,9 @@ import assert from 'node:assert/strict';
 import { createLoaderModule, loaderModule } from './module.js';
 import { bridgeModule } from '../bridge/module.js';
 import { parseHexBytes } from './internal/hooks.js';
-import { testLog } from '../log/testing.fixture.js';
+import { testLog, testRun } from '../log/testing.fixture.js';
+import { createMetrics } from '../log/internal/metrics.js';
+import { openTable } from '@bottlify/cellar';
 import { readFileSync } from 'node:fs';
 import { bindImports, mapImage } from './internal/image.js';
 import { portOver } from '../memory/pointers.fixture.js';
@@ -32,6 +34,17 @@ const GOOD_HOOK = {
 };
 
 /**
+ * A host's `requireApi` over `apis`, with a log of its own that publishes into
+ * the run's memory as the real one does.
+ *
+ * @param {Record<string, any>} apis
+ */
+const withLog = apis=>{
+    const log = { metrics: createMetrics(testRun) };
+    return (/** @type {string} */ name)=>(name === 'log' ? log : apis[name]);
+};
+
+/**
  * A stub memory layer holding just the one word a hook needs: the slot.
  *
  * @param {number} slotValue  What is at `IMAGE.base + SLOT_RVA` to start with.
@@ -46,7 +59,7 @@ function machine(slotValue){
         /** @param {number} address @param {number} value */
         writeU32: (address, value)=>cells.set(address >>> 0, value >>> 0),
     };
-    const host = /** @type {any} */ ({ requireApi: /** @param {string} name */ name=>({ memory })[name] });
+    const host = /** @type {any} */ ({ requireApi: withLog({ memory }) });
     return { memory, host };
 }
 
@@ -157,7 +170,7 @@ test('a slot rva nothing backs is refused by name rather than throwing out of bi
             writeU32: ()=>{},
         };
         const host = /** @type {any} */ ({
-            requireApi: /** @param {string} name */ name=>({ memory })[name],
+            requireApi: withLog({ memory }),
         });
         const loader = await loaderModule.create({}, host);
         const { bound, refused } = loader.bindHooks(
@@ -332,7 +345,7 @@ function siteMachine(corrupt = {}){
         scratch += size;
         return at;
     };
-    const host = /** @type {any} */ ({ requireApi: /** @param {string} name */ name=>({ memory })[name] });
+    const host = /** @type {any} */ ({ requireApi: withLog({ memory }) });
     return { memory, host, allocate, bytes, protects };
 }
 
@@ -426,7 +439,7 @@ test('a site rva nothing backs is refused by name rather than throwing out of bi
             Access: { READ_WRITE_EXECUTE: 'rwx' },
         };
         const host = /** @type {any} */ ({
-            requireApi: /** @param {string} name */ name=>({ memory })[name],
+            requireApi: withLog({ memory }),
         });
         const loader = await loaderModule.create({}, host);
         const pastImage = {
@@ -468,7 +481,7 @@ test('a site the region map does not recognise is refused rather than throwing o
             Access: { READ_WRITE_EXECUTE: 'rwx' },
         };
         const host = /** @type {any} */ ({
-            requireApi: /** @param {string} name */ name=>({ memory })[name],
+            requireApi: withLog({ memory }),
         });
         const loader = await loaderModule.create({}, host);
         const { bound, refused } = loader.bindHooks(
@@ -615,7 +628,7 @@ test('a synthesised module\'s variables are a writable region beside its read-on
             Access: { READ_WRITE_EXECUTE: 'rwx', READ_EXECUTE: 'rx', READ_WRITE: 'rw' },
         };
         const host = /** @type {any} */ ({
-            requireApi: /** @param {string} name */ name=>({ memory })[name],
+            requireApi: withLog({ memory }),
         });
         const loader = await loaderModule.create({}, host);
         const base = 0x70000000;
@@ -682,7 +695,7 @@ test('a module placed later writes the bytes it would have written at once, its 
             const log = [];
             const memory = memoryWith(log);
             const host = /** @type {any} */ ({
-                requireApi: /** @param {string} name */ name=>({ memory })[name] });
+                requireApi: withLog({ memory }) });
             const loader = await loaderModule.create({}, host);
             const placed = loader.synthesise({ name: 'MSVCRT.dll', base: 0x70000000,
                 exports: exports(), later });
@@ -733,7 +746,7 @@ test('an image is laid out and bound where it is mapped, no copy written there',
             writeBytes: (_at, bytes)=>void written.push(bytes.length),
         };
         const host = /** @type {any} */ ({
-            requireApi: (/** @type {string} */ name)=>({ memory })[name],
+            requireApi: withLog({ memory }),
         });
         const loader = await loaderModule.create({}, host);
         const resolveImport = ()=>0x7000;
@@ -756,4 +769,23 @@ test('an image is laid out and bound where it is mapped, no copy written there',
         assert.deepEqual(ram.subarray(0, bound.size), bound.bytes,
             `${how}: the guest holds the image laid out, relocated and bound`);
     }
+});
+
+test('each image loaded is published as it is, for a reader of the run\'s memory', async()=>{
+    const file = new Uint8Array(readFileSync(new URL('../../../test/fixtures/hello.exe',
+        import.meta.url)));
+    const requireApi = withLog({ memory: {
+        writer: ()=>-1,
+        Access: { READ_WRITE_EXECUTE: 7 }, RegionKind: { IMAGE: 'image' },
+        register: ()=>{},
+        port: ()=>portOver(new Uint8Array(0x400000), {}, 4, 0x1000000),
+    } });
+    const counters = requireApi('log').metrics;
+    const loader = await createLoaderModule().create({}, /** @type {any} */ ({ requireApi }));
+    const images = ()=>openTable(counters.describe().loader.counters).row(0).images;
+    assert.equal(images(), 0, 'none before the first');
+    loader.load(file, { base: 0x1000000, resolveImport: ()=>0x7000 });
+    assert.equal(images(), 1);
+    loader.load(file, { base: 0x1200000, resolveImport: ()=>0x7000 });
+    assert.equal(images(), 2, 'and one more with each');
 });

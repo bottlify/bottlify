@@ -6,6 +6,9 @@
 
 import { NoRoom, createTableMemory, openTable, tableBytes } from '@bottlify/cellar';
 
+/** What a figure says when nothing measured it: never a zero. */
+export const NOT_MEASURED = 'not measured';
+
 /**
  * The registry of what the layers publish as numbers.
  *
@@ -34,6 +37,13 @@ import { NoRoom, createTableMemory, openTable, tableBytes } from '@bottlify/cell
  * grow (`NoRoom` `'after'`), the table starts the next place, and the tables
  * after it grow that one. `dispose` gives them all back with the process; a
  * table read after it reads memory that is someone else's.
+ *
+ * Two kinds of figure are published beside the tables. A Cellar account that
+ * already lies in the run's memory (`account`) is named, not copied: a reader
+ * opens it in place. And what a layer holds outside every account, by zone and
+ * pool (`held`, `memory-zones.js`), is a table of two rows - the bytes, and
+ * whether each pool was measured - so a pool nothing measured reads so, never
+ * as nothing.
  */
 
 /**
@@ -46,9 +56,32 @@ import { NoRoom, createTableMemory, openTable, tableBytes } from '@bottlify/cell
  * @property {(sampler: () => void) => () => void} onFrame
  * @property {() => void} sample
  * @property {(layer: string, name: string, made: import('@bottlify/cellar').Table) => void} adopt
+ * @property {(layer: string, name: string, memory: import('@bottlify/cellar').AccountMemory)
+ *     => void} account
+ * @property {(layer: string, zone: string, pools: string[]) => HeldPools} held
  * @property {() => Record<string, Record<string, import('@bottlify/cellar').TableMemory>>} describe
+ * @property {() => Record<string, Record<string, import('@bottlify/cellar').AccountMemory>>}
+ *     accounts
  * @property {() => void} dispose
  */
+
+/**
+ * A layer's pools of one zone, each set where what it holds changes: bytes, or
+ * `NOT_MEASURED`, which every pool says until it is first set.
+ *
+ * @typedef {{ set: (pool: string, bytes: number | string) => void }} HeldPools
+ */
+
+/**
+ * The zones that are kinds of the run's accounts: the account, by the name the
+ * cpu layer publishes it under, and the kind. Every other zone is held outside
+ * them, each layer's pools in its `held` table.
+ */
+export const ACCOUNTED_ZONES = Object.freeze({ guest: ['machine', 'guest'],
+    translation: ['tab', 'translation'] });
+
+/** The table a layer's pools of `zone` lie in. @param {string} zone */
+export const heldTable = zone=>`held.${zone}`;
 
 /**
  * @param {{ memory: WebAssembly.Memory | SharedArrayBuffer, place: (bytes: number) => number,
@@ -64,6 +97,8 @@ export function createMetrics(run){
     }
     /** @type {Map<string, Map<string, import('@bottlify/cellar').Table>>} */
     const layers = new Map();
+    /** @type {Map<string, Map<string, import('@bottlify/cellar').AccountMemory>>} */
+    const accounts = new Map();
     /** @type {(() => void)[]} */
     const samplers = [];
     /** @type {number[]} the places the tables lie in, given back by `dispose` */
@@ -154,6 +189,37 @@ export function createMetrics(run){
             return made;
         },
 
+        account(layer, name, memory){
+            let named = accounts.get(layer);
+            if (!named)
+            {
+                named = new Map();
+                accounts.set(layer, named);
+            }
+            if (named.has(name))
+            {
+                throw new Error(`log: ${layer} already publishes an account named "${name}"`);
+            }
+            named.set(name, memory);
+        },
+
+        held(layer, zone, pools){
+            const made = table(layer, heldTable(zone), { rows: 2, columns: pools });
+            made.use(2);
+            return {
+                set(pool, bytes){
+                    const column = pools.indexOf(pool);
+                    if (column < 0)
+                    {
+                        throw new Error(`log: ${layer} published no pool "${pool}" of its ${zone}`);
+                    }
+                    const measured = typeof bytes === 'number';
+                    made.set(0, column, measured ? bytes : 0);
+                    made.set(1, column, measured ? 1 : 0);
+                },
+            };
+        },
+
         onFrame(sampler){
             samplers.push(sampler);
             return ()=>{
@@ -186,6 +252,16 @@ export function createMetrics(run){
             return out;
         },
 
+        accounts(){
+            /** @type {Record<string, Record<string, import('@bottlify/cellar').AccountMemory>>} */
+            const out = {};
+            for (const [layer, named] of accounts)
+            {
+                out[layer] = Object.fromEntries(named);
+            }
+            return out;
+        },
+
         dispose(){
             for (const at of places)
             {
@@ -195,6 +271,7 @@ export function createMetrics(run){
             last = -1;
             used = 0;
             layers.clear();
+            accounts.clear();
             samplers.length = 0;
         },
     };

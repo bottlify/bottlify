@@ -88,6 +88,13 @@ GPU's process rather than the tab unless the device is one in JavaScript, and so
 file's bytes on the disk (`outside.disk`). Its status is `over` when the machine holds past its
 limit, or the tab with what no account counts past its own.
 
+That table is a report, made when asked: the engine's thread walks every layer, and the cpu asks
+each executor's worker for its translator's figures across its link. What a run reads while it
+goes is `log.zones()` ([API](api.md)): the same zones, read where they lie - the accounts in
+place, and the heaps as the pools each layer publishes into the run's memory as they change (the
+ones only a walk can estimate - the translator's state, the store's index, another executor's -
+say `not measured` there).
+
 Storage has a budget too. When a run mounts a bundle on the origin's file system, the origin is
 kept to 80% of the quota the browser gives it (`navigator.storage.estimate()`, which each browser
 sets by its system and disk): past that, other bundles' translations and the block caches of the

@@ -95,6 +95,27 @@ test('a buffer the browser will not make is counted and does not end the run', (
     assert.equal(nudge.refused(), 2, 'a refusal waits its period as a buffer made does');
 });
 
+test('each buffer made or refused is told with the counts, where they are published', ()=>{
+    /** @type {(() => void) | null} */
+    let tick = null;
+    /** @type {[number, number][]} */
+    const told = [];
+    let bytes = 1024;
+    startGcNudge({ everyMs: 50, get bytes(){ return bytes; } }, {
+        every: run=>{
+            tick = run;
+            return 'timer';
+        },
+        cancel: ()=>{},
+        now: ()=>0,
+    }, (made, refused)=>told.push([made, refused]));
+    assert.deepEqual(told, [], 'nothing before the first');
+    /** @type {() => void} */ (/** @type {unknown} */ (tick))();
+    bytes = Number.MAX_SAFE_INTEGER;
+    /** @type {() => void} */ (/** @type {unknown} */ (tick))();
+    assert.deepEqual(told, [[1, 0], [1, 1]]);
+});
+
 test('the nudge makes a buffer at each tick until it is stopped', ()=>{
     /** @type {(() => void) | null} */
     let tick = null;

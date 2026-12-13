@@ -309,6 +309,22 @@ CPU_COUNTERS.push('cork.regions', 'cork.invalidations', 'cork.sharePpm',
     // the time it spent translating in it, the times translated code came
     // back to the host in it -- what a heavy frame is read against.
     'cork.frameSharePpm', 'cork.frameTranslateNs', 'cork.frameLeaves');
+// The buffers made to bring JavaScriptCore's collections forward (`gc-nudge.js`),
+// written as each is made or refused: `gcNudging` is 0 where none are made.
+const GC_AT = CPU_COUNTERS.length;
+CPU_COUNTERS.push('gcNudging', 'gcNudges', 'gcNudgesRefused');
+// The reports asked of the other executors' workers over their links, each a
+// round trip there: what a reader of the run's memory never needs to ask.
+const EXECUTOR_REPORTS = CPU_COUNTERS.length;
+CPU_COUNTERS.push('executorReports');
+
+/**
+ * What this layer holds of the heaps, which no account counts (`memory-zones.js`),
+ * as a reader of the run's memory finds it: the translator's state and its store's
+ * index are estimated by walking them (`diagnostics`), too dear to keep as they
+ * change, and another executor's state is in its worker, so each says not measured.
+ */
+export const CPU_HEAPS = ['translationState', 'translationStore', 'executors'];
 
 /** The cpu layer's module for one graph; see `defaultModules`. */
 
@@ -406,10 +422,13 @@ export function createCpuModule(){
              *          executorsLost: string[], executorsUnopened: string[], lostRemotes: any[],
              *          writes: { host: any, clock: ReturnType<typeof createWriteClock> } | null,
              *          learned: { store: any, opened: number } | null,
-             *          nudge: ReturnType<typeof startGcNudge> | null, store: any, engine: any }}
+             *          nudge: ReturnType<typeof startGcNudge> | null, store: any, engine: any
+             *          figures: import('@bottlify/cellar').Table | null }}
              */
             const state = {
                 host: null, thunks: null, running: false, tableWritten: false, nudge: null,
+                // Its counters in the run's memory (`CPU_COUNTERS`), once registered.
+                figures: null,
                 // The engine module once loaded: its `writeStackBounds` names a thread's stack.
                 engine: null,
                 // The guest RAM's ceiling, set with the settings below.
@@ -486,6 +505,9 @@ export function createCpuModule(){
                     return;
                 }
                 state.sinceFeed = 0;
+                // What the guest retired, published here as well as once a frame:
+                // a load presents no frame for seconds, and a reader waits on it.
+                frameCounters.set(0, 1, retiredEverywhere(state));
                 // A hot bucket is handed over at the address its last slice
                 // ended on, every time that address is a new one: a bucket
                 // ends its slices at more than one place (a loop's head, the
@@ -502,6 +524,18 @@ export function createCpuModule(){
             };
 
             const frameCounters = log.metrics.counters('cpu', CPU_COUNTERS);
+            state.figures = frameCounters;
+            // The run's accounts, named where they lie for a reader to open in place.
+            if (config?.memoryBudget)
+            {
+                log.metrics.account('cpu', 'machine', config.memoryBudget.machine);
+                log.metrics.account('cpu', 'tab', config.memoryBudget.tab);
+            }
+            const heaps = log.metrics.held('cpu', 'heaps', CPU_HEAPS);
+            /** No executor past the process's own holds nothing; one that does is in its worker. */
+            const executorsHeld = ()=>heaps.set('executors',
+                state.remotes.length === 0 ? 0 : NOT_MEASURED);
+            executorsHeld();
             // Where the guest ran, by bucket, as the sampler credits it:
             // the keeper ranks them, so a live view costs this thread nothing.
             state.samples = createSampleTable(log.metrics.table('cpu', 'samples',
@@ -708,6 +742,7 @@ export function createCpuModule(){
                     }
                     state.remotes = [...state.remotes, remote]
                         .sort((a, b)=>a.index - b.index);
+                    executorsHeld();
                     // Its worker gone without the process ending it (the tab's
                     // memory, a crash): no thread is placed on it again, the one
                     // out on it comes back with its slice's end (`lost`), and
@@ -715,6 +750,7 @@ export function createCpuModule(){
                     remote.onGone?.((/** @type {string} */ reason)=>{
                         state.remotes = state.remotes
                             .filter((/** @type {any} */ one)=>one !== remote);
+                        executorsHeld();
                         // Its block stays the process's to read the thread off.
                         state.lostRemotes.push(remote);
                         state.unopened.add(index);
@@ -989,7 +1025,13 @@ export function createCpuModule(){
                         state.host.onGrow?.(listener);
                     }
                     state.nudge?.stop();
-                    state.nudge = nudging ? startGcNudge(nudging) : null;
+                    state.nudge = nudging ? startGcNudge(nudging, undefined, (made, refused)=>{
+                        frameCounters.set(0, GC_AT + 1, made);
+                        frameCounters.set(0, GC_AT + 2, refused);
+                    }) : null;
+                    frameCounters.set(0, GC_AT, nudging ? 1 : 0);
+                    frameCounters.set(0, GC_AT + 1, 0);
+                    frameCounters.set(0, GC_AT + 2, 0);
                     if (several)
                     {
                         // What crosses to a worker is data: the translation store
@@ -2281,6 +2323,7 @@ export function createCpuModule(){
                     // answer between their slices, so a report carries the answer to
                     // the report before it, and says so of one not yet given.
                     executors: instance.remotes.map((/** @type {any} */ remote)=>{
+                        instance.figures?.add(0, EXECUTOR_REPORTS, 1);
                         remote.diagnostics().then((/** @type {any} */ value)=>{
                             instance.remoteFigures.set(remote.index, value);
                         }).catch(()=>{});
