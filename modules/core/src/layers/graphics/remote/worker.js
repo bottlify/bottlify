@@ -107,7 +107,7 @@ import { createDirect3D8 } from '../d3d8/device.js';
 import { dumpDigits, srgbHonoured } from '../d3d8/render.js';
 import { createDirect3D9 } from '../d3d9/device.js';
 import { createOpenglRoot } from '../opengl/root.js';
-import { compressedDigest, compressedDigests, imageDigests }
+import { compressedDigest, compressedDigests, imageDigests, pixelDigests }
     from '../opengl/context-textures.js';
 import { createBackend } from '../webgpu/backend.js';
 import { createFrameLatency } from '../webgpu/internal/latency.js';
@@ -1330,7 +1330,8 @@ export function serveGraphics(scope, deps){
                         .map(figures=>figures()),
                     compressed: `${compressedDigest.count}:${compressedDigest.bytes}:`
                         + compressedDigest.hash.toString(16),
-                    compressedList: compressedDigests, images: imageDigests });
+                    compressedList: compressedDigests, pixelList: pixelDigests,
+                    images: imageDigests });
                 }
                 if ('freeze' in data)
                 {

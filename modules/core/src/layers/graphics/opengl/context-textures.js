@@ -89,8 +89,36 @@ export const compressedDigest = { count: 0, bytes: 0, hash: FNV_OFFSET };
  */
 export const compressedDigests = [];
 
+/**
+ * The same for the program's bytes of every uncompressed image it hands over - an
+ * upload, a sub-image, pixels drawn - in order: `widthxheight@address:hash` of the rows
+ * read, as each side reads them.
+ * @type {string[]}
+ */
+export const pixelDigests = [];
+
 /** How many uploads the lists of digests keep. */
 const DIGESTS_KEPT = 20000;
+
+/**
+ * The program's rows of an image as read, digested into `pixelDigests`.
+ *
+ * @param {{ rowOf: (y: number) => Uint8Array }} rows @param {number} count  rows read
+ * @param {number} width @param {number} height @param {number | Uint8Array} pixels
+ */
+function digestRows(rows, count, width, height, pixels){
+    if (pixelDigests.length >= DIGESTS_KEPT)
+    {
+        return;
+    }
+    let hash = FNV_OFFSET;
+    for (let y = 0; y < count; y++)
+    {
+        hash = fnv1a(rows.rowOf(y), hash);
+    }
+    pixelDigests.push(`${width}x${height}@${typeof pixels === 'number'
+        ? (pixels >>> 0).toString(16) : '-'}:${hash.toString(16)}`);
+}
 
 /**
  * The same for the uncompressed images, one entry an upload in order --
@@ -1169,19 +1197,17 @@ export function installTextureCalls(context, kernel){
         {
             return null;
         }
+        // Reading the rows is what tells a model's recording which bytes the played side
+        // is handed; each side digests what it read.
+        const rows = imageRows(source, width, height, format, type, unpack);
+        if (!rows)
+        {
+            return 'refused';
+        }
+        digestRows(rows, height, width, height, pixels);
         if (!kernel.keepTexels)
         {
-            // A model keeps no texels: reading the rows is what tells the
-            // recording which bytes the played side is handed, and nothing is made.
-            const rows = imageRows(source, width, height, format, type, unpack);
-            if (!rows)
-            {
-                return 'refused';
-            }
-            for (let y = 0; y < height; y++)
-            {
-                rows.rowOf(y);
-            }
+            // A model keeps no texels: nothing is made.
             return null;
         }
         // Kept by the level: made where it is kept, in the run's cache.
@@ -1567,6 +1593,10 @@ export function installTextureCalls(context, kernel){
         }
         const unpack = transferState(false);
         const bytes = guestBytes(pixels, clientBytes(width, height, 1, format, type, unpack));
+        if (bytes)
+        {
+            digestRows({ rowOf: ()=>bytes }, 1, width, height, pixels);
+        }
         return bytes ? rgbaFromClient(bytes, width, height, 1, format, type, unpack) : null;
     }
 

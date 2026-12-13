@@ -1537,13 +1537,19 @@ function describe(result, context, calls, symbols){
                 + (played.compressed === graphics.compressedTextures ? ' (the same)'
                     : ' (DIFFERENT from what was handed over)'));
             say(`    uncompressed images the graphics worker read: ${played.images.length}`);
-            // The uploads whose blocks differ, the first few: level, size, where read.
-            const handed = graphics.compressedList ?? [];
-            const differ = (played.compressedList ?? []).map((one, k)=>[k, handed[k], one])
-                .filter(([, mine, theirs])=>mine !== theirs);
-            say(`    compressed uploads that differ: ${differ.length} of`
-                + ` ${handed.length}${differ.length > 0 ? `, first: ${differ.slice(0, 8)
-                    .map(([k, mine, theirs])=>`#${k} ${mine} -> ${theirs}`).join('; ')}` : ''}`);
+            // The uploads whose bytes differ, the first few: level, size, where read.
+            for (const [kind, handed, read] of [
+                ['compressed uploads', graphics.compressedList, played.compressedList],
+                ['uncompressed images', graphics.pixelList, played.pixelList]])
+            {
+                const mine = handed ?? [];
+                const differ = (read ?? []).map((one, k)=>[k, mine[k], one])
+                    .filter(([, given, taken])=>given !== taken);
+                say(`    ${kind} that differ: ${differ.length} of ${mine.length}`
+                    + (differ.length > 0 ? `, first: ${differ.slice(0, 8)
+                        .map(([k, given, taken])=>`#${k} ${given} -> ${taken}`).join('; ')}`
+                        : ''));
+            }
         }
         if (graphics.uploads)
         {

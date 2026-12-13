@@ -2340,8 +2340,9 @@ export function createHarness(canvas, how = {}){
             // The texels OpenGL was handed as the graphics worker read them, beside
             // `compressedTextures` and `imageDigests`, the recording's.
             playedTextures: played ? { compressed: played.compressed, images: played.images,
-                compressedList: played.compressedList } : null,
+                compressedList: played.compressedList, pixelList: played.pixelList } : null,
             compressedList: graphics.seam?.compressedList ?? [],
+            pixelList: graphics.seam?.pixelList ?? [],
             presenter: graphics.presenter ?? null,
             // How the textures travelled: a staged upload is a block-compressed
             // one or a render-target-ordered one on the Direct3D path, so this

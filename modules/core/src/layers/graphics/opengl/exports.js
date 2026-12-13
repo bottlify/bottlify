@@ -61,8 +61,8 @@ import { createPresentQueue, createRaster, PRESENT_INTERVAL_IMMEDIATE } from '..
 import { refreshOf } from '../../win32/user32/display.js';
 import { createOpenglRoot } from './root.js';
 import { debugEntryPoints } from './exports-debug.js';
-import { compressedDigest, compressedDigests, imageDigests, imageTimes, keptImages }
-    from './context-textures.js';
+import { compressedDigest, compressedDigests, imageDigests, imageTimes, keptImages,
+    pixelDigests } from './context-textures.js';
 import { imageBytes, unpackImage } from './texture.js';
 import { packImage } from './context-pixels.js';
 import { createCommandReader, placeCommandRing } from '../seam/shadow.js';
@@ -2686,6 +2686,7 @@ export function createOpengl(services){
             compressed: `${compressedDigest.count}:${compressedDigest.bytes}:`
                 + compressedDigest.hash.toString(16),
             compressedList: compressedDigests.slice(),
+            pixelList: pixelDigests.slice(),
             images: imageDigests.slice(),
             imageTimes: imageTimes.slice(),
             kept: keptImages.images.map(image=>({ index: image.index, width: image.width,

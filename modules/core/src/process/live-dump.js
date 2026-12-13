@@ -118,7 +118,7 @@ export function liveDumpOf(worker, control){
          * contexts were handed (`compressed`, `images`); nothing without a worker.
          *
          * @returns {Promise<{ devices: any[], compressed: string | null,
-         *     compressedList: string[], images: string[] }>}
+         *     compressedList: string[], pixelList: string[], images: string[] }>}
          */
         devices: ()=>(worker ? new Promise(resolve=>{
             /** @param {{ data: any }} event */
@@ -129,12 +129,14 @@ export function liveDumpOf(worker, control){
                     resolve({ devices: event.data.devices ?? [],
                         compressed: event.data.compressed ?? null,
                         compressedList: event.data.compressedList ?? [],
+                        pixelList: event.data.pixelList ?? [],
                         images: event.data.images ?? [] });
                 }
             };
             worker.addEventListener('message', take);
             debug({ devices: true });
-        }) : Promise.resolve({ devices: [], compressed: null, compressedList: [], images: [] })),
+        }) : Promise.resolve({ devices: [], compressed: null, compressedList: [], pixelList: [],
+            images: [] })),
         /**
          * A texture as the GPU holds it at the end of the next frame -- `t4414`
          * as a frame dump names it, its top level, in its GPU format -- for

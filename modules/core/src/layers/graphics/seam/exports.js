@@ -1015,6 +1015,7 @@ export function createGraphicsLibraries(
             // Every compressed block the program handed OpenGL, as a digest.
             compressedTextures: opengl ? opengl.diagnostics().compressed : null,
             compressedList: opengl ? opengl.diagnostics().compressedList : [],
+            pixelList: opengl ? opengl.diagnostics().pixelList : [],
             imageDigests: opengl ? opengl.diagnostics().images : [],
             keptImages: opengl ? opengl.diagnostics().kept : [],
             imageTimes: opengl ? opengl.diagnostics().imageTimes : [],
