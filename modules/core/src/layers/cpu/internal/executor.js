@@ -41,8 +41,6 @@ export async function openWorker(url, name){
             raw: worker,
             post: (/** @type {any} */ message, /** @type {any[]} */ transfer = [])=>
                 worker.postMessage(message, transfer),
-            onMessage: (/** @type {(data: any) => void} */ handler)=>worker.addEventListener(
-                'message', (/** @type {any} */ event)=>handler(event.data)),
             onLost: (/** @type {(reason: string) => void} */ handler)=>worker.addEventListener(
                 'error', (/** @type {any} */ event)=>handler(event?.message || 'the worker failed')),
             // The page's worker runs nothing more once terminated: there is no
@@ -56,7 +54,6 @@ export async function openWorker(url, name){
         raw: worker,
         post: (/** @type {any} */ message, /** @type {any[]} */ transfer = [])=>
             worker.postMessage(message, transfer),
-        onMessage: (/** @type {(data: any) => void} */ handler)=>worker.on('message', handler),
         onLost: (/** @type {(reason: string) => void} */ handler)=>{
             worker.on('error', error=>handler(error?.message ?? String(error)));
             worker.on('exit', code=>handler(`the worker exited (${code})`));
@@ -89,6 +86,9 @@ const settledOnce = ()=>{
     return { promise, settle: ()=>settle(), fail: (/** @type {Error} */ e)=>fail(e),
         done: ()=>done };
 };
+
+/** A pump of an executor's closed side that reads only why it failed (`failed`). */
+const FAILED_ONLY = Object.freeze({ only: { executor: ['failed'] } });
 
 /** How a step answers when nothing is run about it. @param {() => void} reply */
 const DIRECT = reply=>reply();
@@ -326,20 +326,6 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         built.fail(new Error(reason));
         lose(reason, true);
     });
-    worker.onMessage(data=>{
-        if (data?.type === 'failed')
-        {
-            built.fail(new Error(data.message));
-            // Lost already, its link found closed before this came: why, said too.
-            if (lost !== null && failed !== data.message && !closing)
-            {
-                account.lost(`executor ${index} failed: ${data.message}`);
-            }
-            failed ??= data.message;
-            lose(data.message, false);
-            bell.ring();
-        }
-    });
     const own = /** @type {Uint8Array} */ (host.block());
     // The two state blocks as words: an answer swaps them in place, so the
     // other executor's state is the process's for the handler and its own
@@ -524,6 +510,8 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     const isLost = ()=>{
         if (lost === null && link.closed())
         {
+            // Why, told just ahead of its close: read before it is lost, nothing else run.
+            link.pump(FAILED_ONLY);
             lose(failed ?? 'it closed its link', false);
         }
         return lost !== null;

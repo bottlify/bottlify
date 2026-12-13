@@ -36,3 +36,27 @@ export async function breakInSleep(go){
     /** @type {any} */ (Atomics).waitAsync = waitOrGo;
     await import('./executor.worker.js');
 }
+
+/**
+ * The executor worker as it is, broken as it first sleeps on its event loop - between
+ * slices, nothing asked of it: `go` runs as that wait begins.
+ *
+ * @param {() => void} go
+ */
+export async function breakAsleep(go){
+    const waitAsync = /** @type {any} */ (Atomics).waitAsync.bind(Atomics);
+    let broken = false;
+    /** @type {any} */ (Atomics).waitAsync = (/** @type {any[]} */ ...args)=>{
+        const waiting = waitAsync(...args);
+        if (!waiting.async || broken)
+        {
+            return waiting;
+        }
+        broken = true;
+        return { async: true, value: Promise.resolve().then(()=>{
+            go();
+            return waiting.value;
+        }) };
+    };
+    await import('./executor.worker.js');
+}

@@ -147,8 +147,8 @@
   },
   "core/src/layers/cpu/internal/executor.worker.js": {
    "postMessage": {
-    "count": 4,
-    "repeating": 1,
+    "count": 2,
+    "repeating": 0,
     "reason": "per translate request through a lent pool worker's port: a compiled WebAssembly.Module only a message carries; once each: failed, diagnostics, a lend's end"
    }
   },

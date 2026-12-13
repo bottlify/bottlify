@@ -768,6 +768,54 @@ test('an executor whose worker is lost before it is ready fails its start, and d
     }
 });
 
+test('an executor whose worker fails to join the run fails its start at once with why, said by'
+    + ' the worker\'s runtime', { timeout: 20000 }, async()=>{
+    // It posted why and waited on: the start waited out the attach's 30 s, past this
+    // test's timeout, which is the bound.
+    const process = createCorkHost({ ...CONFIG, engine, executors: 2 });
+    const { open, heard } = watchedWorkers();
+    await assert.rejects(createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
+        account: testAccountCalls, host: process, index: 1, engineUrl: ENGINE_URL,
+        config: { ...CONFIG, executors: 2 }, open,
+        workerUrl: new URL('./executor-unjoined.fixture.js', import.meta.url) }),
+    /executor 1: .*no memory to join/);
+    assert.deepEqual(heard, [], 'no message of its own');
+});
+
+test('an executor whose worker fails between slices is lost with why, told on its link ahead of'
+    + ' its close', { timeout: 30000 }, async()=>{
+    // Why came by a message after the link was found closed: lost first as "it closed
+    // its link", and why said again as a loss of its own.
+    const process = createCorkHost({ ...CONFIG, engine, executors: 2 });
+    const bell = createBell(testRun);
+    const { open, heard } = watchedWorkers();
+    const remote = await createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
+        account: testAccountCalls, host: process, index: 1, engineUrl: ENGINE_URL,
+        config: { ...CONFIG, executors: 2 }, open, bell,
+        workerUrl: new URL('./executor-asleep.fixture.js', import.meta.url) });
+    try
+    {
+        // It breaks as it first sleeps; this thread looks again only as its bell
+        // rings, pumping nothing of the link but what `busy` reads.
+        for (let looks = 0; looks < 6; looks++)
+        {
+            const seen = bell.rung();
+            if (remote.busy())
+            {
+                break;
+            }
+            bell.wait(seen, 10_000);
+        }
+        assert.match(String(remote.lost()), /broken asleep/);
+        await assert.rejects(remote.diagnostics(), /broken asleep/);
+        assert.deepEqual(heard, [], 'no message of its own');
+    }
+    finally
+    {
+        await remote.close();
+    }
+});
+
 for (const [how, url, said] of /** @type {[string, string, RegExp][]} */ ([
     ['goes', './executor-lost.fixture.js', /exited \(7\)/],
     // Its side of the link closed: a pump of the process's side after it ended
@@ -782,11 +830,12 @@ for (const [how, url, said] of /** @type {[string, string, RegExp][]} */ ([
     // ended, and the process waited on the bell for good with its thread.
         const process = createCorkHost({ ...CONFIG, engine, executors: 2 });
         const live = testRun.figures().identities.live;
+        const { open, heard } = watchedWorkers();
         const remote = await createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
             account: testAccountCalls,
             host: process, index: 1, engineUrl: ENGINE_URL,
             config: { ...CONFIG, executors: 2 },
-            workerUrl: new URL(url, import.meta.url) });
+            workerUrl: new URL(url, import.meta.url), open });
         /** @type {string[]} */
         const told = [];
         remote.onGone(reason=>told.push(reason));
@@ -834,6 +883,8 @@ for (const [how, url, said] of /** @type {[string, string, RegExp][]} */ ([
             assert.equal(testRun.figures().identities.live, live, 'its identity parted');
             assert.ok(testRun.figures().identities.fencedEver > 0, 'fenced as it went');
             assert.equal(testRun.figures().workers, 0, 'no worker attached any more');
+            // Why it failed came on its link, or from the worker's runtime as it went.
+            assert.deepEqual(heard, [], 'no message of its own');
         }
         finally
         {

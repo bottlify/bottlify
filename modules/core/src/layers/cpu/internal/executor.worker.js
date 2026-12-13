@@ -165,10 +165,9 @@ const calls = { look: ()=>0, interrupt: ()=>{} };
  * @param {ExecutorStart} start
  * @param {import('@bottlify/cellar').MemoryHandle & { parent: import('@bottlify/cellar').Link }}
  *     here  the run's memory as this worker joined it, and its side of the link to the process
- * @param {(message: any, transfer?: any[]) => void} send
  */
 async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbroken, store,
-    cache }, here, send)
+    cache }, here)
 {
     const link = here.parent;
     storeRelay = storeClient({ call: (method, args)=>link.call('store', method, args),
@@ -381,48 +380,42 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         // process's answers included (`lookFor`).
         bellWords.add(Bell.RUNNING, 1);
         let retired = 0;
-        try
+        // Slice after slice of the same thread while nothing else waits for
+        // an executor (`goOn`), its stop, halt or fault ending it. The event
+        // loop's turn due now and then is taken in between with the thread
+        // kept: the slice's end would cost a round trip through the process,
+        // which takes it only between its own turns -- a quarter of the
+        // executor's time where nothing else waited (7-Zip's benchmark). What
+        // throws here fails `serve`, which tells the process on the link.
+        let fedAt = chained;
+        for (;;)
         {
-            // Slice after slice of the same thread while nothing else waits for
-            // an executor (`goOn`), its stop, halt or fault ending it. The event
-            // loop's turn due now and then is taken in between with the thread
-            // kept: the slice's end would cost a round trip through the process,
-            // which takes it only between its own turns -- a quarter of the
-            // executor's time where nothing else waited (7-Zip's benchmark).
-            let fedAt = chained;
-            for (;;)
+            retired += runSlice(budget);
+            const now = performance.now();
+            const go = bellWords.load(Bell.GO_ON);
+            const end = host.halted() ? 'halted' : host.stopRequested() ? 'stopped'
+                : host.fault() !== null ? 'faulted'
+                    : go === 0 ? 'released'
+                        : go === 2 && now - chained >= HOLD_MS ? 'turned'
+                            : now - chained >= CHAIN_MS ? 'chained' : null;
+            if (end !== null)
             {
-                retired += runSlice(budget);
-                const now = performance.now();
-                const go = bellWords.load(Bell.GO_ON);
-                const end = host.halted() ? 'halted' : host.stopRequested() ? 'stopped'
-                    : host.fault() !== null ? 'faulted'
-                        : go === 0 ? 'released'
-                            : go === 2 && now - chained >= HOLD_MS ? 'turned'
-                                : now - chained >= CHAIN_MS ? 'chained' : null;
-                if (end !== null)
-                {
-                    spent.ends[end]++;
-                    retired += end === 'released' || end === 'turned' || end === 'chained'
-                        ? runOut() : 0;
-                    break;
-                }
-                if (now - yieldedAt >= YIELD_MS)
-                {
-                    await yieldTurn();
-                    yieldedAt = performance.now();
-                    spent.inChainYieldMs += yieldedAt - now;
-                }
-                if (now - fedAt >= FEED_MS)
-                {
-                    fedAt = now;
-                    host.formPending();
-                }
+                spent.ends[end]++;
+                retired += end === 'released' || end === 'turned' || end === 'chained'
+                    ? runOut() : 0;
+                break;
             }
-        }
-        catch (e){
-            send({ type: 'failed', message: String(/** @type {any} */ (e)?.stack ?? e) });
-            throw e;
+            if (now - yieldedAt >= YIELD_MS)
+            {
+                await yieldTurn();
+                yieldedAt = performance.now();
+                spent.inChainYieldMs += yieldedAt - now;
+            }
+            if (now - fedAt >= FEED_MS)
+            {
+                fedAt = now;
+                host.formPending();
+            }
         }
         spent.slicesMs += performance.now() - chained;
         const fault = host.fault();
@@ -446,22 +439,24 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     }
 }
 
-/**
- * @param {(handler: (data: any) => void) => void} listen
- * @param {(message: any, transfer?: any[]) => void} send
- */
-function bind(listen, send){
+/** @param {(handler: (data: any) => void) => void} listen */
+function bind(listen){
     // Before its own listener: the process's attach is the first message (Cellar's `joined`).
     joined({ handlers,
         calls: { spinMs: ()=>calls.look(), afterSend: ()=>calls.interrupt() } }).then(
-        here=>serve(here.extra, here, send).catch(e=>{
-            send({ type: 'failed', message: errorText(e) });
-            // Said on the link too, ahead of its close: the process reads why
-            // as it finds the link closed, before the message comes.
+        here=>serve(here.extra, here).catch(e=>{
+            // Said on the link ahead of its close: the process reads why as it
+            // finds the link closed.
             tellOpen(here.parent, 'executor', 'failed', [errorText(e)]);
             here.parent.close();
         }),
-        e=>send({ type: 'failed', message: errorText(e) }));
+        e=>{
+            // No link to say it on: thrown where the worker's runtime reports it, an
+            // `error` its attach ends on.
+            queueMicrotask(()=>{
+                throw e;
+            });
+        });
     listen(data=>{
         if (data?.type === 'translator')
         {
@@ -499,14 +494,13 @@ if (typeof self !== 'undefined' && typeof (/** @type {any} */ (self)).postMessag
     const scope = /** @type {any} */ (self);
     bind(handler=>{
         scope.onmessage = (/** @type {{ data: any }} */ event)=>handler(event.data);
-    }, (message, transfer = [])=>scope.postMessage(message, transfer));
+    });
 }
 else
 {
     const { parentPort, isMainThread } = await import('node:worker_threads');
     if (!isMainThread && parentPort)
     {
-        bind(handler=>parentPort.on('message', handler),
-            (message, transfer = [])=>parentPort.postMessage(message, transfer));
+        bind(handler=>parentPort.on('message', handler));
     }
 }
