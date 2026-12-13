@@ -285,8 +285,8 @@ test('seeded lends, writes, reads and calls answer as a walk over every lend and
     const size = 16 * 4096;
     let seed = 0x1234567;
     const next = (/** @type {number} */ below)=>{
-        seed = seed * 1103515245 + 12345 >>> 0;
-        return seed % below;
+        seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+        return (seed >>> 8) % below;
     };
     for (let round = 0; round < 40; round++)
     {
@@ -321,9 +321,11 @@ test('seeded lends, writes, reads and calls answer as a walk over every lend and
             const kind = next(11);
             if (kind < 4)
             {
-                const lend = lender.lend(address, length);
+                // A call's lends are told as it is played; those made ahead between calls
+                // (the wire's LENT records), with no call's lends out.
+                const taken = kind === 0 || told.some(one=>one.taken);
+                const lend = lender.lend(address, length, 'other', !taken);
                 assert.ok(lend >= 0);
-                const taken = kind === 0;
                 told.push({ lend, address, bytes: ram.slice(address - base, address - base
                     + length), begun: false, taken });
                 if (taken)
@@ -400,4 +402,120 @@ test('seeded lends, writes, reads and calls answer as a walk over every lend and
             }
         }
     }
+});
+
+test('seeded lends a call is given read as lent while the program frees frames under them and'
+    + ' is given its ranges in other frames: each byte from the newest lend, else where it lies'
+    + ' now',
+async()=>{
+    // RAM of four 64 KiB frames, the table past them; guest frames 0-3 placed by it.
+    const FRAMES = 4;
+    let seed = 0x5eed1;
+    const next = (/** @type {number} */ below)=>{
+        seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+        return (seed >>> 8) % below;
+    };
+    for (let round = 0; round < 30; round++)
+    {
+        const { run, ram, lending, frames, placed, borrowing } = await lendingOver(
+            FRAMES * 0x10000 + 0x40000, FRAMES * 0x10000);
+        const table = new Int32Array(ram.buffer, ram.byteOffset + FRAMES * 0x10000, 0x10000);
+        const lender = createLender({ lending, identity: run.identity, ramAt: ram.byteOffset,
+            ramBytes: ram.length, frames, lost: detail=>assert.fail(detail) });
+        const memory = createInPlace({ borrower: createBorrower(lending, placed, borrowing),
+            forward: ()=>{} });
+        // The frames' bytes, not the table's.
+        ram.subarray(0, FRAMES * 0x10000).forEach((_, at)=>void (ram[at] = next(256)));
+        /** Where guest frame `frame` lies. @param {number} frame */
+        const frameAt = frame=>frame + table[frame] / 0x10000;
+        /** @param {number} address */
+        const ramAt = address=>frameAt(address >>> 16) * 0x10000 + (address & 0xffff);
+        /** @type {{ lend: number, address: number, bytes: Uint8Array, taken: boolean }[]} */
+        let told = [];
+        const byteAt = (/** @type {number} */ address)=>{
+            for (let index = told.length - 1; index >= 0; index--)
+            {
+                const one = told[index];
+                if (address >= one.address && address < one.address + one.bytes.length)
+                {
+                    return one.bytes[address - one.address];
+                }
+            }
+            return ram[ramAt(address)];
+        };
+        /** No read of a call under way: a claim then waits for none (one thread here). */
+        let between = true;
+        for (let step = 0; step < 300; step++)
+        {
+            const frame = next(FRAMES);
+            const address = frame * 0x10000 + next(0x10000 - 0x2000);
+            const length = 1 + next(next(2) ? 64 : 0x1800);
+            const kind = next(10);
+            if (kind < 3)
+            {
+                const lend = lender.lend(address, length);
+                assert.ok(lend >= 0);
+                told.push({ lend, address, taken: true, bytes: Uint8Array.from({ length },
+                    (_, at)=>ram[ramAt(address + at)]) });
+                memory.take(lend, address, length);
+            }
+            else if (kind < 5 && between)
+            {
+                // The program frees two frames, their lends claimed, and is given each
+                // range in the other's frame, which it writes.
+                const other = (frame + 1 + next(FRAMES - 1)) % FRAMES;
+                lender.claim(frame * 0x10000, 0x10000);
+                lender.claim(other * 0x10000, 0x10000);
+                const a = frameAt(frame);
+                const b = frameAt(other);
+                table[frame] = (b - frame) * 0x10000;
+                table[other] = (a - other) * 0x10000;
+                ram.fill(next(256), b * 0x10000, b * 0x10000 + 0x10000);
+                ram.fill(next(256), a * 0x10000 + next(0x8000), a * 0x10000 + 0x10000);
+            }
+            else if (kind < 8)
+            {
+                between = false;
+                const want = Uint8Array.from({ length }, (_, at)=>byteAt(address + at));
+                const got = memory.readBytes(address, length);
+                assert.deepEqual(got, want, `round ${round} step ${step}`);
+            }
+            else if (kind < 10)
+            {
+                memory.unlend();
+                between = true;
+                told = [];
+            }
+        }
+    }
+});
+
+test('a lend claimed and its frame given another place before the call is played is read as it'
+    + ' was lent, and the frame\'s new owner reads its own bytes', async()=>{
+    // RAM of three 64 KiB frames, the table past them: guest frame 1 lies in frame 1.
+    const { run, ram, lending, frames, placed, borrowing } = await lendingOver(0x30000 + 0x40000,
+        0x30000);
+    const table = new Int32Array(ram.buffer, ram.byteOffset + 0x30000, 0x10000);
+    const lender = createLender({ lending, identity: run.identity, ramAt: ram.byteOffset,
+        ramBytes: ram.length, frames, lost: detail=>assert.fail(detail) });
+    const memory = createInPlace({ borrower: createBorrower(lending, placed, borrowing),
+        forward: ()=>{} });
+    ram.fill(0xaa, 0x10000, 0x20000);
+    const lend = lender.lend(0x10100, 0x200);
+    // The program frees the block (its frame claimed and given back) and is given guest
+    // frame 1 again in what was frame 2, which it fills; frame 1 now lies under guest
+    // frame 2, which it fills too. The call that read the block is played after.
+    assert.equal(lender.claim(0x10000, 0x10000), true);
+    table[1] = 0x10000;
+    table[2] = -0x10000;
+    ram.fill(0xbb, 0x20000, 0x30000);
+    ram.fill(0xcc, 0x10000, 0x20000);
+    memory.take(lend, 0x10100, 0x200);
+    assert.deepEqual([...new Set(memory.readBytes(0x10100, 0x200))], [0xaa],
+        'the block as it was lent');
+    assert.deepEqual([...new Set(memory.readBytes(0x20100, 0x200))], [0xcc],
+        'guest frame 2 now lies where the block was lent: its own bytes, not the lend\'s');
+    assert.deepEqual([...new Set(memory.readBytes(0x10300, 0x100))], [0xbb],
+        'guest frame 1 past the lend: where it lies now');
+    memory.unlend();
 });

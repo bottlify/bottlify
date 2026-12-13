@@ -33,14 +33,23 @@ export const STASH_BYTES = 16 << 20;
 /** The longest lend Cellar takes. */
 const LEND_MOST = 0x7fffffff;
 
-/** A lend's options, made once: a claim's copy in pieces where no one room holds it. */
-const IN_PIECES = Object.freeze({ pieces: true });
+/**
+ * A call's lend's options, made once: a claim's copy in one room of the stash, never in
+ * pieces. The played side reads a call's lends by their number (`in-place.js`), and
+ * Cellar's borrower reads one in pieces by its number only whole, ending it (`borrow`); a
+ * claim whose copy finds no one room sends the batch and waits for the read, which the
+ * call it goes with makes or gives back.
+ */
+const WHOLE = Object.freeze({});
 
 /**
  * A lend made ahead of the call that reads it may never be read, so its claim must not
  * wait for a read: the room for its copy is taken at the lend (Cellar's `room`).
  */
 const AHEAD = Object.freeze({ pieces: true, room: true });
+
+/** A lend made ahead with no room to hold: its claim's copy in pieces where it must be. */
+const AHEAD_ROOMLESS = Object.freeze({ pieces: true });
 
 /** A claim that may not wait: inside an open record a lend not sent is never read. */
 const NO_WAIT = Object.freeze({ wait: false });
@@ -310,12 +319,12 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
                 refusals.unplaced++;
                 return -1;
             }
-            let lend = lender.lend(ramAt + at, length, ahead ? AHEAD : IN_PIECES);
+            let lend = lender.lend(ramAt + at, length, ahead ? AHEAD : WHOLE);
             if (lend < 0 && ahead && lender.figures().outstanding < LEND_SLOTS)
             {
                 // The stash holds no room for it: lent without, as a call's own lend.
                 refusals.aheadRoomless++;
-                lend = lender.lend(ramAt + at, length, IN_PIECES);
+                lend = lender.lend(ramAt + at, length, AHEAD_ROOMLESS);
             }
             if (lend < 0)
             {
@@ -375,6 +384,8 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
  *     lending's memory - where the lender found them
  * @property {(address: number, length: number) => number} placed  where a span of guest
  *     memory lies whole in the lending's memory, or -1
+ * @property {() => Uint8Array} memory  the lending's memory whole, its places as offsets: the
+ *     RAM and the stash a lend's bytes lie in
  * @property {() => void} close  the side ended and the lending given back to the run
  */
 
@@ -397,9 +408,16 @@ export function createLender({ lending, identity, ramAt = 0, ramBytes = 0, base 
  */
 export function createBorrower(lending, placed, run){
     const lends = openBorrower(lending, { base: 0 }, { identity: run.identity });
+    /** @type {Uint8Array} */
+    let whole = new Uint8Array(0);
     return {
         lends,
         placed,
+        memory: ()=>{
+            const memory = lending.memory;
+            const buffer = memory instanceof WebAssembly.Memory ? memory.buffer : memory;
+            return whole.buffer === buffer ? whole : (whole = new Uint8Array(buffer));
+        },
         close(){
             lends.close();
             // The lender closed first (its rings closed after it), so nothing writes here.

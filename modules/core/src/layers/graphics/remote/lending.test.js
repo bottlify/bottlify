@@ -275,7 +275,8 @@ test('a lend refused is counted by why: not in the memory',
             [1, 0, 0, 0]);
     });
 
-test('a lend no one room of the stash holds takes its pieces, and is read whole', async()=>{
+test('a lend made ahead that no one room of the stash holds takes its room in pieces, and is'
+    + ' read whole', async()=>{
     const { ram, lender, read } = await pair(24 << 20);
     // The stash filled by the copies of 16 claimed lends of 1 MiB, every other one
     // read: 8 MiB free, in rooms of 1 MiB.
@@ -297,8 +298,8 @@ test('a lend no one room of the stash holds takes its pieces, and is read whole'
     {
         ram[(16 << 20) + at] = at % 251;
     }
-    const lend = lender.lend(16 << 20, 3 << 20);
-    assert.ok(lend >= 0, 'lent in pieces');
+    const lend = lender.lend(16 << 20, 3 << 20, 'other', true);
+    assert.ok(lend >= 0, 'lent, its room in pieces');
     lender.claim(16 << 20, 1);
     ram.fill(0, 16 << 20, 19 << 20);
     const bytes = read(lend, 16 << 20);
