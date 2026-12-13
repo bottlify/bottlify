@@ -4413,3 +4413,29 @@ test('an open file the volume has no size for is said as a loss, not taken as em
     assert.ok(said.every(({ detail, severity })=>severity === 'loss'
         && detail.includes('C:\\GAME\\SIZE.DAT')), JSON.stringify(said));
 });
+
+test('ReadFile whose volume fails at once - a volume across a link that could not answer - fails'
+    + ' the call and says the loss, as one that fails once parked does; a buffer the program'
+    + ' cannot be written raises as it is', ()=>{
+    /** @type {any[][]} */
+    const said = [];
+    const { files, fns, memory, open } = setup({ divergence: (/** @type {any[]} */ ...seen)=>
+        said.push(seen) });
+    const file = open('C:\\data.bin', CREATE_ALWAYS);
+    memory.putString(BUFFER, 'abcd');
+    assert.equal(fns.WriteFile.handler([file, BUFFER, 4, OUT_COUNT, 0]), 1);
+    fns.SetFilePointer.handler([file, 0, 0, 0]);
+    const read = files.read;
+    files.read = ()=>{
+        throw new RangeError('link: a record of 2224143 bytes, longer than the 1048576 the other'
+            + ' side gathers one in');
+    };
+    assert.equal(fns.ReadFile.handler([file, BUFFER, 4, OUT_COUNT, 0]), 0, 'the call failed');
+    assert.equal(said.length, 1);
+    assert.equal(said[0][0], 'ReadFile');
+    assert.match(said[0][1], /4 bytes of C:\\data\.bin at 0 not read: link: a record of/);
+    assert.equal(said[0][2], 'loss');
+    files.read = read;
+    // Past the program's memory: what writing there throws is the program's fault.
+    assert.throws(()=>fns.ReadFile.handler([file, memory.bytes.length - 2, 4, OUT_COUNT, 0]));
+});

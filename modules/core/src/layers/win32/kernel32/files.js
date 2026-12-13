@@ -5689,19 +5689,14 @@ export function createFileFunctions(host){
                         count === 0 && (length >>> 0) !== 0) : 1;
                 };
 
-                const reading = files.readInto(file.node, at, length >>> 0,
-                    (piece, offset)=>guest.setBytes(wholeAddress(buffer) + offset, piece));
-                // A volume backed by a bundle answers with a promise when the
-                // bytes are not here yet. The guest cannot wait, so the bridge
-                // parks it -- the same way it does for any call that has no
-                // answer at the moment it is asked.
-                if (typeof (/** @type {any} */ (reading))?.then !== 'function')
-                {
-                    return deliver(/** @type {any} */ (reading));
-                }
                 const owner = host.currentThread?.() ?? null;
-                return /** @type {any} */ (reading).then(deliver, (/** @type {any} */ e)=>{
-                    // The program gets no bytes and goes on: a loss, said.
+                /**
+                 * A read that failed, at once or once parked - a volume across a link that
+                 * could not answer: the program gets no bytes and goes on, a loss said.
+                 *
+                 * @param {any} e
+                 */
+                const unread = e=>{
                     host.divergence?.('ReadFile', `${length >>> 0} bytes of ${file.path} at ${at}`
                         + ` not read: ${e?.message ?? e}`, 'loss');
                     // A read that fails once the thread is parked answers FALSE
@@ -5711,7 +5706,34 @@ export function createFileFunctions(host){
                     // no completion is posted either, because none was accepted.
                     host.setLastErrorFor?.(owner, ERROR_IO_DEVICE);
                     return 0;
-                });
+                };
+                // What a write into the program's buffer throws is the program's, raised as it is.
+                let intoGuest = false;
+                let reading;
+                try
+                {
+                    reading = files.readInto(file.node, at, length >>> 0, (piece, offset)=>{
+                        intoGuest = true;
+                        guest.setBytes(wholeAddress(buffer) + offset, piece);
+                        intoGuest = false;
+                    });
+                }
+                catch (e){
+                    if (intoGuest)
+                    {
+                        throw e;
+                    }
+                    return unread(e);
+                }
+                // A volume backed by a bundle answers with a promise when the
+                // bytes are not here yet. The guest cannot wait, so the bridge
+                // parks it -- the same way it does for any call that has no
+                // answer at the moment it is asked.
+                if (typeof (/** @type {any} */ (reading))?.then !== 'function')
+                {
+                    return deliver(/** @type {any} */ (reading));
+                }
+                return /** @type {any} */ (reading).then(deliver, unread);
             },
         },
 
