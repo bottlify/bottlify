@@ -1029,6 +1029,18 @@ export function createBackend(options){
             profiler.count('buffersReleased');
         },
 
+        /**
+         * A surface its owner is done with - a texture the program deleted: its
+         * GPU memory goes back once the frames recorded so far, which may still
+         * read it, are submitted, as a released dynamic buffer's does.
+         *
+         * @param {import('./contract.js').Surface} surface
+         */
+        releaseSurface(surface){
+            dying.push({ gpu: surface.texture, at: frameCounts.presents });
+            profiler.count('surfacesReleased');
+        },
+
         /** @param {any} descriptor */
         createBindGroupLayout(descriptor){
             return device.createBindGroupLayout(descriptor);

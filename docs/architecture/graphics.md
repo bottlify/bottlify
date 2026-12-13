@@ -288,7 +288,11 @@ flowchart TB
   present that finds it bound nowhere; when the program lets go of the device itself, no present
   comes, so whatever its renderer still holds (back buffers, depth, the last frame's releases,
   its rings) goes back then, once what it queued is submitted. A program that makes a device for
-  each scene and drops it holds one device's memory, not one per scene.
+  each scene and drops it holds one device's memory, not one per scene. An OpenGL texture the
+  program deletes, once nothing refers to it (a framebuffer, a view, another context of its share
+  group), gives its GPU copy back once the frames that drew with it are submitted (`gpu.js`
+  `textureGone`). `gpu-allocation.test.js` counts each API's textures on the device, by format
+  and size, on both threads that draw.
 - **Dynamic buffers.** A program may write a dynamic buffer through the pointer a lock gave it,
   after the `Unlock`, and draw from it with no lock between, so a draw sends what changed in the
   range it reads since the buffer was last sent. Only the part of the range on pages written

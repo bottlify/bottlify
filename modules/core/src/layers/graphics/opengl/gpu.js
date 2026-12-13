@@ -6171,6 +6171,21 @@ export function createGpuRenderer(services){
         },
         uploadGiven,
 
+        /**
+         * A texture deleted and referred to by nothing (`kernel.textureGone`): its
+         * GPU copy goes back once the frames that drew with it are submitted.
+         *
+         * @param {import('./objects.js').TextureObject} texture
+         */
+        textureGone(texture){
+            const copy = textures.get(texture);
+            if (copy)
+            {
+                textures.delete(texture);
+                backend.releaseSurface(copy.gpu);
+            }
+        },
+
         clear,
         blit,
         generateMipmap,

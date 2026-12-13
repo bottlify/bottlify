@@ -283,6 +283,19 @@ const environmentBase = sized=>(sized.base === GL.RED || sized.base === TEX.RG
 const rgbaCache = new WeakMap();
 
 /**
+ * Whether a deleted texture is still referred to in its share group: attached to
+ * a framebuffer, which keeps it (3.0 section 4.4.2), or a view's root (4.3 section
+ * 8.18).
+ *
+ * @param {import('./objects.js').ShareGroup} group
+ * @param {import('./objects.js').TextureObject} texture
+ */
+const referredTo = (group, texture)=>[...group.framebuffers.values()].some(fbo=>fbo
+    && [...fbo.attachments.values()].some(attachment=>attachment.kind === 'texture'
+        && attachment.texture === texture))
+    || [...group.textures.objects.values()].some(other=>other?.view?.root === texture);
+
+/**
  * `level`'s RGBA kept: in `held`, the level's from now on.
  *
  * @param {object} level @param {import('../../cache/scratch.js').Held} held
@@ -4474,6 +4487,12 @@ export function installTextureCalls(context, kernel){
                 }
                 // And detaches it from the framebuffers bound.
                 kernel.side.textureDeleted?.(texture);
+                // Referred to by nothing now - no other context may bind it - its copy on
+                // the device goes, rather than when the collector finds it.
+                if (group.contexts <= 1 && !referredTo(group, texture))
+                {
+                    kernel.textureGone?.(texture);
+                }
             }
         },
 

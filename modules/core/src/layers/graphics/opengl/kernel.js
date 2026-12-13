@@ -69,6 +69,10 @@
  *           glCopyImageSubData on the device: true when the device copies the
  *           box itself (both images live there in one format), false when the
  *           copy is to be made from this side's bytes and uploaded.
+ * @property {((texture: import('./objects.js').TextureObject) => void) | null} [textureGone]
+ *           A deleted texture nothing refers to any more: its copy on the device
+ *           goes back (`gpu.js` textureGone). Null in a build that draws on the
+ *           processor.
  * @property {((level: import('./objects.js').TextureLevel) => boolean) | null} [deviceHolds]
  *           Whether a level's content lives on the device alone (its bytes here
  *           let go once uploaded, or written there): a read-back from this

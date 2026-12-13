@@ -651,6 +651,7 @@ export function createGlContext(options = {}){
             ? (from, into, size)=>attached && gpu.copyImage(context, from, into, size)
             : null,
         deviceHolds: gpu?.deviceHolds ? level=>gpu.deviceHolds(level) : null,
+        textureGone: gpu?.textureGone ? texture=>gpu.textureGone(texture) : null,
         levelsGiven: gpu?.levelsGiven
             ? (texture, alive)=>{
                 if (attached)
