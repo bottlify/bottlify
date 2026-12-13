@@ -24,6 +24,9 @@
  *                                    and waited on while a frame is in flight
  *   frames(mode)                     that thread could not take a picture: 'pixels' from
  *                                    here on
+ *   memory(id, memory, number)       root `id`'s guest memory grew: the longer view, a
+ *                                    range of the run's memory, the `number`th, which the
+ *                                    batches sent after its mark wait for (`KIND.MARK`)
  * and to it, at `display`:
  *   frame(frameIndex, source, at, bytesPerRow, width, height, dropped, serial, sentAt,
  *     waitedMs, backCount, backMs, backMaxMs, backEarly)
@@ -64,9 +67,7 @@
  *                                    absent, Direct3D's three, 0 no bound); `cache` the
  *                                    run's, which an OpenGL, Direct3D 8 or 9 root keeps
  *                                    the texels it holds past a call in
- *   { type: 'memory', root, memory, number }  root `root`'s guest memory grew: the
- *                                    longer view, the `number`th, which the batches
- *                                    sent after its mark wait for (`KIND.MARK`)
+ *   { type: 'memory', root, memory, number }  on a client's port, as `memory` on the link
  *   { type: 'backend', cache }       the backend's own names in the run's cache, from
  *                                    the run's thread, once (`lendBackend` in
  *                                    connect.js): `{ shared, channel, prefix }`,
@@ -1164,6 +1165,13 @@ export function serveGraphics(scope, deps){
         frames: mode=>{
             frames = mode;
         },
+        /**
+         * Root `root`'s guest memory grew: the longer view, a range of the run's memory, the
+         * `number`th, which the batches sent after its mark wait for (`KIND.MARK`).
+         *
+         * @param {number} id @param {Uint8Array} memory @param {number} number
+         */
+        memory: (id, memory, number)=>toRoot({ root: id, memory, number }, ownRoots),
     };
     if (deps.handlers)
     {
@@ -1225,9 +1233,6 @@ export function serveGraphics(scope, deps){
                     backendCache?.close();
                     backendCache = channelSpace(data.cache, data.cache);
                 }
-                break;
-            case 'memory':
-                toRoot(data, ownRoots);
                 break;
             case 'debug':
                 if ('dumpFrames' in data)

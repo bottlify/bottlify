@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deviceRooms, roomy } from '../../cache/testing.fixture.js';
 
@@ -49,6 +49,28 @@ const rootLending = ()=>createLendingMemory({ memory: lent.run.memory,
     at: lent.run.place(lendingBytes({ slots: 256, stash: 1 << 20 })), slots: 256,
     stash: 1 << 20 });
 
+/**
+ * Every link `linked` made and every root `rootOn` made: closed when the file's tests end,
+ * whatever a test that failed left open, as a link's serve and a ring's wait keep the
+ * process alive.
+ *
+ * @type {Set<{ close: () => void }>}
+ */
+const open = new Set();
+after(()=>open.forEach(one=>{
+    try
+    {
+        one.close();
+    }
+    catch (e){
+        // A root whose thread a test said gone is its repair's, not its own, to close.
+        if (/** @type {any} */ (e)?.name !== 'Fenced')
+        {
+            throw e;
+        }
+    }
+}));
+
 /** The link's shape here: small, as a test's frames are. */
 const LINK_SHAPE = { capacity: 64 << 10, stash: 4 << 10 };
 
@@ -89,6 +111,7 @@ const linked = ()=>{
     };
     const shows = openLink(ends.a, { display });
     shows.serve().catch(()=>{});
+    open.add(shows);
     /** @type {Record<string, any>} */
     const handlers = {};
     const parent = openLink(ends.b, handlers, GRAPHICS_LINK);
@@ -127,10 +150,12 @@ function rootOn(send, data){
     const lending = data.lending ?? { lending: rootLending(), frames: -1 };
     const memory = data.memory ?? runBytes;
     send({ ...data, type: 'root', id, rings, memory, lending });
-    return Object.assign(createSender({ rings, framesAhead: 100,
+    const sender = Object.assign(createSender({ rings, framesAhead: 100,
         lending: { lending: lending.lending, identity: lent.run.identity,
             ramAt: data.lending ? memory.byteOffset : 0, ramBytes: memory.length,
             frames: lending.frames } }), { id });
+    open.add(sender);
+    return sender;
 }
 
 /**
@@ -1162,8 +1187,8 @@ test('roots opened and closed every way leave nothing open: every ring closed, b
     client.port1.close();
 });
 
-test('a batch sent after the guest\'s memory grew waits for the longer view, sent by message,'
-    + ' and is played once it has come', async()=>{
+test('a batch sent after the guest\'s memory grew waits for the longer view, told on the run\'s'
+    + ' link, and is played once it has come', async()=>{
     const { scope, told, linking } = await openedWorker();
     const memory = new Uint8Array(new SharedArrayBuffer(1 << 16));
     const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {}, memory });
@@ -1178,13 +1203,15 @@ test('a batch sent after the guest\'s memory grew waits for the longer view, sen
         const held = on.frame();
         await settle();
         assert.equal(frames(), 1, 'the frame after the mark waits');
-        const grown = new Uint8Array(new SharedArrayBuffer(1 << 17));
-        scope.onmessage({ data: { type: 'memory', root: sender.id, memory: grown, number: 1 } });
+        // A view of the run's memory, which a lending root's RAM lies in.
+        const grown = new Uint8Array(lent.run.memory.buffer, 0, 1 << 17);
+        linking.shows.tell('graphics', 'memory', [sender.id, grown, 1]);
         await held;
         await settle();
         assert.equal(frames(), 2, 'and is played once the view has come');
         // A view that came before its mark lets the mark pass at once.
-        scope.onmessage({ data: { type: 'memory', root: sender.id, memory: grown, number: 2 } });
+        linking.shows.tell('graphics', 'memory', [sender.id, grown, 2]);
+        await settle();
         sender.grew(2);
         await on.frame();
         await settle();
@@ -1205,11 +1232,11 @@ test('a view of the grown memory sent before its root is ready is given to the r
         const memory = new Uint8Array(new SharedArrayBuffer(1 << 16));
         const sender = rootOn(data=>scope.onmessage({ data }), { api: 'd3d9', options: {},
             memory });
-        const grown = new Uint8Array(new SharedArrayBuffer(1 << 17));
-        scope.onmessage({ data: { type: 'memory', root: sender.id, memory: grown, number: 1 } });
-        sender.grew(1);
         try
         {
+            linking.shows.tell('graphics', 'memory',
+                [sender.id, new Uint8Array(lent.run.memory.buffer, 0, 1 << 17), 1]);
+            sender.grew(1);
             const on = deviceOn(sender);
             await on.frame();
             await settle();
@@ -1240,8 +1267,8 @@ test('a texture made while the guest memory grows is played whole, its memory wi
                 const address = next;
                 next += Math.ceil(bytes / 0x1000) * 0x1000;
                 grown++;
-                scope.onmessage({ data: { type: 'memory', root: sender.id,
-                    memory: new Uint8Array(new SharedArrayBuffer(next)), number: grown } });
+                linking.shows.tell('graphics', 'memory',
+                    [sender.id, new Uint8Array(lent.run.memory.buffer, 0, next), grown]);
                 sender.grew(grown);
                 return address;
             } });

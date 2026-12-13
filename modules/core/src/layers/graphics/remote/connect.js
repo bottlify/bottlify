@@ -839,8 +839,17 @@ export function connectGraphicsWorker(options){
                     if (now !== null && !sender.closed())
                     {
                         grown++;
-                        worker.postMessage({ type: 'memory', root: id, memory: now,
-                            number: grown });
+                        // A view of the run's memory, which a lending root's RAM lies in:
+                        // on the link it crosses as its range.
+                        if (link)
+                        {
+                            link.link.tell('graphics', 'memory', [id, now, grown]);
+                        }
+                        else
+                        {
+                            worker.postMessage({ type: 'memory', root: id, memory: now,
+                                number: grown });
+                        }
                         sender.grew(grown);
                     }
                 });

@@ -272,6 +272,8 @@ function linkedWorker(){
     const worker = openLink(ends.b, { graphics: {
         showing: (/** @type {number} */ at)=>said.push(['showing', at]),
         frames: (/** @type {string} */ mode)=>said.push(['frames', mode]),
+        memory: (/** @type {number} */ root, /** @type {Uint8Array} */ memory,
+            /** @type {number} */ number)=>said.push(['memory', root, memory, number]),
     } }, GRAPHICS_LINK);
     return { link: { link: openLink(ends.a, handlers), handlers }, worker, said };
 }
@@ -360,6 +362,35 @@ test('on the run\'s link the worker\'s GPU lost, a frame refused and one unshown
         end.dispose();
         linked.worker.close();
     }
+});
+
+test('on the run\'s link a lending root is told of the guest\'s memory grown as a range of the'
+    + ' run\'s memory, and nothing is posted', t=>{
+    const worker = fakeWorker();
+    const linked = linkedWorker();
+    /** @type {(() => void)[]} */
+    const growth = [];
+    // The RAM as the memory layer hands it after a growth: a view of the memory as it is now.
+    const ram = ()=>new Uint8Array(testRun.run.memory.buffer, testRun.ram.byteOffset,
+        testRun.ram.length);
+    const end = connectIn({ worker, link: linked.link, sharedMemory: ram,
+        memoryGrown: listener=>growth.push(listener) });
+    t.after(()=>{
+        end.dispose();
+        linked.worker.close();
+    });
+    end.root('d3d9', ()=>({}), { vertexShaderVersion: { major: 2, minor: 0 },
+        guest: programMemory(), gamma: { applies: ()=>true, set(){} } });
+    const [root] = worker.posted.filter(posted=>posted.type === 'root');
+    growth.forEach(grew=>grew());
+    linked.worker.pump();
+    const told = linked.said.filter(([what])=>what === 'memory');
+    assert.equal(told.length, 1);
+    const [[, id, view, number]] = told;
+    assert.deepEqual([id, number, view.byteOffset, view.length],
+        [root.id, 1, testRun.ram.byteOffset, testRun.ram.length], 'the longer view, the first');
+    assert.equal(view.buffer, testRun.run.memory.buffer, 'a range of the run\'s memory, no copy');
+    assert.deepEqual(worker.posted.filter(posted=>posted.type === 'memory'), [], 'none posted');
 });
 
 test('two processes on one graphics worker show its frame once, and say so once', ()=>{
