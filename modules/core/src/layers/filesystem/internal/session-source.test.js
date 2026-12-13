@@ -11,8 +11,8 @@ import { createMemoryStore } from './memory-store.fixture.js';
 import { createOverlay } from './tree.js';
 import { createUnionSource } from './union-source.js';
 import { SESSION_LAYER, createSessionSource } from './session-source.js';
-import { createReader, openKeeper, reserveFlags } from '@bottlify/cellar';
-import { freshSpace } from '../../cache/testing.fixture.js';
+import { NoRoom, createReader, openKeeper, reserveFlags } from '@bottlify/cellar';
+import { freshSpace, testCache } from '../../cache/testing.fixture.js';
 
 const NEVER = reserveFlags({ disk: 'never' });
 
@@ -109,10 +109,12 @@ test('a session is listed whole and nothing of it is read until a read asks', as
  * A session source over a Cellar keeper (`@bottlify/cellar`) of `room` bytes,
  * as the run's cache keeps its pieces (`process/session.js`): a space of names
  * of its own, read in place, let go of for room. Closed when the test ends.
+ * Each put says whether it asked for room that must be had (`urgent`).
  *
  * @param {any} t @param {any[]} files @param {number} room
+ * @param {boolean[]} [urgent]
  */
-async function sessionWithRoom(t, files, room){
+async function sessionWithRoom(t, files, room, urgent = []){
     // Room for `room` of pieces, each a segment of its own (the shared spare
     // the keeper keeps beside them holds nothing).
     // Its clock moves before each read, as a run's sweep moves it: the piece
@@ -139,7 +141,10 @@ async function sessionWithRoom(t, files, room){
             keeper.sweep();
             return reader.with(`session/${key}`, read, options);
         },
-        put: (key, bytes)=>reader.put(`session/${key}`, bytes, NEVER),
+        put: (key, bytes, options)=>{
+            urgent.push(options?.urgent === true);
+            return reader.put(`session/${key}`, bytes, NEVER, options);
+        },
     } });
 }
 
@@ -211,28 +216,44 @@ test('the contract: a read answers the bytes or a miss naming every piece it lac
     assert.deepEqual(result, bytes.subarray(2 * PIECE_SIZE, 2 * PIECE_SIZE + 4));
     assert.deepEqual(reads.slice(readsNow), [{ path: 'a.bin', offset: 2 * PIECE_SIZE,
         length: PIECE_SIZE }], 'read from the session again, that piece alone');
-    assert.equal(session.reads().unkept, 0, 'every piece was kept by the keeper, none here');
-    assert.deepEqual(session.held(), { sessionUnkept: 0 });
+    assert.deepEqual(session.held(), {}, 'every piece was kept by the keeper, none here');
 });
 
-test('with no room in the cache for a piece, a fetch\'s pieces are held until the next fetch:'
-    + ' a range is read after one fetch, and held bytes are said', async t=>{
+test('a fetched piece is room a read waits on: asked as room that must be had, and one the'
+    + ' cache cannot hold fails the fetch saying why, nothing held beside it', async t=>{
+    // Such pieces were held in a heap of the source's own until the next fetch.
     const bytes = pattern(3 * PIECE_SIZE, 9);
-    const { files, reads } = lazySession({ 'a.bin': bytes });
-    // A cache whose segments are smaller than a piece refuses every one.
-    const session = await sessionWithRoom(t, files, PIECE_SIZE / 16);
-    const { result, misses } = await fetchedAgain(()=>session.read('a.bin', 5, 2 * PIECE_SIZE),
-        session);
-    assert.equal(misses, 1);
+    const { files } = lazySession({ 'a.bin': bytes });
+    /** @type {boolean[]} */
+    const urgent = [];
+    const roomy = await sessionWithRoom(t, files, 4 * PIECE_SIZE, urgent);
+    const { result } = await fetchedAgain(()=>roomy.read('a.bin', 5, 2 * PIECE_SIZE), roomy);
     assert.deepEqual(result, bytes.subarray(5, 5 + 2 * PIECE_SIZE));
-    assert.deepEqual(session.held(), { sessionUnkept: 3 * PIECE_SIZE });
-    assert.deepEqual(session.reads(), { fetches: 1, pieces: 3, bytes: 3 * PIECE_SIZE, unkept: 3 });
-    // The next fetch lets go of what the last one held.
-    await fetchedAgain(()=>session.read('a.bin', 0, 1), session);
-    assert.equal(reads.length, 3, 'the first piece was held, nothing fetched');
-    await session.fetch([{ index: 2 }]);
-    assert.deepEqual(session.held(), { sessionUnkept: PIECE_SIZE });
-    assert.throws(()=>session.read('a.bin', 0, 1), (/** @type {any} */ e)=>e.code === 'BLOCK_MISS');
+    assert.deepEqual(urgent, [true, true, true], 'each piece put as urgent room');
+
+    // A cache whose segments are smaller than a piece can never hold one.
+    const tight = await sessionWithRoom(t, files, PIECE_SIZE / 16);
+    /** @type {any} */
+    let miss = null;
+    try
+    {
+        tight.read('a.bin', 5, 2 * PIECE_SIZE);
+    }
+    catch (e){
+        miss = e;
+    }
+    await assert.rejects(tight.fetch(miss.blocks), (/** @type {any} */ e)=>
+        /not kept for the read waiting on it: the run's cache has no room \(large\)/
+            .test(e.message) && e.cause instanceof NoRoom);
+    assert.deepEqual(tight.held(), {});
+    assert.throws(()=>tight.read('a.bin', 5, 1), (/** @type {any} */ e)=>e.code === 'BLOCK_MISS',
+        'the read misses still: nothing was kept for it');
+
+    // A space of the run's cache, as the run hands one, asks the same.
+    const small = await testCache({ budget: PIECE_SIZE / 2, segmentBytes: PIECE_SIZE / 2 });
+    t.after(()=>small.keeper.close());
+    const spaced = createSessionSource(files, { kept: small.space('session') });
+    await assert.rejects(spaced.fetch(miss.blocks.slice(0, 1)), /has no room \(large\)/);
 });
 
 test('under a writable layer: a write copies the file up a piece at a time, a delete leaves'

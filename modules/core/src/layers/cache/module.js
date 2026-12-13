@@ -40,8 +40,9 @@ import { createScratches } from './scratch.js';
  *     thread that may not block it throws `CannotWait`
  * @property {(key: string, timeoutMs: number) => Promise<boolean>} [waitForAsync]  the same on
  *     the event loop, for a thread whose own event loop commits the body
- * @property {(key: string, bytes: Uint8Array) => boolean} put  a copy kept: false where there
- *     was no room
+ * @property {(key: string, bytes: Uint8Array, options?: { urgent?: boolean }) => boolean} put
+ *     a copy kept: false where there was no room; `urgent`: room that must be had (Cellar's
+ *     urgent room), a refusal thrown as `NoRoom` saying why
  * @property {(key: string, length: number, write: (into: Uint8Array) => void) => boolean} fill
  *     a body of `length` bytes kept as `write` lays them into the room it is given, read by
  *     no one until it returns: false where there was no room
@@ -140,7 +141,7 @@ export function cacheSpace(reader, name, { onlyCopy = false, disk = 'never', idl
         with: (key, read, options)=>reader.with(named(key), read, options),
         waitFor: (key, timeoutMs)=>reader.waitFor(named(key), timeoutMs),
         waitForAsync: (key, timeoutMs)=>reader.waitForAsync(named(key), timeoutMs),
-        put: (key, bytes)=>reader.put(named(key), bytes, flags),
+        put: (key, bytes, options)=>reader.put(named(key), bytes, flags, options),
         fill: (key, length, write)=>{
             const whole = named(key);
             const into = reader.reserve(whole, length, flags);

@@ -86,7 +86,10 @@ flowchart TD
   The engine's own parts and the translator's modules are the tab's account, and take no room of
   the machine's.
   A block a read waits on that the cache has no room for is held for that read beside it, 16 MiB
-  of such blocks at most (`UNKEPT_BYTES`), so the read gets its bytes rather than a miss.
+  of such blocks at most (`UNKEPT_BYTES`), so the read gets its bytes rather than a miss. A
+  session's piece a read waits on is put as room that must be had (Cellar's urgent room: busy
+  bodies waited for, the least recently used let go); one the cache cannot hold even so is nowhere
+  else, and the read fails, said as a loss with Cellar's reason.
 
 Where to look in the code: [`core/src/layers/filesystem/internal/bundle/cache.js`](../../modules/core/src/layers/filesystem/internal/bundle/cache.js) (blocks),
 [`core/src/process/bundle-mount.js`](../../modules/core/src/process/bundle-mount.js) (fetching them),

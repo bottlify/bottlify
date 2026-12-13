@@ -21,11 +21,13 @@
  * Pieces are kept where the caller says (`kept`, a space of the run's cache),
  * read there in place, and let go of as that place decides: what was read
  * once is in the store it came from, so a piece let go of is read from there
- * again. A piece the place had no room for is held here until the next fetch
- * begins with none in flight, so that the read waiting on it finds it.
+ * again. A piece is fetched for a read waiting on it, so its room must be had
+ * (Cellar's urgent room); where the place cannot hold it, the fetch fails
+ * saying why, and the read with it.
  */
 
 import { ErrorCode, fsError } from './errors.js';
+import { URGENT, keptForRead } from './urgent.js';
 import { foldName } from './paths.js';
 import { BLOCK_MISS } from './bundle/source.js';
 import { PIECE_SIZE } from './memory-store.js';
@@ -44,22 +46,21 @@ const PIECES_PER_FILE = 2 ** 21;
  */
 
 /**
- * Where pieces are kept: a space of the run's cache (`cache` layer,
- * `CacheSpace`), its bodies read in place inside `with`; `put` false where
- * it had no room.
+ * Where pieces are kept: a space of the run's cache (`CacheSpace`), read in
+ * place inside `with`; `put` with `urgent` throws a refusal (`NoRoom`).
  *
  * @typedef {{ look: (key: string) => 'hot' | 'cold' | null,
  *     with: <T>(key: string, read: (body: Uint8Array) => T, options?: { wait?: boolean })
  *         => T | undefined,
- *     put: (key: string, bytes: Uint8Array) => boolean }} PieceSpace
+ *     put: (key: string, bytes: Uint8Array, options?: { urgent?: boolean }) => boolean
+ * }} PieceSpace
  */
 
 /**
  * @param {{ path: string, file: LazyFile }[]} files  `path` relative to the
  *     drive's root; `file` handed back as it is by `kept`
  * @param {{ kept: PieceSpace }} options  where the pieces read are kept, their
- *     keys this source's alone: a space of the run's cache. A piece it has no
- *     room for is held only from its fetch to the next, and said (`held`).
+ *     keys this source's alone: a space of the run's cache
  */
 export function createSessionSource(files, options){
     const kept = options?.kept;
@@ -84,18 +85,9 @@ export function createSessionSource(files, options){
             { path: parts.join('\\'), file, number: numbered.length });
         numbered.push(file);
     }
-    /**
-     * Pieces `kept` had no room for, by index: held from their fetch until a
-     * fetch begins with none in flight, the reads waiting on them done.
-     *
-     * @type {Map<number, Uint8Array>}
-     */
-    const unkept = new Map();
-    let unkeptBytes = 0;
-    let fetching = 0;
-    const counts = { fetches: 0, pieces: 0, bytes: 0, unkept: 0 };
+    const counts = { fetches: 0, pieces: 0, bytes: 0 };
     /** @param {number} index */
-    const present = index=>unkept.has(index) || kept.look(String(index)) !== null;
+    const present = index=>kept.look(String(index)) !== null;
     /**
      * Hands `index`'s bytes from `from` to `to` (within the piece) to `put`
      * at `into`: false where the piece is gone since it was looked at.
@@ -103,18 +95,10 @@ export function createSessionSource(files, options){
      * @param {number} index @param {number} from @param {number} to
      * @param {import('./memory-store.js').Put} put @param {number} into
      */
-    const handOut = (index, from, to, put, into)=>{
-        const held = unkept.get(index);
-        if (held)
-        {
-            put(held.subarray(from, to), into);
-            return true;
-        }
-        return kept.with(String(index), body=>{
-            put(body.subarray(from, to), into);
-            return true;
-        }, { wait: true }) === true;
-    };
+    const handOut = (index, from, to, put, into)=>kept.with(String(index), body=>{
+        put(body.subarray(from, to), into);
+        return true;
+    }, { wait: true }) === true;
 
     /** @param {string} path */
     const mustFind = path=>{
@@ -216,48 +200,28 @@ export function createSessionSource(files, options){
         kept: path=>byPath.get(foldName(path))?.file ?? null,
 
         /**
-         * Reads the pieces a miss named. Each is kept once read, or held here
-         * where `kept` has no room for it.
+         * Reads the pieces a miss named, each kept in `kept` as room that must be
+         * had: a piece it cannot hold fails the fetch, naming the piece and why.
          *
          * @param {{ index: number }[]} needed
          */
         async fetch(needed){
             counts.fetches++;
-            if (fetching === 0)
-            {
-                unkept.clear();
-                unkeptBytes = 0;
-            }
-            fetching++;
-            try
-            {
-                await Promise.all(needed.map(async({ index })=>{
-                    const file = numbered[Math.floor(index / PIECES_PER_FILE)];
-                    const at = (index % PIECES_PER_FILE) * PIECE_SIZE;
-                    const bytes = await file.read(at, Math.min(PIECE_SIZE, file.size - at));
-                    counts.pieces++;
-                    counts.bytes += bytes.length;
-                    if (!kept.put(String(index), bytes) && !unkept.has(index))
-                    {
-                        counts.unkept++;
-                        unkept.set(index, bytes);
-                        unkeptBytes += bytes.length;
-                    }
-                }));
-            }
-            finally
-            {
-                fetching--;
-            }
+            await Promise.all(needed.map(async({ index })=>{
+                const file = numbered[Math.floor(index / PIECES_PER_FILE)];
+                const at = (index % PIECES_PER_FILE) * PIECE_SIZE;
+                const bytes = await file.read(at, Math.min(PIECE_SIZE, file.size - at));
+                counts.pieces++;
+                counts.bytes += bytes.length;
+                keptForRead(()=>kept.put(String(index), bytes, URGENT),
+                    `the piece at ${at} of a session's file (${bytes.length} bytes)`);
+            }));
         },
 
-        /**
-         * What it holds of the heap itself: the pieces `kept` had no room for.
-         * Those kept are the cache's, counted there.
-         */
-        held: ()=>({ sessionUnkept: unkeptBytes }),
+        /** What it holds of the heap itself: nothing, every piece is the run cache's. */
+        held: ()=>({}),
 
-        /** What it read of the session: fetches, pieces and their bytes, and those not kept. */
+        /** What it read of the session: fetches, pieces and their bytes. */
         reads: ()=>({ ...counts }),
     };
     return source;

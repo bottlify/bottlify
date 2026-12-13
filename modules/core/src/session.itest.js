@@ -314,7 +314,7 @@ test("a session kept in the origin's storage is read where the program reads it,
         // and the session holds nothing of the heap itself.
         const appTable = app.diagnostics().find((/** @type {any} */ table)=>table.name === 'app');
         assert.deepEqual(appTable.metrics.bundle.session,
-            { fetches: 1, pieces: 1, bytes: 'RESTORED'.length, unkept: 0 });
+            { fetches: 1, pieces: 1, bytes: 'RESTORED'.length });
         const space = app.runCache().spaces.session;
         assert.equal(space?.bodies, 1, 'counted under the run cache\'s space `session`');
         assert.equal(space?.bytes, 'RESTORED'.length);
