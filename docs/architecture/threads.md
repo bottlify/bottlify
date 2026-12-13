@@ -112,7 +112,9 @@ flowchart LR
   Win32 or the kernel and every fault the slice reaches waits while the process's thread answers it
   with its own handlers, the executor's registers swapped into its state block for the answer
   (`executor.js`). A report's question to an executor - its translator's diagnostics - goes on
-  the same Cellar link and is answered between its runs of guest code; while no slice is out
+  the same Cellar link and is answered between its runs of guest code, the report laid in a
+  place of the run's memory and named by it (a game's runs past any record the link gathers),
+  which the process reads and gives back; while no slice is out
   the process pumps its side for the answer, woken by its bell. How the executors share
   translations and the store is in section 5. Each
   executor also counts its runs of guest code in those words, which the graphics recorder's write

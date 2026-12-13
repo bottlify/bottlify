@@ -31,6 +31,22 @@ import { openRunCache } from '../../../process/run-cache.js';
 const failOnStore = (/** @type {string} */ detail)=>assert.fail(detail);
 
 const ENGINE_URL = new URL('../../../../../cork/src/index.js', import.meta.url).href;
+/** Entries of the list a game's diagnostics are widened by: some 500 KB of value. */
+const WIDE_ENTRIES = 12_000;
+/**
+ * Cork as an executor loads it by URL, its runtime's diagnostics as wide as a game's: exits
+ * by target and prediction lists run to hundreds of KB, where a test program's fit in a few.
+ */
+const WIDE_ENGINE_URL = `data:text/javascript,${encodeURIComponent(`
+    import { createEngine as createCork } from '${ENGINE_URL}';
+    export * from '${ENGINE_URL}';
+    export function createEngine(env){
+        const runtime = createCork(env);
+        const own = runtime.diagnostics.bind(runtime);
+        runtime.diagnostics = ()=>({ ...own(), exitsWide: Array.from({ length: ${WIDE_ENTRIES} },
+            (_, i)=>({ target: '0x' + (0x401000 + i * 16).toString(16), count: i })) });
+        return runtime;
+    }`)}`;
 const MEMORY = 4 << 20;
 const CODE = 0x20000;
 const DATA = 0x30000;
@@ -265,6 +281,75 @@ test('an executor\'s diagnostics are asked and answered on its link, between sli
     finally
     {
         await remote.close();
+    }
+});
+
+test('an executor\'s diagnostics as wide as a game\'s are answered whole, idle and inside a'
+    + ' slice, and the run goes on', async()=>{
+    const process = createCorkHost({ ...CONFIG, engine, executors: 2 });
+    handle(process);
+    const remote = await createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
+        account: testAccountCalls, host: process, index: 1, engineUrl: WIDE_ENGINE_URL,
+        config: { ...CONFIG, executors: 2 } });
+    try
+    {
+        const idle = await remote.diagnostics();
+        assert.equal(idle?.exitsWide?.length, WIDE_ENTRIES, 'idle: answered whole');
+        const next = random(0x51de);
+        begin(process, program(next), random(next(1 << 30)));
+        remote.block().set(process.block());
+        /** @type {Promise<any>[]} */
+        const asked = [];
+        let slices = 0;
+        for (let slice = null; slice?.halted !== true; slices++)
+        {
+            remote.start(500);
+            asked.push(remote.diagnostics());
+            slice = null;
+            while (slice === null)
+            {
+                await settle();
+                slice = remote.step();
+            }
+            assert.equal(slice.lost, undefined, `slice ${slices}: its executor stands`);
+        }
+        const answers = await Promise.all(asked);
+        answers.forEach((value, at)=>assert.equal(value?.exitsWide?.length, WIDE_ENTRIES,
+            `answer ${at} whole`));
+        assert.equal(remote.lost(), null, 'the executor was never lost');
+    }
+    finally
+    {
+        await remote.close();
+    }
+});
+
+test('what a page\'s executor worker throws uncaught is the executor\'s loss, not handed on to'
+    + ' the thread that made it', async()=>{
+    const had = globalThis.Worker;
+    /** @type {any} */
+    let made = null;
+    globalThis.Worker = /** @type {any} */ (class extends EventTarget {
+        constructor(){
+            super();
+            made = this;
+        }
+    });
+    try
+    {
+        const worker = await openWorker(new URL('data:text/javascript,'), 'executor e1');
+        /** @type {string[]} */
+        const lost = [];
+        worker.onLost(reason=>lost.push(reason));
+        const event = new Event('error', { cancelable: true });
+        Object.assign(event, { message: 'Uncaught RangeError: link: a record of 148944 bytes' });
+        made.dispatchEvent(event);
+        assert.equal(event.defaultPrevented, true, 'not handed on');
+        assert.deepEqual(lost, ['Uncaught RangeError: link: a record of 148944 bytes']);
+    }
+    finally
+    {
+        globalThis.Worker = had;
     }
 });
 

@@ -22,6 +22,7 @@ import { joinedSpace } from '../../cache/module.js';
 import { createCorkHost } from './cork-host.js';
 import { startGcNudge } from './gc-nudge.js';
 import { storeClient } from './store-relay.js';
+import { placeValue } from '../../../system/placed-bytes.js';
 import { ANSWER_BOUNDS_US, Bell, Said, Word, lookFor } from './executor-channel.js';
 import { joined, openWords } from '@bottlify/cellar';
 import { UNBROKEN_STEP, UNBROKEN_STEPS, unbrokenTable } from './unbroken.js';
@@ -104,6 +105,7 @@ const portTranslator = port=>({
         port.close();
     },
 });
+/** @typedef {import('../../../system/placed-bytes.js').PlacingRun} PlacingRun */
 /** Its side of the link, whose diagnostics say its sends and sleeps, once started. @type {any} */
 let waits = null;
 
@@ -141,11 +143,19 @@ let inGuest = false;
  */
 const reportsAsked = [];
 
-/** What its translator did and where its time went, for the process's account. */
-const report = ()=>(running === null ? null : { ...running.cork().diagnostics(),
-    spent: { ...spent, wallMs: performance.now() - spent.startedAt,
-        waits: waits?.figures() ?? null },
-    storeRecords: { ...storeRelay?.counts } });
+/** The run's memory as this worker joined it, once it did. @type {PlacingRun | null} */
+let placing = null;
+
+/**
+ * What its translator did and where its time went, for the process's account: encoded
+ * and laid in a place of the run's memory, which the process reads and gives back. A
+ * game's runs to hundreds of KB, past any record the link gathers.
+ */
+const report = ()=>(running === null || placing === null ? null : placeValue(placing,
+    { ...running.cork().diagnostics(),
+        spent: { ...spent, wallMs: performance.now() - spent.startedAt,
+            waits: waits?.figures() ?? null },
+        storeRecords: { ...storeRelay?.counts } }));
 
 /** What the process asks of this worker on its link, beside its slices. */
 const handlers = { worker: {
@@ -170,6 +180,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     cache }, here)
 {
     const link = here.parent;
+    placing = here;
     storeRelay = storeClient({ call: (method, args)=>link.call('store', method, args),
         tell: (method, args)=>link.tell('store', method, args) });
     storeRelay.join(cache);

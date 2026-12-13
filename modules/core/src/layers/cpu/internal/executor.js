@@ -23,6 +23,8 @@ import { BELL_WORDS, Bell, LINK_BYTES, STATE_WORDS, Said, Word, lookFor }
     from './executor-channel.js';
 import { openDoorbell, openWords } from '@bottlify/cellar';
 import { answerStoreAsks } from './store-relay.js';
+import { readPlaced } from '../../../system/placed-bytes.js';
+import { decodeValue } from '@bottlify/cellar/advanced';
 import { reaching } from './cork-host.js';
 import { toldFailure } from '../../../system/error-text.js';
 import { placeWords } from '../../../system/placed-words.js';
@@ -41,8 +43,13 @@ export async function openWorker(url, name){
             raw: worker,
             post: (/** @type {any} */ message, /** @type {any[]} */ transfer = [])=>
                 worker.postMessage(message, transfer),
+            // What its worker threw and nothing caught is its loss, not the run's: unhandled,
+            // a page's worker hands it on to the thread that made it, which it ended.
             onLost: (/** @type {(reason: string) => void} */ handler)=>worker.addEventListener(
-                'error', (/** @type {any} */ event)=>handler(event?.message || 'the worker failed')),
+                'error', (/** @type {any} */ event)=>{
+                    event?.preventDefault?.();
+                    handler(event?.message || 'the worker failed');
+                }),
             // The page's worker runs nothing more once terminated: there is no
             // exit to wait for.
             terminate: async()=>worker.terminate(),
@@ -692,7 +699,9 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
          * @returns {Promise<Record<string, any> | null>}
          */
         async diagnostics(){
-            const asked = link.call('worker', 'diagnostics', []);
+            // Laid in a place of the run's memory by the worker, read and given back here.
+            const asked = link.call('worker', 'diagnostics', []).then((/** @type {any} */ placed)=>
+                (placed === null ? null : readPlaced(run, placed, decodeValue)));
             const quit = { asleep: false, ended: false };
             let settled = false;
             const done = ()=>{
