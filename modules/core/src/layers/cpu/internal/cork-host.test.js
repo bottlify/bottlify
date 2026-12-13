@@ -925,6 +925,49 @@ test('a held page pins its frame until the hold is let go of', async()=>{
     assert.equal(pageFile.out.size, 1, 'put out once let go of');
 });
 
+for (const spaced of [false, true])
+{
+    test(`a held page the program opens stays held: its store waits for the hold,`
+        + ` ${spaced ? 'in a space' : 'in a RAM'}`, async()=>{
+        const h = spaced ? spaceHost({ run: await spaceRun() }) : host();
+        const data = spaced ? 0x40000800 : 0x100800;
+        const code = spaced ? 0x20000 : 0x30000;
+        if (spaced)
+        {
+            assert.equal(h.back(0x40000000, 0x40010000), true);
+            assert.equal(h.back(0x20000, 0x30000), true, 'the code frame');
+        }
+        // mov [data], eax; hlt
+        h.writePhysical(code, Uint8Array.of(0xa3, data & 0xff, (data >>> 8) & 0xff,
+            (data >>> 16) & 0xff, data >>> 24, 0xf4));
+        h.writeReg32('eax', 0x1234);
+        h.writeReg32('eip', code);
+        const page = data & ~0xfff;
+        assert.equal(h.holdPages(page, 0x1000, true), true);
+        // The program makes the page writable again (VirtualProtect) while it is held.
+        assert.equal(h.pageAccess(page, 0x1000, true), true);
+        /** @type {number[]} */
+        const waited = [];
+        h.onHeldPage((/** @type {number} */ address)=>{
+            waited.push(address, h.readU32(data));
+            h.holdPages(page, 0x1000, false);
+            return true;
+        });
+        h.runSlice(100);
+        assert.equal(h.fault(), null);
+        assert.deepEqual(waited, [data, 0], 'the store waited for the hold, before it was made');
+        assert.equal(h.readU32(data), 0x1234);
+        // Held again and closed by the program: closed still once the hold ends.
+        assert.equal(h.holdPages(page, 0x1000, true), true);
+        assert.equal(h.pageAccess(page, 0x1000, false), true);
+        h.holdPages(page, 0x1000, false);
+        h.onHeldPage(()=>assert.fail('no hold is left'));
+        h.writeReg32('eip', code);
+        h.runSlice(100);
+        assert.notEqual(h.fault(), null, 'the program\'s own closing stands');
+    });
+}
+
 // A region adds a stack's delta checking its bounds alone (decisions.md B13): a thread's
 // stack is pinned while it is one, and let go of as its frames are given back.
 test('the stack of a thread is pinned until its frames are given back', async()=>{

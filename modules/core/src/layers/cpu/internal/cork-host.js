@@ -3978,11 +3978,14 @@ export function createCorkHost(config){
                         {
                             continue;
                         }
-                        if (open)
+                        // A held page the program opens stays closed until the hold ends;
+                        // one it closes stays closed after (`keptShut`, `holdPages`).
+                        const holding = (runtime.pages.get(page) & PAGE_HELD) !== 0;
+                        if (open && !holding)
                         {
                             runtime.pages.clearRange(page * 4096, 4096, PAGE_INACCESSIBLE);
                         }
-                        else
+                        else if (!open)
                         {
                             runtime.pages.markRange(page * 4096, 4096, PAGE_INACCESSIBLE);
                         }
@@ -4064,7 +4067,10 @@ export function createCorkHost(config){
                 {
                     if ((flags.get(page) & PAGE_HELD) !== 0)
                     {
-                        flags.clearRange(page * 4096, 4096, PAGE_HELD | PAGE_INACCESSIBLE);
+                        // A page the program closed meanwhile stays closed.
+                        const shut = mapped && keptClosed !== null && keptShut(page);
+                        flags.clearRange(page * 4096, 4096,
+                            shut ? PAGE_HELD : PAGE_HELD | PAGE_INACCESSIBLE);
                         frames?.release(page * 4096, 4096);
                     }
                 }
