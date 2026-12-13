@@ -326,7 +326,9 @@ export function createWasapi(host){
     const createEnumerator = ()=>{
         /** @type {Set<number>} */
         const callbacks = new Set();
-        return createComObject(ids.IID_IMMDEVICEENUMERATOR, {
+        // A class hands the registry a definition, not an object: the registry
+        // makes the object, with the reference its caller holds.
+        return {
             interfaces: [describe(ids.IID_IMMDEVICEENUMERATOR, [
                 ['EnumAudioEndpoints', 16, (_, [flow, mask, out])=>{
                     if ((out ?? 0) === 0)
@@ -405,7 +407,7 @@ export function createWasapi(host){
                     return callbacks.delete(client >>> 0) ? ids.S_OK : ids.E_NOTFOUND;
                 }],
             ])],
-        });
+        };
     };
 
     const createClient = ()=>{

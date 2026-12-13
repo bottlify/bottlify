@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createWasapi } from './objects.js';
 import * as ids from './ids.js';
+import { createComObject } from '../../win32/ole32/objects.js';
 import { readGuid, writeGuid } from '../../win32/ole32/guid.js';
 
 /** A flat guest memory, a fake mixer track and the host around them. */
@@ -97,6 +98,8 @@ function setup({ withTrack = true } = {}){
         advance: (/** @type {number} */ ms)=>{
             clock += ms;
         },
+        enumerator: ()=>createComObject(ids.CLSID_MMDEVICEENUMERATOR,
+            /** @type {any} */ (classes.get(ids.CLSID_MMDEVICEENUMERATOR))()),
         out: 0x400,
         guid(/** @type {number} */ at, /** @type {string} */ id){
             writeGuid(guidMemory, at, id);
@@ -107,7 +110,7 @@ function setup({ withTrack = true } = {}){
 
 /** Walks the enumerator to an audio client and returns the client object. */
 function activeClient(s){
-    const enumerator = s.classes.get(ids.CLSID_MMDEVICEENUMERATOR)();
+    const enumerator = s.enumerator();
     assert.equal(s.call(enumerator, ids.IID_IMMDEVICEENUMERATOR, 'GetDefaultAudioEndpoint',
         [0, 0, s.out]), 0);
     const device = s.lastPointer().object;
@@ -121,7 +124,7 @@ const AUDCLNT = ids.IID_IAUDIOCLIENT;
 
 test('the enumerator is a class, and capture has no default endpoint', ()=>{
     const s = setup();
-    const enumerator = s.classes.get(ids.CLSID_MMDEVICEENUMERATOR)();
+    const enumerator = s.enumerator();
     assert.equal(s.call(enumerator, ids.IID_IMMDEVICEENUMERATOR, 'GetDefaultAudioEndpoint',
         [1, 0, s.out]), ids.E_NOTFOUND);
     assert.equal(s.view.getUint32(s.out, true), 0);
@@ -131,7 +134,7 @@ test('the enumerator is a class, and capture has no default endpoint', ()=>{
 
 test('the device names itself and the enumerator finds it by that name', ()=>{
     const s = setup();
-    const enumerator = s.classes.get(ids.CLSID_MMDEVICEENUMERATOR)();
+    const enumerator = s.enumerator();
     s.call(enumerator, ids.IID_IMMDEVICEENUMERATOR, 'GetDefaultAudioEndpoint', [0, 0, s.out]);
     const device = s.lastPointer().object;
     assert.equal(s.call(device, ids.IID_IMMDEVICE, 'GetId', [s.out]), 0);
