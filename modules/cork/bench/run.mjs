@@ -20,6 +20,7 @@
  *   --cores n                  the machine's processors (`cpu.cores`, default 1): the workloads
  *                              are single-threaded, so this measures what a machine of several
  *                              costs a program that runs one thread
+ *   --cpu '<json>'             the app's `cpu` options: `'{"space":false}'` runs without a space
  *   --native                   also time the processor through bin/peload
  *   --update-expected          write expected.json from bin/peload's checksums
  *   --json                     one JSON line per run instead of the table
@@ -68,6 +69,7 @@ const only = typeof options.only === 'string' ? options.only.split(',') : WORKLO
 const reps = Number(options.reps ?? 1);
 const corkConfig = typeof options.cork === 'string' ? JSON.parse(options.cork) : {};
 const cores = Number(options.cores ?? 1);
+const cpuConfig = typeof options.cpu === 'string' ? JSON.parse(options.cpu) : {};
 const root = typeof options.root === 'string' ? resolve(options.root) : resolve(HERE, '../../..');
 const { createApp } = await import(pathToFileURL(join(root, 'modules/core/src/app.js')).href);
 
@@ -100,7 +102,7 @@ async function engine(executable, workload, iterations){
         exitNotice: false,
         commandLine: `bench.exe ${workload}${iterations ? ` ${iterations}` : ''}`,
         cork: { config: corkConfig },
-        ...(cores > 1 ? { cpu: { cores } } : {}),
+        cpu: { ...cpuConfig, ...(cores > 1 ? { cores } : {}) },
     });
     try
     {
@@ -116,6 +118,10 @@ async function engine(executable, workload, iterations){
             translated: metrics.cork?.translatedShare ?? null,
             regions: metrics.cork?.regions ?? null,
             crossings: metrics.trapCrossings ?? null,
+            // The code it holds at the end: live regions, the guest bytes they span counted
+            // once a region and once in all, and the wasm of the modules they run in.
+            overlap: metrics.cork?.overlap ?? null,
+            heldBytes: metrics.cork?.heldBytes ?? null,
         };
     }
     finally
