@@ -19,23 +19,26 @@ import { audioModule } from './module.js';
 import { DSBPLAY_LOOPING } from './dsound/buffers.js';
 import {
     RATE as SLOT_RATE, resampleInto, mixBlock, KIND, KIND_DMA, BASE, LENGTH, PLAY, LOOPING,
-    POSITION, SEEK, SEEK_TO, SOUGHT, ENDED, ARENA_OFFSET, ARENA_BYTES, SLOTS, STARVED_BLOCKS,
+    POSITION, SEEK, SEEK_TO, SOUGHT, ENDED, ARENA_BYTES, TABLE_BYTES, SLOTS, STARVED_BLOCKS,
     BLOCKS, tableViews, playedTable, wordsOf,
 } from './output/mix.js';
 import {
     WAVEFORMATEX, DSBUFFERDESC, DS_OK, IID_IDirectSoundNotify,
 } from './dsound/seam.js';
 import { withPointers } from '../memory/pointers.fixture.js';
-import { testCache } from '../cache/testing.fixture.js';
+import { createMemory } from '@bottlify/cellar';
 import { testWin32 } from './win32.fixture.js';
 import { argBytesOf } from '../../system/signature.js';
 
 /**
- * A run's cache with room for one sound output's table (20 MiB, a segment of
- * its own) beside its shared spare, and no more: a machine that does not let
- * its table go leaves the next none.
+ * A run's memory with room for one sound output (its table and arena, 21 MiB)
+ * and no more: a machine of its own, gone with it, so a file of machines holds
+ * no output each.
  */
-const ONE_TABLE = { budget: 48 << 20, segmentBytes: 16 << 20 };
+const oneOutputRun = ()=>createMemory({ memory: { hot: 32 << 20 }, threads: 4 });
+
+/** The runs of whole pages placed in `run`: an output's table and its arena are two. @param {any} run */
+const placed = run=>run.figures().places.runs;
 
 /**
  * A slot's words as they stand: the engine's and the device's.
@@ -154,20 +157,20 @@ function fixture(){
 /**
  * A module with one playing sound buffer full of something to hear.
  *
- * @param {{ silent?: boolean, drained?: boolean, memory?: any, cache?: any,
+ * @param {{ silent?: boolean, drained?: boolean, memory?: any, run?: any,
  *     divergence?: (api: string, detail: string) => void }} [options]
- *     `cache`: the run's cache the module is given (one of its own in memory if none)
+ *     `run`: the run's memory the module is given (one of its own if none)
  */
-async function playing({ silent = false, drained = true, memory, cache, divergence } = {}){
+async function playing({ silent = false, drained = true, memory, run: given, divergence } = {}){
     const f = fixture();
-    // A cache of the machine's own, gone with it: a file of machines holds no table each.
-    const given = cache ?? (await testCache(ONE_TABLE)).api;
+    const run = given ?? await oneOutputRun();
     /** @type {number[]} */
     const signalled = [];
     const api = await audioModule.create({
         ...f.config,
         drained,
         memory,
+        run,
         ...(divergence ? { divergence } : {}),
         /** @param {number} handle */
         signal: handle=>signalled.push(handle),
@@ -182,10 +185,6 @@ async function playing({ silent = false, drained = true, memory, cache, divergen
             if (name === 'win32')
             {
                 return testWin32();
-            }
-            if (name === 'cache')
-            {
-                return given;
             }
             assert.equal(name, 'memory');
             return f.memory;
@@ -220,7 +219,7 @@ async function playing({ silent = false, drained = true, memory, cache, divergen
     {
         f.bytes.fill(0x40, held.address, held.address + BUFFER_BYTES);
     }
-    return { ...f, api, root, buffer, held, signalled };
+    return { ...f, api, root, buffer, held, signalled, run };
 }
 
 /**
@@ -260,43 +259,38 @@ function deviceReads(f, ms){
     }
 }
 
-test('the sound output is memory held in the run\'s cache: counted there, written in place, '
-    + 'given back when the output closes', async()=>{
-    const run = await testCache({ budget: 64 << 20, segmentBytes: 16 << 20 });
-    const f = await playing({ cache: { space: (/** @type {string} */ name)=>run.space(name) } });
+test('the sound output is placed in the run\'s memory: its table and its arena\'s spans, written'
+    + ' in place, given back when the output closes', async()=>{
+    const run = await oneOutputRun();
+    const f = await playing({ run });
     const output = f.api.output();
     const { table } = output.memory;
     assert.deepEqual(Object.keys(output.memory), ['table'],
         'what crosses to a worker: the table alone');
     assert.ok(table instanceof Uint8Array, 'a view of memory, not a buffer of its own');
-    assert.equal(ARENA_BYTES, 16 << 20, 'an arena of 16 MiB, the rings before it');
-    assert.equal(table.byteLength, ARENA_OFFSET + ARENA_BYTES, 'the whole table, past a segment');
-    assert.equal(table.buffer, run.keeper.shared.memory.buffer, 'in the run cache memory');
-    assert.equal(run.keeper.under('sound/').hotBytes, table.byteLength, 'counted under sound/');
+    assert.equal(table.byteLength, TABLE_BYTES, 'the table: its words and rings');
+    assert.equal(table.buffer, run.memory.buffer, 'in the run\'s memory');
+    assert.equal(placed(run), 2, 'the table and its arena, each a place of the run\'s');
+    const { arenaAt } = tableViews(table);
+    assert.equal(run.spansAt(arenaAt).bytes, ARENA_BYTES, 'an arena of 16 MiB of spans');
     f.call(f.buffer, 'Play', [0, 0, DSBPLAY_LOOPING]);
     f.api.pump();
     assert.deepEqual(playingVoices(f), [BUFFER_BYTES], 'a voice in it, read where it lies');
-    // Many sweeps past every idle and abandon time: still the output's.
-    for (let i = 0; i < 20; i++)
-    {
-        run.clock.time += 600_000;
-        run.keeper.sweep();
-    }
-    assert.equal(run.keeper.under('sound/').hotBytes, table.byteLength, 'never taken back');
     output.release();
-    assert.equal(run.keeper.under('sound/').bodies, 0, 'and given back once released');
+    assert.equal(placed(run), 0, 'and given back once released');
 });
 
 /**
  * The module over a fixture, as `playing` makes it, with no sound device opened yet.
  *
- * @param {any} cache @param {Record<string, any>} [more]  the module's other configuration
+ * @param {any} run  the run's memory @param {Record<string, any>} [more]  the module's other
+ *     configuration
  */
-async function bare(cache, more = {}){
+async function bare(run, more = {}){
     const f = fixture();
-    const api = await audioModule.create({ ...f.config, ...more }, {
-        requireApi: (/** @type {string} */ name)=>({
-            bridge: { callGuest: async()=>0 }, win32: testWin32(), cache, memory: f.memory,
+    const api = await audioModule.create({ ...f.config, run, ...more }, {
+        requireApi: (/** @type {string} */ name)=>/** @type {any} */ ({
+            bridge: { callGuest: async()=>0 }, win32: testWin32(), memory: f.memory,
         })[name],
         provide: ()=>{},
     });
@@ -305,29 +299,29 @@ async function bare(cache, more = {}){
 
 test('the sound output is made at the program\'s first sound device, not with the machine,'
     + ' and told to the run', async()=>{
-    const run = await testCache({ budget: 64 << 20, segmentBytes: 16 << 20 });
+    const run = await oneOutputRun();
     /** @type {any[]} */
     const opened = [];
-    const f = await bare(run.api, { opened: (/** @type {any} */ memory)=>opened.push(memory) });
+    const f = await bare(run, { opened: (/** @type {any} */ memory)=>opened.push(memory) });
     assert.equal(f.api.output(), null);
-    assert.equal(run.keeper.under('sound/').bodies, 0, 'a program that plays nothing holds none');
+    assert.equal(placed(run), 0, 'a program that plays nothing holds none');
     const dsound = f.api.libraries()['DSOUND.dll'];
     assert.equal(dsound.DirectSoundCreate.handler([0, OUT_AT, 0]), DS_OK);
     assert.ok(f.view.getUint32(OUT_AT, true) !== 0);
-    assert.equal(run.keeper.under('sound/').bodies, 1);
+    assert.equal(placed(run), 2);
     assert.equal(opened.length, 1);
     assert.equal(opened[0].table, f.api.output().table, 'the run told of the table it reads');
     assert.equal(dsound.DirectSoundCreate8.handler([0, OUT_AT, 0]), DS_OK);
-    assert.equal(run.keeper.under('sound/').bodies, 1, 'made once');
+    assert.equal(placed(run), 2, 'made once');
     assert.equal(opened.length, 1);
     f.api.output().release();
 });
 
-test('with no room for the sound output in the run\'s cache the machine starts, and its sound'
+test('with no room for the sound output in the run\'s memory the machine starts, and its sound'
     + ' devices answer that there is none, as Windows does without one', async()=>{
     /** @type {string[]} */
     const said = [];
-    const f = await bare((await testCache({ budget: 0 })).api,
+    const f = await bare(await createMemory({ memory: { hot: 16 << 20 }, threads: 4 }),
         { divergence: (/** @type {string} */ api, /** @type {string} */ detail)=>
             said.push(`${api}: ${detail}`) });
     const DSERR_NODRIVER = 0x88780078 | 0;
@@ -348,7 +342,7 @@ test('a process that replaces another mixes into the same sound output', async()
     // as a menu with no sound at all.
     const first = await playing();
     const inherited = { table: first.api.output().table };
-    const f = await playing({ memory: inherited });
+    const f = await playing({ memory: inherited, run: first.run });
     assert.equal(f.api.output().table, inherited.table, 'the output the reader already holds');
 
     f.call(f.buffer, 'Play', [0, 0, DSBPLAY_LOOPING]);
@@ -391,8 +385,8 @@ test('with shared memory, a playing buffer is a sound card\'s voice over the buf
         assert.equal(words.engine[LENGTH], BUFFER_BYTES, 'the whole buffer');
         assert.equal(isPlaying(words), true);
         assert.equal(words.engine[LOOPING], 1);
-        const base = ARENA_OFFSET + words.engine[BASE];
-        assert.ok(table.subarray(base, base + BUFFER_BYTES).every((/** @type {number} */ byte)=>byte === 0x40),
+        const base = words.engine[BASE];
+        assert.ok(tableViews(table).arena.subarray(base, base + BUFFER_BYTES).every((/** @type {number} */ byte)=>byte === 0x40),
             'byte-equal to what the guest wrote');
     });
 
@@ -670,10 +664,9 @@ test('DirectSound\'s ordinals are offered beside its table', async()=>{
 
 test('the MPEG provider can be left out, for a run to compare against', async()=>{
     const f = fixture();
-    const cache = (await testCache(ONE_TABLE)).api;
     const api = await audioModule.create({ ...f.config, mp3: false }, {
         requireApi: (/** @type {string} */ name)=>
-            name === 'bridge' ? { callGuest: async()=>0 } : name === 'cache' ? cache
+            name === 'bridge' ? { callGuest: async()=>0 }
                 : name === 'win32' ? testWin32() : f.memory,
         provide: ()=>{},
     });
@@ -856,10 +849,9 @@ test('the MP3 codec takes its guest memory from the process\'s heap', async()=>{
         codec = made;
     };
     const f = fixture();
-    const cache = (await testCache(ONE_TABLE)).api;
     await audioModule.create({ ...f.config }, {
         requireApi: (/** @type {string} */ name)=>({
-            bridge: { callGuest: async()=>0 }, win32, cache, memory: f.memory,
+            bridge: { callGuest: async()=>0 }, win32, memory: f.memory,
         })[name],
         provide: ()=>{},
     });
@@ -868,13 +860,12 @@ test('the MP3 codec takes its guest memory from the process\'s heap', async()=>{
 });
 
 test('a win32 refusing its class registry or the MP3 codec is a failure', async()=>{
-    const cache = (await testCache(ONE_TABLE)).api;
     /** @param {any} win32 */
     const create = win32=>{
         const f = fixture();
         return audioModule.create({ ...f.config, drained: true }, {
             requireApi: (/** @type {string} */ name)=>({
-                bridge: { callGuest: async()=>0 }, win32, cache, memory: f.memory,
+                bridge: { callGuest: async()=>0 }, win32, memory: f.memory,
             })[name],
             provide: ()=>{},
         });

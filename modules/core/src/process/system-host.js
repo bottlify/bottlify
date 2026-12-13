@@ -22,9 +22,7 @@ import { windowCells } from '../layers/win32/user32/manager.js';
 import { tellOpen } from '../system/link-tell.js';
 import { furnishVolume, openSession } from './session.js';
 import { mountBundle } from './bundle-mount.js';
-import { createMixer, outputFormat } from '../layers/audio/output/mixer.js';
-import { TABLE_BYTES } from '../layers/audio/output/mix.js';
-import { cacheSpace } from '../layers/cache/module.js';
+import { createMixer, outputFormat, outputMemory } from '../layers/audio/output/mixer.js';
 import { liveDumpOf } from './live-dump.js';
 import { eventFrom } from '../system/events-across.js';
 import { createInputRoute } from '../layers/input/route.js';
@@ -282,26 +280,26 @@ export async function buildSystemHost(deps){
         blocks: await mountBundle({ options, events, translationStore, home }), seeded, reader,
         registry: system.registry });
     system.bundle = blocks;
-    // The output every process plays into, each in a span of its arena lent
-    // it; the page's worklet reads the table. One the page did not hand in is
-    // held in the run's cache, for the run's life, from the first process that
-    // plays (`open`), and the page told of it then; null while there is no room.
+    // The output every process plays into, each placing its voices' mirrors in
+    // its arena; the page's worklet reads the table. One the page did not hand in
+    // is placed in the run's memory, for the run's life, from the first process
+    // that plays (`open`), and the page told of it then; null while there is no room.
     const given = options.audio?.memory;
     /** @type {any} */
     let output = given && 'table' in given
-        ? createMixer({ sampleRate: options.audio?.sampleRate, memory: given }) : null;
+        ? createMixer({ sampleRate: options.audio?.sampleRate, memory: given, run: options.run })
+        : null;
     const openOutput = ()=>{
         if (output)
         {
             return output;
         }
-        const held = cacheSpace(reader, 'sound').hold('run', TABLE_BYTES);
-        if (held === null)
+        const made = outputMemory(options.run);
+        if (made === null)
         {
             return null;
         }
-        output = createMixer({ sampleRate: options.audio?.sampleRate,
-            made: { table: held.bytes, release: held.release } });
+        output = createMixer({ sampleRate: options.audio?.sampleRate, made });
         events.emit('sound-table', { id: 'run', table: output.table });
         return output;
     };
@@ -396,10 +394,6 @@ export async function buildSystemHost(deps){
             memory: ()=>journal.memory(),
         },
         audio: {
-            /** @param {number} bytes */
-            lend: bytes=>output?.lend(bytes) ?? -1,
-            /** @param {number} offset @param {number} bytes */
-            takeBack: (offset, bytes)=>output?.takeBack(offset, bytes),
             /** The output made where it does not stand yet: its memory, or null where no room. */
             open: ()=>openOutput()?.memory ?? null,
             table: ()=>output?.table ?? null,

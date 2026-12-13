@@ -26,6 +26,7 @@ import { graphicsThread } from './host/graphics-thread.fixture.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 import { texturedFrames } from '../../../tools/fixtures/d3d9-program.mjs';
 import { waitingParent } from '../../../tools/fixtures/spawn-program.mjs';
+import { directSoundTone } from '../../../tools/fixtures/tone-program.mjs';
 import { createFakeDevice } from './layers/graphics/webgpu/internal/fake-device.js';
 import { fromRead } from './bundle-fetch.fixture.js';
 
@@ -395,43 +396,35 @@ test('a child in a worker of its own is sent the page\'s input while it stands',
         assert.ok(pressing, 'it ran in a worker of its own');
     });
 
-test('a child in a worker of its own mixes on the run\'s table in a span its parent lent it, which'
-    + ' comes back when it ends', { timeout: 120000 }, async t=>{
-    // The child opens a sound device - its output is made at the first one - and exits.
-    const child = buildExe({
-        imports: { 'KERNEL32.dll': ['ExitProcess'], 'DSOUND.dll': ['DirectSoundCreate'] },
-        code: ({ iat })=>[
-            0x83, 0xec, 0x04, // sub esp, 4: the interface pointer's slot
-            0x89, 0xe0, // mov eax, esp
-            0x6a, 0, 0x50, 0x6a, 0, // DirectSoundCreate(NULL, &slot, NULL)
-            0xff, 0x15, ...u32(iat('DirectSoundCreate')),
-            0x6a, 0, 0xff, 0x15, ...u32(iat('ExitProcess')),
-        ],
-    });
+test('a child in a worker of its own mixes on the run\'s table and its whole arena, nothing set'
+    + ' aside for it, and every span is free once it ended',
+{ timeout: 120000 }, async t=>{
+    // The child plays a tone through a DirectSound buffer and exits.
     const app = await createApp({
         executable: waitingParent(),
         imagePath: 'C:\\parent.exe',
         concurrency: 2,
-        storage: { load: async()=>({ files: [{ path: 'C:\\a.exe', bytes: child }] }) },
+        storage: { load: async()=>({ files: [{ path: 'C:\\a.exe', bytes: directSoundTone() }] }) },
     });
     t.after(()=>app.dispose());
     // The arena is the run's sound output's, which this thread keeps.
-    const arenaFree = ()=>app.diagnostics().find((/** @type {any} */ layer)=>
-        layer.name === 'system-audio').metrics.arenaFree;
+    const output = ()=>app.diagnostics().find((/** @type {any} */ layer)=>
+        layer.name === 'system-audio').metrics;
+    const arenaFree = ()=>output().arenaFree;
     /** @type {number[]} */
-    const parentFree = [];
+    const freeAtStart = [];
     /** @type {any[]} */
     const childLayers = [];
-    app.on('process-started', ()=>parentFree.push(arenaFree()));
+    app.on('process-started', ()=>freeAtStart.push(arenaFree()));
     app.on('process-resumed', (/** @type {any} */ event)=>childLayers.push(event.diagnostics));
     assert.equal(await app.run({ timeoutMs: 90_000 }), 0);
-    // The system lends the program 8 MiB of its arena, whatever the arena's size.
-    assert.deepEqual(parentFree, [ARENA_BYTES - (8 << 20), ARENA_BYTES - (8 << 20)],
-        'the system lent the program eight MiB of its arena, and nothing more for its child');
-    assert.equal(childLayers[0]?.find((/** @type {any} */ layer)=>layer.name === 'audio')
-        ?.metrics.arenaFree, 4 << 20,
-    'the child mixed in four of the program\'s eight, on the run\'s table');
-    assert.equal(arenaFree(), ARENA_BYTES, 'all given back once both were gone');
+    assert.deepEqual(freeAtStart, [ARENA_BYTES, ARENA_BYTES],
+        'nothing of the arena set aside for the program or its child as they start');
+    const child = childLayers[0]?.find((/** @type {any} */ layer)=>layer.name === 'audio')?.metrics;
+    assert.ok(child?.buffers >= 1, 'the child made its sound buffer');
+    assert.equal(child?.arenaAt, output().arenaAt, 'its mixer on the run\'s arena');
+    assert.equal(child?.arenaFree, ARENA_BYTES, 'the whole of it');
+    assert.equal(arenaFree(), ARENA_BYTES, 'every span free once both were gone');
 });
 
 for (const where of ['in its own place', 'in a worker of its own'])

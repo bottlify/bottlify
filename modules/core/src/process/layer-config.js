@@ -357,9 +357,11 @@ export async function layerConfig(deps){
             memory: options.audio?.memory,
             opened: options.audio?.opened,
             // A process beside another on that storage rather than in its
-            // place: the arena span it was lent, and nothing of the other's
-            // closed.
+            // place: nothing of the other's closed.
             beside: options.audio?.beside,
+            // The run's memory as this thread holds it: the output is placed
+            // there, and its arena's spans opened through it.
+            run: options.run,
             // A 64-bit process's DirectSound structures and out pointers.
             ...long ? { pointerSize: 8 } : {},
             // Whose call a sound provider is answering, read before it awaits

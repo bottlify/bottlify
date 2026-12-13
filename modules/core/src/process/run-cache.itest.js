@@ -14,7 +14,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../app.js';
 import { RUN_CACHE_BYTES } from '../layers/cache/account.js';
-import { TABLE_BYTES } from '../layers/audio/output/mix.js';
 import { buildExe } from '../../../../tools/fixtures/make-pe.mjs';
 
 /** @param {number} value */
@@ -42,11 +41,9 @@ test('a run answers its cache\'s figures, with the budget it was given and what 
             assert.equal(typeof figures[name], 'number', name);
         }
         // The shared segments - one for bodies, one for holds - which a paged memory
-        // counts whole; no sound table, as a program that opens no sound device makes
-        // no output.
-        assert.ok(figures.segmentBytesPeak > 0 && figures.segmentBytesPeak <= 2 * (16 << 20)
-            && figures.segmentBytesPeak < 2 * (16 << 20) + TABLE_BYTES,
-        `${figures.segmentBytesPeak}`);
+        // counts whole.
+        assert.ok(figures.segmentBytesPeak > 0 && figures.segmentBytesPeak <= 2 * (16 << 20),
+            `${figures.segmentBytesPeak}`);
 
         // A budget just past the shared segment's.
         const smaller = await createApp({ executable: exitAtOnce(), cache: { budget: 48 << 20 } });

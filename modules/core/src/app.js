@@ -4528,7 +4528,7 @@ export async function createApp(options){
         }
     };
 
-    const { lendSound, ownSound } = processSound({
+    const { sharedSound, ownSound } = processSound({
         events, options,
         audioMemory: ()=>audioMemory,
     });
@@ -4749,7 +4749,7 @@ export async function createApp(options){
 
     const processesBesideParts = processesBeside({
         across, besides, bindLogLevels, build, claimHolder, classTable, dropHolder, endServices,
-        events, facade, inWorker, keepMemory, keepSpare, lendSound, lentConfig, mainLine,
+        events, facade, inWorker, keepMemory, keepSpare, sharedSound, lentConfig, mainLine,
         mediaInstance, names, newProcessIds, noteLogSequence, noticeExit, options, ownSound,
         presenter, releaseHolder, replayLogLevels, retire, rootAcross, rootLibraries,
         routedInput, runDesktop, runMachine, runWindows, serverImage, servers, servicesAcross,

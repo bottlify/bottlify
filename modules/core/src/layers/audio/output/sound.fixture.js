@@ -5,15 +5,16 @@
  */
 
 /**
- * A sound output's memory as a test's mixer is handed it: held in a real
- * cache (`cache/testing.fixture.js` `roomy`), as the audio layer holds one in
+ * A sound output's memory as a test's mixer is handed it: placed in a real
+ * run's memory (Cellar's `createMemory`), as the audio layer places one in
  * the run's.
  */
 
-import { TABLE_BYTES } from './mix.js';
-import { roomy } from '../../cache/testing.fixture.js';
+import { createMemory } from '@bottlify/cellar';
+import { outputMemory } from './mixer.js';
 
-let outputs = 0;
+/** The run a test file's outputs are placed in, on this thread. */
+export const soundRun = await createMemory({ memory: { hot: 256 << 20 }, threads: 16 });
 
 /**
  * The outputs handed out and not let go of yet, oldest first: a test's
@@ -33,11 +34,21 @@ export function soundMemory(){
     {
         out.shift()?.();
     }
-    const held = roomy.api.space('sound').hold(`output/${++outputs}`, TABLE_BYTES);
-    if (held === null)
+    const made = outputMemory(soundRun);
+    if (made === null)
     {
-        throw new Error('no room for a sound output in the test\'s cache');
+        throw new Error('no room for a sound output in the test\'s run');
     }
-    out.push(held.release);
-    return { table: held.bytes, release: held.release };
+    const release = /** @type {() => void} */ (made.release);
+    let given = false;
+    // Once: a test that releases its output leaves nothing for the sweep above.
+    const once = ()=>{
+        if (!given)
+        {
+            given = true;
+            release();
+        }
+    };
+    out.push(once);
+    return { ...made, release: once };
 }

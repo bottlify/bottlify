@@ -6,7 +6,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { soundMemory } from './sound.fixture.js';
+import { soundMemory, soundRun } from './sound.fixture.js';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
 
 import { createMixer } from './mixer.js';
@@ -39,8 +39,8 @@ const slotView = (/** @type {any} */ mixer, /** @type {number} */ slot)=>{
         ring: parts.ring,
         pcm: parts.pcm,
         device: writerOf(parts.device),
-        play: ()=>resampleInto(device.slots[slot], device.claims, new Float32Array(2), 1, null,
-            mixer.sampleRate),
+        play: ()=>resampleInto(device.slots[slot], device.claims, new Float32Array(2), 1,
+            device.arena, mixer.sampleRate),
     };
 };
 
@@ -378,39 +378,82 @@ test('a voice written whole again and again while it plays is no stream', ()=>{
     assert.equal(streaming(), 0, 'and a whole write ends it');
 });
 
-test('a mixer beside another on one table leaves the other\'s slots open, plays its voices in the'
-    + ' span it was lent, and closes its own when it goes', ()=>{
+/**
+ * The arena's spans of a mixer's table as the run opens them where the table
+ * names them, and where a voice's mirror lies in the run's memory.
+ *
+ * @param {any} mixer
+ */
+const arenaOf = mixer=>{
+    const { arenaAt, arenaStart } = tableViews(mixer.table);
+    return {
+        spans: soundRun.spansAt(arenaAt),
+        /** @param {any} owner @param {{ slot: number }} voice */
+        at: (owner, voice)=>arenaStart + slotView(owner, voice.slot).engine.look()[BASE],
+    };
+};
+
+test('the arena is Cellar spans: the run\'s spans where the table names them see every voice, a'
+    + ' mixer beside another places its own there with nothing lent, and each gives its back', ()=>{
     // Two processes at once on one thread: a child started beside its parent
     // is not the parent's replacement, and the parent goes on playing.
     const voice = { ...DIRECT, bytes: 4096 };
     const parent = createMixer({ made: soundMemory() });
+    const arena = arenaOf(parent);
+    const before = arena.spans.figures().usedBytes;
     const theirs = /** @type {any} */ (parent.openVoice(voice));
-    const base = (/** @type {any} */ mixer, /** @type {number} */ slot)=>
-        slotView(mixer, slot).engine.look()[BASE];
-    const lent = 1 << 20;
-    const span = parent.lend(lent);
-    assert.ok(span >= 0, 'the parent had room to lend');
-
-    const child = createMixer({ made: soundMemory(), memory: parent.memory,
-        beside: { arena: [span, lent] } });
+    const child = createMixer({ memory: parent.memory, run: soundRun, beside: true });
     const state = (/** @type {number} */ slot)=>slotView(parent, slot).engine.look()[STATE];
     assert.equal(state(theirs.slot), STATE_OPEN, 'the parent\'s voice still plays');
 
     const mine = /** @type {any} */ (child.openVoice(voice));
+    assert.ok(mine, 'the child placed its voice in the arena, nothing lent it');
     assert.notEqual(mine.slot, theirs.slot);
-    const at = base(child, mine.slot);
-    assert.ok(at >= span && at + voice.bytes <= span + lent,
-        'the child\'s mirror is in the span it was lent');
-    const parents = base(parent, theirs.slot);
-    assert.ok(at >= parents + voice.bytes || at + voice.bytes <= parents,
-        'and nowhere in the parent\'s');
+    const childAt = arena.at(child, mine);
+    const parentAt = arena.at(parent, theirs);
+    for (const at of [parentAt, childAt])
+    {
+        assert.equal(arena.spans.holds(at), true, 'a voice\'s mirror is a span of the arena');
+        assert.equal(arena.spans.ownerOf(at), soundRun.identity.id, 'this thread\'s');
+        assert.ok(arena.spans.lengthOf(at) >= voice.bytes, 'as long as the buffer');
+    }
+    assert.ok(childAt >= parentAt + voice.bytes || childAt + voice.bytes <= parentAt,
+        'the child\'s mirror nowhere in the parent\'s');
 
     child.close();
     assert.equal(state(mine.slot), STATE_CLOSED, 'what the child held goes with it');
+    assert.equal(arena.spans.holds(childAt), false, 'its span given back');
     assert.equal(state(theirs.slot), STATE_OPEN, 'and the parent\'s does not');
-    const free = parent.diagnostics().arenaFree;
-    parent.takeBack(span, lent);
-    assert.equal(parent.diagnostics().arenaFree, free + lent, 'the span is the parent\'s again');
+    assert.equal(arena.spans.holds(parentAt), true);
+    theirs.close();
+    assert.equal(arena.spans.figures().usedBytes, before, 'every span back once both closed');
+});
+
+test('a mixer replaced gives back its voices\' mirrors and leaves their slots to its successor\'s'
+    + ' sweep', ()=>{
+    // On one thread no gone gives a replaced process's spans back: its mixer does.
+    const voice = { ...DIRECT, bytes: 4096 };
+    const replaced = createMixer({ made: soundMemory() });
+    const arena = arenaOf(replaced);
+    const before = arena.spans.figures().usedBytes;
+    const playing = /** @type {any} */ (replaced.openVoice(voice));
+    const at = arena.at(replaced, playing);
+    replaced.letGo();
+    assert.equal(arena.spans.holds(at), false, 'its mirror given back');
+    assert.equal(arena.spans.figures().usedBytes, before);
+    const state = ()=>slotView(replaced, playing.slot).engine.look()[STATE];
+    assert.equal(state(), STATE_OPEN, 'its slot left open: a successor may have claimed it');
+    createMixer({ memory: replaced.memory, run: soundRun });
+    assert.equal(state(), STATE_CLOSED, 'the successor\'s sweep closes it');
+    playing.close();
+    assert.equal(arena.spans.figures().usedBytes, before, 'a close after gives nothing twice');
+});
+
+test('a voice the arena has no room for is refused, and plays through a queue', ()=>{
+    const mixer = createMixer({ made: soundMemory() });
+    assert.equal(mixer.openVoice({ ...DIRECT, bytes: (16 << 20) + 1 }), null, 'past the arena');
+    assert.equal(mixer.diagnostics().refusedVoices, 1);
+    assert.equal(mixer.diagnostics().voices, 0, 'its slot released');
 });
 
 test('a mixer pumps its own fill, once a mix', ()=>{

@@ -37,7 +37,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { soundMemory } from '../output/sound.fixture.js';
-import { testCache } from '../../cache/testing.fixture.js';
+import { createMemory } from '@bottlify/cellar';
 import { createAudioModule } from '../module.js';
 import { createMixer } from '../output/mixer.js';
 import { DSBPLAY_LOOPING, DSBSTATUS_PLAYING, DSBSTATUS_LOOPING } from './buffers.js';
@@ -151,22 +151,22 @@ async function machine(){
         return pointer;
     };
 
-    // A cache of the machine's own, gone with it: a file of machines holds no table each.
-    // Room for its one table (20 MiB, a segment of its own) beside the shared spare.
-    const cache = (await testCache({ budget: 48 << 20, segmentBytes: 16 << 20 })).api;
+    // A run's memory of the machine's own, gone with it: a file of machines holds no
+    // output each. Room for its one output (its table and arena, 21 MiB).
+    const run = await createMemory({ memory: { hot: 32 << 20 }, threads: 4 });
     const api = await createAudioModule().create({
         now: ()=>ms,
         sampleRate: DEVICE_RATE,
         drained: true,
         publishInterface: publish,
+        run,
     }, {
         requireApi: (/** @type {string} */ name)=>{
             if (name === 'bridge')
             {
                 return { callGuest: async()=>0 };
             }
-            return name === 'win32' ? testWin32({ heap: ()=>heap })
-                : name === 'cache' ? cache : memory;
+            return name === 'win32' ? testWin32({ heap: ()=>heap }) : memory;
         },
         provide: ()=>{},
     });

@@ -12,7 +12,7 @@ import {
     resampleInto, createTable, tableViews, playedTable, writerOf,
     STATE, OPENING, GENERATION, RATE, CHANNELS, BITS, GAIN, PAUSED, DROP_TO,
     STATE_OPEN, GAIN_SCALE, TABLE_BYTES, KIND, KIND_DMA, BASE, LENGTH, LOOPING, PLAY, PLAYS,
-    FRESH, STREAM, STREAMS, POSITION, LAPS, ENDS, HELD, ENDED, GAVE_UP, ARENA_OFFSET,
+    FRESH, STREAM, STREAMS, POSITION, LAPS, ENDS, HELD, ENDED, GAVE_UP,
     FLOAT_SAMPLES, pcmSample,
 } from './mix.js';
 import { convert, createMixer } from './mixer.js';
@@ -30,8 +30,8 @@ const pcm16 = samples=>{
  * device plays it (`played`, `mix`).
  */
 function slot(){
-    const { table } = soundMemory();
-    createTable(table, 48000);
+    const { table, arena } = soundMemory();
+    createTable(table, 48000, /** @type {{ at: number, start: number }} */ (arena));
     const parts = tableViews(table).slots[0];
     const played = playedTable(table);
     const engine = writerOf(parts.engine);
@@ -167,15 +167,15 @@ test('a mixer over the table stays within TABLE_BYTES', ()=>{
 
 /**
  * A DMA voice over a whole table: slot 0's words, and `samples` (signed
- * 16-bit mono) as its mirror at the start of the arena, playing.
+ * 16-bit mono) as its mirror at the start of the table's arena, playing.
  *
  * @param {number[]} samples
  * @param {{ looping?: boolean, rate?: number, channels?: number }} [options]
  */
 function voice(samples, { looping = true, rate = 48000, channels = 1 } = {}){
-    const { table } = soundMemory();
-    createTable(table, 48000);
-    table.set(pcm16(samples), ARENA_OFFSET);
+    const { table, arena } = soundMemory();
+    createTable(table, 48000, /** @type {{ at: number, start: number }} */ (arena));
+    tableViews(table).arena.set(pcm16(samples), 0);
     const played = playedTable(table);
     const engine = writerOf(tableViews(table).slots[0].engine);
     for (const [field, value] of /** @type {[number, number][]} */ ([

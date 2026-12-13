@@ -26,7 +26,7 @@ flowchart TB
     DM["DirectMusic: tracks"]
     MX["Mixer<br/>output/mixer.js"]
   end
-  TB["<b>Run cache, held memory</b><br/>voice table, 20 MiB:<br/>64 slots, each two seqlocks<br/>and a 64 KiB byte ring,<br/>and a copy arena, 16 MiB"]
+  TB["<b>Run's memory</b><br/>voice table, 4 MiB:<br/>64 slots, each two seqlocks<br/>and a 64 KiB byte ring;<br/>copy arena, 16 MiB of Cellar spans"]
   RD["<b>AudioWorklet</b><br/>reads on its own clock,<br/>resamples, mixes<br/>output/mix.js"]
   DS --> DB
   WO --> WM
@@ -38,13 +38,14 @@ flowchart TB
   RD --> SPK["Speakers"]
 ```
 
-- **The table's memory** is the run's cache's (Cellar): 20 MiB held whole under `sound/output/<n>`
-  for as long as the output stands (`hold`), counted in the cache's budget and its figures
-  (`runCache().spaces`), never taken back, cooled or moved. The engine writes it and the AudioWorklet
-  reads it in place; the page, a rebuilt machine and a process in a worker are handed the table
-  (`{ table }`, a view of that memory). A process that runs beside another with an output of its own
-  gives its table back as it goes; the run's own output, where the page hands it none, is held
-  the same way under `sound/run`. It is made at the program's first sound device - DirectSoundCreate,
+- **The output's memory** is the run's memory (Cellar), placed for as long as the output stands
+  (`outputMemory`): the table, 4 MiB (`run.place`), and its arena, 16 MiB of Cellar spans in a run
+  of their own (`run.spans`), whose place the table's words name. The engine writes both and the
+  AudioWorklet reads them in place; the page, a rebuilt machine and a process in a worker are
+  handed the table (`{ table }`, a view of that memory whose buffer reaches the arena too). A
+  process that runs beside another with an output of its own gives its output back as it goes; the
+  run's own output, where the page hands it none, is placed the same way by the run's system.
+  It is made at the program's first sound device - DirectSoundCreate,
   waveOutOpen, an `IAudioClient`, DirectMusic's InitAudio, a film's sound (`openOutput`) - not
   with the machine, so a program that plays nothing holds none; the page is told of it then
   (`sound-table`, `id: 'run'`). With no room for it that call answers that there is no device, as
@@ -62,7 +63,11 @@ flowchart TB
   answered by `SOUGHT`; a stream is `STREAM` answered by `GAVE_UP`; a close is answered by `FREED`.
   Which slots are held is a Cellar table of slots: a mixer on any thread - a process in a worker
   of its own plays on the run's table - claims a free one, and the device releases the claim once
-  it has emptied the closed slot. A voice's copy of the buffer is in the arena. When the
+  it has emptied the closed slot. A voice's copy of the buffer is a span of the arena, placed by
+  the mixer of the process that plays it on whatever thread it runs (`spans.placeIfRoom`) and given
+  back when the voice closes; a process replaced gives its voices' spans back and leaves their
+  slots to its successor, and the spans of a thread said gone - a process's worker that died - are
+  given back by the run's repair. No process sets part of the arena aside for another. When the
   engine first sees a buffer playing, it copies it whole; after that, only what the program
   changed between `Lock` and `Unlock`. `Stop` writes `PLAY = 0`.
 - **The play cursor** shows how far the AudioWorklet has read (`POSITION` and `LAPS`, or a `SEEK`
@@ -99,7 +104,8 @@ flowchart TB
   the decoder's state (bit reservoir, IMDCT overlap, synthesis buffer) and an input window - and
   nothing outside it. A seek starts decoding over at the byte named, its first frame silent where it
   reaches back before it; a frame decoded as silence is a loss.
-- **Limits.** With no free slot, or no room for its copy in the arena, a buffer plays through a
+- **Limits.** With no free slot, or no room for its copy in the arena (a span lies in the smallest
+  block of a power of two that holds it), a buffer plays through a
   queue track, and its cursor follows the clock instead. The rest (3D sound, capture) is in
   [`core/limits.md`](../core/limits/README.md#sound).
 

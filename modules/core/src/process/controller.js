@@ -1076,10 +1076,6 @@ export function processController(deps){
         audio: {
             /** The output made where it does not stand yet: its memory, or null where no room. */
             open: ()=>core.api('audio').openOutput()?.memory ?? null,
-            /** A span of the output's arena for a process beside this one. @param {number} bytes */
-            lend: bytes=>core.api('audio').output()?.lend?.(bytes) ?? -1,
-            /** @param {number} offset @param {number} bytes */
-            takeBack: (offset, bytes)=>core.api('audio').output()?.takeBack?.(offset, bytes),
             /** Null until the program opened a sound device. */
             table: ()=>core.api('audio').output()?.table ?? null,
             memory: ()=>core.api('audio').output()?.memory ?? null,

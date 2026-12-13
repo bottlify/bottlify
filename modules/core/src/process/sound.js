@@ -5,9 +5,9 @@
  */
 
 /**
- * sound - the sound output a run's processes play into: lent from the run's
- * own, a span of the parent's arena for a child's voices, given back when it
- * is gone.
+ * sound - the sound output a run's processes play into: the run's own, whose
+ * arena any of them places its voices' mirrors in, or a table of a process's
+ * own.
  */
 
 /**
@@ -23,50 +23,20 @@ export function processSound(deps){
         audioMemory,
     } = deps;
 
-
     /**
-         * The sound a process started beside `parent` plays into: the run's
-         * output, its slots taken as free ones come, and a span of the parent's
-         * arena lent for its voices' mirrors -- the largest of four, two, one or
-         * half a mebibyte the parent has free, or none, its buffers then played
-         * through queues. Given back once the process is gone and has closed
-         * what it held. The run's output is made now where it is not yet: a
-         * process in a worker is handed it as memory. Null where there is none
-         * (no sound layer, no room), and the process has no sound device.
-         *
-         * @param {any} parent
-         * @param {number} [largest]  the most it is lent
-         */
-    const lendSound = (parent, largest = 4 << 20)=>{
+     * The options of the sound a process started beside `parent` plays
+     * into: the run's output, its slots taken as free ones come and its
+     * voices' mirrors placed in the output's arena, given back as they close
+     * or, where its thread is said gone, by the run's repair. The run's output
+     * is made now where it is not yet: a process in a worker is handed it as
+     * memory. Null where there is none (no sound layer, no room), and the
+     * process has no sound device.
+     *
+     * @param {any} parent
+     */
+    const sharedSound = parent=>{
         const memory = audioMemory() ?? parent.audio?.open?.() ?? null;
-        if (!memory)
-        {
-            return null;
-        }
-        let bytes = largest;
-        let span = -1;
-        for (; bytes >= 512 << 10 && span < 0; bytes /= 2)
-        {
-            span = parent.audio?.lend?.(bytes) ?? -1;
-        }
-        bytes *= 2;
-        return {
-            options: { ...options.audio, memory,
-                beside: { arena: span >= 0 ? [span, bytes] : null } },
-            giveBack(){
-                if (span >= 0)
-                {
-                    try
-                    {
-                        parent.audio.takeBack(span, bytes);
-                    }
-                    catch {
-                        // The parent went before the process it lent to.
-                    }
-                    span = -1;
-                }
-            },
-        };
+        return memory ? { ...options.audio, memory, beside: true } : null;
     };
 
     /** The tables `ownSound` has named to the page so far. */
@@ -112,7 +82,6 @@ export function processSound(deps){
     };
 
     return {
-        lendSound, ownSound,
-
+        sharedSound, ownSound,
     };
 }

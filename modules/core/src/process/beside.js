@@ -40,7 +40,7 @@ import { diagnosticsSummary } from '../events.js';
 export function processesBeside(deps){
     const {
         across, besides, bindLogLevels, build, claimHolder, classTable, dropHolder, endServices,
-        events, facade, inWorker, keepMemory, keepSpare, lendSound, lentConfig, mainLine,
+        events, facade, inWorker, keepMemory, keepSpare, sharedSound, lentConfig, mainLine,
         mediaInstance, names, newProcessIds, noteLogSequence, noticeExit, options, ownSound,
         presenter, releaseHolder, replayLogLevels, retire, rootAcross, rootLibraries,
         routedInput, runDesktop, runMachine, runWindows, serverImage, servers, servicesAcross,
@@ -228,10 +228,9 @@ export function processesBeside(deps){
      * output the run's. Its exit code is the answer.
      *
      * @param {{ readImage: (path: string) => Promise<Uint8Array | null>,
-     *     sound: () => ({ options: any, giveBack: () => void } | null),
-     *     server?: boolean }} from  `server` for one COM started, whose code is no run's
-     *     its parent, as the run reaches it: where its image is read, and the
-     *     sound it lends
+     *     sound: () => any, server?: boolean }} from  `server` for one COM started, whose
+     *     code is no run's its parent, as the run reaches it: where its image is read, and
+     *     the options of the sound it plays into (`sharedSound`), or null for none
      * @param {any} request
      * @param {{ link: import('@bottlify/cellar').Link | null, code: number | null,
      *     opened?: () => void }} [reach]
@@ -372,11 +371,10 @@ export function processesBeside(deps){
          * failed half-way - its worker refused - leaves nothing standing either.
          *
          * @type {{ worker: import('../host/process-worker.js').ProcessWorker | null,
-         *     sound: { giveBack: () => void } | null, shown: { dispose: () => void } | null,
+         *     shown: { dispose: () => void } | null,
          *     display: MessageChannel | null, asked: any, holder?: number, attached: boolean }}
          */
-        const held = { worker: null, sound: null, shown: null, display: null, asked: null,
-            attached: false };
+        const held = { worker: null, shown: null, display: null, asked: null, attached: false };
         /** The code it exited with, once it has. @type {number | null} */
         let ended = null;
         try
@@ -401,11 +399,10 @@ export function processesBeside(deps){
                 device: options.device.device,
                 presentTo: frame=>presenter.show({ ...frame, source: request.id }),
                 run: options.run }) : null;
-            // Its sound goes onto the run's table, in a span its parent lends it,
-            // where the table is shared memory a worker can be handed; elsewhere
-            // the run's sound is mixed on this thread, and the child has none.
+            // Its sound goes onto the run's table and its arena, where the table
+            // is shared memory a worker can be handed; elsewhere the run's sound
+            // is mixed on this thread, and the child has none.
             const sound = from.sound();
-            held.sound = sound;
             const worker = await openProcessWorker();
             held.worker = worker;
             lending.worker = worker;
@@ -558,7 +555,7 @@ export function processesBeside(deps){
                         log: { categories: options.log?.categories,
                             capacity: options.log?.capacity, bytes: options.log?.bytes },
                         graphics: knobs,
-                        audio: sound ? Object.fromEntries(Object.entries(sound.options)
+                        audio: sound ? Object.fromEntries(Object.entries(sound)
                             .filter(([, value])=>typeof value !== 'function')) : undefined,
                         // The translator's store is the run's, asked across the
                         // link; the doorbell is this thread's.
@@ -595,7 +592,7 @@ export function processesBeside(deps){
         {
             // Each step whatever the one before did: a step that threw and
             // took the rest with it left the worker standing - its machine and
-            // its memory - and the sound span lent, for the rest of the run.
+            // its memory - for the rest of the run.
             // The worker goes first.
             await teardown([
                 // Listed no longer before it stops answering: a report asked of
@@ -647,7 +644,6 @@ export function processesBeside(deps){
                 // Once its link answers no more: an owner it did not let go of
                 // goes with it, said as a tail.
                 ()=>cacheAcross.end(),
-                ()=>held.sound?.giveBack(),
                 ()=>held.shown?.dispose(),
                 ()=>held.display?.port1.close(),
                 ()=>options.device?.worker?.postMessage({ type: 'forget', client: request.id }),
@@ -797,7 +793,7 @@ export function processesBeside(deps){
             }
             return new Promise(resolve=>{
                 startAcross({ readImage: path=>current().readImage(path),
-                    sound: ()=>lendSound(current()), server: true },
+                    sound: ()=>sharedSound(current()), server: true },
                 { imagePath: found.path, commandLine: request.service ? request.command.trim()
                     : `${request.command.trim()} -Embedding`,
                 ...request.service ? { service: request.service } : {},
@@ -855,10 +851,9 @@ export function processesBeside(deps){
             // that starts its game and exits is gone before the game's image
             // would come back from it.
             readImage: path=>current().readImage(path),
-            // Lent by the parent, and taken back there when it hears the
-            // child is gone.
-            sound: ()=>(asked.arena ? { options: { ...options.audio, memory: audioMemory(),
-                beside: { arena: asked.arena } }, giveBack(){} } : null),
+            // The run's output, where its parent plays into it: the one the run's
+            // first process or its system made, made now where it is not yet.
+            sound: ()=>(asked.sound ? sharedSound(current()) : null),
         }, request, code=>{
             // The parent went first, its link closed: nothing of it waits on the code.
             tellOpen(link, 'parent', 'exited', [asked.id, code]);
@@ -869,10 +864,9 @@ export function processesBeside(deps){
     /**
      * The children this process, joined to the run from a worker of its own,
      * had the run start in workers of their own: by process id, each with
-     * the machine that asked and the sound it lent.
+     * the machine that asked.
      *
-     * @type {Map<number, { parent: any, request: any,
-     *     sound: { giveBack: () => void } | null }>}
+     * @type {Map<number, { parent: any, request: any }>}
      */
     const childrenAcross = new Map();
     options.system?.processes?.answer({
@@ -895,7 +889,6 @@ export function processesBeside(deps){
                 return;
             }
             childrenAcross.delete(id);
-            child.sound?.giveBack();
             child.parent.childExited(child.request, code);
         },
     });
@@ -916,22 +909,20 @@ export function processesBeside(deps){
         {
             startAcross({
                 readImage: path=>parent.readImage(path),
-                sound: ()=>lendSound(parent),
+                sound: ()=>sharedSound(parent),
             }, request, code=>parent.childExited(request, code));
             return;
         }
         // A process that joined the run's system from a worker of its own has
-        // the run start its child, which counts the workers; the sound it
-        // plays into is this process's to lend, and to take back when the
-        // run says the child has gone.
+        // the run start its child, which counts the workers; it plays into
+        // the run's output where this process does.
         const processesAcross = options.system?.processes;
         // A child it debugs stays beside it, where its events reach it.
         if (processesAcross && !request.debugged)
         {
-            const sound = lendSound(parent);
             // Known before it is asked for: the run may ask for the position of
             // a file it was handed before the call that starts it returns.
-            childrenAcross.set(request.id, { parent, request, sound });
+            childrenAcross.set(request.id, { parent, request });
             const placed = processesAcross.start({
                 imagePath: request.imagePath,
                 commandLine: request.commandLine,
@@ -952,7 +943,7 @@ export function processesBeside(deps){
                         flags: one.flags })),
                 standardHandles: request.standardHandles,
                 consoleHandles: request.consoleHandles,
-                arena: sound?.options.beside.arena ?? null,
+                sound: sharedSound(parent) !== null,
             });
             if (placed)
             {
@@ -963,7 +954,6 @@ export function processesBeside(deps){
                 return;
             }
             childrenAcross.delete(request.id);
-            sound?.giveBack();
         }
         events.emit('process-child', { image: request.imagePath,
             commandLine: request.commandLine });
@@ -1001,8 +991,10 @@ export function processesBeside(deps){
             // process in a worker does, and its mixer, told it stands beside
             // another, leaves the parent's open. Before the run's output is made,
             // a table of its own, made at its own first sound device.
-            const lent = audioMemory() ? lendSound(parent) : null;
-            const sound = lent ? { announce(){}, ...lent } : ownSound();
+            // On the run's output it gives back nothing itself: its voices'
+            // mirrors go with its mixer's close.
+            const shared = audioMemory() ? sharedSound(parent) : null;
+            const sound = shared ? { options: shared, announce(){}, giveBack(){} } : ownSound();
             try
             {
                 const image = request.image ?? await parent.readImage(request.imagePath);
@@ -1246,8 +1238,7 @@ export function processesBeside(deps){
                 options.executable = undefined;
                 return file ?? null;
             },
-            // Half the output's arena: the rest is for what it starts.
-            sound: ()=>lendSound(current(), 8 << 20),
+            sound: ()=>sharedSound(current()),
         }, {
             imagePath: imagePath(),
             commandLine: options.commandLine,

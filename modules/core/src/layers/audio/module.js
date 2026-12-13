@@ -10,8 +10,7 @@ import { registerStandardEffects } from './dsound/effects.js';
 import { registerDirectMusic } from './dmusic/classes.js';
 import { createGuest } from '../win32/common/guest.js';
 import { DSBSTATUS_PLAYING } from './dsound/buffers.js';
-import { createMixer, outputFormat } from './output/mixer.js';
-import { TABLE_BYTES } from './output/mix.js';
+import { createMixer, outputFormat, outputMemory } from './output/mixer.js';
 import { createMp3Provider } from './asi/provider.js';
 import { splitFrames } from './asi/mp3.js';
 import { decodeLayer3Frame, LAYER3_STATE_BYTES } from './asi/layer3.js';
@@ -38,9 +37,10 @@ const DSSCL_WRITEPRIMARY = 4;
  *   publishing into nowhere, which is what a build with no bridge behind it --
  *   a test, an inspection of the configuration -- should get.
  *
- * The output's memory - the table the mixer writes and the device reads - is
- * held in the run's cache (`cache`), where every byte the run holds is counted
- * and budgeted: one body of it, for as long as the output stands. It is made at
+ * The output's memory - the table the mixer writes and the device reads, and
+ * the arena its voices' mirrors are spans of - is placed in the run's memory
+ * (`config.run`, this thread's hold of it) for as long as the output stands
+ * (`outputMemory`). It is made at
  * the program's first sound device (`openOutput`: DirectSoundCreate, waveOutOpen,
  * an IAudioClient, a film's sound), not with the machine, so a program that plays
  * nothing holds none; with no room for it that call is answered that there is no
@@ -60,9 +60,6 @@ const DSSCL_WRITEPRIMARY = 4;
  * therefore the honest thing for it to look like from inside this one.
  */
 
-/** Outputs this thread's machines held in the run's cache, each under a name of its own. */
-let outputsHeld = 0;
-
 /** The audio layer's module for one graph; see `defaultModules`. */
 export function createAudioModule(){
     /**
@@ -80,7 +77,7 @@ export function createAudioModule(){
     return {
         name: 'audio',
         version: '0.1.0',
-        requires: /** @type {readonly string[]} */ (['win32', 'bridge', 'memory', 'cache']),
+        requires: /** @type {readonly string[]} */ (['win32', 'bridge', 'memory']),
 
         /**
          * @param {any} config
@@ -141,7 +138,6 @@ export function createAudioModule(){
                 allocate, free, lose: loss('msacm32 MPEG Layer-3'),
             }));
 
-            const cache = host.requireApi('cache');
             /**
              * The mixer, once the output stands. It asks for sound before every
              * mix (`fill`), and that is where the DirectSound buffers are read out.
@@ -158,12 +154,14 @@ export function createAudioModule(){
                     // already handed whoever reads its far end.
                     memory: config?.memory,
                     made,
+                    run: config?.run,
                     // A process beside another on the same output, not in its place.
-                    beside: config?.beside,
+                    beside: config?.beside === true,
                 });
                 // What this process held on an output another stands on too goes
-                // with it.
-                closeOnDispose = config?.beside ? ()=>mixer.close?.() : ()=>{};
+                // with it; one replaced leaves its slots to its successor's sweep,
+                // and gives back its voices' mirrors.
+                closeOnDispose = config?.beside ? ()=>mixer.close() : ()=>mixer.letGo();
             };
             // An inherited output is held already: it stands at once, so the tracks
             // a predecessor left open on it close now (`createMixer`).
@@ -173,8 +171,8 @@ export function createAudioModule(){
             }
             let roomless = false;
             /**
-             * The output, made in the run's cache at the program's first sound
-             * device; null where the cache has no room for it, said once, and
+             * The output, made in the run's memory at the program's first sound
+             * device; null where the run has no room for it, said once, and
              * asked again at the next.
              */
             const openOutput = ()=>{
@@ -182,18 +180,18 @@ export function createAudioModule(){
                 {
                     return mixer;
                 }
-                const held = cache.space('sound').hold(`output/${++outputsHeld}`, TABLE_BYTES);
-                if (held === null)
+                const made = outputMemory(config?.run);
+                if (made === null)
                 {
                     if (!roomless)
                     {
                         roomless = true;
-                        config?.divergence?.('audio', 'no room in the run\'s cache for the sound'
+                        config?.divergence?.('audio', 'no room in the run\'s memory for the sound'
                             + ' output: the program is answered that there is no sound device');
                     }
                     return null;
                 }
-                standOutput({ table: held.bytes, release: held.release });
+                standOutput(made);
                 if (config?.opened)
                 {
                     config.opened(mixer.memory);
