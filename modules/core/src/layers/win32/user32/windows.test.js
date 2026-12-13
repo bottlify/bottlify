@@ -6409,3 +6409,14 @@ test('a window made the foreground one and destroyed hands the run\'s foreground
         assert.equal(directory.foreground(), main, 'and the run\'s foreground');
         assert.equal(directory.focus(), main, 'and has the focus');
     });
+
+test('GetRawInputDeviceList enumerates no devices, and no handle names one', ()=>{
+    const { fns, memory, errors } = setup();
+    memory.putU32s(COUNT, [7]);
+    assert.equal(fns.GetRawInputDeviceList.handler([0, COUNT, 8]), 0);
+    assert.equal(memory.u32(COUNT), 0, 'a null list is told there are none');
+    assert.equal(fns.GetRawInputDeviceList.handler([0, COUNT, 12]), 0xffffffff,
+        'a wrong cbSize is refused');
+    assert.equal(fns.GetRawInputDeviceInfoA.handler(), 0xffffffff);
+    assert.deepEqual(errors, [ERROR_INVALID_PARAMETER, ERROR_INVALID_HANDLE]);
+});

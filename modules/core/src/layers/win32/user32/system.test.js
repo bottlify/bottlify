@@ -3761,3 +3761,10 @@ test('with no DDE instance its handles are refused, and string handles still com
     assert.equal(fns.SendIMEMessageExA.handler([0, 0]), 0, 'no IME to take the request');
     assert.equal(fns.SendIMEMessageExW.argBytes, 8);
 });
+
+test('SetProcessDPIAware succeeds and IsProcessDPIAware reports it from then on', ()=>{
+    const { fns } = setup();
+    assert.equal(fns.IsProcessDPIAware.handler([]), 0);
+    assert.equal(fns.SetProcessDPIAware.handler([]), 1);
+    assert.equal(fns.IsProcessDPIAware.handler([]), 1);
+});

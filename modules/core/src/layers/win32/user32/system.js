@@ -2236,7 +2236,31 @@ export function createSystemFunctions({ host, live, windows, classes, elsewhere 
         return (wide ? writeWideString : writeString)(out >>> 0, record.className, room);
     };
 
+    /** Whether the process has said it draws for the display's DPI itself. */
+    let dpiAware = false;
+
     return {
+        /**
+         * BOOL SetProcessDPIAware(void)
+         *
+         * The desktop is 96 DPI, so a process that scales for itself and one
+         * that leaves it to the system see the same pixels; what changes is
+         * only what IsProcessDPIAware answers afterwards.
+         */
+        SetProcessDPIAware: {
+            argBytes: 0,
+            handler: ()=>{
+                dpiAware = true;
+                return 1;
+            },
+        },
+
+        /** BOOL IsProcessDPIAware(void) */
+        IsProcessDPIAware: {
+            argBytes: 0,
+            handler: ()=>(dpiAware ? 1 : 0),
+        },
+
         /** int GetSystemMetrics(int nIndex) */
         GetSystemMetrics: {
             argBytes: 4,
