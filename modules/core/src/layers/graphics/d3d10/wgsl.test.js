@@ -734,6 +734,55 @@ test('a pixel input the vertex shader never writes is reported', ()=>{
         ['pixel input COLOR0 has no vertex output']);
 });
 
+test('a pixel output named only by its semantic is still a target', ()=>{
+    // Compilers often leave the signature's system value undefined for
+    // SV_Target; the name is what makes it a render target.
+    const vs = translateShader(/** @type {any} */ (parseDxbc(colouredVertexShader())));
+    for (const name of ['SV_Target', 'COLOR'])
+    {
+        const ps = translateShader(/** @type {any} */ (parseDxbc(assemble({
+            kind: SHADER_KIND.PIXEL,
+            inputs: [{ name: 'COLOR', register: 1 }],
+            outputs: [{ name, systemValue: SYSTEM_VALUE.UNDEFINED, register: 0 }],
+            instructions: [dclInputPs(v(1)), dclOutput(o(0)), mov(o(0), v(1)), ret()],
+        }))));
+        const linked = linkProgram(vs, ps);
+        assert.deepEqual(linked.unsupported, [], name);
+        assert.deepEqual(linked.targets, [0], name);
+    }
+    const other = translateShader(/** @type {any} */ (parseDxbc(assemble({
+        kind: SHADER_KIND.PIXEL,
+        inputs: [{ name: 'COLOR', register: 1 }],
+        outputs: [{ name: 'EXTRA', systemValue: SYSTEM_VALUE.UNDEFINED, register: 0 }],
+        instructions: [dclInputPs(v(1)), dclOutput(o(0)), mov(o(0), v(1)), ret()],
+    }))));
+    assert.deepEqual(linkProgram(vs, other).unsupported, ['pixel output system value 0']);
+});
+
+test('two semantics packed in one register cross as that register, once', ()=>{
+    const vs = translateShader(/** @type {any} */ (parseDxbc(assemble({
+        kind: SHADER_KIND.VERTEX,
+        inputs: [{ name: 'POSITION', register: 0 }],
+        outputs: [{ name: 'SV_POSITION', systemValue: SYSTEM_VALUE.POSITION, register: 0 },
+            { name: 'TEXCOORD', index: 0, register: 1, mask: 0x3 },
+            { name: 'TEXCOORD', index: 1, register: 1, mask: 0xc }],
+        instructions: [dclInput(v(0)), dclOutputSiv(o(0), SYSTEM_VALUE.POSITION),
+            dclOutput(o(1)), mov(o(0), v(0)), mov(o(1), v(0)), ret()],
+    }))));
+    const ps = translateShader(/** @type {any} */ (parseDxbc(assemble({
+        kind: SHADER_KIND.PIXEL,
+        inputs: [{ name: 'TEXCOORD', index: 0, register: 1, mask: 0x3 },
+            { name: 'TEXCOORD', index: 1, register: 1, mask: 0xc }],
+        outputs: [{ name: 'SV_TARGET', systemValue: SYSTEM_VALUE.TARGET, register: 0 }],
+        instructions: [dclInputPs(v(1)), dclOutput(o(0)), mov(o(0), v(1)), ret()],
+    }))));
+    const linked = linkProgram(vs, ps);
+    assert.deepEqual(linked.unsupported, []);
+    // Counted as interface members: the body's own local of that name is not a crossing.
+    assert.equal(linked.vertex.match(/@location\(\d+\) o1: vec4/g)?.length, 1);
+    assert.equal(linked.fragment.match(/@location\(\d+\) v1: vec4/g)?.length, 1);
+});
+
 test('integer varyings are flat, and integer attributes keep their type', ()=>{
     const vs = translateShader(/** @type {any} */ (parseDxbc(assemble({
         kind: SHADER_KIND.VERTEX,
