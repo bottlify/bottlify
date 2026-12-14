@@ -901,6 +901,15 @@
    "tests": []
   },
   {
+   "path": "tools/checks/check-frame-writes.mjs",
+   "category": "checks",
+   "kind": "check",
+   "browser": false,
+   "question": "Every write of the frame table is told to the runtime (flat addressing holds)",
+   "command": "npm run check:boundaries",
+   "tests": []
+  },
+  {
    "path": "tools/checks/check-overlapped-layout.mjs",
    "category": "checks",
    "kind": "check",
