@@ -133,8 +133,11 @@ reads, which do not test their page, are not made to test from then on.
 - **The store.** A translation is keyed by the cache version, the browser's features, the memory
   layout, the bundle id, the entry address, the x87 stack top (any top for a region with no x87 in
   it) and the run's modes. Its record says what forming made of it: a 64-bit FNV hash of the
-  region's bytes, the blocks it left out (`stops`), the callees formed into it, its x87
-  precision, and a summary of the formed region
+  region's bytes, the blocks it left out (`stops`), the callees formed into it, the bases of
+  the long-mode switch tables it read through registers (`bases`: a table whose base is set
+  before the loop a region is entered in, as Clang hoists an interpreter's, is read through
+  the register's value when the region is first formed where it runs; a wrong guess sends
+  the jump out, never astray), its x87 precision, and a summary of the formed region
   ([`summary.js`](../../modules/cork/src/runtime/summary.js)): the spans of bytes the hash is
   taken over, the pages it read and was formed on, the calls it makes, the entries that do
   nothing. A run that meets a stored region's entry takes it by that summary without forming

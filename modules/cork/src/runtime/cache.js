@@ -110,9 +110,9 @@ export function moduleKey({ version, features, variant = '', layoutId, bundleId 
  * which a later run takes it without forming the region.
  *
  * @typedef {{ hash: string, targets?: [number, number[]][], stops?: number[],
- *     wide?: boolean, narrow?: boolean, floats?: boolean, moved?: boolean,
- *     checked?: boolean, frameFallback?: number, ownWindows?: boolean, copies?: boolean,
- *     summary?: import('./summary.js').RegionSummary }} RegionShape
+ *     bases?: [number, number][], wide?: boolean, narrow?: boolean, floats?: boolean,
+ *     moved?: boolean, checked?: boolean, frameFallback?: number, ownWindows?: boolean,
+ *     copies?: boolean, summary?: import('./summary.js').RegionSummary }} RegionShape
  */
 
 /**

@@ -1,0 +1,87 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * A long-mode switch whose table base is set before the loop it dispatches in, as Clang
+ * hoists `lea r13, [rip + table]` out of an interpreter's loop: a region entered in the loop
+ * does not see the `lea`, and without the base its jump is no switch, every case a region
+ * of its own reached through the hash (cork-bench's x64 vm, 267 million transfers). The
+ * runtime gives a region formed for the first time the register's value (`baseOf`), and its
+ * record keeps it (`Region.bases`), so forming it again finds the same table.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { MODE_64 } from './decode/decoder.js';
+import { formRegion, formedWith } from './region.js';
+import { createCorkHost } from '../../core/src/layers/cpu/internal/cork-host.js';
+import { testAccount } from '../../core/src/layers/cpu/testing.fixture.js';
+import * as engine from './index.js';
+
+const BASE = 0x401000;
+/** The loop's head: the region a hot jump forms. */
+const LOOP = 0x401014;
+const TABLE = 0x401048;
+const DATA = 0x500000;
+const TURNS = 20000;
+const ENTRY_VECTOR = 0x7000;
+
+/** @param {number} value */
+const le = value=>[value & 0xff, value >> 8 & 0xff, value >> 16 & 0xff, value >>> 24];
+
+// lea r13, [rip + TABLE]; mov edi, DATA; xor eax, eax; mov r8d, TURNS
+// LOOP: movzx ecx, byte [rdi]; cmp rcx, 2; ja DEFAULT
+//       movsxd rcx, dword [r13 + rcx*4]; add rcx, r13; jmp rcx
+// C0: add eax, 1; jmp NEXT / C1: add eax, 3; jmp NEXT / C2: shl eax, 1; jmp NEXT
+// NEXT: inc rdi; dec r8d; jnz LOOP; hlt / DEFAULT: hlt / TABLE: C0, C1, C2 from TABLE
+const CODE = [
+    0x4c, 0x8d, 0x2d, ...le(TABLE - (BASE + 7)), 0xbf, ...le(DATA), 0x31, 0xc0,
+    0x41, 0xb8, ...le(TURNS),
+    0x0f, 0xb6, 0x0f, 0x48, 0x83, 0xf9, 0x02, 0x0f, 0x87, ...le(0x25),
+    0x49, 0x63, 0x4c, 0x8d, 0x00, 0x4c, 0x01, 0xe9, 0xff, 0xe1,
+    0x83, 0xc0, 0x01, 0xeb, 0x09, 0x83, 0xc0, 0x03, 0xeb, 0x04, 0xd1, 0xe0, 0xeb, 0x00,
+    0x48, 0xff, 0xc7, 0x41, 0xff, 0xc8, 0x0f, 0x85, ...le(-0x31), 0xf4, 0xf4, 0x90,
+    ...[0x40102b, 0x401030, 0x401035].flatMap(at=>le(at - TABLE)),
+];
+
+/** @param {number} address */
+const read = address=>CODE[address - BASE] ?? 0;
+/** The dispatch's jump, `jmp rcx`, as forming read it.
+ * @param {import('./region.js').Region} region */
+const dispatch = region=>region.blocks.find(block=>block.exit.kind === 'indirect')?.exit;
+
+test('a switch whose base was set before the region is read through the base it is given,'
+    + ' and formed again from its record the same', ()=>{
+    const blind = formRegion(read, LOOP, { mode: MODE_64 });
+    assert.equal(dispatch(blind)?.table, undefined, 'no table without the lea or a base');
+    const based = formRegion(read, LOOP, { mode: MODE_64,
+        baseOf: reg=>(reg === 13 ? TABLE : null) });
+    assert.equal(dispatch(based)?.table?.entries.length, 3, 'the switch read through the base');
+    assert.deepEqual(based.bases, [[13, TABLE]]);
+    const again = formRegion(read, LOOP, { mode: MODE_64, ...formedWith({ bases: based.bases }) });
+    assert.equal(again.hash, based.hash);
+});
+
+test('a loop dispatching through such a switch runs as one region, not a transfer a case',
+    async()=>{
+        const host = createCorkHost({ memoryBudget: testAccount(), engine, memorySize: 16 << 20,
+            trapPort: 0xb077, entryVector: ENTRY_VECTOR, initialStack: 0x800000, bits: 64,
+            cork: { countTransfers: true, sliceMs: Infinity } });
+        host.writePhysical(BASE, Uint8Array.from(CODE));
+        host.writePhysical(DATA, Uint8Array.from({ length: TURNS }, (_, i)=>i * 7 % 3));
+        const vector = new Uint8Array(4);
+        new DataView(vector.buffer).setUint32(0, BASE, true);
+        host.writePhysical(ENTRY_VECTOR, vector);
+        host.runSlice(100_000);
+        while (!host.halted())
+        {
+            await host.cork().translatePending();
+            host.runSlice(100_000);
+        }
+        const { transfers = -1 } = host.cork().diagnostics();
+        assert.ok(transfers >= 0 && transfers < TURNS / 10,
+            `${transfers} transfers between regions over ${TURNS} turns`);
+    });

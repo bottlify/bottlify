@@ -102,6 +102,8 @@ import { translatesLong } from './emit/long-ops.js';
  *                                       them -- a callee, a jump's target, a table
  *                                       (`sourcesOf`)
  * @property {Map<string, number>} refused   opcode → times a refusal cut a block
+ * @property {[number, number][]} [bases]  the switch table bases forming took from `baseOf`,
+ *                                       by register, which forming it again is told
  * @property {number[]} [stops]          the addresses forming was told not to take in
  *                                       (`stops`), which a region formed again is told too
  */
@@ -1016,15 +1018,19 @@ function switchTable(read, block, blocks, most = SWITCH_ENTRIES){
 
 /**
  * What a region was formed with that its bytes do not say - by indirect call the callees
- * formed in (`targets`), the code other regions held (`stops`) - as `formRegion` takes it,
- * so a region formed again from its record, job or shape is the same region.
+ * formed in (`targets`), the code other regions held (`stops`), the switch table bases it
+ * took from the registers (`bases`) - as `formRegion` takes it, so a region formed again
+ * from its record, job or shape is the same region.
  *
- * @param {{ targets?: [number, number[]][], stops?: number[] }} of
- * @returns {{ callTargets?: Map<number, number[]>, stops?: number[] }}
+ * @param {{ targets?: [number, number[]][], stops?: number[], bases?: [number, number][] }} of
+ * @returns {{ callTargets?: Map<number, number[]>, stops?: number[],
+ *     baseOf?: (reg: number) => number | null }}
  */
-export function formedWith({ targets, stops }){
+export function formedWith({ targets, stops, bases }){
+    const known = bases === undefined ? null : new Map(bases);
     return { ...targets === undefined ? {} : { callTargets: new Map(targets) },
-        ...stops === undefined ? {} : { stops } };
+        ...stops === undefined ? {} : { stops },
+        ...known === null ? {} : { baseOf: (/** @type {number} */ reg)=>known.get(reg) ?? null } };
 }
 
 /** @returns {FormShared} */
@@ -1094,9 +1100,20 @@ export function formRegion(read, entry,
         callTargets, shared, helpers = true, leafBlocks = LEAF_BLOCKS, leafBytes = LEAF_BYTES,
         formDepth = FORM_DEPTH, predictedRoom = PREDICTED_ROOM,
         ownRoom = { blocks: maxBlocks, bytes: maxBytes },
-        switchEntries = SWITCH_ENTRIES, bytesOf, mode, translates, baseOf,
+        switchEntries = SWITCH_ENTRIES, bytesOf, mode, translates, baseOf: told,
         slotHelpers = true, coldReach = COLD_REACH, stops } = {})
 {
+    // The bases a switch's table was read through, kept with the region (`bases`).
+    /** @type {Map<number, number>} */
+    const based = new Map();
+    const baseOf = told === undefined ? undefined : (/** @type {number} */ reg)=>{
+        const value = told(reg);
+        if (value !== null)
+        {
+            based.set(reg, value);
+        }
+        return value;
+    };
     // Code another region holds: not taken in, the way into it a way out to that region.
     const stopped = stops === undefined || stops.length === 0 ? null : new Set(stops);
     const wide = mode?.bits === 64;
@@ -1777,6 +1794,7 @@ export function formRegion(read, entry,
         sources: copiesOf(source, spans, bytesOf),
         refused,
         ...stopped === null ? {} : { stops: [...stopped].sort((a, b)=>a - b) },
+        ...based.size === 0 ? {} : { bases: [...based].sort((a, b)=>a[0] - b[0]) },
     };
 }
 

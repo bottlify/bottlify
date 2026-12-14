@@ -222,6 +222,7 @@ export function createPublish(state){
             ...((one.byHash ?? one.replaces?.byHash) === true ? { byHash: true } : {}),
             ...(one.targets === undefined ? {} : { targets: one.targets }),
             ...(region.stops === undefined ? {} : { stops: region.stops }),
+            ...(region.bases === undefined ? {} : { bases: region.bases }),
         };
         if (keepsSources)
         {
@@ -643,7 +644,9 @@ export function createPublish(state){
         counts.relinked++;
         if (store !== null)
         {
-            const one = { region: { entry: record.entry, hash: record.hash, stops: record.stops },
+            const stored = { entry: record.entry, hash: record.hash, stops: record.stops,
+                bases: record.bases };
+            const one = { region: stored,
                 entryTop: record.entryTop, wide: record.wide, narrow: record.narrow,
                 floats: record.floats, checked: record.checked, copies: record.copies,
                 frameFallback: record.frameFallback, ownWindows: record.ownWindows,
@@ -961,6 +964,7 @@ export function createPublish(state){
                         ...precisionJob(one),
                         ...(one.targets === undefined ? {} : { targets: one.targets }),
                         ...(one.region.stops === undefined ? {} : { stops: one.region.stops }),
+                        ...(one.region.bases === undefined ? {} : { bases: one.region.bases }),
                         formable: [...one.region.formable ?? one.region.pages] })),
                     ...given,
                     form: formOptions,

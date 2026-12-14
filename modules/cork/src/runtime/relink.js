@@ -692,7 +692,7 @@ export function createRelink(state){
             }
             const region = formRegion(read, record.entry,
                 { ...formHere, translatable: formableFrom(record.entry), callTargets: targets,
-                    ...record.stops === undefined ? {} : { stops: record.stops } });
+                    ...formedWith({ stops: record.stops, bases: record.bases }) });
             const starts = new Set(region.blocks.map(block=>block.start));
             // Formed without the profile at a quiet call, the region is worth
             // publishing whether or not a callee was formed in.

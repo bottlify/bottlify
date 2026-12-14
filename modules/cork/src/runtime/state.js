@@ -313,6 +313,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * @property {number} [shapeMisses]  its entries' tests that failed
  * @property {[number, number[]][]} [targets]  by indirect call, the callees formed into it
  * @property {number[]} [stops]  the code other regions held, which forming did not take in
+ * @property {[number, number][]} [bases]  the switch table bases forming took from the
+ *     registers (`Region.bases`), which forming it again is told
  * @property {Map<number, number[]>} [unformed]  by indirect call, the callees forming it
  *     again did not take in (the region full): not asked of it again
  * @property {Map<number, number>} [reforms]  by indirect call, times it was formed again

@@ -174,7 +174,8 @@ export function createStore(state){
         && cached.shape.hash !== one.region.hash ? `${key}/${one.region.hash}` : null);
     /**
      * What forming made of a region and what it is compiled as, for its record.
-     * @param {{ region: { entry: number, hash: string, stops?: number[] }, entryTop: number,
+     * @param {{ region: { entry: number, hash: string, stops?: number[],
+     *     bases?: [number, number][] }, entryTop: number,
      *     targets?: [number, number[]][],
      *     wide?: boolean, narrow?: boolean, floats?: boolean, checked?: boolean,
      *     frameFallback?: number, ownWindows?: boolean,
@@ -185,6 +186,7 @@ export function createStore(state){
         ...((precisionAt.get(one.region.entry)?.misses ?? 0) > 0 ? { moved: true } : {}),
         ...(one.targets === undefined ? {} : { targets: one.targets }),
         ...(one.region.stops === undefined ? {} : { stops: one.region.stops }),
+        ...(one.region.bases === undefined ? {} : { bases: one.region.bases }),
         ...(one.wide === true ? { wide: true } : {}),
         ...(one.narrow === true ? { narrow: true } : {}),
         ...(one.floats === true ? { floats: true } : {}),
@@ -205,18 +207,34 @@ export function createStore(state){
     /**
      * A region formed at `eip` as a record, job or shape says it was (`formedWith`).
      *
-     * @param {number} eip @param {{ targets?: [number, number[]][], stops?: number[] }} told
+     * @param {number} eip
+     * @param {{ targets?: [number, number[]][], stops?: number[],
+     *     bases?: [number, number][] }} told
      * @param {import('../region.js').FormShared} [shared]
+     * @param {(reg: number) => number | null} [baseOf]  where told no bases, the registers'
      * @returns {import('../region.js').Region}
      */
-    const formAt = (eip, told, shared)=>{
+    const formAt = (eip, told, shared, baseOf)=>{
         const formable = formableFrom(eip);
         // What forming finds shared between the regions of a call is found under their
         // own pages: a region entered on a page of stubs may form on less than the others.
         const sharing = stubPage(eip >>> 12) ? undefined : shared;
         return formRegion(read, eip, { ...formHere, translatable: formable, shared: sharing,
-            ...formedWith(told) });
+            ...baseOf === undefined ? {} : { baseOf }, ...formedWith(told) });
     };
+    /**
+     * A long-mode register's value as the guest holds it now, below 4 GiB, else null: the
+     * base of a switch's table set before the loop the region is entered in, which the
+     * region does not see (an interpreter's dispatch); a guess the dispatch checks, its case
+     * taken only where the jump goes there. Asked only of a region formed for the first time
+     * here, where its code runs; its record keeps what it found (`Region.bases`).
+     * @param {number} reg
+     */
+    const registerBase = reg=>{
+        const at = layout.regs + reg * 8;
+        return view().getUint32(at + 4, true) === 0 ? view().getUint32(at, true) : null;
+    };
+    const liveBase = formHere.mode?.bits === 64 ? registerBase : undefined;
     /**
      * The blocks' spans of the region with an entry at an address and top, or null.
      * @param {number} address @param {number} top
@@ -245,7 +263,7 @@ export function createStore(state){
      * @returns {import('../region.js').Region}
      */
     const formNew = (eip, entryTop, shared)=>{
-        const region = formAt(eip, {}, shared);
+        const region = formAt(eip, {}, shared, liveBase);
         counts.formedBlocks += region.blocks.length;
         counts.formedHeld += region.blocks.filter(block=>block.start !== eip
             && holderAt(block.start, entryTop) !== null).length;
@@ -258,7 +276,7 @@ export function createStore(state){
         counts.onceStops += held.length;
         counts.unrunStops += unrun.length;
         const stops = [...new Set([...held, ...unrun])].sort((a, b)=>a - b);
-        const stopped = formAt(eip, { stops }, shared);
+        const stopped = formAt(eip, { stops, bases: region.bases }, shared);
         if (import.meta.BOTTLIFY_DIAGNOSTICS !== false && profiling && unrun.length > 0)
         {
             const [from, to] = ownSpan(stopped);
@@ -360,6 +378,10 @@ export function createStore(state){
             if (record.shape.stops !== undefined)
             {
                 region.stops = record.shape.stops;
+            }
+            if (record.shape.bases !== undefined)
+            {
+                region.bases = record.shape.bases;
             }
         }
         return region;
