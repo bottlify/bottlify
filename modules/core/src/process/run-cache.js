@@ -42,7 +42,7 @@
 
 import { ChannelClosed, SPIN_MS, answerKeeper, bufferReaching, channelBytes, createChannel,
     createReader, keeperWords,
-    linkCarrier, mayWait, openKeeper, openKeeperClient, openServer, whileWaiting }
+    linkCarrier, mayWait, openKeeper, openKeeperClient, openServer, serveWhileWaiting }
     from '@bottlify/cellar';
 import { RUN_CACHE_BYTES } from '../layers/cache/account.js';
 import { ownedSpace } from '../layers/cache/module.js';
@@ -281,7 +281,7 @@ export async function openRunCache(opened = {}){
     const served = new Set();
     // A wait of this thread's on another, which its event loop cannot reach,
     // answers them too: the thread waited for may be waiting on the keeper.
-    whileWaiting(()=>{
+    const stop = serveWhileWaiting(()=>{
         for (const one of served)
         {
             one.now();
@@ -637,7 +637,7 @@ export async function openRunCache(opened = {}){
             {
                 releaseOut(prefix, null);
             }
-            whileWaiting(null);
+            stop();
             clearInterval(sweeping);
             const finish = ()=>{
                 unlist();

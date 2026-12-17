@@ -162,7 +162,7 @@ export function openRingOut(memory, { strings = Infinity, whileFull = null, iden
     const { record } = ring;
     const words = new DataView(ring.bytes.buffer, ring.bytes.byteOffset, ring.bytes.byteLength);
     /** What a wait for room serves, made once. */
-    const serving = whileFull ? { whileWaiting: whileFull } : undefined;
+    const serving = whileFull ? { serve: whileFull } : undefined;
     let closed = false;
     /**
      * Records published and those that went in more than one part, the waits for room and
@@ -752,7 +752,7 @@ export function openRingIn(memory, take, run = null, identity = run?.identity){
 
         /**
          * Blocks until a record may have come since `seen`, `timeoutMs` at most, serving
-         * what the thread serves meanwhile (Cellar's `whileWaiting`): for a thread that
+         * what the thread serves meanwhile (Cellar's `serveWhileWaiting`): for a thread that
          * may block.
          *
          * @param {number} seen @param {number} timeoutMs

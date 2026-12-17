@@ -244,7 +244,7 @@ test('an answer short or long is a failure asked for again', async()=>{
  */
 async function fullOfFrames(){
     const { createMemory, framesBytes, mapFrame, openFrames, openQuiet, quietBytes, reserveFlags,
-        whileWaiting } = await import('@bottlify/cellar');
+        serveWhileWaiting } = await import('@bottlify/cellar');
     const { fakeOpfs } = await import('../layers/filesystem/internal/opfs.fixture.js');
     const run = await createMemory({ memory: { hot: 8 << 20, limit: 24 << 20 }, threads: 4 });
     const home = await openRunCache({ memory: run.arena, pages: run.pages,
@@ -267,10 +267,11 @@ async function fullOfFrames(){
     {
         mapFrame(table, nullFrame, frame, -1);
     }
-    const quiet = openQuiet({ memory: run.memory, at: run.place(quietBytes(8)), slots: 8,
+    const quiet = openQuiet({ memory: run.memory, at: run.place(quietBytes({ slots: 8 })), slots: 8,
         identity: run.identity });
     const space = openFrames({ memory: run.memory, table,
-        at: run.place(framesBytes(frames, run.pages.count)), nullFrame, pages: run.pages, quiet,
+        at: run.place(framesBytes({ count: frames, pageCount: run.pages.count })),
+        nullFrame, pages: run.pages, quiet,
         pageFile: /** @type {any} */ (home.pageFile) });
     for (let frame = 0; run.pages.free() > 0; frame++)
     {
@@ -282,9 +283,9 @@ async function fullOfFrames(){
     {
         // Until the keeper has no room left of its own.
     }
-    whileWaiting(()=>space.settle());
+    const stop = serveWhileWaiting(()=>space.settle());
     return { home, space, run, close(){
-        whileWaiting(null);
+        stop();
         run.close();
     } };
 }

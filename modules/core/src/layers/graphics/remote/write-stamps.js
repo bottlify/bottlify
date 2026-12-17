@@ -4,17 +4,17 @@
  * See LICENSE for details
  */
 
-import { openSparseStamps } from '@bottlify/cellar/advanced';
+import { createStamps } from '@bottlify/cellar/advanced';
 import { wholeAddress } from '../../../system/address.js';
 
 /**
  * Guest pointers can reach the device as signed 32-bit values. Cellar
  * owns the table and keeps independent cursors for partial reads.
  *
- * @param {Parameters<typeof openSparseStamps>[0]} run
+ * @param {Parameters<typeof createStamps>[0]} run
  */
 export function createWriteStamps(run){
-    const stamps = openSparseStamps(run);
+    const stamps = createStamps(run);
     return {
         /** @param {number} address @param {number} length */
         mark(address, length){

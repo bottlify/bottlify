@@ -1385,10 +1385,10 @@ test('the last view gives its frames to the live section with no free RAM', asyn
     {
         mapFrame(entries, nullFrame, i, -1);
     }
-    const quiet = openQuiet({ memory: run.memory, at: run.place(quietBytes(4)), slots: 4,
+    const quiet = openQuiet({ memory: run.memory, at: run.place(quietBytes({ slots: 4 })), slots: 4,
         identity: run.identity });
     const space = openFrames({ memory: run.memory, table: entries, nullFrame, pages: run.pages,
-        quiet, at: run.place(framesBytes(5, run.pages.count)) });
+        quiet, at: run.place(framesBytes({ count: 5, pageCount: run.pages.count })) });
     // The later reader already has its own blank range.
     assert.equal(space.map(F, 2 * size), 'ok');
     const shared = createSharedViews({ memory: run.memory, pages: run.pages, give: run.give,

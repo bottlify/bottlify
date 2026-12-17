@@ -26,7 +26,7 @@ import { roomy, testScratch } from '../../cache/testing.fixture.js';
 import { portOver } from '../../memory/pointers.fixture.js';
 import { STASH_BYTES, createBorrower, createLender } from './lending.js';
 import { lendingOver } from './lending.fixture.js';
-import { whileWaiting } from '@bottlify/cellar';
+import { serveWhileWaiting } from '@bottlify/cellar';
 import { createWriteStamps } from './write-stamps.js';
 import { glRun } from '../opengl/run.fixture.js';
 
@@ -293,7 +293,7 @@ test('an upload the stash has no room for is lent with none, and the program\'s 
     + ' over its source waits for its read: it changes nothing', async()=>{
     const h = await harness();
     // The played side plays while the program's thread waits, as its own thread would.
-    whileWaiting(()=>h.take());
+    const stop = serveWhileWaiting(()=>h.take());
     try
     {
         const staging = 0x100000;
@@ -319,7 +319,7 @@ test('an upload the stash has no room for is lent with none, and the program\'s 
     }
     finally
     {
-        whileWaiting(null);
+        stop();
         h.close();
     }
 });

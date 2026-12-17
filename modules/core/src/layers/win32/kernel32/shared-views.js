@@ -1038,9 +1038,12 @@ export function createSharedViews(run){
         },
 
         /** How much agreeing there was, for the diagnostics. */
-        diagnostics: ()=>({ sections: active.size, retiring: retiring.size,
-            pending: survivors.size, capture: store.captureFigures(),
-            unavailable: { ...unavailable }, excluded: { ...excluded },
-            ...store.figures(), ...counts }),
+        diagnostics(){
+            const { storedBytes, reservedBytes, ...capture } = store.figures();
+            return { sections: active.size, retiring: retiring.size,
+                pending: survivors.size, capture,
+                unavailable: { ...unavailable }, excluded: { ...excluded },
+                storedBytes, reservedBytes, ...counts };
+        },
     };
 }

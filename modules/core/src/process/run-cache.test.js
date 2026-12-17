@@ -7,10 +7,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    createLinkMemory, createReader, grainsOf, linkCarrier, openKeeperClient, openLink, reserveFlags,
+    createLinkMemory, createReader, deadlineOf, grainsOf, linkCarrier, openAccount,
+    openKeeperClient, openLink, reserveFlags,
 } from '@bottlify/cellar';
-import { PLACE_WORDS } from '@bottlify/cellar/advanced';
-import { deadlineOf, openAccount, waitFor } from '@bottlify/cellar';
+import { PLACE_WORDS, waitFor } from '@bottlify/cellar/advanced';
 import { CACHE_CALLS, openRunCache } from './run-cache.js';
 import { createCacheModule } from '../layers/cache/module.js';
 import { testAccount } from '../layers/cpu/testing.fixture.js';

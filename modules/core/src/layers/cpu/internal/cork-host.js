@@ -677,9 +677,10 @@ export function createCorkHost(config){
      */
     const quietSlots = spaced ? /** @type {NonNullable<typeof runMemory>} */ (runMemory)
         .identities.count : 0;
-    const framesHead = spaced ? framesBytes(spaceFrames,
-        /** @type {NonNullable<typeof spacePages>} */ (spacePages).count) : 0;
-    const framesPages = spaced ? Math.ceil((framesHead + quietBytes(quietSlots)) / 65536) : 0;
+    const framesHead = spaced ? framesBytes({ count: spaceFrames,
+        pageCount: /** @type {NonNullable<typeof spacePages>} */ (spacePages).count }) : 0;
+    const framesPages = spaced
+        ? Math.ceil((framesHead + quietBytes({ slots: quietSlots })) / 65536) : 0;
     // A space whose code block lies past 4 GiB: the block below it, where the system's
     // libraries, the heap and a JIT's pages lie, is translated by a runtime of its own
     // (`twoBlockRuntime`), its tables past everything of the first's.

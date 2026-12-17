@@ -43,7 +43,7 @@ import { carriedTo } from './ring-fixtures.js';
 import { callFields } from './wire.fixture.js';
 import { CALLS_BYTES, REPLIES_BYTES, createRingMemory } from './ring.js';
 import { sharedGuest } from './lending.fixture.js';
-import { whileWaiting } from '@bottlify/cellar';
+import { serveWhileWaiting } from '@bottlify/cellar';
 import { D3DFMT, D3DPOOL, D3DSWAPEFFECT, D3DUSAGE, D3D_OK } from '../d3d9/constants.js';
 import {
     D3DCLEAR, D3DFMT_INDEX, D3DLOCK, D3DPT, D3DRS, D3DTS, D3DTSS,
@@ -238,7 +238,7 @@ async function rig(version, way, caps = {}){
     let settle = async()=>{};
     /** Plays what is held, for an answer the program waits on. */
     let release = ()=>{};
-    /** Plays what was sent, on this thread: what a fence waits on (`whileWaiting`). */
+    /** Plays what was sent, on this thread: what a fence waits on (`serveWhileWaiting`). */
     let meanwhile = ()=>{};
     let close = ()=>{};
     /** The calls the played device was given, as text, since the last look. @type {string[]} */
@@ -2461,7 +2461,7 @@ test('a range that cannot be lent is read before the call that reads it returns:
             /** @type {any} */ (run.on.memory.holds).hold = ()=>null;
         }
         // The played side plays while the program's thread waits, as its own thread would.
-        whileWaiting(run.on.meanwhile);
+        const stop = serveWhileWaiting(run.on.meanwhile);
         try
         {
             const tex = await makeTexture(run, device, 'refused', { levels: 1, seed: 4 });
@@ -2494,7 +2494,7 @@ test('a range that cannot be lent is read before the call that reads it returns:
         }
         finally
         {
-            whileWaiting(null);
+            stop();
         }
     }, ['held', 'ring']);
 });

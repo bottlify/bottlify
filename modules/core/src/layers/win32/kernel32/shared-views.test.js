@@ -945,10 +945,10 @@ test('Cellar separates two live aliases in one protection change and frees the p
     {
         mapFrame(table, nullFrame, i, -1);
     }
-    const quiet = openQuiet({ memory: run.memory, at: run.place(quietBytes(4)), slots: 4,
+    const quiet = openQuiet({ memory: run.memory, at: run.place(quietBytes({ slots: 4 })), slots: 4,
         identity: run.identity });
     const space = openFrames({ memory: run.memory, table, nullFrame, pages: run.pages, quiet,
-        at: run.place(framesBytes(4, run.pages.count)) });
+        at: run.place(framesBytes({ count: 4, pageCount: run.pages.count })) });
     assert.equal(space.map(0, 2 * size), 'ok');
     const shared = createSharedViews(run);
     const mapping = {};
