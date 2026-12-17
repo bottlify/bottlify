@@ -259,3 +259,30 @@ test('glTexStorage2D of S3TC on a BC device answers the blocks written into it',
         'read back from the device, which holds it alone');
     assert.equal(gl.glGetError(), GL.NO_ERROR);
 });
+
+test('a texture given levels but no base level goes to the device as nothing, and the next'
+    + ' texture still does', async()=>{
+    // A level a program gives first may be any of the chain, and a base level the cache
+    // had no room for keeps nothing: the texture is incomplete until it has one.
+    /** @type {Record<string, (gl: any) => void>} */
+    const levelOne = {
+        blocks: gl=>{
+            const small = noise(sizeOf(DXT1, 4, 4), 1);
+            gl.glCompressedTexImage2DARB(GL.TEXTURE_2D, 1, DXT1, 4, 4, 0, small.length, small);
+        },
+        texels: gl=>gl.glTexImage2D(GL.TEXTURE_2D, 1, GL.RGBA, 4, 4, 0, GL.RGBA,
+            GL.UNSIGNED_BYTE, noise(4 * 4 * 4, 2)),
+    };
+    for (const [name, give] of Object.entries(levelOne))
+    {
+        const { gl, frame, surface } = rig();
+        const [first, second] = gl.glGenTextures(2);
+        gl.glBindTexture(GL.TEXTURE_2D, first);
+        give(gl);
+        gl.glBindTexture(GL.TEXTURE_2D, second);
+        const [base] = chain(gl, DXT1, 8, 8);
+        await frame();
+        assert.equal(gl.glGetError(), GL.NO_ERROR, name);
+        assert.deepEqual(surface().blocks.get('0:0'), base, `${name}: the complete texture`);
+    }
+});

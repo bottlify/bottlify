@@ -2070,8 +2070,9 @@ export function createGpuRenderer(services){
     const uploadGiven = ()=>{
         const given = givenTexture;
         givenTexture = null;
+        // One with no base level is incomplete: nothing goes up until it has one.
         if (given && !given.texture.view && given.texture.dirty.size > 0 && given.alive()
-            && drawables.has(given.context))
+            && drawables.has(given.context) && surfaceTopOf(given.texture))
         {
             textureFor(given.texture, recordingOf(given.context));
         }
