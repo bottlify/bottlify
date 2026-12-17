@@ -376,6 +376,53 @@ test('a block a read waits on is asked as room that must be had: the run\'s cach
     }
 });
 
+test('a guest grow has the room the bundle\'s blocks can give though a block in each segment'
+    + ' is still being fetched', async()=>{
+    // Doom 3 at 512 MiB: a guest grow of 832 KiB refused with ~100 MiB of blocks in the
+    // cache, its read-ahead's rooms waiting on the network.
+    const { testAccount } = await import('../../../cpu/testing.fixture.js');
+    const { createMemory, openAccount } = await import('@bottlify/cellar');
+    const MIB = 1 << 20;
+    const LARGE = 256 * 1024;
+    const account = testAccount({ machineMemory: 64 * MIB });
+    // The cache in the run's memory, as a run opens it: its segments hold pages as
+    // their bodies reach them, so one can be held to fewer.
+    const memory = await createMemory({ memory: { hot: 128 * MIB } });
+    const run = await openRunCache({ account: account.machine, store: fakeOpfs().root,
+        memory: memory.arena, pages: memory.pages });
+    const cache = createBlockCache({ cache: run, kept: false, name: NAME, blockCount: 4096 });
+    try
+    {
+        const machine = openAccount(account.machine);
+        assert.equal(machine.take(16 * MIB, 'guest'), true);
+        let committed = 0;
+        for (let index = 0; index < 400; index++)
+        {
+            // One block in 32 (8 MiB) reserved and not written yet, as a fetch in flight.
+            if (index % 32 === 0)
+            {
+                assert.notEqual(cache.room(index, LARGE), null);
+            }
+            else if (putBlock(cache, index, new Uint8Array(LARGE).fill(index & 0xff)))
+            {
+                committed++;
+            }
+        }
+        const { kinds } = machine.figures();
+        assert.equal(machine.fits(MIB), false, 'the machine full');
+        assert.ok(kinds.cache.bytes >= 32 * MIB && committed > 300,
+            `blocks that may go to the disk: ${kinds.cache.bytes} bytes of cache`);
+        const guest = openAccount(account.machine, { room: run.room });
+        assert.equal(guest.take(MIB, 'guest'), true, 'the grow has its room');
+    }
+    finally
+    {
+        cache.close();
+        run.close();
+        memory.close();
+    }
+});
+
 test('a block wait ends at commit or abandonment and never waits on an absent name',
     { timeout: 5000 }, async t=>{
         const cache = await open(null);

@@ -50,7 +50,7 @@ export const roomFor = length=>grainsOf(Math.max(1, length));
  * loss, so it is room that must be had (Cellar's urgent room - busy bodies
  * waited for, pages the guest's frames hold asked of their spaces).
  */
-export const URGENT = Object.freeze({ urgent: true });
+const URGENT = Object.freeze({ urgent: true });
 
 /**
  * @typedef {Object} Scratch
@@ -133,9 +133,7 @@ export function createScratches(hold){
         let got;
         try
         {
-            // shortcut: plain room until Cellar's urgent room stops looping with the RAM full of
-            // frames (since eafde93); then URGENT here and the scratch.test todo goes.
-            got = hold?.(key, size) ?? null;
+            got = hold?.(key, size, URGENT) ?? null;
         }
         catch (e){
             // The cache's own refusal, which says why (Cellar's `NoRoom`).

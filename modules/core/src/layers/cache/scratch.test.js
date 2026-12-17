@@ -213,8 +213,7 @@ test('standalone cache modules sharing a reader own separate holds until disposa
 });
 
 test('a hold is room that must be had: the run\'s memory full of cold frames, they go to the '
-    + 'page file for it', { todo: 'scratch.js asks plain room until Cellar\'s urgent room stops'
-    + ' looping' }, async()=>{
+    + 'page file for it', async()=>{
     const ram = await fullOfFrames();
     try
     {
