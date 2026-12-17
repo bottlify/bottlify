@@ -615,3 +615,29 @@ test('a process publishes a shared module in the run cache and sends only its ke
             && bytes.every(b=>b === 7)), true);
         t.diagnostic(`one ${size} byte put, module bytes sent 0, stored ${kept.stats().bytes}`);
     });
+
+test('a room a process across the link gives its executor tells the store\'s thread whether '
+    + 'the record was kept', async t=>{
+    const run = await openRunCache({ budget: 64 << 20 });
+    const kept = createCacheTranslationStore(run, 'rooms');
+    t.after(async()=>{
+        await kept.close();
+        run.close();
+    });
+    const handler = storeHandlers(kept).store;
+    const sent = /** @type {any[][]} */ ([]);
+    const remote = remoteStore({ ask: ()=>assert.fail(), call: async()=>assert.fail(),
+        tell: (method, args)=>{
+            sent.push([method, ...args]);
+            handler.recorded(args[0], args[1]);
+        } }, undefined, recordsIn(run.reader, kept.records), detail=>assert.fail(detail));
+    const room = remote.roomFor?.('module', 4);
+    assert.ok(room);
+    room.view.set([0, 1, 2, 3]);
+    assert.equal(room.done(true), true);
+    remote.roomFor?.('dropped', 4)?.done(false);
+    assert.deepEqual(sent, [['recorded', 'module', true], ['recorded', 'dropped', false]]);
+    assert.deepEqual(kept.getNow('module'), Uint8Array.of(1, 2, 3));
+    assert.equal(kept.getNow('dropped'), null);
+    assert.deepEqual([kept.stats().puts, kept.stats().refused], [1, 1]);
+});

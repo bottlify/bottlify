@@ -278,6 +278,20 @@ export function remoteStore(link, agent = undefined, records = null, said = cons
     if (records !== null)
     {
         return { alone: true, ...records, ...written,
+            /** @param {string} key @param {number} length */
+            roomFor: (key, length)=>{
+                const room = records.roomFor(key, length);
+                if (room === null)
+                {
+                    write('recorded', [key, false]);
+                    return null;
+                }
+                return { view: room.view, done: (/** @type {boolean} */ wrote)=>{
+                    const kept = room.done(wrote);
+                    write('recorded', [key, kept]);
+                    return kept;
+                } };
+            },
             getManyNow: keys=>keys.map(records.getNow),
             get: async key=>records.getNow(key) };
     }

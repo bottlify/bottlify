@@ -477,6 +477,11 @@ export function engineContractProblem(engineModule, url){
  *     record `withRecord` reads, laid where other threads read it. Required of the store of
  *     a process whose executors read the run's cache (a relay over a store without it is
  *     refused as it is made); optional elsewhere.
+ * @property {(key: string, length: number) => ({ view: Uint8Array,
+ *     done: (written: boolean) => boolean } | null)} [roomFor]  Room in the run's cache for a
+ *     record of `length` framed bytes (`record-frame.js`) that another thread writes in place:
+ *     `done(true)` keeps it, answering whether it was, `done(false)` lets it go. Null where
+ *     the cache has none. Optional: an executor's put then crosses its link as bytes.
  * @property {(key: string, bytes: Uint8Array, options?: { needs?: string }) => Promise<void>} put
  *     The bytes are the store's from the call on: a directory store hands a record that is the
  *     whole of its buffer to the worker that writes it, and the caller's view of it is then

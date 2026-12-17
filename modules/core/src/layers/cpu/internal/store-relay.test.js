@@ -287,16 +287,17 @@ const inRun = await createMemory({ memory: { hot: 64 << 20 } });
  * opened as the executor and its process open theirs (`linkSide`) and served on this thread.
  *
  * @param {Omit<Parameters<typeof answerStoreAsks>[0], 'run'>} options
+ * @param {typeof inRun} [run]
  */
-function linkedInRun(options){
+function linkedInRun(options, run = inRun){
     const shape = { capacity: LINK_BYTES, words: 2 };
-    const memory = createLinkMemory({ ...shape, memory: inRun.memory,
-        at: inRun.place(linkBytes(shape)) });
+    const memory = createLinkMemory({ ...shape, memory: run.memory,
+        at: run.place(linkBytes(shape)) });
     const lost = (/** @type {string} */ detail)=>assert.fail(detail);
     const processSide = linkSide({ handlers: { store: answerStoreAsks(options).handlers }, lost });
     const executorSide = linkSide({ handlers: {}, lost });
-    const process = processSide.open(inRun.link(memory.a, processSide.handlers));
-    const executor = executorSide.open(inRun.link(memory.b, executorSide.handlers));
+    const process = processSide.open(run.link(memory.a, processSide.handlers));
+    const executor = executorSide.open(run.link(memory.b, executorSide.handlers));
     links.push(process, executor);
     process.serve().catch(()=>{});
     executor.serve().catch(()=>{});
@@ -346,6 +347,60 @@ for (const length of [300 << 10, 3 << 20])
             'every place given back');
     });
 }
+
+// A module of 12-14 MiB (Doom 3) sent through the link took a range of the run's memory as
+// long as it, then one twice that as the arguments after it were written, and a run with no
+// such room lost it. Written by the executor into the room the process reserves in the run's
+// cache, it crosses the link as a key and a place, whatever the link's arena holds.
+test('a module longer than the link\'s arena holds is written into the run\'s cache from the '
+    + 'executor, framed there, and crosses the link as a place', async t=>{
+    const made = await testCache();
+    const store = createCacheTranslationStore({
+        reader: made.reader, persistent: false, persist: ()=>{}, join: made.join,
+        under: prefix=>made.keeper.under(prefix),
+    }, 'big');
+    t.after(()=>store.close());
+    /** @type {string[]} */
+    const said = [];
+    const small = await createMemory({ memory: { hot: 8 << 20 } });
+    const client = linkedInRun({ store, space: made.space(STORE_SPACE),
+        failed: detail=>said.push(detail) }, small);
+    const joined = made.join();
+    client.join(joined, sharedRecords(store, joined));
+    const module = new Uint8Array(6 << 20).map((_, i)=>(i * 31) ^ (i >>> 8));
+    await client.store.put('module', module, { needs: 'region' });
+    for (let turn = 0; turn < 200 && store.getNow('module') === null && said.length === 0; turn++)
+    {
+        await new Promise(resolve=>setTimeout(resolve, 1));
+    }
+    assert.deepEqual(said, []);
+    assert.deepEqual(store.getNow('module'), module);
+    assert.ok(store.readCurrent('module', bytes=>bytes.length) === module.length);
+    assert.equal(client.counts.refused, 0);
+});
+
+test('a module the run\'s cache has no room for is a loss, said once', async t=>{
+    const made = await testCache({ budget: 1 << 20, segmentBytes: 1 << 20 });
+    const store = createCacheTranslationStore({
+        reader: made.reader, persistent: false, persist: ()=>{}, join: made.join,
+        under: prefix=>made.keeper.under(prefix),
+    }, 'full');
+    t.after(()=>store.close());
+    /** @type {string[]} */
+    const said = [];
+    const client = linkedInRun({ store, space: made.space(STORE_SPACE),
+        failed: detail=>said.push(detail) });
+    const joined = made.join();
+    client.join(joined, sharedRecords(store, joined));
+    // Noise, which deflate cannot make smaller than the budget.
+    let seed = 7;
+    await client.store.put('module', new Uint8Array(2 << 20).map(()=>
+        (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) >>> 24));
+    assert.equal(said.length, 1);
+    assert.match(said[0], /did not write module: no room in the run's cache/);
+    assert.equal(client.counts.refused, 1);
+    assert.equal(store.getNow('module'), null);
+});
 
 test('two executors borrow plain records and release inflation rooms after reading', async()=>{
     const made = await testCache();

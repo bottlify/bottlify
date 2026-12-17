@@ -815,6 +815,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                 // more.
                 closed = Promise.resolve(endedHere ?? (lost === null ? run.end(worker.raw)
                     : worker.terminate())).then(()=>{
+                    storeAsks.end();
                     run.give(statePlaced.at);
                 });
             }

@@ -51,6 +51,7 @@ import { forgetLater } from '../../cache/store.js';
  *     sharing: { putAgain: number, missedInFlight: number, missedThenPut: number,
  *         missedNeverPut: number } | null }} StoreStats
  */
+/** @typedef {NonNullable<ReturnType<NonNullable<TranslationStore['roomFor']>>>} RecordRoom */
 /**
  * @typedef {TranslationStore & {
  *     records: string, recorded: (key: string, written: boolean) => void,
@@ -226,6 +227,25 @@ function writeBody(reader, body, length, write){
 }
 
 /**
+ * A record's room another thread writes its frame into (an executor's, `store-relay.js`):
+ * `done` commits it, or lets it go unwritten. Null where the cache has no room.
+ *
+ * @param {import('@bottlify/cellar').Reader} reader @param {string} body @param {number} length
+ * @returns {RecordRoom | null}
+ */
+function recordRoom(reader, body, length){
+    const view = reader.reserve(body, length, KEPT);
+    return view && { view, done: written=>{
+        if (written)
+        {
+            return reader.commit(body);
+        }
+        reader.abandon(body);
+        return false;
+    } };
+}
+
+/**
  * A prefix is local to one keeper. A directory store can have its own
  * keeper even when an executor joins a cache with identically named keys.
  * @param {TranslationStore | null | undefined} store
@@ -258,6 +278,8 @@ export function recordsIn(reader, prefix){
         /** @param {string} key @param {import('./record-frame.js').Framed} frame */
         publish: (key, frame)=>writeBody(reader, `${prefix}${fileNameOf(key)}`,
             frame.length, frame.write),
+        /** @param {string} key @param {number} length */
+        roomFor: (key, length)=>recordRoom(reader, `${prefix}${fileNameOf(key)}`, length),
         /** @param {string} key */
         warm: key=>lookup(key, ()=>true) === true,
         /** @param {string} key */
@@ -542,6 +564,20 @@ export function createCacheTranslationStore(home, name){
             return seedsTaking > 0 ? seeding.then(()=>lookup(key, take)) : lookup(key, take);
         },
         prepare: async()=>{},
+        roomFor(key, length){
+            if (closing || brokenBy !== null)
+            {
+                return null;
+            }
+            const one = putting(key);
+            const room = recordRoom(reader, bodyOf(fileNameOf(key)), length);
+            if (room === null)
+            {
+                kept(false, one);
+                return null;
+            }
+            return { view: room.view, done: written=>kept(room.done(written), one) };
+        },
         /**
          * @param {string} key @param {Uint8Array} bytes
          * @param {{ needs?: string }} [options]  `needs`: the record this one's code is in.

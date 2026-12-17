@@ -16,6 +16,7 @@
  */
 
 import { reportingWrites, writeInput } from './store-writes.js';
+import { framing } from './record-frame.js';
 import { cacheSpace, joinedReader, joinedSpace } from '../../cache/module.js';
 import { fileNameOf } from './translation-store.js';
 
@@ -41,7 +42,9 @@ export const KEPT_OPTIONS = Object.freeze({ idle: /** @type {const} */ ('stay') 
  * the run's cache - laid into the cache's `space` from where the store reads
  * it (`withRecord`) and answered `true`; one put or touched is the store's
  * from here on, and a function the executor's translator keeps (`keep`) goes
- * to `kept`.
+ * to `kept`. A record the executor writes itself (`room`, `recorded`) is given
+ * room in the run's cache here, held until the executor says it wrote it, or
+ * until `end` once its worker can touch the memory no more.
  *
  * @param {{ store: import('../engine.js').TranslationStore | null,
  *     space?: import('../../cache/module.js').CacheSpace,
@@ -66,6 +69,14 @@ export function answerStoreAsks({ store, space, kept, failed }){
     };
     /** How the records asked for crossed, by way. */
     const counts = { cached: 0, cachedBytes: 0, copied: 0, copiedBytes: 0 };
+    /**
+     * The rooms the executor writes records into, by where they lie, and their keys.
+     * @type {Map<number, { key: string, room: import('./translation-store.js').RecordRoom }>}
+     */
+    const rooms = new Map();
+    /** @param {string} key */
+    const noRoom = key=>failed(`the translation store did not write ${key}: no room in the`
+        + ' run\'s cache');
     /**
      * A record as the store hands it: a copy, the caller's own.
      *
@@ -95,8 +106,41 @@ export function answerStoreAsks({ store, space, kept, failed }){
     };
     return {
         counts,
+        /** The rooms the executor did not finish, let go of: called once it is gone. */
+        end(){
+            for (const { room } of rooms.values())
+            {
+                room.done(false);
+            }
+            rooms.clear();
+        },
         handlers: {
             failed,
+            /**
+             * Room in the run's cache for a framed record of `length` bytes the executor
+             * writes: where it lies in the memory, or -1 where there is none (a loss).
+             *
+             * @param {string} key @param {number} length
+             */
+            room(key, length){
+                const room = store?.roomFor?.(key, length) ?? null;
+                if (room === null)
+                {
+                    noRoom(key);
+                    return -1;
+                }
+                rooms.set(room.view.byteOffset, { key, room });
+                return room.view.byteOffset;
+            },
+            /** @param {number} at @param {boolean} written */
+            recorded(at, written){
+                const held = rooms.get(at);
+                rooms.delete(at);
+                if (held !== undefined && !held.room.done(written) && written)
+                {
+                    noRoom(held.key);
+                }
+            },
             /** Only the process can reserve a body in the executor's cache.
              * @param {string} key @param {string} room */
             async inflate(key, room){
@@ -200,6 +244,14 @@ export function storeClient({ call, tell }){
     /** @type {ReturnType<typeof joinedSpace> | null} */
     let cache = null;
     /**
+     * Writes a record into the room the process gives it in the run's cache, where the
+     * process's store keeps its records: only its key and place cross the link. Null
+     * before the executor is joined to that cache.
+     *
+     * @type {((key: string, bytes: Uint8Array) => Promise<void>) | null}
+     */
+    let record = null;
+    /**
      * The translator's emitted functions as this executor reads them, and the
      * run's cache passed on to its translation workers (`kept`).
      * @type {{ read: ReturnType<typeof joinedSpace>,
@@ -265,8 +317,12 @@ export function storeClient({ call, tell }){
                 ? /** @type {NonNullable<typeof cache>} */ (cache).space.with(key, read) ?? null
                 : bytes === null ? null : read(bytes)));
         },
-        // A record's bytes are lent through the link's stash, read there once.
+        // Elsewhere a record's bytes are lent through the link's stash, read there once.
         put(key, bytes, options){
+            if (record !== null)
+            {
+                return record(key, bytes);
+            }
             write('put', [key, bytes, options]);
             return Promise.resolve();
         },
@@ -295,6 +351,27 @@ export function storeClient({ call, tell }){
             }
             const reader = joinedReader(joined);
             const scratch = cacheSpace(reader, STORE_SPACE);
+            const { memory } = joined.shared;
+            record = async(key, bytes)=>{
+                const frame = await framing(bytes);
+                // A link closed meanwhile writes nothing: the run is ending.
+                const at = await call('room', [key, frame.length]).catch(()=>-1);
+                if (at < 0)
+                {
+                    counts.refused++;
+                    return;
+                }
+                let written = false;
+                try
+                {
+                    frame.write(new Uint8Array(memory.buffer, at, frame.length));
+                    written = true;
+                }
+                finally
+                {
+                    tell('recorded', [at, written]);
+                }
+            };
             // Each read gets its own name. A replaceable record can change
             // while another executor is still compiling from its room.
             /** @template T @param {string} key
