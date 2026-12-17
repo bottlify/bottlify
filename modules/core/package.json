@@ -183,7 +183,7 @@
     "src/zstd.js"
   ],
   "dependencies": {
-    "@bottlify/cellar": "~1.4.3",
+    "@bottlify/cellar": "~2.0.0",
     "@bottlify/cork": "~1.1.0"
   },
   "scripts": {

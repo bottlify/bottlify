@@ -2968,9 +2968,8 @@ the adapter. Repeat both direct calls and readback before removing the staging b
 Opening the store and reporting statistics count committed records in the shared
 index with `reader.countNames(prefix, RECORD_END)`. Listing names would allocate
 a string per entry and a collection just to count them. Only seed export needs
-the names. During the migration use the development build of Cellar with this
-API. The release target after migration is Cellar 2.0.0. The published 1.4.3
-does not provide this contract.
+the names. Cellar 2.0.0 provides this contract (1.4.3 did not); core and cork
+take it by their `~2.0.0` range.
 *2026-12-15, supersedes the fallback in `e8cf063e0`.*
 
 ## Graphics replies under pressure (2026-12-15)
