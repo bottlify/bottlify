@@ -1709,6 +1709,30 @@ export function installTextureCalls(context, kernel){
     }
 
     /**
+     * Memory for the RGBA a processor's rasteriser keeps of a level, held in
+     * the run's cache: null where it has no room, said as a loss, and the
+     * level reads as nothing until a later read finds room.
+     *
+     * @param {number} length @returns {import('../../cache/scratch.js').Held | null}
+     */
+    function rgbaRoom(length){
+        try
+        {
+            return kernel.holdTexels(length);
+        }
+        catch (e){
+            // The cache's refusal (`cache/scratch.js` NoRoom), known by its name.
+            if (/** @type {any} */ (e)?.name !== 'NoRoom')
+            {
+                throw e;
+            }
+            lose(`a level found no room in the run's cache for ${length} bytes of texels to`
+                + ' draw from: it reads as nothing');
+            return null;
+        }
+    }
+
+    /**
      * A level kept as a sized format's bytes. Its `texels` are the RGBA bytes
      * the processor's rasteriser and the legacy readers take, made from the
      * data when asked and kept while it is unchanged.
@@ -1750,7 +1774,11 @@ export function installTextureCalls(context, kernel){
                     rgbaCache.set(level, null);
                     return null;
                 }
-                const held = kernel.holdTexels(made.length);
+                const held = rgbaRoom(made.length);
+                if (!held)
+                {
+                    return null;
+                }
                 held.bytes.set(made);
                 return keepRgba(level, held);
             },
@@ -2926,7 +2954,11 @@ export function installTextureCalls(context, kernel){
                 {
                     return decodeInRoom(blocks, internal, width, height);
                 }
-                const held = kernel.holdTexels(width * height * 4);
+                const held = rgbaRoom(width * height * 4);
+                if (!held)
+                {
+                    return null;
+                }
                 if (!decodeS3tc(blocks, internal, width, height, held.bytes))
                 {
                     held.release();

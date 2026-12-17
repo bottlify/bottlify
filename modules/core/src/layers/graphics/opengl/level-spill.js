@@ -42,10 +42,13 @@ const plain = (image, property, value)=>Object.defineProperty(image, property,
 /**
  * @param {{ store: import('../internal/texel-store.js').TexelStore,
  *     kinds: readonly Spillable['property'][],
- *     holds?: (name: string, length: number) => import('../../cache/scratch.js').Held }}
- *     options  `holds`: memory of the run's cache a level's bytes are taken back into
+ *     holds?: (name: string, length: number) => import('../../cache/scratch.js').Held,
+ *     lose?: (detail: string) => void }}
+ *     options  `holds`: memory of the run's cache a level's bytes are taken back into;
+ *     `lose`: where a level the cache has no room to take back is said lost (it reads as
+ *     nothing and its bytes keep waiting), the refusal thrown without it
  */
-export function createLevelSpill({ store, kinds, holds }){
+export function createLevelSpill({ store, kinds, holds, lose }){
     const spillable = kinds.map(kindOf);
     // A key a level, never the texture's name and level: a name the program
     // deleted and made again would meet the bytes of the one before it until
@@ -68,7 +71,22 @@ export function createLevelSpill({ store, kinds, holds }){
             throw new TypeError('a level spill is handed its holds in the run cache');
         }
         const length = store.lengthOf(key);
-        const held = holds('gl/level', length);
+        /** @type {import('../../cache/scratch.js').Held} */
+        let held;
+        try
+        {
+            held = holds('gl/level', length);
+        }
+        catch (e){
+            // The cache's refusal (`cache/scratch.js` NoRoom), known by its name.
+            if (/** @type {any} */ (e)?.name !== 'NoRoom' || !lose)
+            {
+                throw e;
+            }
+            lose(`a level found no room in the run's cache for its ${length} bytes to be taken`
+                + ' back: it reads as nothing');
+            return null;
+        }
         held.until(held.bytes);
         store.with(key, bytes=>held.bytes.set(bytes));
         store.drop(key);

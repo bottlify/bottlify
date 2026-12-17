@@ -29,14 +29,15 @@ import { createLevelSpill } from './level-spill.js';
  *     `cache`: the root's names in the run's cache, where idle levels wait;
  *     `forgetRgba`: lets an idle level's RGBA go (`context-textures.js`, handed in
  *     so this module is not one its kernel's types lead back to); `divergence`:
- *     where a level the cache lost is said
+ *     where a level the cache lost, or had no room to take back, is said
  */
 export function createProcessorLevels(options){
     const { cache, holds, forgetRgba = null, divergence = null } = options;
     const store = createTexelStore({ cache,
         divergence: (detail, severity)=>divergence?.(`a texture's ${detail}: it draws blank`,
             severity) });
-    const spill = createLevelSpill({ store, kinds: ['texels', 'data', 'compressed'], holds });
+    const spill = createLevelSpill({ store, kinds: ['texels', 'data', 'compressed'], holds,
+        lose: detail=>divergence?.(detail, 'loss') });
     /** The levels sampled by a draw since the last look. @type {WeakSet<object>} */
     let drawn = new WeakSet();
     /** The levels the last look saw: one made since is not idle yet. @type {WeakSet<object>} */

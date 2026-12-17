@@ -142,6 +142,8 @@ const NO_BLOCKS = Object.freeze([]);
 const COLOUR_FORMAT = 'bgra8unorm';
 const DEPTH_FORMAT = 'depth24plus-stencil8';
 const TEXTURE_FORMAT = 'rgba8unorm';
+/** The most a level of no texels holds of the run's cache on its way up: it goes in pieces. */
+const UPLOAD_PIECE = 256 << 10;
 
 /** What a state matrix binding reads when there is no matrix behind it. */
 
@@ -631,7 +633,7 @@ export function createGpuRenderer(services){
      * them at the upload).
      */
     const levelSpill = createLevelSpill({ store: texelStore, kinds: ['texels', 'compressed'],
-        holds: services.holds });
+        holds: services.holds, lose: detail=>lose(detail) });
     const [spilledTexels, spilledBlocks] = levelSpill.kinds;
     const readLevel = levelSpill.readLevel;
     /** The key of the next bytes a frame keeps until its replay: each its own. */
@@ -1623,8 +1625,10 @@ export function createGpuRenderer(services){
     /**
      * A command that must keep its place among draws writes the rows into
      * the frame's reservation before the program can change them. Immediate
-     * writes hand whole rows to the queue directly. Only a narrow rectangle
-     * or a blank image needs packing for a direct write.
+     * writes hand the rows to the queue from where they lie, a pitch apart, so
+     * no upload holds a room of its size; only a level of no texels is made,
+     * in pieces of rows from one bounded room (`UPLOAD_PIECE`), and one the
+     * run's cache has no room for is a loss.
      *
      * @param {Recording} recording
      * @param {boolean} ordered @param {any} request
@@ -1636,10 +1640,24 @@ export function createGpuRenderer(services){
         rowBytes = pitch, rows = 1, opaque = false)=>
     {
         const length = rowBytes * rows;
-        if (!ordered && data && pitch === rowBytes)
+        if (!ordered && data)
         {
-            request.data = from === 0 && length === data.byteLength ? data
-                : data.subarray(from, from + length);
+            const stride = rows > 1 ? pitch : rowBytes;
+            // A last row the source ends within, short of a whole pitch, goes alone.
+            const tail = stride > rowBytes && from + rows * stride > data.byteLength ? 1 : 0;
+            if (tail === 1)
+            {
+                backend.uploadTexture({ ...request, height: 1,
+                    origin: { ...request.origin, y: request.origin.y + rows - 1 },
+                    data: data.subarray(from + (rows - 1) * stride, from + (rows - 1) * stride
+                        + rowBytes) });
+                request.height = rows - 1;
+            }
+            request.data = data.subarray(from, from + (rows - tail) * stride);
+            if (stride !== rowBytes)
+            {
+                request.bytesPerRow = stride;
+            }
             backend.uploadTexture(request);
             return;
         }
@@ -1654,7 +1672,7 @@ export function createGpuRenderer(services){
             into.fill(0);
             if (opaque)
             {
-                for (let at = 3; at < length; at += 4)
+                for (let at = 3; at < into.length; at += 4)
                 {
                     into[at] = 255;
                 }
@@ -1669,13 +1687,40 @@ export function createGpuRenderer(services){
             recording.commands.push({ kind: 'upload', upload: request, key });
             return;
         }
-        const held = services.holds?.('gl/upload', length);
+        const pieceRows = Math.max(1, Math.min(rows, Math.floor(UPLOAD_PIECE / rowBytes)));
+        /** @type {import('../../cache/scratch.js').Held | undefined} */
+        let held;
         try
         {
-            const packed = held?.bytes ?? new Uint8Array(length);
-            write(packed);
-            request.data = packed;
-            backend.uploadTexture(request);
+            held = services.holds?.('gl/upload', pieceRows * rowBytes);
+        }
+        catch (e){
+            if (/** @type {any} */ (e)?.name !== 'NoRoom')
+            {
+                throw e;
+            }
+            lose(`a level of ${request.width}x${request.height} found no room in the run's cache`
+                + ` for ${pieceRows * rowBytes} bytes of texels to go up: the device keeps what`
+                + ' it had');
+            return;
+        }
+        try
+        {
+            const piece = held?.bytes ?? new Uint8Array(pieceRows * rowBytes);
+            write(piece);
+            if (pieceRows === rows)
+            {
+                request.data = piece;
+                backend.uploadTexture(request);
+                return;
+            }
+            for (let row = 0; row < rows; row += pieceRows)
+            {
+                const height = Math.min(pieceRows, rows - row);
+                backend.uploadTexture({ ...request, height,
+                    origin: { ...request.origin, y: request.origin.y + row },
+                    data: piece.subarray(0, height * rowBytes) });
+            }
         }
         finally
         {

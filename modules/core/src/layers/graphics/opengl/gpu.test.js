@@ -1228,6 +1228,24 @@ function copyUniforms(r){
 }
 
 /**
+ * The rows of RGBA a queue write gives the device, packed: a write hands
+ * them from where they lie, a pitch apart (`layout.bytesPerRow`).
+ *
+ * @param {any} write @returns {number[]}
+ */
+const rowsOf = write=>{
+    const rowBytes = write.size.width * 4;
+    const pitch = write.layout.bytesPerRow ?? rowBytes;
+    /** @type {number[]} */
+    const rows = [];
+    for (let row = 0; row < write.size.height; row++)
+    {
+        rows.push(...write.bytes.subarray(row * pitch, row * pitch + rowBytes));
+    }
+    return rows;
+};
+
+/**
  * A texture with an 8x8 RGBA level, drawn once so the define itself is
  * uploaded.
  *
@@ -1279,9 +1297,9 @@ test('a sub-image write uploads only its rectangle, at its own origin', async()=
     assert.equal(uploads.length, 2, 'the full define, then the rectangle alone');
     const sub = uploads[1];
     assert.deepEqual([sub.destination.origin.x, sub.destination.origin.y], [2, 3]);
-    assert.deepEqual(held, [32, -32], 'the cache loan only lasts through the queue write');
-    assert.ok(sub.bytes.every((/** @type {number} */ b)=>b === 9));
-    assert.equal(sub.bytes.length, 4 * 2 * 4, 'only the rectangle\'s bytes, not the whole level');
+    assert.deepEqual(held, [], 'the rows go from where they lie: no room of the cache is held');
+    assert.deepEqual(rowsOf(sub), new Array(4 * 2 * 4).fill(9),
+        'only the rectangle\'s rows, not the whole level');
 });
 
 test('a sub-image write after a draw sampled the texture reaches only the draws after it',
@@ -1391,8 +1409,8 @@ test('two overlapping sub-image writes go up in the order written, nothing aroun
         // The level's texels were let go after the define: one rectangle
         // around both would send (4,1) and (1,4), which nothing wrote.
         assert.deepEqual(uploads.slice(1).map(w=>[w.destination.origin.x,
-            w.destination.origin.y, w.bytes.length]), [[1, 1, 36], [2, 2, 36]]);
-        assert.deepEqual([...uploads[2].bytes], [...new Uint8Array(36).fill(2)],
+            w.destination.origin.y, rowsOf(w).length]), [[1, 1, 36], [2, 2, 36]]);
+        assert.deepEqual(rowsOf(uploads[2]), [...new Uint8Array(36).fill(2)],
             'the later write last, whole');
     });
 
@@ -2514,8 +2532,8 @@ test('on a device, rectangles written apart in a level let go go up apart: what 
         [{ x: 0, y: 0, z: 0 }, { width: 2, height: 2, depthOrArrayLayers: 1 }],
         [{ x: 5, y: 1, z: 0 }, { width: 2, height: 2, depthOrArrayLayers: 1 }],
     ]);
-    assert.deepEqual([...sent[0].bytes], [...new Uint8Array(12).fill(1), 3, 3, 3, 3]);
-    assert.deepEqual([...sent[1].bytes], [...new Uint8Array(16).fill(2)]);
+    assert.deepEqual(rowsOf(sent[0]), [...new Uint8Array(12).fill(1), 3, 3, 3, 3]);
+    assert.deepEqual(rowsOf(sent[1]), [...new Uint8Array(16).fill(2)]);
     assert.deepEqual(r.divergences.filter(d=>/let go/.test(d)), []);
 });
 
