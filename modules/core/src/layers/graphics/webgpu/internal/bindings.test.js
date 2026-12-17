@@ -272,3 +272,47 @@ test('a group is made from a copy of the entries, which the caller may write ove
     assert.notEqual(cache.get(layout, entries), first, 'another view is another group');
     assert.equal(gpu.count('createBindGroup'), 2);
 });
+
+test('queued uniform slots survive other submits and expire when their page is recycled', ()=>{
+    const gpu = createFakeDevice();
+    const rooms = createScratches(freshSpace('recorded').hold);
+    const nextPage = ()=>rooms.scratch('webgpu/uniforms');
+    const pool = createUniformPool({ device: gpu.device, queue: gpu.queue, capacity: 512,
+        staging: nextPage(), nextPage });
+    const first = pool.recording();
+    const second = pool.recording();
+    const a = first.reserve(4);
+    a.floats().fill(42);
+    const b = first.reserve(4);
+    b.floats().fill(19);
+    assert.ok(second.reuse(b));
+    pool.flush();
+    pool.endFrame();
+    first.release();
+
+    const c = second.reserve(4);
+    c.floats().fill(7);
+    assert.notEqual(c.buffer, b.buffer);
+    assert.deepEqual(pool.address(b.floats()), { gpu: b.buffer, offset: 256 });
+    assert.deepEqual(pool.address(c.floats()), { gpu: c.buffer, offset: 0 });
+    const immediate = pool.allocate(new Float32Array([11]));
+    pool.flush();
+    assert.equal(new Float32Array(b.buffer.bytes.buffer)[64], 19);
+    assert.equal(new Float32Array(immediate.buffer.bytes.buffer)[64], 11);
+    pool.endFrame();
+    second.release();
+
+    const third = pool.recording();
+    assert.ok(third.reuse(c));
+    const d = third.reserve(4);
+    assert.equal(d.buffer, a.buffer);
+    assert.equal(third.reuse(a), false);
+    assert.equal(third.reuse(b), false);
+    assert.deepEqual([...d.floats()], [0, 0, 0, 0]);
+    d.floats()[1] = -1;
+    pool.flush();
+    assert.deepEqual([...new Float32Array(d.buffer.bytes.buffer, 0, 4)], [0, -1, 0, 0]);
+    third.release();
+    pool.release();
+    assert.equal(rooms.figures().held, 0);
+});

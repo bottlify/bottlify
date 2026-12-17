@@ -201,13 +201,15 @@ export function createBackend(options){
             },
         };
     };
+    const scratches = options.scratches;
     const uniforms = createUniformPool({
         device,
         queue,
         // Readable back, so a frame's dump can compare the block a draw was
         // shaded with against the one recorded for it; the flag costs nothing.
         usage: BufferUsage.UNIFORM | BufferUsage.COPY_DST | BufferUsage.COPY_SRC,
-        staging: options.scratches?.('webgpu/uniforms'),
+        staging: scratches?.('webgpu/uniforms'),
+        nextPage: scratches && (()=>scratches('webgpu/uniforms')),
     });
     // For the backend's life: a group names a layout, a texture view, a
     // sampler and the uniform ring, none of which changes per draw, so the
@@ -826,7 +828,7 @@ export function createBackend(options){
              * buffer rewritten between draws would show every draw in the pass
              * the last write, and the draws would render, with the wrong values.
              *
-             * @param {ArrayBufferView} block
+             * @param {ArrayBufferView | import('./internal/bindings.js').UniformSlot} block
              * @param {{ buffer: any, offset: number, size: number, dynamicOffset: number }} [into]
              *     Where the slot is written, for a caller that binds it at
              *     once and keeps nothing; an object of its own otherwise.
@@ -945,6 +947,8 @@ export function createBackend(options){
     };
 
     return {
+        recordUniforms: uniforms.recording,
+        uniformAddress: uniforms.address,
         LockFlags,
         BufferUsage,
         TextureUsage,

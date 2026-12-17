@@ -301,12 +301,15 @@ const hex = value=>`0x${(value >>> 0).toString(16)}`;
 const describeRect = rect=>`[${rect.x},${rect.y} ${rect.width}x${rect.height}`
     + `${rect.minDepth === undefined ? '' : ` d${rect.minDepth}..${rect.maxDepth}`}]`;
 
+/** @typedef {import('../webgpu/internal/bindings.js').UniformSlot} UniformSlot */
+/** @typedef {import('../webgpu/internal/bindings.js').UniformRecording} UniformRecording */
+
 /**
  * A uniform block as floats, rounded, with the run of zeroes it ends in
  * dropped: what a program bound is at the front of its block, and the tail
  * of a fixed one is fog and padding nobody reads.
  *
- * @param {ArrayBufferView | null} block
+ * @param {UniformSlot | null} block
  */
 function describeBlock(block){
     if (!block)
@@ -315,7 +318,7 @@ function describeBlock(block){
     }
     /** @type {number[]} */
     const values = [];
-    const floats = /** @type {Float32Array} */ (block);
+    const floats = block.floats();
     for (let i = 0; i < floats.length; i++)
     {
         values.push(Number.isFinite(floats[i]) ? Number(floats[i].toFixed(4)) : floats[i]);
@@ -650,13 +653,14 @@ export function createGpuRenderer(services){
         recording.texels.push(key);
         return key;
     };
-    /** @param {{ texels: string[] }} recording */
+    /** @param {Recording} recording */
     const releaseKept = recording=>{
         for (const key of recording.texels)
         {
             texelStore.drop(key);
         }
         recording.texels.length = 0;
+        recording.uniforms.release();
     };
     /**
      * A command's bytes kept for its replay, read in place inside `read`; a
@@ -792,6 +796,7 @@ export function createGpuRenderer(services){
 
     /**
      * @typedef {Object} Recording
+     * @property {UniformRecording} uniforms
      * @property {any[]} commands
      * @property {Promise<any>[]} pipelines  each distinct pipeline the frame uses, once
      * @property {Map<Promise<any>, number>} slots  a pipeline's place in `pipelines`
@@ -2448,6 +2453,7 @@ export function createGpuRenderer(services){
                 /** @type {(() => void) | null} told once its replay has run */
                 replayed: null,
                 texels: [],
+                uniforms: backend.recordUniforms(),
             };
             unflushed.add(recording.id);
             recordings.set(context, recording);
@@ -2892,36 +2898,23 @@ export function createGpuRenderer(services){
      *           alphaTest: import('./pipeline.js').Scene['alphaTest'],
      *           depthDirection: number, ySign: number, height: number,
      *           upperLeft: boolean, zeroToOne: boolean,
-     *           block: Float32Array, lit: boolean,
+     *           block: UniformSlot, lit: boolean,
      *           clipPlanes: readonly (readonly number[])[] }>}
      */
     const fixedUniformsCache = new WeakMap();
 
     /**
-     * The uniform block of a draw: the matrices, the current values and the
-     * per-unit constants, in the layout the shader declares.
+     * Reloading the same matrices or changing only program parameters leaves
+     * the fixed block untouched. Sharing its slot also lets adjacent draws join.
      *
-     * A program may set a dozen environment parameters before every draw,
-     * but most repeat between consecutive draws, and this block depends on
-     * none of them directly -- it is the matrices, the per-unit texture
-     * environment and the current vertex attributes that move, and every one
-     * of those is compared by value (the matrices by their version, which a
-     * value that did not change does not move; `sameUnits`, `sameCurrent`,
-     * `sameFog`, `sameAlphaTest`): a `glLoadMatrixf` of the same sixteen
-     * numbers, which a program drawing a screen's text does once per glyph,
-     * is not a change. A draw that repeats every one of them
-     * gets back the very block the previous draw built, with no
-     * `normalMatrix` call and no allocation -- and `joinLastDraw` can then
-     * fold it into the draw before it.
-     *
-     * @param {object} context
+     * @param {UniformRecording} arena @param {object} context
      * @param {import('./pipeline.js').Scene} scene
      * @param {Float64Array} mvp   the projection-times-modelview product, the
      *          draw's own so it is not multiplied out a second time for a
      *          program stage that reads the same matrix (see `stateMatrixRow`)
      * @param {{ flipped: boolean, height: number }} target
      */
-    const uniformsOf = (context, scene, mvp, target)=>{
+    const uniformsOf = (arena, context, scene, mvp, target)=>{
         const ySign = target.flipped ? -1 : 1;
         const cached = fixedUniformsCache.get(context);
         // ponytail: a lit draw's block is built anew -- the scene's lighting is
@@ -2937,13 +2930,14 @@ export function createGpuRenderer(services){
             && cached.depthDirection === depthDirectionOf(scene) && cached.ySign === ySign
             && cached.height === target.height
             && cached.upperLeft === !!scene.clipControl?.upperLeft
-            && cached.zeroToOne === !!scene.clipControl?.zeroToOne)
+            && cached.zeroToOne === !!scene.clipControl?.zeroToOne && arena.reuse(cached.block))
         {
             stats.uniformsReused++;
             return cached.block;
         }
         stats.uniformsBuilt++;
-        const block = new Float32Array(UNIFORM.floats);
+        const slot = arena.reserve(UNIFORM.floats);
+        const block = slot.floats();
         block.set(mvp, UNIFORM.modelViewProjection);
         block.set(scene.modelview, UNIFORM.modelView);
         const nm = normalMatrix(scene.modelview);
@@ -3029,11 +3023,11 @@ export function createGpuRenderer(services){
         fixedUniformsCache.set(context, {
             matrices: scene.matrices, matrixVersion: scene.matrices.version, units: scene.units,
             current: scene.current,
-            fog: scene.fog, alphaTest: scene.alphaTest, depthDirection, block,
+            fog: scene.fog, alphaTest: scene.alphaTest, depthDirection, block: slot,
             lit: scene.lighting !== null, clipPlanes: scene.clipPlanes, ySign,
             height: target.height, upperLeft, zeroToOne,
         });
-        return block;
+        return slot;
     };
 
     /**
@@ -3092,7 +3086,7 @@ export function createGpuRenderer(services){
      * @type {WeakMap<import('./arb-wgsl.js').StageNeeds, { programName: number,
      *           programVersion: number, envVersion: number, localVersion: number,
      *           matrices: object, matrixVersion: number,
-     *           generic: (readonly number[] | null)[], block: Float32Array }>}
+     *           generic: (readonly number[] | null)[], block: UniformSlot }>}
      */
     const programUniformsCache = new WeakMap();
 
@@ -3105,9 +3099,9 @@ export function createGpuRenderer(services){
      * @param {import('./pipeline.js').SceneProgram} program
      * @param {import('./pipeline.js').Scene} scene
      * @param {Float64Array} mvp   the draw's own projection-times-modelview product
-     * @returns {Float32Array}
+     * @param {UniformRecording} arena
      */
-    const programUniforms = (needs, program, scene, mvp)=>{
+    const programUniforms = (arena, needs, program, scene, mvp)=>{
         const cached = programUniformsCache.get(needs);
         if (cached && cached.programName === program.name
             && cached.programVersion === program.version
@@ -3137,7 +3131,7 @@ export function createGpuRenderer(services){
                     same = false;
                 }
             }
-            if (same)
+            if (same && arena.reuse(cached.block))
             {
                 stats.programUniformsReused++;
                 return cached.block;
@@ -3145,7 +3139,8 @@ export function createGpuRenderer(services){
         }
         stats.programUniformsBuilt++;
         const parameterCount = Math.max(1, needs.params.length);
-        const block = new Float32Array((parameterCount + needs.genericFallbacks.length) * 4);
+        const placed = arena.reserve((parameterCount + needs.genericFallbacks.length) * 4);
+        const block = placed.floats();
         needs.params.forEach((slot, index)=>{
             const at = (/** @type {number} */ (slot.index)) * 4;
             switch (slot.source)
@@ -3181,9 +3176,9 @@ export function createGpuRenderer(services){
         programUniformsCache.set(needs, {
             programName: program.name, programVersion: program.version,
             envVersion: program.envVersion, localVersion: program.localVersion,
-            matrices: scene.matrices, matrixVersion: scene.matrices.version, generic, block,
+            matrices: scene.matrices, matrixVersion: scene.matrices.version, generic, block: placed,
         });
-        return block;
+        return placed;
     };
 
     /**
@@ -3584,17 +3579,22 @@ export function createGpuRenderer(services){
         // -- and, when the view and the object are both what the previous
         // draw had, the one that draw already computed.
         const mvp = mvpFor(scene);
-        const uniforms = uniformsOf(context, scene, mvp, target);
+        const arena = recording.uniforms;
+        const uniforms = uniformsOf(arena, context, scene, mvp, target);
         const glslStages = generated.glsl ?? null;
         const vertexUniforms = glslStages && executable
-            ? glslStages.vertex && glslUniforms(glslStages.vertex, executable, scene, mvp, idBias)
+            ? glslStages.vertex && glslUniforms(arena, glslStages.vertex, executable,
+                scene, mvp, idBias)
             : generated.programs?.vertex && state.vertexProgram
-                ? programUniforms(generated.programs.vertex, state.vertexProgram, scene, mvp)
+                ? programUniforms(arena, generated.programs.vertex, state.vertexProgram,
+                    scene, mvp)
                 : null;
         const fragmentUniforms = glslStages && executable
-            ? glslStages.fragment && glslUniforms(glslStages.fragment, executable, scene, mvp)
+            ? glslStages.fragment && glslUniforms(arena, glslStages.fragment, executable,
+                scene, mvp)
             : generated.programs?.fragment && state.fragmentProgram
-                ? programUniforms(generated.programs.fragment, state.fragmentProgram, scene, mvp)
+                ? programUniforms(arena, generated.programs.fragment, state.fragmentProgram,
+                    scene, mvp)
                 : null;
         const blocks = plan.blocks && plan.blocks.length > 0 && executable
             ? uniformBlocksFor(scene, executable, plan.blocks, recording) : NO_BLOCKS;
@@ -3612,12 +3612,9 @@ export function createGpuRenderer(services){
         const computeGroup = (stage, binding, bias = 0)=>{
             // Called only for a draw under a GLSL program.
             const running = /** @type {NonNullable<typeof executable>} */ (executable);
-            /** @param {ArrayBufferView} view */
-            const uniform = view=>{
-                const written = scratchUniforms.write(view);
-                return { buffer: written.gpu, offset: written.offset,
-                    size: Math.ceil(view.byteLength / 16) * 16 };
-            };
+            /** @param {UniformSlot} slot */
+            const uniform = slot=>({ buffer: slot.buffer, offset: slot.dynamicOffset,
+                size: Math.ceil(slot.size / 16) * 16 });
             /** @type {object[]} */
             const groupLayout = [{ binding: 0, visibility: COMPUTE_STAGE,
                 buffer: { type: 'uniform' } }];
@@ -3627,7 +3624,7 @@ export function createGpuRenderer(services){
             {
                 groupLayout.push({ binding, visibility: COMPUTE_STAGE,
                     buffer: { type: 'uniform' } });
-                entries.push({ binding, resource: uniform(glslUniforms(stage.plan, running,
+                entries.push({ binding, resource: uniform(glslUniforms(arena, stage.plan, running,
                     scene, mvp, bias)) });
             }
             for (const index of stage.samplers)
@@ -3962,10 +3959,12 @@ export function createGpuRenderer(services){
                     ? rectangles({ ...scene, ...viewportAt(index) }, target) : null;
                 for (let layer = 0; layer < Math.max(1, layers); layer++)
                 {
-                    const block = uniforms.slice();
+                    const slot = arena.reserve(UNIFORM.floats);
+                    const block = slot.floats();
+                    block.set(uniforms.floats());
                     block[UNIFORM.route] = viewportAt ? index : -1;
                     block[UNIFORM.route + 1] = layers > 0 ? layer : -1;
-                    recording.commands.push({ ...command, uniforms: block, ...routed,
+                    recording.commands.push({ ...command, uniforms: slot, ...routed,
                         target: layer > 0 ? targetOf(surfaces, scene.target ?? null,
                             recordingOf(context), layer) ?? target : target });
                 }
@@ -4145,16 +4144,16 @@ export function createGpuRenderer(services){
      * values stay what they were.
      *
      * @type {WeakMap<object, { id: number, version: number, matrices: object,
-     *     matrixVersion: number, values: number[], block: Float32Array }>}
+     *     matrixVersion: number, values: number[], block: UniformSlot }>}
      */
     const glslBlocks = new WeakMap();
     /**
      * @param {import('./glsl-wgsl.js').BlockPlan} plan @param {any} executable
      * @param {import('./pipeline.js').Scene} scene @param {Float64Array} mvp
      * @param {number} [idBias]  what gl_VertexID adds to the device's vertex number
-     * @returns {Float32Array}
+     * @param {UniformRecording} arena
      */
-    const glslUniforms = (plan, executable, scene, mvp, idBias = 0)=>{
+    const glslUniforms = (arena, plan, executable, scene, mvp, idBias = 0)=>{
         const numbers = [idBias, drawNumbers.baseVertex, drawNumbers.baseInstance,
             drawNumbers.drawID];
         const matricesOnly = plan.state.every(s=>MATRIX_ONLY.test(s.name));
@@ -4176,14 +4175,15 @@ export function createGpuRenderer(services){
         if (cached && cached.id === executable.id && cached.version === executable.version
             && matricesOnly && (plan.state.length === 0 || cached.matrices === scene.matrices
                 && cached.matrixVersion === scene.matrices.version)
-            && sameNumbers(cached.values, values))
+            && sameNumbers(cached.values, values) && arena.reuse(cached.block))
         {
             stats.glslUniformsReused++;
             return cached.block;
         }
         stats.glslUniformsBuilt++;
-        const block = new Float32Array(plan.words);
-        const words = new Uint32Array(block.buffer);
+        const slot = arena.reserve(plan.words);
+        const block = slot.floats();
+        const words = new Uint32Array(block.buffer, block.byteOffset, block.length);
         const store = executable.words;
         const copies = plan.copies;
         for (let k = 0; k < copies.length; k += 3)
@@ -4199,11 +4199,8 @@ export function createGpuRenderer(services){
             const value = currentValueOf(scene, attrib);
             if (attrib.integer)
             {
-                // An integer input's current value, as glVertexAttribI* gave it.
-                const into = attrib.integer === 'u32' ? new Uint32Array(block.buffer)
-                    : new Int32Array(block.buffer);
-                into.set(value.map(v=>(attrib.integer === 'u32' ? v >>> 0 : v | 0)),
-                    attrib.offset);
+                // Signed and unsigned inputs carry the same low 32 bits.
+                words.set(value, attrib.offset);
             }
             else
             {
@@ -4212,11 +4209,11 @@ export function createGpuRenderer(services){
         }
         if (plan.idBias !== undefined)
         {
-            new Int32Array(block.buffer).set(numbers, plan.idBias);
+            words.set(numbers, plan.idBias);
         }
         glslBlocks.set(plan, { id: executable.id, version: executable.version,
-            matrices: scene.matrices, matrixVersion: scene.matrices.version, values, block });
-        return block;
+            matrices: scene.matrices, matrixVersion: scene.matrices.version, values, block: slot });
+        return slot;
     };
 
     /**
@@ -5153,8 +5150,8 @@ export function createGpuRenderer(services){
         }
         const pipeline = pipelineFor(copyKey(view.format), generateCopy(),
             showDescriptor(view.format), SINGLE_TEXTURE_PLAN);
-        const uniforms = new Float32Array(COPY_UNIFORM_FLOATS);
-        uniforms.set([x, y, xoffset, yoffset, source.width, source.height,
+        const uniforms = recording.uniforms.reserve(COPY_UNIFORM_FLOATS);
+        uniforms.floats().set([x, y, xoffset, yoffset, source.width, source.height,
             source.flipped ? -1 : 1], 0);
         recording.counts.copies++;
         if (dumpDraws)
@@ -5270,8 +5267,8 @@ export function createGpuRenderer(services){
         {
             return;
         }
-        const uniforms = new Float32Array(BLIT_UNIFORM_FLOATS);
-        uniforms.set([request.srcX0, request.srcY0, request.srcX1, request.srcY1,
+        const uniforms = recording.uniforms.reserve(BLIT_UNIFORM_FLOATS);
+        uniforms.floats().set([request.srcX0, request.srcY0, request.srcX1, request.srcY1,
             request.dstX0, request.dstY0, request.dstX1, request.dstY1,
             source.width, source.height, source.flipped ? -1 : 1, 0,
             target.width, target.height, target.flipped ? -1 : 1, 0], 0);
@@ -5339,8 +5336,8 @@ export function createGpuRenderer(services){
             {
                 const from = levelView(texture, level - 1, face, recording);
                 const to = levelView(texture, level, face, recording);
-                const uniforms = new Float32Array(BLIT_UNIFORM_FLOATS);
-                uniforms.set([0, 0, from.width, from.height, 0, 0, to.width, to.height,
+                const uniforms = recording.uniforms.reserve(BLIT_UNIFORM_FLOATS);
+                uniforms.floats().set([0, 0, from.width, from.height, 0, 0, to.width, to.height,
                     from.width, from.height, -1, 0, to.width, to.height, -1, 0], 0);
                 stats.mipmaps++;
                 recording.commands.push({
@@ -5403,9 +5400,10 @@ export function createGpuRenderer(services){
                 mask: drawn[k] })) : undefined };
         const pipeline = pipelineFor(clearKey(state), generateClear(state.targets?.length ?? 1),
             clearDescriptor(state), NO_TEXTURE_PLAN);
-        const uniforms = new Float32Array(CLEAR_UNIFORM_FLOATS);
-        uniforms.set(request.colour.slice(0, 4), 0);
-        uniforms[4] = Math.min(1, Math.max(0, request.depth));
+        const uniforms = recording.uniforms.reserve(CLEAR_UNIFORM_FLOATS);
+        const block = uniforms.floats();
+        block.set(request.colour.slice(0, 4), 0);
+        block[4] = Math.min(1, Math.max(0, request.depth));
         const box = request.scissor;
         stats.clears++;
         recording.counts.clears++;
@@ -5939,7 +5937,7 @@ export function createGpuRenderer(services){
                 pass = frame.beginPass({ target: shown, clear: false });
                 pass.setPipeline(shownBy.value.gpu);
                 pass.setBindings(0, shownBy.value.layout, [
-                    { binding: 0, resource: pass.uniforms(new Float32Array(4)) },
+                    { binding: 0, resource: pass.uniforms(recording.uniforms.reserve(4)) },
                     { binding: 1, resource: target.colour.view },
                     { binding: 2, resource: showSamplerFor() },
                 ]);
@@ -6086,10 +6084,11 @@ export function createGpuRenderer(services){
         recordingOf: context=>recordingOf(context),
         mvpFor,
         // A compute stage has no window to flip into.
-        uniformsOf: (context, scene, mvp)=>uniformsOf(context, scene, mvp,
-            { flipped: false, height: 1 }),
-        glslUniforms: (plan, executable, scene, mvp)=>glslUniforms(plan, executable, scene, mvp),
-        uniform: view=>scratchUniforms.write(view),
+        uniformsOf: (context, scene, mvp)=>uniformsOf(scene.arena, context, scene, mvp,
+            { flipped: false, height: 1 }).floats(),
+        glslUniforms: (plan, executable, scene, mvp)=>glslUniforms(scene.arena, plan,
+            executable, scene, mvp).floats(),
+        uniform: backend.uniformAddress,
         textureForSampler: (scene, executable, entry)=>textureForSampler(scene, executable,
             entry),
         textureFor: (texture, recording)=>textureFor(texture, recording),
@@ -6115,7 +6114,7 @@ export function createGpuRenderer(services){
          * @returns {boolean} whether it was recorded
          */
         dispatchCompute: (context, request, sceneOf)=>computes.dispatch(context, request,
-            sceneOf()),
+            { ...sceneOf(), arena: recordingOf(context).uniforms }),
 
         /**
          * A buffer object's bytes as the device holds them, once every

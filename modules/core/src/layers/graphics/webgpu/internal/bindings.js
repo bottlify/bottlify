@@ -257,22 +257,35 @@ function sameWords(stored, words, count){
 const UNIFORM_ALIGNMENT = 256;
 
 /**
- * Hands out uniform blocks from one ring buffer, each at its own offset.
- *
- * A block is bound with a dynamic offset, so the bind group that names the
- * ring names nothing that changes per draw: one group serves every draw that
- * samples the same texture through the same sampler, frame after frame.
- *
- * The blocks are laid into a copy of the ring on this side and reach the GPU
- * in one write per frame, at `flush` before the frame's submit, rather than a
- * write per block: a frame of shader draws hands out several blocks a draw,
- * and each write is a trip to the GPU process. The queue orders those writes
- * after the submits before them, so a wrap overwrites only blocks whose frames
- * have finished; what was laid before a wrap or a new ring is written first.
- * That holds only while one frame's blocks fit the ring: the writes of a frame
- * all land before its own submit, so a frame that wrapped onto its own first
- * blocks would draw them with its last ones. A frame that would is handed a
- * ring twice the size instead, and the draws it has already bound keep theirs.
+ * @typedef {ReturnType<ReturnType<typeof createUniformPool>['recording']>} UniformRecording
+ */
+
+/**
+ * @typedef {{ buffer: any, floats: Float32Array, holders: number, generation: number,
+ *     room: import('../../../cache/scratch.js').Scratch, busy: boolean }} UniformPage
+ */
+
+/** A queued command keeps the GPU address even when another recording fills the ring. */
+export class UniformSlot {
+    /** @param {UniformPage} page @param {number} at @param {number} size */
+    constructor(page, at, size){
+        this.page = page;
+        this.generation = page.generation;
+        this.buffer = page.buffer;
+        this.offset = 0;
+        this.dynamicOffset = at;
+        this.size = size;
+    }
+
+    floats(){
+        const start = this.dynamicOffset >>> 2;
+        return this.page.floats.subarray(start, start + (this.size >>> 2));
+    }
+}
+
+/**
+ * The queue orders writes after earlier submits. A recorded command may still be
+ * waiting for its pipeline at wrap, so its page stays pinned until submission.
  *
  * @param {Object} options
  * @param {import('../contract.js').GpuDeviceLike} options.device
@@ -281,7 +294,7 @@ const UNIFORM_ALIGNMENT = 256;
  * @param {number} [options.usage]
  * @param {import('../../../cache/scratch.js').Scratch | undefined} options.staging  where the copy of
  *     the ring is laid, held in the run's cache, required
- * @returns {any}
+ * @param {() => import('../../../cache/scratch.js').Scratch} [options.nextPage]
  */
 export function createUniformPool(options){
     let capacity = options.capacity === undefined ? 1 << 22 : options.capacity;
@@ -295,20 +308,16 @@ export function createUniformPool(options){
     let laid = 0;
     /** @type {any} */
     let ring = null;
-    /** The copy's room: as large as the ring, grown with it. */
-    const room = options.staging;
-    if (!room)
+    if (!options.staging)
     {
         throw new TypeError('a uniform pool is handed its staging room in the run cache');
     }
+    /** @type {UniformPage[]} */
+    const pages = [];
+    /** @type {UniformPage} */
+    let page;
     /** @type {Uint8Array} */
-    let staging = new Uint8Array(0);
-    /**
-     * The same bytes as floats, which a block of floats is copied through.
-     *
-     * @type {Float32Array}
-     */
-    let stagingFloats = new Float32Array(0);
+    let staging;
     /** The laid bytes not yet written: [pendingFrom, pendingTo). */
     let pendingFrom = 0;
     let pendingTo = 0;
@@ -341,24 +350,77 @@ export function createUniformPool(options){
         pendingTo = cursor;
     };
 
-    const make = ()=>{
+    /** @param {number} size */
+    const make = size=>{
         flush();
+        const free = pages.find(p=>!p.holders && !p.busy && p.floats.byteLength >= size);
+        if (free)
+        {
+            page = free;
+            page.generation++;
+            staging = new Uint8Array(page.floats.buffer, page.floats.byteOffset,
+                page.floats.byteLength);
+        }
+        else
+        {
+            // A GPU buffer outgrown by immediate bindings needs no more staging.
+            const replace = ring && !page.holders;
+            const room = replace ? page.room
+                : pages.length ? options.nextPage?.() : options.staging;
+            if (!room)
+            {
+                throw new Error('a queued uniform page needs its own staging room');
+            }
+            if (replace)
+            {
+                page.generation++;
+                pages.splice(pages.indexOf(page), 1);
+                ring = null;
+            }
+            staging = room.bytes(size).fill(0);
+            const buffer = options.device.createBuffer({
+                label: `uniforms#${created++}`, size, usage: options.usage,
+            });
+            page = { buffer, room, holders: 0, busy: false, generation: 1,
+                floats: new Float32Array(staging.buffer, staging.byteOffset, size >>> 2) };
+            pages.push(page);
+        }
+        capacity = staging.byteLength;
+        ring = page.buffer;
         laying++;
-        ring = options.device.createBuffer({
-            label: `uniforms#${created}`,
-            size: capacity,
-            usage: options.usage,
-        });
-        // What the copy held was written to the ring above. A new ring's
-        // copy starts as the ring does, zeros: the gaps between its blocks
-        // are written with them, and a room the cache hands out holds what
-        // its last holder left.
-        staging = room.bytes(capacity).fill(0);
-        stagingFloats = new Float32Array(staging.buffer, staging.byteOffset, capacity >>> 2);
-        created++;
-        cursor = 0;
-        pendingFrom = 0;
-        pendingTo = 0;
+        frameUsed = cursor = pendingFrom = pendingTo = 0;
+    };
+
+    /** @param {number} size */
+    const reserve = size=>{
+        const needed = Math.ceil(size / UNIFORM_ALIGNMENT) * UNIFORM_ALIGNMENT;
+        const tail = cursor + needed > capacity ? capacity - cursor : 0;
+        if (ring && cursor + needed > capacity && page.holders)
+        {
+            make(Math.max(capacity, needed));
+        }
+        else if (needed > capacity || (ring && frameUsed + tail + needed > capacity))
+        {
+            make(Math.max(capacity * 2, needed));
+        }
+        else if (!ring)
+        {
+            make(capacity);
+        }
+        else if (cursor + needed > capacity)
+        {
+            flush();
+            page.generation++;
+            frameUsed += capacity - cursor;
+            cursor = pendingFrom = pendingTo = 0;
+        }
+        const at = cursor;
+        cursor += needed;
+        frameUsed += needed;
+        reused++;
+        pendingTo = at + size;
+        laid += size;
+        return at;
     };
 
     /**
@@ -383,13 +445,83 @@ export function createUniformPool(options){
 
     return {
         /**
-         * @param {ArrayBufferView} block
+         * A compute pass binds the address of its staged view as a static offset.
+         * Several pages may share the same guest buffer.
+         *
+         * @param {ArrayBufferView} view
+         */
+        address(view){
+            for (const target of pages)
+            {
+                const offset = view.byteOffset - target.floats.byteOffset;
+                if (target.holders && view.buffer === target.floats.buffer && offset >= 0
+                    && offset + view.byteLength <= target.floats.byteLength)
+                {
+                    return { gpu: target.buffer, offset };
+                }
+            }
+            throw new RangeError('a compute uniform must belong to a live recording');
+        },
+
+        recording(){
+            /** @type {Set<UniformPage>} */
+            const held = new Set();
+            /** @param {UniformPage} target */
+            const pin = target=>{
+                if (!held.has(target))
+                {
+                    held.add(target);
+                    target.holders++;
+                }
+            };
+            return {
+                /** @param {number} count */
+                reserve(count){
+                    const at = reserve(count * 4);
+                    pin(page);
+                    page.floats.fill(0, at >>> 2, (at >>> 2) + count);
+                    return new UniformSlot(page, at, count * 4);
+                },
+                /** @param {UniformSlot} slot */
+                reuse(slot){
+                    if (slot.generation !== slot.page.generation)
+                    {
+                        return false;
+                    }
+                    pin(slot.page);
+                    shared++;
+                    return true;
+                },
+                release(){
+                    for (const target of held)
+                    {
+                        target.holders--;
+                    }
+                    held.clear();
+                },
+            };
+        },
+
+        /**
+         * @param {ArrayBufferView | UniformSlot} block
          * @param {{ buffer: any, offset: number, size: number, dynamicOffset: number }} [into]
          *     Where the slot is written, rather than an object made for it: a
          *     caller that binds it at once and keeps nothing.
          * @returns {{ buffer: any, offset: number, size: number, dynamicOffset: number }}
          */
         allocate(block, into){
+            if (block instanceof UniformSlot)
+            {
+                if (!into)
+                {
+                    return block;
+                }
+                into.buffer = block.buffer;
+                into.offset = 0;
+                into.size = block.size;
+                into.dynamicOffset = block.dynamicOffset;
+                return into;
+            }
             for (let index = 0; index < RECENT; index++)
             {
                 if (recentBlocks[index] === block && recentLaying[index] === laying)
@@ -398,35 +530,13 @@ export function createUniformPool(options){
                     return slotOf(block, recentAt[index], into);
                 }
             }
-            const needed = Math.ceil(block.byteLength / UNIFORM_ALIGNMENT) * UNIFORM_ALIGNMENT;
-            const tail = cursor + needed > capacity ? capacity - cursor : 0;
-            if (needed > capacity || (ring && frameUsed + tail + needed > capacity))
-            {
-                capacity = Math.max(capacity * 2, needed);
-                make();
-                frameUsed = 0;
-            }
-            if (!ring)
-            {
-                make();
-            }
-            else if (cursor + needed > capacity)
-            {
-                flush();
-                frameUsed += capacity - cursor;
-                cursor = 0;
-                pendingFrom = 0;
-                pendingTo = 0;
-            }
-            const at = cursor;
-            cursor += needed;
-            frameUsed += needed;
-            reused++;
+            const at = reserve(block.byteLength);
+            page.busy = true;
             // A block of floats is copied as floats -- the same type, which
             // copies bits -- rather than through a byte view made for it.
             if (block instanceof Float32Array)
             {
-                stagingFloats.set(block, at >>> 2);
+                page.floats.set(block, at >>> 2);
             }
             else
             {
@@ -434,8 +544,6 @@ export function createUniformPool(options){
                     ? block
                     : new Uint8Array(block.buffer, block.byteOffset, block.byteLength), at);
             }
-            pendingTo = at + block.byteLength;
-            laid += block.byteLength;
             recentBlocks[recentNext] = block;
             recentAt[recentNext] = at;
             recentLaying[recentNext] = laying;
@@ -448,6 +556,10 @@ export function createUniformPool(options){
 
         /** The frame is submitted: the next may wrap onto its blocks. */
         endFrame(){
+            for (const target of pages)
+            {
+                target.busy = false;
+            }
             frameUsed = 0;
             laying++;
         },
@@ -458,7 +570,14 @@ export function createUniformPool(options){
 
         /** The ring's copy let go of, with its backend: a later block makes the ring anew. */
         release(){
-            room.release();
+            for (const target of pages)
+            {
+                target.generation++;
+                target.room.release();
+            }
+            pages.length = 0;
+            laying++;
+            frameUsed = cursor = pendingFrom = pendingTo = 0;
             ring = null;
         },
     };

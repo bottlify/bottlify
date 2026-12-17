@@ -161,7 +161,8 @@ flowchart TB
   scratch held in the run's cache (`ddraw/blit.js` `blitRooms`, `cache/scratch.js`): a program
   that blits its whole screen every frame grows them once. The WebGPU backend's copy of its
   uniform ring on this side (`webgpu/internal/bindings.js` `createUniformPool`), as large as
-  the ring and zeroed when the ring is made, each dynamic buffer's copy of its bytes from its
+  the ring and zeroed when the ring is made, a page for each ring a recorded frame still holds
+  (an OpenGL draw's parameters are written straight into the slot it reserves there), each dynamic buffer's copy of its bytes from its
   first lock (`webgpu/internal/buffers.js`, `room`), and the picture the presenter converts a surface
   in guest memory into on its way up (`webgpu/internal/presenter.js`) are scratches the same
   way, where the graphics layer made them; the run's presenter, which the run makes outside

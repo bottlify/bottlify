@@ -314,3 +314,34 @@ void main() { c = vec4(texture(ids, uv)) + vec4(texture(depth, vec3(uv, 0.5)))
     assert.equal(layered.resource.texture.descriptor.label, `gl-texture:${array}`,
         'the unit\'s 2D array binding, not the incomplete texture');
 });
+
+test('seeded integer uniforms keep their bits at each recorded GLSL offset', async()=>{
+    const r = rig();
+    const { gl } = r;
+    const program = use(gl, `#version 130
+in vec3 position;
+void main() { gl_Position = vec4(position, 1.0); }`, `#version 130
+uniform ivec4 tint;
+out vec4 c;
+void main() { c = vec4(tint); }`);
+    const location = gl.glGetUniformLocation(program, 'tint');
+    r.floats(0x1000, TRIANGLE);
+    gl.glVertexAttribPointerARB(0, 3, GL.FLOAT, 0, 12, 0x1000);
+    gl.glEnableVertexAttribArrayARB(0);
+    let seed = 43;
+    const next = ()=>seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
+    const expected = [];
+    for (let i = 0; i < 128; i++)
+    {
+        const values = [next(), next(), next(), next()];
+        gl.uniform(location, 1, values, 'i', 4);
+        gl.glDrawArrays(GL.TRIANGLES, 0, 3);
+        expected.push(new Uint8Array(new Int32Array(values).buffer));
+    }
+    await r.swap();
+    assert.deepEqual(r.divergences, []);
+    const blocks = r.gpu.of('setBindGroup').flatMap((/** @type {any} */ call)=>call.resolved)
+        .filter((/** @type {any} */ b)=>b.size === 16 && /uniforms/.test(b.buffer.descriptor.label));
+    assert.equal(blocks.length, expected.length + 1);
+    expected.forEach((bytes, index)=>assert.deepEqual(blocks[index].range, bytes));
+});

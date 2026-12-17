@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { GuestSpan } from '../internal/guest-span.js';
@@ -1559,6 +1560,89 @@ function programRig(r){
     context.glEnable(GL.FRAGMENT_PROGRAM_ARB);
     r.words(0x2000, [0, 1, 2]);
 }
+
+/** @param {ReturnType<typeof rig>} r */
+function recordPrograms(r, seed = 41){
+    const c = r.context;
+    const random = ()=>((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32);
+    for (let i = 0; i < 1000; i++)
+    {
+        c.glLoadIdentity();
+        c.glTranslatef(random(), random(), random());
+        c.glProgramLocalParameter4fARB(GL.FRAGMENT_PROGRAM_ARB, 1, [random(), random(), i, 1]);
+        c.glDrawElements(GL.TRIANGLES, 3, GL.UNSIGNED_INT, 0x2000);
+    }
+}
+
+test('changing matrices and ARB parameters need no temporary blocks or staging copies',
+    async t=>{
+        const r = rig();
+        programRig(r);
+        const sizes = [UNIFORM.floats, 20, 4];
+        const made = [0, 0, 0];
+        const copied = [0, 0, 0];
+        const Float = Float32Array;
+        const set = Float.prototype.set;
+        globalThis.Float32Array = new Proxy(Float, {
+            construct(target, args){
+                const result = Reflect.construct(target, args);
+                const index = sizes.indexOf(result.length);
+                if (index >= 0 && typeof args[0] === 'number')
+                {
+                    made[index]++;
+                }
+                return result;
+            },
+        });
+        /** @param {ArrayLike<number>} source @param {number} [offset] */
+        Float.prototype.set = function(source, offset){
+            const index = sizes.indexOf(source.length);
+            if (index >= 0 && source instanceof Float && this.length > UNIFORM.floats)
+            {
+                copied[index]++;
+            }
+            set.call(this, source, offset);
+        };
+        try
+        {
+            recordPrograms(r);
+            await r.swap();
+        }
+        finally
+        {
+            globalThis.Float32Array = Float;
+            Float.prototype.set = set;
+        }
+        t.diagnostic(JSON.stringify({ sizes, made, copied }));
+        assert.equal(uniformBlocks(r).length, 3001);
+        assert.deepEqual({ made, copied }, { made: [0, 0, 0], copied: [0, 0, 0] });
+    });
+
+test('seeded draws preserve every bound byte across queued swaps', async()=>{
+    const r = rig();
+    programRig(r);
+    const hash = createHash('sha256');
+    const submit = r.gpu.queue.submit.bind(r.gpu.queue);
+    let count = 0;
+    // The next submit may overwrite the first frame's ranges.
+    r.gpu.queue.submit = buffers=>{
+        submit(buffers);
+        const blocks = uniformBlocks(r);
+        for (const block of blocks.slice(count))
+        {
+            hash.update(block.bytes);
+        }
+        count = blocks.length;
+    };
+    recordPrograms(r);
+    r.renderer.present(r.context);
+    recordPrograms(r, 89);
+    await r.swap();
+    assert.equal(count, 6002);
+    // Captured from the per-draw arrays before staging in place.
+    assert.equal(hash.digest('hex'),
+        '39981f882593b87824446ab8902c6e608d2647bdb0a46a5a944aa4c391aee5fb');
+});
 
 test('a draw under both programs runs the emitted stages and fills their blocks', async()=>{
     const r = rig();
