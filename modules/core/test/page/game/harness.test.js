@@ -16,8 +16,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     listen, scheduleKeyTimes, schedulePresses, presentFrame, recordSample, resetSamples, profile,
-    byModule, guestSamples, seedFiles, bundleStoreOptions, drainTable, presentingProcess, scalars,
+    byModule, guestSamples, seedFiles, bundleStoreOptions, presentingProcess, scalars,
 } from './harness.js';
+import { drainTable } from './sound-drain.js';
 import { createMixer } from '../../../src/layers/audio/output/mixer.js';
 import { soundMemory } from '../../../src/layers/audio/output/sound.fixture.js';
 

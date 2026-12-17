@@ -16,7 +16,7 @@
  * mirrored here in batches and `frameReport` answers with a promise.
  */
 
-import { createHarness, drainTable, packCapture } from './harness.js';
+import { drainTable, packCapture } from './sound-drain.js';
 
 const out = /** @type {HTMLElement} */ (document.querySelector('#out'));
 const canvas = /** @type {HTMLCanvasElement} */ (document.querySelector('#frame'));
@@ -169,6 +169,9 @@ if (inWorker)
 }
 else
 {
+    // Imported here only: in worker mode the engine is the worker's, and this
+    // thread would parse all of it for nothing.
+    const { createHarness } = await import('./harness.js');
     const harness = createHarness(canvas);
     namespace.gpu = harness.gpu;
     namespace.drainLog = harness.drainLog;

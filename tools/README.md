@@ -544,6 +544,23 @@ From `make-btl.mjs tree 3dmark03 2; make-btl.mjs zip list to_install/3dmark11/3d
 
 From `arg-bytes-audit.mjs dbg/wine-specs`. Every stdcall entry of the win32 layer against its Wine spec; a line per entry that pops another number of bytes, each one a caller's stack moved a call at a time. Run by hand: the specs are fetched once (import-audit --fetch-specs) and not kept in the repository.
 
+### How much source does each thread of a run load and parse - modules, bytes, and what V8 and Blink hold of their text (two bytes a character for a file with any character above U+00FF)?
+
+[`checks/loaded-source.mjs`](checks/loaded-source.mjs): `node tools/checks/loaded-source.mjs [--files] [--lazy] [entry[+entry...] ...]`
+
+```
+page (worker mode): 36 modules, 1.66 MB on disk, 1.66 MB held as strings (0 two-byte files, 0.00 MB)
+page worker: 1379 modules, 41.21 MB on disk, 41.90 MB held as strings (12 two-byte files, 1.37 MB)
+engine worker: 1377 modules, 41.05 MB on disk, 41.73 MB held as strings (12 two-byte files, 1.37 MB)
+process worker: 1371 modules, 40.98 MB on disk, 41.66 MB held as strings (12 two-byte files, 1.37 MB)
+executor: 144 modules, 5.08 MB on disk, 5.08 MB held as strings (0 two-byte files, 0.00 MB)
+translator: 66 modules, 3.15 MB on disk, 3.15 MB held as strings (0 two-byte files, 0.00 MB)
+graphics: 261 modules, 8.38 MB on disk, 8.73 MB held as strings (2 two-byte files, 0.70 MB)
+log: 45 modules, 1.74 MB on disk, 1.74 MB held as strings (0 two-byte files, 0.00 MB)
+```
+
+From `node tools/checks/loaded-source.mjs (this checkout, no arguments: the threads of a run on the test page, each with cork where it loads it by URL)`. One line a thread: the modules its entries reach by static imports, their size on disk, and the strings the browser keeps of them, the two-byte files apart. Every worker parses its own copy, so a module counts once a thread. --files lists them by size; --lazy what each dynamic import would add. Its test fails when the page in worker mode loads the engine, or when a comment makes a loaded file two-byte.
+
 ### Does a change of how win32 exports are declared leave every export, and what the bridge reads of its call, as it was?
 
 [`checks/diff-declarations.mjs`](checks/diff-declarations.mjs): `node tools/checks/diff-declarations.mjs snapshot <file.json>  (in each tree), then  diff <old.json> <new.json> [--limit N]`

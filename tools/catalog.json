@@ -522,6 +522,20 @@
    "kind": "instrument"
   },
   {
+   "path": "tools/checks/loaded-source.mjs",
+   "category": "checks",
+   "browser": false,
+   "question": "How much source does each thread of a run load and parse - modules, bytes, and what V8 and Blink hold of their text (two bytes a character for a file with any character above U+00FF)?",
+   "command": "node tools/checks/loaded-source.mjs [--files] [--lazy] [entry[+entry...] ...]",
+   "tests": [
+    "tools/checks/loaded-source.test.js"
+   ],
+   "sample": "page (worker mode): 36 modules, 1.66 MB on disk, 1.66 MB held as strings (0 two-byte files, 0.00 MB)\npage worker: 1379 modules, 41.21 MB on disk, 41.90 MB held as strings (12 two-byte files, 1.37 MB)\nengine worker: 1377 modules, 41.05 MB on disk, 41.73 MB held as strings (12 two-byte files, 1.37 MB)\nprocess worker: 1371 modules, 40.98 MB on disk, 41.66 MB held as strings (12 two-byte files, 1.37 MB)\nexecutor: 144 modules, 5.08 MB on disk, 5.08 MB held as strings (0 two-byte files, 0.00 MB)\ntranslator: 66 modules, 3.15 MB on disk, 3.15 MB held as strings (0 two-byte files, 0.00 MB)\ngraphics: 261 modules, 8.38 MB on disk, 8.73 MB held as strings (2 two-byte files, 0.70 MB)\nlog: 45 modules, 1.74 MB on disk, 1.74 MB held as strings (0 two-byte files, 0.00 MB)",
+   "source": "node tools/checks/loaded-source.mjs (this checkout, no arguments: the threads of a run on the test page, each with cork where it loads it by URL)",
+   "read": "One line a thread: the modules its entries reach by static imports, their size on disk, and the strings the browser keeps of them, the two-byte files apart. Every worker parses its own copy, so a module counts once a thread. --files lists them by size; --lazy what each dynamic import would add. Its test fails when the page in worker mode loads the engine, or when a comment makes a loaded file two-byte.",
+   "kind": "instrument"
+  },
+  {
    "path": "tools/checks/diff-declarations.mjs",
    "category": "checks",
    "browser": false,
