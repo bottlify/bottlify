@@ -1169,9 +1169,19 @@ export function createScheduler(options){
     const placed = [];
     /** Each executor's record, by its index. @type {Placement[]} */
     const placements = [];
-    /** The record of executor `remote`, made at its first placement. @param {any} remote */
-    const placementOf = remote=>(placements[remote.index] ??= { remote, thread: null, began: 0,
-        from: 0, hereFrom: 0, recalled: false, takenAt: -1 });
+    /**
+     * The record of executor `remote`, made at its first placement: an executor
+     * closed while idle and opened again is another at the same index.
+     * @param {any} remote
+     */
+    const placementOf = remote=>{
+        const on = placements[remote.index] ??= { remote, thread: null, began: 0,
+            from: 0, hereFrom: 0, recalled: false, takenAt: -1 };
+        on.remote = remote;
+        return on;
+    };
+    /** The most threads the other executors ran at once (`ranOnExecutors`). */
+    let mostPlaced = 0;
     /** Whether `thread` runs on one of the other executors now. @param {any} thread */
     const placedElsewhere = thread=>{
         for (let at = 0; at < placed.length; at++)
@@ -1722,6 +1732,11 @@ export function createScheduler(options){
         if (!placed.includes(on))
         {
             placed.push(on);
+            if (placed.length > mostPlaced)
+            {
+                mostPlaced = placed.length;
+                cpu.ranOnExecutors(mostPlaced);
+            }
         }
         // Kept as it was and said only when a report asks: a placement is made
         // thousands of times a second, and a string a time was garbage to collect.

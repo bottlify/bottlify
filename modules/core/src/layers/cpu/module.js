@@ -144,10 +144,20 @@ export const DEFAULT_THUNK_CAPACITY = 32768 * 16;
 
 /**
  * The record in the run's translation store of how many executors past the
- * process's own its threads opened, the most any run of the bundle opened: one
- * byte, the count.
+ * process's own the last run of the bundle had running threads at once: one
+ * byte, the count. It follows each run, falling as well as rising, so a
+ * start-up burst once seen does not open workers every later run leaves idle.
  */
 export const EXECUTORS_OPENED_KEY = 'cpu/executors-opened';
+
+/**
+ * How long an executor past the process's own runs no thread before its worker
+ * is closed: an idle worker holds some tens of megabytes of the tab (its engine,
+ * its translator, its compiled code), and one wanted again opens in some tens of
+ * milliseconds, a stall a program pays at a change of scene rather than in
+ * every frame of a game that runs fewer threads at once than it has processors.
+ */
+export const EXECUTOR_IDLE_MS = 10_000;
 
 /**
  * The guest instructions slices that ran their whole budget must have retired
@@ -181,7 +191,7 @@ const FEED_INSTRUCTIONS = 2 ** 24;
  * count and what the others' slices retired, so a total is every thread's
  * together however many executors ran them.
  *
- * @param {{ host: any, remotes: any[], lostRemotes?: any[] }} instance
+ * @param {{ host: any, remotes: any[], lostRemotes?: any[], retiredClosed?: number }} instance
  */
 const retiredEverywhere = instance=>{
     let total = instance.host.instructionCount();
@@ -191,7 +201,7 @@ const retiredEverywhere = instance=>{
     {
         total += remote.retired?.() ?? 0;
     }
-    return total;
+    return total + (instance.retiredClosed ?? 0);
 };
 
 /** What a zone's pool says when nothing here can measure it. */
@@ -424,7 +434,10 @@ export function createCpuModule(){
              *          remoteFigures: Map<number, any>, executorsRefused: string | null,
              *          executorsLost: string[], executorsUnopened: string[], lostRemotes: any[],
              *          writes: { host: any, clock: ReturnType<typeof createWriteClock> } | null,
-             *          learned: { store: any, opened: number } | null,
+             *          learned: { store: any, opened: number } | null, ranAtOnce: number,
+             *          closing: Map<number, Promise<void>>, retiredClosed: number,
+             *          closedIdle: number,
+             *          idleWatch: any,
              *          nudge: ReturnType<typeof startGcNudge> | null, store: any, engine: any
              *          figures: import('@bottlify/cellar').Table | null }}
              */
@@ -448,6 +461,14 @@ export function createCpuModule(){
                 openExecutor: null,
                 opening: new Map(),
                 unopened: new Set(),
+                // Those closed while idle (`closeExecutor`) whose workers are still going:
+                // one is opened again at its index only once its worker is gone.
+                closing: new Map(),
+                // How many were closed while idle, and what they retired, still the process's.
+                closedIdle: 0,
+                retiredClosed: 0,
+                // The timer that closes idle executors, while any is open.
+                idleWatch: null,
                 bell: null,
                 // What the process placed in the run's memory for its life, given back
                 // once its executors are gone.
@@ -474,9 +495,11 @@ export function createCpuModule(){
                 // turns on the others, and a reading of the cpu says so.
                 executorsUnopened: [],
                 lostRemotes: [],
-                // The store the executors this bundle's threads opened are kept in,
-                // and the most it holds, once read: none in a run that opens them all.
+                // The store the executors this bundle's threads ran on at once are
+                // kept in, and what it holds, once read: none in a run that opens
+                // them all. And the most this run's threads ran on at once.
                 learned: null,
+                ranAtOnce: 0,
                 // The write watch over the host's page marks, made at the first watch.
                 writes: null,
                 faultHandler: null,
@@ -640,6 +663,8 @@ export function createCpuModule(){
                 // threads (`executors`). The program is told it has a processor
                 // for each (`processorsFor`).
                 executors: Math.min(MAX_EXECUTORS, Math.max(1, config?.executors ?? 1)),
+                // How long one past the first runs no thread before it is closed.
+                executorIdleMs: config?.executorIdleMs ?? EXECUTOR_IDLE_MS,
                 // 64 for an x86-64 process (`roadmap/x64.md`): cork's long-mode
                 // state block and interpreter.
                 bits: config?.bits === 64 ? /** @type {64} */ (64) : /** @type {32} */ (32),
@@ -732,7 +757,9 @@ export function createCpuModule(){
                 {
                     return true;
                 }
-                state.opening.set(index, open(index).then(remote=>{
+                // One closed while idle opens again once its worker can touch nothing.
+                const closing = state.closing.get(index) ?? Promise.resolve();
+                state.opening.set(index, closing.then(()=>open(index)).then(remote=>{
                     state.opening.delete(index);
                     if (state.openExecutor !== open)
                     {
@@ -757,13 +784,7 @@ export function createCpuModule(){
                         loss(`executor ${index}'s worker went (${reason}): its threads`
                             + ' run on the others, the one it ran from its last state');
                     });
-                    const learned = state.learned;
-                    if (learned !== null && state.remotes.length > learned.opened)
-                    {
-                        learned.opened = state.remotes.length;
-                        Promise.resolve(learned.store.put(EXECUTORS_OPENED_KEY,
-                            Uint8Array.of(learned.opened))).catch(()=>{});
-                    }
+                    watchIdle();
                     return undefined;
                 }, (/** @type {any} */ error)=>{
                     state.opening.delete(index);
@@ -793,6 +814,82 @@ export function createCpuModule(){
                     }
                 }
                 return have;
+            };
+            /**
+             * Closes executor `remote`, which runs no thread: its threads run on the
+             * others, or on it again once a thread wants it (`wantExecutor`). What it
+             * retired stays counted, its translator's lend goes back with it, and so
+             * does the tab's room it took to open.
+             *
+             * @param {any} remote
+             */
+            const closeExecutor = remote=>{
+                const index = remote.index;
+                state.remotes = state.remotes.filter((/** @type {any} */ one)=>one !== remote);
+                executorsHeld();
+                state.closedIdle++;
+                state.retiredClosed += remote.retired();
+                state.remoteFigures.delete(index);
+                state.closing.set(index, remote.close().then(()=>{
+                    openAccount(settings.memoryBudget.tab, { holder: settings.memoryHolder })
+                        .give(EXECUTOR_BYTES, 'engine');
+                }, (/** @type {any} */ error)=>{
+                    // Its worker may still reach the memory: its place is not used again.
+                    state.unopened.add(index);
+                    log.warn('cpu', `executor ${index} did not close: ${error?.message ?? error}`);
+                }).finally(()=>state.closing.delete(index)));
+            };
+            /**
+             * Closes, every `EXECUTOR_IDLE_MS`, each executor that ran no slice since
+             * the last look (its `epoch` unchanged) and runs none now: a program
+             * opens as many as its threads want at once, and its busiest moment held
+             * them for its whole life.
+             */
+            const watchIdle = ()=>{
+                if (state.idleWatch !== null)
+                {
+                    return;
+                }
+                /** @type {Map<any, number>} */
+                const seen = new Map();
+                state.idleWatch = setInterval(()=>{
+                    for (const remote of state.remotes)
+                    {
+                        const epoch = remote.epoch();
+                        if (!remote.busy() && seen.get(remote) === epoch)
+                        {
+                            seen.delete(remote);
+                            closeExecutor(remote);
+                        }
+                        else
+                        {
+                            seen.set(remote, epoch);
+                        }
+                    }
+                    if (state.remotes.length === 0)
+                    {
+                        clearInterval(state.idleWatch);
+                        state.idleWatch = null;
+                    }
+                }, settings.executorIdleMs);
+                state.idleWatch.unref?.();
+            };
+            /**
+             * The most of the process's other executors its threads ran on at once,
+             * as it rises (the scheduler's count): kept for the bundle's next run,
+             * which opens as many at its start.
+             *
+             * @param {number} count
+             */
+            const ranOnExecutors = (/** @type {number} */ count)=>{
+                state.ranAtOnce = Math.max(state.ranAtOnce, count);
+                const learned = state.learned;
+                if (learned !== null && state.ranAtOnce > 0 && state.ranAtOnce !== learned.opened)
+                {
+                    learned.opened = state.ranAtOnce;
+                    Promise.resolve(learned.store.put(EXECUTORS_OPENED_KEY,
+                        Uint8Array.of(learned.opened))).catch(()=>{});
+                }
             };
 
             /**
@@ -1073,13 +1170,12 @@ export function createCpuModule(){
                         // program that started it.
                         else if (store !== null && config?.learnExecutors !== false)
                         {
-                            // As many as the bundle's threads opened in an earlier
-                            // run, opened now, during the start: one opened when a
-                            // thread first wants it comes some tens of milliseconds
+                            // As many as the bundle's threads ran on at once in its
+                            // last run, opened now, during the start: one opened when
+                            // a thread first wants it comes some tens of milliseconds
                             // late, a stall in the middle of a game, and one no
-                            // thread wants this time only sleeps. Counted from the
-                            // record's answer on, so an executor opened before it
-                            // cannot write a smaller count over it.
+                            // thread wants this time only sleeps until it is closed.
+                            // What ran at once before the answer is kept once it comes.
                             Promise.resolve(store.get(EXECUTORS_OPENED_KEY))
                                 .catch(()=>null).then(bytes=>{
                                     const had = bytes?.[0] ?? 0;
@@ -1087,14 +1183,8 @@ export function createCpuModule(){
                                     {
                                         return;
                                     }
-                                    state.learned = { store,
-                                        opened: Math.max(had, state.remotes.length) };
-                                    if (state.learned.opened > had)
-                                    {
-                                        Promise.resolve(store.put(EXECUTORS_OPENED_KEY,
-                                            Uint8Array.of(state.learned.opened)))
-                                            .catch(()=>{});
-                                    }
+                                    state.learned = { store, opened: had };
+                                    ranOnExecutors(0);
                                     wantExecutors(Math.min(had, settings.executors - 1));
                                 });
                         }
@@ -1606,6 +1696,7 @@ export function createCpuModule(){
                 },
                 wantExecutor: (/** @type {number} */ index)=>wantExecutor(index),
                 wantExecutors: (/** @type {number} */ count)=>wantExecutors(count),
+                ranOnExecutors: (/** @type {number} */ count)=>ranOnExecutors(count),
                 /**
                  * The processors the program is told the machine has: one for
                  * each of its executors, the process's own among them -- known
@@ -2231,6 +2322,11 @@ export function createCpuModule(){
                     // machine, so one asked for at a run's start may still be
                     // opening when a short run ends.
                     executorsOpening: [...instance.opening.keys()],
+                    // Those closed after `executorIdleMs` without a thread, and the
+                    // most this run's threads ran on at once, which its next run
+                    // opens at its start (`EXECUTORS_OPENED_KEY`).
+                    executorsClosed: instance.closedIdle,
+                    executorsRanAtOnce: instance.ranAtOnce,
                     // The buffers made to bring JavaScriptCore's collections forward
                     // on this thread (`gcNudge`); null where none are made.
                     gcNudges: instance.nudge?.made() ?? null,
@@ -2375,7 +2471,10 @@ export function createCpuModule(){
                 // Every executor's worker gone before the machine is. One still
                 // opening closes itself once open.
                 current.openExecutor = null;
-                await Promise.allSettled([...current.opening.values()]);
+                clearInterval(current.idleWatch);
+                current.idleWatch = null;
+                await Promise.allSettled([...current.opening.values(),
+                    ...current.closing.values()]);
                 await Promise.all(current.remotes.map((/** @type {any} */ remote)=>remote.close()));
                 current.remotes = [];
                 // The RAM's frames it held go back to the run's account, its executors gone.

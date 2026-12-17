@@ -2236,7 +2236,8 @@ colour. Emulating it is the coordinate test in every shader that A186 would need
 budget charges for what it cannot measure from inside (`machineMemory`, A243), and where each
 comes from. The tab before any program (`RUN_ENGINE_BYTES`, 384 MiB): Chrome 156's renderer with
 an idle program, one executor, a fake GPU, 357 MiB (8 executors: 425 MiB, so about 10 MiB an
-idle executor's worker: `EXECUTOR_BYTES`, 12 MiB). A process's own state (`PROCESS_ENGINE_BYTES`,
+idle executor's worker: `EXECUTOR_BYTES`, 12 MiB, given back when an executor idle for
+`EXECUTOR_IDLE_MS` is closed). A process's own state (`PROCESS_ENGINE_BYTES`,
 32 MiB), its first executor's tables (`PROCESS_TABLES_BYTES`, 64 MiB, their size, not what is
 touched of them) and a translated module's weight (`TRANSLATION_WEIGHT`, 4: its compiled code, the
 engine's metadata and the translator's records beside its wasm bytes) are not measured apart: on

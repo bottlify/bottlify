@@ -21,6 +21,7 @@ export const oneExecutorCpu = Object.freeze({
     executors: ()=>[],
     executorBell: ()=>null,
     wantExecutors: ()=>{},
+    ranOnExecutors: ()=>{},
     wantExecutor: ()=>false,
     awaitedBy: ()=>{},
     trapTimed: ()=>{},

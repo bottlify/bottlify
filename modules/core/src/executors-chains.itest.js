@@ -304,8 +304,8 @@ test('a process in a worker of its own opens the executors its threads want, as 
     }
 });
 
-test('a run keeps in its store how many executors its threads opened, and the next run of the'
-    + ' bundle opens as many at its start, before a thread wants one', async t=>{
+test('a run keeps in its store how many executors its threads ran on at once, falling as well as'
+    + ' rising, and the next run of the bundle opens as many at its start', async t=>{
     const store = await createDirectoryTranslationStore(createMemoryDirectory(), 'opened');
     t.after(()=>store.close());
     // Two threads computing, each pinned to a processor of its own past the
@@ -343,8 +343,8 @@ test('a run keeps in its store how many executors its threads opened, and the ne
     }));
     /**
      * @param {Uint8Array} executable
-     * @returns {Promise<{ open: number, opening: number }>} executors open, and asked for
-     *     and still opening, at the run's end
+     * @returns {Promise<{ open: number, opening: number, ran: number }>} executors open,
+     *     and asked for and still opening, at the run's end; the most its threads ran on
      */
     const opened = async(/** @type {Uint8Array} */ executable, beside = false)=>{
         const app = await createApp({ executable, cpu: { cores: 4, eager: false },
@@ -355,28 +355,86 @@ test('a run keeps in its store how many executors its threads opened, and the ne
             const tables = await app.diagnostics();
             const cpu = (Array.isArray(tables) ? tables : []).find(table=>table.name === 'cpu');
             return { open: cpu?.metrics?.executors?.length ?? 0,
-                opening: cpu?.metrics?.executorsOpening?.length ?? 0 };
+                opening: cpu?.metrics?.executorsOpening?.length ?? 0,
+                ran: cpu?.metrics?.executorsRanAtOnce ?? -1 };
         }
         finally
         {
             await app.dispose();
         }
     };
-    const { open: first } = await opened(twoComputing);
-    assert.ok(first >= 2, `${first} executors opened by two threads pinned past the first`);
     const kept = async()=>[...(await store.get(EXECUTORS_OPENED_KEY) ?? [])];
-    assert.deepEqual(await kept(), [first], 'kept as they opened');
+    // An earlier run whose threads ran on three at once.
+    await store.put(EXECUTORS_OPENED_KEY, Uint8Array.of(3));
     // Asked for at the start, before any thread wanted one: open, or still
     // opening where the machine is slow to open a worker -- a run of a second
     // and a half is no bound on that.
     const next = await opened(oneSleeping);
-    assert.equal(next.open + next.opening, first, 'opened at the start of the next run');
-    assert.deepEqual(await kept(), [first], 'and kept, not lowered');
+    assert.equal(next.open + next.opening, 3, 'opened at the start of the next run');
+    assert.equal(next.ran, 0);
+    assert.deepEqual(await kept(), [3], 'a run that ran no thread on them says nothing');
+    // Two threads, each pinned to a processor of its own past the first: on one
+    // or two at once, however the machine timed them, never three.
+    const two = await opened(twoComputing);
+    assert.ok(two.ran >= 1 && two.ran <= 2, `${two.ran} ran at once`);
+    assert.deepEqual(await kept(), [two.ran], 'kept as they ran, below the record before');
     // A process started beside another -- a helper its program waits on --
     // opens none ahead: its one thread wants none.
     const helper = await opened(oneSleeping, true);
     assert.equal(helper.open + helper.opening, 0, 'a helper opens none it was not asked for');
-    assert.deepEqual(await kept(), [first], 'and leaves the record as it was');
+    assert.deepEqual(await kept(), [two.ran], 'and leaves the record as it was');
+});
+
+test('an executor that runs no thread for its span is closed, and the thread that ran there runs'
+    + ' again when it wakes, on it opened again, with its state as it left it', async()=>{
+    // A thread pinned to the second processor sums 1..1000 into esi, waits on an
+    // event the main thread sets after sleeping past the span, and adds the sum
+    // again: its registers must cross its executor's close and reopening.
+    const executable = buildProgram(['CreateThread', 'SetThreadAffinityMask', 'ResumeThread',
+        'CreateEventA', 'SetEvent', 'Sleep', 'WaitForSingleObject', 'ExitProcess'],
+    { first: [0, 0, 0, 0], event: [0, 0, 0, 0], result: [0, 0, 0, 0] }, ({ call, at, start })=>{
+        /** WaitForSingleObject([slot], INFINITE) @param {string} slot */
+        const wait = slot=>[0x6a, 0xff, 0xff, 0x35, ...u32(at(slot)),
+            ...call('WaitForSingleObject')];
+        // mov ecx, 1000; L: add esi, ecx; dec ecx; jnz L
+        const sum = [0xb9, ...u32(1000), 0x01, 0xce, 0x49, 0x75, 0xfb];
+        return {
+            main: [
+                0x6a, 0x00, 0x6a, 0x00, 0x6a, 0x00, 0x6a, 0x00, ...call('CreateEventA'),
+                0xa3, ...u32(at('event')),
+                ...start('first', CREATE_SUSPENDED),
+                0x6a, 0x02, 0xff, 0x35, ...u32(at('first')), ...call('SetThreadAffinityMask'),
+                0xff, 0x35, ...u32(at('first')), ...call('ResumeThread'),
+                0x68, ...u32(1500), ...call('Sleep'),
+                0xff, 0x35, ...u32(at('event')), ...call('SetEvent'),
+                ...wait('first'),
+                0xff, 0x35, ...u32(at('result')), ...call('ExitProcess'),
+            ],
+            worker: [
+                0x31, 0xf6, ...sum, //                 xor esi, esi; esi = 500500
+                ...wait('event'),
+                ...sum, //                             esi = 1001000
+                0x89, 0x35, ...u32(at('result')), //   mov [result], esi
+                0x31, 0xc0, 0xc2, 0x04, 0x00, //       xor eax, eax; ret 4
+            ],
+        };
+    });
+    const app = await createApp({ executable,
+        cpu: { cores: 2, eager: false, executorIdleMs: 200 } });
+    try
+    {
+        assert.equal((await app.run({ timeoutMs: 60_000 })) >>> 0, 1001000);
+        const tables = await app.diagnostics();
+        const cpu = (Array.isArray(tables) ? tables : []).find(table=>table.name === 'cpu');
+        assert.ok(cpu?.metrics?.executorsClosed >= 1,
+            `closed while its thread waited: ${cpu?.metrics?.executorsClosed}`);
+        assert.equal(cpu?.metrics?.executorsLost?.length, 0);
+        assert.equal(cpu?.metrics?.executorsUnopened?.length, 0);
+    }
+    finally
+    {
+        await app.dispose();
+    }
 });
 
 test('a worker its main thread waits on each round, both computing as much between, runs on its'

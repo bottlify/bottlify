@@ -246,7 +246,7 @@
  * @property {number} [quantum]  Guest instructions per scheduler turn. Lowering
  *           it is what makes `sample` a profile rather than a rumour.
  * @property {{ cores?: number, eager?: boolean, placement?: 'spread' | 'concentrate',
- *           gcNudge?: boolean | { everyMs?: number, bytes?: number },
+ *           gcNudge?: boolean | { everyMs?: number, bytes?: number }, executorIdleMs?: number,
  *           executorTranslators?: { add: (index: number, reach: any) => void,
  *               remove: (index: number) => void },
  *               executorWorker?: string | URL }} [cpu]
@@ -261,6 +261,9 @@
  *           Named, they all open before the program starts; automatic, each opens
  *           when a thread wants it, some tens of milliseconds before it runs one, so
  *           a program of one thread pays for none. `eager` says which outright.
+ *           Either way an executor that runs no thread for `executorIdleMs` (10 s) is
+ *           closed, and opened again when a thread wants it; the processors the
+ *           program is told of stay `cores`.
  *           The process's own core is kept for the host's answers while a thread is
  *           pinned to its processor (a game's main thread, pinned to the first): that
  *           processor is played by another core.
