@@ -6,12 +6,13 @@
 
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { KEPT_OPTIONS, KEPT_SPACE, STORE_SPACE, answerStoreAsks, storeClient }
+import { KEPT_OPTIONS, KEPT_SPACE, STORE_SPACE, UNDER_WAY, answerStoreAsks, storeClient }
     from './store-relay.js';
 import { testCache } from '../../cache/testing.fixture.js';
 import { createCacheTranslationStore, sharedRecords } from './translation-store.js';
 import { createLinkMemory, createMemory, linkBytes, openLink } from '@bottlify/cellar';
 import { LINK_BYTES } from './executor-channel.js';
+import { framing } from './record-frame.js';
 import { linkSide } from '../../../system/run-link.js';
 
 /** The links opened here, closed once the tests end: a link served keeps node alive. */
@@ -401,6 +402,52 @@ test('a module the run\'s cache has no room for is a loss, said once', async t=>
     assert.equal(client.counts.refused, 1);
     assert.equal(store.getNow('module'), null);
 });
+
+// Two executors translating one module each asked room for it: the process's reader holds one
+// reservation a name, so the second reserve let the first go, the first commit took the
+// second's room before it was written, and the second's commit threw "was not reserved here"
+// (Doom 3, a loss). A name with a room out is under way: no second room, and no put over it.
+test('two executors asking room for one record: one writes it, the other is told it is under way',
+    async t=>{
+        const made = await testCache();
+        const store = createCacheTranslationStore({
+            reader: made.reader, persistent: false, persist: ()=>{}, join: made.join,
+            under: prefix=>made.keeper.under(prefix),
+        }, 'twice');
+        t.after(()=>store.close());
+        /** @type {string[]} */
+        const said = [];
+        const asks = ()=>answerStoreAsks({ store, space: made.space(STORE_SPACE),
+            failed: detail=>said.push(detail) });
+        const [one, two, closed] = [asks(), asks(), asks()];
+        const module = new Uint8Array(64 << 10).map((_, i)=>(i * 7) ^ (i >>> 9));
+        const framed = await framing(module);
+        const { memory } = /** @type {NonNullable<ReturnType<typeof made.join>>} */ (made.join()).shared;
+        /** @param {number} at */
+        const write = at=>framed.write(new Uint8Array(memory.buffer, at, framed.length));
+
+        const first = one.handlers.room('module', framed.length);
+        assert.ok(first >= 0);
+        assert.equal(two.handlers.room('module', framed.length), UNDER_WAY);
+        // Nor does the process's own put of it, or an executor closed meanwhile, touch it.
+        await store.put('module', module);
+        assert.equal(closed.handlers.room('module', framed.length), UNDER_WAY);
+        closed.end();
+        write(first);
+        one.handlers.recorded('module', true);
+        assert.deepEqual(said, []);
+        assert.deepEqual(store.getNow('module'), module);
+
+        // Done, the name takes a room again; one told twice commits nothing of another's.
+        const again = two.handlers.room('module', framed.length);
+        assert.ok(again >= 0);
+        one.handlers.recorded('module', true);
+        write(again);
+        two.handlers.recorded('module', true);
+        two.handlers.recorded('module', true);
+        assert.deepEqual(said, []);
+        assert.deepEqual(store.getNow('module'), module);
+    });
 
 test('two executors borrow plain records and release inflation rooms after reading', async()=>{
     const made = await testCache();

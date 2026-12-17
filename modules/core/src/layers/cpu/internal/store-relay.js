@@ -33,6 +33,9 @@ export const STORE_SPACE = 'translations';
  * room is wanted, never to a disk, since one is made again by emitting it.
  */
 export const KEPT_SPACE = 'cork';
+/** A room asked for a record whose room another executor holds: its write is under way. */
+export const UNDER_WAY = -2;
+
 export const KEPT_OPTIONS = Object.freeze({ idle: /** @type {const} */ ('stay') });
 
 /**
@@ -70,8 +73,8 @@ export function answerStoreAsks({ store, space, kept, failed }){
     /** How the records asked for crossed, by way. */
     const counts = { cached: 0, cachedBytes: 0, copied: 0, copiedBytes: 0 };
     /**
-     * The rooms the executor writes records into, by where they lie, and their keys.
-     * @type {Map<number, { key: string, room: import('./translation-store.js').RecordRoom }>}
+     * The rooms the executor writes records into, by key.
+     * @type {Map<string, import('./translation-store.js').RecordRoom>}
      */
     const rooms = new Map();
     /** @param {string} key */
@@ -108,7 +111,7 @@ export function answerStoreAsks({ store, space, kept, failed }){
         counts,
         /** The rooms the executor did not finish, let go of: called once it is gone. */
         end(){
-            for (const { room } of rooms.values())
+            for (const room of rooms.values())
             {
                 room.done(false);
             }
@@ -118,27 +121,32 @@ export function answerStoreAsks({ store, space, kept, failed }){
             failed,
             /**
              * Room in the run's cache for a framed record of `length` bytes the executor
-             * writes: where it lies in the memory, or -1 where there is none (a loss).
+             * writes: where it lies in the memory, -1 where there is none (a loss), or
+             * `UNDER_WAY` where another writer holds the key's room.
              *
              * @param {string} key @param {number} length
              */
             room(key, length){
                 const room = store?.roomFor?.(key, length) ?? null;
+                if (room === false)
+                {
+                    return UNDER_WAY;
+                }
                 if (room === null)
                 {
                     noRoom(key);
                     return -1;
                 }
-                rooms.set(room.view.byteOffset, { key, room });
+                rooms.set(key, room);
                 return room.view.byteOffset;
             },
-            /** @param {number} at @param {boolean} written */
-            recorded(at, written){
-                const held = rooms.get(at);
-                rooms.delete(at);
-                if (held !== undefined && !held.room.done(written) && written)
+            /** @param {string} key @param {boolean} written */
+            recorded(key, written){
+                const room = rooms.get(key);
+                rooms.delete(key);
+                if (room !== undefined && !room.done(written) && written)
                 {
-                    noRoom(held.key);
+                    noRoom(key);
                 }
             },
             /** Only the process can reserve a body in the executor's cache.
@@ -358,7 +366,8 @@ export function storeClient({ call, tell }){
                 const at = await call('room', [key, frame.length]).catch(()=>-1);
                 if (at < 0)
                 {
-                    counts.refused++;
+                    // Under way, another executor writes the same record.
+                    counts.refused += at === UNDER_WAY ? 0 : 1;
                     return;
                 }
                 let written = false;
@@ -369,7 +378,7 @@ export function storeClient({ call, tell }){
                 }
                 finally
                 {
-                    tell('recorded', [at, written]);
+                    tell('recorded', [key, written]);
                 }
             };
             // Each read gets its own name. A replaceable record can change

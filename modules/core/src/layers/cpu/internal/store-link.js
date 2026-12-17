@@ -281,10 +281,14 @@ export function remoteStore(link, agent = undefined, records = null, said = cons
             /** @param {string} key @param {number} length */
             roomFor: (key, length)=>{
                 const room = records.roomFor(key, length);
-                if (room === null)
+                if (!room)
                 {
-                    write('recorded', [key, false]);
-                    return null;
+                    // Under way (false) is another writer's, which says how it went.
+                    if (room === null)
+                    {
+                        write('recorded', [key, false]);
+                    }
+                    return room;
                 }
                 return { view: room.view, done: (/** @type {boolean} */ wrote)=>{
                     const kept = room.done(wrote);

@@ -633,9 +633,13 @@ test('a room a process across the link gives its executor tells the store\'s thr
         } }, undefined, recordsIn(run.reader, kept.records), detail=>assert.fail(detail));
     const room = remote.roomFor?.('module', 4);
     assert.ok(room);
+    // One writer a key: a second room for it is under way, said by neither.
+    assert.equal(remote.roomFor?.('module', 4), false);
     room.view.set([0, 1, 2, 3]);
     assert.equal(room.done(true), true);
-    remote.roomFor?.('dropped', 4)?.done(false);
+    const dropped = remote.roomFor?.('dropped', 4);
+    assert.ok(dropped);
+    dropped.done(false);
     assert.deepEqual(sent, [['recorded', 'module', true], ['recorded', 'dropped', false]]);
     assert.deepEqual(kept.getNow('module'), Uint8Array.of(1, 2, 3));
     assert.equal(kept.getNow('dropped'), null);

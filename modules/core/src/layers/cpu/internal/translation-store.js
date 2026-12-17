@@ -51,7 +51,7 @@ import { forgetLater } from '../../cache/store.js';
  *     sharing: { putAgain: number, missedInFlight: number, missedThenPut: number,
  *         missedNeverPut: number } | null }} StoreStats
  */
-/** @typedef {NonNullable<ReturnType<NonNullable<TranslationStore['roomFor']>>>} RecordRoom */
+/** @typedef {Exclude<ReturnType<NonNullable<TranslationStore['roomFor']>>, null | false>} RecordRoom */
 /**
  * @typedef {TranslationStore & {
  *     records: string, recorded: (key: string, written: boolean) => void,
@@ -205,44 +205,75 @@ const laidBy = fill=>body=>{
 };
 
 /**
- * A writer on either thread publishes only a complete frame.
- * @param {import('@bottlify/cellar').Reader} reader @param {string} body
- * @param {number} length @param {(view: Uint8Array) => void} write
- */
-function writeBody(reader, body, length, write){
-    const view = reader.reserve(body, length, KEPT);
-    if (!view)
-    {
-        return false;
-    }
-    try
-    {
-        write(view);
-    }
-    catch (e){
-        reader.abandon(body);
-        throw e;
-    }
-    return reader.commit(body);
-}
-
-/**
- * A record's room another thread writes its frame into (an executor's, `store-relay.js`):
- * `done` commits it, or lets it go unwritten. Null where the cache has no room.
+ * The records written through one reader: reserved and committed whole, by one writer a
+ * name at a time. A reader holds one reservation a name, and a second reserve of it lets the
+ * first go, so the first writer's commit would take the second's room unwritten and the
+ * second's then throw. A name whose room is out to another thread (`room`, an executor's,
+ * `store-relay.js`) is under way: no room again and no write over it until it is done.
  *
- * @param {import('@bottlify/cellar').Reader} reader @param {string} body @param {number} length
- * @returns {RecordRoom | null}
+ * @param {import('@bottlify/cellar').Reader} reader
  */
-function recordRoom(reader, body, length){
-    const view = reader.reserve(body, length, KEPT);
-    return view && { view, done: written=>{
-        if (written)
-        {
+function recordWrites(reader){
+    /** The names with a room out, each to the room's own `done`. @type {Map<string, object>} */
+    const out = new Map();
+    return {
+        /**
+         * A complete frame published at once: false where there is no room, or where the
+         * name is under way.
+         *
+         * @param {string} body @param {number} length @param {(view: Uint8Array) => void} write
+         */
+        write(body, length, write){
+            const view = out.has(body) ? null : reader.reserve(body, length, KEPT);
+            if (!view)
+            {
+                return false;
+            }
+            try
+            {
+                write(view);
+            }
+            catch (e){
+                reader.abandon(body);
+                throw e;
+            }
             return reader.commit(body);
-        }
-        reader.abandon(body);
-        return false;
-    } };
+        },
+        /** @param {string} body @param {Uint8Array} bytes */
+        put: (body, bytes)=>!out.has(body) && reader.put(body, bytes, KEPT),
+        /**
+         * Room another thread writes a frame into: `done` commits it, or lets it go
+         * unwritten, once. Null where the cache has none, false where the name is under way.
+         *
+         * @param {string} body @param {number} length @returns {RecordRoom | null | false}
+         */
+        room(body, length){
+            if (out.has(body))
+            {
+                return false;
+            }
+            const view = reader.reserve(body, length, KEPT);
+            if (!view)
+            {
+                return null;
+            }
+            const mine = {};
+            out.set(body, mine);
+            return { view, done: written=>{
+                if (out.get(body) !== mine)
+                {
+                    return false;
+                }
+                out.delete(body);
+                if (written)
+                {
+                    return reader.commit(body);
+                }
+                reader.abandon(body);
+                return false;
+            } };
+        },
+    };
 }
 
 /**
@@ -267,6 +298,7 @@ export function sharedRecords(store, joined){
  * @param {string} prefix  the store's (`records`)
  */
 export function recordsIn(reader, prefix){
+    const writes = recordWrites(reader);
     /** @template T @param {string} key @param {(body: Uint8Array) => T | typeof UNREAD | typeof NO_ROOM} take */
     const lookup = (key, take)=>{
         const got = reader.with(`${prefix}${fileNameOf(key)}`, take, { wait: true });
@@ -276,10 +308,10 @@ export function recordsIn(reader, prefix){
     return {
         records: prefix,
         /** @param {string} key @param {import('./record-frame.js').Framed} frame */
-        publish: (key, frame)=>writeBody(reader, `${prefix}${fileNameOf(key)}`,
+        publish: (key, frame)=>writes.write(`${prefix}${fileNameOf(key)}`,
             frame.length, frame.write),
         /** @param {string} key @param {number} length */
-        roomFor: (key, length)=>recordRoom(reader, `${prefix}${fileNameOf(key)}`, length),
+        roomFor: (key, length)=>writes.room(`${prefix}${fileNameOf(key)}`, length),
         /** @param {string} key */
         warm: key=>lookup(key, ()=>true) === true,
         /** @param {string} key */
@@ -301,6 +333,7 @@ export function recordsIn(reader, prefix){
  */
 export function createCacheTranslationStore(home, name){
     const { reader } = home;
+    const writes = recordWrites(reader);
     const prefix = recordsPrefixOf(name);
     /** @param {string} recordName */
     const bodyOf = recordName=>`${prefix}${recordName}`;
@@ -354,11 +387,10 @@ export function createCacheTranslationStore(home, name){
         return true;
     };
     /** @param {string} recordName @param {Uint8Array} framed */
-    const keep = (recordName, framed)=>kept(
-        reader.put(bodyOf(recordName), framed, KEPT));
+    const keep = (recordName, framed)=>kept(writes.put(bodyOf(recordName), framed));
     /** @param {string} recordName @param {number} length @param {(view: Uint8Array) => void} write */
     const keepWith = (recordName, length, write)=>kept(
-        writeBody(reader, bodyOf(recordName), length, write));
+        writes.write(bodyOf(recordName), length, write));
 
     /**
      * Compressed puts under way (a record is framed first): a record of the
@@ -570,11 +602,16 @@ export function createCacheTranslationStore(home, name){
                 return null;
             }
             const one = putting(key);
-            const room = recordRoom(reader, bodyOf(fileNameOf(key)), length);
+            const room = writes.room(bodyOf(fileNameOf(key)), length);
             if (room === null)
             {
                 kept(false, one);
                 return null;
+            }
+            if (room === false)
+            {
+                // Another writer's put of it is under way: counted (`putAgain`), not refused.
+                return false;
             }
             return { view: room.view, done: written=>kept(room.done(written), one) };
         },
@@ -593,7 +630,7 @@ export function createCacheTranslationStore(home, name){
             const one = putting(key);
             /** @param {import('./record-frame.js').Framed} framed */
             const save = framed=>{
-                kept(writeBody(reader, bodyOf(fileNameOf(key)), framed.length, framed.write), one);
+                kept(writes.write(bodyOf(fileNameOf(key)), framed.length, framed.write), one);
             };
             try
             {
