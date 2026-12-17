@@ -35,7 +35,7 @@ export function createRegions(state){
      * @type {Record<string, number>}
      */
     const crtFormed = {};
-    /** @type {Map<number, RegionRecord>} entry index → the region that made it */
+    /** @type {Map<number, RegionRecord>} entry index -> the region that made it */
     const recordOf = new Map();
     /**
      * Blocks of a region that left held at their own start, entered there with nothing
@@ -100,7 +100,7 @@ export function createRegions(state){
     };
     /** The regions to form again with copies of those blocks. @type {Set<RegionRecord>} */
     const copiesWanted = new Set();
-    /** @type {Map<number, Set<RegionRecord>>} page → regions on it */
+    /** @type {Map<number, Set<RegionRecord>>} page -> regions on it */
     const byPage = new Map();
     const GRANULES = 1 << (12 - Tables.CODE_GRANULE_SHIFT);
     /**

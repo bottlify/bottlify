@@ -5,7 +5,7 @@
  */
 
 /**
- * comdlg32 — the common dialogs, which need somebody to answer them.
+ * comdlg32 - the common dialogs, which need somebody to answer them.
  *
  * There is no person in front of a file dialog here, so both of these return
  * FALSE. That is not a failure: FALSE with an extended error of zero is exactly

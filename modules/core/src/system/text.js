@@ -17,12 +17,12 @@
  * through one table (RtlUpcaseUnicodeChar, l_intl.nls), one unit to one unit.
  * JavaScript's case mapping is not that table: it maps 'ß' to "SS" and the
  * Turkish dotted capital to two units, and it maps characters whose mapping
- * does not round-trip ('ı' to 'I', the Kelvin sign to 'k', 'ς' to 'Σ', 'ǅ' to
- * 'Ǆ'), which Windows' table leaves alone. The table is Unicode's simple case
+ * does not round-trip (U+0131 to 'I', the Kelvin sign to 'k', U+03C2 to U+03A3, U+01C5 to
+ * U+01C4), which Windows' table leaves alone. The table is Unicode's simple case
  * mapping with every mapping that does not come back to where it started
  * removed - the rule Wine's generator writes l_intl.nls by, and what Wine's
  * conformance tests check against Windows (RtlUpcaseUnicodeChar over Latin-1:
- * 'ÿ' to 'Ÿ', 'µ' and 'ß' kept). It is built here from the engine's own
+ * 'ÿ' to U+0178, 'µ' and 'ß' kept). It is built here from the engine's own
  * Unicode data, a page of 256 units at a time as a page is first met.
  */
 

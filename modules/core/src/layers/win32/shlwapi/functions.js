@@ -5,7 +5,7 @@
  */
 
 /**
- * shlwapi — the path helpers, and the colour-space pair a colour picker uses;
+ * shlwapi - the path helpers, and the colour-space pair a colour picker uses;
  * the rest of the path functions, the string and URL functions and the
  * registry helpers that read a value as something else are in `path.js`,
  * `strings.js`, `url.js` and `registry.js`.

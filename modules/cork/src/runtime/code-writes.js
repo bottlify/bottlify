@@ -31,7 +31,7 @@ export function createCodeWrites(state){
     } = /** @type {import('./state.js').Base} */ (state);
     const { WATCH_KEYS, barren, byPage, counts, pageKeys, readsFaulted, stackCodeSeen, stackPages,
         unpublish, unqueue, watchable, watched } = rt;
-    /** @type {Map<number, number>} page → times invalidated, the stamp a batch checks */
+    /** @type {Map<number, number>} page -> times invalidated, the stamp a batch checks */
     const generation = new Map();
     /**
      * By page, the writes that dropped its regions: how many since `since`, the window's

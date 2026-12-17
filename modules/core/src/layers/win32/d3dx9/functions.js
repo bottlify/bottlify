@@ -5,7 +5,7 @@
  */
 
 /**
- * d3dx9 — the maths half of the Direct3D helper library.
+ * d3dx9 - the maths half of the Direct3D helper library.
  *
  * These are the functions a program links from d3dx9 that touch no device:
  * matrix and vector arithmetic over the caller's own memory. They matter here

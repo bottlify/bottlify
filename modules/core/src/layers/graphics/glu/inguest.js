@@ -33,7 +33,7 @@
 /** @typedef {import('../../win32/msvcrt/guest-code.js').i32} i32 */
 /** @typedef {import('../../win32/msvcrt/guest-code.js').f64} f64 */
 
-/** Radians in a degree: π / 180, as the double nearest it. */
+/** Radians in a degree: pi / 180, as the double nearest it. */
 const DEGREES = 0.017453292519943295;
 
 /**

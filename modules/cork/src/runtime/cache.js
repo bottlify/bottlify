@@ -122,7 +122,7 @@ export function moduleKey({ version, features, variant = '', layoutId, bundleId 
  * @property {string} [exportName]     the region's function in the module (`r0` when absent)
  * @property {string} [moduleKey]      where the batch module's bytes are kept
  * @property {boolean} [linked]        the module is a relinked one, which gathers many regions
- * @property {[number, number][]} labels  block start → label
+ * @property {[number, number][]} labels  block start -> label
  * @property {number[]} cut            labels of blocks that leave at once
  * @property {number[]} [closed]       starts of the blocks inside the loops that have no entry
  *     (`closed` of a translation)

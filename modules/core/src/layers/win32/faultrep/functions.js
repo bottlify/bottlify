@@ -5,7 +5,7 @@
  */
 
 /**
- * faultrep — Windows Error Reporting's client library, as XP shipped it.
+ * faultrep - Windows Error Reporting's client library, as XP shipped it.
  *
  * A program's own crash handler imports ReportFault to hand its exception to
  * the error reporting client (dwwin.exe), which shows the "send a report"

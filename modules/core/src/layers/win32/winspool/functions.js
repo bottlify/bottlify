@@ -6,7 +6,7 @@
 
 
 /**
- * winspool — the print spooler, of which this machine has none.
+ * winspool - the print spooler, of which this machine has none.
  *
  * A program built on an application framework imports these whether or not it
  * ever prints, and the library has to be there for it to load at all. A

@@ -6,7 +6,7 @@
 
 
 /**
- * dpnhpast — DirectPlay's NAT helper for Internet Connection Sharing, which
+ * dpnhpast - DirectPlay's NAT helper for Internet Connection Sharing, which
  * DirectX 8.1 installs and every Windows from XP on carries.
  *
  * It is an in-process COM server whose class only a DirectPlay 8 session

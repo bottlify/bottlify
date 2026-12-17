@@ -355,7 +355,7 @@ ${normalise}    let emission = ${property('emission', 0)};
 }`;
 }
 
-/** GL comparison → WebGPU compare function. */
+/** GL comparison -> WebGPU compare function. */
 const COMPARE = Object.freeze({
     [GL.NEVER]: 'never',
     [GL.LESS]: 'less',
@@ -367,7 +367,7 @@ const COMPARE = Object.freeze({
     [GL.ALWAYS]: 'always',
 });
 
-/** GL blend factor → WebGPU blend factor. */
+/** GL blend factor -> WebGPU blend factor. */
 const BLEND_FACTOR = Object.freeze({
     [GL.ZERO]: 'zero',
     [GL.ONE]: 'one',
@@ -441,7 +441,7 @@ const blendBySecondSource = blend=>{
         || SECOND_SOURCE_FACTORS.has(/** @type {number} */ (dstAlpha));
 };
 
-/** GL blend equation → WebGPU blend operation. */
+/** GL blend equation -> WebGPU blend operation. */
 const BLEND_OPERATION = Object.freeze({
     [GL.FUNC_ADD]: 'add',
     [GL.FUNC_SUBTRACT]: 'subtract',
@@ -450,7 +450,7 @@ const BLEND_OPERATION = Object.freeze({
     [GL.MAX]: 'max',
 });
 
-/** GL stencil operation → WebGPU stencil operation. */
+/** GL stencil operation -> WebGPU stencil operation. */
 const STENCIL_OP = Object.freeze({
     [GL.KEEP]: 'keep',
     [GL.ZERO]: 'zero',

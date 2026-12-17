@@ -5,7 +5,7 @@
  */
 
 /**
- * lz32 — the expansion library, as an installer uses it: open a source that
+ * lz32 - the expansion library, as an installer uses it: open a source that
  * may be compressed, open a destination, copy the one into the other.
  *
  * A handle here is a small integer of this library's own, never a kernel

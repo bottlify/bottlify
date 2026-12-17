@@ -7,7 +7,7 @@
 /**
  * The resource directory: icons, bitmaps, cursors, version blocks and strings.
  *
- * A three-level tree — type, then name, then language — of identical directory
+ * A three-level tree - type, then name, then language - of identical directory
  * nodes, and two things about it are easy to get wrong and silent when wrong.
  *
  * The first is that an entry's two dwords are read differently. Both use the top

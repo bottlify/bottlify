@@ -14,10 +14,10 @@ import { defaultModules } from './layers/index.js';
  *
  * This is internal machinery, not the package's product API: it decides which
  * layers exist in this build and in what order they come up. What a consumer
- * eventually holds is an application controller built on top of this — run,
- * pause, attach a log sink — and that surface lands with the delivery phase.
+ * eventually holds is an application controller built on top of this - run,
+ * pause, attach a log sink - and that surface lands with the delivery phase.
  *
- * @param {Record<string, unknown>} [config] Map `module name → boolean | object`.
+ * @param {Record<string, unknown>} [config] Map `module name -> boolean | object`.
  *        See system/config.js.
  * @param {import("./system/contract.js").BottlifyModule[]} [modules] The layers to plan from;
  *        the build's own unless a test brings stubs.

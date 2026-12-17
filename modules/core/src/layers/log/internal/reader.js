@@ -18,8 +18,8 @@ const PAGE = 0x10000;
 const HELD = heldTable('');
 
 /**
- * A row as a reader takes it: a column in nanoseconds (`…Ns`) as milliseconds
- * under its name in `…Ms`, one in millionths (`…Ppm`) as the number itself
+ * A row as a reader takes it: a column in nanoseconds (`...Ns`) as milliseconds
+ * under its name in `...Ms`, one in millionths (`...Ppm`) as the number itself
  * under its name without it (`metrics.js`).
  *
  * @param {Record<string, number>} row

@@ -6,7 +6,7 @@
 
 
 /**
- * odbc32 — the ODBC Driver Manager of a machine with no driver and no data
+ * odbc32 - the ODBC Driver Manager of a machine with no driver and no data
  * source configured, which is what a fresh Windows is.
  *
  * An installer's helper library imports it for the database steps a package

@@ -270,7 +270,7 @@ export function uncoveredRegion(windows, owner, exclusive, screen){
 }
 
 /**
- * graphics — every drawing API a program might have been written against, over
+ * graphics - every drawing API a program might have been written against, over
  * one backend.
  *
  * The shape of this module follows from a fact about the work rather than a

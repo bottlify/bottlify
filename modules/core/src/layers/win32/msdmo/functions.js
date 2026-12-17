@@ -5,7 +5,7 @@
  */
 
 /**
- * msdmo — the registry of DirectX Media Objects and the media type helpers
+ * msdmo - the registry of DirectX Media Objects and the media type helpers
  * every DMO and DirectShow filter shares.
  *
  * A DMO is registered where Windows keeps it, under

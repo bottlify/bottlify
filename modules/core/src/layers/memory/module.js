@@ -15,7 +15,7 @@ import { wholeAddress } from '../../system/address.js';
 /** @typedef {import('../../system/port.js').Port} Port */
 
 /**
- * memory — the guest address space: what is mapped, who may touch it, and typed
+ * memory - the guest address space: what is mapped, who may touch it, and typed
  * access to it.
  *
  * Sits on cpu because that is where the raw bytes are; everything above should

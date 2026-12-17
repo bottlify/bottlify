@@ -56,7 +56,7 @@ export const FOG_SOURCE = Object.freeze({ NONE: 0, SPECULAR: 1, VERTEX: 2, TABLE
 export const fogSourceOf = state=>state.fogSource
     ?? (state.fogMode === 0 ? FOG_SOURCE.NONE : FOG_SOURCE.VERTEX);
 
-/** D3DCMP → WebGPU's compare function. One is the identity of the other. */
+/** D3DCMP -> WebGPU's compare function. One is the identity of the other. */
 const COMPARE = Object.freeze({
     1: 'never',
     2: 'less',
@@ -69,7 +69,7 @@ const COMPARE = Object.freeze({
 });
 
 /**
- * D3DBLEND → WebGPU's blend factor.
+ * D3DBLEND -> WebGPU's blend factor.
  *
  * Two have no counterpart and are not silently approximated. BOTHSRCALPHA sets
  * the source *and* destination factor from one value, which is a pair of
@@ -92,7 +92,7 @@ const BLEND_FACTOR = Object.freeze({
     15: 'one-minus-constant',
 });
 
-/** D3DBLENDOP → WebGPU's blend operation. */
+/** D3DBLENDOP -> WebGPU's blend operation. */
 const BLEND_OP = Object.freeze({
     1: 'add',
     2: 'subtract',
@@ -102,7 +102,7 @@ const BLEND_OP = Object.freeze({
 });
 
 /**
- * D3DCULL → WebGPU's cull face.
+ * D3DCULL -> WebGPU's cull face.
  *
  * Direct3D names the winding it discards and WebGPU names the face it culls,
  * with front faces counter-clockwise unless told otherwise. So D3DCULL_CW
@@ -477,7 +477,7 @@ function lightingKey(lighting){
 }
 
 /**
- * D3DCOLORWRITEENABLE bits → a WebGPU colour write mask.
+ * D3DCOLORWRITEENABLE bits -> a WebGPU colour write mask.
  *
  * The bit order is red, green, blue, alpha from bit zero, and it happens to
  * match WebGPU's; it is restated rather than passed through because "happens to

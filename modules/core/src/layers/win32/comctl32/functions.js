@@ -5,7 +5,7 @@
  */
 
 /**
- * comctl32 — image lists (imagelist.js), the mouse-tracking request,
+ * comctl32 - image lists (imagelist.js), the mouse-tracking request,
  * property sheets (propsheet.js), flat scroll bars (flatsb.js), and the
  * toolbar, mapped-bitmap and drag-list helpers (helpers.js), window
  * subclassing (subclass.js).

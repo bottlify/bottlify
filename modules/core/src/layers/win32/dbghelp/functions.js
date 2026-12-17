@@ -6,7 +6,7 @@
 
 
 /**
- * dbghelp — the debug help library, on a machine with no symbol files.
+ * dbghelp - the debug help library, on a machine with no symbol files.
  *
  * What imports it is a crash reporter: its unhandled-exception filter walks the
  * faulting thread's stack, names each frame's module and asks for symbols and

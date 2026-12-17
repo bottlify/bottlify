@@ -6,7 +6,7 @@
 
 
 /**
- * imm32 — the input method, which this build does not have and does not need.
+ * imm32 - the input method, which this build does not have and does not need.
  *
  * A program calls these to turn the input method *off* over its own window,
  * because a game wants raw keystrokes rather than composed text. Answering

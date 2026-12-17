@@ -5,7 +5,7 @@
  */
 
 /**
- * winmm — the multimedia surface: a millisecond clock, wave audio, and the
+ * winmm - the multimedia surface: a millisecond clock, wave audio, and the
  * device families this build does not have.
  *
  * Two things here carry weight and the rest is honest refusal.

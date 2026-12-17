@@ -8,8 +8,8 @@
  * What a program asks about the volumes it can see.
  *
  * A game asks these for two reasons and they want opposite answers. One is to
- * find its own data — which drive it was installed on, whether that drive is
- * still there — and the other is to decide whether it is running from a CD, in
+ * find its own data - which drive it was installed on, whether that drive is
+ * still there - and the other is to decide whether it is running from a CD, in
  * which case a whole different set of paths and a copy-protection check follow.
  *
  * So a drive reports as a fixed disk unless it is a disc. Claiming a CD-ROM

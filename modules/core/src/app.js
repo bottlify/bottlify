@@ -113,7 +113,7 @@ import { FNV_OFFSET, fnv1aString, fnv1aWord } from './system/hash.js';
 const hashText = (hash, text)=>fnv1aWord(text.length, fnv1aString(text, hash));
 
 /**
- * createApp — the consumer-facing entry point: run a Win32 application.
+ * createApp - the consumer-facing entry point: run a Win32 application.
  *
  * Everything below it is the module graph; this is the one place that wires the
  * cross-cutting step the graph deliberately does not express. An executable's
@@ -3748,7 +3748,7 @@ function autoWindows(executable){
 }
 
 /**
- * createApp — the consumer-facing entry point.
+ * createApp - the consumer-facing entry point.
  *
  * One machine running at a time, and a process lifecycle over the top: when
  * the program starts a child and then waits on it, the child runs on a
@@ -4356,7 +4356,7 @@ async function startApp(options, onFailure){
             }
             throw e;
         }
-        // Keep the build lifetime separate from the caller’s STARTUPINFO.
+        // Keep the build lifetime separate from the caller's STARTUPINFO.
         const buildingProcess = { active: true };
         const built = await buildApp(machine({ ...extra, buildingProcess,
             memoryHolder: holder,

@@ -5,7 +5,7 @@
  */
 
 /**
- * The entry map: guest address and x87 top → the translated function that
+ * The entry map: guest address and x87 top -> the translated function that
  * starts a block there, and the block's label in it. What `entryOf` answers
  * to the host's slice loop, and what an invalidation removes by page. A
  * region without x87 instructions is entered with any top: its entries are
@@ -114,7 +114,7 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
     };
     /** @type {(Entry | null)[]} */
     const slots = [];
-    /** @type {Map<number, number>} key(eip, top) → slot */
+    /** @type {Map<number, number>} key(eip, top) -> slot */
     const byEip = new Map();
     /** @type {Set<number>} addresses with an entry compiled for some top */
     const specialised = new Set();
@@ -126,7 +126,7 @@ export function createEntries({ memory, hashBase = -1, shift = 16, load: share =
      * @type {Set<number>}
      */
     const blocked = new Set();
-    /** @type {Map<number, Set<number>>} page → slots */
+    /** @type {Map<number, Set<number>>} page -> slots */
     const byPage = new Map();
     let live = 0;
     // The last entry found: the interpreter stops at an address it finds an

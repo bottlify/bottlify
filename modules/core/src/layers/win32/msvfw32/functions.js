@@ -5,7 +5,7 @@
  */
 
 /**
- * msvfw32 — Video for Windows: the installable-compressor manager (ICM,
+ * msvfw32 - Video for Windows: the installable-compressor manager (ICM,
  * `icm.js`) with the codecs Windows installs (`codecs.js`), DrawDib, which
  * draws a frame - decompressed first when it needs to be - on a DC, and the
  * MCIWnd window class that plays a clip through MCI.

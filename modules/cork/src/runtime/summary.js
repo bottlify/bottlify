@@ -5,7 +5,7 @@
  */
 
 /**
- * summary — what the runtime needs of a formed region to publish its stored
+ * summary - what the runtime needs of a formed region to publish its stored
  * translation, kept in the region's record so a later run takes the
  * translation without forming the region.
  *

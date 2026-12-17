@@ -4857,7 +4857,7 @@ export function addInvalidHelper(m, layout){
 }
 
 /**
- * The partial remainder helper a module carries: `remainder(a, c, nearest) →
+ * The partial remainder helper a module carries: `remainder(a, c, nearest) ->
  * (value, bits)` is `fprem` (`nearest` 0) or `fprem1` of a finite `a` by a
  * nonzero `c` that is not a NaN, the value exact and `bits` the condition
  * bits it leaves -- C2 for a partial reduction, otherwise the quotient's low
@@ -4977,7 +4977,7 @@ export function addRemainderHelper(m){
 }
 
 /**
- * The rounding helper a module carries: `round(value, control) → f64`
+ * The rounding helper a module carries: `round(value, control) -> f64`
  * rounds to an integer by the control word's rounding control: nearest
  * (even), down, up, toward zero.
  *
@@ -5005,7 +5005,7 @@ export function addRoundHelper(m){
 }
 
 /**
- * The two conversion helpers a module carries: `f80ToF64(wasmAddress) →
+ * The two conversion helpers a module carries: `f80ToF64(wasmAddress) ->
  * f64` reads a ten-byte extended value; `f64ToF80(value, wasmAddress)`
  * writes one. The mantissa's low eleven bits have no place in a double
  * and go with the rounding of the conversion.

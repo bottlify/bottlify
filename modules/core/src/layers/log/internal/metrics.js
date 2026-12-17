@@ -26,9 +26,9 @@ export const NOT_MEASURED = 'not measured';
  * a few dozen stores, instead of a walk on every request.
  *
  * A cell is an integer (Cellar's table). A figure with a fraction is stored
- * in millionths, as its column's name says: a time in nanoseconds (`…Ns`,
+ * in millionths, as its column's name says: a time in nanoseconds (`...Ns`,
  * milliseconds times 1e6), a share or an amount in parts per million
- * (`…Ppm`). The reader turns them back (`reader.js`, `readable`).
+ * (`...Ppm`). The reader turns them back (`reader.js`, `readable`).
  *
  * The tables lie in the run's memory, one after another in one place of the
  * registry's, grown in place by each table (`run.grow`): a place per table would

@@ -5,7 +5,7 @@
  */
 
 /**
- * dsetup — the DirectX setup library, as the runtime's own setup leaves it in
+ * dsetup - the DirectX setup library, as the runtime's own setup leaves it in
  * the system directory.
  *
  * A game's autorun asks it which DirectX the machine has before it decides

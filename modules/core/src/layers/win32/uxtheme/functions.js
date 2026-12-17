@@ -16,7 +16,7 @@ const DIB_REQUEST = struct([['header', BITMAPINFOHEADER_LAYOUT], ['colors', 'u32
     ['bits', 'ptr']]);
 
 /**
- * uxtheme — the visual-styles engine, on a desktop drawn in the classic style.
+ * uxtheme - the visual-styles engine, on a desktop drawn in the classic style.
  *
  * A program asks whether themes are on before it picks how to draw a control,
  * and a framework binds the whole library by name before it asks anything, so

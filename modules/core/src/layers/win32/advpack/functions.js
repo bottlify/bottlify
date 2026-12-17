@@ -5,7 +5,7 @@
  */
 
 /**
- * advpack — the Advanced INF installer's helper library.
+ * advpack - the Advanced INF installer's helper library.
  *
  * An installer loads it at run time and asks it questions before it installs
  * anything, the first of them whether the account may write where it is about

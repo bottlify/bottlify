@@ -9,7 +9,7 @@
  *
  * Four calls that look like a pipeline and are not. FindResource locates an
  * entry, SizeofResource says how long it is, LoadResource is documented as
- * loading it and LockResource as pinning it — but the bytes were mapped with
+ * loading it and LockResource as pinning it - but the bytes were mapped with
  * the image and were never anywhere else, so LoadResource is arithmetic and
  * LockResource the identity. Both still exist because a program calls all four
  * in order and checks each result.

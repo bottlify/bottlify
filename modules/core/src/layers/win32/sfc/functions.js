@@ -13,7 +13,7 @@ import { signed } from '../../../system/signature.js';
 const WHOLE_NAME = 32767;
 
 /**
- * sfc — System File Protection's client library, and the System Restore call
+ * sfc - System File Protection's client library, and the System Restore call
  * it also exports.
  *
  * An installer that replaces system files loads it at run time and looks up

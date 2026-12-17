@@ -29,7 +29,7 @@ import { createBuildLog, pipelineDescriptor, pipelineKey, vertexBuffersOf } from
 import { VERTEX_SAMPLER_BINDING } from '../../d3d9/wgsl.js';
 
 /**
- * D3DDECLTYPE → the WebGPU vertex format, and the shape the shader reads.
+ * D3DDECLTYPE -> the WebGPU vertex format, and the shape the shader reads.
  *
  * Two types have no WebGPU counterpart -- the packed ten-bit triples -- and
  * are absent, which refuses a declaration that uses them rather than reading

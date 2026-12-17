@@ -5,7 +5,7 @@
  */
 
 /**
- * dplayx — DirectPlay: the session object, the service-provider list and the
+ * dplayx - DirectPlay: the session object, the service-provider list and the
  * lobby a matchmaking client launches a program through.
  *
  * DirectPlayCreate over a named provider makes nothing (DPERR_UNAVAILABLE):

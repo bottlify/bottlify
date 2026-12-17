@@ -6,7 +6,7 @@
 
 
 /**
- * cfgmgr32 — the Configuration Manager's user-mode client: the device tree and
+ * cfgmgr32 - the Configuration Manager's user-mode client: the device tree and
  * the hardware resources (ports, interrupts, memory ranges) each device was
  * given.
  *
@@ -44,7 +44,7 @@ const ROOT_ID = 'HTREE\\ROOT\\0';
 
 /** CM_LOCATE_DEVNODE_BITS: NORMAL, PHANTOM, CANCELREMOVE, NOVALIDATION. */
 const LOCATE_FLAGS = 0x7;
-/** BASIC_LOG_CONF … BOOT_LOG_CONF, and LOG_CONF_BITS of CM_Get_First_Log_Conf. */
+/** BASIC_LOG_CONF ... BOOT_LOG_CONF, and LOG_CONF_BITS of CM_Get_First_Log_Conf. */
 const LOG_CONF_FLAGS = 0x7;
 
 const MAX_DEVICE_ID_LEN = 200;

@@ -25,7 +25,7 @@ export function createQueue(state){
     const rt = /** @type {import('./state.js').State} */ (state);
     const { settings } = /** @type {import('./state.js').Base} */ (state);
     const { counts } = rt;
-    /** @type {Map<number, number>} candidates not yet formed: key(eip, top) → eip */
+    /** @type {Map<number, number>} candidates not yet formed: key(eip, top) -> eip */
     const queue = new Map();
     /** The candidates by heat: bucket b holds the ones whose heat (the
      * interpreter's visit count under cork, 0 from the sampler) is in
@@ -38,7 +38,7 @@ export function createQueue(state){
     const buckets = Array.from({ length: 9 }, ()=>new Map());
     /** The bucket from which a waiting candidate is hot (met eight times or more while it waits). */
     const HOT_BUCKET = 3;
-    /** @type {Map<number, number>} key → its bucket */
+    /** @type {Map<number, number>} key -> its bucket */
     const heatOf = new Map();
     /** @param {number} hotness */
     const bucketOf = hotness=>{
@@ -85,12 +85,12 @@ export function createQueue(state){
         heatOf.set(key, b);
         noteKey(key);
     };
-    /** @type {Map<number, number>} key(eip, top) → eip of a candidate a region
+    /** @type {Map<number, number>} key(eip, top) -> eip of a candidate a region
      * formed nothing at, until its page moves. Per top: a region that formed
      * nothing at one top says nothing about a region for another -- the entry
      * block a top compiles empty is emptiness for that top alone. */
     const barren = new Map();
-    /** @type {Map<number, Set<number>>} page → the queue/barren keys on it.
+    /** @type {Map<number, Set<number>>} page -> the queue/barren keys on it.
      * A host write invalidates its page every time, and copying two whole maps
      * per write (a loading run's writes are thousands a second) was the cost;
      * this clears a page's own keys instead. */

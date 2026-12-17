@@ -138,7 +138,7 @@ function bindSiteHook(entry, image, memory, register, resolveHandler, allocate, 
 }
 
 /**
- * loader — turning an executable file into something the guest can run.
+ * loader - turning an executable file into something the guest can run.
  *
  * The file provides the headers and section data. The loader places and
  * binds the image directly in its guest region, then returns the parsed

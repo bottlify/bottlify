@@ -13,7 +13,7 @@
  *  - requesting an interface that has not been created yet is an error
  *    (creation order or dependency cycle).
  *
- * All modules share one API registry (`apis`) — but there are no singletons:
+ * All modules share one API registry (`apis`) - but there are no singletons:
  * every module receives its own scoped view.
  */
 

@@ -170,7 +170,7 @@ const HOT_SAMPLE_INSTRUCTIONS = 2000;
 const FEED_INSTRUCTIONS = 2 ** 24;
 
 /**
- * cpu — the guest CPU and the channel the guest calls us through.
+ * cpu - the guest CPU and the channel the guest calls us through.
  *
  * The only layer that knows which engine is underneath. Everything above it
  * talks about running, stopping, registers, physical memory and traps.

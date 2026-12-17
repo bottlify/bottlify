@@ -40,7 +40,7 @@ import { utf16z } from '../common/utf16.js';
 import { signedAll } from '../../../system/signature.js';
 
 /**
- * setupapi — INF files, cabinets and file queues: how an installer that
+ * setupapi - INF files, cabinets and file queues: how an installer that
  * speaks the Setup API reads its instructions and puts its files in place.
  *
  * An installer loads the library at run time and looks every entry point it

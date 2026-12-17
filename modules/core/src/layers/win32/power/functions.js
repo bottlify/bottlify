@@ -9,7 +9,7 @@ import { utf16z } from '../common/utf16.js';
 import { signed } from '../../../system/signature.js';
 
 /**
- * powrprof and pdh — the power-scheme library and the performance-counter
+ * powrprof and pdh - the power-scheme library and the performance-counter
  * library, as a machine answers them that has one power scheme and publishes
  * no counters.
  *

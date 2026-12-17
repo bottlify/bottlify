@@ -23,7 +23,7 @@
  * |v|, cos|v|), w unused. A slerp takes the nearer of q2 and -q2 and is a
  * straight line where the two are no apart (a product of 1 or more, which
  * quaternions that are not unit ones reach). An angle reaches `fsin` and
- * `fcos` below 2^63 in magnitude, reduced by 2π with `fprem` past it.
+ * `fcos` below 2^63 in magnitude, reduced by 2pi with `fprem` past it.
  */
 
 /** @typedef {import('../msvcrt/guest-code.js').Guest} Guest */
@@ -35,10 +35,10 @@
 /** Where `fsin` and `fcos` stop reducing their argument. */
 const REDUCED = 2 ** 63;
 
-/** 2π, the double nearest it. */
+/** 2pi, the double nearest it. */
 const TWO_PI = 6.283185307179586;
 
-/** An angle the x87's sine and cosine take: itself below 2^63, its remainder by 2π past it. */
+/** An angle the x87's sine and cosine take: itself below 2^63, its remainder by 2pi past it. */
 const turn = (/** @type {number} */ a)=>(Math.abs(a) < REDUCED ? a : a % TWO_PI);
 
 /** The reciprocal of a length, or 0 for a length of 0: what normalising multiplies by. */

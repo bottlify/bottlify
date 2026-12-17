@@ -5,7 +5,7 @@
  */
 
 /**
- * shell32 — the calls that reach outside the process, and the ones that do not.
+ * shell32 - the calls that reach outside the process, and the ones that do not.
  *
  * Most of this is a refusal, and the refusals are the point. The shell's job is
  * to consult registries this build does not have -- which handler a document

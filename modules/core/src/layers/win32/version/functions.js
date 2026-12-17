@@ -22,7 +22,7 @@ import { signed } from '../../../system/signature.js';
 const WHOLE_NAME = 32767;
 
 /**
- * version — what a file says about itself.
+ * version - what a file says about itself.
  *
  * The three calls are one operation split in three: ask how big the block is,
  * copy it into memory you own, then query fields out of the copy. The block is

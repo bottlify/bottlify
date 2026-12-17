@@ -6,7 +6,7 @@
 
 
 /**
- * oleacc — Active Accessibility, as far as a framework links it: MFC imports
+ * oleacc - Active Accessibility, as far as a framework links it: MFC imports
  * the two calls a window answers WM_GETOBJECT with, and a library that does
  * not load stops every program built on it before its first window.
  *

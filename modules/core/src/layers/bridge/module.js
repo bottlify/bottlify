@@ -14,7 +14,7 @@ import { createVtables } from './internal/vtable.js';
 import { shapeOf } from '../../system/signature.js';
 
 /**
- * bridge — the boundary a call crosses in either direction.
+ * bridge - the boundary a call crosses in either direction.
  *
  * Above it, a host function is an ordinary function of numbers. Below it, a call
  * is a stub, a trap, a stack frame and a register that has to end up holding the

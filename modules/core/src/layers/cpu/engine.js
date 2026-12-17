@@ -715,8 +715,8 @@ export function engineContractProblem(engineModule, url){
  *     checked: number }[]} [shapeMissesByTarget]
  *     The entries that met another x87 stack than their block was made for, busiest first.
  *     The top untranslated-exit targets and why each has no entry.
- * @property {Record<string, number>} refused  Opcode ("0f 2e", "f3 0f 10") → times met.
- * @property {Record<string, number>} [relaxedFlagReads]  Opcode → translated instructions that
+ * @property {Record<string, number>} refused  Opcode ("0f 2e", "f3 0f 10") -> times met.
+ * @property {Record<string, number>} [relaxedFlagReads]  Opcode -> translated instructions that
  *     read a flag an instruction before them in their block left undefined, which without
  *     `precise` holds whatever the cheapest code left there.
  * @property {string[]} [forcedAt]   The addresses most forced, busiest first: count, x87 top, why.

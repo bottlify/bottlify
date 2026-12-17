@@ -98,7 +98,7 @@ export function navigation(text){
 
 /**
  * Each layer of @bottlify/core: its name, what it requires, and the comment in
- * its module.js that says what it is (the block opening `<name> — ...`).
+ * its module.js that says what it is (the block opening `<name> - ...`).
  *
  * @param {string} root
  * @returns {Promise<Layer[]>}
@@ -112,13 +112,13 @@ export async function layers(root){
         const module = await import(pathToFileURL(join(root, file)).href);
         const requires = [...module[`${name}Module`]?.requires ?? []];
         const source = readFileSync(join(root, file), 'utf8').replace(/\r\n/g, '\n');
-        const opening = new RegExp(`^${name} (—|--) `);
+        const opening = new RegExp(`^${name} (-|--|—) `);
         const block = [...source.matchAll(/\/\*\*\n([\s\S]*?)\*\//g)]
             .map(match=>match[1].split('\n').map(line=>line.replace(/^\s*\* ?/, '')).join('\n').trim())
             .find(text=>opening.test(text));
         if (!block)
         {
-            throw new Error(`${file}: no comment opening "${name} — " says what the layer is`);
+            throw new Error(`${file}: no comment opening "${name} - " says what the layer is`);
         }
         const about = block.replace(opening, '');
         const summary = about.split(/\n\s*\n/)[0].replace(/\s+/g, ' ');

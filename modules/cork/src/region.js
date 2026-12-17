@@ -101,7 +101,7 @@ import { translatesLong } from './emit/long-ops.js';
  *                                       it read them: its blocks, and what it looked at past
  *                                       them -- a callee, a jump's target, a table
  *                                       (`sourcesOf`)
- * @property {Map<string, number>} refused   opcode → times a refusal cut a block
+ * @property {Map<string, number>} refused   opcode -> times a refusal cut a block
  * @property {[number, number][]} [bases]  the switch table bases forming took from `baseOf`,
  *                                       by register, which forming it again is told
  * @property {number[]} [stops]          the addresses forming was told not to take in
@@ -462,7 +462,7 @@ export function callsOut(block, starts){
  * leaving; the region's other rets are no edge to them.
  *
  * @param {Region} region
- * @returns {Map<number, number[]>}  ret block start → return addresses
+ * @returns {Map<number, number[]>}  ret block start -> return addresses
  */
 export function inlineReturns(region){
     const byStart = new Map(region.blocks.map(block=>[block.start, block]));

@@ -5,7 +5,7 @@
  */
 
 /**
- * volatile — a routine's bytes for a 64-bit process, on registers the caller
+ * volatile - a routine's bytes for a 64-bit process, on registers the caller
  * does not expect back.
  *
  * A 64-bit program's frames are unwound by the function table of the image

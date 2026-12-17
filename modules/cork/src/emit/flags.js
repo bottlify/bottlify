@@ -551,7 +551,7 @@ export function emitCondition(b, l, kind, width, cc){
 }
 
 /**
- * The module's flag helper: `(kind, res, op1, op2, cin, flags) → flags`,
+ * The module's flag helper: `(kind, res, op1, op2, cin, flags) -> flags`,
  * the whole word with the six arithmetic flags computed from the record.
  * A region calls it wherever the record must become a word -- at exits,
  * before a partial flag write, for a `pushf` -- and wherever it reads a

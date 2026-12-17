@@ -17,7 +17,7 @@ import { createMp3Provider } from './asi/provider.js';
 const DSSCL_WRITEPRIMARY = 4;
 
 /**
- * audio — the sound APIs a program was written against.
+ * audio - the sound APIs a program was written against.
  *
  * Everything this layer needs from outside itself is injected rather than
  * reached for, and each of the four has a reason:

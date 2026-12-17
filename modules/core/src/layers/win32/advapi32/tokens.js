@@ -44,7 +44,7 @@ export const USER_NAME = 'User';
 export const TOKEN_NATIVES = Symbol('tokenNatives');
 
 /**
- * The hook a kernel-object creator (CreateEvent, CreateMutex, …) calls to
+ * The hook a kernel-object creator (CreateEvent, CreateMutex, ...) calls to
  * keep the SECURITY_ATTRIBUTES' descriptor it was given, so that
  * GetKernelObjectSecurity hands it back -- a mandatory label among it.
  */

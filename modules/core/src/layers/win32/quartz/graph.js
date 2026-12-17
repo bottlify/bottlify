@@ -1218,7 +1218,7 @@ function createQuartz(host){
             return streaming.states(graph.filters, timeout);
         },
 
-        /** HRESULT RenderFile(BSTR strFilename) — a BSTR is wide, like the other one. */
+        /** HRESULT RenderFile(BSTR strFilename) - a BSTR is wide, like the other one. */
         RenderFile: (graph, [path])=>render(graph, path),
 
         /** HRESULT AddSourceFilter(BSTR strFilename, IDispatch **ppUnk) */
@@ -1587,7 +1587,7 @@ function createQuartz(host){
         /** HRESULT put_PrerollTime(REFTIME llTime) */
         put_PrerollTime: ()=>S_OK,
 
-        /** HRESULT put_Rate(double dRate) — accepted; a clip plays at its own rate. */
+        /** HRESULT put_Rate(double dRate) - accepted; a clip plays at its own rate. */
         put_Rate: graph=>{
             if (graph.clip)
             {
@@ -1601,7 +1601,7 @@ function createQuartz(host){
         /** HRESULT get_Rate(double *pdRate) */
         get_Rate: (graph, [out])=>answerDouble(out, 1),
 
-        /** HRESULT CanSeekForward(LONG *pCanSeekForward) — OAFALSE is zero. */
+        /** HRESULT CanSeekForward(LONG *pCanSeekForward) - OAFALSE is zero. */
         CanSeekForward: (graph, [out])=>answerLong(out, 0),
 
         /** HRESULT CanSeekBackward(LONG *pCanSeekBackward) */

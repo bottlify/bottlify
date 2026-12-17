@@ -21,7 +21,7 @@
  *
  * An entry is made with `I(op, forms, flags, faults)`; a group (`/r` selects
  * the instruction) with `G([...])`; a `0F` entry whose meaning the `66`,
- * `F3` and `F2` prefixes change with `S({ '': …, 66: …, f3: …, f2: … })`.
+ * `F3` and `F2` prefixes change with `S({ '': ..., 66: ..., f3: ..., f2: ... })`.
  * `null` is "not in the table"; `SYS` is "not user mode".
  */
 

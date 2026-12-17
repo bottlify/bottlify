@@ -5,7 +5,7 @@
  */
 
 /**
- * crypt32 — the data protection calls.
+ * crypt32 - the data protection calls.
  *
  * CryptProtectData seals a buffer so only CryptUnprotectData on the same
  * account opens it again; a program keeps a remembered password that way and

@@ -6,7 +6,7 @@
 
 
 /**
- * avifil32 — the AVIFile library: reading and writing AVI files through the
+ * avifil32 - the AVIFile library: reading and writing AVI files through the
  * file and stream handlers COM registers for them.
  *
  * This machine registers no AVI file handler, so no file is ever opened or

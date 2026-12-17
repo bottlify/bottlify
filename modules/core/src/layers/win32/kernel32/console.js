@@ -8,8 +8,8 @@ import { wholeAddress } from '../common/pointers.js';
 /**
  * The kernel32 surface a console program needs to say something and exit.
  *
- * Each function is described by the contract the guest compiled against — its
- * stack footprint and return convention — rather than by what our one fixture
+ * Each function is described by the contract the guest compiled against - its
+ * stack footprint and return convention - rather than by what our one fixture
  * happens to call, because the guest pops those bytes itself on return and a
  * wrong count corrupts the stack silently.
  */
@@ -41,7 +41,7 @@ export const HANDLE_STDERR = 3;
  */
 
 /**
- * Builds the function table: name → { argBytes, handler }.
+ * Builds the function table: name -> { argBytes, handler }.
  *
  * `argBytes` is the size of the argument list the guest compiled against. Both
  * are stdcall, which is the bridge's default, so neither says so.

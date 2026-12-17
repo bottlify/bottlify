@@ -276,7 +276,7 @@ export function conversionsInGuest(table, memory){
 }
 
 /**
- * win32 — the API surface the guest was compiled against.
+ * win32 - the API surface the guest was compiled against.
  *
  * Grouped by the library that exports it, because that grouping is a fact about
  * the guest rather than a filing convention: an import descriptor names a DLL,

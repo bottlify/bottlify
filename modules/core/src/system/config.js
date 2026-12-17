@@ -7,11 +7,11 @@
 /**
  * Startup configuration normalization and validation.
  *
- * Input shape: a map of `module name → value`:
- *   undefined / true  → enabled with defaults;
- *   false / null      → disabled (an error if an enabled module requires it);
- *   object            → enabled with the passed configuration (module-validated);
- *   anything else     → configuration error.
+ * Input shape: a map of `module name -> value`:
+ *   undefined / true  -> enabled with defaults;
+ *   false / null      -> disabled (an error if an enabled module requires it);
+ *   object            -> enabled with the passed configuration (module-validated);
+ *   anything else     -> configuration error.
  * An unknown module name is a configuration error.
  */
 
@@ -22,7 +22,7 @@
  */
 
 /**
- * @param {Record<string, unknown> | undefined} desired Map `name → value` from the caller.
+ * @param {Record<string, unknown> | undefined} desired Map `name -> value` from the caller.
  * @param {readonly string[]} known    All module names known to the package.
  * @returns {Map<string, ModuleToggle>}
  */

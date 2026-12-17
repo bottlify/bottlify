@@ -101,7 +101,7 @@ export function flushWrites(cpu, { now = ()=>performance.now(),
 }
 
 /**
- * kernel — the execution core: threads, the scheduler, synchronisation, handles
+ * kernel - the execution core: threads, the scheduler, synchronisation, handles
  * and the guest's clock.
  *
  * This is our own engine, not the guest-facing API. What a guest calls to make

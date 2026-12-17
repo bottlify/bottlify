@@ -24,7 +24,7 @@
  * reflection -- is left zero when its length is zero.
  *
  * An angle reaches `fsin` and `fcos` below 2^63 in magnitude, where the
- * instructions reduce it; past that it is first reduced by 2π with `fprem`.
+ * instructions reduce it; past that it is first reduced by 2pi with `fprem`.
  */
 
 /** @typedef {import('../msvcrt/guest-code.js').Guest} Guest */
@@ -45,10 +45,10 @@ const D3DERR_INVALIDCALL = 0x8876086c;
 /** Where `fsin` and `fcos` stop reducing their argument. */
 const REDUCED = 2 ** 63;
 
-/** 2π, the double nearest it. */
+/** 2pi, the double nearest it. */
 const TWO_PI = 6.283185307179586;
 
-/** An angle the x87's sine and cosine take: itself below 2^63, its remainder by 2π past it. */
+/** An angle the x87's sine and cosine take: itself below 2^63, its remainder by 2pi past it. */
 const turn = (/** @type {number} */ a)=>(Math.abs(a) < REDUCED ? a : a % TWO_PI);
 
 /** The reciprocal of a length, or 0 for a length of 0: what normalising multiplies by. */

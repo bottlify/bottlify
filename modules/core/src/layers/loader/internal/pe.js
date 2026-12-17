@@ -490,7 +490,7 @@ export function guestDirectory(guest, image, base){
  *
  * The lookup table (ILT) describes what is imported; the address table (IAT) is
  * where the loader writes the resolved addresses. They start out identical, so
- * an image whose ILT is absent — some linkers omit it — is read through its IAT
+ * an image whose ILT is absent - some linkers omit it - is read through its IAT
  * instead, before anything has overwritten it.
  *
  * @param {Uint8Array | FileBytes} bytes  The raw file (not the mapped image).

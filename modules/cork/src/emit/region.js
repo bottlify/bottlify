@@ -14,10 +14,10 @@
  *     prologue      what the parameters do not carry loaded into locals
  *     block $out
  *       loop $dispatch
- *         block … block   one nested block per basic block, innermost first
+ *         block ... block   one nested block per basic block, innermost first
  *           br_table label
  *         end  block 0's code: instructions, then its exit
- *         end  block 1's code …
+ *         end  block 1's code ...
  *       end
  *     end
  *     epilogue      locals written back to the state block; the exit kind returned
@@ -349,7 +349,7 @@ const recordFieldsOf = layout=>{
  * @typedef {Object} ModuleContext
  * @property {import('../wasm/encoder.js').ModuleBuilder} m
  * @property {import('./width.js').Width} width  the registers' (`width.js`)
- * @property {number} regionType       the function type (`STATE_PARAMS` × i32) → i32
+ * @property {number} regionType       the function type (`STATE_PARAMS` × i32) -> i32
  * @property {number} entered          the global every region function sets as it is
  *     entered, exported as `entered`, which the host clears as it reads it
  * @property {number} materialise      the flag helper's function index
@@ -1070,9 +1070,9 @@ function addResume(m, layout, bases, materialise, transfer, width = WIDTH_32){
  * @property {number} functionIndex
  * @property {number} copiesIndex   the function of the copies of a structured region's blocks
  *     inside its loops (`emitCopies`), which the region's own calls, or -1
- * @property {Map<number, number>} labels     block start eip → label
- * @property {Map<string, number>} unsupported  opcode → instructions the emitter left out
- * @property {Map<string, number>} refusals  `opcode (reason; entry kinds; entry x87)` → count
+ * @property {Map<number, number>} labels     block start eip -> label
+ * @property {Map<string, number>} unsupported  opcode -> instructions the emitter left out
+ * @property {Map<string, number>} refusals  `opcode (reason; entry kinds; entry x87)` -> count
  * @property {Map<string, number>} relaxedReads  by opcode, the instructions that read a flag an
  *     instruction before them in their block left undefined, outside `precise`: what a program
  *     sees there is the fast default's (`relaxedFlagReads`)

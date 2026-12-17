@@ -5,7 +5,7 @@
  */
 
 /**
- * inherited-files — the open files a child inherits, as they cross to a child
+ * inherited-files - the open files a child inherits, as they cross to a child
  * started on another thread.
  *
  * Windows duplicates an inheritable handle into the child at CreateProcess:

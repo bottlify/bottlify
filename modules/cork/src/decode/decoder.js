@@ -5,7 +5,7 @@
  */
 
 /**
- * Bytes at a guest address → one decoded instruction, or a refusal naming
+ * Bytes at a guest address -> one decoded instruction, or a refusal naming
  * the opcode.
  *
  * The decoder resolves prefixes, the opcode maps, the modrm/SIB addressing
@@ -174,7 +174,7 @@ const CMPXCHG16B = I('cmpxchg16b', 'Mdq', 'cmpxchg8b');
 /**
  * What a table entry's forms need, worked out once an entry: whether they take
  * a modrm byte, and each form's size letters, x87 memory size and whether it
- * names a fixed register (AL, DX, ES…) -- the string work the operand loop
+ * names a fixed register (AL, DX, ES...) -- the string work the operand loop
  * would otherwise do for every instruction.
  *
  * @typedef {{ needsModrm: boolean, string: boolean,
@@ -577,7 +577,7 @@ function decodeAt(eip){
         }
         else if (fixed)
         {
-            // A fixed register (AL, DX, ES…): the segment names start with
+            // A fixed register (AL, DX, ES...): the segment names start with
             // the letters of the r/m and segment-field forms.
             operand = fixedOperand(form, operandSize, segment, addressSize);
             if (operand === null)
