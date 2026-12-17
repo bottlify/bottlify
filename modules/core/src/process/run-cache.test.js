@@ -388,6 +388,69 @@ test('a take of the run\'s account that does not fit lets the cache\'s bodies go
     }
 });
 
+test('a frame of a space short of pages the cache\'s blocks hold is given one while the keeper\'s '
+    + 'thread waits for it: the account has room, so only the pages\' demand can ask the cache',
+async()=>{
+    const { createMemory, framesBytes, mapFrame, openFrames, openQuiet, quietBytes } =
+        await import('@bottlify/cellar');
+    const { fakeOpfs } = await import('../layers/filesystem/internal/opfs.fixture.js');
+    const { createRunAccount } = await import('../layers/cache/account.js');
+    const run = await createMemory({ memory: { hot: 16 << 20 }, threads: 4 });
+    // The machine's account past the pages, as the run's is: its own words, a
+    // process's tables and the run's rings are pages it does not count.
+    const accounts = createRunAccount(run, { machineMemory: 64 << 20, cacheBytes: Infinity });
+    const home = await openRunCache({ memory: run.arena, pages: run.pages,
+        account: accounts.machine, store: fakeOpfs().root, sweepMs: 20 });
+    try
+    {
+        const count = 256;
+        const nullFrame = run.place(65536);
+        const table = new Uint32Array(run.memory.buffer, run.place(count * 4), count);
+        for (let frame = 0; frame < count; frame++)
+        {
+            mapFrame(table, nullFrame, frame, -1);
+        }
+        const quiet = openQuiet({ memory: run.memory, at: run.place(quietBytes({ slots: 8 })),
+            slots: 8, identity: run.identity });
+        // No page file: its frames cannot go, as frames lent or pinned cannot.
+        const space = openFrames({ memory: run.memory, table, nullFrame, pages: run.pages, quiet,
+            at: run.place(framesBytes({ count, pageCount: run.pages.count })), pageFile: null });
+        let frame = 0;
+        for (; frame < 8; frame++)
+        {
+            assert.equal(space.map(frame * 65536, 65536), 'ok');
+        }
+        // The rest of the pages a bundle's blocks, which can leave to the disk.
+        for (let n = 0; n < 400 && run.pages.free() > 0; n++)
+        {
+            assert.ok(home.reader.put(`blocks/game/${n}`, new Uint8Array(256 << 10).fill(n), 0));
+        }
+        // A sweep says what the keeper may give; none runs from here on, the thread waiting.
+        await new Promise(resolve=>setTimeout(resolve, 100));
+        assert.ok(run.pages.spare() > 0, 'the keeper said it may give');
+        let answer = 'ok';
+        for (; frame < count && answer === 'ok'; frame++)
+        {
+            answer = space.map(frame * 65536, 65536);
+        }
+        assert.equal(answer, 'later', 'the pages are the blocks\'');
+        const asked = frame - 1;
+        // cork-host's `roomFor`: the frame asked again each time the room bell rings.
+        const given = run.pages.withRoom(1, (/** @type {number} */ at)=>{
+            space.settle();
+            const again = space.map(at * 65536, 65536);
+            return again === 'later' ? null : again;
+        }, ()=>'no page for the frame', asked);
+        assert.equal(given, 'ok', 'a block left for the frame');
+        assert.ok(home.figures().gaveForDemand > 0);
+    }
+    finally
+    {
+        home.close();
+        run.close();
+    }
+});
+
 test('what a process reserved and did not commit is taken back as it ends, not by time', async()=>{
     // Its worker terminated mid-write: nothing else would ever take the room back.
     const run = await openRunCache({ budget: 64 << 20 });

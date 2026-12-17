@@ -282,10 +282,16 @@ export async function openRunCache(opened = {}){
     const served = new Set();
     // A wait of this thread's on another, which its event loop cannot reach,
     // answers them too: the thread waited for may be waiting on the keeper.
+    // So does the run memory's demand for pages, which the keeper gives only at
+    // a sweep: its timer never fires while this thread waits, maybe for those pages.
     const stop = serveWhileWaiting(()=>{
         for (const one of served)
         {
             one.now();
+        }
+        if (pages !== undefined && pages.demand() > 0 && pages.spare() > 0)
+        {
+            keeper.sweep();
         }
     });
     /** Owners given names of their own, a number each, over every channel. */
