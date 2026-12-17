@@ -1016,6 +1016,27 @@ function switchTable(read, block, blocks, most = SWITCH_ENTRIES){
  *         reads: [number, number][], asked: number[] }> }} FormShared
  */
 
+const NO_FORMATION = Object.freeze({});
+
+/**
+ * The inputs to replay a region's formation, shared by the worker, the
+ * relinker and the cache. Targets belong to the caller, stops and switch
+ * bases to the region that used them.
+ * @param {{ stops?: number[], bases?: [number, number][] }} region
+ * @param {[number, number[]][]} [targets]
+ */
+export function formationOf(region, targets){
+    if (targets === undefined && region.stops === undefined && region.bases === undefined)
+    {
+        return NO_FORMATION;
+    }
+    return {
+        ...targets === undefined ? {} : { targets },
+        ...region.stops === undefined ? {} : { stops: region.stops },
+        ...region.bases === undefined ? {} : { bases: region.bases },
+    };
+}
+
 /**
  * What a region was formed with that its bytes do not say - by indirect call the callees
  * formed in (`targets`), the code other regions held (`stops`), the switch table bases it
@@ -1104,13 +1125,13 @@ export function formRegion(read, entry,
         slotHelpers = true, coldReach = COLD_REACH, stops } = {})
 {
     // The bases a switch's table was read through, kept with the region (`bases`).
-    /** @type {Map<number, number>} */
-    const based = new Map();
+    /** @type {Map<number, number> | undefined} */
+    let based;
     const baseOf = told === undefined ? undefined : (/** @type {number} */ reg)=>{
         const value = told(reg);
         if (value !== null)
         {
-            based.set(reg, value);
+            (based ??= new Map()).set(reg, value);
         }
         return value;
     };
@@ -1498,6 +1519,13 @@ export function formRegion(read, entry,
         let eip = start;
         for (;;)
         {
+            // The exclusive end can be 4 GiB even when the next 32-bit
+            // instruction starts at zero. Never merge those two spans.
+            if (eip === 0 && block.end === 2 ** 32)
+            {
+                block.exit = { kind: 'cut', targets: [], next: eip, backEdge: false };
+                break;
+            }
             if (eip !== start && (blocks.has(eip) || containing(eip)
                 || depth === 0 && eip !== entry && stopped?.has(eip)))
             {
@@ -1513,6 +1541,12 @@ export function formRegion(read, entry,
                 break;
             }
             let decoded = decodeAt(eip);
+            if (!('refused' in decoded) && eip + decoded.length > 2 ** 32)
+            {
+                // Leave a straddling instruction to the interpreter, including helpers.
+                block.exit = { kind: 'cut', targets: [], next: eip, backEdge: false };
+                break;
+            }
             const called = !('refused' in decoded) && helpers !== false && decoded.op === 'call'
                 && decoded.operands[0].kind === 'rel'
                 ? /** @type {number} */ (decoded.operands[0].target) : -1;
@@ -1555,8 +1589,8 @@ export function formRegion(read, entry,
                         ...stub ? { stub } : {} } : one);
                 }
                 took(decoded.length);
-                eip = wide ? eip + decoded.length : (eip + decoded.length) >>> 0;
-                block.end = eip;
+                block.end = eip + decoded.length;
+                eip = wide ? block.end : block.end >>> 0;
                 continue;
             }
             if (helper !== null && !('refused' in decoded))
@@ -1565,8 +1599,8 @@ export function formRegion(read, entry,
                 // instructions it amounts to, and the block goes on (helpers.js).
                 block.instructions.push(...helperInstructions(helper, decoded, called, read));
                 took(decoded.length);
-                eip = wide ? eip + decoded.length : (eip + decoded.length) >>> 0;
-                block.end = eip;
+                block.end = eip + decoded.length;
+                eip = wide ? block.end : block.end >>> 0;
                 continue;
             }
             if ('refused' in decoded)
@@ -1577,11 +1611,9 @@ export function formRegion(read, entry,
                 };
                 break;
             }
-            if (translates !== undefined && !translates(decoded)
-                || wide && eip + decoded.length > 2 ** 32)
+            if (translates !== undefined && !translates(decoded))
             {
-                // The emitter has no case for it, or it runs out of the window: the
-                // block leaves before it.
+                // The emitter has no case for it.
                 block.exit = { kind: 'cut', targets: [], next: eip, backEdge: false };
                 break;
             }
@@ -1620,8 +1652,8 @@ export function formRegion(read, entry,
             {
                 overlapping = true;
             }
-            eip = wide ? eip + decoded.length : (eip + decoded.length) >>> 0;
-            block.end = eip;
+            block.end = eip + decoded.length;
+            eip = wide ? block.end : block.end >>> 0;
             const exit = exitOf(decoded, eip);
             if (exit === null)
             {
@@ -1794,7 +1826,7 @@ export function formRegion(read, entry,
         sources: copiesOf(source, spans, bytesOf),
         refused,
         ...stopped === null ? {} : { stops: [...stopped].sort((a, b)=>a - b) },
-        ...based.size === 0 ? {} : { bases: [...based].sort((a, b)=>a[0] - b[0]) },
+        ...based === undefined ? {} : { bases: [...based].sort((a, b)=>a[0] - b[0]) },
     };
 }
 

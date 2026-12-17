@@ -32,7 +32,7 @@ import { decodeText } from './text.js';
  * Bumped whenever the emitter changes what it emits for the same bytes, or
  * the record's format changes: a record of another version is a miss.
  */
-export const CACHE_VERSION = 205;
+export const CACHE_VERSION = 206;
 
 const MAGIC = 0x4b524f43; // 'CORK'
 
@@ -254,19 +254,29 @@ export function seedRecords(records, nameOf){
  *     & { size: () => number, append: (key: string, bytes: Uint8Array) => Promise<void> }}
  */
 export function memoryTranslationStore(){
-    /** @type {Map<string, Uint8Array>} */
+    /** A record put whole keeps its original view. Only a growing one has spare room.
+     * @type {Map<string, Uint8Array | { room: Uint8Array, used: number }>} */
     const records = new Map();
+    /** @param {string} key */
+    const view = key=>{
+        const record = records.get(key);
+        return record === undefined || record instanceof Uint8Array
+            ? record : record.room.subarray(0, record.used);
+    };
     return {
-        get: async key=>records.get(key) ?? null,
+        get: async key=>{
+            const record = view(key);
+            return record === undefined ? null : new Uint8Array(record);
+        },
         /** @template T @param {string} key @param {(record: Uint8Array) => T} read */
         withRecord: (key, read)=>{
-            const record = records.get(key);
+            const record = view(key);
             return record === undefined ? null : read(record);
         },
         /** @param {string} key
          * @param {(length: number, write: (into: Uint8Array) => void) => boolean} fill */
         layRecord: (key, fill)=>{
-            const record = records.get(key);
+            const record = view(key);
             return record === undefined ? null : fill(record.length, into=>into.set(record));
         },
         put: async(key, bytes)=>{
@@ -275,10 +285,32 @@ export function memoryTranslationStore(){
         /** @param {string} key @param {Uint8Array} bytes */
         append: async(key, bytes)=>{
             const before = records.get(key);
-            const whole = new Uint8Array((before?.length ?? 0) + bytes.length);
-            whole.set(before ?? new Uint8Array(0));
-            whole.set(bytes, before?.length ?? 0);
-            records.set(key, whole);
+            if (before === undefined)
+            {
+                records.set(key, bytes);
+                return;
+            }
+            if (!bytes.length)
+            {
+                return;
+            }
+            const growing = before instanceof Uint8Array ? { room: before, used: before.length }
+                : before;
+            const length = growing.used + bytes.length;
+            if (length > growing.room.length)
+            {
+                // Capacity belongs to this store, never to the tail beyond a supplied view.
+                const capacity = Math.max(length, growing.used + Math.ceil(growing.used / 2));
+                const room = new Uint8Array(capacity);
+                room.set(growing.room.subarray(0, growing.used));
+                growing.room = room;
+            }
+            growing.room.set(bytes, growing.used);
+            growing.used = length;
+            if (before !== growing)
+            {
+                records.set(key, growing);
+            }
         },
         size: ()=>records.size,
     };

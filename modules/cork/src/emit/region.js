@@ -1090,6 +1090,8 @@ function addResume(m, layout, bases, materialise, transfer, width = WIDTH_32){
  * @property {number} x87RelaxedReads  status-word reads that may see what a module that is
  *     not `precise` does not keep (`readsRelaxed` in `x87.js`)
  * @property {number} folds         calls of the flag helper the function makes
+ * @property {number} stackProofs   blocks whose start proves esp's window again, one proof
+ *     bringing esp there at two offsets (`boundedStack`); -1 where the stack takes no delta
  */
 
 /**
@@ -1334,8 +1336,9 @@ export class RegionEmitter {
         /** By block, `stackWindow` of it, once asked. @type {ReturnType<typeof stackWindow>[]} */
         this.stackWindows = [];
         /**
-         * By block start, esp there: the proof it is from and its offset from that proof's
-         * (`stackOffsets`). @type {Map<number, { from: number, offset: number }>}
+         * The first proof reaching each block. Its offset suffices at dispatch
+         * because the window covers every continuation from every proof.
+         * @type {Map<number, { from: number, offset: number }>}
          */
         this.stackOffsetOf = new Map();
         if (this.frames !== null && !this.stackRebased)
@@ -2076,7 +2079,7 @@ export class RegionEmitter {
                 .filter(start=>start < SITE)),
             entryTop: this.entryTop, loops: this.loops, x87Guards: this.x87.guards,
             x87RelaxedReads: this.x87.relaxedReads, fusedCompares: this.fusedCompares,
-            folds: this.folds,
+            folds: this.folds, stackProofs: this.stackRebased ? -1 : this.stackProofs.size,
         };
     }
 
@@ -2995,14 +2998,14 @@ export class RegionEmitter {
     }
 
     /**
-     * The stack's window over the region: each block's esp as an offset from the
-     * esp last proven (the region's entry, or after an instruction that moved it
-     * anywhere, `checkStack`), the same on every way into it. False where a loop
-     * moves esp by a turn, or two ways bring it from different proofs.
+     * The stack's window over the region: each block's esp as an offset from a proof
+     * (the region's entry, after an instruction that moved it anywhere, `checkStack`,
+     * or a call's return), one offset from each proof that reaches the block. False
+     * where a loop moves esp by a turn, or one proof brings it to a block at two offsets.
      */
     boundedStack(){
-        // A block reached from two proofs is proven itself (`stackProofs`), and the walk
-        // starts again; each round adds one, so it ends.
+        // A block one proof reaches at two offsets is proven itself (`stackProofs`), and
+        // the walk starts again; each round adds one, so it ends.
         for (;;)
         {
             const conflict = this.stackOffsets();
@@ -3020,28 +3023,43 @@ export class RegionEmitter {
 
     /**
      * One walk of `boundedStack`: null where every block's esp is known, the start
-     * of a block two ways bring from different proofs, or -1 where esp changes in a
-     * way no proof follows.
+     * of a block one proof brings at two offsets, or -1 where esp changes in a way no
+     * proof follows. A block several proofs reach takes each one's offset: the window
+     * every proof checks covers the block's accesses from each, so the join is no
+     * proof of its own.
      */
     stackOffsets(){
         const blocks = this.region.blocks;
         this.stackLowOffset = 0;
         this.stackHighOffset = 0;
-        /** By block start, its esp: the proof it is from and the offset from it. */
-        const offsets = new Map([[this.region.entry, { from: -1, offset: 0 }]]);
+        // Entry, a reset inside a block, a checked block start and a call
+        // return must have disjoint identities, even for code near address 0.
+        const first = { at: this.labels.get(this.region.entry) ?? -1, from: -1, offset: 0 };
+        const offsets = new Map([[this.region.entry, first]]);
         this.stackOffsetOf = offsets;
+        // A single proof is the common case. Allocate a second table only
+        // at a join, and queue each (block, proof) at most once per walk.
+        /** @type {Map<number, Map<number, number>> | undefined} */
+        let extra;
+        const pending = this.stackProofs.has(this.region.entry) ? [] : [first];
         for (const start of this.stackProofs)
         {
-            offsets.set(start, { from: start, offset: 0 });
-        }
-        const pending = [this.labels.get(this.region.entry),
-            ...[...this.stackProofs].map(start=>this.labels.get(start))];
-        while (pending.length)
-        {
-            const at = pending.pop();
+            const at = this.labels.get(start);
             if (at === undefined)
             {
-                continue;
+                return -1;
+            }
+            const point = { at, from: blocks.length + at, offset: 0 };
+            offsets.set(start, point);
+            pending.push(point);
+        }
+        while (pending.length)
+        {
+            const into = /** @type {typeof first} */ (pending.pop());
+            const { at } = into;
+            if (at < 0)
+            {
+                return -1;
             }
             const block = blocks[at];
             // Each round of `boundedStack` walks the blocks again; a block's window is its own.
@@ -3051,15 +3069,18 @@ export class RegionEmitter {
             {
                 return -1;
             }
-            const into = /** @type {{ from: number, offset: number }} */ (offsets.get(block.start));
             segments.forEach((segment, k)=>{
                 const base = k === 0 ? into.offset : 0;
                 this.stackLowOffset = Math.min(this.stackLowOffset, base + segment.low);
                 this.stackHighOffset = Math.max(this.stackHighOffset, base + segment.high);
             });
             const last = segments.length - 1;
-            const out = last === 0 ? { from: into.from, offset: into.offset + segments[0].delta }
-                : { from: at, offset: segments[last].delta };
+            const origin = last === 0 ? into.from : at;
+            const delta = last === 0 ? into.offset + segments[0].delta : segments[last].delta;
+            // A call returning to this region has already checked the callee's
+            // final stack pointer in checkFrameAssumptions, including ret n.
+            const returned = this.callReturn && callsOut(block, this.labels)
+                ? block.exit.next : undefined;
             for (const target of this.jumpsAt(at))
             {
                 const index = this.labels.get(target);
@@ -3068,13 +3089,38 @@ export class RegionEmitter {
                     // A proof's block takes esp as it comes.
                     continue;
                 }
+                const from = target === returned ? -2 - at : origin;
+                const offset = target === returned ? 0 : delta;
                 const known = offsets.get(target);
                 if (known === undefined)
                 {
-                    offsets.set(target, out);
-                    pending.push(index);
+                    const point = { at: index, from, offset };
+                    offsets.set(target, point);
+                    pending.push(point);
+                    continue;
                 }
-                else if (known.from !== out.from || known.offset !== out.offset)
+                if (known.from === from)
+                {
+                    if (known.offset !== offset)
+                    {
+                        return target;
+                    }
+                    continue;
+                }
+                extra ??= new Map();
+                let others = extra.get(target);
+                if (!others)
+                {
+                    others = new Map();
+                    extra.set(target, others);
+                }
+                const prior = others.get(from);
+                if (prior === undefined)
+                {
+                    others.set(from, offset);
+                    pending.push({ at: index, from, offset });
+                }
+                else if (prior !== offset)
                 {
                     return target;
                 }

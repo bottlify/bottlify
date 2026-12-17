@@ -7,11 +7,12 @@
 /**
  * The frame table's gate (`roadmap/mmu.md`): seeded loops of memory accesses
  * off esi and edi around 64 KiB boundaries - reads, read-modify-writes, byte
- * and word stores, a push from memory and a pop into it, a short `rep movsd`
- * - run with every frame where its address is and again with the frames in a
- * seeded order. The program cannot tell: the registers and every byte it
- * wrote, read back through the machine, are the same. Translated code's group
- * deltas, its lookups, the bulk paths and the interpreters are all on the way.
+ * and word stores, a push from memory and a pop into it, a short `rep movsd`,
+ * calls whose caller or callee pops the argument - run with every frame where its
+ * address is and again with the frames in a seeded order. The program cannot tell:
+ * the registers and every byte it wrote, read back through the machine, are the same.
+ * Translated code's group deltas, its lookups, the bulk paths and the interpreters are
+ * all on the way.
  */
 
 import { test } from 'node:test';
@@ -44,6 +45,9 @@ const AREAS = [0x2ffc0, 0x7ffe0, 0xa0010, 0x13ff00, 0x38000, 0x88040, 0xa7ff0, 0
 const SPAN = 0x200;
 /** The thread's stack run each side of its start: past the short proof's slack both ways. */
 const STACK_RUN = 0x30000;
+/** The functions the programs call: one its caller pops the argument of, one that pops it. */
+const CDECL = CODE + 0x800;
+const STDCALL = CODE + 0x810;
 /** A stack a program sets up itself, ordinary memory at a frame's start. */
 const OTHER_STACK = 0x50002;
 const REGISTERS = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi'];
@@ -100,6 +104,13 @@ function generate(seed){
         // wrote read back by its address: mov eax, [OTHER - 4]
         ()=>[0x89, 0xe1, 0xbc, ...le(OTHER_STACK), 0x53, 0x89, 0xcc, 0xa1,
             ...le(OTHER_STACK - 4)],
+        // test bl, 1; jz past; push ebx; call CDECL; add esp, 4; past: mov eax, [esp]:
+        // a join of a way through a call and one past it, each its own proof of esp
+        (/** @type {number} */ place)=>[0xf6, 0xc3, 0x01, 0x74, 0x09, 0x53, 0xe8,
+            ...le(CDECL - (CODE + place + 11)), 0x83, 0xc4, 0x04, 0x8b, 0x04, 0x24],
+        // push ebx; call STDCALL, which pops it; mov eax, [esp]
+        (/** @type {number} */ place)=>[0x53, 0xe8, ...le(STDCALL - (CODE + place + 6)),
+            0x8b, 0x04, 0x24],
     ];
     // mov esi, from; mov edi, to; mov edx, turns; mov eax, ..; mov ebx, ..
     const code = [0xbe, ...le(from), 0xbf, ...le(to), 0xba, ...le(turns),
@@ -112,7 +123,8 @@ function generate(seed){
     }
     for (let k = 2 + pick(8); k > 0; k--)
     {
-        code.push(...forms[pick(forms.length)]());
+        // Keep the original seed range reproducible, extend it with the two calls.
+        code.push(...forms[pick(seed <= 200 ? forms.length - 2 : forms.length)](code.length));
     }
     if (pick(3) === 0)
     {
@@ -122,6 +134,10 @@ function generate(seed){
     // add esi, stride; add edi, stride; dec edx; jnz loop; hlt
     code.push(0x83, 0xc6, stride, 0x83, 0xc7, stride, 0x4a);
     code.push(0x0f, 0x85, ...le(loop - (code.length + 6)), 0xf4);
+    // CDECL: mov eax, [esp+4]; xor eax, 0x55; ret. STDCALL: add eax, [esp+4]; ret 4.
+    code.push(...new Array(CDECL - CODE - code.length).fill(0xf4),
+        0x8b, 0x44, 0x24, 0x04, 0x35, 0x55, 0, 0, 0, 0xc3,
+        ...new Array(STDCALL - CDECL - 10).fill(0xf4), 0x03, 0x44, 0x24, 0x04, 0xc2, 0x04, 0);
     return { code, table: table.flatMap(([a, b])=>[...le(a), ...le(b)]) };
 }
 
@@ -193,7 +209,7 @@ async function run({ code, table }, order, config = { hotThreshold: 2 }, midway 
 
 test('a program cannot tell where the table put its frames, translated or interpreted', async()=>{
     let translated = 0;
-    for (let seed = 1; seed <= 200; seed++)
+    for (let seed = 1; seed <= 240; seed++)
     {
         const code = generate(seed);
         const where = await run(code, null);

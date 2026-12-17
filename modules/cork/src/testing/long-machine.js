@@ -940,6 +940,13 @@ export const FAR_SWITCH = ''
  *          fret: ret; g: ret; far: add eax, 100; lea rdx, [rip + L]; jmp rdx
  */
 export const CALLS = Object.freeze({
+    // push rax; loop: test cl, 1; jz join; push rbx; call load; [add rsp, 8]
+    // join: add [rsp], rcx; dec ecx; jnz loop; pop rax; mov [rbx], rax; jmp end
+    // load: mov rdx, [rsp + 8]; ret [8]. Both ways to join write the same slot.
+    callerPops: 'b94000000050f6c101740a53e8120000004883c40848010c24ffc975e958488903eb06'
+        + '488b542408c3',
+    calleePops: 'b94000000050f6c101740653e80e00000048010c24ffc975ed58488903eb08'
+        + '488b542408c20800',
     calls: ''
     + 'b90c000000e831000000488903b950000000e84300000048894308e84c00000048c7431001'
         + '00000048c7431802000000e83d00000048894320eb4183f902721751ffc9e8f3ffffff595083e902e8'

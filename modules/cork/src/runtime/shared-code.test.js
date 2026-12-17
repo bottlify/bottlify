@@ -8,8 +8,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CODE_WRITE_SLOTS, SHARED_CODE_BYTES, SharedSwitch, createSharedCode }
     from './shared-code.js';
-import { PAGE } from './layout.js';
-import { createMemory } from '@bottlify/cellar';
+import { PAGE, Tables, frameTableOf, nullFrameOf, ownLayout, pageFlagsAt, pagesFor, tablesSize }
+    from './layout.js';
+import { createMemory, mapFrame, markFrameClosed } from '@bottlify/cellar';
+import { createCorkRuntime } from './runtime.js';
+import { PageFlag, readableFrameOffset } from './pages.js';
 
 /** A shared memory with room for the record at its start. */
 const memory = ()=>new WebAssembly.Memory({ initial: Math.ceil(SHARED_CODE_BYTES / PAGE),
@@ -128,3 +131,216 @@ test('an executor\'s second runtime over the record opens it: nothing another ex
     assert.deepEqual(read(image), [[0x1000, 4], [0x2000, 4]]);
     assert.deepEqual(read(low), [[0x2000, 4]], 'the low runtime reads from its own start');
 });
+
+function sharedRuntimes(layout = ownLayout({ ramSize: 4 << 20, hashSlots: 1 << 16 }),
+    blockProfile = false)
+{
+    const profile = blockProfile ? Tables.BLOCK_PROFILE_SIZE : 0;
+    const at = pagesFor(layout, tablesSize(layout) + profile) * PAGE;
+    const initial = Math.ceil((at + SHARED_CODE_BYTES) / PAGE);
+    const ram = new WebAssembly.Memory({ initial, maximum: initial, shared: true });
+    const bytes = new Uint8Array(ram.buffer, layout.ramBase);
+    const view = new DataView(ram.buffer);
+    const [a, b] = [0, 1].map(index=>createCorkRuntime({
+        memory: ram, layout,
+        read: address=>bytes[readableFrameOffset(view, layout, address, 1) ?? -1] ?? 0,
+        config: { blockProfile, sharedCode: { at, index, identity: run.identities.join() } },
+        imports: { trap: ()=>0, rdtsc: ()=>0 },
+    }));
+    return { a, b, bytes, ram, layout, at };
+}
+
+test('closing a page under flat addressing replaces old reads on every executor', async()=>{
+    const { a, b, bytes, ram, layout } = sharedRuntimes();
+    const entry = 0x100000;
+    bytes.set([0xa1, 0x00, 0x10, 0x04, 0, 0xf4], entry);
+    const translate = async()=>{
+        b.noteHot(entry);
+        b.noteHot(entry);
+        await b.translatePending();
+        assert.ok(b.entryOf(entry) >= 0);
+    };
+    assert.ok(a.framesWritten && a.readsChecked && b.readsChecked);
+    await translate();
+    assert.equal(b.readsChecked(), false);
+    const table = frameTableOf(ram, layout);
+    const empty = nullFrameOf(layout);
+    a.pages.markRange(0x41000, 4096, PageFlag.INACCESSIBLE);
+    markFrameClosed(table, empty, 4, true);
+    a.framesWritten(4, 5);
+    b.takeCodeWrites();
+    assert.equal(a.readsChecked(), true);
+    assert.equal(b.readsChecked(), true);
+    assert.equal(b.entryOf(entry), -1);
+    assert.equal(b.diagnostics().framesMapped, false);
+    await translate();
+    b.takeCodeWrites();
+    assert.ok(b.entryOf(entry) >= 0, 'a repeated notification keeps the replacement');
+    mapFrame(table, empty, 7, 0x90000);
+    a.framesWritten(7, 8);
+    b.takeCodeWrites();
+    assert.equal(b.diagnostics().framesMapped, true);
+    assert.equal(b.readsChecked(), false, 'the frame table now checks the closed page');
+    assert.equal(b.entryOf(entry), -1);
+});
+
+test('shared stores replace the page without keeping a comparison copy', async()=>{
+    const { a, b, bytes } = sharedRuntimes();
+    const entry = 0x100000;
+    bytes[entry] = 0xf4;
+    for (const local of [true, false])
+    {
+        b.noteHot(entry);
+        b.noteHot(entry);
+        await b.translatePending();
+        assert.ok(b.entryOf(entry) >= 0);
+        assert.equal(b.diagnostics().stateBytes?.sources, 0);
+        if (local)
+        {
+            b.stored(entry + 0x800, 4);
+        }
+        else
+        {
+            a.codeWritten(entry + 0x800, 4);
+            b.takeCodeWrites();
+        }
+        assert.equal(b.entryOf(entry), -1);
+        assert.equal(b.diagnostics().codePageCopies, 0);
+        assert.equal(b.diagnostics().stateBytes?.codePages, 0);
+    }
+});
+
+test('stores meet each 4 GiB code block only in their intersection, including remote ones',
+    async()=>{
+        const base = 2 ** 32;
+        const layout = ownLayout({ ramSize: 4 << 20, ramBase: 0, hashSlots: 1 << 16,
+            stateAt: 4 << 20, bits: 64, space: base * 2, codeBase: base });
+        const { a, b, bytes, ram } = sharedRuntimes(layout);
+        const entry = 0x100;
+        const frame = 0x30000;
+        mapFrame(frameTableOf(ram, layout), nullFrameOf(layout), base / PAGE, frame);
+        bytes.fill(0, pageFlagsAt(layout) + base / 4096, pageFlagsAt(layout) + base / 4096 + 16);
+        a.noteStack(0, 4096);
+        for (const local of [false, true])
+        {
+            bytes[frame + entry] = 0xf4;
+            b.noteHot(entry);
+            b.noteHot(entry);
+            await b.translatePending();
+            assert.ok(b.entryOf(entry) >= 0);
+            assert.equal(b.diagnostics().looseStacks, true,
+                'publishing high code over the low stack offset keeps loose stores');
+            a.codeWritten(entry, 1);
+            b.takeCodeWrites();
+            assert.ok(b.entryOf(entry) >= 0, 'a low-block write leaves the high block alone');
+            b.stored(base - 16, 16);
+            assert.ok(b.entryOf(entry) >= 0, 'a range ending at the block does not touch it');
+            bytes[frame + entry] = 0xc3;
+            if (local)
+            {
+                b.stored(base - 16, entry + 17);
+            }
+            else
+            {
+                a.codeWritten(base - 16, entry + 17);
+                b.takeCodeWrites();
+            }
+            assert.equal(b.entryOf(entry), -1);
+        }
+    });
+
+test('an executor discards all old translations when its journal loses entries', async()=>{
+    const { a, b, bytes } = sharedRuntimes();
+    const entry = 0x100000;
+    bytes[entry] = 0xf4;
+    b.noteHot(entry);
+    b.noteHot(entry);
+    await b.translatePending();
+    assert.ok(b.entryOf(entry) >= 0);
+    for (let i = 0; i <= CODE_WRITE_SLOTS; i++)
+    {
+        a.codeWritten(entry, 1);
+    }
+    b.takeCodeWrites();
+    assert.equal(b.entryOf(entry), -1);
+});
+
+test('a range crossing the far end also invalidates the last page of the low block', async()=>{
+    const end = 2 ** 32;
+    const layout = ownLayout({ ramSize: 4 << 20, ramBase: 0, hashSlots: 1 << 16,
+        stateAt: 4 << 20, bits: 64, space: end * 2, codeBase: 0 });
+    const { b, bytes, ram } = sharedRuntimes(layout);
+    const entry = end - 256;
+    mapFrame(frameTableOf(ram, layout), nullFrameOf(layout), end / PAGE - 1, 0x30000);
+    bytes[pageFlagsAt(layout) + end / 4096 - 1] = 0;
+    bytes[0x40000 - 256] = 0xf4;
+    b.noteHot(entry);
+    b.noteHot(entry);
+    await b.translatePending();
+    assert.ok(b.entryOf(entry) >= 0);
+    b.stored(end, 16);
+    assert.ok(b.entryOf(entry) >= 0);
+    b.stored(entry, 257);
+    assert.equal(b.entryOf(entry), -1);
+});
+
+test('a shared high code block clips stacks and refuses partial publication across its end',
+    ()=>{
+        const base = 2 ** 32;
+        const layout = ownLayout({ ramSize: 4 << 20, ramBase: 0, hashSlots: 1 << 16,
+            stateAt: 4 << 20, bits: 64, space: base * 2, codeBase: base });
+        const { a, b, ram, at } = sharedRuntimes(layout);
+        const observer = createSharedCode(ram, at, 2, run.identities.join());
+        a.noteStack(0x7000, 4096);
+        assert.equal(observer.onStack(7), true);
+        a.noteStack(base - 2, 4);
+        assert.equal(observer.onStack(0xfffff), true, 'the low part of a crossing stack');
+        assert.equal(observer.onStack(0), false);
+        assert.equal(observer.onStack(1), false);
+        b.noteStack(base * 2 - 4097, 4097);
+        assert.equal(observer.onStack(0xffffe), false, 'a high stack never marks a low alias');
+        assert.ok(a.storesTested && b.storesTested && a.takeWrites);
+        assert.equal(a.storesTested(0), true);
+        assert.equal(b.storesTested(7), false, 'even a high image uses the low stack');
+        assert.equal(a.storesTested(base / 4096 - 1), false);
+        assert.equal(a.storesTested(base * 2 / 4096 - 1), true);
+        assert.equal(b.storesTested(base / 4096 + 7), true);
+        assert.deepEqual(a.takeWrites(base, 4), [base / 4096]);
+        assert.deepEqual(a.takeWrites(base, 4), []);
+
+        const last = base * 2 / 4096 - 1;
+        const flags = b.pages.get(last);
+        assert.throws(()=>a.pages.markCode(base * 2 - 4, 8), RangeError);
+        assert.equal(b.pages.get(last), flags, 'no partial publication');
+        assert.equal(observer.release(0xfffff), false, 'no stale holder');
+        assert.throws(()=>a.pages.markCode(base - 1, 2), RangeError);
+        assert.throws(()=>a.pages.clearCode(0), RangeError);
+        a.pages.markCode(base * 2 - 4, 4);
+        assert.ok(b.pages.get(last) & PageFlag.HAS_CODE);
+        assert.equal(observer.release(0xfffff), true);
+        a.pages.clearCode(last);
+        assert.equal(observer.release(0xfffff), false);
+    });
+
+test('a 64-bit high window publishes the last two bytes with their exact exclusive end',
+    async()=>{
+        const base = 2 ** 32;
+        const layout = ownLayout({ ramSize: 4 << 20, ramBase: 0, hashSlots: 1 << 16,
+            stateAt: 4 << 20, bits: 64, space: base * 2, codeBase: base });
+        const { b, bytes, ram } = sharedRuntimes(layout, true);
+        const entry = base - 2;
+        const frame = 0x30000;
+        const page = 2 * base / 4096 - 1;
+        mapFrame(frameTableOf(ram, layout), nullFrameOf(layout), 2 * base / PAGE - 1, frame);
+        bytes[pageFlagsAt(layout) + page] = 0;
+        bytes.set([0x90, 0xf4], frame + PAGE - 2);
+        b.noteHot(entry);
+        b.noteHot(entry);
+        await b.translatePending();
+        assert.ok(b.entryOf(entry) >= 0);
+        const regions = /** @type {any} */ (b.diagnostics()).regionBytes;
+        assert.deepEqual(regions[0].slice(0, 3), [entry, 2, [[entry, base]]]);
+        assert.ok(b.pages.get(page) & PageFlag.HAS_CODE);
+        b.stored(base + entry, 1);
+        assert.equal(b.entryOf(entry), -1);
+    });

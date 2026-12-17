@@ -24,6 +24,11 @@ export function flatSpans(pairs){
     return spans;
 }
 
+// End is exclusive. A block starting above zero can end at 4 GiB,
+// which is zero in the array. [0, 0) remains the empty cut at zero.
+/** @param {Spans} spans @param {number} at */
+const endAt = (spans, at)=>spans[at + 1] || (spans[at] ? 2 ** 32 : 0);
+
 /** How many blocks. @param {Spans} spans */
 export const spanCount = spans=>spans.length >> 1;
 
@@ -31,7 +36,7 @@ export const spanCount = spans=>spans.length >> 1;
 export function* spanPairs(spans){
     for (let at = 0; at < spans.length; at += 2)
     {
-        yield [spans[at], spans[at + 1]];
+        yield [spans[at], endAt(spans, at)];
     }
 }
 
@@ -47,7 +52,7 @@ export function spansHold(spans, address, start = false){
     while (lo < hi)
     {
         const mid = (lo + hi) >> 1;
-        if (spans[2 * mid + 1] <= address)
+        if (endAt(spans, 2 * mid) <= address)
         {
             lo = mid + 1;
         }

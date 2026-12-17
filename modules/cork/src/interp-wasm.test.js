@@ -630,3 +630,27 @@ test('a miss on a page with a block closed in a translated loop is left to the h
     m.table.clear(page, PageFlag.CLOSED);
     assert.equal(enter(1000), WasmExit.HALT | 2 << 8);
 });
+
+test('a warm interpreter shares the exact executable build without decoding it again',
+    async t=>{
+        const m = machine();
+        m.tier.entry();
+        const seed = m.tier.compiled?.();
+        assert.ok(seed);
+        // A separate opening models a worker with an empty module cache.
+        const url = new URL('./interp-wasm.js?other-opening', import.meta.url);
+        const other = await import(url.href);
+        const peer = other.createWasmInterpreter({ memory: m.memory, layout: m.layout,
+            statics: WASM_INTERPRETER_STATICS_AT, area: m.area, hotThreshold: 2,
+            trapPort: TRAP_PORT, parkBase: 0x100000 });
+        assert.equal(peer.compiled(), null);
+        assert.equal(peer.reuse({ ...seed, source: 'other source' }), false);
+        assert.equal(peer.reuse({ ...seed, key: seed.key + 's' }), false);
+        assert.equal(peer.compiled(), null);
+        const handed = structuredClone(seed);
+        assert.ok(peer.reuse(handed));
+        assert.equal(peer.reuse(handed), false);
+        t.mock.method(globalThis, 'atob', ()=>assert.fail('the peer decoded the interpreter'));
+        peer.entry();
+        assert.equal(peer.compiled().module, handed.module);
+    });

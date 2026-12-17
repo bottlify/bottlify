@@ -146,11 +146,11 @@ export function createTranslators(state){
      * thread of the run reads them there in place, this one writes them. */
     const kept = settings.kept ?? null;
     /** The functions translation workers took from the run's cache, and handed over to keep. */
-    const keptCounts = { workerHits: 0, handed: 0 };
+    const keptCounts = { workerHits: 0, handed: 0, notStored: 0 };
     /** What emitting inline keeps for a relink to take again: the run's cache, and nothing
      * where the host gave none - a relink then emits every function again, which the
      * diagnostics say (`kept`). */
-    const emitCache = kept !== null ? keptEmitCache(kept.space) : undefined;
+    const emitCache = kept !== null ? keptEmitCache(kept.space, keptCounts) : undefined;
     /** The options both the inline emitter and the worker's take. */
     const emitOptions = ()=>({
         countTransfers: transfersCounted,
@@ -305,7 +305,7 @@ export function createTranslators(state){
             // a batch given up or not: each is what its key says.
             if (kept !== null && data?.kept !== undefined)
             {
-                putAll(kept.space, data.kept);
+                keptCounts.notStored += putAll(kept.space, data.kept);
                 keptCounts.handed += data.kept.length;
             }
             keptCounts.workerHits += data?.keptHits ?? 0;
@@ -420,7 +420,7 @@ export function createTranslators(state){
         keepHanded: entries=>{
             if (kept !== null)
             {
-                putAll(kept.space, entries);
+                keptCounts.notStored += putAll(kept.space, entries);
             }
         },
     };

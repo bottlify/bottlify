@@ -71,6 +71,41 @@ test('the memory store keeps what it is given', async()=>{
     assert.equal(store.size(), 1);
 });
 
+test('a growing memory record reuses its capacity and exposes only the written bytes', async()=>{
+    const store = memoryTranslationStore();
+    const source = new Uint8Array(100).fill(3);
+    await store.put('blocks', source.subarray(5, 6));
+    const buffers = new Set();
+    const expected = Uint8Array.from({ length: 1025 }, (_, i)=>i ? i : 3);
+    for (let i = 1; i < expected.length; i++)
+    {
+        await store.append('blocks', Uint8Array.of(expected[i]));
+        store.withRecord?.('blocks', bytes=>{
+            buffers.add(bytes.buffer);
+            assert.equal(bytes.length, i + 1);
+            assert.equal(bytes[i], expected[i]);
+        });
+    }
+    assert.ok(buffers.size <= 20, `${buffers.size} arrays for 1024 additions`);
+    assert.ok(source.every(byte=>byte === 3), 'no writes into the supplied array beyond its view');
+    const copy = await store.get('blocks');
+    assert.deepEqual(copy, expected);
+    copy?.fill(0);
+    const laid = new Uint8Array(expected.length);
+    assert.equal(store.layRecord?.('blocks', (length, write)=>{
+        assert.equal(length, expected.length);
+        write(laid);
+        return true;
+    }), true);
+    assert.deepEqual(laid, expected, 'a caller owns its get result');
+    await store.put('blocks', Uint8Array.of(7));
+    await store.append('blocks', new Uint8Array(0));
+    assert.deepEqual(await store.get('blocks'), Uint8Array.of(7));
+    await store.append('new', Uint8Array.of(8));
+    assert.deepEqual(await store.get('new'), Uint8Array.of(8));
+    assert.equal(store.size(), 2);
+});
+
 test('a module\'s key sees its bytes past 32 bits, and the emitting settings', ()=>{
     const of = { version: 1, features: { simd: true, tailCalls: true }, layoutId: 'abc',
         bundleId: 'game' };

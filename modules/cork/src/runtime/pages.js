@@ -74,7 +74,8 @@ export function markWritten(flags, page){
  * Physical offset of a readable range within one frame, or null if a page is closed.
  *
  * @param {Uint8Array | DataView} memory
- * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @param {Pick<import('../../../core/src/layers/cpu/engine.js').StateLayout,
+ *     'tables' | 'mmu' | 'pageFlags' | 'entryBytes'>} layout
  * @param {number} address @param {number} size
  */
 export function readableFrameOffset(memory, layout, address, size){
@@ -152,6 +153,18 @@ export function createPageTable(memory, layout, shared = null){
     let words = new DataView(new ArrayBuffer(0));
     // A space's tables cover it whole (`spaceLayout`).
     const spacePages = (layout.space ?? 2 ** 32) / GUEST_PAGE;
+    // Page flags span the space. The executors' holder bitmap covers just
+    // their 4 GiB translation block, wherever it starts.
+    const firstCodePage = (layout.codeBase ?? 0) / GUEST_PAGE;
+    const pastCode = Math.min(spacePages, firstCodePage + Tables.PAGE_FLAGS_SIZE);
+    // Check both ends before publishing a holder or widening any granule.
+    /** @param {number} first @param {number} last */
+    const checkCode = (first, last)=>{
+        if (shared && (first < firstCodePage || last >= pastCode || last < first))
+        {
+            throw new RangeError('code outside the shared translation block');
+        }
+    };
     const fresh = ()=>{
         const buffer = memory.buffer;
         flagView = new Uint8Array(buffer, pageFlagsAt(layout), spacePages);
@@ -216,7 +229,12 @@ export function createPageTable(memory, layout, shared = null){
         },
         markWrittenRange(address, length){
             const table = flags();
-            const [first, last] = pagesOf(address, length);
+            // The valid prefix can end at the last byte of the space. The tail
+            // has no flag and must never wrap around to a low page.
+            const start = address < 0 ? address >>> 0 : address;
+            const first = Math.floor(start / GUEST_PAGE);
+            const last = Math.min(spacePages - 1,
+                Math.floor((start + Math.max(length, 1) - 1) / GUEST_PAGE));
             for (let page = first; page <= last; page++)
             {
                 if ((table[page] & PageFlag.WATCH) !== 0)
@@ -239,12 +257,13 @@ export function createPageTable(memory, layout, shared = null){
          */
         markCode(address, length){
             const [first, last] = pagesOf(address, length);
+            checkCode(first, last);
             const table = flags();
             const range = pairs();
             const end = address + length - 1;
             for (let page = first; page <= last; page++)
             {
-                shared?.hold(page);
+                shared?.hold(page - firstCodePage);
                 const from = page === first ? (address & 0xfff) >>> GRANULE : 0;
                 const to = (page === last ? (end & 0xfff) >>> GRANULE : (0xfff >>> GRANULE)) + 1;
                 // Widened before the flag says there is code, so a reader that
@@ -266,7 +285,8 @@ export function createPageTable(memory, layout, shared = null){
         },
         /** No translated code on the page: the flag and the range cleared. @param {number} page */
         clearCode(page){
-            if (shared?.release(page) === true)
+            checkCode(page, page);
+            if (shared?.release(page - firstCodePage) === true)
             {
                 // Another executor's code is still on it: its granules too, so
                 // the range stays as wide as it was.

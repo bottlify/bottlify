@@ -44,14 +44,13 @@ const ENTRY_WORDS = 5;
  */
 
 /**
- * The names a thread keeps functions under, as its host gives them: a space
- * of the run's cache (`cacheSpace` in the core's cache layer) on the thread
- * that writes, or one that reads in place and hands its keeps on.
- *
+ * The run's function cache. Only the owner can fill a reservation directly.
  * @typedef {Object} KeptSpace
  * @property {<T>(name: string, read: (body: Uint8Array) => T) => T | undefined} with
  *     the body read in place inside `read`, never kept past it; undefined on a miss
  * @property {(name: string, bytes: Uint8Array) => boolean} put  a copy kept
+ * @property {(name: string, length: number, write: (into: Uint8Array) => void)
+ *     => boolean} [fill]  write a reservation directly on the owner's thread
  */
 
 /**
@@ -87,12 +86,25 @@ export function keptName(key){
     return `${(a >>> 0).toString(36)}.${(b >>> 0).toString(36)}`;
 }
 
+/** @param {Uint8Array} bytes @param {number} at @param {Uint8Array} part */
+function matches(bytes, at, part){
+    for (let i = 0; i < part.length; i++)
+    {
+        if (bytes[at + i] !== part[i])
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 /**
  * An entry laid out: its length, and how to write it at an offset of a
  * buffer's bytes, each part once, where it goes.
  *
  * @param {string} key @param {number[]} shape @param {KeptFunction} kept
- * @returns {{ length: number, write: (target: Uint8Array, at: number) => void }}
+ * @returns {{ length: number, write: (target: Uint8Array, at?: number) => void,
+ *     same: (bytes: Uint8Array) => boolean }}
  */
 export function entryOf(key, shape, { typeIndex, locals, body, hints, region }){
     const keyBytes = encoder.encode(key);
@@ -103,7 +115,27 @@ export function entryOf(key, shape, { typeIndex, locals, body, hints, region }){
     const length = restAt + rest.length;
     return {
         length,
-        write(target, at){
+        same(bytes){
+            if (bytes.length !== length || !holdsKey(bytes, key))
+            {
+                return false;
+            }
+            const view = new DataView(bytes.buffer, bytes.byteOffset, length);
+            if (view.getUint32(8, true) !== shape.length || view.getUint32(12, true) !== body.length
+                || view.getUint32(16, true) !== rest.length)
+            {
+                return false;
+            }
+            for (let i = 0; i < shape.length; i++)
+            {
+                if (!Object.is(view.getFloat64(shapeAt + i * 8, true), shape[i]))
+                {
+                    return false;
+                }
+            }
+            return matches(bytes, bodyAt, body) && matches(bytes, restAt, rest);
+        },
+        write(target, at = 0){
             const view = new DataView(target.buffer, target.byteOffset + at, length);
             view.setUint32(0, length, true);
             view.setUint32(4, keyBytes.length, true);
@@ -171,14 +203,27 @@ function holdsKey(bytes, key){
 }
 
 /**
- * The function in an entry read in place, where its key and shape are the
- * ones asked: its body and shape copied out once, as the emitter keeps them
- * past the read; undefined otherwise.
- *
+ * A function the caller keeps after the cache loan ends.
+ * @param {Uint8Array} bytes @param {string} key @param {number[]} shape
+ */
+export function takeEntry(bytes, key, shape){
+    const kept = entryView(bytes, key, shape);
+    return kept && ownFunction(kept);
+}
+
+/** @param {KeptFunction} kept */
+function ownFunction(kept){
+    kept.body = kept.body.slice();
+    return kept;
+}
+
+/**
+ * The body borrows the cache entry until the reader returns. The other
+ * fields are decoded values independent of the cache.
  * @param {Uint8Array} bytes @param {string} key @param {number[]} shape
  * @returns {KeptFunction | undefined}
  */
-export function takeEntry(bytes, key, shape){
+function entryView(bytes, key, shape){
     if (!holdsKey(bytes, key))
     {
         return undefined;
@@ -204,7 +249,7 @@ export function takeEntry(bytes, key, shape){
     const restAt = bodyAt + bodyLength;
     const [typeIndex, locals, hints, region] = JSON.parse(
         decodeText(bytes.subarray(restAt, restAt + restLength)));
-    return { typeIndex, locals, body: bytes.slice(bodyAt, restAt), hints, region };
+    return { typeIndex, locals, body: bytes.subarray(bodyAt, restAt), hints, region };
 }
 
 /**
@@ -230,10 +275,10 @@ export function readEntry(bytes){
  * key, every other takes. The context goes into the key whole, as every
  * thread must name it alike.
  *
- * @param {KeptSpace} space
+ * @param {KeptSpace} space @param {{ notStored: number }} [counts]
  * @returns {import('./emit-built.js').EmitCache}
  */
-export function keptEmitCache(space){
+export function keptEmitCache(space, counts){
     // The last key's name: the emitter keeps under the key it just missed.
     let lastKey = '';
     let lastName = '';
@@ -250,19 +295,40 @@ export function keptEmitCache(space){
     const cache = {
         hits: 0,
         context: signature=>signature,
-        take(key, shape){
-            const kept = space.with(nameOf(key), bytes=>takeEntry(bytes, key, shape));
-            if (kept !== undefined)
-            {
+        take: (key, shape)=>cache.withFunction(key, shape, ownFunction),
+        withFunction(key, shape, consume){
+            return space.with(nameOf(key), bytes=>{
+                const kept = entryView(bytes, key, shape);
+                if (!kept)
+                {
+                    return undefined;
+                }
                 cache.hits++;
-            }
-            return kept;
+                return consume(kept);
+            });
         },
         keep(key, shape, kept){
             const entry = entryOf(key, shape, kept);
+            const name = nameOf(key);
+            if (space.with(name, entry.same))
+            {
+                return;
+            }
+            if (space.fill)
+            {
+                if (!space.fill(name, entry.length, entry.write) && counts)
+                {
+                    counts.notStored++;
+                }
+                return;
+            }
+            // A translation worker hands a transferable record to the owner.
             const bytes = new Uint8Array(entry.length);
-            entry.write(bytes, 0);
-            putNew(space, nameOf(key), bytes);
+            entry.write(bytes);
+            if (!space.put(name, bytes) && counts)
+            {
+                counts.notStored++;
+            }
         },
     };
     return cache;
@@ -305,20 +371,23 @@ export function readingSpace(read){
 function putNew(space, name, bytes){
     const same = space.with(name, body=>body.length === bytes.length
         && body.every((byte, at)=>byte === bytes[at]));
-    if (same !== true)
-    {
-        space.put(name, bytes);
-    }
+    return same === true || space.put(name, bytes);
 }
 
 /**
  * The entries a reading thread handed over, put by the thread that writes.
  *
  * @param {KeptSpace} space @param {{ name: string, bytes: Uint8Array }[] | undefined} entries
+ * @returns {number} Entries the owner could not keep.
  */
 export function putAll(space, entries){
+    let notStored = 0;
     for (const { name, bytes } of entries ?? [])
     {
-        putNew(space, name, bytes);
+        if (!putNew(space, name, bytes))
+        {
+            notStored++;
+        }
     }
+    return notStored;
 }

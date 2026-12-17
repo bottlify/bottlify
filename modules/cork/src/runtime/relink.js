@@ -17,7 +17,7 @@
  */
 
 import { formRegion, formedWith } from '../region.js';
-import { relinkBatch } from './emit-built.js';
+import { relinkBatch, relinkJob, relinkPages } from './emit-built.js';
 import { readableFrameOffset } from './pages.js';
 import { spansHold } from './spans.js';
 
@@ -178,8 +178,8 @@ export function createRelink(state){
                     pages.add(page);
                 }
             }
-            return { given: { ram: { buffer: ramOf.buffer, at: layout.ramBase + codeBase,
-                pages: [...pages] } }, transfer: [] };
+            return { given: { ram: relinkPages(ramOf.buffer, layout, [...pages]) },
+                transfer: [] };
         }
         const copies = copyPages(pageSets);
         return { given: { pages: [...copies] },
@@ -817,12 +817,7 @@ export function createRelink(state){
         const { given, transfer } = pagesFor(chunk.map(record=>record.reads ?? record.pages),
             translator === null);
         const relink = {
-            jobs: chunk.map(record=>({ entry: record.entry, entryTop: record.entryTop,
-                hash: record.hash, checked: record.checked === true, copies: record.copies === true,
-                ...precisionJob(record),
-                ...(record.targets === undefined ? {} : { targets: record.targets }),
-                ...(record.stops === undefined ? {} : { stops: record.stops }),
-                formable: [...record.formable ?? record.pages] })),
+            jobs: chunk.map(record=>relinkJob(record, record, precisionJob(record))),
             ...given,
             form: formOptions,
         };

@@ -38,7 +38,7 @@ import { Tables } from './layout.js';
 export const CODE_WRITE_SLOTS = 4096;
 /** The journal's shape: an executor a writer, a record its address, size and writer. */
 const JOURNAL = Object.freeze({ writers: 32, records: CODE_WRITE_SLOTS, slotBytes: 16 });
-/** Words of the stack pages' bitmap: a bit for every page. */
+/** Unchecked stack pages, one bit per absolute page below 4 GiB. */
 const STACK_WORDS = Tables.PAGE_FLAGS_SIZE / 32;
 /** Where the journal lies past the holders and the head, on a line of 64 bytes. */
 const JOURNAL_AT = Math.ceil((Tables.PAGE_FLAGS_SIZE * 4 + 16) / 64) * 64;
@@ -50,10 +50,10 @@ export const SHARED_CODE_BYTES = STACKS_AT + STACK_WORDS * 4;
  * What a runtime switches to for good and every executor of the process with it:
  * stores through esp tested (code was translated on a stack page), reads tested
  * (the program reached a page it cannot read), the frame table read (a host mapped
- * it past what flat addressing finds).
+ * it past what flat addressing finds), or a page closed before that switch.
  */
 export const SharedSwitch = Object.freeze({ STACKS_TESTED: 1, READS_CHECKED: 2,
-    FRAMES_MAPPED: 4 });
+    FRAMES_MAPPED: 4, CLOSED_UNDER_FLAT: 8 });
 
 /**
  * The journal at `at` of `memory`, made by the first runtime that opens it - the process's own
@@ -147,7 +147,8 @@ export function createSharedCode(memory, at, index, identity){
             const draft = journal.draft(16);
             draft.setUint32(0, address % 2 ** 32, true);
             draft.setUint32(4, Math.floor(address / 2 ** 32), true);
-            draft.setUint32(8, size >>> 0, true);
+            // A span too wide for the journal must invalidate everything.
+            draft.setUint32(8, Math.min(size, 0xffffffff), true);
             draft.setUint32(12, index, true);
             journal.commit();
         },

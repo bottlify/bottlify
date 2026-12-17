@@ -59,13 +59,17 @@ export function sharedStoreOf(store){
 }
 
 /**
- * @typedef {{ get: (key: string, now?: number) => { module: WebAssembly.Module, bytes: number }
- *         | undefined,
+ * @typedef {{ module: WebAssembly.Module, bytes: number }} HeldModule
+ */
+/**
+ * @typedef {{ get: (key: string, now?: number) => HeldModule | undefined,
  *     set: (key: string, module: WebAssembly.Module, bytes: number, now?: number) => boolean,
+ *     retain: (key: string, module: WebAssembly.Module) => boolean,
+ *     release: (key: string, now: number) => void,
  *     sweep: (now: number, age: number) => void,
  *     shrink: (enough: () => boolean) => boolean,
  *     stats: () => { held: number, bytes: number, hits: number, added: number,
- *         dropped: number }, paid: boolean }} SharedModules
+ *         dropped: number, activeBytes: number }, paid: boolean }} SharedModules
  */
 
 /** By store, then by the charge that pays for them (`UNPAID` for none).
@@ -81,9 +85,13 @@ const UNPAID = {};
  * @returns {SharedModules}
  */
 export function createSharedModules(cap, charge = null){
-    /** In the order used, each with when it was used last.
-     * @type {Map<string, { module: WebAssembly.Module, bytes: number, at: number }>} */
+    /** @typedef {{ module: WebAssembly.Module, bytes: number, at: number, users: number }} Entry */
+    // One holder, two disjoint states. Only idle code is an eviction candidate.
+    /** @type {Map<string, Entry>} */
     const held = new Map();
+    /** @type {Map<string, Entry>} */
+    const active = new Map();
+    let activeBytes = 0;
     let bytes = 0;
     let hits = 0;
     let added = 0;
@@ -142,24 +150,56 @@ export function createSharedModules(cap, charge = null){
     };
     return {
         get(key, now = 0){
-            const one = held.get(key);
+            const one = active.get(key) ?? held.get(key);
             if (one === undefined)
             {
                 return undefined;
             }
             // Used now: the last to go.
-            held.delete(key);
+            if (one.users === 0)
+            {
+                held.delete(key);
+                held.set(key, one);
+            }
             one.at = now;
-            held.set(key, one);
             hits++;
             return one;
         },
-        set(key, module, size, now = 0){
-            if (held.has(key))
+        retain(key, module){
+            const one = active.get(key) ?? held.get(key);
+            if (!charge || one?.module !== module)
             {
-                return held.get(key)?.module === module;
+                return false;
             }
-            if (size > cap)
+            if (one.users++ === 0)
+            {
+                held.delete(key);
+                active.set(key, one);
+                activeBytes += one.bytes;
+            }
+            return true;
+        },
+        release(key, now){
+            const one = active.get(key);
+            if (!one)
+            {
+                throw new Error('an inactive shared module was released');
+            }
+            if (--one.users === 0)
+            {
+                active.delete(key);
+                activeBytes -= one.bytes;
+                one.at = now;
+                held.set(key, one);
+            }
+        },
+        set(key, module, size, now = 0){
+            const previous = active.get(key) ?? held.get(key);
+            if (previous)
+            {
+                return previous.module === module;
+            }
+            if (size + activeBytes > cap)
             {
                 return false;
             }
@@ -172,7 +212,7 @@ export function createSharedModules(cap, charge = null){
                     return false;
                 }
             }
-            held.set(key, { module, bytes: size, at: now });
+            held.set(key, { module, bytes: size, at: now, users: 0 });
             bytes += size;
             added++;
             for (const [oldest, one] of held)
@@ -187,7 +227,7 @@ export function createSharedModules(cap, charge = null){
         },
         sweep,
         shrink,
-        stats: ()=>({ held: held.size, bytes, hits, added, dropped }),
+        stats: ()=>({ held: held.size + active.size, bytes, hits, added, dropped, activeBytes }),
         // Whether what it keeps is paid for here, and so by no runtime running it.
         paid: charge !== null,
     };

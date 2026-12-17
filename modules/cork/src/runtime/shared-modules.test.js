@@ -83,3 +83,29 @@ test('a keeping no runtime sweeps (the run\'s, its processes in workers) lets go
     assert.ok(shared.get('b', cold + 1), 'younger: kept');
     assert.equal(paid, 200);
 });
+
+test('active code remains charged through age, cap pressure and external shrink', ()=>{
+    let paid = 0;
+    const shared = createSharedModules(300, { take: n=>{
+        paid += n;
+        return true;
+    }, give: n=>{ paid -= n; } });
+    const first = module();
+    assert.ok(shared.set('a', first, 200));
+    assert.ok(shared.set('b', module(), 100));
+    assert.equal(shared.retain('a', module()), false, 'a stale compiled object cannot claim it');
+    assert.ok(shared.retain('a', first));
+    assert.ok(shared.retain('a', first));
+    assert.equal(shared.stats().activeBytes, 200);
+    assert.equal(shared.set('c', module(), 200), false);
+    shared.sweep(100, 1);
+    assert.equal(paid, 200);
+    shared.release('a', 101);
+    assert.equal(shared.shrink(()=>!paid), false);
+    assert.equal(shared.get('a')?.module, first);
+    shared.release('a', 102);
+    assert.equal(shared.stats().activeBytes, 0);
+    assert.equal(shared.shrink(()=>!paid), true);
+    assert.equal(paid, 0);
+    assert.equal(shared.retain('a', first), false, 'the evicted code needs a new charge');
+});

@@ -281,6 +281,18 @@ export const WRAP_WORD = 4092;
 export const WRAP_SLACK = 2 * PAGE;
 
 /**
+ * Three Cellar words in each state page, followed by their wait count
+ * at +2060. Only the first page's lock and interrupt are used. The APIC
+ * word belongs to the individual executor. Both instruction widths use
+ * this layout and the same offsets in already compiled modules.
+ * @param {number} state @param {number} processors
+ */
+function executorControls(state, processors){
+    const interrupt = state + 2048;
+    return { processors, processor: 0, interrupt, apic: interrupt + 4, lockWord: interrupt + 8 };
+}
+
+/**
  * Cork's own layout for a memory holding `ramSize` bytes of guest RAM.
  *
  * Guest RAM lies at `ramBase`: a page in, past the state page, unless the
@@ -428,9 +440,7 @@ export function ownLayout({ ramSize, hashSlots = Tables.HASH_SLOTS, processors =
         // And the process's one lock word, in its first executor's page for every
         // executor (no state field: `executorLayout` leaves it where it is): taken
         // around a locked access no host atomic spans (`emit/locked.js` `lockHeld`).
-        ...processors > 1
-            ? { processors, processor: 0, interrupt: state + 2048, apic: state + 2052,
-                lockWord: state + 2056 } : {},
+        ...processors > 1 ? executorControls(state, processors) : {},
         ...stateAt === undefined ? {} : { place: stateAt },
     };
     // A memory64's 8-byte table past the hash (`wideTableAt`).
@@ -499,9 +509,7 @@ function longLayout(state, ramBase, ramSize, hashSlots, tablesAt, ramFloor, proc
         // As the 32-bit layout's: the word another executor asks through, the
         // processor this one is and the process's lock word, only where others run
         // beside it.
-        ...processors > 1
-            ? { processors, processor: 0, interrupt: state + 2048, apic: state + 2052,
-                lockWord: state + 2056 } : {},
+        ...processors > 1 ? executorControls(state, processors) : {},
     };
     return { ...fields, id: layoutId(fields) };
 }
@@ -636,7 +644,7 @@ export const apicWord = processor=>processor << 24;
  * Where the page flags lie: the process's, which every executor of it reads and
  * writes (`executorLayout`), or the layout's own tables'.
  *
- * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @param {{ tables: number, pageFlags?: number }} layout
  */
 export const pageFlagsAt = layout=>layout.pageFlags ?? layout.tables + Tables.PAGE_FLAGS;
 

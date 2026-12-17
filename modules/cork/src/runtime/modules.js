@@ -19,6 +19,7 @@
 
 import { TIER_SLOT, mathImports } from '../emit/region.js';
 import { buildHelpersModule } from '../emit/helpers.js';
+import { trimBodyBuffers } from '../wasm/encoder.js';
 import { keyOf } from './entries.js';
 import { createWeakInstances } from './weak-instances.js';
 import { sharedModulesOf } from './shared-modules.js';
@@ -91,14 +92,10 @@ export function createModules(state){
      * other runtime of this thread would take them. */
     const sharedModules = keepsModulesFor === null || sharesStore === null ? null
         : sharedModulesOf(sharesStore, settings.sharedModuleBytes, settings.sharedCharge ?? null);
-    /** Modules this thread's keeping holds and pays for (`paid`), and the instances of
-     * them: their code is the keeping's, and no runtime running it pays (`chargeFor`).
-     * ponytail: one the keeping lets go later stays unpaid while a runtime still
-     * runs it - at most the keeping's cap; paid again only if it is formed again.
-     * @type {WeakSet<WebAssembly.Module>} */
-    const keptModules = new WeakSet();
-    /** @type {WeakSet<WebAssembly.Instance>} */
-    const keptInstances = new WeakSet();
+    // A module may leave the holder between compilation and publication.
+    // Charge through it only after confirming the exact compiled object is still there.
+    /** @type {WeakMap<WebAssembly.Instance, WebAssembly.Module> | null} */
+    const sources = sharedModules?.paid ? new WeakMap() : null;
     let nextTable = resumable ? TIER_SLOT + 1 : 0;
 
     /**
@@ -213,9 +210,13 @@ export function createModules(state){
             {
                 const bytes = instanceBytes.get(instance) ?? 0;
                 makeRoom(bytes);
-                const charged = keptInstances.has(instance) ? 0 : chargeFor(bytes);
+                const source = sources?.get(instance);
+                const key = source && instanceKeys.get(instance);
+                const sharedKey = source && key !== undefined && sharedModules?.retain(key, source)
+                    ? key : undefined;
+                const charged = sharedKey === undefined ? chargeFor(bytes) : 0;
                 held = { instance, bytes, records: new Set(), ran: rt.corkRetired,
-                    ranAt: workMs(), keepUntil: 0, charged,
+                    ranAt: workMs(), keepUntil: 0, charged, sharedKey,
                     entered: /** @type {WebAssembly.Global} */ (instance.exports.entered) };
                 heldModules.set(instance, held);
                 heldBytes += bytes;
@@ -243,6 +244,25 @@ export function createModules(state){
             }
         }
     };
+    /** @param {Held} held */
+    const unpin = held=>{
+        if (held.sharedKey !== undefined)
+        {
+            sharedModules?.release(held.sharedKey, rt.nowMs());
+            held.sharedKey = undefined;
+        }
+    };
+    /** An engine ending can still have live regions on its table. */
+    const releaseModules = ()=>{
+        if (sources)
+        {
+            for (const held of heldModules.values())
+            {
+                unpin(held);
+            }
+        }
+    };
+
     /** A record out of its module, dropped or moved: the module is let go with its last.
      * @param {RegionRecord} record */
     const leaveHeld = record=>{
@@ -257,6 +277,7 @@ export function createModules(state){
         {
             heldModules.delete(held.instance);
             heldBytes -= held.bytes;
+            unpin(held);
             if (held.charged > 0)
             {
                 settings.charge?.give(held.charged);
@@ -264,6 +285,15 @@ export function createModules(state){
             settings.letGo?.(held.bytes);
         }
     };
+    // One order for the per-runtime ceiling and account pressure. Only
+    // running instances have entry marks. Idle code belongs to the store.
+    const evictionOrder = ()=>{
+        readMarks();
+        const retired = rt.corkRetired;
+        return [...heldModules.values()].sort((a, b)=>
+            Number(a.keepUntil > retired) - Number(b.keepUntil > retired) || a.ran - b.ran);
+    };
+
     /**
      * A module's bytes taken from the host's bound (`charge`): where it has no
      * room, the modules gone longest without running are let go until it has.
@@ -287,14 +317,21 @@ export function createModules(state){
             return bytes;
         }
         counts.chargeRefused++;
-        readMarks();
-        const retired = rt.corkRetired;
-        const order = [...heldModules.values()].sort((a, b)=>
-            Number(a.keepUntil > retired) - Number(b.keepUntil > retired) || a.ran - b.ran);
-        for (const held of order)
+        trimBodyBuffers();
+        // A shared instance can be the last user of its code. Dropping
+        // the instance moves the module into the holder's idle list and
+        // only shrinking that list returns its charge. A module running
+        // in another runtime is still active and cannot be reclaimed.
+        const take = ()=>charge.take(bytes);
+        const shared = sharedModules?.paid ? sharedModules : null;
+        if (shared?.shrink(take))
+        {
+            return bytes;
+        }
+        for (const held of evictionOrder())
         {
             evict(held);
-            if (charge.take(bytes))
+            if (shared ? shared.shrink(take) : take())
             {
                 return bytes;
             }
@@ -316,11 +353,7 @@ export function createModules(state){
         {
             return;
         }
-        readMarks();
-        const retired = rt.corkRetired;
-        const order = [...heldModules.values()].sort((a, b)=>
-            Number(a.keepUntil > retired) - Number(b.keepUntil > retired) || a.ran - b.ran);
-        for (const held of order)
+        for (const held of evictionOrder())
         {
             if (heldBytes + bytes <= cap)
             {
@@ -410,10 +443,13 @@ export function createModules(state){
         const instantiateAt = clock();
         try
         {
-            const compiled = module instanceof WebAssembly.Module
+            // A compiled store hit was already selected and counted by the lookup.
+            const known = module instanceof WebAssembly.Module && compiledBytes.has(module);
+            const existing = shareAs === undefined || known ? undefined : sharedModule(shareAs);
+            const compiled = existing ?? (module instanceof WebAssembly.Module
                 ? module
-                : new WebAssembly.Module(/** @type {Uint8Array<ArrayBuffer>} */ (module));
-            if (shareAs !== undefined)
+                : new WebAssembly.Module(/** @type {Uint8Array<ArrayBuffer>} */ (module)));
+            if (shareAs !== undefined && !existing && !known)
             {
                 share(shareAs, compiled, bytes);
             }
@@ -427,10 +463,7 @@ export function createModules(state){
             });
             counts.modules++;
             instanceBytes.set(instance, bytes);
-            if (keptModules.has(compiled))
-            {
-                keptInstances.add(instance);
-            }
+            sources?.set(instance, compiled);
             placeModule(instance);
             return instance;
         }
@@ -474,11 +507,7 @@ export function createModules(state){
         if (keepsModulesFor !== null && module !== null)
         {
             compiledBytes.set(module, bytes);
-            if (sharedModules?.set(key, module, bytes, rt.nowMs())
-                && sharedModules.paid)
-            {
-                keptModules.add(module);
-            }
+            sharedModules?.set(key, module, bytes, rt.nowMs());
             // Kept alive where the store is kept too, for runtimes in other
             // threads: one compiling the same bytes is handed this code,
             // tiered up as it is, by the wasm engine's own cache.
@@ -497,10 +526,6 @@ export function createModules(state){
         }
         counts.sharedModules++;
         compiledBytes.set(one.module, one.bytes);
-        if (sharedModules?.paid)
-        {
-            keptModules.add(one.module);
-        }
         return one.module;
     };
     return {
@@ -520,6 +545,7 @@ export function createModules(state){
         EVICT_HOLD,
         joinHeld,
         leaveHeld,
+        releaseModules,
         evictCold,
         instantiate,
         batchInstances,

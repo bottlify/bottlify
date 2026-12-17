@@ -43,16 +43,21 @@ export class StoredBlocks {
      * The map as the store's record holds it. A record put before the map was
      * kept sorted is sorted here once; a record of a length no map has is none.
      *
-     * @param {Uint8Array} bytes
+     * @param {Uint8Array} bytes @param {boolean} [owned] the caller gives up these bytes
      */
-    static fromBytes(bytes){
+    static fromBytes(bytes, owned = false){
         if (bytes.length % (WORDS * 4) !== 0)
         {
             return StoredBlocks.empty();
         }
-        // A copy: the record's bytes need not be aligned, and they are its owner's.
-        const words = new Uint32Array(bytes.length / 4);
-        new Uint8Array(words.buffer).set(bytes);
+        const take = owned && bytes.byteOffset % 4 === 0;
+        const words = take ? new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.length / 4)
+            : new Uint32Array(bytes.length / 4);
+        if (!take)
+        {
+            // The table outlives the read. Keep its one aligned representation.
+            new Uint8Array(words.buffer).set(bytes);
+        }
         const blocks = new StoredBlocks(words);
         return blocks.sorted() ? blocks : blocks.sortedCopy();
     }

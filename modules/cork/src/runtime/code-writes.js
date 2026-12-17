@@ -16,7 +16,7 @@
  * `markWritten`) and the threads' stacks (`noteStack`) - all end here.
  */
 
-import { PageFlag } from './pages.js';
+import { GUEST_PAGE, PageFlag } from './pages.js';
 import { SharedSwitch } from './shared-code.js';
 
 /** @typedef {import('./state.js').RegionRecord} RegionRecord */
@@ -350,9 +350,9 @@ export function createCodeWrites(state){
                 invalidatePage(page);
                 continue;
             }
-            if (whole)
+            if (whole && codeShared === null)
             {
-                // The copy a later store into none of the regions is judged by.
+                // Only a single executor compares later stores with these bytes.
                 pageChanged(page, address, end);
             }
             if (met !== undefined && met.length > 0 && pageBytes.has(page))
@@ -381,20 +381,28 @@ export function createCodeWrites(state){
         }
     };
     /**
-     * `storedInto` for a store the host tells of, at its address in the window: the
-     * translator's code is the code block's (`codeBase`), and a store outside the
-     * block reaches none of it.
-     *
-     * @param {number} address @param {number} size @param {boolean} [own]
+     * Host addresses and journal entries are absolute. Intersect the range
+     * with this code block before converting either endpoint to page indices.
+     * @param {number} address @param {number} size
+     * @param {(offset: number, length: number, own: boolean) => void} apply
+     * @param {boolean} own
      */
-    const storeIntoBlock = (address, size, own = true)=>{
-        const offset = address - codeBase;
-        // A 4 GiB space's code is all of it; a larger space's block only its own.
-        if (layout.codeBase === undefined || (offset > -size && offset < 2 ** 32))
+    const inBlock = (address, size, apply, own)=>{
+        if (layout.space === undefined)
         {
-            storedInto(offset, size, own);
+            apply(address >>> 0, size, own);
+            return;
+        }
+        const offset = address - codeBase;
+        const start = Math.max(0, offset);
+        const end = Math.min(2 ** 32, offset + size);
+        if (start < end)
+        {
+            apply(start, end - start, own);
         }
     };
+    /** @param {number} address @param {number} size @param {boolean} [own] */
+    const storeIntoBlock = (address, size, own = true)=>inBlock(address, size, storedInto, own);
 
     /** @param {number} address */
     const translatable = address=>(codePages.get(address >>> 12)
@@ -457,15 +465,20 @@ export function createCodeWrites(state){
      * the host's write watch (`write-clock.js` in the cpu layer) answers both.
      *
      * @param {number} address @param {number} length
+     * @param {(page: number) => boolean} [tested]  all runtimes sharing the flags
      * @returns {number[]}
      */
-    const takeWrites = (address, length)=>{
+    const takeWrites = (address, length, tested)=>{
+        const checks = tested ?? watchable;
         /** @type {number[]} */
         const written = [];
-        const last = length > 0 ? (address + length - 1) >>> 12 : address >>> 12;
-        for (let page = address >>> 12; page <= last; page++)
+        const start = address < 0 ? address >>> 0 : address;
+        const limit = (layout.space ?? 2 ** 32) / GUEST_PAGE;
+        const last = Math.floor((start + Math.max(length, 1) - 1) / GUEST_PAGE);
+        for (let page = Math.floor(start / GUEST_PAGE); page <= last; page++)
         {
-            if (!watchable(page) || pages.takeWritten(page))
+            // An unaddressable tail cannot be armed. Always report it as changed.
+            if (page >= limit || !checks(page) || pages.takeWritten(page))
             {
                 written.push(page);
             }
@@ -501,8 +514,12 @@ export function createCodeWrites(state){
         {
             rt.framesMapped();
         }
+        else if ((raised & SharedSwitch.CLOSED_UNDER_FLAT) !== 0)
+        {
+            rt.flatPageClosed();
+        }
         return codeShared?.take((address, size)=>{
-            if (size === 0xffffffff)
+            if (size === -1 || size === 0xffffffff)
             {
                 for (const page of [...byPage.keys()])
                 {
@@ -510,26 +527,31 @@ export function createCodeWrites(state){
                 }
                 return;
             }
-            storedInto(address, size);
+            storeIntoBlock(address, size);
         }) ?? 0;
     };
     /**
-     * A thread's stack the host names, `[base, base + size)`: its pages are kept as a
-     * stack's (`watchable`), and code already on one ends the untested stores through
-     * esp (`stackCodeSeen`).
-     *
+     * Unchecked stack stores target the low 4 GiB, regardless of where
+     * the code runs. Only code in that same block can overlap them.
      * @param {number} base @param {number} size
      */
     const noteStack = (base, size)=>{
-        const first = base >>> 12;
-        const last = (base + Math.max(size, 1) - 1) >>> 12;
-        // The other executors are not told: they read it where every
-        // executor's stacks are kept.
+        const start = layout.space === undefined ? base >>> 0 : base;
+        const end = Math.min(start + Math.max(1, size), 2 ** 32);
+        if (start >= end)
+        {
+            return;
+        }
+        const first = Math.floor(start / GUEST_PAGE);
+        const last = Math.floor((end - 1) / GUEST_PAGE);
         codeShared?.noteStack(first, last);
         for (let page = first; page <= last; page++)
         {
-            stackPages.add(page);
-            if ((pages.get(page) & PageFlag.HAS_CODE) !== 0)
+            if (!codeShared)
+            {
+                stackPages.add(page);
+            }
+            if (codeBase === 0 && (codePages.get(page) & PageFlag.HAS_CODE) !== 0)
             {
                 stackCodeSeen();
             }

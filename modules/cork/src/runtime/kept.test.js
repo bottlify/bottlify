@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
 import { createReader, openKeeper, reserveFlags } from '@bottlify/cellar';
+import { cacheSpace } from '../../../core/src/layers/cache/module.js';
 import { formRegion } from '../region.js';
 import { relinkBatch } from './emit-built.js';
 import { entryOf, keptEmitCache, keptName, putAll, readEntry, readingSpace } from './kept.js';
@@ -383,6 +384,82 @@ test('a runtime\'s translation worker hands what it emitted to the run\'s cache,
     {
         await first.runtime.flush();
         await second.runtime.flush();
+        run.close();
+    }
+});
+
+test('the owner fills an entry in place, keeping identical entries and replacing changed ones',
+    async()=>{
+        const run = await cellarOf();
+        try
+        {
+            const owner = cacheSpace(run.reader, 'owner', { disk: 'never', idle: 'stay' });
+            let writes = 0;
+            const cache = keptEmitCache({
+                with: owner.with,
+                put: ()=>assert.fail('staged a complete entry for its owner'),
+                fill(name, length, write){
+                    writes++;
+                    return owner.fill(name, length, write);
+                },
+            });
+            const key = 'clé';
+            cache.keep(key, [2, -1.5], kept(9));
+            cache.keep(key, [2, -1.5], kept(9));
+            assert.equal(writes, 1);
+            const changed = kept(9);
+            changed.body[19] = 45;
+            cache.keep(key, [2, -1.5], changed);
+            assert.deepEqual(cache.take(key, [2, -1.5]), changed);
+            changed.hints[0] = 7;
+            cache.keep(key, [2, -1.5], changed);
+            assert.deepEqual(cache.take(key, [2, -1.5]), changed);
+            cache.keep(key, [2, -2.5], changed);
+            assert.equal(writes, 4);
+            assert.equal(cache.take(key, [2, -1.5]), undefined);
+            assert.deepEqual(cache.take(key, [2, -2.5]), changed);
+        }
+        finally
+        {
+            run.close();
+        }
+    });
+
+test('a refused reservation or handed body counts once and keeps nothing', ()=>{
+    const counts = { notStored: 0 };
+    const space = { with: ()=>undefined, fill: ()=>false, put: ()=>false };
+    const owner = keptEmitCache({ ...space, put: ()=>assert.fail('staged after refusal') }, counts);
+    owner.keep('a', [1], kept(1));
+    assert.equal(counts.notStored, 1);
+    assert.equal(owner.take('a', [1]), undefined);
+    const copy = keptEmitCache({ ...space, fill: undefined }, counts);
+    copy.keep('b', [1], kept(1));
+    assert.equal(counts.notStored, 2);
+    const received = readingSpace(space.with);
+    keptEmitCache(received).keep('x', [1], kept(2));
+    const batch = received.taken();
+    assert.equal(putAll(space, batch), 1);
+    assert.equal(putAll({ ...space, with: (name, read)=>read(batch[0].bytes) }, batch), 0);
+});
+
+test('a refused entry is visible while the emitted translation still runs', async()=>{
+    const run = await cellarOf();
+    const store = { space: { ...run.space, fill: ()=>false }, prefix: PREFIX,
+        join: ()=>run.join() };
+    const m = machine({ kept: store });
+    try
+    {
+        m.write(0x2000, piece(3, 50, 5).code);
+        m.runtime.noteHot(0x2000, 0, 2);
+        await translateUntil(m, ()=>m.runtime.entryOf(0x2000) >= 0);
+        const stats = /** @type {any} */ (m.runtime.diagnostics()).kept;
+        assert.ok(stats.notStored >= 1);
+        assert.equal(stats.inlineHits, 0);
+        assert.equal(m.runtime.run(m.runtime.entryOf(0x2000), 1000).kind, 'halt');
+    }
+    finally
+    {
+        await m.runtime.flush();
         run.close();
     }
 });

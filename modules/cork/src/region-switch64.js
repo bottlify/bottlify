@@ -219,6 +219,34 @@ export function switchTable64(read, block, blocks, most, baseOf){
 }
 
 /**
+ * A unique RIP-relative base across the region, or null if absent or ambiguous.
+ * @param {Block[]} blocks @param {number} base
+ */
+function uniqueBase(blocks, base){
+    /** @type {number | null} */
+    let value = null;
+    for (const block of blocks)
+    {
+        for (const one of block.instructions)
+        {
+            const dest = one.operands[0];
+            if (one.op !== 'lea' || dest?.kind !== 'reg' || dest.reg !== base
+                || dest.size !== 8 || !one.operands[1].rip)
+            {
+                continue;
+            }
+            const next = /** @type {number} */ (one.operands[1].disp);
+            if (value !== null && value !== next)
+            {
+                return null;
+            }
+            value = next;
+        }
+    }
+    return value;
+}
+
+/**
  * `jmp r` after `r = load32(b + i*4 + d) + b`, b a `lea b, [rip + x]` of the
  * block, or set before it: the doubleword tables, signed (`movsxd`) or not (`mov`).
  *
@@ -287,12 +315,7 @@ function relativeTable(block, blocks, dword, most, baseOf){
         // loop: the one lea of it among the region's blocks, else what the
         // register holds as the region is formed. Either is a guess the
         // dispatch checks, a case taken only where the jump goes to it.
-        const leas = new Set(blocks.flatMap(one=>one.instructions)
-            .filter(one=>one.op === 'lea' && one.operands[0]?.kind === 'reg'
-                && one.operands[0].reg === base && one.operands[0].size === 8
-                && one.operands[1].rip)
-            .map(one=>/** @type {number} */ (one.operands[1].disp)));
-        baseValue = leas.size === 1 ? [...leas][0] : baseOf?.(base) ?? null;
+        baseValue = uniqueBase(blocks, base) ?? baseOf?.(base) ?? null;
     }
     if (baseValue === null || baseValue < 0 || baseValue >= 2 ** 32)
     {

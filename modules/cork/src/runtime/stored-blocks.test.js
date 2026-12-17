@@ -124,3 +124,14 @@ test('blocks sorted from a map are laid out once, not copied again to their leng
         assert.equal(blocks.get(block), owner);
     }
 });
+
+test('an aligned owned record is the block table, a loan or unaligned record is not', ()=>{
+    const record = StoredBlocks.fromMap(new Map([[keyOf(1, 0), keyOf(2, 0)]])).bytes();
+    assert.equal(StoredBlocks.fromBytes(record, true).words.buffer, record.buffer);
+    assert.notEqual(StoredBlocks.fromBytes(record).words.buffer, record.buffer);
+    const offset = new Uint8Array(record.length + 1);
+    offset.set(record, 1);
+    const blocks = StoredBlocks.fromBytes(offset.subarray(1), true);
+    assert.notEqual(blocks.words.buffer, offset.buffer);
+    assert.equal(blocks.get(keyOf(1, 0)), keyOf(2, 0));
+});

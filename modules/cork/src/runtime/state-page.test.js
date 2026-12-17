@@ -15,6 +15,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { wordsBytes } from '@bottlify/cellar';
 import { STATE_BLOCK_SIZE, WRAP_WORD, ownLayout } from './layout.js';
 import { CallStack } from '../emit/region.js';
 import { NanRecord } from '../emit/x87.js';
@@ -29,8 +30,8 @@ test('the state page\'s occupants lie apart, the wrap word past the deepest call
     const occupants = [
         ['state block', 0, STATE_BLOCK_SIZE],
         ['NaN record', /** @type {number} */ (layout.nanFirst) - state, NanRecord.SIZE],
-        ['interrupt word', /** @type {number} */ (layout.interrupt) - state, 4],
-        ['processor word', /** @type {number} */ (layout.apic) - state, 4],
+        ['executor controls and waits', /** @type {number} */ (layout.interrupt) - state,
+            wordsBytes({ count: 3 })],
         ['call stack', CallStack.DEPTH, CallStack.STACK + CallStack.LIMIT * 4 - CallStack.DEPTH],
         ['wrap word', WRAP_WORD, 4],
     ];
@@ -44,4 +45,16 @@ test('the state page\'s occupants lie apart, the wrap word past the deepest call
     const [last, at, size] = occupants[occupants.length - 1];
     assert.ok(at + size <= WASM_INTERPRETER_STATICS_AT,
         `${last} runs into the wasm interpreter's statics`);
+});
+
+test('both state layouts leave the Cellar wait count clear of the call stack', ()=>{
+    for (const bits of /** @type {const} */ ([32, 64]))
+    {
+        const layout = ownLayout({ bits, processors: 2, ramSize: 1 << 20 });
+        const at = layout.regs + 2048;
+        assert.equal(layout.interrupt, at);
+        assert.equal(layout.apic, at + 4);
+        assert.equal(layout.lockWord, at + 8);
+        assert.ok(at + wordsBytes({ count: 3 }) <= layout.regs + CallStack.DEPTH);
+    }
 });

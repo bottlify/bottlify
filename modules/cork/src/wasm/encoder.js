@@ -197,6 +197,20 @@ const SPARE = new Map();
  */
 const SPARE_LEAST = 128;
 const SPARE_KEPT = 4;
+// Four per power of two through 128 KiB keep less than 1 MiB per JS thread.
+// A large batch must not set the idle footprint for the rest of the run.
+const SPARE_LARGEST = 128 * 1024;
+
+/** Drop only idle buffers, returning the bytes released by this thread. */
+export function trimBodyBuffers(){
+    let bytes = 0;
+    for (const [size, buffers] of SPARE)
+    {
+        bytes += size * buffers.length;
+    }
+    SPARE.clear();
+    return bytes;
+}
 
 /**
  * A buffer of at least `size` bytes: a spare one where one of its size is kept, a power of
@@ -216,7 +230,7 @@ function bufferOf(size){
 /** A buffer no body writes any more, kept for `bufferOf`. @param {Uint8Array} buffer */
 function spare(buffer){
     const size = buffer.length;
-    if (size < SPARE_LEAST || (size & size - 1) !== 0)
+    if (size < SPARE_LEAST || size > SPARE_LARGEST || (size & size - 1) !== 0)
     {
         return;
     }

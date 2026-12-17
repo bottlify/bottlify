@@ -78,15 +78,61 @@ function inWorker(stackSizeMb){
     return new Promise((resolve, reject)=>{
         const worker = new Worker(new URL(import.meta.url), { workerData: { stackTest: true },
             resourceLimits: { stackSizeMb } });
-        worker.once('message', resolve);
+        // A worker can exit during Node bootstrap before it can post a result.
+        let replied = false;
+        worker.once('message', answer=>{
+            replied = true;
+            resolve(answer);
+        });
         worker.once('error', reject);
+        worker.once('exit', code=>{
+            if (!replied)
+            {
+                reject(new Error(`stack probe worker (${stackSizeMb} MiB) exited with code ${code}`
+                    + ' before reporting its measurement'));
+            }
+        });
     });
+}
+
+// Some Node builds exhaust 256 KiB during startup, before user JS runs.
+// Only calibrate the runtime bootstrap. Never retry a failed guest or probe.
+async function smallStack(){
+    for (const stackSizeMb of [0.25, 0.3125, 0.375, 0.5])
+    {
+        const ready = await new Promise((resolve, reject)=>{
+            const worker = new Worker("require('node:worker_threads').parentPort.postMessage(true)",
+                { eval: true, resourceLimits: { stackSizeMb } });
+            let started = false;
+            worker.once('message', ()=>{ started = true; });
+            worker.once('error', reject);
+            worker.once('exit', code=>{
+                if (code === 0 && started)
+                {
+                    resolve(true);
+                }
+                else if (code === 7 && !started)
+                {
+                    resolve(false);
+                }
+                else
+                {
+                    reject(new Error(`Node bootstrap exited with code ${code}`));
+                }
+            });
+        });
+        if (ready)
+        {
+            return stackSizeMb;
+        }
+    }
+    throw new Error('Node cannot start a worker with a small stack');
 }
 
 const only = isMainThread ? test : ()=>{};
 
 only('the probe counts fewer frames on a smaller native stack, and the depth follows', async()=>{
-    const small = /** @type {any} */ (await inWorker(0.25));
+    const small = /** @type {any} */ (await inWorker(await smallStack()));
     const large = /** @type {any} */ (await inWorker(4));
     assert.ok(small.ok, small.error);
     assert.ok(large.ok, large.error);
@@ -99,7 +145,7 @@ only('the probe counts fewer frames on a smaller native stack, and the depth fol
 
 only('a guest recursing 100000 deep runs to its end on a small native stack', async()=>{
     // The default depth, 256, overflowed this stack as it did Safari's worker.
-    const small = /** @type {any} */ (await inWorker(0.25));
+    const small = /** @type {any} */ (await inWorker(await smallStack()));
     assert.ok(small.ok, small.error);
     assert.equal(small.ecx, 0, 'every level ran');
 });

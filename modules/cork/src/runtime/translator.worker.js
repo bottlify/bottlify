@@ -21,25 +21,21 @@
  * which differ only in how the scope receives and sends messages.
  */
 
-import { createReader, openDoorbell } from '@bottlify/cellar';
+import { createReader, openDoorbell, openWords } from '@bottlify/cellar';
 import { moduleDigest, packRegion } from './cache.js';
 import { emitBatch, relinkBatch } from './emit-built.js';
 import { keptEmitCache, readingSpace } from './kept.js';
 
 /**
- * Where this worker adds the time it works, in tenths of a millisecond (a
- * word holds 59 hours of them), and next to it the
- * regions it emits and when the batch it is on began, when a pool lends it:
- * the pool's driver reads from these how busy each of its workers was, and how
- * much they got through. The batch under way counts as it goes: a batch of
- * hundreds of regions outlasts the driver's window, and counted only once done
- * it showed a worker idle for a window and then busy for two.
- * @type {{ cells: Int32Array, at: number, epoch: number } | null}
+ * The pool reads tenths of a millisecond worked, regions emitted and the
+ * current batch's start. Count work in progress when a batch outlasts the
+ * sampling window.
+ * @typedef {ReturnType<typeof openWords>} Loan
+ * @typedef {{ memory: WebAssembly.Memory | SharedArrayBuffer, at: number, count: number }} Place
  */
-let busyCell = null;
-/** Milliseconds since the pool's epoch, on the clock every thread shares. */
-const sinceEpoch = (/** @type {number} */ epoch)=>
-    Math.max(1, Math.round(performance.timeOrigin + performance.now() - epoch));
+const WORKED = 0, REGIONS = 1, BEGAN = 2, STATE = 3;
+const SERVING = 1, FORGET = 0, RETURNED = -1;
+
 
 /**
  * A batch's module compiled on this worker, or the engine's reason it was not:
@@ -84,8 +80,9 @@ export function transferOf(batch, handed){
  * at its next yield.
  *
  * @param {(message: any, transfer: any[]) => void} send
+ * @param {Loan | null} [loan]
  */
-function connection(send){
+function connection(send, loan = null){
     /** @type {import('./emit-built.js').EmitCache | undefined} */
     let cache;
     /**
@@ -150,9 +147,10 @@ function connection(send){
         // The whole of what the batch held this worker for, forming a relink and
         // compiling included: how busy the worker is, which its parts do not say.
         const started = performance.now();
-        if (busyCell !== null)
+        if (loan)
         {
-            Atomics.store(busyCell.cells, busyCell.at + 2, sinceEpoch(busyCell.epoch));
+            // The low word of the shared clock, with zero reserved for idle.
+            loan.store(BEGAN, (Math.floor(performance.timeOrigin + started) | 0) || 1);
         }
         // A word before each region: the runtime gives up a batch only when its
         // worker has said nothing for long, and knows the region it stopped at.
@@ -185,11 +183,11 @@ function connection(send){
             // and encoding are `emitMs` and `encodeMs`).
             const compileMs = packAt - compileAt;
             const packMs = started + busyMs - packAt;
-            if (busyCell !== null)
+            if (loan)
             {
-                Atomics.add(busyCell.cells, busyCell.at, Math.round(busyMs * 10));
-                Atomics.add(busyCell.cells, busyCell.at + 1, batch.results.length);
-                Atomics.store(busyCell.cells, busyCell.at + 2, 0);
+                loan.add(WORKED, Math.round(busyMs * 10));
+                loan.add(REGIONS, batch.results.length);
+                loan.store(BEGAN, 0);
             }
             // The functions this batch emitted, for the runtime's thread to keep.
             const handed = kept?.space.taken() ?? [];
@@ -199,11 +197,10 @@ function connection(send){
                 ...handed.length > 0 ? { kept: handed } : {} }, transferOf(batch, handed));
         }
         catch (e){
-            if (busyCell !== null)
+            if (loan)
             {
-                Atomics.add(busyCell.cells, busyCell.at,
-                    Math.round((performance.now() - started) * 10));
-                Atomics.store(busyCell.cells, busyCell.at + 2, 0);
+                loan.add(WORKED, Math.round((performance.now() - started) * 10));
+                loan.store(BEGAN, 0);
             }
             const message = e instanceof Error ? e.message : String(e);
             send({ id, batch: null, message: message.slice(0, 160) }, []);
@@ -213,61 +210,50 @@ function connection(send){
 }
 
 /**
- * What reaches the worker's own scope: a runtime's messages, when the runtime
- * opened it; when a pool did, the pool's -- where to count the time worked
- * (`busy`), and a port of a process to serve (`serve`) until its runtime says
- * it is done with it (`done`, over the port).
+ * The pool transfers only a native port and the place of its Cellar words.
+ * The run revokes a dead process's loan there even if the transfer is still
+ * on its way. A normal recall leaves the last batch to finish first.
  *
- * @param {(message: any, transfer: any[]) => void} send
+ * @param {MessagePort} port @param {Place} place
  */
+async function receivePort(port, place){
+    const loan = openWords(place);
+    const serve = connection((message, transfer)=>port.postMessage(message, transfer), loan);
+    let closed = false;
+    port.onmessage = event=>{
+        if (closed || loan.load(STATE) !== SERVING)
+        {
+            return;
+        }
+        if (event.data?.done === true)
+        {
+            loan.store(STATE, FORGET);
+            loan.wake(STATE);
+            return;
+        }
+        serve(event.data);
+    };
+    try
+    {
+        await loan.waitAsync(STATE, SERVING);
+    }
+    finally
+    {
+        // A queued callback must never touch a place after the run reuses it.
+        closed = true;
+        port.onmessage = null;
+        port.close();
+        loan.store(STATE, RETURNED);
+    }
+}
+
+/** @param {(message: any, transfer: any[]) => void} send */
 function scopeHandler(send){
     const own = connection(send);
-    /** The ports served for a pool, each until its runtime is done with it. @type {Set<MessagePort>} */
-    const served = new Set();
     return (/** @type {any} */ data)=>{
-        // The pool's word that the process it served is gone, whose runtime
-        // never said it was done: what was served it goes.
-        if (data?.forget === true)
+        if (data?.type === 'translator-port')
         {
-            for (const port of served)
-            {
-                port.close();
-            }
-            served.clear();
-            return;
-        }
-        if (data?.busy !== undefined)
-        {
-            busyCell = { cells: new Int32Array(data.busy.buffer), at: data.busy.index,
-                epoch: data.busy.epoch };
-            return;
-        }
-        if (data?.serve !== undefined)
-        {
-            /** @type {MessagePort} */
-            const port = data.serve;
-            const serve = connection((message, transfer)=>port.postMessage(message, transfer));
-            /** @param {any} message */
-            const onMessage = message=>{
-                if (message?.done === true)
-                {
-                    served.delete(port);
-                    port.close();
-                    return;
-                }
-                serve(message);
-            };
-            served.add(port);
-            if (typeof port.addEventListener === 'function' && !('on' in port))
-            {
-                port.onmessage = event=>onMessage(event.data);
-            }
-            else
-            {
-                /** @type {any} */ (port).on('message', onMessage);
-            }
-            port.start?.();
-            return;
+            return receivePort(data.port, data.place);
         }
         own(data);
     };

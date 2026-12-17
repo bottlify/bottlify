@@ -25,3 +25,15 @@ test('spans flat as pairs read back as they were, and hold what their blocks hol
     }
     assert.equal(spansHold(flatSpans([]), 0x1000), false);
 });
+
+test('the exclusive end of the last block fits alongside a zero-length block at zero', ()=>{
+    const end = 2 ** 32;
+    const spans = flatSpans([[0, 0], [1, 2], [end - 2, end]]);
+    assert.equal(spansHold(spans, 0), false);
+    assert.equal(spansHold(spans, end - 3), false);
+    assert.equal(spansHold(spans, end - 2, true), true);
+    assert.equal(spansHold(spans, end - 1), true);
+    assert.equal(spansHold(spans, end - 1, true), false);
+    assert.equal(spansHold(spans, end), false);
+    assert.deepEqual([...spanPairs(spans)], [[0, 0], [1, 2], [end - 2, end]]);
+});

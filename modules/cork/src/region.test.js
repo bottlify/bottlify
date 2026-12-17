@@ -653,3 +653,21 @@ test('a region formed beside others is the one formed alone, what it read and as
     }
     assert.ok(regions > 100 && shared > 50, `${regions} regions, ${shared} leaf tests shared`);
 });
+
+test('a 32-bit region never loses its last page to a wrapped instruction pointer', ()=>{
+    const end = 2 ** 32;
+    const final = formRegion(()=>0x90, end - 2);
+    assert.deepEqual([...final.pages], [0xfffff]);
+    assert.equal(final.blocks[0].end, end);
+    assert.equal(final.blocks[0].exit.next, 0);
+    assert.equal(final.blocks[0].exit.kind, 'cut');
+
+    const bytes = [0x90, 0xb8, 1, 0, 0, 0, 0xc3];
+    for (let distance = 2; distance <= bytes.length; distance++)
+    {
+        const at = end - distance;
+        const region = formRegion(address=>bytes[(address - at) >>> 0] ?? 0xcc, at);
+        assert.equal(region.blocks[0].end, distance < 6 ? at + 1 : end);
+        assert.deepEqual([...region.pages], [0xfffff]);
+    }
+});

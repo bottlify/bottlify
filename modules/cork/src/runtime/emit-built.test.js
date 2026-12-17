@@ -8,9 +8,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { formRegion } from '../region.js';
-import { emitBatch, relinkBatch } from './emit-built.js';
+import { emitBatch, relinkBatch, relinkPages } from './emit-built.js';
 import { keptEmitCache } from './kept.js';
-import { ownLayout, placedLayout, sharedLayout } from './layout.js';
+import { frameTableOf, nullFrameOf, ownLayout, pageFlagsAt, pagesFor, placedLayout,
+    sharedLayout, tablesSize } from './layout.js';
+import { PageFlag } from './pages.js';
+import { mapFrame, markFrameClosed } from '@bottlify/cellar';
 import { RANGE_IMPORT } from '../wasm/encoder.js';
 
 const FEATURES = { simd: true, tailCalls: true, defaultNaNNegative: false };
@@ -283,8 +286,9 @@ test('a relink formed where the pages lie in the guest\'s memory makes the modul
             /** @type {[number, Uint8Array]} */ ([page, page < last ? bytes : new Uint8Array(4096)]));
         const copied = relinkBatch({ ...relink, pages: copies }, layout, FEATURES, OPTIONS);
         const { pages, ...rest } = relink;
-        const inPlace = relinkBatch({ ...rest, ram: { buffer: memory.buffer, at,
-            pages: pages.map(([page])=>page) } }, layout, FEATURES, OPTIONS);
+        const ram = relinkPages(memory.buffer, { ...layout, ramBase: at },
+            pages.map(([page])=>page));
+        const inPlace = relinkBatch({ ...rest, ram }, layout, FEATURES, OPTIONS);
         assert.ok(inPlace.results.length > 0);
         assert.deepEqual(inPlace.results.map(result=>result.ok),
             copied.results.map(result=>result.ok), name);
@@ -343,4 +347,67 @@ test('a function kept is read from the module being built, not copied for the ca
     {
         assert.ok(body.buffer.byteLength > body.length, 'a view of the builder\'s buffer');
     }
+});
+
+test('a relink reads mapped code through the live tables even for a placed emission layout', ()=>{
+    const live = ownLayout({ ramSize: 4 << 20, ramBase: 0, stateAt: 4 << 20,
+        hashSlots: 1 << 16 });
+    const memory = new WebAssembly.Memory({ initial: pagesFor(live, tablesSize(live)) });
+    const table = frameTableOf(memory, live);
+    const empty = nullFrameOf(live);
+    mapFrame(table, empty, 3, 0x50000);
+    const bytes = new Uint8Array(memory.buffer);
+    const entry = 0x31000;
+    const page = entry >>> 12;
+    const frame = 0x51000;
+    bytes[entry] = 0xc3;
+    bytes[frame] = 0xf4;
+    const region = formRegion(address=>bytes[frame + address - entry], entry,
+        { ...FORM, translatable: address=>address >>> 12 === page });
+    const request = { jobs: [{ entry, entryTop: 0, hash: region.hash }], form: FORM };
+    const ram = relinkPages(memory.buffer, live, [page]);
+    for (const emit of [live, placedLayout(live), placedLayout(sharedLayout(live))])
+    {
+        const direct = relinkBatch({ ...request, ram }, emit, FEATURES);
+        const copied = relinkBatch({ ...request, pages: [[page,
+            bytes.subarray(frame, frame + 4096)]] }, emit, FEATURES);
+        assert.equal(direct.results[0].ok, true);
+        assert.deepEqual(direct.module, copied.module);
+    }
+    bytes[pageFlagsAt(live) + page] = PageFlag.INACCESSIBLE;
+    markFrameClosed(table, empty, 3, true);
+    const closed = relinkBatch({ ...request, ram }, placedLayout(live), FEATURES);
+    assert.equal(closed.results[0].ok, false);
+});
+
+test('a cache hit reaches the builder during the loan, with no detached body copy', ()=>{
+    const relink = relinkOf('load-x87', 4);
+    /** @type {Map<string, Uint8Array>} */
+    const storage = new Map();
+    const cache = keptEmitCache({
+        with(name, read){
+            const bytes = storage.get(name);
+            if (!bytes)
+            {
+                return undefined;
+            }
+            bytes.slice = ()=>assert.fail('copied the cached function');
+            try
+            {
+                return read(bytes);
+            }
+            finally
+            {
+                bytes.fill(0);
+            }
+        },
+        put: (name, bytes)=>Boolean(storage.set(name, bytes)),
+    });
+    const first = relinkBatch(relink, layout, FEATURES, OPTIONS, cache);
+    assert.ok(storage.size > 0);
+    const next = relinkBatch(relink, layout, FEATURES, OPTIONS, cache);
+    assert.equal(cache.hits, relink.jobs.length);
+    assert.deepEqual(next.results, first.results);
+    assert.deepEqual(next.module, first.module);
+    assert.ok([...storage.values()].every(bytes=>bytes.every(byte=>byte === 0)));
 });

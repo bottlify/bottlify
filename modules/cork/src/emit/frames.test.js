@@ -12,7 +12,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMachine } from '../machine.js';
-import { Tables, mmuAt, nullFrameOf, tablesSize } from '../runtime/layout.js';
+import { ModuleBuilder } from '../wasm/encoder.js';
+import { features } from '../wasm/features.js';
+import { formRegion } from '../region.js';
+import { MODE_64 } from '../decode/decoder.js';
+import { emitRegion, prepareModule } from './region.js';
+import { Tables, mmuAt, nullFrameOf, ownLayout, tablesSize } from '../runtime/layout.js';
 import { FRAME_CHECK, FRAME_SEAM, mapFrame } from '@bottlify/cellar';
 
 const CODE = 0x401000;
@@ -178,3 +183,54 @@ test('a fresh table maps the RAM to itself, each frame past it to the null frame
         m.dispose();
     }
 });
+
+// A loop with a conditional call reaches the join both from its own
+// entry and from the call's checked return. Neither needs another check.
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`a single origin reaching a join at two stack depths still needs a proof (${bits})`, ()=>{
+        // test cl, 1; jz join; push ebx; join: mov eax, [esp]; pop edx; ret
+        const pc = 0x10000;
+        const code = [0xf6, 0xc1, 0x01, 0x74, 0x01, 0x53, 0x8b, 0x04, 0x24, 0x5a, 0xc3];
+        const region = formRegion(a=>code[a - pc] ?? 0xf4, pc,
+            bits === 64 ? { mode: MODE_64 } : {});
+        const layout = ownLayout({ ramSize: 16 << 20, bits });
+        const context = prepareModule(new ModuleBuilder(), layout, features(), {},
+            { hash: true, callReturn: true });
+        assert.equal(emitRegion(context, region, {}).stackProofs, 1);
+    });
+
+    for (const [convention, cleanup] of /** @type {const} */ ([['cdecl', [0x83, 0xc4]],
+        ['stdcall', null]]))
+    {
+        test(`a join after a ${convention} call is no proof of esp's window (${bits})`, ()=>{
+            const word = bits / 8;
+            const rex = bits === 64 ? [0x48] : [];
+            const pc = 0x10000;
+            const callee = 0x20000;
+            // push ebp; mov ebp, esp; sub esp, 16; mov [esp+4], eax
+            const code = [0x55, ...rex, 0x89, 0xe5, ...rex, 0x83, 0xec, 0x10,
+                ...rex, 0x89, 0x44, 0x24, 0x04];
+            const loop = code.length;
+            // loop: test cl, 1; jz skip; push ebx; call callee; [add esp, word]
+            const call = [0x53, 0xe8, 0, 0, 0, 0, ...cleanup === null ? []
+                : [...rex, ...cleanup, word]];
+            code.push(0xf6, 0xc1, 0x01, 0x74, call.length);
+            const at = code.length + 1;
+            call.splice(2, 4, ...le(callee - (pc + at + 5)));
+            code.push(...call);
+            // skip: mov eax, [esp+8]; dec ecx; jnz loop; mov esp, ebp; pop ebp; ret
+            code.push(...rex, 0x8b, 0x44, 0x24, 0x08, ...rex, 0xff, 0xc9, 0x75, 0);
+            code[code.length - 1] = (loop - code.length) & 0xff;
+            code.push(...rex, 0x89, 0xec, 0x5d, 0xc3);
+            const region = formRegion(a=>code[a - pc] ?? 0xf4, pc,
+                bits === 64 ? { mode: MODE_64 } : {});
+            const layout = ownLayout({ ramSize: 16 << 20, bits });
+            const context = prepareModule(new ModuleBuilder(), layout, features(), {},
+                { hash: true, callReturn: true });
+            const unit = emitRegion(context, region, {});
+            assert.ok(region.blocks.some(block=>block.start === pc + loop), 'the loop is formed');
+            assert.equal(unit.stackProofs, 0);
+        });
+    }
+}

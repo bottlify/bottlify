@@ -7,7 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Body, EMPTY, ModuleBuilder, RANGE_IMPORT, ValType, leb128s32, leb128s64,
-    leb128u } from './encoder.js';
+    leb128u, trimBodyBuffers } from './encoder.js';
 import { ifRoom } from '../testing/memory64.js';
 import { features, memory64 } from './features.js';
 
@@ -707,3 +707,29 @@ test('in a memory64 a bulk copy and fill take places and a widened length', ifRo
     /** @type {any} */ (instantiate(m, { env: { memory } })).f(BigInt(to), BigInt(from));
     assert.deepEqual([...bytes.subarray(to, to + 6)], [1, 2, 3, 4, 9, 9]);
 }));
+
+test('idle body buffers have a byte ceiling across all sizes and never include a live body',
+    ()=>{
+        trimBodyBuffers();
+        const active = new Body(4096);
+        active.byte(7);
+        // Five at once to exercise both the per-size count and the largest class.
+        for (let size = 128; size <= 1 << 20; size *= 2)
+        {
+            const bodies = Array.from({ length: 5 }, ()=>new Body(size));
+            for (const body of bodies)
+            {
+                body.release();
+            }
+        }
+        assert.equal(trimBodyBuffers(), 4 * (2 * 128 * 1024 - 128));
+        assert.equal(trimBodyBuffers(), 0);
+        assert.deepEqual([...active.toBytes()], [7, 0x0b]);
+        active.release();
+        const reused = new Body(4096);
+        assert.equal(trimBodyBuffers(), 0, 'a borrowed buffer is no longer idle');
+        reused.release();
+        assert.equal(trimBodyBuffers(), 4096);
+        new Body(1024 * 1024).release();
+        assert.equal(trimBodyBuffers(), 0, 'a large batch leaves no spare');
+    });

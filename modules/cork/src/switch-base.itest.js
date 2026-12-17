@@ -17,6 +17,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MODE_64 } from './decode/decoder.js';
 import { formRegion, formedWith } from './region.js';
+import { relinkBatch, relinkJob } from './runtime/emit-built.js';
+import { ownLayout } from './runtime/layout.js';
 import { createCorkHost } from '../../core/src/layers/cpu/internal/cork-host.js';
 import { testAccount } from '../../core/src/layers/cpu/testing.fixture.js';
 import * as engine from './index.js';
@@ -85,3 +87,19 @@ test('a loop dispatching through such a switch runs as one region, not a transfe
         assert.ok(transfers >= 0 && transfers < TURNS / 10,
             `${transfers} transfers between regions over ${TURNS} turns`);
     });
+
+test('a running switch retains its table base in the job sent to the relinker', ()=>{
+    const region = formRegion(read, LOOP, { mode: MODE_64, baseOf: r=>(r === 13 ? TABLE : null) });
+    const first = relinkJob(region, { entryTop: 0 }, {});
+    const record = { ...region, entryTop: 0 };
+    const again = relinkJob(record, record, {});
+    assert.deepEqual(again, first);
+    assert.deepEqual(again.bases, [[13, TABLE]]);
+    const page = new Uint8Array(4096);
+    page.set(CODE);
+    const layout = ownLayout({ ramSize: 16 << 20, bits: 64 });
+    const form = { mode: MODE_64, maxBlocks: 128, maxBytes: 8192 };
+    const batch = relinkBatch({ jobs: [again], form, pages: [[BASE >>> 12, page]] },
+        layout, { simd: true, tailCalls: true });
+    assert.equal(batch.results[0].ok, true);
+});

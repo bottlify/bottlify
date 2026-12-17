@@ -19,7 +19,7 @@
  * page's going away ends leaves it all the same.
  */
 
-import { formRegion, formedWith } from '../region.js';
+import { formRegion, formationOf, formedWith } from '../region.js';
 import { ownSpan, stopsOf, unrunStops } from './translated-once.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { cacheKey, moduleKey, packRegion, unpackRegion } from './cache.js';
@@ -184,9 +184,7 @@ export function createStore(state){
      */
     const shapeOf = one=>({ hash: one.region.hash,
         ...((precisionAt.get(one.region.entry)?.misses ?? 0) > 0 ? { moved: true } : {}),
-        ...(one.targets === undefined ? {} : { targets: one.targets }),
-        ...(one.region.stops === undefined ? {} : { stops: one.region.stops }),
-        ...(one.region.bases === undefined ? {} : { bases: one.region.bases }),
+        ...formationOf(one.region, one.targets),
         ...(one.wide === true ? { wide: true } : {}),
         ...(one.narrow === true ? { narrow: true } : {}),
         ...(one.floats === true ? { floats: true } : {}),
@@ -327,7 +325,7 @@ export function createStore(state){
         }
         // Refused as its record stands for it: the region is formed, and translated
         // as one formed in the first place.
-        const region = formAt(stood.entry, { targets: one.targets, stops: stood.stops });
+        const region = formAt(stood.entry, formationOf(stood, one.targets));
         if (one.formedRegion === stood)
         {
             one.formedRegion = region;
@@ -491,20 +489,37 @@ export function createStore(state){
      */
     const storeHere = ()=>(leaveOut.size > 0 || profiling
         ? null : (settings.store ?? null));
+    /** @type {ReturnType<typeof setInterval> | null} */
+    let sending = null;
     /** The read of `storedBlocks`, which a flush waits for before it writes them back. */
     const blocksRead = (async()=>{
         const store = storeHere();
         try
         {
-            const bytes = store === null || typeof store.get !== 'function' ? null
-                : await store.get(blocksKey());
-            storedBlocks = bytes === null ? StoredBlocks.empty() : StoredBlocks.fromBytes(bytes);
+            let length = 0;
+            /** @param {Uint8Array} bytes @param {boolean} lent */
+            const table = (bytes, lent)=>{
+                length = bytes.length;
+                return StoredBlocks.fromBytes(bytes, !lent);
+            };
+            const reading = store?.readCurrent?.(blocksKey(), table);
+            const current = reading instanceof Promise ? await reading : reading;
+            if (current === undefined)
+            {
+                const bytes = typeof store?.get === 'function'
+                    ? await store.get(blocksKey()) : null;
+                storedBlocks = bytes === null ? StoredBlocks.empty() : table(bytes, false);
+            }
+            else
+            {
+                storedBlocks = current ?? StoredBlocks.empty();
+            }
             // The map grows by appends, a block met again in another run appended again:
             // past half of it such repeats, it is put whole once more, as it reads. An append
             // another process makes between this read and the put is lost - a block left for
             // the run that forms it again.
-            if (bytes !== null && typeof store.append === 'function'
-                && storedBlocks.size * 2 * StoredBlocks.BYTES < bytes.length)
+            if (storedBlocks && length && typeof store.append === 'function'
+                && storedBlocks.size * 2 * StoredBlocks.BYTES < length)
             {
                 store.put(blocksKey(), storedBlocks.bytes().slice()).catch(()=>{});
             }
@@ -560,8 +575,6 @@ export function createStore(state){
         }
         return store.append(blocksKey(), StoredBlocks.fromMap(ours).bytes()).then(marked, ()=>{});
     };
-    /** @type {ReturnType<typeof setInterval> | null} */
-    let sending = null;
     /**
      * `sendBlocks` every `BLOCKS_EVERY_MS`, where the store appends.
      * ponytail: walks every published region each time (a WeakSet check apiece); a list of
@@ -840,21 +853,70 @@ export function createStore(state){
             ? answer.then(got=>takeModule(moduleIn(got), wanted))
             : answer === undefined ? undefined : takeModule(moduleIn(answer), wanted);
     };
-    /**
-     * A record of the store's as `step` read it, once a key.
-     *
-     * @param {Forming} step @param {string} key @param {Uint8Array} bytes
-     */
-    const unpackedOf = (step, key, bytes)=>{
-        const unpacked = step.unpacked ??= new Map();
-        let cached = unpacked.get(key);
-        if (cached === undefined)
+    // Current region records name their modules by key. Decode them inside
+    // the Cellar read. An older record with inline wasm needs an owned read
+    // if its bytes are lent, since publication may wait for another turn.
+    const inline = Symbol('inline wasm');
+    /** @param {Uint8Array} bytes @param {boolean} lent */
+    const candidate = (bytes, lent)=>{
+        const cached = unpackRegion(bytes, cacheVersion);
+        if (cached)
         {
-            cached = unpackRegion(bytes, cacheVersion);
-            unpacked.set(key, cached);
+            if (cached.module.length && cached.moduleKey === undefined)
+            {
+                return lent ? inline : cached;
+            }
+            cached.module = LEFT;
         }
         return cached;
     };
+    /** @param {import('./state.js').Candidate} answer */
+    const decoded = answer=>{
+        if (!(answer instanceof Uint8Array))
+        {
+            return answer;
+        }
+        const cached = unpackRegion(answer, cacheVersion);
+        if (cached && !cached.module.length)
+        {
+            cached.module = LEFT;
+        }
+        return cached;
+    };
+    /**
+     * @param {Map<string, import('./state.js').Candidate>} known
+     * @param {any} store @param {string} key
+     * @param {(name: string) => Uint8Array | null | undefined} [take]
+     */
+    const recordNow = (known, store, key, take)=>{
+        const prior = known.get(key);
+        if (prior !== undefined && !(prior instanceof Uint8Array))
+        {
+            return prior;
+        }
+        let answer = prior ?? store.readCurrent?.(key, candidate);
+        if (answer === undefined || answer === inline)
+        {
+            answer = take ? take(key) : store.getNow(key);
+        }
+        if (answer === undefined || answer === null)
+        {
+            return answer;
+        }
+        const cached = decoded(answer);
+        known.set(key, cached);
+        return cached;
+    };
+    /** @param {any} store @param {string} key */
+    const fetchCandidate = (store, key)=>{
+        if (!store.readCurrent)
+        {
+            return store.get(key);
+        }
+        return Promise.resolve(store.readCurrent(key, candidate)).then(current=>
+            current === undefined || current === inline ? store.get(key) : current);
+    };
+
     /** A candidate's store key at the top it is entered at, or at any top.
      * @param {number} eip @param {number} entryTop @param {boolean} anyTop */
     const candidateKey = (eip, entryTop, anyTop)=>regionKey({ region: { entry: eip }, entryTop,
@@ -904,7 +966,8 @@ export function createStore(state){
         }
         step.asking = true;
         counts.askedBefore++;
-        Promise.all(keys.map(key=>Promise.resolve().then(()=>store.get(key)).catch(()=>null)))
+        Promise.all(keys.map(key=>Promise.resolve().then(()=>fetchCandidate(store, key))
+            .catch(()=>null)))
             .then(answers=>{
                 for (let at = 0; at < keys.length; at++)
                 {
@@ -926,6 +989,10 @@ export function createStore(state){
      *     regions of three it then took from the store
      */
     const prefetch = (step, store, from = step.next)=>{
+        if (store.readCurrent)
+        {
+            return;
+        }
         const keys = keysFrom(step, from);
         try
         {
@@ -966,24 +1033,21 @@ export function createStore(state){
         for (const anyTop of [false, true])
         {
             const key = candidateKey(eip, entryTop, anyTop);
-            let bytes = known.get(key);
-            if (bytes === undefined && typeof store.getManyNow !== 'function'
-                && typeof store.getNow === 'function')
+            if (typeof store.getNow !== 'function' && !known.has(key))
             {
-                try
+                continue;
+            }
+            let shape;
+            try
+            {
+                if (known.has(key) || store.readCurrent || typeof store.getManyNow !== 'function')
                 {
-                    bytes = store.getNow(key) ?? undefined;
-                }
-                catch {
-                    bytes = undefined;
-                }
-                if (bytes !== undefined)
-                {
-                    known.set(key, bytes);
+                    shape = recordNow(known, store, key)?.shape;
                 }
             }
-            const shape = bytes === undefined || bytes === null ? undefined
-                : unpackedOf(step, key, bytes)?.shape;
+            catch {
+                // A failed early read can be tried again once the region is formed.
+            }
             if (shape !== undefined)
             {
                 return { key, shape };
@@ -1018,7 +1082,7 @@ export function createStore(state){
         const { formed } = step;
         const known = step.known ??= new Map();
         /** @type {Lookup} */
-        const lookup = step.lookup ?? { records: null, cached: [], wanted: null,
+        const lookup = step.lookup ?? { fetched: false, cached: [], wanted: null,
             modules: new Map(), done: false };
         step.lookup = lookup;
         if (lookup.done)
@@ -1030,14 +1094,14 @@ export function createStore(state){
         // region's key and its own version's beside it (`storeKey`); any other
         // is asked a name at a time. A name answered before its region was
         // formed (`recordBefore`) is not asked again.
-        const linked = typeof store.getManyNow === 'function';
+        const linked = !store.readCurrent && typeof store.getManyNow === 'function';
         /** @type {(key: string) => Uint8Array | null | undefined} */
         const one = linked ? key=>store.getManyNow([key])?.[0] : key=>store.getNow(key);
         /** @param {string} key */
-        const answer = key=>(known.has(key) ? known.get(key) : one(key));
+        const answer = key=>recordNow(known, store, key, one);
         try
         {
-            if (linked && lookup.records === null)
+            if (linked && !lookup.fetched)
             {
                 const asked = [...keys, ...keys.map((key, at)=>`${key}/${formed[at].region.hash}`)]
                     .filter(key=>!known.has(key));
@@ -1048,7 +1112,7 @@ export function createStore(state){
                     return 'later';
                 }
                 asked.forEach((key, at)=>known.set(key, answers[at]));
-                lookup.records = keys.map(key=>known.get(key) ?? null);
+                lookup.fetched = true;
             }
             while (lookup.cached.length < formed.length)
             {
@@ -1058,20 +1122,18 @@ export function createStore(state){
                 }
                 any = true;
                 const at = lookup.cached.length;
-                const bytes = lookup.records !== null ? lookup.records[at] : answer(keys[at]);
-                if (bytes === undefined)
+                const cached = answer(keys[at]);
+                if (cached === undefined)
                 {
                     return 'later';
                 }
-                const cached = bytes === null ? null : unpackedOf(step, keys[at], bytes);
                 const other = besideKey(formed[at], keys[at], cached);
-                const besideBytes = other === null ? null : answer(other);
-                if (besideBytes === undefined)
+                const beside = other === null ? null : answer(other);
+                if (beside === undefined)
                 {
                     return 'later';
                 }
-                lookup.cached.push(accepted(formed[at], cached, besideBytes === null ? null
-                    : unpackedOf(step, /** @type {string} */ (other), besideBytes)));
+                lookup.cached.push(accepted(formed[at], cached, beside));
             }
             /** A batch module's bytes are read once for every record naming it. */
             lookup.wanted ??= [...new Set(lookup.cached.map(moduleWanted)
@@ -1154,7 +1216,7 @@ export function createStore(state){
      * region is settled - between frames, as instantiation already is.
      *
      * @param {any[]} formed @param {any} store @param {() => void} answered
-     * @param {Map<string, Uint8Array | null>} [known]  the records the step asked for
+     * @param {Map<string, import('./state.js').Candidate>} [known]  records already read
      */
     const lookUpLater = (formed, store, answered, known)=>{
         // A batch module is read once for every record naming it.
@@ -1175,14 +1237,17 @@ export function createStore(state){
         const recordOf = async one=>{
             const key = regionKey(one);
             // Asked before it was formed (`askBefore`): not asked again.
-            const got = (/** @type {string} */ name)=>(known?.has(name) === true
-                ? known.get(name) ?? null : store.get(name));
-            const bytes = await got(key);
-            const record = bytes === null ? null : unpackRegion(bytes, cacheVersion);
+            const got = async(/** @type {string} */ name)=>{
+                const prior = known?.get(name);
+                if (prior !== undefined)
+                {
+                    return decoded(prior);
+                }
+                return decoded(await fetchCandidate(store, name));
+            };
+            const record = await got(key);
             const other = besideKey(one, key, record);
-            const besideBytes = other === null ? null : await got(other);
-            return accepted(one, record, besideBytes === null ? null
-                : unpackRegion(besideBytes, cacheVersion));
+            return accepted(one, record, other === null ? null : await got(other));
         };
         Promise.all(formed.map(one=>recordOf(one).catch(()=>null))).then(records=>{
             /** How many of the batch's records each module holds. @type {Map<string, number>} */

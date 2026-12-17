@@ -16,6 +16,7 @@
 
 import { keyOf } from './entries.js';
 import { flatAddressing } from './layout.js';
+import { GUEST_PAGE } from './pages.js';
 import { SharedSwitch } from './shared-code.js';
 import { throughStack, usesX87 } from './summary.js';
 import { spansHold } from './spans.js';
@@ -35,8 +36,9 @@ const HELD_OWN = 64;
 /**
  * @param {object} state  the runtime's state (`state.js`), typed inside: its type is
  *     made of what this returns
+ * @param {import('../../../core/src/layers/cpu/engine.js').CheckStackStores} [onStackChecks]
  */
-export function createVariants(state){
+export function createVariants(state, onStackChecks){
     const rt = /** @type {import('./state.js').State} */ (state);
     const { codeShared, entries, layout, memory, settings, view
     } = /** @type {import('./state.js').Base} */ (state);
@@ -159,15 +161,15 @@ export function createVariants(state){
     let readsChecked = settings.checkReads === true;
     /** Whether regions are made loose (`looseStacks`): until code is translated on a stack. */
     let loose = settings.looseStacks !== false && settings.precise !== true;
-    /** The pages of the threads' stacks the host named (`noteStack`). @type {Set<number>} */
+    /** Low guest pages with unchecked stack stores. @type {Set<number>} */
     const stackPages = new Set();
     /**
-     * Whether a write to the page marks it (`takeWrites`): not on a thread's
-     * stack while stores through esp test no page.
-     * @param {number} page
+     * A high image still writes to low stacks. Moving rsp past 4 GiB ends
+     * loose execution before the next stack access (`stackFar`).
+     * @param {number} page  absolute guest page
      */
-    const watchable = page=>!(loose
-        && (stackPages.has(page) || codeShared?.onStack(page) === true));
+    const watchable = page=>!loose || page >= 2 ** 32 / GUEST_PAGE
+        || !(codeShared ? codeShared.onStack(page) : stackPages.has(page));
     /** key(entry, top) of the x87 regions whose shape test kept failing: formed checked. */
     const checkedKeys = new Set();
 
@@ -187,6 +189,9 @@ export function createVariants(state){
         loose = false;
         counts[why]++;
         codeShared?.raise(SharedSwitch.STACKS_TESTED);
+        // Once checked, this block will not notice a later translation on a
+        // stack. Tell the image on the first switch, including a high rsp.
+        onStackChecks?.(why);
         const on = new Set([...regions].filter(record=>record.loose)
             .flatMap(record=>[...record.pages]));
         for (const page of on)
@@ -231,6 +236,18 @@ export function createVariants(state){
     let mapped = false;
     /** A frame has a closed page while code is flat: its reads are tested (`readsChecked`). */
     let closedUnderFlat = false;
+    const flatPageClosed = ()=>{
+        if (mapped || closedUnderFlat)
+        {
+            return;
+        }
+        closedUnderFlat = true;
+        codeShared?.raise(SharedSwitch.CLOSED_UNDER_FLAT);
+        if (!readsChecked && settings.checkReads !== false)
+        {
+            dropWrapped();
+        }
+    };
     /**
      * A host wrote frames [from, to) (`Runtime.framesWritten`), as it tells page flags. Past
      * what flat addressing finds, the flat regions go as code written over does and regions
@@ -249,10 +266,9 @@ export function createVariants(state){
         {
             framesMapped();
         }
-        else if (closed && !closedUnderFlat && settings.checkReads !== false)
+        else if (closed)
         {
-            closedUnderFlat = true;
-            dropWrapped();
+            flatPageClosed();
         }
     };
     const framesMapped = ()=>{
@@ -425,10 +441,13 @@ export function createVariants(state){
         roundedKeys,
         precisionFlags,
         precisionJob,
-        get readsChecked(){ return readsChecked || closedUnderFlat && !mapped; },
+        get readsChecked(){
+            return readsChecked || closedUnderFlat && !mapped && settings.checkReads !== false;
+        },
         get mapped(){ return mapped; },
         framesWritten,
         framesMapped,
+        flatPageClosed,
         get loose(){ return loose; },
         stackPages,
         watchable,

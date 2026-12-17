@@ -29,6 +29,7 @@
 import { TIER_SLOT, enterRegion } from '../emit/region.js';
 import { RANGE, SHAPE } from '../emit/x87.js';
 import { FAR, HELD, MADE, PRECISION, RARE, STACK_FRAME_MISS, FIXED_FRAME_MISS } from '../emit/memory.js';
+import { trimBodyBuffers } from '../wasm/encoder.js';
 import { keyOf } from './entries.js';
 import { PageFlag } from './pages.js';
 import { resetBlockCounts } from './block-profile.js';
@@ -75,7 +76,7 @@ const KINDS = /** @type {ExitKind[]} */ (
  */
 export function createCorkRuntime(env){
     const rt = /** @type {import('./state.js').State} */ (baseState(env));
-    const { layout, settings, codeShared, pages, codeBase, table, resumable, entries, view,
+    const { layout, settings, codeShared, pages, table, resumable, entries, view,
         counterWord, profiling, rangeParam } = rt;
     // The instructions translated code retired, counted by the run loop below with nothing
     // between it and a region's return; the parts read it through the state.
@@ -93,7 +94,7 @@ export function createCorkRuntime(env){
     const { heldOnEntry, closedIn, copiesWanted } = join(rt, createRegions(rt));
     const { readsFaulted, precisionMissed, floatMissed, heldMissed, shapeMissed, stackCodeSeen,
         frameMissed, watchable
-    } = join(rt, createVariants(rt));
+    } = join(rt, createVariants(rt, env.onStackChecks));
     const { liftVolatile, invalidatePage, storeIntoBlock, translatable, stored,
         codeWritten,
         takeWrites, markWritten, takeCodeWrites, noteStack } = join(rt, createCodeWrites(rt));
@@ -293,7 +294,7 @@ export function createCorkRuntime(env){
                 const size = pages.staleSize();
                 pages.clearStale();
                 storeIntoBlock(address, size);
-                codeShared?.publish(address - codeBase, size);
+                codeShared?.publish(address, size);
                 if (wide)
                 {
                     exit.staleAt = address;
@@ -474,6 +475,7 @@ export function createCorkRuntime(env){
         /** The milliseconds emitted on this thread, ever: work no worker took. */
         translatedHere: ()=>rt.emittedHereMs,
         detachTranslator,
+        releaseModules: rt.releaseModules,
         /** The store's records named on disk (`flushStore`), then the workers ended. */
         async flush(){
             try
@@ -482,6 +484,7 @@ export function createCorkRuntime(env){
             }
             finally
             {
+                trimBodyBuffers();
                 closeTranslators();
             }
         },
@@ -519,6 +522,7 @@ export function createCorkRuntime(env){
          * @param {number} page
          */
         storesTested: watchable,
+        checkStackStores: stackCodeSeen,
         noteStack,
         interpretedAt,
         forcedStep,

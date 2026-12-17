@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Tables, ownLayout, pagesFor, tablesSize } from './layout.js';
 import { PageFlag } from './pages.js';
+import { Body, trimBodyBuffers } from '../wasm/encoder.js';
 import { createCorkRuntime } from './runtime.js';
 import { eflagsOf } from '../emit/flags.js';
 import { CallStack } from '../emit/region.js';
@@ -1327,7 +1328,7 @@ test('a batch module the runtimes sharing a store hold is charged once, to the s
         await m.runtime.translatePending();
         await settle();
         assert.equal(m.runtime.run(m.runtime.entryOf(CODE), 1_000_000).kind, 'halt');
-        return { own, diagnostics: m.runtime.diagnostics() };
+        return { own, runtime: m.runtime, diagnostics: m.runtime.diagnostics() };
     };
     const store = memoryTranslationStore();
     const first = await run(store);
@@ -1339,6 +1340,12 @@ test('a batch module the runtimes sharing a store hold is charged once, to the s
     assert.equal(second.diagnostics.sharedModules, 1);
     assert.equal(second.own.held(), 0, 'nor to one that took it compiled');
     assert.equal(kept.held(), bytes, 'once');
+    const { sharedModulesOf } = await import('./shared-modules.js');
+    const holder = sharedModulesOf(store, 1 << 20, kept);
+    assert.equal(holder?.stats().activeBytes, bytes);
+    first.runtime.releaseModules?.();
+    first.runtime.releaseModules?.();
+    assert.equal(holder?.shrink(()=>!kept.held()), false, 'the second still runs it');
     // Another run on the same store, with a memory of its own: what the first
     // run keeps is paid for in the first's, so it keeps and pays for its own.
     const other = charge();
@@ -1356,6 +1363,9 @@ test('a batch module the runtimes sharing a store hold is charged once, to the s
     const alone = await run(memoryTranslationStore(), { sharedModuleBytes: 0 });
     assert.ok(alone.own.held() > 0, 'the runtime that holds its module alone');
     assert.equal(kept.held(), bytes);
+    second.runtime.releaseModules?.();
+    assert.equal(holder?.shrink(()=>!kept.held()), true);
+    assert.equal(kept.held(), 0);
 });
 
 test('a region the store answers for at once is formed once, as its record says', async()=>{
@@ -5103,4 +5113,113 @@ test('a running region\'s record keeps its blocks\' spans flat and its summary a
     assert.equal(typeof record.summaryText, 'string');
     assert.deepEqual(JSON.parse(record.summaryText).plan.spans[0], [record.spans[0],
         record.spans[1]]);
+});
+
+test('closing a runtime gives back idle encoder storage on this thread', async()=>{
+    const m = machine();
+    trimBodyBuffers();
+    new Body(4096).release();
+    await m.runtime.flush();
+    assert.equal(trimBodyBuffers(), 0);
+});
+
+test('warm regions and the block index decode inside mutable reads without taking bytes',
+    async()=>{
+        const { memoryTranslationStore } = await import('./cache.js');
+        const backing = memoryTranslationStore();
+        /** @param {any} store */
+        const start = async store=>{
+            const m = machine({ store, bundleId: 'borrowed', sharedModuleBytes: 0 });
+            m.write(CODE, COUNTDOWN);
+            m.setReg(4, 0x80000);
+            m.runtime.noteHot(CODE);
+            await m.runtime.translatePending();
+            // The async store publishes on the next turn.
+            await new Promise(resolve=>setImmediate(resolve));
+            assert.ok(m.runtime.entryOf(CODE) >= 0);
+            await m.runtime.flush();
+            return m;
+        };
+        await start(backing);
+        let borrowed = 0;
+        let copied = 0;
+        const hot = await start({ ...backing,
+            readCurrent(/** @type {string} */ key, /** @type {any} */ take){
+                return backing.withRecord?.(key, raw=>{
+                    borrowed++;
+                    // Invalidate the lending window before publication.
+                    const loan = raw.slice();
+                    const result = take(loan, true);
+                    if (result?.module)
+                    {
+                        assert.notEqual(result.module.buffer, loan.buffer);
+                    }
+                    loan.fill(0);
+                    return result;
+                });
+            },
+            get: async()=>{ copied++; return null; },
+            getNow: ()=>{ copied++; return null; },
+            getManyNow: ()=>{ copied++; return []; },
+        });
+        assert.ok(borrowed >= 1);
+        assert.equal(copied, 0);
+        assert.equal(hot.runtime.diagnostics().cacheHits, 1);
+        assert.equal(hot.runtime.run(hot.runtime.entryOf(CODE), 1_000_000).kind, 'halt');
+    });
+
+test('private translation reclaims the last shared pin before any overdraw', async()=>{
+    const { memoryTranslationStore } = await import('./cache.js');
+    let held = 0;
+    let limit = Infinity;
+    let overdrawn = 0;
+    const charge = {
+        /** @param {number} bytes */
+        take(bytes){
+            if (held + bytes > limit)
+            {
+                return false;
+            }
+            held += bytes;
+            return true;
+        },
+        /** @param {number} bytes */
+        give(bytes){
+            held -= bytes;
+        },
+        /** @param {number} bytes */
+        overdraw(bytes){
+            held += bytes;
+            overdrawn += bytes;
+        },
+    };
+    const m = machine({ store: memoryTranslationStore(), bundleId: 'limit',
+        charge, sharedCharge: charge, batchRegions: 1, maxBatchRegions: 1, relinkAfter: 0 });
+    /** @param {number} address */
+    const translate = async address=>{
+        m.write(address, COUNTDOWN);
+        m.setReg(4, 0x80000);
+        m.runtime.noteHot(address);
+        await m.runtime.translatePending();
+        for (let i = 0; i < 10 && m.runtime.entryOf(address) < 0; i++)
+        {
+            await new Promise(resolve=>setImmediate(resolve));
+        }
+        const entry = m.runtime.entryOf(address);
+        assert.ok(entry >= 0);
+        const exit = m.runtime.run(entry, 1_000_000);
+        assert.equal(exit.kind, 'halt');
+        assert.equal(m.reg(1), 0);
+    };
+    await translate(CODE);
+    assert.ok(held > 0);
+    assert.equal(m.runtime.diagnostics().sharedHeld?.activeBytes, held);
+    limit = Math.ceil(held * 1.5);
+    await translate(CODE + 0x4000);
+    const report = m.runtime.diagnostics();
+    assert.ok(report.evictions !== undefined && report.evictions > 0);
+    assert.equal(overdrawn, 0, 'eviction freed both the instance and its compiled code');
+    assert.equal(report.sharedHeld?.held, 0);
+    assert.equal(held, report.heldBytes);
+    assert.ok(held <= limit);
 });

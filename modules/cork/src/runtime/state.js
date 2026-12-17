@@ -261,7 +261,8 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  *
  * @typedef {{ instance: WebAssembly.Instance, bytes: number,
  *     records: Set<RegionRecord>, ran: number, ranAt: number,
- *     keepUntil: number, charged: number, entered: WebAssembly.Global }} Held
+ *     keepUntil: number, charged: number, sharedKey?: string,
+ *     entered: WebAssembly.Global }} Held
  */
 
 /**
@@ -395,17 +396,17 @@ export function baseState({ memory, layout, sharedLayout = undefined, config = {
  * emitted here only should none be left at all.
  * `lookup`: the store's answers so far (`lookUpOn`), null once the store
  * cannot answer at once. `known`: what the store answered for the batch's
- * keys before they were formed (`recordBefore`), and `unpacked` those
- * records read.
- * @typedef {{ records: (Uint8Array | null | undefined)[] | null,
+ * keys before they were formed (`recordBefore`). Decoding replaces an owned
+ * record with its metadata. A borrowed record only ever contributes metadata.
+ * @typedef {Uint8Array | import('./cache.js').CachedRegion | null} Candidate
+ * @typedef {{ fetched: boolean,
  *     cached: (import('./cache.js').CachedRegion | null)[], wanted: string[] | null,
  *     modules: Map<string, Uint8Array | WebAssembly.Module | null>, done: boolean,
  *     keys?: string[] }} Lookup
  * @typedef {{ batch: [number, number][], next: number, formed: any[],
  *     covered: Set<number>, ceiling: number, takenAt: number,
  *     forTranslator: boolean, lookup?: Lookup | null,
- *     known?: Map<string, Uint8Array | null>, asking?: boolean,
- *     unpacked?: Map<string, import('./cache.js').CachedRegion | null> }} Forming
+ *     known?: Map<string, Candidate>, asking?: boolean }} Forming
  */
 
 /**

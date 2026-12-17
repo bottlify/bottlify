@@ -822,12 +822,14 @@ export function createDiagnostics(state){
                 : rt.translatorLoading() ? 'loading' : 'none'),
             translators: rt.translators.length,
             translatorsReady: rt.translators.filter(one=>one.ready).length,
-            // Taken here and by this runtime's workers; the run's cache counts its bytes.
+            // A false write result, including a superseded reservation for fill.
+            // A put can report success when the newer entry already won.
             kept: rt.emitCache === undefined
                 ? 'not kept: the host gave no run\'s cache (`kept`), so a relink emits every'
                     + ' function again'
                 : { hits: rt.emitCache.hits + rt.keptCounts.workerHits,
-                    inlineHits: rt.emitCache.hits, handed: rt.keptCounts.handed },
+                    inlineHits: rt.emitCache.hits, handed: rt.keptCounts.handed,
+                    notStored: rt.keptCounts.notStored },
             batchesOut: rt.translators.filter(one=>one.pending !== null).length,
         };
     };

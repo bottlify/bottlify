@@ -16,8 +16,8 @@
  * modules compiled off the thread first (`compileOn`).
  */
 
-import { hashRegion } from '../region.js';
-import { emitBatch } from './emit-built.js';
+import { formationOf, hashRegion } from '../region.js';
+import { emitBatch, relinkJob } from './emit-built.js';
 import { ANY_TOP, keyOf } from './entries.js';
 import { PageFlag } from './pages.js';
 import { Tables } from './layout.js';
@@ -37,8 +37,8 @@ import { flatSpans } from './spans.js';
  */
 export function createPublish(state){
     const rt = /** @type {import('./state.js').State} */ (state);
-    const { cacheVersion, clock, codePages, codeShared, emitLayout, entries, formOptions, found,
-        read, settings, table } = /** @type {import('./state.js').Base} */ (state);
+    const { cacheVersion, clock, codeBase, codePages, codeShared, emitLayout, entries,
+        formOptions, found, read, settings, table } = /** @type {import('./state.js').Base} */ (state);
     const { EVICT_HOLD, GRANULES, WATCH_REGIONS, barrenAdd, batchInstances, byPage, checkedAt,
         closedIn, closedPages, compiledBytes, countExtents, counts, cover, coverKeys, crtFormed,
         dropped, emitCache, emitOptions, evictedKeys, freeTable, freeTranslator, heldStarts,
@@ -176,7 +176,15 @@ export function createPublish(state){
         const code = codeSpansOf(region);
         for (const [start, end] of code)
         {
-            if (end <= start)
+            // A helper or a stored plan also has to fit. No entry, page
+            // or holder has been published at this point.
+            if (start < 0 || start >= 2 ** 32 || end < start || end > 2 ** 32)
+            {
+                counts.publishMs += clock() - publishAt;
+                barrenAdd(eip, top, 'code outside the translation block');
+                return 0;
+            }
+            if (end === start)
             {
                 continue;
             }
@@ -220,11 +228,9 @@ export function createPublish(state){
             copies: one.copies === true, closed, blocks: built.labels.length,
             anyTop: one.anyTop ?? !usesX87(region),
             ...((one.byHash ?? one.replaces?.byHash) === true ? { byHash: true } : {}),
-            ...(one.targets === undefined ? {} : { targets: one.targets }),
-            ...(region.stops === undefined ? {} : { stops: region.stops }),
-            ...(region.bases === undefined ? {} : { bases: region.bases }),
+            ...formationOf(region, one.targets),
         };
-        if (keepsSources)
+        if (keepsSources && codeShared === null)
         {
             // A store into code met this page before: what forming read is kept,
             // so the next store there is judged by what it changes (`storedInto`).
@@ -342,11 +348,17 @@ export function createPublish(state){
         {
             codePages.markCode(start, end - start);
         }
-        if (rt.loose && (stackPages.size > 0 || codeShared !== null)
-            && [...region.pages].some(page=>stackPages.has(page)
-                || codeShared?.onStack(page) === true))
+        // Only a low code page can coincide with an unchecked stack store.
+        if (codeBase === 0 && rt.loose && (stackPages.size > 0 || codeShared !== null))
         {
-            stackCodeSeen();
+            for (const page of region.pages)
+            {
+                if (!rt.watchable(page))
+                {
+                    stackCodeSeen();
+                    break;
+                }
+            }
         }
         for (const page of region.pages)
         {
@@ -959,13 +971,7 @@ export function createPublish(state){
             translator.adapter.post({
                 id: pending.id,
                 relink: {
-                    jobs: unbuilt.map(one=>({ entry: one.region.entry, entryTop: one.entryTop,
-                        hash: one.region.hash, checked: one.checked, copies: one.copies === true,
-                        ...precisionJob(one),
-                        ...(one.targets === undefined ? {} : { targets: one.targets }),
-                        ...(one.region.stops === undefined ? {} : { stops: one.region.stops }),
-                        ...(one.region.bases === undefined ? {} : { bases: one.region.bases }),
-                        formable: [...one.region.formable ?? one.region.pages] })),
+                    jobs: unbuilt.map(one=>relinkJob(one.region, one, precisionJob(one))),
                     ...given,
                     form: formOptions,
                 },

@@ -219,6 +219,8 @@ const EMITTED = {
     204: '37af6f7ec366be59',
     // A window in a frame with a closed page keeps the page it found open while it stays there.
     205: 'cfc1cbcdacb92f7d',
+    // Stack joins share the offsets proven at entry and when a call returns.
+    206: 'aa90df2dbf52dbe6',
 };
 
 /** Features fixed rather than probed, so every host emits the same bytes. */

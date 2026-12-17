@@ -32,7 +32,7 @@
  * by its offset in the code block, as the translator knows it.
  */
 
-import { MODULE_BASE64 } from './interp-wasm.bytes.js';
+import { MODULE_BASE64, SOURCE_SHA256 } from './interp-wasm.bytes.js';
 import { MODULE_BASE64 as MODULE_BASE64_LONG } from './interp-wasm64.bytes.js';
 import { MODULE_BASE64 as MODULE_BASE64_SPACE } from './interp-wasm-space.bytes.js';
 import { MODULE_BASE64 as MODULE_BASE64_M64 } from './interp-wasm-m64.bytes.js';
@@ -105,10 +105,9 @@ const compiled = new Map();
  * The module, compiled once a process: its memory import declared shared for
  * a shared memory, which an import declared otherwise does not link to.
  *
- * @param {boolean} shared @param {keyof typeof BUILDS} build
+ * @param {string} key @param {boolean} shared @param {keyof typeof BUILDS} build
  */
-function wasmModule(shared, build){
-    const key = `${build}${shared ? 's' : ''}`;
+function wasmModule(key, shared, build){
     let module = compiled.get(key);
     if (module === undefined)
     {
@@ -180,11 +179,12 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
     let exitSize = ()=>0;
     /** @type {((budget: number) => number) | null} */
     let enter = null;
+    const shared = typeof SharedArrayBuffer === 'function'
+        && memory.buffer instanceof SharedArrayBuffer;
+    const build = wide ? m64 ? 'spaceM64' : 'space' : long ? 64 : m64 ? '32m64' : 32;
+    const key = `${build}${shared ? 's' : ''}`;
     const instantiate = ()=>{
-        const shared = typeof SharedArrayBuffer === 'function'
-            && memory.buffer instanceof SharedArrayBuffer;
-        const exports = /** @type {any} */ (new WebAssembly.Instance(wasmModule(shared,
-            wide ? m64 ? 'spaceM64' : 'space' : long ? 64 : m64 ? '32m64' : 32), {
+        const exports = /** @type {any} */ (new WebAssembly.Instance(wasmModule(key, shared, build), {
             env: {
                 memory, ...HOST_MATH,
                 __memory_base: pointer(statics),
@@ -252,6 +252,21 @@ export function createWasmInterpreter({ memory, layout, area, statics, hotThresh
         startIndex: ()=>view.getUint32(index, true),
         setStartIndex(value){
             view.setUint32(index, value >>> 0, true);
+        },
+        // A peer may share code only. Its instance, imported memory
+        // offsets, stack and hot counters remain private to that peer.
+        compiled(){
+            const module = compiled.get(key);
+            return module ? { source: SOURCE_SHA256, key, module } : null;
+        },
+        reuse(seed){
+            if (seed.key !== key || seed.source !== SOURCE_SHA256
+                || !(seed.module instanceof WebAssembly.Module) || compiled.has(key))
+            {
+                return false;
+            }
+            compiled.set(key, seed.module);
+            return true;
         },
         started: ()=>compiled.size > 0,
         stretch,

@@ -19,7 +19,7 @@
  */
 
 import { emitRegion, finishModule, prepareModule } from '../emit/region.js';
-import { formRegion, formShared, formedWith } from '../region.js';
+import { formRegion, formShared, formationOf, formedWith } from '../region.js';
 import { ModuleBuilder } from '../wasm/encoder.js';
 import { readableFrameOffset } from './pages.js';
 import { RECORD_ROOM } from './cache.js';
@@ -90,6 +90,8 @@ import { RECORD_ROOM } from './cache.js';
  * @typedef {Object} EmitCache
  * @property {(signature: string) => string} context  what keys name a module's context by
  * @property {(key: string, shape: number[]) => KeptFunction | undefined} take
+ * @property {<T>(key: string, shape: number[], consume: (kept: KeptFunction) => T)
+ *     => T | undefined} withFunction  borrow the body for a synchronous call
  * @property {(key: string, shape: number[], kept: KeptFunction) => void} keep  `kept.body`
  *     is the module builder's, read during the call only
  * @property {number} hits  the functions this cache handed back
@@ -255,6 +257,11 @@ export function emitBatch(jobs, layout, features, options = {}, cache = undefine
         : cache.context(contextKey(layout, features, options, leaveOut));
     /** Each job's function, for the dispatcher. @type {(number | null)[]} */
     const functions = jobs.map(()=>null);
+    /** @param {KeptFunction} kept */
+    const install = kept=>({
+        index: m.function(kept.typeIndex, kept.locals, kept.body, { hints: kept.hints }),
+        region: kept.region,
+    });
     /** @type {BuiltBatch['results']} */
     const results = jobs.map((job, index)=>{
         options.progress?.(index);
@@ -265,15 +272,14 @@ export function emitBatch(jobs, layout, features, options = {}, cache = undefine
             const shape = cache === undefined ? null : shapeOf(region);
             const key = shape === null ? ''
                 : `${prepared}:${region.entry}:${region.hash}:${jobKey(job)}`;
-            const kept = shape === null ? undefined : cache?.take(key, shape);
+            const kept = shape === null ? undefined : cache?.withFunction(key, shape, install);
             let functionIndex;
             let copiesIndex = -1;
             /** @type {Omit<BatchRegion, 'exportName'>} */
             let built;
             if (kept !== undefined)
             {
-                functionIndex = m.function(kept.typeIndex, kept.locals, kept.body,
-                    { hints: kept.hints });
+                functionIndex = kept.index;
                 built = kept.region;
             }
             else
@@ -345,12 +351,46 @@ export function emitBatch(jobs, layout, features, options = {}, cache = undefine
 /**
  * The pages a relink forms over, read in place: the guest's memory (a
  * SharedArrayBuffer when it went to a worker, so it is shared, not cloned),
- * where its page 0 lies in it, and which pages the regions may read. A page
+ * its live frame table and flags, and which pages the regions may read. A page
  * the guest writes while they are formed fails the region's hash, or drops
  * the region itself before the relink is applied (`relinkOne`).
  *
- * @typedef {{ buffer: ArrayBufferLike, at: number, pages: number[] }} RelinkPages
+ * @typedef {ReturnType<typeof relinkPages>} RelinkPages
  */
+
+/**
+ * The emitter works with offsets relative to the process or executor. Only
+ * the runtime has the absolute locations needed to read the original bytes.
+ * @param {ArrayBufferLike} buffer
+ * @param {import('../../../core/src/layers/cpu/engine.js').StateLayout} layout
+ * @param {number[]} pages
+ */
+export function relinkPages(buffer, layout, pages){
+    const { tables, mmu, pageFlags, entryBytes, ramBase, codeBase = 0 } = layout;
+    return { buffer, tables, mmu, pageFlags, entryBytes, ramBase, codeBase, pages };
+}
+
+/**
+ * @typedef {{entry: number, entryTop: number, hash: string, checked?: boolean,
+ *     frameFallback?: number, ownWindows?: boolean, copies?: boolean,
+ *     precision?: import('../emit/region.js').X87Precision, floats?: boolean,
+ *     targets?: [number, number[]][], stops?: number[], bases?: [number, number][],
+ *     formable?: number[]}} RelinkJob
+ */
+
+/**
+ * @param {Pick<import('../region.js').Region,
+ *     'entry' | 'hash' | 'stops' | 'bases' | 'formable' | 'pages'>} region
+ * @param {{entryTop: number, checked?: boolean, copies?: boolean,
+ *     targets?: [number, number[]][]}} one
+ * @param {Pick<RelinkJob, 'precision' | 'floats' | 'frameFallback' | 'ownWindows'>} precision
+ * @returns {RelinkJob}
+ */
+export function relinkJob(region, one, precision){
+    return { entry: region.entry, entryTop: one.entryTop, hash: region.hash,
+        checked: one.checked === true, copies: one.copies === true, ...precision,
+        ...formationOf(region, one.targets), formable: [...region.formable ?? region.pages] };
+}
 
 /**
  * Regions already running, formed again from a copy of their pages and emitted
@@ -364,10 +404,7 @@ export function emitBatch(jobs, layout, features, options = {}, cache = undefine
  * into it, hashed otherwise and was answered `changed` -- its entry barren for
  * good, as its bytes were never written: CLR's hottest functions in a .NET game.
  *
- * @param {{ jobs: { entry: number, entryTop: number, hash: string, checked?: boolean,
- *     frameFallback?: number, ownWindows?: boolean,
- *         copies?: boolean, precision?: import('../emit/region.js').X87Precision,
- *         floats?: boolean, targets?: [number, number[]][], formable?: number[] }[],
+ * @param {{ jobs: RelinkJob[],
  *     pages?: [number, Uint8Array][], ram?: RelinkPages, formable?: number[],
  *     form: { maxBlocks: number, leafCalls?: boolean,
  *         helpers?: boolean | readonly import('../helpers.js').RuntimeHelper[] } }} relink
@@ -402,18 +439,16 @@ export function relinkBatch({ jobs, pages, ram, form, formable }, layout, featur
         if (page !== lastPage)
         {
             lastPage = page;
-            if (memory === null)
+            if (memory === null || !ram)
             {
                 lastBytes = /** @type {Map<number, Uint8Array>} */ (byPage).get(page);
             }
             else
             {
                 // A page past the memory -- an import slot that names nowhere -- is zeros.
-                const base = layout.codeBase ?? 0;
                 const physical = given.has(page)
-                    ? readableFrameOffset(memory, layout, base + page * 4096, 4096) : null;
-                const at = physical === null ? -1 : /** @type {RelinkPages} */ (ram).at - base
-                    + physical;
+                    ? readableFrameOffset(memory, ram, ram.codeBase + page * 4096, 4096) : null;
+                const at = physical === null ? -1 : ram.ramBase + physical;
                 lastAt = at + 4096 <= memory.length ? at : -1;
             }
         }
