@@ -18,10 +18,10 @@ kernel, and where a system call would be, a trap into the bridge fires instead (
 | OPFS | The translation store: records as bodies of the run's cache, `records/<id>/`, kept in the origin's store `bottlify-cache.v1/` |
 | Server | The code of cork and its worker (`/engine/cork/`). A bundle may bring translations ready-made |
 
-**Memory.** All of the program's memory is one shared `WebAssembly.Memory`. Its window is the program's address space (2 GiB, 4 GiB for a large-address-aware program);
-`memorySize` (1 GiB by default) is a limit on what the program is given of it, refused past it at
-the commit limit. A process in its space (`cpu.space`, the default where the run's memory holds
-the guests, a bottle of 16 GiB at most: a 64-bit one, and a 32-bit one whose RAM is 2 GiB at most) runs on
+**Memory.** Every process is a space (2 GiB, 4 GiB for a large-address-aware program, 16 GiB at
+64 bits) over the run's one shared `WebAssembly.Memory`, with no memory of its own;
+`memorySize` (1 GiB by default, 16 GiB at most) is a limit on what the program is given of it,
+refused past it at the commit limit. A process runs on
 the run's memory (Cellar's `createMemory`) - a memory64 past 4 GiB, whose frame entries are 8
 bytes, a delta of the whole address, and every access of whose code takes an i64 address (the
 code's own i32 widened as the access is made, from the process's range where its layout is
@@ -32,7 +32,11 @@ frame the program is given is mapped to a page through the frame table; a frame 
 goes back once no executor is inside the slice it was in (an executor enters Cellar's quiet for a
 slice); a frame cold when room is wanted goes to the run's page file and an access brings it back
 (a translated or interpreted access faults on it, the host calls `fault`, and the access is made
-again; one that cannot come back is a `loss` and the program's page fault). A range may be backed
+again; one that cannot come back is a `loss` and the program's page fault). A map, a source or a
+fault that finds no free page (`later` for want of one) asks again through Cellar's `withRoom`:
+every space this thread runs is settled before each ask, as a space gives pages only at its own
+next call, and a space of another thread is waited for on the room bell; where none comes the map
+is refused as at the commit limit and the fault is a `loss` (`roomFor`). A range may be backed
 by a source instead (`source`, Cellar's `FrameSource`): a frame of it is filled the first time it
 is touched, a clean one let go of with nothing written and filled again, one the host writes or
 the program makes writable (`own`) kept as the program's from then on; a fill whose bytes are not
@@ -53,19 +57,7 @@ fetched when a fill finds it gone (`cache.bring`): another executor waits for it
 the bundle (`bringBody`, a process on a thread of its own); on the bundle's own thread its blocks
 are fetched before the image is mapped (decisions.md A297).
 A process gone ends
-its space, giving back its pages and its range to the account and to the machine's memory. Otherwise (`cpu.space:
-false`, a large-address-aware program in a bottle past 2 GiB) the memory holds only the RAM the program has been
-given and grows as it is given more, by powers of two (256 MiB at the start); cork's tables and the other executors' pages then lie in a range of the program's own
-space the process keeps from it (at the top of the libraries' space under the thread stacks, or at
-the heap's start). With four executors or more the first executor's tables stay there and the
-other executors' pages are cut out of the heap at 0x14000000, which the memory reaches only when
-one of them opens: a process whose threads open none holds what it would on one executor. A run with `cpu.grow: false` holds the whole of it from the start, cork's tables past it. Nothing in a
-memory just made is cleared: its pages are zero until touched. A process that takes the memory of
-one gone before it zeroes the first executor's tables at once and another executor's pages as that
-executor opens, and only those the gone process opened; of the program's own, the thunk table and
-the first thread's stack at its start, while the heap zeroes a block and the stack pool a stack as
-each is handed out, so what the program is given reads as in a new memory
-(`roadmap/decisions.md` A242). The layout
+its space, giving back its pages and its range to the account and to the machine's memory. What a process is given reads as zero: a frame is given zeroed. The layout
 (program address `a` at offset `a`, the state block with the registers, 512 bytes, in the
 program's first 64 KiB, which a Windows program never maps, on pages that fault the program's
 stores - in a space larger than the RAM, past the RAM before the tables, the process's own
@@ -333,8 +325,7 @@ reads, which do not test their page, are not made to test from then on.
 ### 64-bit programs
 
 An x86-64 program (a PE32+ image) runs on the same translator and runtime at a 64-bit width: the
-sixteen 64-bit registers live in the state block. In its space (`cpu.space`, by default where its
-RAM is 16 GiB at most) its addresses reach 16 GiB, Cellar's frames over the run's memory as a 32-bit space's are
+sixteen 64-bit registers live in the state block. In its space its addresses reach 16 GiB, Cellar's frames over the run's memory as a 32-bit space's are
 (`spaceLayout` in [`cork/src/runtime/layout.js`](../../modules/cork/src/runtime/layout.js)): every
 access takes its frame by its whole address, bits 16 and up, from a table of 4-byte entries whose
 delta is of the address's low half (a memory64's 8-byte ones, a delta of the whole address, its
@@ -348,10 +339,7 @@ relocations lies at its own base, its 4 GiB block's code translated by a runtime
 block below by another; a call, jump or return from one into the other leaves translated code
 with the whole address (a far exit), and the host goes on in the other's runtime. Accesses through
 rsp go untested only while the stack is below 4 GiB (an instruction that may move rsp anywhere
-leaves when it moved it past). Without a space a 64-bit process runs in a 4 GiB window, every page
-below 4 GiB and an image whose base is above it relocated down, growing as the program is given
-more up to the whole 4 GiB for a large-address-aware program (the window's last page kept from
-it). A 64-bit process runs on as many executors as a 32-bit one (its locked instructions one
+leaves when it moved it past). A 64-bit process runs on as many executors as a 32-bit one (its locked instructions one
 indivisible access each, as at 32 bits). A run whose first program is 64-bit, or whose
 `memorySize` is past 2 GiB, is a 64-bit Windows (`machine: 'amd64'`,
 [API](../core/api.md#what-runs)), where a 32-bit child runs under WOW64.

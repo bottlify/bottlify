@@ -31,7 +31,7 @@ flowchart TB
   W["<b>Store writer</b><br/>core/src/layers/cpu/internal/translation-store.writer.js"]
   P -->|"new Worker"| E
   P -->|"new Worker"| K
-  P -->|"audioWorklet.addModule<br/>new AudioWorkletNode"| A
+  P -->|"audioWorklet.addModule<br/>new AudioWorkletNode + sound directory"| A
   E -->|"new Worker<br/>at start, if there is a canvas"| G
   E -->|"new Worker<br/>the run's pool"| T
   E -->|"new Worker<br/>with concurrency, a process"| R
@@ -44,12 +44,12 @@ flowchart TB
 | --- | --- | --- | --- |
 | Page main thread | the browser | always | The launcher's interface, the `createApp` call and DOM events live here. Per frame it does one thing only: polls the gamepads (`requestAnimationFrame` → `input.poll`) |
 | Engine thread | the page, [`core/src/host/create.js`](../../modules/core/src/host/create.js) | always. With `?host=thread` the engine runs on the page's thread instead, over the same protocol | The program runs in long quanta. On the page's thread it would be interrupted by garbage collection and the interface's rendering, and a click would wait for the quantum to end. Synchronous OPFS access also exists only in a worker. A WebGPU device cannot move between threads, so the worker opens its own and gets the canvas as an `OffscreenCanvas` |
-| Log keeper | the page, [`core/src/host/remote.js`](../../modules/core/src/host/remote.js) | always. Without `Worker`, a `MessageChannel` on the page takes its place | The engine writes its journal, counters and tables into shared memory, names the run's accounts where they lie, and answers no questions. The keeper drains the ring before it laps, keeps the history and works out frames, the profile and the per-module breakdown, and answers a view that follows the run (`log.live`: instructions, phases, threads, the hottest code, hooks, frames shown, draws, the GPU's and the graphics worker's time) from the tables the layers fill as each frame closes, and the run's memory by zone (`log.zones`) from the accounts and the pools the layers publish. Logging and watching then cost neither the page nor the engine anything; `diagnostics()` and `report()` are the engine's thread describing itself, for a report, not for a poll |
+| Log keeper | the page, [`core/src/host/remote.js`](../../modules/core/src/host/remote.js) | always. Without `Worker`, the keeper opens the same link on the page | The engine writes its journal, counters and tables into shared memory, names the run's accounts where they lie, and answers no questions. The keeper drains the ring before it laps, keeps the history and works out frames, the profile and the per-module breakdown, and answers a view that follows the run (`log.live`: instructions, phases, threads, the hottest code, hooks, frames shown, draws, the GPU's and the graphics worker's time) from the tables the layers fill as each frame closes, and the run's memory by zone (`log.zones`) from the accounts and the pools the layers publish. Logging and watching then cost neither the page nor the engine anything; `diagnostics()` and `report()` are the engine's thread describing itself, for a report, not for a poll |
 | Graphics thread | the engine thread, [`core/src/host/graphics-worker.js`](../../modules/core/src/host/graphics-worker.js) (called from `serve.js`) | at start, if the engine has a canvas and `device.graphicsWorker: false` is not set (`?graphicsWorker=off` in the launcher). One a run: made when the run starts, joined to the run's memory by its `attach` (`joined` in the worker) and ended with the run. If it opens no device within 10 s, everything draws on the engine thread | Its job is to draw all the graphics, so the engine thread only keeps state and answers the program. Today Direct3D 7, 8, 9, 10, 11 and OpenGL are played here on a WebGPU device of its own; Vulkan will move here too. Measured on a scene of Direct3D draws (2026-10), the engine thread spent 0.69 ms a frame instead of 2.95 |
 | Translation threads | the run's pool, [`core/src/host/pool/pool.js`](../../modules/core/src/host/pool/pool.js) (made in `app.js`) | when the engine is cork and a translator would use a worker; elsewhere each process opens a translator of its own. A process is lent one at its start, however many the run holds (one left waiting interprets nearly all it runs), and the pool's driver adds more while its translation lags (section 5) and the run holds fewer than the host's cores less two (`cork.poolCapacity`); a process whose workers sat idle 5 s gives back its first, translates on its own thread, and is lent one again as soon as it does and one is free. One sleeping worker is kept; the others are closed. The pool lends to the process's own thread and, for a process on the pool's thread, to its other executors as well, each taken as one more borrower; an executor of a process in a worker of its own opens a translator of its own. Until the first answers `ready`, regions are translated on the process's own thread | Emits wasm for regions, builds a module and compiles it. The process's thread does not wait for it: it posts a batch and publishes the result between frames, whenever it arrives. A translation thread works for one process at a time, over a port of its own; one that works for none sleeps and holds nothing of any process |
 | Executors | the thread a process runs on, [`core/src/layers/cpu/internal/executor.js`](../../modules/core/src/layers/cpu/internal/executor.js) | under cork, when the process has more than one core ([`cpu.cores`](../core/configuration.md#cpu)): one for each core past the first, opened when a thread of the program wants one | Runs the program's threads at once with the process's own thread, over the process's memory itself. A call into Win32 or the kernel, and a fault, waits while the process's thread answers it over the executor's registers. Each opens a translator of its own and takes translations from the run's store through the process, over its Cellar link (`store-relay.js`); a batch module, whose bytes never change under its key, the process lays once in the run's cache from where the store reads it (`layRecord` into the cache space's `fill`: a compressed record inflated straight into the body the cache reserves; a store without it is refused when executors start), and every executor compiles it there in place, inside the read, rather than being sent a copy. An image the process maps from the bundle (`mapFile`) is described in the process's own range, and each executor fills a frame of it from the bundle's blocks where they lie in the run's cache; a block gone cold it asks the process to bring back (`warm`) |
 | Store writer | the engine thread, [`core/src/layers/cpu/internal/translation-store.js`](../../modules/core/src/layers/cpu/internal/translation-store.js) | where the run's translation store is a directory on OPFS | Writes the store's records through a handle of its own: a write through the synchronous handle waits for the disk, which on the engine thread held a frame |
-| AudioWorklet | the page, `ui/src/engine/session.js` | if sound is on | The Web Audio real-time thread. It reads the voices from shared memory on its own clock, so sound does not break up even while the engine is busy |
+| AudioWorklet | the page, `ui/src/engine/session.js` | if sound is on | The Web Audio thread reads Cellar’s seqlock when the active tables change. The engine returns retired tables after the block using them finishes. The device never waits for the engine |
 | Process thread | the engine thread, [`core/src/host/process-worker.js`](../../modules/core/src/host/process-worker.js) (called from `app.js`) | with `concurrency` 2 or 4 under cork, once per process, the program the page started included, for as long as it runs | A process (the launcher, and the game it starts) runs on a thread of its own, beside its parent, with its own memory and translator. It blocks while it waits instead of taking turns with the engine's event loop, and the engine's thread runs no program at all |
 
 How the threads exchange data. ⇄ means both ways; SAB is `SharedArrayBuffer`, that is, shared
@@ -58,10 +58,10 @@ memory.
 ```mermaid
 %%{init: {"theme": "base", "flowchart": {"curve": "step", "nodeSpacing": 30, "rankSpacing": 70, "padding": 10}, "themeVariables": {"fontFamily": "Inter, Segoe UI, Helvetica, Arial, sans-serif", "fontSize": "13px", "primaryColor": "#FFFFFF", "primaryBorderColor": "#2F3A40", "primaryTextColor": "#1B2328", "lineColor": "#5C6970", "clusterBkg": "#F3F5F6", "clusterBorder": "#9AA6AC", "edgeLabelBackground": "#FFFFFF"}}}%%
 flowchart LR
-  P["Page"] -->|"postMessage ⇄<br/>OffscreenCanvas"| E["Engine thread"]
-  P -->|"postMessage ⇄"| K["Log keeper"]
+  P["Page"] -->|"Cellar link ⇄<br/>OffscreenCanvas, file transfers"| E["Engine thread"]
+  P -->|"Cellar link ⇄"| K["Log keeper"]
   E -->|"SAB: journal ring"| K
-  E -->|"two rings in SAB a root ⇄<br/>link ⇄<br/>postMessage: pictures, roots"| G["Graphics thread"]
+  E -->|"Cellar rings and links ⇄<br/>postMessage: ImageBitmap"| G["Graphics thread"]
   E -->|"MessagePort ⇄<br/>SAB: the run's cache, busy cells"| T["Translation threads"]
   E -->|"SAB: voice table<br/>or MessagePort: the mix"| A["AudioWorklet"]
   E -->|"link: two rings in SAB"| R["Process threads"]
@@ -88,32 +88,42 @@ flowchart LR
   host call never becomes a fault of the program. The page and the keeper place nothing, so what
   they send is bounded by the record the other side gathers.
 - **Page ⇄ engine.** As the run's memory is made, the engine places a Cellar link in it and hands
-  the page its end, once (`host/page-link.js`). Every request but `start` and `run`, input,
-  visibility, and what the engine tells the page (`frame` and the events it subscribed to) go on
-  it. The engine reads it between two turns of the scheduler; where processes run at once an idle
-  engine sleeps on its bell. `start` is posted, the link being made inside it, and so is `run`,
-  whose exit files are moved to the page rather than copied (a link copies bytes). The canvas is
-  handed over once (`transferControlToOffscreen`), and from then on only the engine draws into it.
+  the page its end, once (`host/page-link.js`). Only the initial start request precedes the
+  link. All later requests, including `run`, use it. The exit code, registry and system library
+  names return on the link. A nonempty export transfers its file buffers separately, once per
+  buffer even when several pieces share it. The page waits for both parts in either order.
+  On a single thread the engine receives arguments directly. Only an explicit transfer
+  list opens a temporary port, closed on receipt before the engine builds the run.
+  Shared byte views of the run travel as live ranges, including sound tables.
+  Native handles outside the link's mapping still require structured clone.
+  The canvas is handed over once (`transferControlToOffscreen`), and from then on only the engine draws into it.
 - **Engine → log keeper.** Shared memory only: the keeper waits on the journal's doorbell for each record and reads it (Cellar's `waitForAsync`). The
   page reads the keeper's history over a Cellar link the engine places in the run's memory beside
-  the page's; the keeper is handed its end with the run's first journal block (`host/keeper.js`),
-  and every block after it - a process rebuilt - on that link, its places as ranges of the run's
-  memory (`attachOver`), so a read the page sends after it is answered from the new block.
+  the page's. The keeper receives only its link end when it joins. Each journal, including
+  the first, travels as offsets over both links. Readers use the run's current buffer and
+  retain the dictionary's WebAssembly.Memory across growth. Startup waits until the keeper
+  accepts the first journal. Subsequent reads follow replacements on the same link.
 - **Engine ⇄ graphics.** Each Direct3D 7, 8, 9, 10 (with 11, which shares its device) and OpenGL
   root has two rings in shared memory of its own, one each way (`remote/ring.js`). Calls are
   written into the ring as they are made, a batch a record, and read there by the graphics thread;
   back come the answers to calls only the renderer knows, the presents it played and what it says
-  of itself. Neither side ever waits for room: what finds none waits on its side in order. The
+  of itself. Multipart records use a range in the run until the last reader releases it.
+  A side that finds no room waits on its thread, the
+  engine reading what comes back meanwhile, woken by room freed or a record written back on one
+  doorbell, so the graphics thread waiting on the ring back goes on. The
   engine says each frame it took in the run's memory and rings a Cellar doorbell the graphics
   thread waits on while a frame is in flight (`remote/shown.js`). The run's `attach` of the
   graphics thread places a Cellar link between the two (`remote/connect.js`
   `attachGraphicsWorker`): on it go where frames are said taken, a frame read back - its place
   in the run's memory and its numbers, a call of a fixed schema -, the switch to frames as
   bytes, the GPU's losses (lost, a frame refused, a frame with no room), and a lending root's
-  guest memory grown, as its place in the run's memory. Messages carry the rest: the frame as an
-  `ImageBitmap`, which only a message can move, `open` and its answer, made before the run has
-  memory, the run cache's channel once, a root's making, and the debugger's asks; a process in a
-  worker of its own talks to it on a port.
+  guest memory grown, as its place in the run's memory. The same link carries debugger
+  commands, their replies and deferred dumps and snapshots. Pixel picking waits for the
+  processes to acknowledge their pause and for the renderer to finish the published batches
+  and presents. The worker acknowledges its cache channel on the link before clients start.
+  Each process has its own link for roots and memory growth. A root names its rings, cache
+  channel, lending and RAM by place. The engine requests the device over this link after
+  the worker joins the run. Only `ImageBitmap` needs a separate transfer.
 - **Engine ⇄ translation.** Regions missing from the store go one way; module bytes and an already
   compiled `WebAssembly.Module` come back.
 - **Engine → AudioWorklet.** No messages at all. The voice table lives in shared memory: the page
@@ -220,11 +230,28 @@ its holder's id, so a thread gone while it holds one is repaired, never waited o
 `app.js`'s `runMemoryOf`): a process's worker, an executor's and the graphics worker are attached by it (`attach`,
 `joined` in the worker), which places their link in it, hands them their start, and says the
 worker gone when it ends or is ended (`end`), so what it held - its place, its link, the pages it
-took - is given back. A process's graphics and display ports cross after, in a message. When a process ends, however it ends, its link is closed:
+took - is given back. A child process reads an unchanged bundled executable by offset
+from its original blocks. The run passes their location at attachment. The worker asks
+for a missing block through its link and uses the same location to map the image. A file
+written on the volume has no such location, so the parent transfers its fresh read.
+Caller-owned program bytes remain with the caller.
+When a process runs on the thread fetching its bundle, a synchronous read cannot
+wait on the same event loop. Before mapping an EXE or DLL, the loader brings
+the blocks covering its PE headers and mapped ranges into the run cache. It
+skips the archive following the image. Bundle read-ahead can still fetch adjacent
+bytes. If a local child's ranges cannot stay resident, the loader reads a private
+snapshot from the handle it opened at launch, even if the name has since changed.
+The process receives its graphics link and display acknowledgement
+by place when it joins. The graphics worker releases outstanding batches before the process
+leaves the run. The process returns its exit status, diagnostics, journal and spare memory
+layouts through its link. Only after the run accepts those layouts does the worker send the
+corresponding WebAssembly.Memory objects by structured clone. A failed join or a broken
+link can still report a startup or transport error by message.
+When a process ends, however it ends, its link is closed:
 every call still waiting on it fails (a COM call into it answers `RPC_E_SERVER_DIED`), a call made
 after fails at once, and the run detaches the windows the process answered for, so nothing asks a
 gone process again. The translation workers lent to it and the graphics thread let go of what they
-kept for it (the port each served it, its graphics roots, their rings closed, and their view of
+kept for it (the translator port, its graphics roots and rings, and their view of
 its memory), whether it said goodbye or failed.
 
 A process thread seldom asks the volume: every change to a drive moves that drive's word in the
@@ -235,8 +262,9 @@ the first process to see it move lets them go. The sharing every open is
 settled against is a table in the run's memory under a lock, and a process thread settles its own
 opens against it ([`core/src/layers/filesystem/internal/volume-link.js`](../../modules/core/src/layers/filesystem/internal/volume-link.js), `shared-sharing.js`).
 
-A process's Direct3D devices draw on the graphics thread through a port of their own, its
-DirectDraw and GDI pictures come to the engine as bytes, its sound is mixed on the run's voice
+A process's Direct3D devices draw on the graphics thread through a Cellar link. Its DirectDraw
+and GDI pictures stay in the cache until the engine uploads them and acknowledges their serial
+number on the shared display word. Its sound is mixed on the run's voice
 table in a span its parent lends it, and the page's input reaches it as the run's window manager
 routes it (section 7). What it cannot have yet is in [`core/limits.md`](../core/limits/processes.md).
 

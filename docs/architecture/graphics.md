@@ -31,12 +31,16 @@ flowchart TB
   thread gives both back to the run when the root ends. A batch is published at most once
   a millisecond while no call waits on it (a timer sends what the turns left behind, and a long
   turn sends its own), and at once when a call waits for an answer, which parks the program's
-  thread, never the engine's. A batch that outgrows the room it was built in (half the 2 MiB
-  ring at most) is copied in, one longer than a record goes in parts, and one that finds no room
-  waits on the engine's side with everything after it. The graphics thread plays each batch where
-  it lies and gives its room back at once, a batch a task of its event loop, so the GPU's answers
-  run between two; the arguments of a waited call are copied first, as its answer may fill them
-  later. A graphics thread that stops, or says something the engine cannot read, fails every
+  thread, never the engine's. A batch is one record held in the ring (Cellar's `hold`): nothing of
+  it is published before its end, one longer than a record (half the 2 MiB ring) goes in parts
+  that the graphics thread gathers whole in a place of the run's memory (Cellar's `gatherInto`,
+  placed anew larger when a batch outgrows it), and a reservation that finds no room holds the
+  engine's thread, reading what comes back meanwhile (Cellar's `whileWaiting`), until the
+  graphics thread frees some: the ring of calls rings one doorbell as room is freed and the ring
+  back rings it as a record is written. Both rings reopen from their offsets alone. While
+  blocked, Cellar checks the peer identity every 100 ms so a lost worker ends the wait.
+  A reader holds a batch until its last user releases it. A waited call can fill its arguments
+  later, so it gets independent views even when the batch came in parts. A graphics thread that stops, or says something the engine cannot read, fails every
   call waiting for it, said in the journal, rather than leaving the program's thread parked. Resource bytes ride in the same batch. For a Direct3D buffer that is what the program
   wrote between `Lock` and `Unlock`; for a texture, everything written up to the next call that
   may read it - not a state set, a lock, a level handed out or a reference given back
@@ -166,9 +170,8 @@ flowchart TB
   `lendBackend`), refused until then. A picture sent to another thread as bytes - a
   process in a worker of its own (`host/process.worker.js` `sendFrames`), or the graphics
   worker's frames where the page cannot take a picture from it - is written into memory held in
-  the run's cache, and the message carries the view of it (the graphics worker tells its place
-  on the run's link, `remote/connect.js` `attachGraphicsWorker`), which the thread that shows it
-  reads in place onto its device; that thread then says the frame taken in the run's memory and rings
+  the run's cache. The sender tells the engine the range and frame dimensions over its Cellar
+  link. The engine uploads those bytes in place, acknowledges the serial in run memory and rings
   a Cellar doorbell (`remote/shown.js`), which lets the hold go, and the cache takes the room
   back. One with no room there is not sent, and is a loss (`unsent` in the presenter's report). A Direct3D 8 or 9 frame's uniform arena, which its
   draws take their blocks from and its replay reads, is memory held in the run's cache

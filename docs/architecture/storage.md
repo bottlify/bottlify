@@ -8,11 +8,11 @@ address: from another machine, without a secure context, there is neither OPFS n
 
 The run's cache is guest memory: its keeper holds everything - its index, every body - in the
 run's one memory, Cellar's (`createMemory`, `runMemoryOf` in `app.js`), its pages taken from the
-account a 32-bit process's frames are taken from, the memory growing with what is given. Its
-`hot` is the bottle's RAM rounded up to a power of two, and the cache's budget beside it where the
-run asks no space (`cpu.space: false`, or a bottle past 2 GiB); its `limit`, the commit limit,
-is that and a page file twice as large, within what the disk has room for. The run's accounts lie in it too,
-and every worker the run attaches opens it. A 32-bit process's space is Cellar's frames over those pages
+account every process's frames are taken from, the memory growing with what is given. Its
+`hot` is the bottle's RAM rounded up to a power of two (16 GiB at most); its `limit`, the commit limit,
+is that and a page file twice as large, within what the disk has room for, and the RAM alone where the run has
+no disk (`pageFile: false`, or no origin file system on its thread). The run's accounts lie in it too,
+and every worker the run attaches opens it. A process's space is Cellar's frames over those pages
 (`openFrames`, in `cork-host.js`): a frame cold when room is wanted goes to the keeper as a body
 under `frames/<n>/`, the run cache disk its page file, and comes back on its next access. What
 the program says of its memory goes to those frames, whole frames only: `MEM_RESET` and

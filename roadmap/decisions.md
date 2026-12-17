@@ -1444,7 +1444,7 @@ from its copy and keeps its own cursor (its write cursor 30 ms ahead).
 
 ### A0 (ONE2). The bottle is the RAM: the run account's limit and the commit limit
 
-What the program is given past the bottle's RAM (`memorySize`) in bytes is refused as Windows refuses a commit past RAM + page file (`ERROR_COMMITMENT_LIMIT`, 1455; STATUS_COMMITMENT_LIMIT, 0xC000012D in ntdll); the run account limits at `machineMemory`, else `memorySize`. The guest memory's `maximum` is the window the RAM needs: the heap's start, the RAM past it and the engine's ranges, in a power of two (bounding addresses by the RAM alone left the heap, which starts at 192 MiB with the executors' range cut out of it, under 700 MiB of addresses in a 1 GiB bottle). No larger: an iPhone's Safari granted a 2 GiB reservation and then refused a 16 MiB cache segment. Halved where the browser grants less. Until the page file of the one-machine plan, the commit limit is the RAM alone.
+What the program is given past the bottle's RAM (`memorySize`) in bytes is refused as Windows refuses a commit past RAM + page file (`ERROR_COMMITMENT_LIMIT`, 1455; STATUS_COMMITMENT_LIMIT, 0xC000012D in ntdll); the run account limits at `machineMemory`, else `memorySize`. The guest memory's `maximum` is the window the RAM needs: the heap's start, the RAM past it and the engine's ranges, in a power of two (bounding addresses by the RAM alone left the heap, which starts at 192 MiB with the executors' range cut out of it, under 700 MiB of addresses in a 1 GiB bottle). No larger: an iPhone's Safari granted a 2 GiB reservation and then refused a 16 MiB cache segment. Halved where the browser grants less. The commit limit is the RAM and the run's page file (the run's memory's `limit`), the RAM alone where the run has no disk for one; a `machineMemory` past it is that limit, said once as a divergence, as a Windows whose page file the disk cannot hold boots with a smaller one and says so (2026-12-13: an account of 1.25 GiB over a 512 MiB bottle with no disk promised pages nobody had).
 
 ## B. From measured optimisation work
 
@@ -2188,17 +2188,12 @@ started is the primary play task of `goggame-<id>.info`, with its arguments; its
 is not carried, the program starting in its own folder. Generation-1 builds are refused with what
 they are. *2026-11-12.*
 
-**A242. In a memory a gone process handed on, a reserved page reads that process's bytes until it
-is committed.** A process the run starts takes the memory of one gone before it (a parent starting
-child after child, ngen a worker per assembly) and zeroes at its start only what it finds in place
-before anything hands it out: the thunk table and the first thread's stack. The heap zeroes a block
-as it hands it out and the stack pool a stack as it is taken, so what a program is given reads as
-in a new memory; zeroing everything the gone process wrote made all of it resident at the start, a
-quarter of a gigabyte for the smallest program. A reservation's pages are zeroed as each is
-committed, as pages given back already were: until then a read of one finds the gone process's
-bytes where a read of an uncommitted page does not fault, where Windows faults and a new memory
-reads zero. A program reading memory it never committed or was never handed is the only one to
-see the difference. *2026-11-13.*
+**A242. A process gone gives its frames back to the run; no process takes a gone one's memory.**
+Every process is a space of the run's one memory (`roadmap/one-machine-buffer.md`): what it held
+comes back by Cellar as its space ends, and a frame is given zeroed. The memories of gone
+processes a run once kept and handed to the next (zeroed where the next was given them, a
+reserved page reading the gone process's bytes until it was committed) are gone with the
+memories of a process's own. *2026-11-13, replaced 2026-12-13.*
 
 **A243. The tab's memory is one budget, counted by kind, each process holding its part apart.**
 A browser ends a tab past a line of its own (Safari on iOS near 1.7 GB), and a person who sets a
@@ -2887,6 +2882,13 @@ translation in the one account, and its heap, its file reads and its `LoadLibrar
 a ceiling on translation inside it (A294) starved its hot code. Whether the tab's account should
 have a default limit (a phone's tab is ended near 1.7 GB) is open. *2026-12-03.*
 
+**A243 clarification, 2026-12-16. Saved thread state belongs to the process.**
+Since `a12a5d683`, `contextStore` places saved registers directly in the Cellar run and returns
+them after the last remote slice retires. They no longer require a `cpu/contexts` cache hold.
+A run that only exits can therefore have zero cache segments. Keeper control bytes remain
+accounted separately. Measure a positive segment peak with a real cache client such as a file
+page. Reserving an idle segment would charge the guest for unused storage.
+
 **A295. The disk is full when the run's memory has no room to hold what a program writes.** A
 piece of a file being written is memory the run's cache holds (`page-file.js`); where the cache
 has none left, even once the pieces being written are put as bodies it can take to its disk, the
@@ -2896,6 +2898,20 @@ wrote is inside the machine's one budget, and none is kept outside it. A piece t
 disk that is full too, and cannot bring back for its memory being all held, is a read refused, said
 once as a loss. *2026-12-04.*
 
+**Writable file views.** Windows can defer writing dirty pages after unmapping a file. Here the
+last writable view may hold the only copy of the changes, so unmapping flushes it synchronously.
+On a refused write the view and its file remain held for retry. The call reports ERROR_DISK_FULL
+(or STATUS_DISK_FULL to NtUnmapViewOfSection) and records a loss because the mapping remains
+live. A retry writes the entire view, including any pieces that landed before the refusal.
+FlushViewOfFile already leaves a view mapped on either outcome. *2026-12-16.*
+
+**Patch output.** A named PA19 output that aliases either input fails with a sharing violation.
+The implementation keeps an existing destination until decoding, callbacks and verification
+succeed. A refusal before the first byte leaves it intact. This deliberately differs from
+truncating it on open. A failed operation removes a newly created name or one that received a
+partial replacement, so a new prefix cannot survive with an old tail. For caller-owned handles
+the caller retains the file even on a short write and its position reflects the bytes accepted.
+The input may be the output handle because verification finishes before writing. *2026-12-16.*
 
 **A296. Every executor of a process of several translates for its shared layout, its own too.**
 The process's own executor kept a layout of its own (the state and the tables at constant
@@ -2933,3 +2949,39 @@ ends the resumer's turn at its resume, ranked as one starved; an equal or higher
 Found by `executors-parked-calls.itest.js`: on one executor, three workers sleeping and taking one
 critical section while the main thread suspends and resumes each, half the runs never ended.
 *2026-12-11.*
+
+**A299. WebGPU uploads use fixed memory directly and stage only resizable backing stores.**
+In headless Chrome 159 on Apple GPU with cross-origin isolation, both
+`GPUQueue.writeBuffer` and `GPUQueue.writeTexture` accepted a four-byte view at offset four
+of a fixed SharedArrayBuffer and of shared WebAssembly.Memory. Both rejected the same view
+over a growable SharedArrayBuffer or resizable ArrayBuffer, even with an explicit length.
+The queue requires fixed capacity. Keep one reusable staging buffer in `uploadable.js`
+for these two cases. It retains its largest capacity for the lifetime of that module.
+The test wrote RGBA bytes 42, 43, 44, 45 to a buffer and a one-pixel rgba8unorm texture.
+Readback through a mapped GPU buffer matched all eight bytes for all four inputs with
+the adapter. Repeat both direct calls and readback before removing the staging buffer.
+*2026-12-14.*
+
+**A300. The translation store requires Cellar's countNames.**
+Opening the store and reporting statistics count committed records in the shared
+index with `reader.countNames(prefix, RECORD_END)`. Listing names would allocate
+a string per entry and a collection just to count them. Only seed export needs
+the names. During the migration use the development build of Cellar with this
+API. The release target after migration is Cellar 2.0.0. The published 1.4.3
+does not provide this contract.
+*2026-12-15, supersedes the fallback in `e8cf063e0`.*
+
+## Graphics replies under pressure (2026-12-15)
+
+The graphics worker serves several roots. A full reply ring must leave it
+free to play the others. Write directly in the ring as long as it has room.
+On congestion, keep only the unfinished suffix and following replies in the
+run and finish that same record asynchronously. Closing a root waits for
+the outstanding write before releasing the ring. A failed startup has no
+queue and never waits to report its failure.
+
+The engine can wait for room in its own call ring. It must not dispatch
+guest callbacks inside the encoder. Give each wait ten seconds, in line
+with the graphics attachment timeout. If the reader makes no room, close
+the ring and fail the write. A very slow device may therefore lose its root.
+One deadline per wait keeps the thread asleep until a notification or expiry.

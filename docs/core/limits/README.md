@@ -7,8 +7,8 @@ event, an error. Neither stops the program.
 
 ## Programs
 
-- 32-bit x86 programs: a PE32 image for i386. A 64-bit (PE32+) image runs with its pages below
-  4 GiB, and in a space past them (`cpu.space`), as far as console programs on msvcrt or
+- 32-bit x86 programs: a PE32 image for i386. A 64-bit (PE32+) image runs in its space, below
+  4 GiB and past it, as far as console programs on msvcrt or
   vcruntime140 go, structured and C++ exceptions, floating-point arguments and results, and a window program's classes,
   windows, messages, hooks and painting, and Direct3D 9, OpenGL and DirectSound included, every
   call into them a trap: dialogs, MDI, DirectDraw and the other Direct3D versions are not there yet at
@@ -16,11 +16,10 @@ event, an error. Neither stops the program.
   `Ndr` entry points are not exported, so such a DLL fails to load). A message's WPARAM and LPARAM keep 32 bits there. A run whose
   first program is 64-bit is on a 64-bit Windows, where a 32-bit child runs under WOW64 without
   the file system's and the registry's redirection.
-  A 64-bit process in a space (`cpu.space: true`, a RAM of 16 GiB at most, past 4 GiB a memory64)
-  has 16 GiB of addresses,
-  the space past 4 GiB handed out by reservation; an image linked past 4 GiB with no
-  relocations lies at its own base there, and without a space it is refused. A RAM past 16 GiB
-  is the most a memory64 holds on the engines measured (Cellar's `createMemory`).
+  A 64-bit process's space (its RAM 16 GiB at most, past 4 GiB a memory64) has 16 GiB of
+  addresses, the space past 4 GiB handed out by reservation; an image linked past 4 GiB with no
+  relocations lies at its own base there. A bottle past 16 GiB, the most a memory64 holds on the
+  engines measured (Cellar's `createMemory`), is refused before anything is built.
   A structured exception there passes no `_set_se_translator` translator. The exports that are
   i386 code alone (`_chkesp`, the __fastcall `Rtl*` calls) are not in a 64-bit process's modules,
   `RtlActivateActivationContextUnsafeFast` among them. A 16-bit (NE) image is
@@ -28,10 +27,6 @@ event, an error. Neither stops the program.
 - Only user mode. There is no kernel underneath; the engine's layers answer every system call.
 - Below `0x10000` a write or running code faults, as an access violation, as on Windows; a read
   there finds zeros where Windows would fault too (`roadmap/decisions.md` A79).
-- A process the run starts may run in the memory of one gone before it. What it is handed (a heap
-  block, a committed page, a thread's stack) reads zero as in a new memory, but a page it reserved
-  and has not committed reads the gone process's bytes until it commits it, where Windows faults
-  (`roadmap/decisions.md` A242).
 - The processor a program finds is a Nehalem (SSE4.2, POPCNT): AVX, AVX2, FMA, BMI, AES-NI and
   AVX-512 are not announced and fault as on that processor.
 - The engine has no .NET runtime of its own: the runtime and its assembly cache (`fusion.dll`)
@@ -94,9 +89,16 @@ event, an error. Neither stops the program.
 - An import nothing implements returns 0 when its argument size is known (a decorated name, a cdecl
   library, a library the program brought). Otherwise the program stops with `unimplemented import`
   and the function's name.
-- The run's memory is one account, bounded by `machineMemory` where it is named, otherwise by the bottle's RAM (`memorySize`); what a process is given past that RAM fails with `ERROR_COMMITMENT_LIMIT`, wherever in its address space it lies
+- The run's memory is one account, bounded by `machineMemory` where it is named, otherwise by the bottle's RAM (`memorySize`), and never past the RAM and page file (the RAM alone where the run has no disk for one); what a process is given past that RAM fails with `ERROR_COMMITMENT_LIMIT`, wherever in its address space it lies
   ([configuration.md](../configuration.md#memory-zones)). Not every pool of the engine's own heaps
   is in it yet: the zones' table names each, by its bytes or `not measured`, under `notAccounted`.
+- A process's frames that find no free page in the RAM ask the others for one through Cellar's
+  room (`withRoom`): the processes on the same thread are made to put their cold frames out, those
+  on other threads are waited for on its bell, a second at most. Where no page comes, the commit
+  is refused as at the commit limit (`HeapAlloc` and `VirtualAlloc` answer NULL), and an access to
+  a committed frame that finds none is a loss in the journal and the access's fault; nothing waits
+  for a page without end. Cellar gives a page only at the next call of the space that holds it, so
+  a process whose threads all sleep gives none.
 
 ## Sound
 

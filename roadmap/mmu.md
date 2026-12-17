@@ -178,9 +178,11 @@ What step 2 does without the contract above, and must not:
    one delta (B13) - so the check is the bounds alone, one unsigned compare. The emitter knows
    esp's offset from the last proof where the code moves it by constants (`stackWindow`; an
    instruction it does not model keeps esp unless it writes it). A proof is the region's entry,
-   the point after an instruction that moves esp anywhere (`mov esp, ebp`, `leave`), and a block
-   two ways bring from different proofs (`boundedStack`, `stackProofs`); each proves the window of
-   every offset the region reaches from it. A miss leaves for the variant without the stack's
+   the point after an instruction that moves esp anywhere (`mov esp, ebp`, `leave`), the return
+   of a call that leaves the region (esp as the callee left it: `ret 8` pops its arguments), and
+   a block one proof brings at two offsets (`boundedStack`, `stackProofs`). A block several
+   proofs reach takes each one's offset and is no proof itself; every proof proves the window of
+   every offset the region reaches from any of them. A miss leaves for the variant without the stack's
    delta. Only `[esp + disp]` takes the delta: an index's offset is not in the window.
 5. **Tests.** `emit/frames.itest.js`: frames with CHECK (unmapped, mixed), whose reads fault
    precisely, translated as interpreted; two equal CHECK entries side by side; a fiber's stack
@@ -472,7 +474,8 @@ accesses - a stand workload is almost nothing else.
    is one the process's own RAM has no frame left for.
 4. A large-address-aware 32-bit program's space is 4 GiB; the RAM stays the bottle's.
    Done for a bottle of 2 GiB or less (2026-12-11): such a program runs in a space by
-   default (`memory-growth.itest.js`); one in a larger bottle keeps the growing memory.
+   default (`memory-growth.itest.js`). Done for any bottle (2026-12-13): its RAM up to its
+   4 GiB space, in a memory64 run's memory past 4 GiB as a 2 GiB space's is.
 5. A 64-bit process in the same model: its space the 4 GiB window and the far space through one
    table (6.5's fold), its memory the RAM; below 4 GiB the fast memory32 layout stays.
 6. Stacks as runs of contiguous frames (B13), so the stack's proof holds across a frame's edge.
@@ -484,6 +487,11 @@ accesses - a stand workload is almost nothing else.
    is 2 GiB and whose RAM is 2 GiB or less, `cpu.space: false` the growing memory; a
    large-address-aware one keeps growing until B4. The growing memory's own tests and the
    machine account's (`machine-memory.itest.js`, by length) name `space: false` until B3.
+   Done (2026-12-13): every process is a space and `cpu.space`, `cpu.grow`, `cpu.guestCharge`
+   are refused as removed options; `engineAreaFor` and `readThrough` from the process's config
+   went, and the growing memory with them from cork-host (`engineArea`, `growTo`, the wrap word,
+   the moving system page). A memory of its own is left only to harnesses that build a cork
+   host alone; the memory layer's `growing()` answers false for the heap, which still asks.
 
 **C. What is left of the earlier steps**
 

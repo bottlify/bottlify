@@ -27,9 +27,9 @@ beside `core.js` by default). It answers a speaker:
 
 | Member | What it does |
 | --- | --- |
-| `ready(timeoutMs = 1000)` | `{ running: true }` once the worklet is loaded and the context runs, or `{ running: false, reason }`. A context still stopped is kept open and started at the person's next gesture. |
+| `ready(timeoutMs = 1000)` | `{ running: true }` once the worklet is loaded and the context runs, or `{ running: false, reason }`. The deadline covers loading and startup. Closing settles pending calls. A context still stopped is kept open and started at the person's next gesture. |
 | `audioOptions()` | The `audio` option for `createApp`: `{ drained: true, sampleRate }`. |
-| `connect(app)` | Plays the built app: the worklet node, reading its track table and every process's beside it. Once per speaker. |
+| `connect(app)` | Plays the built app: the worklet node reads all active tables through the run's shared list. One connected speaker per run. Pass `audioOptions()` when creating a remote app. |
 | `volume(level)` | What is heard, 0 silent; the program's cursors move as they would. |
 | `suspend()`, `resume()` | Holds it with a paused run; nothing else starts it again. A stop the browser made on its own (`interrupted` on a phone, a device change) is resumed when the context says so and at the next gesture. |
 | `close()` | Stops the worklet and closes the context. |
@@ -56,7 +56,7 @@ is ignored; `executors`, the older name of `cpu.cores`, is refused.
 | `graphicsApi` | `'directx7'` \| `'directx8'` \| `'directx9'` \| `'directx10'` \| `'directx11'` \| `'opengl'` | every API | The graphics the program gets. `directxN` keeps every DirectX up to N (DirectDraw, Direct3D 8, 9, then Direct3D 10 with DXGI, then Direct3D 11); `opengl` keeps OpenGL alone. Only those system DLLs exist and only their code is built. The registry, `DirectXSetupGetVersion`, DxDiag and the DLLs' file versions report DirectX 7.0, 8.1 or 9.0c (9.0c for 9, 10 and 11). Absent: every API, DirectX 9.0c. |
 | `gpuProfile` | `'sm1'` \| `'sm2'` \| `'sm3'` \| `'sm4'` \| `'host'` | `'host'` | The card the video adapter is shown as ([configuration.md](configuration.md#graphics)). |
 | `memorySize` | number | 1 GiB | The program's RAM in bytes, up to 16 GiB (past 4 GiB a 64-bit process's; a 32-bit one's at most 2 GiB in its space, 4 GiB outside it): a limit on what each process is given, not its address space; a process in a space has its RAM given to the program 64 KiB at a time, and another's memory grows to what the program takes ([configuration.md](configuration.md#cpu)). |
-| `machineMemory` | number | `memorySize` | The machine's memory in bytes, the limit of the machine's account (the bottle's RAM, `memorySize`, where unset): the guest's memories and the run's cache never hold more together ([configuration.md](configuration.md#cpu)). |
+| `machineMemory` | number | `memorySize` | The machine's memory in bytes, the limit of the machine's account (the bottle's RAM, `memorySize`, where unset): the guest's memories and the run's cache never hold more together; past the RAM and page file, it is that commit limit, said as a divergence ([configuration.md](configuration.md#cpu)). |
 | `tabMemory` | number | none | The tab's memory in bytes, the limit of the tab's account: the engine's own parts and the translator's modules, whose coldest go past it ([configuration.md](configuration.md#cpu)). |
 | `cache` | `{ budget }` | `{ budget: 224 MiB }` | The run's cache (Cellar), one keeper and one budget: bodies every process of the run reads in place from shared memory: the bundle's blocks decoded, once a run, kept for later runs in the origin's store (`pageFile`), the shaders D3DX compiled (`D3DXCompileShader` and its kin: a compile asked again with the same source, entry, profile, flags and macros, its includes found the same, is answered from there by any process of the run), and the images D3DX's texture loaders decoded (`D3DXCreateTextureFromFile` and its kin: a texture made again of the same file bytes asked the same size, levels, format and colour key reads its levels decoded there, in place). `budget` is the bytes of shared memory it holds them in at most; past it the least recently read go, and a body unread for 30 s goes. Its segments are a kind of the machine's account, `budget` that kind's ceiling ([configuration.md](configuration.md#memory-zones)): a take of the guest's that does not fit has its cold bodies go first. |
 | `cpu` | `{ cores?, grow? }` | automatic | The program's processors ([configuration.md](configuration.md#cpu)). |
@@ -111,6 +111,14 @@ refuses the clearing of `blocks` with an error rather than clearing nothing.
 | Option | Type | Default | What it does |
 | --- | --- | --- | --- |
 | `network` | `{ module, url, room, token? }` | none | The relay Winsock goes through: the URL of a module exporting `connectRelay` (`@bottlify/networking`'s client), the relay's `ws(s)://` address, and the room to join. Without it Winsock has only the loopback adapter. |
+
+The Win32 layer's optional `config.http` transport takes a request with
+`method`, `url`, `headers` and `body`, and returns a promise for the response.
+A non-empty upload is a read-only loan of a `Uint8Array` in the run's shared
+memory. Use it only until the promise settles. A transport targeting an API
+that requires an ordinary `ArrayBuffer` (such as browser `fetch`) must convert
+the body at that boundary. The response can return a view into the upload.
+WinInet retains the backing range until that response is replaced or closed.
 
 ### Debugging
 
@@ -207,6 +215,7 @@ counts the frames that went so.
 | `input.send(event)`, `input.poll()` | Send an input event yourself; poll the gamepads (call once a frame). An event is `{ kind, ... }`: `key` (`code` a `KeyboardEvent.code`, `down`), `text` (`text`, the character the `key` press sent just before it typed: it rides on that press and reaches no one alone), `type` (`text`, characters with no key behind them, delivered as Windows delivers `SendInput`'s Unicode input: a `VK_PACKET` press and release each, and `WM_CHAR` from `TranslateMessage`), `paste` (`text`, for the clipboard), `pointerMove` (`x`, `y` in the picture's pixels, and/or `dx`, `dy`), `pointerButton` (`button` `left`/`right`/`middle`/`x1`/`x2`, `down`), `wheel` (`delta` in multiples of 120), `focus` (`gained`), `padAxis` (`axis`, `value` -1..1), `padButton` (`index`, `down`). |
 | `input.showKeyboard()`, `input.hideKeyboard()`, `input.keyboardShown()` | A phone's on-screen keyboard, typing into the game. `showKeyboard` must be called inside a touch's own handler (`click`, `touchend`), the only moment a phone shows its keyboard; it focuses a field the engine keeps beside the attached canvas and answers whether the field took the focus. What is typed reaches the program as a keyboard with keys would send it: each character on the US layout's key that types it, with Shift held where needed (so `WM_KEYDOWN`, `GetAsyncKeyState` and DirectInput see it), a character no key there types as `type`, a line break as Enter and a deletion as Backspace; a paired keyboard's keys go through as keys. Put away by the phone's own button, the keyboard leaves the game the focus. `false` with no canvas attached. |
 | `input.route()` | Clicks and key taps driven from outside, one step at a time. `click(x, y, { button? })` and `key(code, frames?)` queue steps; `tick()` sends the next and returns how many are left (call it once a frame, or on a timer for a program that does not present). A click first pushes the pointer far up and left, on the next step moves it from the corner to the point and presses, and releases on the step after. A program that moves its own cursor by relative motion (DirectInput) thus clicks where the window's pointer is, wherever it had put its cursor. |
+| `soundOutput()` | Shared directory used by `openSpeaker`. The engine publishes tables when devices open. The worklet reads the current list at block boundaries. |
 | `audio.memory()`, `audio.format()` | The output's shared table and `{ sampleRate, channels }`, for the `AudioWorkletNode`; the table is null until the program opens its first sound device, and comes then as `sound-table` with `id: 'run'`. `readSoundTable(table)` from `@bottlify/core/sound-meter` reads the speaker off it without asking the engine: `{ rate, blocks, starvedBlocks, starvedFrames }`, the device's rate and, since the table was made, the output blocks asked for, those found short and the frames they lacked - the gaps heard as a crackle. A sound meter's source. |
 | `adapter` | `{ vendor, architecture, description }` of the GPU the engine opened. |
 | `canvas`, `host` | The viewport and where the engine runs. |

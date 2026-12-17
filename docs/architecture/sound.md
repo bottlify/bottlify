@@ -2,7 +2,7 @@
 
 | Where | What it does |
 | --- | --- |
-| Page | Before the start, creates the `AudioContext` and loads `worklet.js`; after the start, creates the `AudioWorkletNode` over the voice table the engine returned, or the one it is told of later (`sound-table`) |
+| Page | Before the start, creates the `AudioContext` and loads `worklet.js`; after the start, creates the `AudioWorkletNode` with the run's shared sound directory |
 | Engine thread | DirectSound, waveOut, WASAPI's shared-mode streams (`IAudioClient`), DirectMusic and MP3 for Miles. Every time before it yields to the browser, it writes into shared memory what the program has written since, carries over volume and pan, and sends notifications |
 | AudioWorklet | Reads the 64 voice slots on its own clock, resamples linearly, applies volume and pan, and mixes it all |
 | OPFS | Not used |
@@ -38,6 +38,14 @@ flowchart TB
   RD --> SPK["Speakers"]
 ```
 
+- **The sound directory** lists active tables in a Cellar seqlock. The processor opens a
+  table once per opening and keeps the resampler state of each surviving table. A busy writer
+  can leave a block silent. The processor never waits. A process withdrawing its table first
+  removes it from the directory and defers release until the current block ends.
+- **DirectMusic** parses segment descriptors while the guest owns them. Each download holds one
+  range of PCM per named wave. Cellar places small ranges in spans and large ones in pages.
+  PCM from a borrowed file is retained once. MPEG decodes directly into its final range.
+  Unloading drops the segment's hold. A queued or playing voice keeps its own until it stops.
 - **The output's memory** is the run's memory (Cellar), placed for as long as the output stands
   (`outputMemory`): the table, 4 MiB (`run.place`), and its arena, 16 MiB of Cellar spans in a run
   of their own (`run.spans`), whose place the table's words name. The engine writes both and the
