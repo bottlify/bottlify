@@ -35,18 +35,11 @@ import { openSync } from './system/opfs-file.js';
 export const placesLength = places=>places.reduce(
     (/** @type {number} */ sum, place)=>sum + (typeof place === 'number' ? place : place.length), 0);
 
-/** What a byte stream is read into at a time: one buffer for a whole pour. */
-const POUR_BYTES = 64 << 10;
-
 /**
- * A stream's bytes into `places` as it answers: each read copied into the
- * views it covers, a count passed over. More or fewer bytes than the places
- * cover is a failure, the stream cancelled.
- *
- * A byte stream is read into one buffer, handed back by each read: read
- * without one, it makes an array per read, the range made again on the heap
- * before it is copied. Not into the places themselves: a read takes its
- * view's buffer away, which a view of shared memory cannot give.
+ * A stream's bytes into `places`: each read copied into the views it covers,
+ * a count passed over; more or fewer bytes is a failure, the stream cancelled.
+ * A byte stream is read into one buffer of its own, not an array a read and
+ * not the places: a read takes its view's buffer, which shared memory cannot give.
  *
  * @param {ReadableStream<Uint8Array>} stream @param {Places} places
  */
@@ -61,7 +54,8 @@ export async function pour(stream, places){
         // Not a byte stream: its chunks are its own.
     }
     const reader = byob ?? stream.getReader();
-    let buffer = byob && new ArrayBuffer(Math.min(POUR_BYTES, Math.max(1, placesLength(places))));
+    // What a byte stream is read into at a time: one buffer for a whole pour.
+    let buffer = byob && new ArrayBuffer(64 << 10);
     const next = async()=>{
         if (!byob || !buffer)
         {

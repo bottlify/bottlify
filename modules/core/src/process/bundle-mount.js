@@ -977,9 +977,14 @@ async function mountOneBundle(deps){
         });
         try
         {
-            for (const one of [...landings].sort((left, right)=>Number(right.wanted)
-                - Number(left.wanted)))
+            // Two passes, those a read waits for first.
+            for (let pass = 0; pass < landings.length * 2; pass++)
             {
+                const one = landings[pass % landings.length];
+                if (one.wanted !== pass < landings.length)
+                {
+                    continue;
+                }
                 const { block } = one;
                 one.room = roomOf(one, false);
                 if (one.room === null || one.codec === Codec.STORED)
@@ -1014,14 +1019,14 @@ async function mountOneBundle(deps){
             {
                 end--;
             }
-            const asked = landings.slice(first, end);
-            const start = asked[0].block.offset;
-            const last = asked[asked.length - 1].block;
+            const start = landings[first].block.offset;
+            const last = landings[end - 1].block;
             /** @type {import('../bundle-fetch.js').Places} */
             const places = [];
             let at = start;
-            for (const { block, into } of asked)
+            for (let i = first; i < end; i++)
             {
+                const { block, into } = landings[i];
                 if (block.offset > at)
                 {
                     places.push(block.offset - at);
@@ -1029,7 +1034,7 @@ async function mountOneBundle(deps){
                 places.push(into ?? block.packed);
                 at = block.offset + block.packed;
             }
-            const twice = refetchedIn({ blocks: asked.map(one=>one.block) }, bundle, has);
+            const twice = refetchedIn({ blocks: [landings[first].block, last] }, bundle, has);
             refetched.blocks += twice.blocks;
             refetched.bytes += twice.bytes;
             ranges.requests++;
@@ -1040,7 +1045,7 @@ async function mountOneBundle(deps){
             // block cache had the engine's thread computing the same blocks'
             // checksums over and over while its reads waited.
             await fetchInto(start, places, spec.local === true ? undefined : ()=>{
-                for (const { block, crc, into } of asked)
+                for (const { block, crc, into } of landings)
                 {
                     const found = into === null || crc === null ? crc : crc32(into);
                     if (found !== crc)

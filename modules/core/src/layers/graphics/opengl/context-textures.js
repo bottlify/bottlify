@@ -2217,10 +2217,16 @@ export function installTextureCalls(context, kernel){
         }
         // Read once: a compressed level decodes at each read on a device, and
         // from this write on the level is the texels it holds, not its blocks.
-        // Decoded into the room the next decode reuses, they are copied.
-        const read = level.texels;
-        const into = read !== null && read === decoded ? read.slice()
-            : read ?? new Uint8Array(level.width * level.height * 4);
+        // On a device the blocks are decoded into the level's own texels here,
+        // not into the room the next decode reuses.
+        const blocks = kernel.gpuBacked() && S3TC_BLOCK_BYTES.has(level.internalFormat)
+            && rgbaCache.get(level) === undefined ? level.compressed?.bytes : undefined;
+        const read = blocks ? null : level.texels;
+        const into = read ?? new Uint8Array(level.width * level.height * 4);
+        if (blocks)
+        {
+            decodeS3tc(blocks, level.internalFormat, level.width, level.height, into);
+        }
         // Decoded texels held in the run's cache become the level's own: no
         // write forgets them now, and the memory goes when the level does.
         if (rgbaCache.get(level)?.bytes === into)
@@ -2843,14 +2849,11 @@ export function installTextureCalls(context, kernel){
      * Where an S3TC level is decoded on its way somewhere else: a device that
      * takes no blocks of it, a read, a rectangle written into a level's
      * texels. One room in the run's cache, reused and grown to the largest
-     * level, so a texture decoded makes nothing; `decoded` is the view the
-     * last decode answered, which the next one overwrites.
+     * level, so a texture decoded makes nothing.
      *
      * @type {import('../../cache/scratch.js').Held | null}
      */
     let decodeRoom = null;
-    /** @type {Uint8Array | null} */
-    let decoded = null;
 
     /**
      * An S3TC image decoded into the room: valid until the next decode.
@@ -2881,8 +2884,7 @@ export function installTextureCalls(context, kernel){
             decodeRoom.until(kernel);
         }
         const view = decodeRoom.bytes.subarray(0, length);
-        decoded = decodeS3tc(blocks, format, width, height, view) ? view : null;
-        return decoded;
+        return decodeS3tc(blocks, format, width, height, view) ? view : null;
     }
 
     /**

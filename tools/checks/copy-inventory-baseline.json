@@ -105,8 +105,7 @@
    "block copied (.slice)": 1
   },
   "src/layers/cpu/internal/record-frame.js": {
-   "block into block (.set)": 6,
-   "block copied (.slice)": 1
+   "block into block (.set)": 6
   },
   "src/layers/cache/store.js": {
    "guest -> host, string": 1
@@ -327,10 +326,9 @@
    "block into block (.set)": 1
   },
   "src/layers/graphics/opengl/gpu.js": {
-   "block into block (.set)": 9,
+   "block into block (.set)": 10,
    "guest read use": 5,
-   "guest -> host (readMemory)": 5,
-   "block copied (.slice)": 1
+   "guest -> host (readMemory)": 5
   },
   "src/layers/graphics/opengl/texture-copy.js": {
    "block into block (.set)": 3
