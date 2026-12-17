@@ -9,9 +9,8 @@
 // takes every call and draws nothing -- so a run measures the engine with no
 // software rasteriser sharing the machine with it.
 
-import { serveGraphics } from '../../../src/layers/graphics/remote/worker.js';
+import { joinGraphics } from '../../../src/host/graphics-service.js';
 import { createFakeDevice } from '../../../src/layers/graphics/webgpu/internal/fake-device.js';
-import { nudgeWhenAsked } from '../../../src/layers/cpu/internal/gc-nudge.js';
 
 // Quiet: nothing reads a log of the calls here, and keeping one cost the
 // played side a third of its time -- what a run measures is the engine.
@@ -23,10 +22,9 @@ const search = new URL(self.location.href).searchParams;
 const pipelineDelayMs = Number(search.get('pipelineMs') ?? 0);
 const features = new Set((search.get('features') ?? '').split(',').filter(Boolean));
 const gpu = createFakeDevice({ quiet: true, pipelineDelayMs });
-nudgeWhenAsked(self);
 Object.assign(gpu.device, { queue: gpu.queue, features,
     createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
-serveGraphics(/** @type {any} */ (self), /** @type {any} */ ({
+joinGraphics(/** @type {any} */ (self), /** @type {any} */ ({
     gpu: { requestAdapter: async()=>({ features, info: { vendor: 'fake' },
         requestDevice: async()=>gpu.device }) },
     canvas: (/** @type {number} */ width, /** @type {number} */ height)=>Object.assign(gpu.canvas,

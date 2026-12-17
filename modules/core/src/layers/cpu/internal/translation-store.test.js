@@ -60,6 +60,28 @@ test('the store says whether its translators share: a key put again, a miss of a
     run.close();
 });
 
+test('opening and reporting count only live records without collecting their names', async()=>{
+    const run = await runOn(null);
+    const prefix = recordsPrefixOf('game');
+    const reader = { ...run.reader, names: ()=>assert.fail('enumerated names') };
+    const store = createCacheTranslationStore({ ...run, reader }, 'game');
+    assert.equal(store.stats().opened.records, 0);
+    assert.ok(run.reader.put(`${prefix}.seeded`, SMALL));
+    assert.ok(run.reader.put(`${prefix}unrelated`, SMALL));
+    assert.equal(store.getNow('later'), null);
+    assert.equal(store.getNow('later'), null);
+    assert.equal(store.stats().sharing?.missedNeverPut, 1);
+    await store.put('later', SMALL);
+    await store.put('later', SMALL);
+    assert.equal(store.stats().records, 1);
+    assert.equal(store.stats().sharing?.missedThenPut, 1);
+    assert.equal(store.stats().sharing?.missedNeverPut, 0);
+    store.forget('later');
+    assert.equal(store.stats().records, 0);
+    await store.close();
+    run.close();
+});
+
 test('a run that translates, saves and ends leaves its records to the next run on the same store',
     async()=>{
         const opfs = fakeOpfs();
@@ -86,6 +108,49 @@ test('a run that translates, saves and ends leaves its records to the next run o
             'another bundle\'s names are its own');
         await read.close();
         second.close();
+    });
+
+test('a store finishes reading shared input before its link can return the room', async()=>{
+    const run = await runOn(null);
+    const store = createCacheTranslationStore(run, 'game');
+    const room = run.reader.hold('source', LARGE.length + 10);
+    assert.ok(room);
+    const lent = room.subarray(5, 5 + LARGE.length);
+    try
+    {
+        lent.set(LARGE);
+        const large = store.put('large', lent);
+        lent.set(SMALL);
+        const part = lent.subarray(0, SMALL.length);
+        const small = store.put('small', part);
+        const first = store.append('append', part);
+        lent.fill(4);
+        const second = store.append('append', part);
+        lent.fill(5);
+        await Promise.all([large, small, first, second]);
+        assert.deepEqual(store.getNow('large'), LARGE);
+        assert.deepEqual(store.getNow('small'), SMALL);
+        assert.deepEqual(store.getNow('append'), Uint8Array.of(1, 2, 3, 4, 4, 4));
+    }
+    finally
+    {
+        run.reader.abandon('source');
+        await store.close();
+        run.close();
+    }
+});
+
+test('a failed inflate on append gives the reservation back before starting a new record',
+    async()=>{
+        const run = await runOn(null);
+        const store = createCacheTranslationStore(run, 'game');
+        const name = `${recordsPrefixOf('game')}${fileNameOf('cut')}`;
+        assert.ok(run.reader.put(name, Uint8Array.of(2, 64, 0, 0, 0, 1)));
+        await store.append('cut', SMALL);
+        assert.equal(store.stats().brokenBy, null);
+        assert.deepEqual(store.getNow('cut'), SMALL);
+        await store.close();
+        run.close();
     });
 
 test('a record grows by its additions, read whole', async()=>{
@@ -183,6 +248,25 @@ test('forget lets a record go; touch reads nothing', async()=>{
     store.forget('a');
     assert.equal(store.getNow('a'), null);
     assert.equal(store.stats().records, 0);
+    run.close();
+});
+
+test('seed export keeps name order when selection reorders and repeats records', async()=>{
+    const run = await runOn(null);
+    const store = createCacheTranslationStore(run, 'game');
+    const prefix = recordsPrefixOf('game');
+    assert.ok(run.reader.put(prefix + '.seeded', SMALL));
+    assert.ok(run.reader.put(prefix + 'other.cork', await frame(SMALL)));
+    await store.put('a', SMALL);
+    await store.put('b', LARGE);
+    const all = await store.exportSeed();
+    const selected = await store.exportSeed({
+        select: records=>[...records.reverse(), ...records] });
+    assert.deepEqual(selected, all);
+    assert.deepEqual(unpackSeed(all)?.map(([name])=>name),
+        [fileNameOf('a'), fileNameOf('b')].sort());
+    assert.deepEqual(unpackSeed(await store.exportSeed({ select: ()=>[] })), []);
+    await store.close();
     run.close();
 });
 
@@ -355,4 +439,24 @@ test('a record laid where the cache gives room is inflated straight into it, no 
     assert.equal(run.reader.look(name), null, 'let go of, made again');
     assert.equal(space.look('bad'), null, 'its room let go of, nothing laid');
     run.close();
+});
+
+test('a mutable record is read from the cache or its single inflated owner', async t=>{
+    const run = await runOn(fakeOpfs().root);
+    t.after(()=>run.close());
+    const store = createCacheTranslationStore(run, 'game');
+    assert.equal(store.readCurrent('before', ()=>assert.fail()), null);
+    await store.put('region', SMALL.slice());
+    const score = store.readCurrent('region', (bytes, lent)=>{
+        assert.equal(lent, true);
+        assert.ok(bytes.buffer instanceof SharedArrayBuffer);
+        return bytes[0] + bytes[1] + bytes[2];
+    });
+    assert.equal(score, 6);
+    await store.put('region', LARGE.slice());
+    assert.equal(store.readCurrent('region', (bytes, lent)=>{
+        assert.equal(lent, false);
+        assert.deepEqual(bytes, LARGE);
+        return bytes.length;
+    }), LARGE.length);
 });

@@ -17,6 +17,38 @@ import { buildExe } from '../../../../tools/fixtures/make-pe.mjs';
 
 const FIXTURE = new URL('../../test/fixtures/hello.exe', import.meta.url);
 
+test('a local start borrows the executable unless its owner requests transfer',
+    { timeout: 60_000 }, async t=>{
+        const Channel = globalThis.MessageChannel;
+        let opened = 0;
+        globalThis.MessageChannel = class extends Channel {
+            constructor(){
+                super();
+                opened++;
+            }
+        };
+        t.after(()=>{
+            globalThis.MessageChannel = Channel;
+        });
+        const bytes = await readFile(FIXTURE);
+        for (const move of [false, true])
+        {
+            const executable = new Uint8Array(bytes);
+            const app = await createApp({ host: 'thread', executable,
+                transfer: move ? [executable.buffer] : [] });
+            try
+            {
+                assert.equal(opened, move ? 1 : 0);
+                assert.equal(executable.byteLength, move ? 0 : bytes.length);
+                assert.equal(await app.run(), 0);
+            }
+            finally
+            {
+                await app.dispose();
+            }
+        }
+    });
+
 test('hello.exe runs through the package entry, headless, on this thread',
     { timeout: 30_000 }, async t=>{
         const exe = await readFile(FIXTURE);

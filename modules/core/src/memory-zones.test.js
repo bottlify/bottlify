@@ -28,7 +28,7 @@ const metricsOf = (kinds, sizes = { machineMemory: 1024 * MIB })=>{
         const account = accounts.machine.kinds.includes(kind) ? machine : tab;
         assert.equal(account.take(bytes, kind), true);
     }
-    return { machineMemory: { ...machine.figures(), refusedGrows: 0 }, tabMemory: tab.figures() };
+    return { machineMemory: machine.figures(), tabMemory: tab.figures() };
 };
 
 /** @param {Record<string, number | string>} kinds */

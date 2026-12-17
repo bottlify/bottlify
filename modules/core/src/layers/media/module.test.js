@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { NoRoom } from '@bottlify/cellar';
+import { trackedRun } from '../../system/byte-range.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -56,6 +58,19 @@ test('the diagnostics name every library the layer stands in for', async()=>{
     assert.ok(api.libraries()['ijl15.dll']);
     assert.deepEqual(api.runtimes(), ['ijl15.dll'], 'a runtime answered whoever brought a copy');
     await mediaModule.dispose();
+});
+
+test('disposal while awaiting a decoder cannot open another clip', async()=>{
+    const instance = {
+        open: ()=>assert.fail('late open'),
+        openFrom: ()=>assert.fail('late stream'),
+    };
+    const api = await mediaModule.create({ instance });
+    const first = api.open(new Uint8Array(8));
+    const second = api.openFrom(async()=>0);
+    await mediaModule.dispose();
+    await assert.rejects(first, /closed during open/);
+    await assert.rejects(second, /closed during open/);
 });
 
 test('closing everything is safe before anything was opened', async()=>{
@@ -154,3 +169,180 @@ test('diagnostics answers for the live instance', async()=>{
     assert.equal(second.available(), true);
     await mediaModule.dispose();
 });
+
+// A module exporting a memory and media_alloc(i32) returning 1, just enough
+// to prepare a decoder. Exercises real streaming compilation without FFmpeg.
+const fixture = Uint8Array.of(
+    0, 97, 115, 109, 1, 0, 0, 0,
+    1, 6, 1, 0x60, 1, 0x7f, 1, 0x7f,
+    3, 2, 1, 0,
+    5, 3, 1, 0, 1,
+    7, 24, 2, 6, ...new TextEncoder().encode('memory'), 2, 0,
+    11, ...new TextEncoder().encode('media_alloc'), 0, 0,
+    10, 6, 1, 4, 0, 0x41, 1, 0x0b,
+);
+const wasmUrl = 'https://example.test/vendor/video-decoder.wasm';
+
+test('a URL is dormant until an explicit prepare or first clip, even for concurrent callers',
+    async t=>{
+        const fetched = t.mock.method(globalThis, 'fetch',
+            async(/** @type {string} */ url)=>{
+                assert.equal(url, wasmUrl);
+                return new Response(fixture, { headers: { 'content-type': 'application/wasm' } });
+            });
+        const streamed = t.mock.method(WebAssembly, 'instantiateStreaming');
+        const api = await mediaModule.create({ wasmUrl });
+        assert.ok(api.available());
+        assert.equal(mediaModule.diagnostics().metrics?.configured, true);
+        assert.equal(api.instance(), null);
+        assert.equal(fetched.mock.callCount(), 0);
+        const first = api.open(new Uint8Array(0));
+        await Promise.all([assert.rejects(first, /invalid container size/), api.prepare()]);
+        const built = api.instance();
+        assert.ok(built);
+        await api.prepare();
+        assert.equal(api.instance(), built);
+        assert.equal(mediaModule.diagnostics().status, 'ready');
+        assert.equal(fetched.mock.callCount(), 1);
+        assert.equal(streamed.mock.callCount(), 1);
+        await mediaModule.dispose();
+        assert.equal(api.instance(), null);
+        assert.equal(api.available(), false);
+    });
+
+test('an optional decoder can retry network and HTTP failures and use a generic MIME type',
+    async t=>{
+        let attempts = 0;
+        t.mock.method(globalThis, 'fetch', async()=>{
+            attempts++;
+            if (attempts === 1)
+            {
+                throw new Error('offline');
+            }
+            return attempts === 2 ? new Response(null, { status: 503 }) : new Response(fixture);
+        });
+        const api = await mediaModule.create({ wasmUrl });
+        await assert.rejects(api.prepare(), /offline/);
+        await assert.rejects(api.prepare(), /HTTP 503/);
+        assert.equal(mediaModule.diagnostics().issues?.length, 1);
+        assert.equal(api.instance(), null);
+        assert.ok(api.available(), 'a configured source still permits retry');
+        await api.prepare();
+        assert.ok(api.instance());
+        assert.equal(attempts, 3);
+        assert.deepEqual(mediaModule.diagnostics().issues, []);
+        await mediaModule.dispose();
+    });
+
+test('disposing during a decoder request cancels it and leaves no live instance', async t=>{
+    let aborted = false;
+    t.mock.method(globalThis, 'fetch', (/** @type {string} */ _url,
+        /** @type {RequestInit} */ options)=>new Promise((resolve, reject)=>{
+        options.signal?.addEventListener('abort', ()=>{
+            aborted = true;
+            reject(new Error('aborted'));
+        });
+    }));
+    const api = await mediaModule.create({ wasmUrl });
+    const load = api.prepare();
+    const open = api.open(new Uint8Array(1));
+    await mediaModule.dispose();
+    await Promise.all([assert.rejects(load, /aborted/), assert.rejects(open, /aborted/)]);
+    assert.ok(aborted);
+    assert.equal(api.instance(), null);
+    await assert.rejects(api.prepare(), /no decoder/);
+});
+
+test('direct decoder bytes and a supplied instance both take precedence over a URL', async t=>{
+    t.mock.method(globalThis, 'fetch', ()=>assert.fail('unexpected download'));
+    const direct = await mediaModule.create({ wasmUrl, wasmBytes: fixture });
+    await direct.prepare();
+    const instance = direct.instance();
+    assert.ok(instance);
+    await mediaModule.dispose();
+    const given = await mediaModule.create({ wasmUrl, wasmBytes: Uint8Array.of(0), instance });
+    await given.prepare();
+    assert.equal(given.instance(), instance);
+    await mediaModule.dispose();
+});
+
+/** @typedef {import('./internal/decoder.js').PutPiece} PutPiece */
+
+test('a whole-file decoder borrows its one run range up to clip close or disposal', async()=>{
+    const run = await trackedRun();
+    let closed = 0;
+    const instance = {
+        /** @param {Uint8Array} bytes */
+        open(bytes){
+            assert.equal(bytes.buffer, run.memory.buffer);
+            assert.deepEqual(bytes, Uint8Array.of(7, 9, 3, 5));
+            return Object.freeze({ width: 7, frame: ()=>bytes, close(){
+                assert.equal(run.count(), 1);
+                closed++;
+            } });
+        },
+    };
+    const api = await mediaModule.create({ instance, run });
+    /** @param {PutPiece} put */
+    const read = async put=>{
+        put(Uint8Array.of(7, 9), 0, 4);
+        await Promise.resolve();
+        put(Uint8Array.of(7, 9, 3), 0, 4);
+        put(Uint8Array.of(5), 3, 4);
+        return 4;
+    };
+    const clip = await api.openFrom(read);
+    assert.equal(run.count(), 1);
+    assert.equal(clip.width, 7);
+    assert.equal(clip.frame().buffer, run.memory.buffer);
+    clip.close();
+    clip.close();
+    assert.equal(run.count(), 0);
+    await api.openFrom(read);
+    await mediaModule.dispose();
+    assert.equal(closed, 2);
+    run.close();
+});
+
+test('legacy clip load errors, malformed input and a late close give the run its range back',
+    async()=>{
+        const run = await trackedRun();
+        let closes = 0;
+        let cancel = false;
+        const instance = {
+            async open(){
+                if (cancel)
+                {
+                    api.closeAll();
+                    return { close(){ closes++; } };
+                }
+                throw new Error('bad film');
+            },
+        };
+        const api = await mediaModule.create({ instance, run });
+        await assert.rejects(api.openFrom(async(/** @type {PutPiece} */ put)=>{
+            put(Uint8Array.of(1), 0, 5);
+            put(Uint8Array.of(2), 3, 5);
+            return 5;
+        }), /invalid container range/);
+        await assert.rejects(api.openFrom(async(/** @type {PutPiece} */ put)=>{
+            put(Uint8Array.of(1), 0, 5);
+            return 1;
+        }), /incomplete container/);
+        /** @param {PutPiece} put */
+        const read = async put=>{
+            put(Uint8Array.of(7), 0, 1);
+            return 1;
+        };
+        await assert.rejects(api.openFrom(read), /bad film/);
+        cancel = true;
+        await assert.rejects(api.openFrom(read), /closed during open/);
+        assert.equal(closes, 1);
+        await mediaModule.dispose();
+        const refused = await mediaModule.create({ instance, run: { ...run, place(){
+            throw new NoRoom('test', 1, 'held');
+        } } });
+        await assert.rejects(refused.openFrom(read), NoRoom);
+        await mediaModule.dispose();
+        run.close();
+    });

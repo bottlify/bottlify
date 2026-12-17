@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { deadlineOf } from '@bottlify/cellar';
 import { FIRST_PROCESS_ID } from './process-layout.js';
 import { frameDrops } from '../frame-drops.js';
 import { createInputRoute } from '../layers/input/route.js';
@@ -53,13 +54,13 @@ const DIVERGENCES_KEPT = 128;
  */
 export function processController(deps){
     const {
-        HEAP_BASE, STACK_POOL_BASE, allocateFromHeap, blocksSeen, bridge, bundleReads,
+        allocateFromHeap, blocksSeen, bridge, bundleReads,
         clock, clockSource, core, cpu, creditClock, disposed, events, fail, filesystem, film,
-        filmSoundOwedMs, findModule, foreground, glCounters, gone, guestHeld, idlers, image,
-        input, installWatch, journal, jsSampler, kernel, layerTraces, leftOutAt64,
+        filmAudio, filmSoundOwedMs, findModule, foreground, glCounters, gone, guestHeld, idlers,
+        image, input, installWatch, journal, jsSampler, kernel, layerTraces, leftOutAt64,
         lentTranslators, logSinks, mainThread, memory, missingCalls, modules, nextDeadlineMs,
         options, ownsTranslationStore, pacing, pauseRun, reportDivergence, resumeRun, saver,
-        showVideoFrame, soundOutput, spare, stopSavingRegistry, systemLibraries, translationStore,
+        showVideoFrame, soundOutput, stopSavingRegistry, systemLibraries, translationStore,
         wasDisposed, watches, win32, windowsLibraries, machine,
     } = deps;
     // Asked for: set after this controller is made.
@@ -288,7 +289,8 @@ export function processController(deps){
                     // graph a file and then sits in its message loop until it is
                     // told the film ended.
                     journal.begin('videoTick', journal.PhaseKind.HOST);
-                    showVideoFrame(win32.videoTick?.(clockSource(), filmSoundOwedMs()));
+                    showVideoFrame(win32.videoTick?.(clockSource(), filmSoundOwedMs(),
+                        filmAudio?.play));
                     journal.end('videoTick');
 
                     // And a device's command ring holding much is played now, as
@@ -972,7 +974,7 @@ export function processController(deps){
             },
             /** Every live window, children included, as the window manager lists them. */
             windows: ()=>win32.windows(),
-            ...liveDumpOf(options.device?.worker, {
+            ...liveDumpOf(options.device?.link, {
                 pause: pauseRun,
                 resume: resumeRun,
                 paused: ()=>paused() !== null,
@@ -1320,7 +1322,8 @@ export function processController(deps){
          *
          * @param {string} path
          */
-        readImage: path=>outside(()=>readProgramImage(filesystem, blocks(), path, machine)),
+        readImage: (path, worker = false)=>outside(()=>readProgramImage(filesystem, blocks(),
+            path, machine, worker, options.cache?.reader, options.run)),
 
         // The zones' sums last (`memory-zones.js`), over what this thread holds.
         // One layer asked for builds that table alone, the zones excepted, which
@@ -1449,24 +1452,14 @@ export function processController(deps){
          * at once, the first report of a run would say nothing of them.
          */
         async report(){
-            // A build without the graphics layer has no worker to wait for.
-            const answeredByGraphics = async()=>{
-                if (core.modules.some((/** @type {{ name: string }} */ module)=>
-                    module.name === 'graphics'))
-                {
-                    await core.api('graphics').answered();
-                }
-            };
             this.diagnostics();
-            /** @type {ReturnType<typeof setTimeout> | undefined} */
-            let timer;
-            await Promise.race([
-                answeredByGraphics(),
-                new Promise(resolve=>{
-                    timer = setTimeout(resolve, REPORT_WAIT_MS);
-                }),
-            ]);
-            clearTimeout(timer);
+            // A sender owns its deadline so it can also retire the waiter on
+            // timeout. Racing its promise here left that waiter on a silent ring.
+            if (core.modules.some((/** @type {{ name: string }} */ module)=>
+                module.name === 'graphics'))
+            {
+                await core.api('graphics').answered(deadlineOf(REPORT_WAIT_MS));
+            }
             const diagnostics = this.diagnostics();
             const cpuTable = diagnostics.find((/** @type {any} */ table)=>table.name === 'cpu');
             /** @type {{ address: number, instructions: number }[]} */
@@ -1502,28 +1495,8 @@ export function processController(deps){
                 hotCode,
             };
         },
-        /**
-         * This process's memory for the next one to take, once it has gone,
-         * with how much of it the guest may have written; null before then
-         * and under an engine that keeps none.
-         *
-         * @returns {import('../app-options.js').SpareMemory | null}
-         */
-        spareMemory: ()=>spare.value,
         dispose(){
             disposed.value = true;
-            // Read while the machine stands: the arena's mark is the last
-            // thing that says where the guest wrote.
-            const memoryLeft = cpu.wasmMemory?.() ?? null;
-            const heapLeft = win32.heap?.();
-            const handedTo = heapLeft?.handedTo?.();
-            // Below it the guest may have written: everything it was given, the
-            // heap a gone process's bytes reached in it, the heap handed out.
-            const guestEnd = typeof handedTo === 'number' ? Math.max(handedTo,
-                heapLeft?.dirtyTo?.() ?? 0, cpu.ramHeld?.() ?? 0) : undefined;
-            const executorsTouched = cpu.executorsTouched?.() ?? null;
-            const engineLeft = cpu.engineLeft?.() ?? null;
-            const stacksReached = kernel.stacksReached?.();
             // What the program wrote last is saved now rather than after it
             // settles: the machine it was written on is about to go.
             saver?.flush();
@@ -1536,6 +1509,7 @@ export function processController(deps){
                 blocks()?.stop();
             }
             jsSampler?.stop();
+            filmAudio?.close();
             return core.dispose().then(async()=>{
                 // The machine is gone once its store's last records are
                 // written and the file let go of.
@@ -1543,13 +1517,6 @@ export function processController(deps){
                 {
                     await translationStore?.close?.();
                 }
-                spare.value = memoryLeft && typeof guestEnd === 'number'
-                    ? { memory: memoryLeft, guestEnd, heapFrom: HEAP_BASE,
-                        ...executorsTouched === null ? {} : { executors: executorsTouched },
-                        ...engineLeft === null ? {} : { engine: engineLeft },
-                        ...typeof stacksReached === 'number'
-                            ? { stacks: { from: STACK_POOL_BASE, to: stacksReached } } : {} }
-                    : null;
             });
         },
     };

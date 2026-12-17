@@ -25,6 +25,8 @@ import test from 'node:test';
 
 const PACKAGE = resolve(fileURLToPath(new URL('..', import.meta.url)));
 /** The translator core depends on, packed beside it: the version core names may not be published yet. */
+// Pack the same Cellar as the source uses, including unreleased workspace APIs.
+const CELLAR = fileURLToPath(new URL('../', import.meta.resolve('@bottlify/cellar')));
 const CORK = resolve(PACKAGE, '..', 'cork');
 
 /** Smallest a real wasm artifact can be; a stub or a truncated copy is not. */
@@ -100,8 +102,9 @@ test('every package installs beside the others and each module entry it exports 
         npm(PACKAGE, ['run', 'build']);
         const consumer = await mkdtemp(join(tmpdir(), 'bottlify-pack-all-'));
         t.after(()=>rm(consumer, { recursive: true, force: true }));
-        const tarballs = [PACKAGE, ...NEIGHBOURS].map(dir=>{
-            const lines = npm(dir, ['pack', '--pack-destination', JSON.stringify(consumer)])
+        const tarballs = [PACKAGE, ...NEIGHBOURS, CELLAR].map(dir=>{
+            const lines = npm(dir, ['pack', ...dir === CELLAR ? ['--ignore-scripts'] : [],
+                '--pack-destination', JSON.stringify(consumer)])
                 .trim().split('\n');
             return JSON.stringify(join(consumer, lines[lines.length - 1].trim()));
         });
@@ -131,7 +134,8 @@ test('the packed tarball installs and hands a consumer its artifacts',
 
         /** @param {string} dir */
         const pack = dir=>{
-            const lines = npm(dir, ['pack', '--pack-destination', JSON.stringify(consumer)])
+            const lines = npm(dir, ['pack', ...dir === CELLAR ? ['--ignore-scripts'] : [],
+                '--pack-destination', JSON.stringify(consumer)])
                 .trim().split('\n');
             return join(consumer, lines[lines.length - 1].trim());
         };
@@ -142,6 +146,7 @@ test('the packed tarball installs and hands a consumer its artifacts',
             JSON.stringify({ name: 'consumer', private: true, type: 'module' }));
         await writeFile(join(consumer, 'probe.mjs'), PROBE);
         npm(consumer, ['install', JSON.stringify(tarball), JSON.stringify(corkTarball),
+            JSON.stringify(pack(CELLAR)),
             '--no-audit', '--no-fund', '--no-package-lock']);
 
         const probe = spawnSync(process.execPath, ['probe.mjs'], {
@@ -207,7 +212,7 @@ import { readFile } from 'node:fs/promises';
 const [module, exe] = process.argv.slice(2);
 const { createApp } = await import(module);
 const app = await createApp({ executable: new Uint8Array(await readFile(exe)),
-    cork: { config: { feed: 'slice' } } });
+    cork: { config: { feed: 'slice', hotThreshold: 2, worker: false } } });
 const output = [];
 app.attachLog((_, text)=>output.push(text));
 const code = await app.run({ timeoutMs: 150_000 });

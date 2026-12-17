@@ -22,6 +22,8 @@ import { open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { packFile } from '@bottlify/cellar/advanced';
+import { STORE_FOLDER } from './layers/cache/store.js';
 import { createApp } from './app.js';
 import { createLogReader } from './layers/log/reader.js';
 import {
@@ -271,7 +273,8 @@ test('what the program never read is fetched anyway, in the gaps', { timeout: 12
 
     const app = await createApp({
         executable: new Uint8Array(exe),
-        bundle: { fetch: source.fetch, store: fakeStore(), id: 'filled' },
+        pageFile: { root: fakeStore() },
+        bundle: { fetch: source.fetch, store: 'local', id: 'filled' },
     });
 
     // The machine is one per process and the filler runs until this app is
@@ -709,7 +712,8 @@ test('a far bundle is read in wide windows: a forward reader waits for a round t
             executable: buildReaderExe('C:\\Data\\big.bin'),
             // Kept on a store, as a browser keeps them; the filler kept out: what
             // is counted is the requests the program's own reads waited for.
-            bundle: { fetch: fromRead(far), prefix: '', prefetch: false, store: fakeStore(),
+            pageFile: { root: fakeStore() },
+            bundle: { fetch: fromRead(far), prefix: '', prefetch: false, store: 'local',
                 id: 'far' },
         });
         t.after(()=>app.dispose());
@@ -762,8 +766,9 @@ test('a preloaded bundle is here whole before the program starts, and nothing it
         const told = [];
         const app = await createApp({
             executable: buildReaderExe('C:\\Data\\big.bin'),
+            pageFile: { root: fakeStore() },
             bundle: {
-                fetch: source.fetch, prefix: '', prefetch: false, store: fakeStore(), id: 'whole',
+                fetch: source.fetch, prefix: '', prefetch: false, store: 'local', id: 'whole',
                 preload: true, progress: (/** @type {any} */ state)=>told.push(state),
             },
         });
@@ -815,8 +820,9 @@ test('a bundle whose program sits past the quota starts, its late blocks read fi
         const origin = fakeOpfs({ quota: filler / 8 });
         const app = await createApp({
             executable: new Uint8Array(await readFile(FIXTURE)),
+            pageFile: { root: origin.root },
             bundle: { fetch: source.fetch, prefix: '', prefetch: false, id: 'late',
-                store: origin.root },
+                store: 'local' },
         });
         t.after(()=>app.dispose());
         let printed = '';
@@ -826,8 +832,7 @@ test('a bundle whose program sits past the quota starts, its late blocks read fi
         assert.equal(await app.run({ maxTurns: 20000, timeoutMs: 60_000 }), 0);
         assert.equal(printed, PLANTED);
         await app.dispose();
-        const [home] = origin.names('blocks');
-        const kept = origin.node(`blocks/${home}/pack-0`)?.data.length ?? 0;
+        const kept = origin.node(`${STORE_FOLDER}/${packFile(0)}`)?.data.length ?? 0;
         assert.ok(kept > BLOCK_SIZE / 2 && kept < filler / 8,
             `kept on the store, as long as the blocks read: ${kept} bytes`);
     });

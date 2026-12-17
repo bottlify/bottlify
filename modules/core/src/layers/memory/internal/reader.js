@@ -27,7 +27,7 @@
 
 /**
  * @typedef {Object} ReaderMachine
- * @property {() => Uint8Array | null} [ramView]
+ * @property {(end?: number) => Uint8Array | null} [ramView]
  * @property {(address: number) => number} [placed]  where an address lies in `ramView`
  *     The guest's RAM, byte 0 at address 0: empty or detached once the
  *     machine's memory has moved, and asked for again.
@@ -151,12 +151,17 @@ export class DwordReader {
 
     /**
      * The RAM as a DataView, asked of the machine when there is none; null
-     * when it lends none.
+     * when it lends none. A shared buffer can stay attached but too short.
+     * @param {number} end  exclusive physical end
      */
-    ram(){
+    ram(end){
+        if (this.data && (!this.data.buffer.byteLength || this.data.byteLength < end))
+        {
+            this.data = null;
+        }
         if (this.data === null && this.lends)
         {
-            const bytes = this.machine.ramView?.() ?? null;
+            const bytes = this.machine.ramView?.(end) ?? null;
             if (bytes === null)
             {
                 this.lends = false;
@@ -183,13 +188,13 @@ export class DwordReader {
         if (data !== null && span >= 0 && !acrossFrames(address, count * 4))
         {
             this.manyAt = span;
-            address = this.place(address);
+            const placed = this.place(address);
             const words = this.words;
             // `>>> 2` names the dword of an address below 4 GiB only: a wide
             // window's address past it goes by the view, which takes it whole.
-            if ((address & 3) === 0 && address < LOW && (address >>> 2) + count <= words.length)
+            if ((placed & 3) === 0 && placed < LOW && (placed >>> 2) + count <= words.length)
             {
-                const first = address >>> 2;
+                const first = placed >>> 2;
                 for (let word = 0; word < count; word++)
                 {
                     into[at + word] = words[first + word];
@@ -200,7 +205,7 @@ export class DwordReader {
             {
                 for (let word = 0; word < count; word++)
                 {
-                    into[at + word] = data.getInt32(address + word * 4, true);
+                    into[at + word] = data.getInt32(placed + word * 4, true);
                 }
                 return;
             }
@@ -222,10 +227,10 @@ export class DwordReader {
      */
     readSlowly(address, count, into, at){
         this.check(address, count * 4);
-        const data = acrossFrames(address, count * 4) ? null : this.ram();
+        const placed = acrossFrames(address, count * 4) ? -1 : this.place(address);
+        const data = placed < 0 ? null : this.ram(placed + count * 4);
         if (data !== null)
         {
-            const placed = this.place(address);
             try
             {
                 for (let word = 0; word < count; word++)
@@ -274,12 +279,13 @@ export class DwordReader {
             }
         }
         this.check(address, 4);
-        const fresh = acrossFrames(address, 4) ? null : this.ram();
+        const placed = acrossFrames(address, 4) ? -1 : this.place(address);
+        const fresh = placed < 0 ? null : this.ram(placed + 4);
         if (fresh !== null)
         {
             try
             {
-                return fresh.getUint32(this.place(address), true);
+                return fresh.getUint32(placed, true);
             }
             catch {
                 this.data = null;
@@ -308,15 +314,18 @@ export class DwordReader {
         else
         {
             this.check(address, width);
-            data = this.ram();
         }
-        if (data === null)
+        const placed = this.place(address);
+        if (data === null || !data.buffer.byteLength || data.byteLength < placed + width)
         {
-            return -1;
+            data = this.ram(placed + width);
+            if (data === null)
+            {
+                return -1;
+            }
         }
         try
         {
-            const placed = this.place(address);
             return width === 1 ? data.getUint8(placed) : data.getUint16(placed, true);
         }
         catch {

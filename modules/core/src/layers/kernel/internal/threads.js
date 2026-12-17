@@ -23,6 +23,7 @@
 import { signalledNow } from './sync.js';
 import { takeId } from './processes.js';
 import { createDeadlines } from '../../../system/deadlines.js';
+import { SlotRows, slotLayout } from '../../../system/slot-rows.js';
 
 /** What a timer's slot holds once it is gone, so its callback is not kept. */
 const NO_FIRE = ()=>{};
@@ -68,6 +69,14 @@ export const THREAD_ROWS = 512;
 export const SLOW_SLICE_COLUMNS = ['heldNs', 'instructions', 'from', 'at', 'thread'];
 /** A thread's state as the table stores it. */
 export const THREAD_STATES = ['ready', 'running', 'blocked', 'terminated'];
+
+// The guest's thread lives here until every handle is gone at teardown.
+// The public metrics table above is sampled separately, once per frame.
+const threadFields = slotLayout({
+    state: THREAD_STATES, entry: 'number', tebAddress: 'number', stackTop: 'number',
+    stackLimit: 'optional', priority: 'number', suspendCount: 'optional', frozen: 'optional',
+    exitCode: 'nullable', waitId: 'number', awaitingHost: 'boolean', answeredElsewhere: 'boolean',
+});
 
 /** How many seconds back the busy time by thread is kept. */
 const BUSY_SECONDS = 10;
@@ -309,6 +318,7 @@ function isOpen(remotes, index){
 
 /**
  * @param {Object} options
+ * @param {import('@bottlify/cellar').MemoryHandle} [options.run]
  * @param {any} options.cpu        The cpu layer's API.
  * @param {any} options.switcher   The single switch primitive.
  * @param {number} [options.quantum]  Retired instructions per turn.
@@ -527,6 +537,7 @@ export function createScheduler(options){
     const SLOW_SLICE_MS = 40;
     /** @type {any[]} */
     const threads = [];
+    const threadRows = new SlotRows(options.run, threadFields.columns, 32);
     /** @type {any} */
     let current = null;
     /** This scheduler, as its threads hold it. @type {any} */
@@ -1784,9 +1795,16 @@ export function createScheduler(options){
         {
             sharedTime.crossingsInTurn++;
         }
-        heldProcessor.thread = was;
-        heldProcessor.inSlice = wasInSlice;
-        onProcessor = heldProcessor;
+        // A memory request can be answered inside a crossing on another
+        // executor. The processor's own thread stays where the outer call
+        // left it, even while the inner thread is current.
+        const outer = onProcessor;
+        if (!outer)
+        {
+            heldProcessor.thread = was;
+            heldProcessor.inSlice = wasInSlice;
+            onProcessor = heldProcessor;
+        }
         current = on.thread;
         inSlice = true;
         try
@@ -1795,11 +1813,53 @@ export function createScheduler(options){
         }
         finally
         {
-            onProcessor = null;
-            heldProcessor.thread = null;
+            if (!outer)
+            {
+                onProcessor = null;
+                heldProcessor.thread = null;
+            }
             inSlice = wasInSlice;
-            current = was;
+            // Another executor can end this thread during the crossing.
+            current = was?.state === ThreadState.TERMINATED ? null : was;
         }
+    };
+
+    let servingMemory = false;
+    /**
+     * A host waiting on a lock a guest routine holds may be the only thread
+     * that can answer its page wait. The ordinary pump could run another
+     * trap or retire a slice in the middle of this call. Neither is safe.
+     */
+    const pumpMemory = ()=>{
+        if (servingMemory || placed.length === 0)
+        {
+            return 0;
+        }
+        const outer = answering;
+        const previous = answeringOn;
+        let served = 0;
+        servingMemory = true;
+        answering = true;
+        try
+        {
+            for (let index = 0; index < placed.length; index++)
+            {
+                const on = placed[index];
+                if ((outer && on === previous) || on.thread.state === ThreadState.TERMINATED)
+                {
+                    continue;
+                }
+                answeringOn = on;
+                served += on.remote.pumpMemory(answerCrossing);
+            }
+        }
+        finally
+        {
+            answeringOn = previous;
+            answering = outer;
+            servingMemory = false;
+        }
+        return served;
     };
 
     /**
@@ -1847,6 +1907,10 @@ export function createScheduler(options){
                 taking = on;
                 cpu.onExecutor(remote.index, takeContext);
                 taking = null;
+                if (on.thread.state === ThreadState.TERMINATED)
+                {
+                    cpu.releaseContext(on.thread.context);
+                }
                 const at = takenEip;
                 if (ended.fault !== null)
                 {
@@ -2557,6 +2621,28 @@ export function createScheduler(options){
     });
 
     const api = {
+        // Check before taking a stack, so a failed placement reserves nothing else.
+        roomForThread(){
+            threadRows.room();
+            cpu.prepareContext();
+        },
+
+        dispose(){
+            cpu.cancelContext();
+            for (const thread of threads)
+            {
+                if (!placedElsewhere(thread))
+                {
+                    cpu.releaseContext(thread.context);
+                }
+                threadFields.release(thread);
+            }
+            current = null;
+            threads.length = 0;
+            waitingThreads.length = 0;
+            threadRows.dispose();
+        },
+
         /**
          * Creates a thread. It does not run yet, and creating it does not move
          * the CPU: the creator has not necessarily finished setting up whatever
@@ -2655,6 +2741,15 @@ export function createScheduler(options){
                 /** @type {any[]} */
                 waiters: [],
             };
+            try
+            {
+                threadFields.bind(threadRows, thread);
+            }
+            catch (e){
+                waits.release(thread.waitId);
+                cpu.releaseContext(thread.context);
+                throw e;
+            }
             waitingThreads[thread.waitId] = thread;
             threads.push(thread);
             noteReady(thread);
@@ -2722,8 +2817,24 @@ export function createScheduler(options){
             cpu.noteUnbroken(start, length >>> 0);
         },
 
+        /** A guest mutex word identifies its owner by id. @param {number} id */
+        liveThread(id){
+            for (const thread of threads)
+            {
+                if (thread.id === id && thread.state !== ThreadState.TERMINATED)
+                {
+                    return thread;
+                }
+            }
+            return null;
+        },
+
+        count: ()=>threads.length,
+
         /** @returns {any[]} */
         all: ()=>[...threads],
+        // For a synchronous read that neither schedules nor creates a thread.
+        walk: ()=>threads.values(),
 
         /** The processor time the process's threads have taken, in milliseconds. */
         cpuMs: ()=>cpuMs,
@@ -2731,6 +2842,7 @@ export function createScheduler(options){
         /** How many threads are ready to run with no executor running them. */
         readyCount: readyNumber,
 
+        pumpMemory,
         /**
          * Where `thread` is now, for a report: the executor it is placed on, this
          * one's processor, or its state; and whose call is being answered.
@@ -3220,6 +3332,10 @@ export function createScheduler(options){
             if (placedElsewhere(thread))
             {
                 cpu.executorBell()?.goOn(false);
+            }
+            else
+            {
+                cpu.releaseContext(thread.context);
             }
         },
 

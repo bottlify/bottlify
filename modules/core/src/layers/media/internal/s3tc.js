@@ -105,10 +105,10 @@ export function alphaLevels(e0, e1, low, high, into){
  *
  * @param {Uint8Array} data @param {number} at
  * @param {number[] | Uint8Array} [into]  sixteen entries
+ * @param {number[] | Uint8Array} [levels]  the eight interpolation steps, reused across blocks
  * @returns {number[] | Uint8Array}
  */
-export function decodeAlphaBlock(data, at, into = new Array(16)){
-    const levels = [0, 0, 0, 0, 0, 0, 0, 0];
+export function decodeAlphaBlock(data, at, into = new Array(16), levels = new Array(8)){
     alphaLevels(data[at], data[at + 1], 0, 255, levels);
     // Forty-eight bits of 3-bit indices, low first: two halves of eight each.
     const low = data[at + 2] | data[at + 3] << 8 | data[at + 4] << 16;
@@ -194,22 +194,41 @@ export function decodeS3tc(bytes, kind, width, height, into){
     {
         return null;
     }
+    const decoder = createS3tcDecoder(kind, width, height, into);
+    decoder.take(bytes, 0);
+    return decoder.texels;
+}
+
+/**
+ * Write complete runs of blocks to their place in one output image. `first`
+ * is the first block's ordinal, so a run can start or end inside a block row.
+ *
+ * @param {S3tcKind} kind @param {number} width @param {number} height
+ * @param {Uint8Array} [into] @param {'rgba' | 'bgra'} [order]
+ */
+export function createS3tcDecoder(kind, width, height, into, order = 'rgba'){
     const dxt1 = kind === 'dxt1';
     const blockBytes = dxt1 ? 8 : 16;
     const length = width * height * 4;
     const texels = into !== undefined && into.length >= length
         ? into.subarray(0, length)
         : new Uint8Array(length);
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const blocksAcross = Math.ceil(width / 4);
-    const blocksDown = Math.ceil(height / 4);
+    const blocks = blocksAcross * Math.ceil(height / 4);
     const palette = new Uint8Array(16);
     const alpha = new Uint8Array(16);
-    for (let by = 0; by < blocksDown; by++)
-    {
-        for (let bx = 0; bx < blocksAcross; bx++)
+    const levels = new Uint8Array(8);
+    const red = order === 'bgra' ? 2 : 0;
+    const blue = 2 - red;
+    /** @param {Uint8Array} bytes @param {number} first */
+    const take = (bytes, first)=>{
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        const end = Math.min(blocks, first + Math.floor(bytes.length / blockBytes));
+        let bx = first % blocksAcross;
+        let by = Math.floor(first / blocksAcross);
+        for (let index = first; index < end; index++)
         {
-            const block = (by * blocksAcross + bx) * blockBytes;
+            const block = (index - first) * blockBytes;
             const colourAt = dxt1 ? block : block + 8;
             const c0 = view.getUint16(colourAt, true);
             const c1 = view.getUint16(colourAt + 2, true);
@@ -224,7 +243,7 @@ export function decodeS3tc(bytes, kind, width, height, into){
             }
             else if (kind === 'dxt5')
             {
-                decodeAlphaBlock(bytes, block, alpha);
+                decodeAlphaBlock(bytes, block, alpha, levels);
             }
             for (let i = 0; i < 16; i++)
             {
@@ -236,14 +255,19 @@ export function decodeS3tc(bytes, kind, width, height, into){
                 }
                 const colour = ((indices >>> (i * 2)) & 3) * 4;
                 const at = (y * width + x) * 4;
-                texels[at] = palette[colour];
+                texels[at] = palette[colour + red];
                 texels[at + 1] = palette[colour + 1];
-                texels[at + 2] = palette[colour + 2];
+                texels[at + 2] = palette[colour + blue];
                 texels[at + 3] = dxt1 ? palette[colour + 3] : alpha[i];
             }
+            if (++bx === blocksAcross)
+            {
+                bx = 0;
+                by++;
+            }
         }
-    }
-    return texels;
+    };
+    return { texels, take };
 }
 
 /** @param {number} byte @param {number} bits @returns {number} the nearest field of `bits` */
@@ -265,8 +289,11 @@ const fieldOfByte = (byte, bits)=>Math.round(byte * ((1 << bits) - 1) / 255);
  * @param {Uint8Array} into  compressedBytes(kind, width, height) bytes
  * @param {{ left: number, top: number, right: number, bottom: number }} [blocks]
  *        in blocks, right and bottom exclusive
+ * @param {'rgba' | 'bgra'} [order]  Colour channels as held by the source.
  */
-export function encodeS3tc(texels, kind, width, height, into, blocks){
+export function encodeS3tc(texels, kind, width, height, into, blocks, order = 'rgba'){
+    const red = order === 'bgra' ? 2 : 0;
+    const blue = 2 - red;
     const dxt1 = kind === 'dxt1';
     const blockBytes = dxt1 ? 8 : 16;
     const across = Math.ceil(width / 4);
@@ -288,9 +315,9 @@ export function encodeS3tc(texels, kind, width, height, into, blocks){
                 const y = Math.min(height - 1, by * 4 + (k >> 2));
                 const at = (y * width + x) * 4;
                 const texel = block[k];
-                texel[0] = texels[at];
+                texel[0] = texels[at + red];
                 texel[1] = texels[at + 1];
-                texel[2] = texels[at + 2];
+                texel[2] = texels[at + blue];
                 texel[3] = alphas[k] = texels[at + 3];
             }
             const start = (by * across + bx) * blockBytes;

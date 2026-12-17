@@ -128,3 +128,58 @@ test('a stream decoder keeps a character split between pieces, from shared memor
     assert.equal(stream.decode(Uint8Array.of(0xe2, 0x82)), '');
     assert.equal(stream.end(), '\ufffd', 'an unfinished character at the end is replaced');
 });
+
+test('the first shared input does not interrupt an unfinished plain character', async()=>{
+    const codecs = await import(new URL('./text.js', import.meta.url).href + '?mixed');
+    const stream = codecs.streamDecoder();
+    const tail = new Uint8Array(new SharedArrayBuffer(2));
+    tail.set([0x98, 0x80]);
+    assert.equal(stream.decode(Uint8Array.of(0xf0, 0x9f)), '');
+    assert.equal(stream.decode(tail) + stream.end(), '😀');
+});
+
+test('a decoder requiring plain bytes reuses one bounded block across split characters',
+    async t=>{
+        const codecs = await import(new URL('./text.js', import.meta.url).href + '?plain');
+        const native = TextDecoder.prototype.decode;
+        const buffers = new Set();
+        let refused = 0;
+        let reset = 0;
+        t.mock.method(TextDecoder.prototype, 'decode',
+            /** @this {TextDecoder} @param {ArrayBufferView} [input]
+             * @param {TextDecodeOptions} [options] */
+            function(input, options){
+                if (input?.buffer instanceof SharedArrayBuffer)
+                {
+                    refused++;
+                    throw new TypeError('plain bytes required');
+                }
+                if (input)
+                {
+                    buffers.add(input.buffer);
+                    assert.ok(input.byteLength <= 4096);
+                }
+                if (!input && this.fatal)
+                {
+                    reset++;
+                    native.call(this);
+                    throw new Error('incomplete tail');
+                }
+                return native.call(this, input, options);
+            });
+        const text = 'x'.repeat(4095) + '😀' + 'y'.repeat(4094) + '\ufeff';
+        const bytes = utf8.encode(text);
+        const shared = new Uint8Array(new SharedArrayBuffer(bytes.length + 4), 2, bytes.length);
+        shared.set(bytes);
+        assert.equal(codecs.utf8.decode(new DataView(shared.buffer, 2, bytes.length)), text);
+        const stream = codecs.streamDecoder();
+        assert.equal(stream.decode(shared.subarray(0, 4097))
+            + stream.decode(shared.subarray(4097)) + stream.end(), text);
+        const fatal = codecs.decoderFor('utf-8', { fatal: true });
+        shared[3000] = 0xff;
+        assert.throws(()=>fatal.decode(shared), TypeError);
+        assert.equal(reset, 1);
+        assert.equal(fatal.decode(shared.subarray(0, 2)), 'xx');
+        assert.equal(refused, 1);
+        assert.equal(buffers.size, 1);
+    });

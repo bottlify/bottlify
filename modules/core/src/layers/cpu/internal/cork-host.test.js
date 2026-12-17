@@ -311,6 +311,46 @@ for (const wasmInterpreter of [false, true])
     });
 }
 
+test('a fold borrows disjoint frames in order and leaves the section on failure', async()=>{
+    const h = spaceHost({ run: await spaceRun() });
+    assert.equal(h.back(0x40010000, 0x40020000), true);
+    assert.equal(h.back(0x40000000, 0x40010000), true);
+    const at = 0x4000fffe;
+    h.writePhysical(at, Uint8Array.of(1, 2, 3, 4));
+    const first = h.readPhysical(at, 2);
+    const second = h.readPhysical(at + 2, 2);
+    assert.notEqual(first.byteOffset + 2, second.byteOffset);
+    assert.equal(h.contiguousPhysical(at, 4), null, 'no joined view of disjoint frames');
+    const one = h.contiguousPhysical(at, 2);
+    assert.equal(one.buffer, first.buffer);
+    assert.equal(one.byteOffset, first.byteOffset);
+    /** @type {import('../../../system/port.js').FoldBytes} */
+    const fold = h.foldPhysical;
+    assert.equal(fold(at, 4, (sum, offset, part)=>{
+        const source = offset === 0 ? first : second;
+        assert.equal(part.buffer, source.buffer);
+        assert.equal(part.byteOffset, source.byteOffset);
+        assert.equal(part.length, 2);
+        return sum * 100 + part[0] * 10 + part[1];
+    }, 0), 1234);
+    assert.equal(fold(at, 0, ()=>assert.fail('empty read'), 7), 7);
+    assert.throws(()=>fold(at, 4, ()=>{ throw new Error('interrupted'); }, 0), /interrupted/);
+    assert.equal(fold(at, 4, (n, offset, bytes)=>n + bytes.length, 0), 4);
+});
+
+test('physical snapshots stay independent within and across frames', async()=>{
+    const h = spaceHost({ run: await spaceRun() });
+    assert.equal(h.back(0x40010000, 0x40020000), true);
+    assert.equal(h.back(0x40000000, 0x40010000), true);
+    const at = 0x4000fffe;
+    h.writePhysical(at, Uint8Array.of(1, 2, 3, 4));
+    const first = h.readPhysical(at, 2, true);
+    const both = h.readPhysical(at, 4, true);
+    h.writePhysical(at, new Uint8Array(4));
+    assert.deepEqual([...first], [1, 2]);
+    assert.deepEqual([...both], [1, 2, 3, 4]);
+});
+
 for (const [tier, cork] of /** @type {[string, any][]} */ ([
     ['JavaScript', { wasmInterpreter: false }],
     ['wasm', { wasmInterpreter: true, wasmInterpreterAfter: 0 }],
@@ -454,6 +494,10 @@ test('a space grows a range into the frames of the RAM after its own where they 
     h.unback(0x30000000, 0x30010000);
     assert.equal(h.back(0x40020000, 0x40030000), true);
     assert.equal(h.placed(0x40020000), h.placed(0x40000000) + 0x20000, 'after its own');
+    const run = h.contiguousPhysical(0x4000ffff, 0x10002);
+    assert.equal(run.length, 0x10002);
+    h.writeU32Data(0x40010000, 0x12345678);
+    assert.equal(run[1], 0x78, 'a direct view across three frames');
     // Another range takes the frames after it: the next growth is a run of its own.
     assert.equal(h.back(0x50000000, 0x50010000), true);
     assert.equal(h.back(0x40030000, 0x40050000), true);
@@ -1004,8 +1048,8 @@ test('the stack of a thread is pinned until its frames are given back', async()=
     const pageFile = testPageFile();
     const h = spaceHost({ pageFile, run: await spaceRun() });
     assert.equal(h.back(0x40000000, 0x40020000), true);
-    assert.equal(h.pinStack(0x40000000, 0x40020000), true);
-    assert.equal(h.pinStack(0x40000000, 0x40020000), true, 'named again: pinned once');
+    assert.equal(h.pinRange(0x40000000, 0x40020000), true);
+    assert.equal(h.pinRange(0x40000000, 0x40020000), true, 'named again: pinned once');
     const frames = h.frames();
     frames.trim(1 << 20);
     frames.evictNow(0x40000000, 0x20000);
@@ -1119,6 +1163,8 @@ test('an executor reads frames another one was given past the end its stale buff
     }
     const last = 0x40000000 + 15 * 0x10000 + 8;
     first.writePhysical(last, Uint8Array.of(0x5a));
+    const at = second.placed(last);
+    assert.equal(second.ramView(at + 1)?.[at], 0x5a);
     assert.deepEqual([...second.readPhysical(last, 1)], [0x5a]);
 });
 
@@ -1932,174 +1978,15 @@ test('interpretedSteps counts what the interpreters retired, not zero', ()=>{
 });
 
 
-// A browser may refuse to grow the memory (its limit for the tab, an address space it
-// cannot reserve): the guest's allocation then fails as one with no memory, and the
-// refusal is counted with its reason, not taken for a grow that was never asked.
-test('a grow the browser refuses is counted with why, and what asked for it is refused', ()=>{
+// A memory of its own (a harness's, never a process's: every process is a space) holds its
+// whole RAM from its start and grows by nothing: there is no growing memory, with the
+// engine's tables in a range of the guest's space, any more.
+test('a memory of its own holds its whole RAM from its start, and never grows', ()=>{
     const MIB = 1 << 20;
-    const grown = host({ memorySize: 256 * MIB, engineArea: { at: 64 * MIB, span: 32 * MIB } });
-    const memory = grown.wasmMemory();
-    memory.grow = ()=>{
-        throw new RangeError('WebAssembly.Memory.grow(): Maximum memory size exceeded');
-    };
-    assert.equal(grown.back(200 * MIB, 200 * MIB + 4096), false, 'the block it was for refused');
-    assert.equal(grown.ramHeld(), 128 * MIB);
-    const machine = grown.machineMemory();
-    assert.equal(machine.refusedGrows, 1);
-    assert.match(String(machine.growRefusedBecause), /Maximum memory size exceeded/);
-});
-
-// A browser that cannot reserve the whole RAM's maximum (a tab short of address space, an
-// iPhone's Safari) leaves the memory a lower ceiling: what the guest may reach then is that,
-// said with why, not the RAM asked for (a 2 GiB bottle ran out at 256 MiB, saying 2 GiB).
-test('a memory whose maximum the browser will not reserve says the ceiling it got, and why', ()=>{
-    const MIB = 1 << 20;
-    const Original = WebAssembly.Memory;
-    const limitPages = (128 * MIB + engine.WRAP_SLACK) / 65536;
-    WebAssembly.Memory = /** @type {any} */ (class extends Original {
-        /** @param {WebAssembly.MemoryDescriptor} descriptor */
-        constructor(descriptor){
-            if ((descriptor.maximum ?? 0) > limitPages)
-            {
-                throw new RangeError('WebAssembly.Memory(): could not allocate memory');
-            }
-            super(descriptor);
-        }
-    });
-    try
-    {
-        const grown = host({ memorySize: 512 * MIB, engineArea: { at: 64 * MIB, span: 32 * MIB } });
-        const held = grown.ramGiven();
-        assert.equal(held.ceiling, 128 * MIB, 'halved to what the browser reserved');
-        assert.match(String(held.ceilingRefusedBecause), /could not allocate memory/);
-        assert.equal(grown.back(200 * MIB, 200 * MIB + 4096), false, 'past it, refused');
-    }
-    finally
-    {
-        WebAssembly.Memory = Original;
-    }
-});
-
-test('a memory with an engine range holds its floor, and grows as the host gives the guest more',
-    ()=>{
-        const MIB = 1 << 20;
-        const grown = host({ memorySize: 256 * MIB, engineArea: { at: 64 * MIB, span: 32 * MIB } });
-        assert.equal(grown.growing(), true);
-        // The floor: up to the engine's range's end, a power of two -- 128 MiB, not 256.
-        assert.equal(grown.ramHeld(), 128 * MIB);
-        assert.equal(grown.wasmMemory().buffer.byteLength, 128 * MIB + engine.WRAP_SLACK,
-            'the memory holds the floor and the slack, not the whole RAM');
-        assert.equal(grown.readU32(200 * MIB), 0, 'past the RAM held: zero, as a page never given');
-        assert.equal(grown.wrappedAddress(0x7ffe0000), 0x7ffe0000 & (128 * MIB - 1));
-
-        /** @type {number[]} */
-        const told = [];
-        grown.onGrow((/** @type {number} */ held)=>told.push(held));
-        // A host write past it -- an image, a file read into a buffer -- grows it first.
-        grown.writeData(200 * MIB, Uint8Array.of(1, 2, 3, 4));
-        assert.equal(grown.ramHeld(), 256 * MIB);
-        assert.deepEqual(told, [256 * MIB]);
-        assert.equal(grown.readU32(200 * MIB), 0x04030201);
-        assert.equal(grown.wrappedAddress(0x7ffe0000), 0x7ffe0000 & (256 * MIB - 1));
-        assert.equal(grown.growTo(512 * MIB), 256 * MIB, 'never past the ceiling');
-
-        // The engine's range is the engine's: a host write across it goes around it.
-        const range = grown.engineRange();
-        const before = grown.wasmMemory().buffer.slice(range.from, range.from + 16);
-        grown.writeData(range.from - 4, new Uint8Array(24).fill(0xee));
-        assert.deepEqual(
-            new Uint8Array(grown.wasmMemory().buffer.slice(range.from, range.from + 16)),
-            new Uint8Array(before));
-        assert.equal(grown.readU32(range.from - 4), 0xeeeeeeee);
-
-        const fixed = host({ memorySize: 256 * MIB });
-        assert.equal(fixed.growing(), false, 'no range: the whole RAM, as before');
-        assert.ok(fixed.wasmMemory().buffer.byteLength > 256 * MIB);
-    });
-
-test('a memory a gone process left is zeroed where its engine ran: the first executor\'s tables'
-    + ' at once, another executor\'s pages as it opens, and only those the gone one opened', ()=>{
-    const MIB = 1 << 20;
-    const config = { memorySize: 256 * MIB, executors: 3,
-        engineArea: { at: 32 * MIB, span: 68 * MIB } };
-    const gone = host(config);
-    // Executor 1 opened, executor 2 never did.
-    gone.makeRoomFor(1);
-    assert.equal(gone.executorsTouched(), 2);
-    const memory = gone.wasmMemory();
-    const range = gone.engineRange();
-    const bytes = new Uint8Array(memory.buffer);
-    bytes.fill(0x5a, range.from, range.to);
-    // The frame table, which every start writes whole (`closeFramesPastRam`): an entry of
-    // a frame past the RAM may hold the mark's byte as its own.
-    const table = engine.mmuAt(gone.stateLayout());
-    /** The bytes of the engine's range the gone process's mark is left on. */
-    const marked = ()=>bytes.subarray(range.from, range.to).reduce((sum, byte, at)=>sum
-        + (byte === 0x5a && (range.from + at < table
-            || range.from + at >= table + engine.Tables.MMU_SIZE) ? 1 : 0), 0);
-    const whole = range.to - range.from;
-    const next = host({ ...config, reused: { memory, guestEnd: 0,
-        executors: gone.executorsTouched() } });
-    assert.equal(next.wasmMemory(), memory, 'taken');
-    const atStart = marked();
-    assert.ok(atStart < whole, 'the first executor\'s tables and the shared record zeroed');
-    assert.ok(atStart > 0, 'the other executors\' pages not yet');
-    next.makeRoomFor(1);
-    const afterOne = marked();
-    assert.ok(afterOne < atStart, 'executor 1 zeroed as it opens: the gone one ran there');
-    next.makeRoomFor(2);
-    assert.equal(marked(), afterOne,
-        'executor 2 left as it was: the gone process never opened it, so it is as made');
-    assert.equal(next.executorsTouched(), 3);
-    const third = host({ ...config, reused: { memory, guestEnd: 0 } });
-    assert.equal(third.wasmMemory(), memory);
-    third.makeRoomFor(2);
-    assert.equal(marked(), 0, 'with no count every executor\'s pages are taken as written');
-});
-
-test('a memory taken with the ranges to zero named is zeroed there and in its first 64 KiB, the'
-    + ' rest left to whoever hands it out; a gone engine laid out elsewhere is zeroed whole', ()=>{
-    const MIB = 1 << 20;
-    const config = { memorySize: 256 * MIB, engineArea: { at: 64 * MIB, span: 32 * MIB } };
-    const gone = host(config);
-    const memory = gone.wasmMemory();
-    const bytes = new Uint8Array(memory.buffer);
-    bytes.fill(0x5a, 0x10000, 32 * MIB);
-    bytes.fill(0x5a, 0x5000, 0x6000);
-    const next = host({ ...config, reused: { memory, guestEnd: 32 * MIB,
-        written: [[MIB, 2 * MIB]],
-        engine: { layout: 'elsewhere', ranges: [[20 * MIB, 21 * MIB]] } } });
-    assert.equal(next.wasmMemory(), memory);
-    /** @param {number} from @param {number} to @param {number} value */
-    const all = (from, to, value)=>bytes.subarray(from, to).every(byte=>byte === value);
-    assert.ok(all(0x5000, 0x10000, 0), 'the first 64 KiB');
-    assert.ok(all(MIB, 2 * MIB, 0), 'a range named');
-    assert.ok(all(20 * MIB, 21 * MIB, 0), 'the gone engine\'s pages, laid out elsewhere');
-    assert.ok(all(2 * MIB, 20 * MIB, 0x5a) && all(21 * MIB, 32 * MIB, 0x5a),
-        'the rest as the gone process left it, for the heap to zero as it hands it out');
-});
-
-test('the other executors\' pages apart from the first\'s: the memory starts holding the first'
-    + ' range\'s floor, and reaches an executor\'s pages as it opens, the RAM held as it was', ()=>{
-    const MIB = 1 << 20;
-    const grown = host({ memorySize: 1024 * MIB, executors: 8,
-        engineArea: { at: 32 * MIB, span: 28 * MIB, others: { at: 320 * MIB, span: 140 * MIB } } });
-    assert.equal(grown.growing(), true);
-    assert.equal(grown.ramHeld(), 64 * MIB, 'up to the first range, a power of two');
-    assert.equal(grown.wasmMemory().buffer.byteLength, 64 * MIB + engine.WRAP_SLACK,
-        'not the other executors\' pages');
-    grown.makeRoomFor(2);
-    const reached = grown.wasmMemory().buffer.byteLength;
-    assert.ok(reached > 320 * MIB && reached <= 360 * MIB,
-        `executor 2's pages and no further: ${reached}`);
-    assert.equal(grown.ramHeld(), 64 * MIB, 'the RAM held and its wrap as they were');
-    assert.equal(grown.wrappedAddress(0x7ffe0000), 0x7ffe0000 & (64 * MIB - 1));
-    grown.makeRoomFor(1);
-    assert.equal(grown.wasmMemory().buffer.byteLength, reached, 'executor 1 lies below it');
-    const ranges = grown.engineLeft().ranges;
-    assert.equal(ranges.length, 4, 'the first executor, 1 and 2, and the shared record');
-    assert.ok(ranges.every((/** @type {[number, number]} */ [from, to])=>to <= reached
-        && from < to));
+    const fixed = host({ memorySize: 256 * MIB, engineArea: { at: 64 * MIB, span: 32 * MIB } });
+    assert.equal(fixed.ramHeld(), 256 * MIB);
+    assert.ok(fixed.wasmMemory().buffer.byteLength > 256 * MIB, 'the tables past the RAM');
+    assert.equal(/** @type {any} */ (fixed).growTo, undefined);
 });
 
 /** A 64-bit space of 16 GiB, the engine's (`LONG_SPACE`): its tables fit the tests' RAM. */
@@ -2163,6 +2050,9 @@ test('a 64-bit space keeps its frame table, page flags and kept bits for the who
         assert.equal(h.back(SPACE_64 - 0x10000, SPACE_64), true, 'its last frame');
         h.writePhysical(SPACE_64 - 1, Uint8Array.of(7));
         assert.deepEqual([...h.readPhysical(SPACE_64 - 1, 1)], [7]);
+        /** @type {import('../../../system/port.js').FoldBytes} */
+        const fold = h.foldPhysical;
+        assert.equal(fold(SPACE_64 - 1, 1, (n, at, part)=>n + part[0], 0), 7);
         assert.throws(()=>h.writePhysical(SPACE_64 - 0x20000, Uint8Array.of(1)),
             /no region holds/, 'the frame below it not backed');
     });
@@ -2381,52 +2271,6 @@ test('a held page the program closes stays closed when the hold ends, and a hold
     assert.equal(held.fault()?.address, 0x100010);
 });
 
-test('the RAM bounds what the guest is given in bytes, not its addresses: a commit high in the'
-    + ' window is backed, one past the RAM in bytes is refused', ()=>{
-    const MIB = 1 << 20;
-    const area = { at: 0x08000000 - 28 * MIB, span: 28 * MIB, heapAt: 192 * MIB };
-    const h = host({ memorySize: 2 ** 31, ramLimit: 1024 * MIB, engineArea: area });
-    assert.equal(h.growing(), true);
-    assert.ok(h.growTo(1536 * MIB) >= 1536 * MIB,
-        'an address past 1 GiB is the program\'s (grew only to 1 GiB before)');
-    assert.equal(h.chargeGuest(1000 * MIB), true);
-    assert.equal(h.chargeGuest(30 * MIB), false, 'past the RAM in bytes');
-});
-
-test('the window is the heap start, the RAM and the engine range, no larger', ()=>{
-    const MIB = 1 << 20;
-    const area = { at: 0x08000000 - 28 * MIB, span: 28 * MIB, heapAt: 192 * MIB };
-    const h = host({ memorySize: 2 ** 31, ramLimit: 512 * MIB, engineArea: area });
-    assert.ok(h.growTo(2 ** 31) <= 1024 * MIB + 0x20000,
-        'a 512 MiB bottle reserves 1 GiB, not 2 GiB: other buffers of the page need room');
-    assert.ok(h.growTo(2 ** 31) >= 192 * MIB + 512 * MIB, 'the heap holds all the RAM');
-});
-
-test('a browser that reserves less than the RAM needs gives the largest power of two it'
-    + ' grants', ()=>{
-    const MIB = 1 << 20;
-    const Real = WebAssembly.Memory;
-    // As an iPhone's Safari answers a shared memory whose maximum it will not reserve.
-    WebAssembly.Memory = /** @type {any} */ (function Memory(/** @type {any} */ d){
-        if (d.maximum * 65536 > 1100 * MIB)
-        {
-            throw new RangeError('Out of memory');
-        }
-        return new Real(d);
-    });
-    try
-    {
-        const area = { at: 0x08000000 - 28 * MIB, span: 28 * MIB };
-        const h = host({ memorySize: 2 ** 31, ramLimit: 1024 * MIB, engineArea: area });
-        assert.ok(h.growTo(2 ** 31) >= 1024 * MIB, 'a 1 GiB window, not the RAM');
-        assert.ok(h.wasmMemory().buffer.byteLength <= 1100 * MIB);
-    }
-    finally
-    {
-        WebAssembly.Memory = Real;
-    }
-});
-
 test('the host reads and writes guest memory where the frame table puts it, across a frame', ()=>{
     const cpu = host();
     const memory = cpu.wasmMemory();
@@ -2465,4 +2309,511 @@ test('a forming of hot code that failed is said as a loss', async()=>{
     await new Promise(resolve=>setImmediate(resolve));
     assert.equal(lost.length, 1);
     assert.match(lost[0], /translating hot code failed.*the translator went away/s);
+});
+
+test('flat physical reads borrow by default, while snapshots own their zero-padded tail', ()=>{
+    const h = host();
+    h.writePhysical(MEMORY - 2, Uint8Array.of(7, 8));
+    const borrowed = h.readPhysical(MEMORY - 2, 2);
+    const owned = h.readPhysical(MEMORY - 2, 2, true);
+    const tail = h.readPhysical(MEMORY - 2, 4, true);
+    h.writePhysical(MEMORY - 2, Uint8Array.of(9, 10));
+    assert.deepEqual([...borrowed], [9, 10]);
+    assert.deepEqual([...owned], [7, 8]);
+    assert.deepEqual([...tail], [7, 8, 0, 0]);
+    assert.equal(owned.buffer.byteLength, 2);
+    assert.equal(h.readPhysical(MEMORY, 0, true).byteLength, 0);
+});
+
+test('flat and single-frame stores consume the original view, preserving its bounds',
+    async()=>{
+        const flat = host();
+        const mapped = spaceHost({ run: await spaceRun() });
+        assert.equal(mapped.back(0x40000000, 0x40010000), true);
+        const source = Uint8Array.of(9, 1, 2, 3, 4, 9).subarray(1, 5);
+        source.subarray = ()=>assert.fail('made another source view');
+        for (const h of [flat, mapped])
+        {
+            const at = h === flat ? 0x12000 : 0x40000200;
+            h.writePhysical(at, source);
+            h.writeData(at + 5, source);
+            assert.deepEqual([...h.readPhysical(at, 10)], [1, 2, 3, 4, 0, 1, 2, 3, 4, 0]);
+        }
+    });
+
+test('split scalar reads need no host snapshot for any word alignment', async()=>{
+    const h = spaceHost({ run: await spaceRun() });
+    assert.equal(h.back(0x40010000, 0x40020000), true);
+    assert.equal(h.back(0x40000000, 0x40010000), true);
+    h.readPhysical = ()=>assert.fail('unexpected physical snapshot');
+    const data = new Uint8Array(4);
+    const view = new DataView(data.buffer);
+    for (const before of [1, 2, 3])
+    {
+        const at = 0x40010000 - before;
+        for (const bits of [0xbf912345, 0x80000000, 1, 0x7f800000, 0xffc12345])
+        {
+            view.setUint32(0, bits, true);
+            h.writePhysical(at, data);
+            assert.equal(h.readU32(at), bits);
+            assert.equal(h.readF32(at), view.getFloat32(0, true));
+        }
+    }
+});
+
+test('the first executor reports the same RAM that backs its space', async t=>{
+    const run = await spaceRun();
+    t.after(()=>run.close());
+    const first = spaceHost({ run });
+    assert.equal(first.wasmMemory(), run.memory);
+    assert.equal(first.ramInRun(), true);
+    assert.equal(first.corkDiagnostics().framesMapped, true);
+    assert.equal(first.corkDiagnostics().inRunMemory, true);
+    const second = spaceHost({ run });
+    assert.equal(second.wasmMemory(), run.memory);
+    assert.notEqual(first.slotAt(), second.slotAt(), 'a live process owns its slot exclusively');
+    const separate = host();
+    assert.notEqual(separate.wasmMemory(), testRun.memory);
+    assert.equal(separate.ramInRun(), false);
+    assert.equal(separate.corkDiagnostics().inRunMemory, false);
+});
+
+test('a guest mapping can hand off its frames at its own outer host call only', async()=>{
+    const run = await spaceRun();
+    const h = spaceHost({ executors: 2, run });
+    const nested = spaceHost({ executors: 2, run, executor: 1, slotAt: h.slotAt() });
+    const at = 0x40000000;
+    const length = 65536;
+    assert.equal(h.back(0x20000, 0x30000), true);
+    assert.equal(h.back(at, at + length), true);
+    h.writePhysical(at, Uint8Array.of(42));
+    const page = h.placed(at) >>> 16;
+    const given = h.ramGiven().given;
+    const pages = run.pages;
+    assert.ok(pages);
+    // The same host call as in the two-executor test, at two slice depths.
+    h.writePhysical(0x20000, Uint8Array.of(0x66, 0xba, 0x34, 0x12, 0xef, 0xf4));
+    let calls = 0;
+    nested.onTrap(()=>{
+        calls++;
+        assert.equal(nested.takeFrames(at, length, pages), null);
+        assert.equal(h.takeFrames(at, length, pages), null);
+    });
+    h.onTrap(()=>{
+        calls++;
+        assert.equal(nested.takeFrames(at, length, pages), null);
+        nested.writeReg32('eip', 0x20000);
+        nested.runSlice(100);
+        assert.equal(h.readPhysical(at, 1)[0], 42);
+        assert.deepEqual(h.takeFrames(at, length, pages), [page]);
+        h.unback(at, at + length);
+        assert.equal(h.ramGiven().given, given - length);
+    });
+    h.writeReg32('eip', 0x20000);
+    h.runSlice(100);
+    assert.equal(calls, 2);
+    assert.equal(h.back(at, at + length), true);
+    assert.equal(h.readPhysical(at, 1)[0], 0);
+    assert.equal(new Uint8Array(run.memory.buffer, page * length, 1)[0], 42);
+    pages.give(page);
+});
+
+test('backing disjoint gaps charges each new frame once and keeps existing holds', async()=>{
+    const h = spaceHost({ run: await spaceRun() });
+    const F = 65536;
+    const at = 0x40000000;
+    const existing = [0, 3, 5, 6, 39];
+    for (const i of existing)
+    {
+        const base = at + i * F;
+        assert.equal(h.back(base, base + F), true);
+        h.writePhysical(base, Uint8Array.of(i + 1));
+        assert.equal(h.holdPages(base, 4096, true), true);
+    }
+    const before = h.ramGiven().given;
+    const end = at + 40 * F;
+    assert.equal(h.back(at, end), true);
+    assert.equal(h.back(at, end), true);
+    assert.equal(h.ramGiven().given, before + (40 - existing.length) * F);
+    for (let i = 0; i < 40; i++)
+    {
+        const base = at + i * F;
+        const held = existing.includes(i);
+        assert.equal(h.pagesHeld(base, 4096), held);
+        assert.equal(h.readPhysical(base, 1)[0], held ? i + 1 : 0);
+        if (held)
+        {
+            assert.equal(h.holdPages(base, 4096, false), true);
+        }
+    }
+    h.unback(at, end);
+    assert.equal(h.ramGiven().given, before - existing.length * F);
+});
+
+test('a late pin refusal rolls back new spans without releasing old readers', async()=>{
+    const h = spaceHost({ run: await spaceRun() });
+    const at = 0x40000000;
+    const P = 4096;
+    assert.equal(h.back(at, at + 2 * 65536), true);
+    for (const i of [1, 7, 17])
+    {
+        assert.ok(h.holdPages(at + i * P, P, true));
+    }
+    const frames = h.frames();
+    const pin = frames.pin;
+    frames.pin = (/** @type {number} */ address, /** @type {number} */ count)=>
+        address === at + 20 * P ? 'later' : pin(address, count);
+    assert.equal(h.holdPages(at, 22 * P, true), false);
+    frames.pin = pin;
+    for (let i = 0; i < 22; i++)
+    {
+        assert.equal(h.pagesHeld(at + i * P, P), [1, 7, 17].includes(i));
+    }
+    assert.equal(frames.figures().pinsNow, 3);
+    assert.equal(h.holdPages(at, 22 * P, true), true);
+    assert.equal(h.holdPages(at, 22 * P, true), true);
+    assert.equal(frames.figures().pinsNow, 22);
+    assert.equal(h.holdPages(at, 22 * P, false), true);
+    assert.equal(frames.figures().pinsNow, 0);
+});
+
+test('translated accesses after a host handoff use the replacement frame', async()=>{
+    const run = await spaceRun();
+    const h = spaceHost({ run });
+    const F = 65536;
+    const at = 0x40000000;
+    const pc = 0x20000;
+    const pages = run.pages;
+    assert.ok(pages);
+    assert.ok(h.back(pc, pc + F));
+    assert.ok(h.back(at, at + F));
+    h.writeU32Data(at, 42);
+    const page = h.placed(at) / F;
+    // Load the word, cross into the host, then increment the remapped word.
+    const word = [0, 0, 0, 0x40];
+    h.writePhysical(pc, Uint8Array.of(0xa1, ...word, 0x66, 0xba, 0x34, 0x12, 0xef,
+        0xa1, ...word, 0x40, 0xa3, ...word, 0xf4));
+    let calls = 0;
+    h.onTrap((/** @type {number} */ value)=>{
+        calls++;
+        assert.equal(value, 42);
+        assert.equal(h.interpretedSteps(), 0, 'started in translated code');
+        assert.deepEqual(h.takeFrames(at, F, pages), [page]);
+        h.unback(at, at + F);
+        assert.ok(h.back(at, at + F));
+        assert.notEqual(h.placed(at) / F, page);
+        h.writeU32Data(at, 16);
+    });
+    h.cork().noteHot(pc, 0);
+    assert.ok(await h.cork().translatePending() >= 1);
+    assert.ok(h.cork().entryOf(pc, 0) >= 0);
+    h.writeReg32('eip', pc);
+    h.runSlice(100);
+    assert.equal(calls, 1);
+    assert.equal(h.halted(), true);
+    assert.equal(h.readU32(at), 17);
+    assert.equal(new DataView(run.memory.buffer).getUint32(page * F, true), 42);
+    pages.give(page);
+});
+
+test('a high image without a lower runtime still watches the low stack on every executor',
+    async t=>{
+        const at = 0x200000;
+        for (const executors of [1, 2])
+        {
+            const run = await spaceRun();
+            t.after(()=>run.close());
+            const config = { run, bits: 64, codeBase: 2 ** 32, space: 2 ** 33, executors,
+                cork: { lowBlock: false, looseStacks: true } };
+            const owner = spaceHost(config);
+            const peer = executors === 1 ? owner
+                : spaceHost({ ...config, executor: 1, slotAt: owner.slotAt() });
+            assert.equal(owner.back(at, at + 0x10000), true);
+            assert.equal(peer.storesTested(at, 4), true);
+            owner.noteStack(at, 4096);
+            assert.equal(peer.storesTested(at, 4), false, 'low stack with ' + executors);
+            assert.equal(peer.storesTested(at + 4096, 4), true);
+            assert.equal(peer.storesTested(at + 2 ** 32, 4), true);
+            assert.equal(peer.holdPages(at, 4096, true), false);
+            assert.deepEqual(peer.takeWrites(at, 4), [at / 4096]);
+            assert.deepEqual(peer.takeWrites(at, 4), [at / 4096]);
+        }
+    });
+
+test('a partial watch past the last page never arms its low alias', ()=>{
+    const machine = host();
+    const end = 2 ** 32;
+    machine.takeWrites(0, 4);
+    assert.deepEqual(machine.takeWrites(end - 2, 4), [0xfffff, 0x100000]);
+    assert.deepEqual(machine.takeWrites(end - 2, 4), [0x100000]);
+    machine.markWritten(end - 2, 4);
+    assert.deepEqual(machine.takeWrites(end - 2, 4), [0xfffff, 0x100000]);
+    machine.markWritten(end, 4);
+    assert.deepEqual(machine.takeWrites(0, 4), []);
+});
+
+for (const namedFirst of [true, false])
+{
+    test(`lower code on a stack switches both code blocks to checked stores, stack named `
+        + (namedFirst ? 'first' : 'last'), async t=>{
+        const run = await spaceRun();
+        t.after(()=>run.close());
+        const base = 2 ** 32;
+        const stack = 0x200000;
+        const upper = base + stack;
+        const h = spaceHost({ run, bits: 64, codeBase: base, space: base * 2,
+            cork: { looseStacks: true, hotThreshold: 1 } });
+        const runtime = h.cork();
+        assert.equal(h.back(upper, upper + 65536), true);
+        assert.equal(h.back(stack, stack + 65536), true);
+        h.writePhysical(upper, Uint8Array.of(0x50, 0xf4));
+        h.writePhysical(stack, Uint8Array.of(0xf4));
+        if (namedFirst)
+        {
+            h.noteStack(stack, 4096);
+        }
+        runtime.noteHot(upper, 0);
+        await runtime.translatePending();
+        assert.ok(runtime.entryOf(upper, 0) >= 0);
+        assert.equal(runtime.diagnostics().looseStacks, true);
+        runtime.noteHot(stack, 0);
+        await runtime.translatePending();
+        assert.ok(runtime.entryOf(stack, 0) >= 0);
+        if (!namedFirst)
+        {
+            h.noteStack(stack, 4096);
+        }
+        const report = runtime.diagnostics();
+        assert.equal(report.belowBlock.looseStacks, false);
+        assert.equal(report.looseStacks, false);
+        assert.equal(runtime.entryOf(upper, 0), -1, 'drop the unchecked upper store');
+        assert.equal(h.storesTested(stack, 4), true);
+    });
+}
+
+test('an upper block also retires unchecked stores when the low block first sees a high rsp',
+    async t=>{
+        const run = await spaceRun();
+        t.after(()=>run.close());
+        const base = 2 ** 32;
+        const low = 0x200000;
+        const high = base + low;
+        const h = spaceHost({ run, bits: 64, codeBase: base, space: base * 2,
+            cork: { looseStacks: true, hotThreshold: 1 } });
+        const runtime = h.cork();
+        assert.equal(h.back(low, low + 65536), true);
+        assert.equal(h.back(high, high + 65536), true);
+        h.writePhysical(low, Uint8Array.of(0xf4));
+        h.writePhysical(high, Uint8Array.of(0x50, 0xf4));
+        runtime.noteHot(high, 0);
+        runtime.noteHot(low, 0);
+        await runtime.translatePending();
+        const entry = runtime.entryOf(low, 0);
+        assert.ok(entry >= 0);
+        assert.ok(runtime.entryOf(high, 0) >= 0);
+        h.writeReg64('rsp', BigInt(high + 8192));
+        h.writeReg64('rip', BigInt(low));
+        runtime.run(entry, 4);
+        const report = runtime.diagnostics();
+        assert.equal(report.belowBlock.stackFar, 1);
+        assert.equal(report.stackFar, 1);
+        assert.equal(runtime.entryOf(high, 0), -1);
+    });
+
+test('an image checking a high rsp first accepts the later low stack switch only once',
+    async t=>{
+        const run = await spaceRun();
+        t.after(()=>run.close());
+        const base = 2 ** 32;
+        const stack = 0x200000;
+        const upper = base + stack;
+        const h = spaceHost({ run, bits: 64, codeBase: base, space: base * 2,
+            cork: { looseStacks: true, hotThreshold: 1 } });
+        const runtime = h.cork();
+        assert.equal(h.back(upper, upper + 65536), true);
+        assert.equal(h.back(stack, stack + 65536), true);
+        h.writePhysical(upper, Uint8Array.of(0xf4));
+        h.writePhysical(stack, Uint8Array.of(0xf4));
+        h.noteStack(stack, 4096);
+        runtime.noteHot(upper, 0);
+        await runtime.translatePending();
+        const entry = runtime.entryOf(upper, 0);
+        assert.ok(entry >= 0);
+        h.writeReg64('rsp', BigInt(upper + 8192));
+        h.writeReg64('rip', BigInt(upper));
+        runtime.run(entry, 4);
+        const first = runtime.diagnostics();
+        assert.equal(first.stackFar, 1);
+        assert.equal(first.belowBlock.looseStacks, true);
+        assert.equal(h.storesTested(stack, 4), false, 'lower code can still skip the test');
+        runtime.noteHot(stack, 0);
+        await runtime.translatePending();
+        assert.ok(runtime.entryOf(stack, 0) >= 0);
+        const both = runtime.diagnostics();
+        assert.equal(both.belowBlock.stackCode, 1);
+        assert.equal(both.stackFar, 1);
+        assert.equal(both.stackCode, 0, 'the image already switched');
+        assert.equal(h.storesTested(stack, 4), true);
+    });
+
+test('a refused guest charge aborts startup and only refuses the allocation afterwards', ()=>{
+    const startup = { active: true };
+    for (const ceiling of ['machineMemory', 'ramLimit'])
+    {
+        const sizes = { [ceiling]: 65536 };
+        const h = host({ memoryBudget: testAccount(sizes), startup, guestCharge: 'given',
+            ramLimit: sizes.ramLimit });
+        startup.active = true;
+        assert.ok(h.chargeGuest(65536));
+        assert.throws(()=>h.chargeGuest(1), { code: 'MACHINE_MEMORY' });
+        startup.active = false;
+        assert.equal(h.chargeGuest(1), false);
+    }
+    assert.throws(()=>host({ startup: { active: true }, guestCharge: 'length',
+        memoryBudget: testAccount({ machineMemory: 65536 }) }), { code: 'MACHINE_MEMORY' });
+});
+
+test('a range producer writes into disjoint guest frames and releases them on failure', async()=>{
+    const h = spaceHost({ run: await spaceRun() });
+    assert.equal(h.back(0x40010000, 0x40020000), true);
+    assert.equal(h.back(0x40000000, 0x40010000), true);
+    const at = 0x4000fffe;
+    const first = h.readPhysical(at, 2);
+    const second = h.readPhysical(at + 2, 2);
+    assert.notEqual(first.byteOffset + 2, second.byteOffset);
+    /** @type {import('../../../system/port.js').WriteInto} */
+    const fill = h.writePhysicalInto;
+    fill(at, 4, (part, offset)=>{
+        const held = offset ? second : first;
+        assert.equal(part.buffer, held.buffer);
+        assert.equal(part.byteOffset, held.byteOffset);
+        assert.equal(part.length, 2);
+        part.fill(offset + 7);
+    });
+    assert.deepEqual([...first, ...second], [7, 7, 9, 9]);
+    assert.throws(()=>fill(at, 4, part=>{
+        part[0] = 8;
+        throw new Error('interrupted');
+    }), /interrupted/);
+    fill(at, 0, ()=>assert.fail('empty write'));
+    assert.deepEqual([...h.readPhysical(at, 4)], [8, 7, 9, 9]);
+    fill(at, 4, (part, offset)=>{
+        const held = offset ? second : first;
+        assert.equal(part.buffer, held.buffer);
+        assert.equal(part.byteOffset, held.byteOffset);
+        part[1] += 1;
+    }, true);
+    assert.deepEqual([...first, ...second], [8, 8, 9, 10]);
+});
+
+test('a range producer owns the written source frame before it can be evicted', async()=>{
+    const pageFile = testPageFile();
+    const h = spaceHost({ pageFile, run: await spaceRun() });
+    const source = testSource();
+    assert.equal(h.source(0x40000000, 0x40020000, source), true);
+    /** @type {import('../../../system/port.js').WriteInto} */
+    const fill = h.writePhysicalInto;
+    fill(0x40010008, 2, bytes=>void bytes.fill(0xbb));
+    h.frames().evictNow(0x40000000, 0x20000);
+    h.frames().settle();
+    assert.equal(pageFile.out.size, 1);
+    assert.deepEqual([...h.readPhysical(0x40010007, 4)], [1, 0xbb, 0xbb, 1]);
+    assert.deepEqual([...source.fills], [[0x4001, 1]]);
+});
+
+for (const bits of /** @type {const} */ ([32, 64]))
+{
+    test(`a ${bits}-bit host owns only the source frames its write touches`, async()=>{
+        const run = await spaceRun();
+        const h = spaceHost({ run, ...bits === 64 ? { bits, space: SPACE_64 } : {} });
+        const base = bits === 64 ? 0x300050000 : 0x40050000;
+        const frame = 0x10000;
+        let checked = 0;
+        const source = { ...testSource(), writable(){
+            checked++;
+            return false;
+        } };
+        assert.equal(h.source(base, base + 4 * frame, source), true);
+        assert.equal(checked, 0, 'no second host index of every clean frame');
+        const frames = h.frames();
+        const before = frames.figures().owned;
+        const owned = ()=>frames.figures().owned - before;
+        h.own(base, base);
+        h.own(base - frame, base);
+        h.own(base + 4 * frame, base + 4 * frame + 1);
+        assert.equal(owned(), 0, 'empty and adjacent ranges');
+        h.own(base - 1, base + 1);
+        assert.equal(owned(), 1, 'a one-byte overlap');
+        h.own(base + frame - 1, base + frame + 1);
+        assert.equal(owned(), 2, 'the first frame was already private');
+        h.own(base + 3 * frame - 1, base + 3 * frame + 1);
+        assert.equal(owned(), 4, 'both sides of a boundary');
+        h.own(base + 1, base + 4 * frame + 1);
+        assert.equal(owned(), 4, 'claiming private bytes again changes nothing');
+        assert.equal(source.fills.size, 0, 'taking ownership needs no file bytes');
+        run.close();
+    });
+}
+
+test('a second executor can own a frame before it has opened its source locally', async()=>{
+    const run = await spaceRun();
+    const owner = spaceHost({ executors: 2, run });
+    const peer = spaceHost({ executors: 2, executor: 1, run, slotAt: owner.slotAt() });
+    const first = 0x40000000;
+    const source = testSource();
+    assert.equal(owner.source(first, first + 0x20000, source), true);
+    const before = owner.frames().figures().owned;
+    peer.own(first + 3, first + 4);
+    assert.equal(owner.frames().figures().owned, before + 1);
+    owner.own(first, first + 1);
+    assert.equal(owner.frames().figures().owned, before + 1);
+    assert.equal(source.fills.size, 0);
+    run.close();
+});
+
+test('a process can reclaim a frame while an executor waits for its trap answer', async t=>{
+    const run = await spaceRun();
+    t.after(()=>run.close());
+    const first = spaceHost({ executors: 2, run });
+    const peer = spaceHost({ executors: 2, executor: 1, run, slotAt: first.slotAt() });
+    assert.ok(first.back(0x20000, 0x30000));
+    assert.ok(first.back(0x40000000, 0x40020000));
+    peer.writePhysical(0x20000, Uint8Array.of(0x66, 0xba, 0x34, 0x12, 0xef, 0xf4));
+    let answered = false;
+    peer.onTrap(()=>{
+        const free = first.framesFree();
+        first.unback(0x40000000, 0x40010000);
+        first.frames().settle();
+        assert.equal(first.framesFree(), free, 'the slice still protects its frame');
+        assert.throws(()=>peer.outsideFrames(()=>{
+            first.frames().settle();
+            assert.equal(first.framesFree(), free + 1, 'the process made room before answering');
+            throw new Error('answer failed');
+        }), /answer failed/);
+        first.unback(0x40010000, 0x40020000);
+        first.frames().settle();
+        assert.equal(first.framesFree(), free + 1, 'the throwing wait restored the section');
+        answered = true;
+    });
+    peer.writeReg32('eip', 0x20000);
+    peer.runSlice(100);
+    assert.ok(answered);
+});
+
+test('an engine view and stack sharing a frame keep one pin until that frame goes', async t=>{
+    const run = await spaceRun();
+    t.after(()=>run.close());
+    const h = spaceHost({ run });
+    const base = 0x40000000;
+    const frame = 65536;
+    assert.ok(h.back(base, base + 3 * frame));
+    const pins = ()=>h.frames().figures().pinsNow;
+    const before = pins();
+    assert.ok(h.pinRange(base + frame, base + 2 * frame));
+    assert.ok(h.pinRange(base, base + 3 * frame));
+    assert.equal(pins(), before + 3);
+    h.unback(base + frame, base + 2 * frame);
+    assert.equal(pins(), before + 2);
+    h.unback(base, base + 3 * frame);
+    assert.equal(pins(), before);
 });

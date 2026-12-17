@@ -134,7 +134,7 @@ const PROCESS = `
     Promise.all([import(workerData.cellar), import(workerData.runCache)])
         .then(([{ openLink }, { remoteCache }])=>{
             const link = openLink(workerData.end, {});
-            const cache = remoteCache(workerData.joined, link, null);
+            const cache = remoteCache(workerData.joined, link);
             parentPort.postMessage({ answers: (${RUN})(cache.reader, cache.own, workerData.ops) });
         }).catch(error=>parentPort.postMessage({ error: String(error && error.stack || error) }));`;
 

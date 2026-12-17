@@ -118,6 +118,9 @@ test('two owners of one kind - two roots\' texels - the run serves names of thei
         const served = [run.serve('texels'), run.serve('texels')];
         assert.notEqual(served[0].prefix, served[1].prefix);
         const joined = run.join();
+        assert.equal(run.under('channels/').bodies, 2);
+        assert.equal(served[1].channel.buffer, joined.shared.memory.buffer);
+        assert.notEqual(served[0].channel.byteOffset, served[1].channel.byteOffset);
         const said = await inWorker(`
             const a = channelSpace(joined, channels[0]);
             const b = channelSpace(joined, channels[1]);
@@ -146,6 +149,45 @@ const unserved = async run=>{
     }
     assert.equal(run.figures().served, 0);
 };
+
+test('a pinned channel is reusable after the client exits and returned on run close', async()=>{
+    const run = await openRunCache({ budget: 1 << 20 });
+    try
+    {
+        const first = run.serve('texels');
+        const client = openClient(first.channel);
+        client.close();
+        await unserved(run);
+        assert.equal(run.under('channels/').bodies, 0);
+        const next = run.serve('scratch');
+        assert.equal(next.channel.byteOffset, first.channel.byteOffset);
+        client.close();
+        assert.equal(openClient(next.channel).closed(), false);
+        const done = run.close();
+        assert.equal(run.close(), done);
+        await done;
+        assert.equal(run.under('channels/').bodies, 0);
+        assert.throws(()=>run.serve('scratch'), /closed/);
+    }
+    finally
+    {
+        await run.close();
+    }
+});
+
+test('a channel over budget leaves no server or hold', async()=>{
+    const run = await openRunCache({ budget: 64 * 1024 });
+    try
+    {
+        assert.throws(()=>run.serve('texels'), /no room/);
+        assert.equal(run.figures().served, 0);
+        assert.equal(run.under('channels/').bodies, 0);
+    }
+    finally
+    {
+        await run.close();
+    }
+});
 
 test('an owner that goes lets go of every name it held, after the calls it sent before, and '
     + 'leaves no tail', { timeout: 60_000 }, async()=>{

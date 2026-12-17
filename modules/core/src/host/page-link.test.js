@@ -4,10 +4,41 @@
  * See LICENSE for details
  */
 
+import { pagePacing } from '../app.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createMemory } from '@bottlify/cellar';
-import { openEngineEnd, openPageEnd, placePageLink } from './page-link.js';
+import { linkable, openEngineEnd, openPageEnd, placePageLink } from './page-link.js';
+
+test('making a reply plain visits each nested field once and only replaces changed branches', ()=>{
+    let reads = 0;
+    const kept = { table: Uint8Array.of(3), by: new Map([['n', new Set([1])]]) };
+    const leaf = { get count(){ reads++; return 3n; } };
+    const source = { kept, nested: [[{ leaf }]], ignored: ()=>{} };
+    const made = /** @type {any} */ (linkable(source));
+    assert.equal(reads, 1);
+    assert.deepEqual(made, { kept, nested: [[{ leaf: { count: 3 } }]] });
+    assert.equal(made.kept, kept);
+    assert.equal(linkable(kept), kept);
+    assert.equal(typeof source.ignored, 'function');
+    assert.equal(source.nested[0][0].leaf, leaf);
+});
+
+test('values made plain keep map and set order, explicit nulls and own fields', ()=>{
+    const fields = { a: 2, b: undefined, c: ()=>{}, d: null, e: 4n };
+    const keys = new Map();
+    keys.set(1, 'one').set(2n, 'two').set(3, 'three');
+    const values = new Set([1, 2n, undefined, 3]);
+    const array = [1, undefined, 3n, Symbol()];
+    assert.deepEqual(linkable({ fields, keys, values, array }), {
+        fields: { a: 2, d: null, e: 4 },
+        keys: new Map([[1, 'one'], [2, 'two'], [3, 'three']]),
+        values: new Set([1, 2, null, 3]), array: [1, null, 3, null],
+    });
+    assert.deepEqual([...keys.keys()], [1, 2n, 3]);
+    assert.deepEqual([...values], [1, 2n, undefined, 3]);
+    assert.equal(typeof array[2], 'bigint');
+});
 
 test('what the engine tells reaches the page in order on the run\'s link, a value the codec'
     + ' refuses made plain as a clone\'s refusal was', async()=>{
@@ -98,18 +129,48 @@ test('an event and an answer longer than the page gathers a record in reach it w
     const page = openPageEnd(memory.b, (_name, payload)=>{
         heard.push(payload);
     }, text=>said.push(text));
-    const held = ()=>run.figures().places.small.used + run.figures().places.runBytes;
-    const before = held();
+    const free = ()=>run.figures().pages.free;
+    const before = free();
     engine.event('report', report);
     assert.deepEqual(await page.call('engine', 'request', ['report', []]), report,
         'answered whole');
-    for (let turn = 0; turn < 500 && (heard.length < 1 || held() !== before); turn++)
+    for (let turn = 0; turn < 500 && (heard.length < 1 || free() !== before); turn++)
     {
         await new Promise(resolve=>setTimeout(resolve, 1));
     }
     assert.deepEqual(heard, [report], 'told whole');
-    assert.equal(held(), before, 'every place given back, by the page through the engine');
+    assert.equal(free(), before, 'the engine recovered every arena page');
     assert.deepEqual(said, []);
     engine.close();
     page.close();
+});
+
+test('single-thread waits hear page input before and during sleep', async t=>{
+    const run = await createMemory({ memory: { hot: 4 << 20 } });
+    const memory = placePageLink(run);
+    let received = 0;
+    const engine = openEngineEnd(memory.a, { engine: { input: ()=>{ received++; } } });
+    const page = openPageEnd(memory.b, ()=>{});
+    t.after(async()=>{
+        engine.close();
+        page.close();
+        await run.close();
+    });
+    const pacing = pagePacing({ macrotask: async()=>assert.fail('busy turn'),
+        hidden: ()=>true, inbound: engine.link, lookMs: Infinity,
+        nap: async()=>assert.fail('a timer cannot deliver input') });
+    const idle = { timer: true, sleep: true, deadlineMs: null, wakes: [] };
+    page.tell('engine', 'input', []);
+    await pacing.wait(idle);
+    assert.equal(received, 1);
+    const sleeping = pacing.wait(idle);
+    page.tell('engine', 'input', []);
+    await sleeping;
+    engine.link.pump();
+    assert.equal(received, 2);
+    await pacing.wait({ ...idle, wakes: [Promise.resolve()] });
+    await assert.rejects(pacing.wait({ ...idle, wakes: [Promise.reject(Error('lost'))] }), /lost/);
+    const closing = pacing.wait(idle);
+    engine.close();
+    await closing;
 });

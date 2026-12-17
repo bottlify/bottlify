@@ -15,9 +15,10 @@
 
 import { watchedArgument } from '../watch-arguments.js';
 import { describeAddress } from '../trace.js';
-import { parsePe, readExports, readImports } from '../layers/loader/internal/pe.js';
-import { resourceOfImage } from '../layers/loader/internal/resources.js';
-import { readTls } from '../layers/loader/internal/tls.js';
+import { roomDenied } from '../system/byte-range.js';
+import { parsePe, readGuestExports, readGuestImports } from '../layers/loader/internal/pe.js';
+import { guestResource } from '../layers/loader/internal/resources.js';
+import { readGuestTls } from '../layers/loader/internal/tls.js';
 import { mapImage } from '../layers/loader/internal/image.js';
 import { blockLayouts } from '../layers/win32/kernel32/teb.js';
 import { DEBUG_EVENT } from '../layers/win32/kernel32/debug-events.js';
@@ -364,12 +365,19 @@ export function createLibraryLoader(deps){
         {
             return false;
         }
-        memory.writeU32(base + directory.indexRva, local.slot);
-        threadLocalImages.set(base, {
-            index: local.slot, template: local.template, size: local.size,
-            callbacks: directory.callbackRvas.map(rva=>base + rva),
-        });
-        return true;
+        try
+        {
+            memory.writeU32(base + directory.indexRva, local.slot);
+            threadLocalImages.set(base, {
+                index: local.slot, template: local.template, size: local.size,
+                owner: directory.owner, callbacks: directory.callbackRvas.map(rva=>base + rva),
+            });
+            return true;
+        }
+        catch (e){
+            deps.threadBlocks()?.removeThreadLocal(local.slot);
+            throw e;
+        }
     };
 
     /**
@@ -450,6 +458,7 @@ export function createLibraryLoader(deps){
             if (local)
             {
                 threadLocalImages.delete(held.base);
+                local.owner?.dispose();
                 deps.threadBlocks()?.removeThreadLocal(local.index);
             }
             deps.threadBlocks()?.removeModule(held.base);
@@ -755,7 +764,8 @@ export function createLibraryLoader(deps){
                         });
                         return 0;
                     }
-                    const { exports } = readExports(file, image);
+                    const { guest, at } = mapped.image;
+                    const { exports } = readGuestExports(guest, image, at);
 
                     // Only a library's imports are resolved and its entry
                     // point run: a program loaded by name is mapped for what
@@ -769,7 +779,8 @@ export function createLibraryLoader(deps){
                     // cannot be found is refused, as Windows refuses the load.
                     const own = inert || !activation ? null
                         : await activation.moduleContextFrom(
-                            resourceOfImage(file, RT_MANIFEST, ISOLATIONAWARE_MANIFEST), path);
+                            guestResource(guest, image, at, RT_MANIFEST, ISOLATIONAWARE_MANIFEST),
+                            path);
                     if (own && 'refused' in own)
                     {
                         memory.release(region);
@@ -839,8 +850,10 @@ export function createLibraryLoader(deps){
                         // renderer).
                         /** @type {string[]} */
                         const absent = [];
-
-                        for (const dependency of readImports(file, image))
+                        // The ILT may be the IAT itself. One unbound directory
+                        // serves dependency loading, forwarders and final binding.
+                        const imports = readGuestImports(guest, image, at);
+                        for (const dependency of imports)
                         {
                             if (findModule(dependency.dll) === null)
                             {
@@ -887,7 +900,7 @@ export function createLibraryLoader(deps){
                         // What its imports reach through a forwarder, loaded
                         // before it is bound, as Windows' loader snaps a
                         // forwarded import by loading the forwarder's target.
-                        for (const dependency of readImports(file, image))
+                        for (const dependency of imports)
                         {
                             const provider = moduleUnderContext(dependency.dll);
                             for (const entry of provider ? dependency.entries : [])
@@ -904,7 +917,7 @@ export function createLibraryLoader(deps){
                         loader.bind(mapped, (/** @type {string} */ dll,
                             /** @type {string | null} */ imported,
                             /** @type {number | null} */ ordinal)=>
-                            resolveImport(dll, imported, ordinal, held), missingImport);
+                            resolveImport(dll, imported, ordinal, held), missingImport, imports);
                         // Both tables, and in this order: the delay-load pass
                         // adds to what the first one recorded rather than
                         // replacing it.
@@ -916,12 +929,25 @@ export function createLibraryLoader(deps){
                         // calling thread's copy of the block as soon as
                         // LoadLibrary returns, and a thread made afterwards
                         // finds its own.
-                        const directory = readTls(file, image,
-                            (rva, length)=>memory.readBytes(base + rva, length));
-                        if (directory && !giveThreadLocals(base, directory))
+                        let directory;
+                        try
                         {
-                            return refuse('no thread-local slot, or no room for every'
-                                + ' thread\'s copy of its block');
+                            directory = readGuestTls(win32.guest, image, base);
+                            if (directory && !giveThreadLocals(base, directory))
+                            {
+                                directory.owner?.dispose();
+                                loadErrors.set(key, ERROR_NOT_ENOUGH_MEMORY);
+                                return refuse('no room for thread-local storage');
+                            }
+                        }
+                        catch (e){
+                            directory?.owner?.dispose();
+                            if (!roomDenied(e))
+                            {
+                                throw e;
+                            }
+                            loadErrors.set(key, ERROR_NOT_ENOUGH_MEMORY);
+                            return refuse('no room for the thread-local template');
                         }
                         if (directory)
                         {

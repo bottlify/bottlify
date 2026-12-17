@@ -27,6 +27,10 @@ import { compileModule } from './guest-code/compile.mjs';
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const SRC = join(ROOT, 'src');
 
+/** @typedef {{ source: string, target: string, text: string,
+ *     functions: import('./guest-code/compile.mjs').CompiledFunction[],
+ *     refused?: Record<string, string> }} GuestModule */
+
 /** A `@guestCode` tag at the start of a line of a comment. */
 const TAG = /^\s*\*?\s*@guestCode\b/m;
 
@@ -85,10 +89,10 @@ async function sources(dir, found = []){
  * and, for one `LONG` names, the module its x86-64 goes in.
  *
  * @param {string} [root]  Where to look; src/ by default.
- * @returns {Promise<{ source: string, target: string, text: string }[]>}
+ * @returns {Promise<GuestModule[]>}
  */
 export async function compileGuestCode(root = SRC){
-    /** @type {{ source: string, target: string, text: string }[]} */
+    /** @type {GuestModule[]} */
     const out = [];
     for (const source of (await sources(root)).sort())
     {
@@ -107,7 +111,7 @@ export async function compileGuestCode(root = SRC){
         out.push({
             source,
             target: source.replace(/\.m?js$/, '.x86.js'),
-            text: render(basename(source), functions),
+            functions, text: render(basename(source), functions),
         });
         const leftOut = LONG.get(relative(SRC, source).split(sep).join('/'));
         if (leftOut === undefined)
@@ -125,21 +129,23 @@ export async function compileGuestCode(root = SRC){
         out.push({
             source,
             target: source.replace(/\.m?js$/, '.x64.js'),
-            text: render(basename(source), long, refused),
+            functions: long, refused, text: render(basename(source), long, refused),
         });
     }
     return out;
 }
 
 /**
- * The module the code is published in: a plain table, no imports -- and, for
- * x86-64 code, the functions it has none of and why.
+ * The table the code is published in, including the reasons for any
+ * missing x86-64 functions. In source the code is inline and inspectable.
+ * The bundle imports the same bytes from the compiler through esbuild.
  *
  * @param {string} from
  * @param {import('./guest-code/compile.mjs').CompiledFunction[]} functions
  * @param {Record<string, string>} [refused]  Given for x86-64 code.
+ * @param {boolean} [binary]  Emit imports handled by binaryGuestCode.
  */
-export function render(from, functions, refused){
+export function render(from, functions, refused, binary = false){
     const lines = [
         '/*',
         ' * Copyright © 2026 Bottlify Project',
@@ -158,9 +164,10 @@ export function render(from, functions, refused){
             '// fails when this differs.',
         ],
         '',
+        ...binary ? functions.map((_, i)=>`import code${i} from 'guest-code:${i}';`) : [],
         'export const COMPILED = /** @type {const} */ ({',
     ];
-    for (const fn of functions)
+    for (const [index, fn] of functions.entries())
     {
         const quote = (/** @type {readonly string[]} */ list)=>
             `[${list.map(item=>`'${item}'`).join(', ')}]`;
@@ -214,6 +221,11 @@ export function render(from, functions, refused){
             lines.push(...one.length <= 100 ? [one]
                 : ['        tables: {', ...wrapped, '        },']);
         }
+        if (binary)
+        {
+            lines.push(`        code: code${index},`, '    },');
+            continue;
+        }
         lines.push('        code: Uint8Array.of(');
         for (let at = 0; at < fn.code.length; at += 12)
         {
@@ -262,15 +274,52 @@ export function render(from, functions, refused){
 }
 
 /**
+ * Shipping each byte as a JS number makes a process parse half a million
+ * arguments before it starts. The binary loader decodes each function into
+ * its original Uint8Array once at module load. Functions keep separate buffers
+ * and zero byte offsets. Both builds read the same immutable compiler output.
+ *
+ * @param {GuestModule[]} modules @returns {import('esbuild').Plugin}
+ */
+export function binaryGuestCode(modules){
+    const generated = new Map(modules.map(entry=>[entry.target, entry]));
+    return {
+        name: 'guest-code',
+        setup(build){
+            build.onLoad({ filter: /\.x(64|86)\.js$/, namespace: 'file' }, ({ path })=>{
+                const entry = generated.get(path);
+                if (entry)
+                {
+                    return { contents: render(basename(entry.source), entry.functions,
+                        entry.refused, true) };
+                }
+            });
+            build.onResolve({ filter: /^guest-code:[0-9]+$/ }, ({ importer, path })=>{
+                const index = Number(path.slice('guest-code:'.length));
+                const fn = generated.get(importer)?.functions[index];
+                if (!fn)
+                {
+                    throw new Error(`${importer} has no compiled function ${index}`);
+                }
+                const id = relative(ROOT, importer).split(sep).join('/');
+                return { namespace: 'guest-code', path: `${id}#${index}`, pluginData: fn.code };
+            });
+            build.onLoad({ filter: /.*/, namespace: 'guest-code' },
+                ({ pluginData })=>({ loader: 'binary', contents: pluginData }));
+        },
+    };
+}
+
+/**
  * Writes each module, or with `check` answers which are stale.
  *
- * @param {{ check?: boolean }} [options]
+ * @param {{ check?: boolean, modules?: GuestModule[] }} [options]
  * @returns {Promise<string[]>}  The stale ones, relative to the package.
  */
-export async function buildGuestCode({ check = false } = {}){
+export async function buildGuestCode({ check = false, modules = undefined } = {}){
     /** @type {string[]} */
     const stale = [];
-    for (const { target, text } of await compileGuestCode())
+    for (const { target, text } of modules ?? await compileGuestCode())
     {
         const current = await readFile(target, 'utf8').catch(()=>null);
         if (current === text)

@@ -46,10 +46,9 @@ const program = ()=>buildExe({
 // it, which a turn of a million pushes passes; that walk ends in a fault of the
 // engine's memory, not a hang, and is cork's to stop (an esp floor at back edges).
 for (const [name, cpu] of /** @type {[string, Record<string, unknown>][]} */ ([
-    ['', {}],
     // No frame under the stack: the push faults there, and the exception has no stack
     // left to be dispatched on.
-    [', in a space larger than its RAM', { space: true }],
+    [', in a space larger than its RAM', {}],
 ]))
 {
     test(`a thread pushing past its stack stops the process on the overflow${name}`,

@@ -101,6 +101,205 @@ export function createInflater(){
     const history = new Uint8Array(HISTORY);
     let position = 0;
 
+    /**
+     * Input boundaries and writable spans are independent of deflate blocks.
+     * History is separate so the consumer can transform a completed span in place.
+     * @param {Uint8Array[]} parts @param {Uint8Array} out
+     * @param {() => Uint8Array} next @returns {number} bytes in the last span
+     */
+    const unpack = (parts, out, next)=>{
+        let at = 0;
+        let bitBuffer = 0;
+        let bitCount = 0;
+        let written = 0;
+
+        let part = 0;
+        let input = parts[0];
+        const byte = ()=>{
+            while (!input || at === input.length)
+            {
+                if (++part >= parts.length)
+                {
+                    throw new InflateError('the stream ends inside a block');
+                }
+                input = parts[part];
+                at = 0;
+            }
+            return input[at++];
+        };
+
+        /** @param {number} count */
+        const bits = count=>{
+            while (bitCount < count)
+            {
+                bitBuffer |= byte() << bitCount;
+                bitCount += 8;
+            }
+            const value = bitBuffer & ((1 << count) - 1);
+            bitBuffer >>>= count;
+            bitCount -= count;
+            return value;
+        };
+
+        /** @param {number} value */
+        const emit = value=>{
+            if (written === out.length)
+            {
+                out = next();
+                written = 0;
+            }
+            out[written++] = value;
+            history[position] = value;
+            position = (position + 1) & HISTORY_MASK;
+        };
+
+        /** Huffman codes arrive most significant bit first. @param {Code} code */
+        const decode = code=>{
+            let value = 0;
+            let first = 0;
+            let index = 0;
+            for (let length = 1; length <= MAX_BITS; length++)
+            {
+                value |= bits(1);
+                const count = code.counts[length];
+                if (value - first < count)
+                {
+                    return code.symbols[index + value - first];
+                }
+                index += count;
+                first = (first + count) << 1;
+                value <<= 1;
+            }
+            throw new InflateError('a code no table has');
+        };
+
+        /** @param {Code} literals @param {Code} distances */
+        const codes = (literals, distances)=>{
+            for (;;)
+            {
+                const symbol = decode(literals);
+                if (symbol < 256)
+                {
+                    emit(symbol);
+                    continue;
+                }
+                if (symbol === 256)
+                {
+                    return;
+                }
+                const lengthCode = symbol - 257;
+                if (lengthCode >= 29)
+                {
+                    throw new InflateError('a length code past 285');
+                }
+                const length = LENGTH_BASE[lengthCode] + bits(LENGTH_EXTRA[lengthCode]);
+                const distanceCode = decode(distances);
+                if (distanceCode >= 30)
+                {
+                    throw new InflateError('a distance code past 29');
+                }
+                const distance = DISTANCE_BASE[distanceCode]
+                    + bits(DISTANCE_EXTRA[distanceCode]);
+                let from = (position - distance) & HISTORY_MASK;
+                for (let i = 0; i < length; i++)
+                {
+                    emit(history[from]);
+                    from = (from + 1) & HISTORY_MASK;
+                }
+            }
+        };
+
+        const dynamic = ()=>{
+            const literalCount = bits(5) + 257;
+            const distanceCount = bits(5) + 1;
+            const lengthCount = bits(4) + 4;
+            if (literalCount > 286 || distanceCount > 30)
+            {
+                throw new InflateError('too many codes');
+            }
+            const codeLengths = new Uint8Array(19);
+            for (let i = 0; i < lengthCount; i++)
+            {
+                codeLengths[CODE_LENGTH_ORDER[i]] = bits(3);
+            }
+            const lengthCode = buildCode(codeLengths);
+            const lengths = new Uint8Array(literalCount + distanceCount);
+            for (let i = 0; i < lengths.length;)
+            {
+                const symbol = decode(lengthCode);
+                if (symbol < 16)
+                {
+                    lengths[i++] = symbol;
+                    continue;
+                }
+                let repeat;
+                let value = 0;
+                if (symbol === 16)
+                {
+                    if (i === 0)
+                    {
+                        throw new InflateError('a repeat with nothing before it');
+                    }
+                    value = lengths[i - 1];
+                    repeat = 3 + bits(2);
+                }
+                else
+                {
+                    repeat = symbol === 17 ? 3 + bits(3) : 11 + bits(7);
+                }
+                if (i + repeat > lengths.length)
+                {
+                    throw new InflateError('code lengths overrun');
+                }
+                lengths.fill(value, i, i + repeat);
+                i += repeat;
+            }
+            if (lengths[256] === 0)
+            {
+                throw new InflateError('no end-of-block code');
+            }
+            codes(buildCode(lengths.subarray(0, literalCount)),
+                buildCode(lengths.subarray(literalCount)));
+        };
+
+        let last = 0;
+        while (!last)
+        {
+            last = bits(1);
+            const type = bits(2);
+            if (type === 0)
+            {
+                // Stored: the rest of this byte is dropped, then a length
+                // and its complement.
+                bitBuffer = 0;
+                bitCount = 0;
+                const length = byte() | (byte() << 8);
+                const complement = byte() | (byte() << 8);
+                if ((length ^ 0xffff) !== complement)
+                {
+                    throw new InflateError('a stored length that is not its complement');
+                }
+                for (let i = 0; i < length; i++)
+                {
+                    emit(byte());
+                }
+            }
+            else if (type === 1)
+            {
+                codes(FIXED.literal, FIXED.distance);
+            }
+            else if (type === 2)
+            {
+                dynamic();
+            }
+            else
+            {
+                throw new InflateError('block type 3 is reserved');
+            }
+        }
+        return written;
+    };
+
     return {
         /** Forgets the history: the start of a new folder. */
         reset(){
@@ -117,197 +316,56 @@ export function createInflater(){
          * @returns {Uint8Array}
          */
         inflate(input, expected = HISTORY){
-            let at = 0;
-            let bitBuffer = 0;
-            let bitCount = 0;
             let out = new Uint8Array(Math.max(expected, 16));
-            let written = 0;
+            let offset = 0;
+            const last = unpack([input], out, ()=>{
+                offset = out.length;
+                const grown = new Uint8Array(offset * 2);
+                grown.set(out);
+                out = grown;
+                return out.subarray(offset);
+            });
+            const written = offset + last;
+            return written === out.length ? out : out.slice(0, written);
+        },
 
-            /** @param {number} count */
-            const bits = count=>{
-                while (bitCount < count)
-                {
-                    if (at >= input.length)
-                    {
-                        throw new InflateError('the stream ends inside a block');
-                    }
-                    bitBuffer |= input[at++] << bitCount;
-                    bitCount += 8;
-                }
-                const value = bitBuffer & ((1 << count) - 1);
-                bitBuffer >>>= count;
-                bitCount -= count;
-                return value;
-            };
-
-            /** @param {number} value */
-            const emit = value=>{
-                if (written === out.length)
-                {
-                    const grown = new Uint8Array(out.length * 2);
-                    grown.set(out);
-                    out = grown;
-                }
-                out[written++] = value;
-                history[position] = value;
-                position = (position + 1) & HISTORY_MASK;
-            };
-
-            /** Huffman codes arrive most significant bit first. @param {Code} code */
-            const decode = code=>{
-                let value = 0;
-                let first = 0;
-                let index = 0;
-                for (let length = 1; length <= MAX_BITS; length++)
-                {
-                    value |= bits(1);
-                    const count = code.counts[length];
-                    if (value - first < count)
-                    {
-                        return code.symbols[index + value - first];
-                    }
-                    index += count;
-                    first = (first + count) << 1;
-                    value <<= 1;
-                }
-                throw new InflateError('a code no table has');
-            };
-
-            /** @param {Code} literals @param {Code} distances */
-            const codes = (literals, distances)=>{
+        /**
+         * Fill exactly the requested spans. A generator may reuse the previous
+         * span once resumed. Empty input parts and empty destinations are allowed.
+         * @param {Uint8Array[]} parts @param {Iterable<Uint8Array>} spans
+         */
+        inflateInto(parts, spans){
+            const iterator = spans[Symbol.iterator]();
+            const advance = ()=>{
                 for (;;)
                 {
-                    const symbol = decode(literals);
-                    if (symbol < 256)
+                    const step = iterator.next();
+                    if (step.done || step.value.length)
                     {
-                        emit(symbol);
-                        continue;
-                    }
-                    if (symbol === 256)
-                    {
-                        return;
-                    }
-                    const lengthCode = symbol - 257;
-                    if (lengthCode >= 29)
-                    {
-                        throw new InflateError('a length code past 285');
-                    }
-                    const length = LENGTH_BASE[lengthCode] + bits(LENGTH_EXTRA[lengthCode]);
-                    const distanceCode = decode(distances);
-                    if (distanceCode >= 30)
-                    {
-                        throw new InflateError('a distance code past 29');
-                    }
-                    const distance = DISTANCE_BASE[distanceCode]
-                        + bits(DISTANCE_EXTRA[distanceCode]);
-                    let from = (position - distance) & HISTORY_MASK;
-                    for (let i = 0; i < length; i++)
-                    {
-                        emit(history[from]);
-                        from = (from + 1) & HISTORY_MASK;
+                        return step.done ? null : step.value;
                     }
                 }
             };
-
-            const dynamic = ()=>{
-                const literalCount = bits(5) + 257;
-                const distanceCount = bits(5) + 1;
-                const lengthCount = bits(4) + 4;
-                if (literalCount > 286 || distanceCount > 30)
-                {
-                    throw new InflateError('too many codes');
-                }
-                const codeLengths = new Uint8Array(19);
-                for (let i = 0; i < lengthCount; i++)
-                {
-                    codeLengths[CODE_LENGTH_ORDER[i]] = bits(3);
-                }
-                const lengthCode = buildCode(codeLengths);
-                const lengths = new Uint8Array(literalCount + distanceCount);
-                for (let i = 0; i < lengths.length;)
-                {
-                    const symbol = decode(lengthCode);
-                    if (symbol < 16)
-                    {
-                        lengths[i++] = symbol;
-                        continue;
-                    }
-                    let repeat;
-                    let value = 0;
-                    if (symbol === 16)
-                    {
-                        if (i === 0)
-                        {
-                            throw new InflateError('a repeat with nothing before it');
-                        }
-                        value = lengths[i - 1];
-                        repeat = 3 + bits(2);
-                    }
-                    else
-                    {
-                        repeat = symbol === 17 ? 3 + bits(3) : 11 + bits(7);
-                    }
-                    if (i + repeat > lengths.length)
-                    {
-                        throw new InflateError('code lengths overrun');
-                    }
-                    lengths.fill(value, i, i + repeat);
-                    i += repeat;
-                }
-                if (lengths[256] === 0)
-                {
-                    throw new InflateError('no end-of-block code');
-                }
-                codes(buildCode(lengths.subarray(0, literalCount)),
-                    buildCode(lengths.subarray(literalCount)));
-            };
-
-            let last = 0;
-            while (!last)
+            let current = advance();
+            try
             {
-                last = bits(1);
-                const type = bits(2);
-                if (type === 0)
-                {
-                    // Stored: the rest of this byte is dropped, then a length
-                    // and its complement.
-                    bitBuffer = 0;
-                    bitCount = 0;
-                    if (at + 4 > input.length)
+                const last = unpack(parts, current ?? new Uint8Array(0), ()=>{
+                    current = advance();
+                    if (!current)
                     {
-                        throw new InflateError('a stored block with no length');
+                        throw new InflateError('more data than the destination holds');
                     }
-                    const length = input[at] | (input[at + 1] << 8);
-                    const complement = input[at + 2] | (input[at + 3] << 8);
-                    at += 4;
-                    if ((length ^ 0xffff) !== complement)
-                    {
-                        throw new InflateError('a stored length that is not its complement');
-                    }
-                    if (at + length > input.length)
-                    {
-                        throw new InflateError('a stored block past the input');
-                    }
-                    for (let i = 0; i < length; i++)
-                    {
-                        emit(input[at + i]);
-                    }
-                    at += length;
-                }
-                else if (type === 1)
+                    return current;
+                });
+                if (last !== (current?.length ?? 0) || advance())
                 {
-                    codes(FIXED.literal, FIXED.distance);
-                }
-                else if (type === 2)
-                {
-                    dynamic();
-                }
-                else
-                {
-                    throw new InflateError('block type 3 is reserved');
+                    throw new InflateError('the destination was not filled');
                 }
             }
-            return out.slice(0, written);
+            finally
+            {
+                iterator.return?.();
+            }
         },
     };
 }

@@ -12,6 +12,10 @@
  * (`app.js`) and nothing kept between calls.
  */
 
+import { cacheSpace } from '../layers/cache/module.js';
+import { HEADERS_MOST, parsePe } from '../layers/loader/internal/pe.js';
+import { imageLayout } from '../layers/loader/internal/image.js';
+import { bodiesFile } from '../system/laid-image.js';
 import { mangledCall } from '../layers/loader/internal/mangling.js';
 
 /**
@@ -535,7 +539,7 @@ export const WHOLE_READ_BYTES = 16 * 1024 * 1024;
  *
  * @param {any} filesystem
  * @param {any} blocks
- * @param {string} path
+ * @param {string | { handle: any }} path  or an open handle borrowed from the loader
  * @param {number} [piece]  the most one read asks for
  * @param {(code: string | undefined) => void} [refused]  Told why a file was
  *     not opened (the volume's error code: SHARING_VIOLATION for one held open
@@ -555,20 +559,21 @@ export async function readWholeFile(filesystem, blocks, path, piece = WHOLE_READ
 }
 
 /**
- * A file read through, a piece at a time, each piece handed to `put` where it lies,
- * waiting for what is not here yet (a bundle's blocks fetched); how many bytes it had,
- * or null where it was not opened.
+ * Pass each borrowed piece to `put` at its file offset, fetching missing
+ * blocks. Return the length read or null if opening the file failed.
  *
- * @param {any} filesystem @param {any} blocks @param {string} path @param {number} piece
+ * @param {any} filesystem @param {any} blocks @param {string | { handle: any }} path
+ * @param {number} piece
  * @param {(chunk: Uint8Array, at: number, size: number) => void} put
  * @param {(code: string | undefined) => void} [refused]
  * @returns {Promise<number | null>}
  */
-async function walkFile(filesystem, blocks, path, piece, put, refused){
+export async function walkFile(filesystem, blocks, path, piece, put, refused){
     let handle;
     try
     {
-        handle = filesystem.open(path, { shareDelete: true });
+        handle = typeof path === 'string' ? filesystem.open(path, { shareDelete: true })
+            : path.handle;
     }
     catch (e){
         refused?.(/** @type {any} */ (e)?.code);
@@ -579,15 +584,17 @@ async function walkFile(filesystem, blocks, path, piece, put, refused){
     {
         const size = filesystem.size(handle);
         let at = 0;
+        // A read can span several blocks. Consume each while the volume
+        // lends it, using its offset within this read, even after a retry.
+        /** @param {Uint8Array} chunk @param {number} offset */
+        const receive = (chunk, offset)=>put(chunk, at + offset, size);
         while (at < size)
         {
             let read;
             try
             {
                 // A handle moves by what a read answers, and a miss answers nothing.
-                const chunk = filesystem.read(handle, Math.min(size - at, piece));
-                put(chunk, at, size);
-                read = chunk.length;
+                read = filesystem.readInto(handle, Math.min(size - at, piece), receive);
             }
             catch (e){
                 const miss = /** @type {any} */ (e);
@@ -608,7 +615,10 @@ async function walkFile(filesystem, blocks, path, piece, put, refused){
     }
     finally
     {
-        filesystem.close(handle);
+        if (typeof path === 'string')
+        {
+            filesystem.close(handle);
+        }
     }
 }
 
@@ -617,6 +627,28 @@ async function walkFile(filesystem, blocks, path, piece, put, refused){
  * read a volume in another thread answers in bytes of its own (`volume-link.js`).
  */
 const PRESENT_PIECE = 512 * 1024;
+
+/**
+ * A short positive read may be followed by more data. Only a zero read
+ * ends the range. Offsets within each volume read start again at zero.
+ *
+ * @param {any} filesystem @param {any} handle @param {Uint8Array} into
+ */
+export function fillFileRange(filesystem, handle, into){
+    let at = 0;
+    /** @param {Uint8Array} part @param {number} offset */
+    const put = (part, offset)=>into.set(part, at + offset);
+    while (at < into.length)
+    {
+        const count = filesystem.readInto(handle, into.length - at, put);
+        if (count === 0)
+        {
+            break;
+        }
+        at += count;
+    }
+    return at;
+}
 
 /**
  * An image's file read by offset where it lies (`FileBytes`, a block missed fetched as
@@ -638,35 +670,47 @@ export async function openImageFile(filesystem, blocks, path, refused){
         refused?.(/** @type {any} */ (e)?.code);
         return null;
     }
-    const size = filesystem.size(handle);
-    filesystem.close(handle);
+    let size;
+    try
+    {
+        size = filesystem.size(handle);
+    }
+    finally
+    {
+        filesystem.close(handle);
+    }
     const lies = await imageLies(filesystem, blocks, path);
-    if (lies === null && await walkFile(filesystem, blocks, path, PRESENT_PIECE, ()=>{}) === null)
+    // Only a bundle fetched on this thread needs its blocks present before
+    // synchronous reads. Local images and fetchNow can start with the header.
+    if (lies === null && blocks && typeof blocks.fetchNow !== 'function'
+        && await walkFile(filesystem, blocks, path, PRESENT_PIECE, ()=>{}) === null)
     {
         return null;
     }
-    /** @param {number} offset @param {number} length */
-    const readAt = (offset, length)=>{
+    /** @param {number} offset @param {Uint8Array} out */
+    const readAt = (offset, out)=>{
         const opened = filesystem.open(path, { shareDelete: true });
         try
         {
-            const out = new Uint8Array(Math.max(0, Math.min(length, size - offset)));
             filesystem.seek(opened, offset);
-            filesystem.readInto(opened, out.length, (/** @type {Uint8Array} */ bytes,
-                /** @type {number} */ at)=>out.set(bytes, at));
-            return out;
+            const read = fillFileRange(filesystem, opened, out);
+            if (read < out.length)
+            {
+                out.fill(0, read);
+            }
         }
         finally
         {
             filesystem.close(opened);
         }
     };
-    return { lies, bytes: { length: size, at: (offset, length)=>{
+    /** @param {number} offset @param {Uint8Array} out */
+    const readInto = (offset, out)=>{
         for (let tries = 0; ; tries++)
         {
             try
             {
-                return readAt(offset, length);
+                return readAt(offset, out);
             }
             catch (e){
                 const miss = /** @type {any} */ (e);
@@ -678,6 +722,11 @@ export async function openImageFile(filesystem, blocks, path, refused){
                 blocks.fetchNow(miss.blocks);
             }
         }
+    };
+    return { lies, bytes: { length: size, readInto, at(offset, length){
+        const out = new Uint8Array(Math.max(0, Math.min(length, size - offset)));
+        readInto(offset, out);
+        return out;
     } } };
 }
 
@@ -695,13 +744,15 @@ const PRESENT_TRIES = 4;
  * @returns {Promise<import('../system/laid-image.js').BodiesPlace | null>}
  */
 export async function imageLies(filesystem, blocks, path){
+    const waits = typeof blocks?.fetchNow === 'function';
+    let scan = !waits && !blocks?.imageReader;
     for (let tries = 0; tries < PRESENT_TRIES; tries++)
     {
         /** @type {import('../layers/filesystem/internal/memory-store.js').FilePlace | null} */
         let place;
         try
         {
-            place = filesystem.placeOf?.(path) ?? null;
+            place = filesystem.placeOf?.(path, scan) ?? null;
         }
         catch {
             return null;
@@ -710,14 +761,151 @@ export async function imageLies(filesystem, blocks, path){
         {
             return null;
         }
-        if (place.missing.length === 0 || typeof blocks?.fetchNow === 'function')
+        if (!scan || place.missing.length === 0)
         {
             const { space, prefix, firstBlock, blockSize, size } = place;
-            return { space, prefix, firstBlock, blockSize, size };
+            const location = { space, prefix, firstBlock, blockSize, size };
+            if (!scan && !waits)
+            {
+                const bodies = cacheSpace(blocks.imageReader, space);
+                if (!await localProgramFile(bodies, location, blocks))
+                {
+                    // Unknown layout or too little room to retain these
+                    // ranges. Preserve the volume's ordinary retry path.
+                    scan = true;
+                    continue;
+                }
+            }
+            return location;
         }
         // Fetched ahead (decisions.md A297): a host call on this thread that touches the
         // image cannot park, nor wait for a fetch its own event loop runs.
         await blocks.fetch(place.missing);
+    }
+    return null;
+}
+
+/**
+ * A bundled executable read by offset. Only the worker waits on a miss.
+ *
+ * @param {import('../system/laid-image.js').BodiesReader} space
+ * @param {import('../system/laid-image.js').BodiesPlace} place
+ * @param {(name: string) => void} bring
+ * @returns {import('../layers/loader/internal/pe.js').FileBytes
+ *     & { place: import('../system/laid-image.js').BodiesPlace }}
+ */
+export function programFile(space, place, bring){
+    const reader = bodiesFile(space, place, undefined, false, name=>{
+        bring(name);
+        return true;
+    });
+    const { size, blockSize } = place;
+    /** @param {number} offset @param {Uint8Array} out */
+    const readInto = (offset, out)=>{
+        // A read spanning blocks can be larger than the pool. Finish
+        // each slice before the next fetch can evict the previous one.
+        for (let done = 0; done < out.length;)
+        {
+            const at = offset + done;
+            const end = Math.min(out.length, done + blockSize - at % blockSize);
+            const into = done === 0 && end === out.length ? out : out.subarray(done, end);
+            for (let tries = 0; !reader.read(at, into); tries++)
+            {
+                if (tries === PRESENT_TRIES || reader.wait?.() !== true)
+                {
+                    throw new Error(`the image block at ${at} did not arrive`);
+                }
+            }
+            done = end;
+        }
+    };
+    return {
+        place,
+        length: size,
+        readInto,
+        at(offset, length){
+            const out = new Uint8Array(Math.max(0, Math.min(length, size - offset)));
+            readInto(offset, out);
+            return out;
+        },
+    };
+}
+
+/**
+ * On the thread running the bundle fetch, synchronous PE reads cannot wait
+ * for that same event loop. Bring the loader's file ranges before starting
+ * the child. Keep using the captured location if the path has since gone.
+ * A worker can ask the run as it goes, including after eviction.
+ *
+ * @param {import('../system/laid-image.js').BodiesReader} space
+ * @param {import('../system/laid-image.js').BodiesPlace} place
+ * @param {any} blocks
+ */
+export async function localProgramFile(space, place, blocks){
+    if (typeof blocks.bringNow === 'function')
+    {
+        return programFile(space, place, name=>blocks.bringNow(place.space, name));
+    }
+    const { prefix, firstBlock, blockSize } = place;
+    const file = programFile(space, place, name=>{
+        throw Object.assign(new Error(`image block ${name} unavailable`), { missing: name });
+    });
+    const present = ()=>true;
+    /** @param {string} name */
+    const here = name=>space.with(name, present, { wait: true }) === true;
+    // Usually one block. The DOS stub and the section table can span more.
+    let layout;
+    for (let tries = 0; ; tries++)
+    {
+        try
+        {
+            const image = parsePe(file, { wide: true });
+            layout = imageLayout(image, image.imageBase, file.length);
+            break;
+        }
+        catch (e){
+            const name = /** @type {any} */ (e)?.missing;
+            if (!name || tries >= Math.ceil(HEADERS_MOST / blockSize) + PRESENT_TRIES)
+            {
+                return null;
+            }
+            await blocks.bring(place.space, name);
+            if (!here(name))
+            {
+                return null;
+            }
+        }
+    }
+    // A previous block can leave as the next arrives. Verify all runs in
+    // one synchronous pass before handing the reader to the loader.
+    const head = prefix + firstBlock;
+    for (let pass = 0; pass < 2; pass++)
+    {
+        let ready = true;
+        for (const [, offset, length] of layout.runs)
+        {
+            for (let at = offset; at < offset + length; at += blockSize - at % blockSize)
+            {
+                const name = prefix + (firstBlock + Math.floor(at / blockSize));
+                if (!here(name))
+                {
+                    if (pass > 0)
+                    {
+                        return null;
+                    }
+                    await blocks.bring(place.space, name);
+                    if (!here(name) || !here(head))
+                    {
+                        return null;
+                    }
+                    ready = false;
+                }
+            }
+        }
+        if (ready)
+        {
+            return file;
+        }
     }
     return null;
 }

@@ -217,9 +217,10 @@ export function createBundleSource({
          * Where a file lies in the run's cache (`FilePlace`); null where its
          * blocks are not bodies of it.
          *
-         * @param {string} path @returns {import('../memory-store.js').FilePlace | null}
+         * @param {string} path @param {boolean} [scan]
+         * @returns {import('../memory-store.js').FilePlace | null}
          */
-        placeOf(path){
+        placeOf(path, scan = true){
             const file = byPath.get(foldName(path));
             if (!file || blocks.prefix === undefined || !blocks.has)
             {
@@ -227,7 +228,8 @@ export function createBundleSource({
             }
             /** @type {MissingBlock[]} */
             const missing = [];
-            for (let index = file.firstBlock; index < file.firstBlock + file.blocks; index++)
+            const end = file.firstBlock + (scan ? file.blocks : 0);
+            for (let index = file.firstBlock; index < end; index++)
             {
                 if (!blocks.has(index))
                 {

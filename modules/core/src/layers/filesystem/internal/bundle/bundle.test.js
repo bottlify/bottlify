@@ -172,6 +172,18 @@ function same(actual, expected, message){
     assert.deepEqual(Uint8Array.from(actual), Uint8Array.from(expected), message);
 }
 
+test('a worker can locate a bundle file without scanning every block', async t=>{
+    const { source, cache } = await mount({ resident: [] });
+    const check = t.mock.method(cache, 'has');
+    const place = source.placeOf?.('Game\\Ramp.dat', false);
+    assert.ok(place);
+    assert.equal(place.size, CONTENT['Game\\Ramp.dat'].byteLength);
+    assert.equal(check.mock.callCount(), 0);
+    const checked = source.placeOf?.('Game\\Ramp.dat');
+    assert.equal(checked?.missing.length, 3);
+    assert.equal(check.mock.callCount(), 3);
+});
+
 test('every file comes back byte for byte', async()=>{
     const { source } = await mount();
 

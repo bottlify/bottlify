@@ -4,7 +4,8 @@
  * See LICENSE for details
  */
 
-import { formatGuid } from '../../../system/guid.js';
+import { verifyGuestRange } from '../../../system/port.js';
+import { readGuid } from '../../../system/guid.js';
 
 /**
  * DirectSound's standard effects - gargle, chorus, flanger, echo,
@@ -162,7 +163,7 @@ const I3DL2_QUALITY_DEFAULT = 2;
  */
 function readAudioType(host, at, pointerSize){
     const { guest } = host;
-    const guid = (/** @type {number} */ offset)=>formatGuid(guest.view(at + offset, 16));
+    const guid = (/** @type {number} */ offset)=>readGuid(guest, at + offset);
     const long = pointerSize === 8;
     const cbFormat = guest.u32(at + (long ? 72 : 64));
     const pbFormat = guest.ptr(at + (long ? 80 : 68));
@@ -171,11 +172,10 @@ function readAudioType(host, at, pointerSize){
     {
         return null;
     }
-    const bytes = host.guest.view(pbFormat, 16);
-    const wave = new DataView(bytes.buffer, bytes.byteOffset, 16);
-    const format = { tag: wave.getUint16(0, true), channels: wave.getUint16(2, true),
-        rate: wave.getUint32(4, true), block: wave.getUint16(12, true),
-        bits: wave.getUint16(14, true) };
+    verifyGuestRange(guest, pbFormat, 16);
+    const format = { tag: guest.u16(pbFormat), channels: guest.u16(pbFormat + 2),
+        rate: guest.u32(pbFormat + 4), block: guest.u16(pbFormat + 12),
+        bits: guest.u16(pbFormat + 14) };
     const subtype = guid(16);
     const pcm = subtype === MEDIASUBTYPE_PCM && format.tag === WAVE_FORMAT_PCM
         && (format.bits === 8 || format.bits === 16);
@@ -194,11 +194,11 @@ function readAudioType(host, at, pointerSize){
  * @returns {number[] | null}
  */
 function readParameters(host, at, fields){
-    const bytes = host.guest.view(at, fields.length * 4);
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const { guest } = host;
+    verifyGuestRange(guest, at, fields.length * 4);
     const values = fields.map((entry, index)=>(entry.type === 'f'
-        ? view.getFloat32(index * 4, true)
-        : entry.type === 'l' ? view.getInt32(index * 4, true) : view.getUint32(index * 4, true)));
+        ? guest.f32(at + index * 4)
+        : entry.type === 'l' ? guest.i32(at + index * 4) : guest.u32(at + index * 4)));
     return values.every((value, index)=>value >= fields[index].min - 1e-6
         && value <= fields[index].max + 1e-6) ? values : null;
 }

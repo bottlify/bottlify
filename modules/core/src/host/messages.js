@@ -12,7 +12,9 @@
  * two descriptions that drift.
  *
  * `start` is posted, and answered by message with the run's link
- * (`page-link.js`) handed over before its answer. Everything else goes on that
+ * (`page-link.js`) handed over before its answer. Only native backings of exit
+ * files are transferred under their own request id. The file layout goes on the
+ * link with the rest of the report. All later requests go on that
  * link: a request (`engine.request`, answered with a result or a failure),
  * input and visibility (`engine.input`, `engine.visibility`, never waited
  * for), and what the engine tells the page (`page.event`; `frame` is always
@@ -25,23 +27,27 @@
  * Everything in `AppOptions` that is data crosses as it is. What does not
  * cross -- a fetch function, a GPU device, a storage provider, a watch
  * predicate -- is named here by what it is built from, and the worker builds
- * it: a bundle by its URL -- or, kept on this device, by the `Blob` of its
- * file, read a range at a time -- a device from the worker's own `navigator.gpu`, a
+ * it: a bundle by URL, Blob or an OPFS file handle, read a range at a time,
+ * a device from the worker's own `navigator.gpu`, a
  * seeded volume by its files, a watch by the libraries and ordinals it covers.
  * A disc crosses as the `Blob` the person chose, which is cloned by reference
  * rather than copied, and the worker reads it a range at a time.
  *
+ * @typedef {import('../bundle-fetch.js').LocalBundle} LocalBundle
+ * @typedef {{ id: string, url?: string, file?: LocalBundle, store?: string | null,
+ *     prefetch?: boolean, preload?: boolean, indexSha256?: string,
+ *     retry?: { attempts?: number, baseDelayMs?: number, maxDelayMs?: number } }} LocalLayer
  * @typedef {Omit<import('../app.js').AppOptions,
- *     'executable' | 'device' | 'bundle' | 'storage' | 'watchImport'
+ *     'executable' | 'device' | 'bundle' | 'layers' | 'storage' | 'watchImport'
  *     | 'sample' | 'onCall' | 'pageHidden' | 'pacing' | 'discs' | 'audio'> & {
  *     executable: Uint8Array,
  *     audio?: NonNullable<import('../app.js').AppOptions['audio']>,
- *     bundle?: { url?: string, file?: Blob, store?: string | null, id?: string, prefix?: string,
+ *     bundle?: { url?: string, file?: LocalBundle, store?: string | null,
+ *         id?: string, prefix?: string,
  *         prefetch?: boolean, preload?: boolean, revision?: number, indexSha256?: string,
  *         retry?: { attempts?: number, baseDelayMs?: number, maxDelayMs?: number },
- *         layers?: { id: string, url?: string, file?: Blob, store?: string | null,
- *             prefetch?: boolean, preload?: boolean, indexSha256?: string,
- *             retry?: { attempts?: number, baseDelayMs?: number, maxDelayMs?: number } }[] },
+ *         layers?: LocalLayer[] },
+ *     layers?: LocalLayer[],
  *     storage?: 'opfs' | 'local' | { files: { path: string, bytes: Uint8Array }[] } | null,
  *     device?: { skipTexture?: string | null, probeTexture?: string | null, keepImages?: number[],
  *         fog?: boolean, mips?: boolean, dumpDraws?: boolean, dumpEvery?: number,
@@ -91,8 +97,7 @@
 
 /**
  * What `start` answers with: the sound output's storage, if the run has one,
- * in the memory the page hands to its audio worklet, the log's memory for a
- * reader on the page, and who made the adapter.
+ * in the memory the page hands to its audio worklet, and who made the adapter.
  *
  * `audio.memory` is `{ table }` -- one shared track table (a view of the
  * memory the run's cache holds for it), resampled and
@@ -100,14 +105,13 @@
  * `{ control, samples }` -- the engine mixer's own float ring, mixed on this
  * thread -- where there is none to hand a worklet at all.
  *
- * `log` is the log's shared block: the page reads it in place, the engine's
- * thread never reads for it.
+ * The log's places reach the keeper on the link before the start is answered.
  *
  * @typedef {Object} Started
  * @property {{ memory: { table: Uint8Array } | null,
+ *     output?: import('../layers/audio/output/directory.js').SoundDirectory,
  *     sampleRate: number, channels: number } | null} audio  `memory` null until the
  *     program opens a sound device: the table then comes as `sound-table` (`id: 'run'`)
- * @property {import('../layers/log/internal/reader.js').LogMemory} log
  * @property {{ vendor: string, architecture: string, description: string }} adapter
  */
 
@@ -115,7 +119,7 @@
  * @typedef {Object} RequestMessage
  * @property {'request'} type
  * @property {number} id
- * @property {string} method   A key of the worker's method table.
+ * @property {'start'} method
  * @property {unknown[]} args
  */
 
@@ -141,8 +145,16 @@
  */
 
 /**
+ * Move the pieces of the exit's files to the page intact. A sparse file may
+ * have just one short tail, so keep its stride even when the first slot is empty.
+ *
+ * @typedef {{ path: string, size: number, pieceSize?: number,
+ *     pieces: (Uint8Array | null)[] }} ExitFile
+ */
+
+/**
  * The run's links (`page-link.js`), posted once a run: the page's end of the
- * engine's, and both ends of its keeper's (`b` handed on with the first block).
+ * engine's, and both ends of its keeper's (`b` handed to the keeper).
  * @typedef {Object} PageLinkMessage
  * @property {'page-link'} type
  * @property {import('@bottlify/cellar').LinkEnd} end
@@ -150,19 +162,7 @@
  */
 
 /**
- * The next block of the log, posted when a process is replaced. The journal's
- * sequence is continuous across a replacement, so the page hands this to its
- * keeper over the keeper's link (`keeper.attach`) and the history it already
- * holds resolves cursors taken before the swap.
- *
- * @typedef {Object} LogMemoryMessage
- * @property {'log-memory'} type
- * @property {import('../layers/log/internal/reader.js').LogMemory} memory
- * @property {number} sequenceBase
- */
-
-/**
- * An event holding shared memory, which the link would copy (`holdsShared`):
+ * An event holding native handles outside the link's mapping:
  * posted, so the page holds the memory itself.
  * @typedef {Object} SharedEventMessage
  * @property {'event'} type
@@ -170,7 +170,7 @@
  * @property {unknown} payload
  */
 
-/** @typedef {AnswerMessage | PageLinkMessage | LogMemoryMessage | SharedEventMessage} FromEngine */
+/** @typedef {AnswerMessage | PageLinkMessage | SharedEventMessage} FromEngine */
 
 /*
  * The keeper's own wire, spoken between the page and `log.worker.js`. Only the
@@ -178,11 +178,9 @@
  * the engine, because only the thread keeping a record can be told what to
  * keep.
  *
- * To the keeper, posted:
- *   { type: 'attach', memory, sequenceBase, link }  the first block, at start,
- *       with the run's link's end (`link`).
- * On the link: `keeper.attach(ranges, sequenceBase)`, the next block after every
- * replacement, its places as ranges of the link's memory (`attachOver`), in
+ * To the keeper, posted once: { type: 'join', link }.
+ * On the links: page.journal(places, base) then keeper.attach(places, base),
+ * for every block including the first. The places name the run's memory, in
  * order with the reads; `keeper.request(name, args)`, one log read answered with
  * its value or its failure; and `keeper.poll()`, a test's manual clock.
  */

@@ -11,13 +11,13 @@
  * attaches it (`on`, `terminate`).
  */
 
+import { requireGraphicsWorker } from './graphics-worker.js';
 import { Worker } from 'node:worker_threads';
 
 /** @param {Record<string, unknown>} open  the `open` message's options */
 export function graphicsThread(open){
     const thread = new Worker(new URL('../../../../tools/fixtures/fake-graphics-worker.mjs',
         import.meta.url));
-    thread.postMessage({ type: 'open', ...open });
     /** @type {Map<Function, (data: any) => void>} */
     const listeners = new Map();
     const worker = {
@@ -42,5 +42,5 @@ export function graphicsThread(open){
         once: thread.once.bind(thread),
         terminate: ()=>thread.terminate(),
     };
-    return { thread, worker };
+    return { thread, worker, openWorker: requireGraphicsWorker({ ...open, make: ()=>worker }) };
 }

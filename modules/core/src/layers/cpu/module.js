@@ -11,13 +11,15 @@ import { codeNudgesMade, gcNudgeOf, releasedCode, startGcNudge } from './interna
 import { createBell, createRemoteExecutor } from './internal/executor.js';
 import { KEPT_OPTIONS, KEPT_SPACE, STORE_SPACE } from './internal/store-relay.js';
 import { UNBROKEN_WORDS, unbrokenTable } from './internal/unbroken.js';
+import { wholeAddress } from '../../system/address.js';
 import { placeWords } from '../../system/placed-words.js';
 import { createWriteClock } from './internal/write-clock.js';
 import { engineContractProblem } from './engine.js';
 import { createThunkTable, FORWARD_SAVE } from './internal/thunks.js';
 import { describeFault, hostFault } from './internal/faults.js';
 import {
-    clearGeneralRegisters, freshThreadFpu, setContextEflags, setContextLong, setThreadBase,
+    clearGeneralRegisters, contextStore, freshThreadFpu, releaseContext, setContextEflags,
+    setContextLong, setThreadBase,
 } from './internal/context.js';
 import { floatImages, restoreFloatImages } from './internal/fpu-image.js';
 import {
@@ -61,8 +63,6 @@ const keptStore = cache=>({ space: cache.space(KEPT_SPACE, KEPT_OPTIONS), prefix
  * engine, the translator's state in it, its compiled code (`roadmap/decisions.md` A245).
  */
 const EXECUTOR_BYTES = 12 << 20;
-/** The run cache's space a thread's saved registers are held in (`captureContext`). */
-const CONTEXT_SPACE = 'cpu/contexts';
 
 /**
  * Whether the tab's account has room for one more executor's worker, taken on
@@ -415,6 +415,7 @@ export function createCpuModule(){
              *          openExecutor: ((index: number) => Promise<any>) | null,
              *          opening: Map<number, Promise<void>>, unopened: Set<number>,
              *          bell: ReturnType<typeof createBell> | null,
+             *          contexts: ReturnType<typeof contextStore>,
              *          placed: { run: import('@bottlify/cellar').MemoryHandle, at: number }[],
              *          unbroken: ReturnType<typeof unbrokenTable> | null,
              *          beforeTrap: ((crossing: boolean) => boolean | void) | null,
@@ -451,6 +452,8 @@ export function createCpuModule(){
                 // What the process placed in the run's memory for its life, given back
                 // once its executors are gone.
                 placed: [],
+                contexts: contextStore(config?.run,
+                    config?.run ? undefined : cache.space('cpu/contexts')),
                 // The routines no slice ends inside, as every other executor reads them:
                 // placed once the process has others.
                 unbroken: null,
@@ -590,21 +593,18 @@ export function createCpuModule(){
                 // its textures, models and sound into the heap and asks for
                 // hundreds of megabytes of it.
                 memorySize: config?.memorySize ?? DEFAULT_MEMORY_SIZE,
-                // What the guest may be given of it in all: the program's RAM,
-                // its memory growing only as it is given (`CorkHostConfig.ramLimit`).
+                // What the guest may be given of it in all: the program's RAM
+                // (`CorkHostConfig.ramLimit`).
                 ramLimit: config?.ramLimit,
                 // A space as large as the RAM or larger (`CorkHostConfig.space`), each frame
                 // of it given a frame of the RAM as the guest is given it.
                 space: config?.space,
                 // The run's memory: with `space`, its frames pages of it (`runMemoryOf`).
                 run: config?.run,
-                // A gone process's memory, taken in place of a new one where it
-                // fits (`CorkHostConfig.reused`).
-                reused: config?.reused,
                 // The run's accounts every process of the run takes its
                 // memory from (`createRunAccount`); none bounds only each.
                 memoryBudget: config?.memoryBudget,
-                memoryCredit: config?.memoryCredit,
+                startup: config?.startup,
                 memoryHolder: config?.memoryHolder,
                 guestCharge: config?.guestCharge,
                 // The translator's module, imported at boot for `cork`.
@@ -617,9 +617,6 @@ export function createCpuModule(){
                 closedBelow: config?.closedBelow ?? 0,
                 // Ranges past RAM a read finds where an untested one does.
                 readThrough: config?.readThrough ?? [],
-                // The guest range the engine keeps for its tables, where the memory
-                // grows as the guest is given more (`CorkHostConfig.engineArea`).
-                engineArea: config?.engineArea,
                 // And below this nothing runs, whatever reads and writes the
                 // range answers.
                 noExecuteBelow: config?.noExecuteBelow ?? 0,
@@ -802,38 +799,7 @@ export function createCpuModule(){
              * @param {any} [into]  the thread's last record, written over: a record
              *     is its thread's alone
              */
-            const captureCurrentContext = into=>started().captureContext(into ?? newContext());
-            /** The run's cache, where a thread's saved state block is held. */
-            const contexts = cache.space(CONTEXT_SPACE);
-            // Lets a thread's held registers go once its record is gone. The process's
-            // own: one the module kept would hold every run's cache, and its memory,
-            // past the run's end.
-            const contextsHeld = new FinalizationRegistry((/** @type {() => void} */ release)=>
-                release());
-            let contextsMade = 0;
-            /**
-             * A thread's first record: its state block held in the run's memory,
-             * as a kernel keeps a thread's registers in its own, let go of with
-             * the record. One the cache has no room for is a loss, kept in ours.
-             */
-            const newContext = ()=>{
-                const host = started();
-                const length = /** @type {Uint8Array} */ (host.block()).length;
-                const held = contexts.hold(String(++contextsMade), length);
-                if (held === null)
-                {
-                    loss(`a thread's saved registers (${length} bytes): no room in the run's`
-                        + ' memory, kept apart');
-                }
-                const record = { block: held?.bytes ?? new Uint8Array(length),
-                    reg32: new Array(8).fill(0), eip: 0, previousIp: 0, inHlt: 0, fsBase: 0,
-                    gsBase: 0, layout: host.blockLayout() };
-                if (held !== null)
-                {
-                    contextsHeld.register(record, held.release);
-                }
-                return record;
-            };
+            const captureCurrentContext = into=>state.contexts.capture(started(), into);
 
             const activeFpu = ()=>started().fpu();
             const fpu = {
@@ -964,7 +930,6 @@ export function createCpuModule(){
                         readThrough: settings.readThrough,
                         noExecuteBelow: settings.noExecuteBelow,
                         executors: settings.executors,
-                        ...(settings.engineArea ? { engineArea: settings.engineArea } : {}),
                         // One time-stamp counter for every executor (`useGuestClock`).
                         ...(several ? { tsc: placeTsc(forLife) } : {}),
                         // Settled here, once, for every executor of the process:
@@ -1011,8 +976,7 @@ export function createCpuModule(){
                         return here() || (cache.bringNow(space, key) ? here() : null);
                     };
                     state.host = createCorkHost({ ...hostConfig, engine: engineModule,
-                        reused: settings.reused,
-                        memoryCredit: settings.memoryCredit,
+                        startup: settings.startup,
                         // Cold bodies of the run's cache let go for a take that
                         // does not fit; one refused even so is a loss. An
                         // executor asks both across its link (`createRemoteExecutor`).
@@ -1347,8 +1311,19 @@ export function createCpuModule(){
 
                 /** @param {number} address @param {number} length */
                 readPhysical: (address, length)=>started().readPhysical(address, length),
+                /** @param {number} address @param {number} length */
+                contiguousPhysical: (address, length)=>
+                    started().contiguousPhysical(address, length),
+                /** @param {number} address @param {number} length */
+                snapshotPhysical: (address, length)=>started().readPhysical(address, length, true),
+                /** @type {import('../../system/port.js').FoldBytes} */
+                foldPhysical: (address, length, take, seed)=>
+                    started().foldPhysical(address, length, take, seed),
                 /** @param {number} address @param {Uint8Array} bytes */
                 writePhysical: (address, bytes)=>started().writePhysical(address, bytes),
+                /** @type {import('../../system/port.js').WriteInto} */
+                writePhysicalInto: (address, length, make, preserve)=>
+                    started().writePhysicalInto(address, length, make, preserve),
                 /** @param {number} address @param {number} length  bytes in the RAM, taken as written */
                 wrote: (address, length)=>started().wrote(address, length),
                 /** @param {number} address */
@@ -1389,13 +1364,25 @@ export function createCpuModule(){
                  * view that reads empty or detached is stale and is asked for
                  * again.
                  *
+                 * @param {number} [end]  exclusive end after frame translation
                  * @returns {Uint8Array | null}
                  */
-                ramView: ()=>started().ramView?.() ?? null,
+                ramView: (end = 0)=>started().ramView?.(end) ?? null,
                 /** @param {number} address */
                 placed: address=>started().placed?.(address) ?? address,
                 framesAt: ()=>started().framesAt?.() ?? -1,
+                /** @param {number} at @param {number} length @param {unknown} [other] */
+                shareFrames: (at, length, other)=>
+                    state.host?.frames?.()?.share(at, length, other) ?? null,
+                /**
+                 * @param {number} at @param {number} length @param {unknown} pages
+                 * @param {(reason: string) => void} [refused]
+                 */
+                takeFrames: (at, length, pages, refused)=>
+                    state.host?.takeFrames?.(at, length, pages, refused) ?? null,
                 ramInRun: ()=>started().ramInRun?.() === true,
+                /** @param {number} low @param {number} high */
+                pin: (low, high)=>started().pinRange?.(low, high) ?? true,
                 /**
                  * Makes the guest's memory hold [from, to), which the guest is given:
                  * grown to where it grows; false where it could not.
@@ -1462,8 +1449,6 @@ export function createCpuModule(){
                 giveGuest: bytes=>state.host?.giveGuest?.(bytes),
                 /** The RAM the guest's memory holds now. @returns {number} */
                 ramHeld: ()=>state.host?.ramHeld?.() ?? settings.memorySize,
-                /** Whether the guest's memory grows as the guest is given more. */
-                growing: ()=>state.host?.growing?.() === true,
                 /**
                  * Whether the guest's memory is a space larger than its RAM, whose
                  * frames are backed as the guest is given them (`back`).
@@ -1478,32 +1463,6 @@ export function createCpuModule(){
                     growListeners.push(listener);
                     state.host?.onGrow?.(listener);
                 },
-                /** The guest range the engine keeps for its tables; empty where none. */
-                engineRange: ()=>state.host?.engineRange?.() ?? { from: 0, to: 0 },
-                /**
-                 * The engine's whole memory, for a process that takes it once
-                 * this one has gone (`CorkHostConfig.reused`); null under an
-                 * engine that keeps none of its own, or before boot.
-                 *
-                 * @returns {WebAssembly.Memory | null}
-                 */
-                wasmMemory: ()=>state.host?.wasmMemory?.() ?? null,
-                /**
-                 * How many executors' pages, from the first, may hold this process's
-                 * engine state in its memory: the part of it a process taking the
-                 * memory zeroes as each opens. Null before boot.
-                 *
-                 * @returns {number | null}
-                 */
-                executorsTouched: ()=>state.host?.executorsTouched?.() ?? null,
-                /**
-                 * Where the engine's pages lie in this process's memory and which may
-                 * hold its state, for a process taking the memory once this one has
-                 * gone. Null before boot.
-                 *
-                 * @returns {{ layout: string, ranges: [number, number][] } | null}
-                 */
-                engineLeft: ()=>state.host?.engineLeft?.() ?? null,
                 /** @param {string} name @param {number} value */
                 writeReg32: (name, value)=>started().writeReg32(name, value),
                 /** The register width: 64 for an x86-64 process. @returns {32 | 64} */
@@ -1574,7 +1533,7 @@ export function createCpuModule(){
                     // that a guest will happily execute.
                     if (state.tableWritten)
                     {
-                        started().writePhysical(taken.address, state.thunks.stub(taken.id));
+                        state.thunks.writeSlot(taken.id, started().writePhysicalInto);
                     }
                     return taken;
                 },
@@ -1604,6 +1563,12 @@ export function createCpuModule(){
                     started();
                     state.tableWritten = true;
                     return state.thunks.image();
+                },
+                /** @param {import('../../system/port.js').WriteInto} write */
+                writeThunks(write){
+                    started();
+                    state.thunks.writeInto(write);
+                    state.tableWritten = true;
                 },
                 /**
                  * The bytes of the stub at a guest address, null for none.
@@ -1886,6 +1851,9 @@ export function createCpuModule(){
 
                 /** @returns {any} the running thread's full CPU state */
                 captureContext: captureCurrentContext,
+                prepareContext: ()=>state.contexts.prepare(started()),
+                cancelContext: state.contexts.cancel,
+                releaseContext,
 
                 /**
                  * The TEB the registers on the processor run under (FS's base, GS's in
@@ -2049,7 +2017,7 @@ export function createCpuModule(){
                     state.engine.writeStackBounds?.(
                         new DataView(block.buffer, block.byteOffset, block.byteLength),
                         layout, low, high);
-                    state.host?.pinStack?.(low, high);
+                    state.host?.pinRange?.(low, high);
                 },
 
                 /**
@@ -2069,8 +2037,9 @@ export function createCpuModule(){
                  * @param {number} base @param {number} size
                  */
                 noteStack(base, size){
-                    state.stacks.push([base >>> 0, size >>> 0]);
-                    state.host?.noteStack?.(base >>> 0, size >>> 0);
+                    const at = wholeAddress(base);
+                    state.stacks.push([at, size]);
+                    state.host?.noteStack?.(at, size);
                 },
                 /**
                  * Watches the range for writes, the program's on any executor and
@@ -2094,8 +2063,7 @@ export function createCpuModule(){
                         writes = state.writes = { host, clock: createWriteClock({
                             // Every page, where the engine cannot say which.
                             take: (from, bytes)=>host.takeWrites(from, bytes)
-                                ?? Array.from({ length: ((from + bytes - 1) >>> 12)
-                                    - (from >>> 12) + 1 }, (_, at)=>(from >>> 12) + at),
+                                ?? Array.from({ length: bytes / 4096 }, (_, at)=>from / 4096 + at),
                             epochs: ()=>{
                                 /** @type {number[]} */
                                 const counts = [];
@@ -2107,7 +2075,7 @@ export function createCpuModule(){
                             },
                         }) };
                     }
-                    return writes.clock.watch(address >>> 0, length >>> 0);
+                    return writes.clock.watch(address, length);
                 },
                 /**
                  * Bytes another thread wrote into guest memory in place: a watch
@@ -2116,7 +2084,7 @@ export function createCpuModule(){
                  * @param {number} address @param {number} length
                  */
                 markWritten(address, length){
-                    state.host?.markWritten?.(address >>> 0, length >>> 0);
+                    state.host?.markWritten?.(wholeAddress(address), length);
                 },
                 /**
                  * Opens or closes pages to the program (the host's `pageAccess`):
@@ -2282,9 +2250,10 @@ export function createCpuModule(){
                     // translator's modules, which take nothing of the machine's.
                     tabMemory: instance.host?.tabMemory?.() ?? null,
                     // The guest's memory: the RAM it may reach, what the memory holds of
-                    // it now, and whether it grows as the guest is given more.
+                    // it now.
                     guestMemory: instance.host?.ramHeld ? { ceiling: instance.memorySize,
-                        held: instance.host.ramHeld(), growing: instance.host.growing?.() === true,
+                        held: instance.host.ramHeld(),
+                        inRun: instance.host.ramInRun?.() === true,
                         ...instance.host.ramGiven?.() }
                         : null,
                     running: instance.running,
@@ -2386,9 +2355,13 @@ export function createCpuModule(){
                 // lands before the machine goes away, so the next run finds this
                 // one's regions in it. Awaiting also keeps a put in flight from
                 // rejecting after the store is gone.
-                if (current.cork && typeof current.cork.flush === 'function')
+                try
                 {
-                    await current.cork.flush();
+                    await current.cork?.flush?.();
+                }
+                finally
+                {
+                    current.cork?.releaseModules?.();
                 }
                 // The process's code goes with it: this thread's full collection
                 // is brought forward as for code its translator let go.
@@ -2399,14 +2372,14 @@ export function createCpuModule(){
                 }
                 current.nudge?.stop();
                 current.nudge = null;
-                // Every executor's worker gone before the machine is: the memory
-                // may be handed to the next process (`CorkHostConfig.reused`).
-                // One still opening closes itself once open.
+                // Every executor's worker gone before the machine is. One still
+                // opening closes itself once open.
                 current.openExecutor = null;
                 await Promise.allSettled([...current.opening.values()]);
                 await Promise.all(current.remotes.map((/** @type {any} */ remote)=>remote.close()));
                 current.remotes = [];
                 // The RAM's frames it held go back to the run's account, its executors gone.
+                current.contexts.close();
                 current.host?.giveBackAll?.();
                 for (const { run, at } of current.placed.splice(0))
                 {

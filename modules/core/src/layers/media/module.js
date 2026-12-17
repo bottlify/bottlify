@@ -4,7 +4,7 @@
  * See LICENSE for details
  */
 
-import { createDecoder, decoderSession } from './internal/decoder.js';
+import { createDecoder, decoderSession, fetchDecoder } from './internal/decoder.js';
 import { createIjlLibrary } from './internal/ijl.js';
 
 /**
@@ -14,7 +14,7 @@ import { createIjlLibrary } from './internal/ijl.js';
  * internal/decoder.js and in the C behind it; this file only decides when the
  * binary is instantiated and what a build without one does.
  *
- * Nothing is instantiated until someone opens a clip. Assembling the module
+ * Nothing is instantiated until prepare or the first open. Assembling the module
  * graph has to stay cheap, and a program that never plays a video should not
  * pay several megabytes of compilation for the possibility.
  *
@@ -71,6 +71,7 @@ export function createMediaModule(){
              * own decoder view.
              *
              * @type {{ decoderInstance: any, decoder: any, binary: BufferSource | null,
+             *     url: string | null, fetching: AbortController | null,
              *     loading: Promise<any> | null, issues: string[],
              *     ijl: ReturnType<typeof createIjlLibrary> | null, disposed: boolean }}
              */
@@ -78,6 +79,8 @@ export function createMediaModule(){
                 decoderInstance: null,
                 decoder: null,
                 binary: config?.wasmBytes ?? null,
+                url: config?.wasmUrl || null,
+                fetching: null,
                 loading: null,
                 issues: [],
                 ijl: null,
@@ -95,7 +98,7 @@ export function createMediaModule(){
                     guest: config.guest, allocate: config.allocate, warn: config.warn,
                 })
                 : null;
-            if (!state.binary && !given)
+            if (!state.binary && !given && !state.url)
             {
                 state.issues.push('No decoder binary was configured: nothing can be played.');
             }
@@ -106,8 +109,14 @@ export function createMediaModule(){
              * @param {any} built
              */
             const adopt = built=>{
+                if (state.disposed)
+                {
+                    throw new Error('media: closed during load');
+                }
+                state.binary = null;
+                state.issues.length = 0;
                 state.decoderInstance = built;
-                state.decoder = decoderSession(built);
+                state.decoder = decoderSession(built, config?.run);
                 return state.decoder;
             };
             if (given)
@@ -115,20 +124,44 @@ export function createMediaModule(){
                 adopt(given);
             }
 
-            /** Built on first use, once, however many callers ask at once. */
+            /**
+             * One load for every concurrent caller. A failed request can be
+             * retried by a later open, without accumulating failed promises.
+             */
             const load = ()=>{
-                if (given)
+                if (state.disposed)
+                {
+                    return Promise.reject(new Error('media: closed during load'));
+                }
+                if (state.decoder)
                 {
                     return Promise.resolve(state.decoder);
                 }
-                if (!state.binary)
+                if (state.loading)
                 {
-                    throw new Error('media: this build has no decoder binary');
+                    return state.loading;
                 }
-                state.loading ??= createDecoder(state.binary).then(adopt, e=>{
-                    state.issues.push(`The decoder binary could not be instantiated: ${
-                        e instanceof Error ? e.message : String(e)}`);
+                let pending;
+                if (state.binary)
+                {
+                    pending = createDecoder(state.binary);
+                }
+                else if (state.url)
+                {
+                    state.fetching = new AbortController();
+                    pending = fetchDecoder(state.url, state.fetching.signal);
+                }
+                else
+                {
+                    return Promise.reject(new Error('media: this build has no decoder binary'));
+                }
+                state.loading = pending.then(adopt, e=>{
+                    state.issues[0] = `The decoder binary could not be instantiated: ${
+                        e instanceof Error ? e.message : String(e)}`;
                     throw e;
+                }).finally(()=>{
+                    state.loading = null;
+                    state.fetching = null;
                 });
                 return state.loading;
             };
@@ -142,10 +175,27 @@ export function createMediaModule(){
              */
             const live = ()=>!state.disposed;
 
+            let generation = 0;
+            /** @param {Uint8Array | import('./internal/decoder.js').ReadContainer} source */
+            const open = async source=>{
+                if (!live())
+                {
+                    throw new Error('media: this build has no decoder binary');
+                }
+                const started = generation;
+                const decoder = await load();
+                if (!live() || started !== generation)
+                {
+                    throw new Error('media: closed during open');
+                }
+                return typeof source === 'function' ? decoder.openFrom(source)
+                    : decoder.open(source);
+            };
             current = state;
             return {
                 /** Whether this build can decode at all. */
-                available: ()=>live() && (state.binary !== null || given !== null),
+                available: ()=>live() && (state.binary !== null || state.url !== null
+                    || state.decoderInstance !== null),
 
                 /**
                  * Instantiates the decoder without opening anything, so that a
@@ -162,18 +212,14 @@ export function createMediaModule(){
                  * @param {Uint8Array} bytes
                  * @returns {Promise<any>}
                  */
-                open: async bytes=>{
-                    if (!live())
-                    {
-                        throw new Error('media: this build has no decoder binary');
-                    }
-                    return (await load()).open(bytes);
-                },
+                open,
 
+                openFrom: open,
 
                 closeAll(){
                     if (live())
                     {
+                        generation++;
                         state.decoder?.closeAll();
                     }
                 },
@@ -220,7 +266,8 @@ export function createMediaModule(){
                     // Separately from whether anything was decoded: a build with a
                     // binary that nothing ever asked to use looks the same as one
                     // with no binary at all until this is read.
-                    configured: instance.binary !== null || instance.decoderInstance !== null,
+                    configured: instance.binary !== null || instance.url !== null
+                        || instance.decoderInstance !== null,
                     ...(instance.decoder ? instance.decoder.diagnostics() : {}),
                     // Which libraries a program can reach this layer through,
                     // reported the way every other exporting layer reports its
@@ -240,8 +287,12 @@ export function createMediaModule(){
             // the session -- attaches to the same compiled module and memory.
             if (current)
             {
-                current.decoder?.closeAll();
                 current.disposed = true;
+                current.fetching?.abort();
+                current.decoder?.closeAll();
+                current.decoder = null;
+                current.decoderInstance = null;
+                current.binary = null;
             }
             current = null;
         },

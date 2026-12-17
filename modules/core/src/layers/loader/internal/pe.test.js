@@ -13,8 +13,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { parsePe, readImports, readExports, rvaToFileOffset, applyRelocations, DIR_EXPORT,
-    parseExportDirectory }
+    parseExportDirectory, readGuestExports, readGuestImports, guestDirectory, DIR_IMPORT,
+    readMapped }
     from './pe.js';
+import { splitGuestOver } from '../../win32/common/guest.fixture.js';
 import { synthesiseModule } from './synth.js';
 import { buildImage, mapImage } from './image.js';
 
@@ -531,4 +533,149 @@ test('DIR64 relocations move eight-byte addresses by a delta that crosses 4 GiB'
     assert.equal(applyRelocations(mapped, image, 0x400000 - 0x140000000), 2);
     assert.equal(view.getBigUint64(0x1010, true), 0x401234n);
     assert.equal(view.getUint32(0x1020, true), (0x00401000 + 0x400000 - 0x140000000) >>> 0);
+});
+
+for (const raw of [file, file64])
+{
+    test(`mapped imports before binding, with or without an ILT (PE${raw === file ? 32 : 64})`,
+        ()=>{
+            const { bytes, image } = mapImage(raw, undefined, { wide: true });
+            const expected = readImports(raw, image);
+            const base = image.imageBase;
+            const width = image.bits === 64 ? 8 : 4;
+            const descriptor = image.directories[DIR_IMPORT].address;
+            const slot = expected[0].entries[0].iatRva;
+            const guest = splitGuestOver(bytes, width, [base + descriptor + 2, base + slot + 3],
+                0, base);
+            guest.view = guest.snapshot = ()=>assert.fail('read the mapped fields');
+            assert.deepEqual(readGuestImports(guest, image, base), expected);
+            guest.set32(base + descriptor, 0);
+            assert.deepEqual(readGuestImports(guest, image, base), expected);
+            if (width === 8)
+            {
+                assert.ok(base > 0xffffffff);
+                guest.set64(base + slot, 0x8000000000000034n);
+            }
+            else
+            {
+                guest.set32(base + slot, 0x80000034);
+            }
+            assert.deepEqual(readGuestImports(guest, image, base)[0].entries[0],
+                { ordinal: 52, name: null, iatRva: slot });
+        });
+}
+
+test('directory names cross disjoint frames only within the mapped image', ()=>{
+    const image = parsePe(file64, { wide: true });
+    const base = image.imageBase;
+    const bytes = new Uint8Array(image.sizeOfImage + 16);
+    const text = 'A'.repeat(63) + 'Я😀';
+    const start = image.sizeOfImage - 70;
+    bytes.set(new TextEncoder().encode(text), start);
+    const guest = splitGuestOver(bytes, 8, [base + start + 64, base + start + 67], 0, base);
+    guest.view = guest.snapshot = ()=>assert.fail('read pieces in place');
+    const { name, field } = guestDirectory(guest, image, base);
+    assert.equal(name(start), text);
+    assert.equal(name(start, 5), 'AAAAA');
+    bytes.fill(65, image.sizeOfImage - 2);
+    assert.equal(name(image.sizeOfImage - 2), 'AA');
+    assert.equal(name(image.sizeOfImage), '');
+    assert.equal(field(image.sizeOfImage - 3), 0);
+    assert.equal(field(image.sizeOfImage - 2, 2), 0x4141);
+    assert.equal(field(image.sizeOfImage - 1, 2), 0);
+});
+
+test('mapped exports follow current guest slots, names, holes and forwarders', ()=>{
+    const module = synthesiseModule({
+        name: 'sample.dll', base: 0x02000000,
+        exports: ['Alpha', 'Beta', 'Gamma'].map((name, i)=>({ name, target: 0x11110000 + i })),
+    });
+    const { bytes, image } = mapImage(module.bytes);
+    const base = 0x140000000;
+    const dir = image.directories[DIR_EXPORT];
+    const head = dir.address;
+    const view = new DataView(bytes.buffer);
+    const functions = view.getUint32(head + 28, true);
+    const names = view.getUint32(head + 32, true);
+    const ordinals = view.getUint32(head + 36, true);
+    const guest = splitGuestOver(bytes, 8, [base + head + 13, base + functions + 5,
+        base + names + 3, base + ordinals + 1, base + view.getUint32(names, true) + 2], 0, base);
+    guest.snapshot = guest.view = ()=>assert.fail('never assemble an export table');
+    const read = ()=>readGuestExports(guest, image, base);
+    const expected = readExports(module.bytes, image);
+    assert.deepEqual(read(), expected);
+    guest.set32(base + functions, 0);
+    guest.set32(base + functions + 4, view.getUint32(names, true));
+    const entries = read().exports;
+    assert.deepEqual(entries.map(e=>e.name), ['Beta', 'Gamma']);
+    assert.equal(entries[0].ordinal, expected.exports[1].ordinal);
+    assert.equal(entries[0].forwards, 'Alpha');
+    guest.set32(base + names + 4, image.sizeOfImage - 2);
+    bytes.set([65, 66], image.sizeOfImage - 2);
+    assert.deepEqual(read().exports.map(e=>e.name), [null, 'Gamma']);
+    bytes[image.sizeOfImage - 1] = 0;
+    assert.equal(read().exports[0].name, 'A', 'the terminator can be the last byte');
+    const exact = parseExportDirectory((rva, n)=>rva + n > bytes.length ? null
+        : bytes.subarray(rva, rva + n), dir);
+    assert.deepEqual(exact, read(), 'an exact reader accepts the same final name');
+    const { u16 } = guest;
+    guest.u16 = at=>{
+        if (at === base + ordinals + 2)
+        {
+            throw Object.assign(new Error('not mapped'), { code: 'GUEST_ACCESS' });
+        }
+        return u16(at);
+    };
+    assert.deepEqual(read().exports.map(e=>e.name), [null, 'Gamma']);
+    guest.u16 = ()=>{ throw new Error('unexpected'); };
+    assert.throws(read, /unexpected/);
+    guest.u16 = u16;
+    guest.set32(base + head + 36, image.sizeOfImage - 1);
+    assert.deepEqual(read().exports.map(e=>e.name), [null, null]);
+    guest.set32(base + head + 28, image.sizeOfImage - 3);
+    assert.match(String(read().refused), /address table/);
+    dir.address = image.sizeOfImage - 39;
+    assert.match(String(read().refused), /directory lies outside/);
+});
+
+test('export parsing consumes borrowed file fields before the next read', ()=>{
+    const module = synthesiseModule({ name: 'sample.dll', base: 0x02000000,
+        exports: [{ name: 'Alpha', target: 0x11110000 }, { name: 'Beta', target: 0x11110004 }] });
+    const image = parsePe(module.bytes);
+    const scratch = new Uint8Array(4096);
+    const reader = { length: module.bytes.length,
+        at: (/** @type {number} */ at, /** @type {number} */ length)=>{
+            scratch.fill(0xa5);
+            const part = module.bytes.subarray(at, at + length);
+            scratch.set(part);
+            return scratch.subarray(0, part.length);
+        } };
+    assert.deepEqual(readExports(reader, image), readExports(module.bytes, image));
+    const head = rvaToFileOffset(image, image.directories[DIR_EXPORT].address);
+    assert.match(String(readExports(module.bytes.subarray(0, head + 39), image).refused),
+        /directory lies outside/);
+});
+
+test('readMapped fills only the file-backed prefix of its final destination', ()=>{
+    const image = parsePe(file);
+    const section = image.sections[0];
+    section.virtualSize = section.rawSize + 100;
+    const end = section.virtualAddress + section.rawSize;
+    /** @type {Uint8Array[]} */
+    const spans = [];
+    /** @type {import('./pe.js').FileBytes} */
+    const reader = { length: file.length + 100,
+        at: ()=>assert.fail('the reader fills the output directly'),
+        readInto: (offset, into)=>{
+            spans.push(into);
+            into.fill(offset & 0xff);
+        } };
+    const prefix = readMapped(reader, image, end - 4, 8);
+    assert.deepEqual([...prefix], [252, 252, 252, 252, 0, 0, 0, 0]);
+    assert.equal(spans[0].buffer, prefix.buffer);
+    assert.equal(spans[0].length, 4);
+    const full = readMapped(reader, image, section.virtualAddress, 8);
+    assert.equal(spans[1], full);
+    assert.deepEqual([...readMapped(reader, image, end, 3)], [0, 0, 0]);
+    assert.equal(spans.length, 2, 'the virtual tail does not read the file');
 });

@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { blobFetcher, placesLength, pour, rangeFetcher } from './bundle-fetch.js';
+import { blobFetcher, bundleReaders, placesLength, pour, rangeFetcher } from './bundle-fetch.js';
 
 /** A stream of these chunks. @param {number[][]} chunks */
 const streamOf = chunks=>new ReadableStream({ start(controller){
@@ -63,4 +63,86 @@ test('a range of a file the page holds is streamed into its places', async()=>{
     await blobFetcher(file)(10, [into, 4]);
     assert.deepEqual([...into], [10, 11, 12]);
     await assert.rejects(blobFetcher(file)(60, [new Uint8Array(8)]), /past the bundle's end/);
+});
+
+test('a local handle fills the supplied fixed SAB views without a Blob or a staging array',
+    async()=>{
+        const readers = bundleReaders();
+        const into = new Uint8Array(new SharedArrayBuffer(64));
+        const first = into.subarray(8, 12);
+        const second = into.subarray(21, 24);
+        /** @type {number[]} */
+        const calls = [];
+        let closed = 0;
+        const fetch = await readers.open({
+            getFile: ()=>assert.fail('read a Blob despite having random access'),
+            /** @param {{mode: string}} how */
+            async createSyncAccessHandle(how){
+                assert.equal(how.mode, 'read-only');
+                return {
+                    getSize: ()=>128,
+                    /** @param {Uint8Array} view @param {{at: number}} where */
+                    read(view, { at }){
+                        calls.push(at);
+                        assert.equal(view.buffer, into.buffer);
+                        if (at === 64)
+                        {
+                            assert.equal(view, first);
+                        }
+                        if (at === 70)
+                        {
+                            assert.equal(view, second);
+                        }
+                        const read = Math.min(2, view.length);
+                        view.fill(at, 0, read);
+                        return read;
+                    },
+                    close(){
+                        closed++;
+                    },
+                };
+            },
+        });
+        await fetch(64, [first, 2, second]);
+        assert.deepEqual(calls, [64, 66, 70, 72]);
+        assert.deepEqual([...first], [64, 64, 66, 66]);
+        assert.deepEqual([...second], [70, 70, 72]);
+        await assert.rejects(()=>fetch(125, [first]), /past the bundle's end/);
+        readers.close();
+        readers.close();
+        assert.equal(closed, 1);
+    });
+
+test('an older worker can read an OPFS handle through its Blob', async()=>{
+    const readers = bundleReaders();
+    const fetch = await readers.open({
+        getFile: async()=>new Blob([Uint8Array.of(7, 8, 9)]),
+        createSyncAccessHandle: async()=>{ throw new TypeError('unsupported mode'); },
+    });
+    const output = new Uint8Array(2);
+    await fetch(1, [output]);
+    assert.deepEqual([...output], [8, 9]);
+    readers.close();
+});
+
+test('a short local range fails and every already opened layer closes on error', async()=>{
+    const readers = bundleReaders();
+    let closed = 0;
+    const source = {
+        getFile: ()=>assert.fail('should not hide a disk failure'),
+        createSyncAccessHandle: async()=>({
+            getSize: ()=>100,
+            read: ()=>0,
+            close(){
+                closed++;
+            },
+        }),
+    };
+    const fetch = await readers.open(source);
+    await readers.open(source);
+    await assert.rejects(()=>fetch(0, [new Uint8Array(2)]), /short read/);
+    await assert.rejects(()=>readers.open({ ...source,
+        createSyncAccessHandle: async()=>{ throw new Error('disk failure'); } }), /disk failure/);
+    readers.close();
+    assert.equal(closed, 2);
 });

@@ -6,15 +6,14 @@
 
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { LinkAnswersNotSent, LinkRecordRefused } from '@bottlify/cellar';
 import { createLinkMemory, createMemory, linkBytes, openLink } from '@bottlify/cellar';
-import { PLACED_FROM, linkSide, measuresPast } from './run-link.js';
-import { encodeValue } from '@bottlify/cellar/advanced';
+import { linkSide } from './run-link.js';
 
 const run = await createMemory({ memory: { hot: 64 << 20 } });
-/** The bytes of the run's memory held in places. */
-const held = ()=>{
-    const { small, runBytes } = run.figures().places;
-    return small.used + runBytes;
+/** Free pages, including ranges held by the link arena. */
+const free = ()=>{
+    return run.figures().pages.free;
 };
 /** @type {import('@bottlify/cellar').Link[]} */
 const opened = [];
@@ -35,35 +34,25 @@ const wide = length=>({ name: 'report', bytes: new Uint8Array(length).map((_, i)
  * of the run's memory is `bRun` (null for a side that holds none, as the page's).
  *
  * @param {import('./run-link.js').Handlers} handlers
- * @param {import('./run-link.js').PlacingRun | null} bRun
+ * @param {typeof run | null} bRun
  * @param {string[]} lost
  */
 function pair(handlers, bRun, lost){
     const memory = smallLink();
-    const aSide = linkSide({ handlers, lost: detail=>lost.push(detail), run });
+    const aSide = linkSide({ handlers, lost: detail=>lost.push(detail) });
     const bHandlers = { b: {
         echo: (/** @type {any} */ value)=>value,
         length: (/** @type {any} */ value)=>value.bytes.length,
     } };
-    const bSide = linkSide({ handlers: bHandlers, lost: detail=>lost.push(detail), run: bRun });
-    const a = aSide.open(openLink(memory.a, aSide.handlers));
-    const b = bSide.open(openLink(memory.b, bSide.handlers));
+    const bSide = linkSide({ handlers: bHandlers, lost: detail=>lost.push(detail) });
+    const a = aSide.open(run.link(memory.a, aSide.handlers));
+    const b = bSide.open(bRun ? bRun.link(memory.b, bSide.handlers)
+        : openLink(memory.b, bSide.handlers));
     opened.push(a, b);
     a.serve().catch(()=>{});
     b.serve().catch(()=>{});
     return { a, b };
 }
-
-test('the measure of a value bounds what the codec writes of it', ()=>{
-    for (const value of [wide(100), wide(5000), 'é'.repeat(3000), [1, 2.5, null, true],
-        new Map([['k', new Float64Array(64)]]), Object.assign(new Error('gone'), { code: 5 })])
-    {
-        const written = encodeValue(value).length;
-        assert.equal(measuresPast(value, written - 1), true, 'past one byte less than it wrote');
-    }
-    assert.equal(measuresPast(wide(100), PLACED_FROM), false);
-    assert.equal(measuresPast(wide(PLACED_FROM), PLACED_FROM), true);
-});
 
 for (const [name, bRun] of /** @type {const} */ ([['a side of the run', run], ['the page', null]]))
 {
@@ -81,7 +70,7 @@ for (const [name, bRun] of /** @type {const} */ ([['a side of the run', run], ['
                 told.push(value.bytes.length);
             },
         } }, bRun, lost);
-        const before = held();
+        const before = free();
         const value = wide(200_000);
         // From the side that places: its call, and its answer where the other side places.
         assert.equal(await a.call('b', 'length', [value]), value.bytes.length, 'called whole');
@@ -99,13 +88,13 @@ for (const [name, bRun] of /** @type {const} */ ([['a side of the run', run], ['
             assert.deepEqual(await b.call('a', 'made', [200_000]), value,
                 'answered whole to the page');
         }
-        const settled = ()=>held() === before && (bRun === null || told.length > 0);
+        const settled = ()=>free() === before && (bRun === null || told.length > 0);
         for (let turn = 0; turn < 100 && !settled(); turn++)
         {
             await new Promise(resolve=>setTimeout(resolve, 1));
         }
         assert.deepEqual(told, bRun !== null ? [200_000] : []);
-        assert.equal(held(), before, 'every place given back');
+        assert.equal(free(), before, 'every place given back');
         assert.deepEqual(lost, []);
     });
 }
@@ -117,7 +106,7 @@ test('what a pump meets sending a record it gave up is said as a loss and the si
     const lost = [];
     const aSide = linkSide({ handlers: { a: {
         sum: (/** @type {number} */ x, /** @type {number} */ y)=>x + y,
-    } }, lost: detail=>lost.push(detail), run });
+    } }, lost: detail=>lost.push(detail) });
     const raw = openLink(memory.a, aSide.handlers);
     const b = openLink(memory.b, {});
     opened.push(raw, b);
@@ -126,7 +115,7 @@ test('what a pump meets sending a record it gave up is said as a loss and the si
     let refusal = null;
     try
     {
-        raw.tell('a', 'sum', ['x'.repeat(PLACED_FROM), 0]);
+        raw.tell('a', 'sum', ['x'.repeat(16384), 0]);
     }
     catch (e){
         refusal = e;
@@ -150,4 +139,43 @@ test('what a pump meets sending a record it gave up is said as a loss and the si
     a.pump();
     b.pump();
     assert.equal(await asked, 5, 'and the side went on');
+});
+
+test('only typed link failures are reported even when their text changes', async()=>{
+    const memory = smallLink();
+    const raw = openLink(memory.a);
+    opened.push(raw, openLink(memory.b));
+    /** @type {string[]} */
+    const losses = [];
+    const side = linkSide({ handlers: {}, lost: detail=>losses.push(detail) });
+    const refused = new LinkRecordRefused(8192, true, 4096, 'full');
+    const answers = new LinkAnswersNotSent([refused]);
+    refused.message = 'changed refusal';
+    answers.message = 'changed answers';
+    const similar = new RangeError('link: a record of something unrelated');
+    const other = new AggregateError([], 'link: answers that could not be calculated');
+    const sync = [refused, similar];
+    const asyncErrors = [answers, other];
+    const link = side.open(Object.assign(Object.create(raw), {
+        pump: ()=>{ throw sync.shift(); },
+        idleAsync: async()=>{ throw asyncErrors.shift(); },
+    }));
+    assert.throws(()=>link.pump(), (/** @type {unknown} */ e)=>e === similar);
+    await assert.rejects(link.idleAsync(1), (/** @type {unknown} */ e)=>e === other);
+    assert.equal(losses.length, 2);
+    assert.match(losses[0], /changed refusal/);
+    assert.match(losses[1], /changed answers/);
+});
+
+test('link values are neither prewalked nor mistaken for private placement messages', async()=>{
+    const { a } = pair({}, run, []);
+    let reads = 0;
+    const value = { get count(){ return ++reads; } };
+    assert.deepEqual(await a.call('b', 'echo', [value]), { count: 1 });
+    assert.equal(reads, 1);
+    const plain = { 'bottlify placed value': 9 };
+    assert.deepEqual(await a.call('b', 'echo', [plain]), plain);
+    const large = 'q'.repeat(50000);
+    assert.equal(await a.call('b', 'echo', [large]), large);
+    assert.ok(a.figures().placed > 0);
 });

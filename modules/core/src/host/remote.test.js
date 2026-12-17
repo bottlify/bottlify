@@ -6,6 +6,8 @@
 
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createMemory } from '@bottlify/cellar';
+import { createApp } from './create.js';
 import { createRemoteApp } from './remote.js';
 import {
     postAsItIs, serveEngine, watchFrom, WORKER_YIELD_MS,
@@ -16,6 +18,7 @@ import { PAGE_YIELD_MS } from '../app.js';
 import { createEvents } from '../events.js';
 import { createJournal, Level } from '../layers/log/internal/journal.js';
 import { createMetrics } from '../layers/log/internal/metrics.js';
+import { soundDirectory, connectSound, deviceOf } from '../layers/audio/output/directory.js';
 import { testRun } from '../layers/log/testing.fixture.js';
 import {
     createProfiler, FRAME_COLUMNS, PHASE_COLUMNS, PHASE_ROWS,
@@ -85,16 +88,16 @@ const made = [];
  * reads them out of the same memory, and a fake in the middle would prove
  * nothing about that.
  *
- * @param {{ capacity?: number }} [how]
+ * @param {{ capacity?: number, run?: typeof testRun }} [how]
  */
-function fakeApp({ capacity = 4096 } = {}){
+function fakeApp({ capacity = 4096, run = testRun } = {}){
     // The real registry, not a hand-rolled stand-in: the whole point of the
     // events tests below is that a late `on()` still catches what an early
     // `emit()` fired, and that is `events.js`'s contract to keep, not this
     // fake's to reimplement.
     const events = createEvents();
-    const journal = createJournal({ run: testRun, now: ()=>0, capacity });
-    const registry = createMetrics(testRun);
+    const journal = createJournal({ run, now: ()=>0, capacity });
+    const registry = createMetrics(run);
     const own = registry.counters('log', ['rejected']);
     const profiler = createProfiler({
         now: ()=>0,
@@ -152,6 +155,7 @@ function fakeApp({ capacity = 4096 } = {}){
                 app.sent.push(event);
             },
         },
+        soundOutput: ()=>soundDirectory(run).memory,
         audio: {
             memory: ()=>({ table: new SharedArrayBuffer(64) }),
             format: ()=>({ sampleRate: 48000, channels: 2 }),
@@ -406,8 +410,8 @@ async function connect(options = {}, { journal, duringBuild, on, ...deps } = {})
         keeper: keeper.port,
         on,
     });
-    return { remote, app, worker, canvas, keeper, built: ()=>built, gpuFails: fail, gpuLost: lose,
-        requested };
+    return { remote, app, worker, enginePort: channel.port2, canvas, keeper, built: ()=>built,
+        gpuFails: fail, gpuLost: lose, requested };
 }
 
 test('a bundle kept on this device crosses as its file and is read from it a range at a time',
@@ -463,6 +467,16 @@ test('the device is asked for the features the engine draws with that the adapte
             [['texture-compression-bc', 'depth-clip-control']]);
         await remote.dispose();
     });
+
+test('the remote speaker receives the run memory and its list at startup', async()=>{
+    const { remote } = await connect({ audio: { drained: true } });
+    const directory = remote.soundOutput();
+    const device = connectSound(directory);
+    assert.ok(deviceOf(device.output).current());
+    assert.equal(directory.ram.buffer.byteLength, testRun.memory.buffer.byteLength);
+    device.close();
+    await remote.dispose();
+});
 
 test('the sound output\'s storage crosses once, at start', async()=>{
     const { remote, app } = await connect();
@@ -594,6 +608,35 @@ test('the frame clock lies in the run\'s memory and reaches the page as its rang
     await remote.dispose();
 });
 
+test('a sound table in the run reaches the page by range without a native message', async()=>{
+    const { remote, app, worker } = await connect();
+    /** @type {any[]} */
+    const seen = [];
+    /** @type {any[]} */
+    const native = [];
+    worker.addEventListener('message', (/** @type {any} */ e)=>native.push(e.data.type));
+    remote.on('sound-table', (/** @type {any} */ payload)=>seen.push(payload));
+    await settled();
+    const at = testRun.place(128);
+    const table = new Uint8Array(testRun.memory.buffer, at, 128);
+    try
+    {
+        app.emit('sound-table', { id: 'run', table });
+        await until(()=>seen.length === 1);
+        assert.deepEqual(native, []);
+        assert.equal(seen[0].table.byteOffset, at);
+        table[5] = 62;
+        assert.equal(seen[0].table[5], 62);
+        seen[0].table[6] = 22;
+        assert.equal(table[6], 22);
+    }
+    finally
+    {
+        await remote.dispose();
+        testRun.give(at);
+    }
+});
+
 test('an event holding shared memory reaches the page as that memory, not a copy of it', async()=>{
     const { remote, app } = await connect();
     /** @type {any[]} */
@@ -610,6 +653,25 @@ test('an event holding shared memory reaches the page as that memory, not a copy
     table[5] = 42;
     assert.equal(seen[0].table[5], 42, 'the same memory: written there, read here');
     await remote.dispose();
+});
+
+test('an event is prepared once and native handles in collections stay live', async t=>{
+    const { remote, app } = await connect();
+    t.after(()=>remote.dispose());
+    /** @type {any[]} */
+    const seen = [];
+    remote.on('sound-table', (/** @type {any} */ payload)=>seen.push(payload));
+    await settled();
+    let reads = 0;
+    app.emit('sound-table', { nested: [{ get count(){ reads++; return 4n; } }] });
+    await until(()=>seen.length === 1);
+    assert.equal(reads, 1);
+    assert.deepEqual(seen[0], { nested: [{ count: 4 }] });
+    const table = new Uint8Array(new SharedArrayBuffer(16));
+    app.emit('sound-table', { tables: new Map([[1, new Set([table])]]) });
+    await until(()=>seen.length === 2);
+    table[5] = 83;
+    assert.equal([...seen[1].tables.get(1)][0][5], 83);
 });
 
 test('a subscribed event reaches the page with its bytes intact', async()=>{
@@ -692,6 +754,61 @@ test('a handler registered after a first one already claimed a name only sees '
     await remote.dispose();
 });
 
+test('run and its report use the link, only a nonempty volume needs a message', async t=>{
+    for (const collectOnExit of [false, true])
+    {
+        const { worker, remote, app } = await connect({ collectOnExit });
+        const posted = t.mock.method(worker, 'postMessage');
+        /** @type {any[]} */
+        const messages = [];
+        worker.addEventListener('message', (/** @type {any} */ e)=>messages.push(e.data));
+        if (collectOnExit)
+        {
+            app.session.export = ()=>[];
+        }
+        assert.equal(await remote.run(), 7);
+        assert.equal(posted.mock.callCount(), 0);
+        assert.deepEqual(messages, []);
+        assert.deepEqual(remote.registry().toJSON(), { HKLM: {} });
+        await remote.dispose();
+    }
+});
+
+test('a large registry travels over the link while the volume is in flight', async()=>{
+    const { remote, worker, app } = await connect({ collectOnExit: true });
+    const text = 'x'.repeat(1 << 20);
+    app.registry = ()=>({ toJSON: ()=>({ HKLM: { text } }) });
+    const receive = worker.onmessage;
+    let arrived = false;
+    /** @type {any} */
+    let delayed;
+    worker.onmessage = (/** @type {any} */ event)=>{
+        delayed = event;
+    };
+    const before = remote.traffic().answer;
+    const run = remote.run().then((/** @type {number} */ code)=>{
+        arrived = true;
+        return code;
+    });
+    await until(()=>delayed && remote.traffic().answer > before);
+    assert.equal(arrived, false);
+    receive(delayed);
+    assert.equal(await run, 7);
+    assert.equal(remote.registry().toJSON().HKLM.text === text, true);
+    assert.equal(remote.session.export().length, 1);
+    await remote.dispose();
+});
+
+test('a failed collecting run releases its pending volume', async()=>{
+    const { remote, app } = await connect({ collectOnExit: true });
+    app.exitWith = Error('cannot export');
+    await assert.rejects(remote.run(), /cannot export/);
+    app.exitWith = 9;
+    assert.equal(await remote.run(), 9);
+    assert.equal(remote.session.export().length, 1);
+    await remote.dispose();
+});
+
 test('run answers with the exit code and what the exit left behind', async()=>{
     const { remote } = await connect({ collectOnExit: true });
     assert.throws(()=>remote.session.export(), /not exited/);
@@ -707,7 +824,10 @@ test('run answers with the exit code and what the exit left behind', async()=>{
 test('an exit\'s volume is moved to the page rather than copied', async()=>{
     // An installer's volume is a gigabyte and more, and a copy of it on each
     // side of the port is more than a page need have room for.
-    const { remote, app } = await connect({ collectOnExit: true });
+    const { remote, app, worker } = await connect({ collectOnExit: true });
+    /** @type {any[]} */
+    const received = [];
+    worker.addEventListener('message', (/** @type {any} */ e)=>received.push(e.data));
     // Two files over one buffer, as a copy between them leaves them: moved once.
     const one = Uint8Array.of(1, 2, 3);
     const written = [{ path: 'C:\\a.txt', bytes: one.subarray(0, 2) },
@@ -716,9 +836,106 @@ test('an exit\'s volume is moved to the page rather than copied', async()=>{
     assert.equal(await remote.run(), 7);
     assert.deepEqual(remote.session.export().map((/** @type {any} */ file)=>[...file.bytes]),
         [[1, 2], [3]]);
+    assert.equal(received.length, 1);
+    assert.equal(received[0].result.length, 1, 'one native backing for both files');
+    assert.ok(received[0].result[0] instanceof ArrayBuffer, 'no metadata outside the link');
+    const [a, b] = remote.session.export();
+    assert.equal(a.bytes, a.pieces[0], 'the bytes are the moved piece');
+    assert.equal(a.bytes.buffer, b.bytes.buffer, 'the original backing is still shared');
+    assert.equal(a.bytes.buffer, received[0].result[0], 'the exact received buffer');
     assert.equal(one.buffer.byteLength, 0, 'the worker holds none of it');
     await assert.rejects(remote.files.read('C:\\a.txt'), /went to the page with the exit/);
     await remote.dispose();
+});
+
+test('an exit keeps a short last piece at its true offset and releases each page-file loan',
+    async t=>{
+        const { remote, app } = await connect({ collectOnExit: true });
+        t.after(()=>remote.dispose());
+        const tail = Uint8Array.of(7, 8);
+        let releases = 0;
+        const entry = {
+            path: 'C:\\sparse.bin', get bytes(){ throw new Error('made whole'); },
+            contents: { flat: null, size: 10, pieceSize: 4, get pieces(){
+                throw new Error('read the entire page file');
+            }, paged: {
+                piece: (/** @type {number} */ i)=>i === 2 ? tail : undefined,
+                release: ()=>{ releases++; },
+            } },
+        };
+        const exported = /** @type {any} */ (entry);
+        app.session.export = ()=>[exported];
+        assert.equal(await remote.run(), 7);
+        assert.equal(releases, 1);
+        assert.equal(tail.byteLength, 0, 'transferred the storage returned by the page file');
+        const [file] = remote.session.export();
+        assert.deepEqual(file.pieces, [null, null, Uint8Array.of(7, 8)]);
+        assert.deepEqual([...file.bytes], [0, 0, 0, 0, 0, 0, 0, 0, 7, 8]);
+    });
+
+test('a session file reads by range after snapshot release and keeps its position', async t=>{
+    const { remote, app } = await connect({ collectOnExit: true });
+    t.after(()=>remote.dispose());
+    let released = false;
+    const source = { path: 'stored', size: 2,
+        async read(/** @type {number} */ at, /** @type {number} */ length){
+            assert.equal(released, true);
+            assert.deepEqual([at, length], [0, 2]);
+            return Uint8Array.of(3, 4);
+        },
+    };
+    const written = { path: 'live', bytes: Uint8Array.of(5), contents: { size: 1, flat: null,
+        paged: { piece: ()=>Uint8Array.of(5), release: ()=>{ released = true; } } } };
+    const entries = /** @type {any} */ ([source, written]);
+    app.session.export = ()=>entries;
+    await remote.run();
+    const [stored, live] = remote.session.export();
+    assert.equal(stored.path, 'stored');
+    assert.equal(live.path, 'live');
+    assert.deepEqual(stored.bytes, Uint8Array.of(3, 4));
+    assert.deepEqual(live.bytes, Uint8Array.of(5));
+});
+
+test('an export failure lets go of all page-file loans', async t=>{
+    const { remote, app } = await connect({ collectOnExit: true });
+    t.after(()=>remote.dispose());
+    let releases = 0;
+    app.session.export = ()=>[0, 1].map(index=>({
+        path: String(index), bytes: Uint8Array.of(1),
+        contents: { size: 1, flat: null, paged: {
+            piece: ()=>{
+                if (!index)
+                {
+                    throw new Error('disk read failed');
+                }
+                return Uint8Array.of(1);
+            },
+            release: ()=>{ releases++; },
+        } },
+    }));
+    await assert.rejects(remote.run(), /disk read failed/);
+    assert.equal(releases, 2);
+});
+
+test('a refused snapshot release still releases every other exit file', async t=>{
+    const { remote, app } = await connect({ collectOnExit: true });
+    t.after(()=>remote.dispose());
+    let releases = 0;
+    app.session.export = ()=>[0, 1].map(index=>({
+        path: String(index), bytes: Uint8Array.of(1),
+        contents: { size: 1, flat: null, paged: {
+            piece: ()=>Uint8Array.of(1),
+            release(){
+                releases++;
+                if (!index)
+                {
+                    throw Error('cannot release');
+                }
+            },
+        } },
+    }));
+    await assert.rejects(remote.run(), /cannot release/);
+    assert.equal(releases, 2);
 });
 
 test('a file the volume keeps in pieces crosses in them, never made whole on the way', async()=>{
@@ -745,7 +962,7 @@ test('a file the volume keeps in pieces crosses in them, never made whole on the
     await remote.dispose();
 });
 
-test('a message crosses as it is: a buffer that cannot move is copied, a refusal goes as JSON',
+test('a message crosses as it is: a refused field leaves the original bytes intact',
     async()=>{
         const { port1, port2 } = new MessageChannel();
         opened.push(()=>{
@@ -764,11 +981,14 @@ test('a message crosses as it is: a buffer that cannot move is copied, a refusal
         assert.equal(postAsItIs(port1, { view: new Uint8Array(memory.buffer, 0, 2) },
             [memory.buffer]), false);
         assert.equal(memory.buffer.byteLength, 65536, 'still the memory\'s');
-        assert.equal(postAsItIs(port1, { kept: 1, dropped: ()=>1 }), false);
+        const shared = new Uint8Array(new SharedArrayBuffer(12));
+        assert.equal(postAsItIs(port1, { kept: 1, shared, dropped: ()=>1 }), false);
         await settled();
         assert.deepEqual(seen[0].bytes, Uint8Array.of(1, 2, 3));
         assert.deepEqual([...seen[1].view], [4, 5]);
-        assert.deepEqual(seen[2], { kept: 1 });
+        shared[3] = 24;
+        assert.equal(seen[2].shared[3], 24);
+        assert.deepEqual(seen[2], { kept: 1, shared });
     });
 
 test('a failed run rejects with the reason and trace the page shows', async()=>{
@@ -835,11 +1055,9 @@ test('the page reads the journal, the frames and the phases through the keeper',
     assert.deepEqual(app.levels, ['debug']);
     assert.equal(remote.traffic().request, crossed + 1);
 
-    // The keeper was handed the block and the link it is asked on; the page decoded
-    // nothing, and asked nothing by message.
-    assert.ok(keeper.sent.some((/** @type {any} */ message)=>message.type === 'attach'
-        && message.link));
-    assert.deepEqual(keeper.sent.map((/** @type {any} */ message)=>message.type), ['attach']);
+    assert.equal(keeper.sent.length, 1);
+    assert.deepEqual(Object.keys(keeper.sent[0]).sort(), ['link', 'type']);
+    assert.equal(keeper.sent[0].type, 'join');
     await remote.dispose();
 });
 
@@ -865,6 +1083,25 @@ test('with concurrency the frames, drops and profile are the presenting process\
     await remote.dispose();
 });
 
+test('all launcher counters and live figures come from the keeper without engine calls',
+    async t=>{
+        const { remote, app } = await connect();
+        t.after(()=>remote.dispose());
+        const describe = t.mock.method(app, 'diagnostics');
+        app.frame();
+        const before = remote.traffic().request;
+        await Promise.all([
+            remote.log.counters('cpu'), remote.log.counters('loader'), remote.log.counters('app'),
+            remote.log.zones(), remote.log.live(), remote.log.guestByModule(), remote.log.threads(),
+        ]);
+        assert.equal(remote.traffic().request, before);
+        assert.equal(describe.mock.callCount(), 0);
+        // Explicit full reports are still allowed to ask the engine.
+        await remote.diagnostics('audio');
+        assert.equal(remote.traffic().request, before + 1);
+        assert.equal(describe.mock.callCount(), 1);
+    });
+
 test('the log block is handed over once, in the answer that starts the program', async()=>{
     const { remote, app } = await connect();
     app.write('one');
@@ -882,21 +1119,19 @@ test('the log block is handed over once, in the answer that starts the program',
     assert.equal(app.memories, 1);
 });
 
-test('a rebuilt process hands the keeper the next block', async()=>{
-    const { remote, worker, keeper } = await connect();
-    // A second machine's journal, as the engine publishes it after a swap: a
-    // fresh block whose sequences continue the one the parent left behind.
+test('a rebuilt process hands the keeper the next block via the two run links', async()=>{
+    const { remote, app, keeper } = await connect();
     const child = createJournal({ run: testRun, now: ()=>0, capacity: 64, sequenceBase: 5 });
     child.write(Level.INFO, 'child', 'after the swap');
-    worker.onmessage?.({ data: { type: 'log-memory',
-        memory: { journal: child.memory() }, sequenceBase: 5 } });
-    // Asked at once: the block went on the keeper's link before it, so it is read.
+    const before = remote.log.memory();
+    app.log.memory = ()=>({ ...before, journal: child.memory() });
+    app.emit('process-started', { image: 'child', sequenceBase: 5 });
+    await until(()=>remote.log.memory() !== before);
     const records = await remote.log.drain(5, 10);
-    assert.deepEqual(records.records.map((/** @type {any} */ r)=>r.text), ['after the swap'],
-        'the keeper reads the new block from the base the child begins at');
-    const posted = keeper.sent.filter((/** @type {any} */ message)=>message.type === 'attach');
-    assert.equal(posted.length, 1, 'only the first block is posted, with the link\'s end');
-    assert.ok(posted[0].link, 'which it brought');
+    assert.deepEqual(records.records.map((/** @type {any} */ r)=>r.text), ['after the swap']);
+    assert.ok(remote.log.memory().journal.dictionary.memory instanceof WebAssembly.Memory);
+    assert.equal(keeper.sent.length, 1);
+    assert.deepEqual(Object.keys(keeper.sent[0]).sort(), ['link', 'type']);
     await remote.dispose();
 });
 
@@ -988,6 +1223,188 @@ test('visibility reaches the engine as pacing, never as an event', async()=>{
     }
 });
 
+test('a refused start lets go of the keeper, the visibility listener and the engine', async()=>{
+    const global = /** @type {any} */ (globalThis);
+    const { document, Worker } = global;
+    const listeners = new Set();
+    let closed = 0;
+    global.document = {
+        addEventListener: (/** @type {string} */ name, /** @type {any} */ fn)=>listeners.add(fn),
+        removeEventListener: (/** @type {string} */ name, /** @type {any} */ fn)=>listeners.delete(fn),
+    };
+    global.Worker = class {
+        terminate(){
+            closed++;
+        }
+    };
+    try
+    {
+        const worker = { onmessage: null, onerror: null, postMessage(){
+            throw Error('cannot send start');
+        } };
+        const options = { executable: Uint8Array.of(0x4d, 0x5a) };
+        await assert.rejects(createRemoteApp({ worker, options }), /cannot send start/);
+        assert.equal(closed, 1);
+        assert.equal(listeners.size, 0);
+        assert.equal(worker.onmessage, null);
+        assert.equal(worker.onerror, null);
+    }
+    finally
+    {
+        global.document = document;
+        global.Worker = Worker;
+    }
+});
+
+test('a failed disposal removes page handlers and ends keeper calls', async()=>{
+    const { worker, remote, app, built } = await connect();
+    let destroyed = 0;
+    built().device.device.destroy = ()=>destroyed++;
+    app.dispose = ()=>{
+        throw Error('cannot finish');
+    };
+    await assert.rejects(remote.dispose(), /cannot finish/);
+    assert.equal(destroyed, 1);
+    assert.equal(worker.onmessage, null);
+    assert.equal(worker.onerror, null);
+    assert.equal(remote.log.memory(), null);
+    await assert.rejects(remote.log.recent(1), /gone/);
+});
+
+test('a live controller and engine release both executable buffers after loading', async()=>{
+    const { setFlagsFromString } = await import('node:v8');
+    const { runInNewContext } = await import('node:vm');
+    setFlagsFromString('--expose-gc');
+    const gc = runInNewContext('gc');
+    const start = async()=>{
+        const executable = new Uint8Array(2 << 20);
+        const { app, remote } = await connect({ executable, collectOnExit: true });
+        const page = new WeakRef(executable.buffer);
+        const engine = new WeakRef(app.options.executable.buffer);
+        assert.notEqual(page.deref(), engine.deref());
+        // The loader has consumed the file. Keep its callbacks and the run alive.
+        app.options.executable = undefined;
+        return { page, engine, remote };
+    };
+    const { page, engine, remote } = await start();
+    try
+    {
+        await settled();
+        for (let turn = 0; turn < 3; turn++)
+        {
+            await new Promise(done=>setImmediate(done));
+            gc();
+        }
+        assert.deepEqual([page.deref() === undefined, engine.deref() === undefined],
+            [true, true], 'both the page and the engine released the image');
+        assert.equal(await remote.run(), 7);
+        assert.equal(remote.session.export().length, 1);
+    }
+    finally
+    {
+        await remote.dispose();
+    }
+});
+
+test('a live engine port releases each run after disposal or a failed start', async t=>{
+    const { setFlagsFromString } = await import('node:v8');
+    const { runInNewContext } = await import('node:vm');
+    setFlagsFromString('--expose-gc');
+    const gc = runInNewContext('gc');
+    const channel = new MessageChannel();
+    /** @type {WeakRef<WebAssembly.Memory>[]} */
+    const runs = [];
+    let refuse = false;
+    const serving = serveEngine(channel.port2, {
+        createApp: async options=>{
+            const run = await createMemory({ memory: { hot: 64 << 20 }, small: 16 << 20 });
+            runs.push(new WeakRef(run.memory));
+            options.onRunMemory?.(run, ()=>Promise.resolve(), ()=>Promise.resolve());
+            if (refuse)
+            {
+                throw Error('failed after placement');
+            }
+            return /** @type {any} */ (fakeApp({ run }));
+        },
+    });
+    t.after(()=>{
+        serving.close();
+        channel.port1.close();
+        channel.port2.close();
+    });
+    const start = ()=>createRemoteApp({ worker: channel.port1,
+        options: { executable: Uint8Array.of(0x4d, 0x5a) } });
+    for (refuse of [false, true, false])
+    {
+        if (refuse)
+        {
+            await assert.rejects(start(), /failed after placement/);
+        }
+        else
+        {
+            await (await start()).dispose();
+        }
+        await settled();
+        for (let turn = 0; turn < 3; turn++)
+        {
+            await new Promise(done=>setImmediate(done));
+            gc();
+        }
+        assert.equal(runs.at(-1)?.deref() === undefined, true,
+            refuse ? 'failed start retained the run' : 'idle worker retained the run');
+    }
+    assert.equal(runs.length, 3);
+});
+
+test('a reused canvas has one idle watch, including after a refused restart', async t=>{
+    const { remote, worker } = await connect();
+    await remote.dispose();
+    const env = /** @type {any} */ (globalThis);
+    const { Worker, MutationObserver } = env;
+    t.after(()=>{
+        env.Worker = Worker;
+        env.MutationObserver = MutationObserver;
+    });
+    let observers = 0;
+    env.MutationObserver = class {
+        constructor(){
+            observers++;
+        }
+        observe(){}
+        disconnect(){}
+    };
+    env.Worker = class {
+        /** @param {URL} url */
+        constructor(url){
+            if (url.pathname.endsWith('engine.worker.js'))
+            {
+                return worker;
+            }
+            const keeper = openTestKeeper();
+            opened.push(keeper.close);
+            return Object.assign(keeper.port, { terminate: keeper.close });
+        }
+    };
+    const canvas = { width: 10, height: 10, ownerDocument: {}, isConnected: true };
+    const start = ()=>createApp({ canvas, executable: Uint8Array.of(0x4d, 0x5a),
+        device: { graphicsWorker: false } });
+    const first = await start();
+    await first.dispose();
+    assert.equal(observers, 1);
+    const refuse = t.mock.method(worker, 'postMessage', ()=>{
+        throw Error('refused restart');
+    });
+    await assert.rejects(start(), /refused restart/);
+    refuse.mock.restore();
+    assert.equal(observers, 2, 'watch restored after the failed restart');
+    const next = await start();
+    await first.dispose();
+    assert.equal(observers, 2, 'a stale dispose cannot watch a live canvas');
+    await assert.rejects(start(), /already running/);
+    await Promise.all([next.dispose(), next.dispose()]);
+    assert.equal(observers, 3, 'one disposal and one watch for this run');
+});
+
 test('disposing rejects whatever was still waiting and leaves the worker to the caller', async()=>{
     const { remote, app, worker } = await connect();
     app.run = ()=>new Promise(()=>{});
@@ -996,8 +1413,41 @@ test('disposing rejects whatever was still waiting and leaves the worker to the 
     await assert.rejects(running, /disposed/);
     assert.equal(app.disposed, 1);
     assert.equal(worker.terminated, 0);
+    assert.equal(worker.onmessage, null);
+    assert.equal(worker.onerror, null);
     await assert.rejects(remote.diagnostics(), /gone/);
     worker.terminate();
+});
+
+test('a refused log handoff retires the program before another start', async()=>{
+    const { remote, worker, app } = await connect();
+    await remote.dispose();
+    const options = { executable: Uint8Array.of(0x4d, 0x5a) };
+    const keeper = { postMessage(){
+        throw Error('cannot attach');
+    } };
+    await assert.rejects(createRemoteApp({ worker, options, keeper }), /cannot attach/);
+    assert.equal(app.disposed, 2);
+    assert.equal(worker.onmessage, null);
+    const next = await createRemoteApp({ worker, options });
+    await next.dispose();
+    assert.equal(app.disposed, 3);
+});
+
+test('losing the keeper during the first journal handoff ends the start', async t=>{
+    const { remote, worker, app } = await connect();
+    await remote.dispose();
+    const keeper = Object.assign(new EventTarget(), {
+        postMessage(){
+            queueMicrotask(()=>keeper.dispatchEvent(new Event('error')));
+        },
+    });
+    const lost = t.mock.method(console, 'error', ()=>{});
+    const options = { executable: Uint8Array.of(0x4d, 0x5a) };
+    await assert.rejects(createRemoteApp({ worker, options, keeper }), /closed|gone/i);
+    assert.ok(lost.mock.calls.some(call=>String(call.arguments[0]).includes('keeper failed')));
+    assert.equal(app.disposed, 2);
+    assert.equal(worker.onmessage, null);
 });
 
 test('a second program starts in the same worker with the canvas it already has', async()=>{
@@ -1125,4 +1575,54 @@ test('a relay that is down, or a client that will not load, leaves a run no netw
         assert.equal(built().win32.network, undefined, module);
         await remote.dispose();
     }
+});
+
+test('a volume with no physical pieces travels entirely over Cellar', async t=>{
+    const { remote, app, worker } = await connect({ collectOnExit: true });
+    t.after(()=>remote.dispose());
+    const seen = t.mock.fn();
+    worker.addEventListener('message', seen);
+    const sparse = { path: 'sparse',
+        contents: { flat: null, size: 12, pieceSize: 4, pieces: new Array(3) },
+        get bytes(){ throw new Error('read the sparse volume'); } };
+    app.session.export = ()=>/** @type {any} */ ([sparse]);
+    await remote.run();
+    assert.equal(seen.mock.callCount(), 0);
+    const [file] = remote.session.export();
+    assert.deepEqual(file.pieces, [null, null, null]);
+    assert.deepEqual(file.bytes, new Uint8Array(12));
+});
+
+test('one refused backing never causes a clone of the entire exit volume', async t=>{
+    const { remote, app, enginePort } = await connect({ collectOnExit: true });
+    t.after(()=>remote.dispose());
+    const bytes = Uint8Array.of(1, 2, 3);
+    app.session.export = ()=>[{ path: 'file', bytes }];
+    const refused = t.mock.method(enginePort, 'postMessage', ()=>{
+        throw new Error('transfer refused');
+    });
+    await assert.rejects(remote.run(), /transfer refused/);
+    assert.equal(refused.mock.callCount(), 1);
+    assert.equal(bytes.byteLength, 3);
+    refused.mock.restore();
+    await remote.run();
+    assert.equal(bytes.byteLength, 0);
+    assert.deepEqual(remote.session.export()[0].bytes, Uint8Array.of(1, 2, 3));
+});
+
+test('dense ranges and shared buffers keep their boundaries when rebuilt on the page', async t=>{
+    const { remote, app } = await connect({ collectOnExit: true });
+    t.after(()=>remote.dispose());
+    const shared = new Uint8Array(new SharedArrayBuffer(4));
+    shared.set([1, 2, 3, 4]);
+    const file = { path: 'dense', contents: { size: 12, pieceSize: 2, flat: null,
+        pieces: [shared.subarray(0, 2), Uint8Array.of(5, 6), Uint8Array.of(7, 8),
+            Uint8Array.of(9, 10), undefined, shared.subarray(2)] },
+    get bytes(){ throw new Error('read the dense volume'); } };
+    app.session.export = ()=>/** @type {any} */ ([file]);
+    await remote.run();
+    shared[0] = 21;
+    const [received] = remote.session.export();
+    assert.equal(received.pieces[0].buffer, received.pieces[5].buffer);
+    assert.deepEqual([...received.bytes], [21, 2, 5, 6, 7, 8, 9, 10, 0, 0, 3, 4]);
 });

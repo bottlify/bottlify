@@ -14,14 +14,14 @@
  */
 
 import { test } from 'node:test';
-import { Worker } from 'node:worker_threads';
+import { Worker, setEnvironmentData } from 'node:worker_threads';
 import assert from 'node:assert/strict';
 import { createCorkHost } from './cork-host.js';
 import { createBell, createRemoteExecutor, openWorker } from './executor.js';
 import { UNBROKEN_WORDS, unbrokenTable } from './unbroken.js';
 import { placeWords } from '../../../system/placed-words.js';
 import * as engine from '../../../../../cork/src/index.js';
-import { openAccount } from '@bottlify/cellar';
+import { openAccount, openWords } from '@bottlify/cellar';
 import { testAccount, testAccountCalls, testRun } from '../testing.fixture.js';
 import { accountLosses } from '../module.js';
 import { testLog } from '../../log/testing.fixture.js';
@@ -239,6 +239,115 @@ function watchedWorkers(){
     };
     return { open, posted, heard };
 }
+
+test('a memory-only pump answers a fault but leaves the trap and slice for step',
+    { timeout: 10000 }, async()=>{
+        const process = createCorkHost({ ...CONFIG, engine, executors: 2 });
+        let traps = 0;
+        let faults = 0;
+        process.onTrap(()=>traps++);
+        process.onFault((/** @type {any} */ fault)=>{
+            process.writeReg32('eip', fault.eip + 6);
+            faults++;
+            return true;
+        });
+        const remote = await createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
+            account: testAccountCalls, host: process, index: 1, engineUrl: ENGINE_URL,
+            config: { ...CONFIG, executors: 2 } });
+        try
+        {
+            // The same fault and trap as program(), once each.
+            begin(process, [0x89, 0x35, ...u32(0), 0xba, ...u32(TRAP_PORT), 0xef, 0xf4],
+                random(0xd1a6));
+            remote.block().set(process.block());
+            let answers = 0;
+            /** @param {() => void} reply */
+            const answer = reply=>{
+                answers++;
+                reply();
+            };
+            assert.equal(remote.pumpMemory(answer), 0);
+            remote.start(500);
+            for (let attempt = 0; attempt < 1000; attempt++)
+            {
+                await settle();
+                if (remote.pumpMemory(answer))
+                {
+                    break;
+                }
+            }
+            assert.equal(faults, 1);
+            await settle();
+            assert.equal(remote.pumpMemory(answer), 0);
+            assert.equal(answers, 1);
+            assert.equal(traps, 0);
+            let slice = null;
+            while (!slice)
+            {
+                await settle();
+                slice = remote.step();
+            }
+            assert.equal(slice.halted, true, 'the fault ends this slice');
+            assert.equal(slice.fault, null, 'the fault was claimed');
+            const before = remote.epoch();
+            remote.start(500);
+            for (let attempt = 0; attempt < 1000; attempt++)
+            {
+                if (remote.epoch() !== before)
+                {
+                    break;
+                }
+                await settle();
+            }
+            assert.notEqual(remote.epoch(), before, 'a trap waits for the process');
+            assert.equal(remote.pumpMemory(answer), 0);
+            assert.equal(traps, 0);
+            assert.equal(remote.busy(), true);
+            slice = null;
+            while (!slice)
+            {
+                await settle();
+                slice = remote.step();
+            }
+            assert.equal(traps, 1);
+            assert.equal(slice.halted, true);
+        }
+        finally
+        {
+            await remote.close();
+        }
+    });
+
+test('an executor gets a native port and returns it on a Cellar recall',
+    { timeout: 10000 }, async()=>{
+        const process = createCorkHost({ ...CONFIG, engine, executors: 2 });
+        handle(process);
+        const { open, posted } = watchedWorkers();
+        const remote = await createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
+            account: testAccountCalls, host: process, index: 1, engineUrl: ENGINE_URL,
+            config: { ...CONFIG, executors: 2 }, open });
+        const { port1, port2 } = new MessageChannel();
+        try
+        {
+            const messages = posted.length;
+            const initial = new Promise(resolve=>{
+                port1.onmessage = event=>resolve(event.data);
+            });
+            remote.lendTranslator(port2, 15);
+            assert.ok(await initial, 'the runtime initialized the translator');
+            const returned = new Promise(resolve=>{
+                port1.onmessage = event=>resolve(event.data);
+            });
+            remote.recallTranslator(15);
+            assert.deepEqual(await returned, { done: true });
+            assert.deepEqual(posted.slice(messages).map(m=>m.type), ['translator-port']);
+        }
+        finally
+        {
+            port1.close();
+            await remote.close();
+        }
+    });
 
 test('an executor\'s diagnostics are asked and answered on its link, between slices and inside'
     + ' one, and no message crosses for them', async()=>{
@@ -463,7 +572,7 @@ test('an answer to another executor moves its state between the two blocks, thro
 });
 
 test('another executor\'s translator keeps its regions in the run\'s store through the process, '
-    + 'and the next run there takes them and translates nothing', async()=>{
+    + 'and the next run there takes them and translates nothing', { timeout: 30000 }, async()=>{
     /** @type {Map<string, Uint8Array>} */
     const records = new Map();
     const asked = { gets: 0, puts: 0 };
@@ -499,14 +608,16 @@ test('another executor\'s translator keeps its regions in the run\'s store throu
                 slice = remote.runSlice(50);
             }
             assert.equal(slice.fault, null);
-            // The records it put, and the answers it waits for, cross meanwhile.
-            for (let turn = 0; turn < 20; turn++)
+            // Between slices only the link pump answers the worker. Wait
+            // for the lookup and the first publication, not timer turns.
+            let figures = await remote.diagnostics();
+            while (figures && (!(figures.cacheHits + figures.cacheMisses) || !asked.puts))
             {
-                await settle();
+                figures = await remote.diagnostics();
             }
             const view = new DataView(remote.block().buffer, remote.block().byteOffset);
             const layout = process.blockLayout();
-            return { figures: await remote.diagnostics(), outcome: outcome(process,
+            return { figures, outcome: outcome(process,
                 name=>view.getUint32(layout.regs + REGISTERS.indexOf(name) * 4, true)) };
         }
         finally
@@ -527,17 +638,16 @@ test('another executor\'s translator keeps its regions in the run\'s store throu
 });
 
 test('a process whose executor\'s store answers fill the link while it sleeps between slices goes'
-    + ' on: the executor reads what came before its sleep', async()=>{
+    + ' on: the executor reads what came before its sleep', { timeout: 60000 }, async()=>{
     // The process in a worker: blocked for good, it would hold this thread too.
     const worker = new Worker(new URL('./executor-idle.fixture.js', import.meta.url),
         { workerData: { engineUrl: new URL('../../../../../cork/src/index.js', import.meta.url).href } });
     try
     {
-        const said = await Promise.race([
-            new Promise(resolve=>worker.once('message', resolve)),
-            new Promise(resolve=>setTimeout(()=>resolve({ error: 'the process stopped: no'
-                + ' answer in 60 s' }), 60_000)),
-        ]);
+        const said = await new Promise((resolve, reject)=>{
+            worker.once('message', resolve);
+            worker.once('error', reject);
+        });
         assert.equal(/** @type {any} */ (said).error, undefined);
         assert.ok(/** @type {any} */ (said).asked > 0, 'its store was asked');
         assert.equal(/** @type {any} */ (said).done, true, 'the program halted');
@@ -779,6 +889,42 @@ test('two executors at once: interlocked counters, a spin lock and a compare-and
     }
 });
 
+test('executors find nested and unordered routines across the unsigned address space', ()=>{
+    const table = unbrokenTable(placeWords(testRun, UNBROKEN_WORDS));
+    const other = unbrokenTable(table.placed);
+    assert.equal(other.inside(0), false);
+    const ranges = [[101, 2], [99, 50], [101, 1], [190, 30], [149, 10], [0xfffffff0, 16],
+        [0x80000000, 3], [0, 1], [90, 0], [60, 7], [74, 8], [48, 28]];
+    for (const [start, length] of ranges)
+    {
+        assert.equal(table.add(start, length), true);
+    }
+    for (const address of [...Array(225).keys(), 0x7fffffff, 0x80000000, 0x80000002,
+        0x80000003, 0xffffffef, 0xfffffff0, 0xffffffff])
+    {
+        assert.equal(other.inside(address), ranges.some(([start, length])=>
+            address >= start && address < start + length), address.toString(16));
+    }
+});
+
+test('a reader can finish while the process is paused moving an unbroken range', ()=>{
+    const table = unbrokenTable(placeWords(testRun, UNBROKEN_WORDS));
+    table.add(10, 5);
+    table.add(30, 2);
+    const words = openWords(table.placed);
+    // Pause with the tail duplicated and the next end moved before its start.
+    words.store(5, 30);
+    words.store(6, 31);
+    words.store(0, ~2);
+    words.store(4, 14);
+    const other = unbrokenTable(table.placed);
+    assert.equal(other.size(), 2);
+    assert.equal(other.inside(14), true);
+    assert.equal(other.inside(15), false);
+    assert.equal(other.inside(30), true);
+    assert.equal(other.inside(32), false);
+});
+
 for (const told of [true, false])
 {
     test(`another executor ends a thread's run outside a routine no slice ends inside`
@@ -916,11 +1062,26 @@ for (const [how, url, said] of /** @type {[string, string, RegExp][]} */ ([
         const process = createCorkHost({ ...CONFIG, engine, executors: 2 });
         const live = testRun.figures().identities.live;
         const { open, heard } = watchedWorkers();
+        // A slice started during the synchronous spin need never wake the
+        // async sleep this fixture exercises. Wait until it is registered.
+        const sleep = placeWords(testRun, 1);
+        const ready = openWords(sleep);
         const remote = await createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
             account: testAccountCalls,
             host: process, index: 1, engineUrl: ENGINE_URL,
             config: { ...CONFIG, executors: 2 },
-            workerUrl: new URL(url, import.meta.url), open });
+            workerUrl: new URL(url, import.meta.url),
+            open: async(filename, name)=>{
+                setEnvironmentData('executor-test-sleep', sleep);
+                try
+                {
+                    return await open(filename, name);
+                }
+                finally
+                {
+                    setEnvironmentData('executor-test-sleep', undefined);
+                }
+            } });
         /** @type {string[]} */
         const told = [];
         remote.onGone(reason=>told.push(reason));
@@ -929,6 +1090,8 @@ for (const [how, url, said] of /** @type {[string, string, RegExp][]} */ ([
         // A loop that never ends: mov ecx, -1; L: add eax, ecx; dec ecx; jnz L; hlt
             begin(process, [0xb9, ...u32(0xffffffff), 0x01, 0xc8, 0x49, 0x0f, 0x85,
                 ...u32(-9), 0xf4], random(7));
+            await ready.waitAsync(0, 0, 10000);
+            assert.equal(ready.load(0), 1);
             remote.block().set(process.block());
             /** @type {any} */
             let ended = null;
@@ -974,6 +1137,7 @@ for (const [how, url, said] of /** @type {[string, string, RegExp][]} */ ([
         finally
         {
             await remote.close();
+            testRun.give(sleep.at);
         }
     });
 }
@@ -1013,6 +1177,22 @@ async function runFull(memoryBudget, given, fill){
             }
         }
         assert.ok(translated(), 'the executor translated, its modules taken from the tab');
+        const { translationMemory: local } = process.corkDiagnostics();
+        const remoteReport = await remote.diagnostics();
+        const there = remoteReport?.translationMemory;
+        assert.equal(local.privateWasmBytes, 0, 'only the worker ran guest instructions');
+        assert.equal(there.weight, 14);
+        assert.ok(there.privateWasmBytes > 0);
+        const unit = there.accountUnitBytes;
+        assert.equal(there.privateChargedBytes,
+            Math.ceil(there.privateWasmBytes * there.weight / unit) * unit);
+        assert.equal(there.sharedWasmBytes, 0);
+        assert.equal(there.sharedChargedBytes, 0);
+        assert.equal(there.holderTranslationBytes, there.privateChargedBytes);
+        assert.equal(openAccount(memoryBudget.tab).figures().kinds.translation.bytes,
+            there.privateChargedBytes);
+        assert.ok(there.nodeProcessResidentBytes > 0);
+        assert.ok(local.nodeProcessResidentBytes !== null && local.nodeProcessResidentBytes > 0);
     }
     finally
     {
@@ -1066,3 +1246,45 @@ test('an executor\'s translation the tab has no room for is taken past it, and t
         /the translator holds \d+ bytes past the tab's memory/.test(JSON.stringify(record)));
     assert.ok(said.length >= 1, 'said in the process\'s journal');
 });
+
+test('a warm interpreter crosses on attach and refusal falls back to local compilation',
+    async t=>{
+        const config = { ...CONFIG, executors: 2,
+            cork: { ...CONFIG.cork, wasmInterpreterAfter: 0 } };
+        const host = createCorkHost({ ...config, engine });
+        begin(host, [0xb8, ...u32(0x52), 0xf4], random(1));
+        host.runSlice(8);
+        assert.ok(host.compiledInterpreter()?.module instanceof WebAssembly.Module);
+        for (const refuse of [false, true])
+        {
+            /** @type {typeof openWorker} */
+            const open = async(url, name)=>{
+                const worker = await openWorker(url, name);
+                if (refuse)
+                {
+                    t.mock.method(worker.raw, 'postMessage', ()=>{
+                        throw new DOMException('module cannot be cloned', 'DataCloneError');
+                    }, { times: 1 });
+                }
+                return worker;
+            };
+            const remote = await createRemoteExecutor({ storeFailed: failOnStore, run: testRun,
+                account: testAccountCalls, host, index: 1, engineUrl: ENGINE_URL, config, open });
+            try
+            {
+                begin(host, [0xb8, ...u32(0xa6), 0xf4], random(2));
+                remote.block().set(host.block());
+                const slice = remote.runSlice(8);
+                assert.equal(slice.fault, null);
+                assert.ok(slice.halted);
+                const view = new DataView(remote.block().buffer, remote.block().byteOffset);
+                assert.equal(view.getUint32(host.blockLayout().regs, true), 0xa6);
+                assert.equal((await remote.diagnostics())?.interpreterReused, !refuse);
+            }
+            finally
+            {
+                await remote.close();
+            }
+        }
+        host.release();
+    });

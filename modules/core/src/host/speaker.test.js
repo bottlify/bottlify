@@ -6,6 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { soundRun, soundMemory } from '../layers/audio/output/sound.fixture.js';
+import { soundDirectory, deviceOf } from '../layers/audio/output/directory.js';
 import { openSpeaker } from './speaker.js';
 
 /** A target of events, as far as the speaker listens to one. */
@@ -97,14 +99,17 @@ function phone({ module = Promise.resolve() } = {}){
         }
 
         createGain(){
-            /** @type {any} */ (this).gainNode = { gain: { value: 1 }, connect(){} };
+            /** @type {any} */ (this).gainNode = {
+                gain: { value: 1 }, connect(){}, disconnected: false,
+                disconnect(){ this.disconnected = true; },
+            };
             return /** @type {any} */ (this).gainNode;
         }
     }
     class FakeNode {
         /** @param {any} context @param {string} name @param {any} options */
         constructor(context, name, options){
-            Object.assign(this, { context, name, options, posted: /** @type {any[]} */ ([]),
+            Object.assign(this, target(), { context, name, options, posted: /** @type {any[]} */ ([]),
                 connected: 0, disconnected: 0 });
             const self = /** @type {any} */ (this);
             self.port = { postMessage: (/** @type {any} */ message)=>self.posted.push(message) };
@@ -124,9 +129,6 @@ function phone({ module = Promise.resolve() } = {}){
         AudioWorkletNode: FakeNode,
         navigator: { audioSession: world.session },
         document: page,
-        setTimeout: (/** @type {() => void} */ callback, /** @type {number} */ ms)=>
-            setTimeout(callback, ms),
-        clearTimeout: (/** @type {any} */ timer)=>clearTimeout(timer),
     };
     return { world, scope };
 }
@@ -187,39 +189,216 @@ test('a worklet that does not load is the reason there is no sound', async()=>{
 });
 
 test('the worklet reads the track tables, the run\'s and each process\'s', async()=>{
+    const directory = soundDirectory(soundRun);
     const app = {
-        audio: { format: ()=>({ channels: 2 }), memory: ()=>({ table: 'table' }) },
-        /** @type {Map<string, (event: any) => void>} */
-        handlers: new Map(),
-        /** @param {string} name @param {(event: any) => void} handler */
-        on(name, handler){
-            app.handlers.set(name, handler);
-            return ()=>app.handlers.delete(name);
-        },
+        audio: { format: ()=>({ channels: 2 }) },
+        soundOutput: ()=>directory.memory,
     };
     const shared = phone();
     const speaker = openSpeaker({ scope: /** @type {any} */ (shared.scope) });
     assert.deepEqual(speaker.audioOptions(), { drained: true, sampleRate: 48000 });
     speaker.connect(app);
     const [node] = shared.world.nodes;
-    assert.deepEqual(node.options, { outputChannelCount: [2],
-        processorOptions: { table: 'table', channels: 2 } });
-    app.handlers.get('sound-table')?.({ id: 7, table: 'seven' });
-    assert.deepEqual(node.posted, [{ type: 'table', id: 7, table: 'seven' }]);
+    const { output, channels } = node.options.processorOptions;
+    assert.equal(output.memory, directory.memory);
+    assert.equal(channels, 2);
+    assert.deepEqual(node.options.outputChannelCount, [2]);
+    assert.ok(deviceOf(output).current());
     await speaker.close();
-    assert.equal(app.handlers.size, 0, 'nothing left listening');
+    assert.equal(deviceOf(output).current(), false);
+    assert.deepEqual(node.posted, []);
     assert.equal(node.disconnected, 1);
     assert.equal(shared.world.page.count(), 0, 'nor on the page');
+});
+
+test('a failed connection gives the device back for another attempt', async()=>{
+    const { scope } = phone();
+    const speaker = openSpeaker({ scope: /** @type {any} */ (scope) });
+    const directory = soundDirectory(soundRun);
+    const app = { audio: { format: ()=>({ channels: 2 }) }, soundOutput: ()=>directory.memory };
+    const create = speaker.context.createGain;
+    speaker.context.createGain = ()=>{ throw new Error('device gone'); };
+    assert.throws(()=>speaker.connect(app), /device gone/);
+    speaker.context.createGain = create;
+    speaker.connect(app);
+    await speaker.close();
+    assert.throws(()=>speaker.connect(app), /closed/);
 });
 
 test('the volume is the output\'s, before and after it plays', async()=>{
     const { scope } = phone();
     const speaker = openSpeaker({ scope: /** @type {any} */ (scope) });
     speaker.volume(0);
-    speaker.connect({ audio: { format: ()=>({ channels: 2 }), memory: ()=>({ table: null }) },
-        on: ()=>()=>{} });
+    speaker.connect({ audio: { format: ()=>({ channels: 2 }) },
+        soundOutput: ()=>soundDirectory(soundRun).memory });
     assert.equal(speaker.context.gainNode.gain.value, 0, 'silent from the first sample');
     speaker.volume(0.5);
     assert.equal(speaker.context.gainNode.gain.value, 0.5);
     await speaker.close();
+});
+
+test('worklet loading shares one request with independent deadlines', async()=>{
+    /** @type {() => void} */
+    let finish = ()=>{};
+    /** @type {Promise<void>} */
+    const module = new Promise(resolve=>{ finish = resolve; });
+    const { scope } = phone({ module });
+    const speaker = openSpeaker({ scope: /** @type {any} */ (scope) });
+    const early = speaker.ready(0);
+    const late = speaker.ready(Infinity);
+    assert.deepEqual(await early,
+        { running: false, reason: 'the audio worklet did not load in time' });
+    finish();
+    assert.deepEqual(await late, { running: true });
+    assert.equal(speaker.context.audioWorklet.added.length, 1);
+    await speaker.close();
+    assert.equal(speaker.context.count(), 0);
+});
+
+test('closing settles every ready call even when the worklet never loads', async()=>{
+    const { scope } = phone({ module: new Promise(()=>{}) });
+    const speaker = openSpeaker({ scope: /** @type {any} */ (scope) });
+    const early = speaker.ready(0xffffffff);
+    const late = speaker.ready(Infinity);
+    await speaker.close();
+    for (const answer of [early, late, speaker.ready()])
+    {
+        assert.deepEqual(await answer, { running: false, reason: 'the audio context closed' });
+    }
+    assert.equal(speaker.context.count(), 0);
+});
+
+test('closing a context retires a stranded block only after rendering ends', async()=>{
+    const { scope, world } = phone();
+    const speaker = openSpeaker({ scope: /** @type {any} */ (scope) });
+    const directory = soundDirectory(soundRun);
+    speaker.connect({ audio: { format: ()=>({ channels: 2 }) },
+        soundOutput: ()=>directory.memory });
+    const [node] = world.nodes;
+    const reader = deviceOf(node.options.processorOptions.output);
+    const slot = directory.publish(soundMemory().table);
+    assert.ok(reader.begin());
+    let finish = ()=>{};
+    speaker.context.close = ()=>new Promise(resolve=>{ finish = ()=>resolve(undefined); });
+    let count = 0;
+    const released = new Promise(done=>directory.withdraw(slot, ()=>done(++count)));
+    const closing = speaker.close();
+    assert.equal(speaker.close(), closing);
+    await Promise.resolve();
+    assert.equal(count, 0);
+    assert.equal(reader.current(), false);
+    finish();
+    await closing;
+    assert.equal(await released, 1);
+    node.fire('processorerror');
+    assert.equal(count, 1);
+});
+
+test('processor failure ends its block even if the context remains open', async()=>{
+    const { scope, world } = phone();
+    const events = /** @type {object[]} */ ([]);
+    const speaker = openSpeaker({ scope: /** @type {any} */ (scope),
+        onProcessorError: event=>events.push(event) });
+    const directory = soundDirectory(soundRun);
+    speaker.connect({ audio: { format: ()=>({ channels: 2 }) },
+        soundOutput: ()=>directory.memory });
+    const [node] = world.nodes;
+    const reader = deviceOf(node.options.processorOptions.output);
+    const slot = directory.publish(soundMemory().table);
+    assert.ok(reader.begin());
+    const released = new Promise(done=>directory.withdraw(slot, ()=>done(true)));
+    const previousGain = speaker.context.gainNode;
+    speaker.volume(0.35);
+    node.fire('processorerror');
+    assert.equal(await released, true);
+    assert.equal(reader.current(), false);
+    assert.equal(node.disconnected, 1);
+    assert.equal(previousGain.disconnected, true);
+    assert.equal(speaker.context.gainNode.gain.value, 0.35);
+    assert.equal(node.count(), 0);
+
+    const app = { audio: { format: ()=>({ channels: 2 }) }, soundOutput: ()=>directory.memory };
+    assert.equal(world.nodes.length, 2);
+    assert.deepEqual(await speaker.ready(), { running: true });
+    assert.throws(()=>speaker.connect(app), /already plays/);
+    const current = deviceOf(world.nodes[1].options.processorOptions.output);
+    node.fire('processorerror');
+    assert.equal(current.current(), true);
+    assert.ok(current.begin());
+    current.end();
+    world.nodes[1].fire('processorerror');
+    assert.equal(world.nodes.length, 2);
+    assert.equal(current.current(), false);
+    assert.equal(world.nodes[1].disconnected, 1);
+    assert.deepEqual(await speaker.ready(),
+        { running: false, reason: 'the audio processor stopped' });
+    speaker.connect(app);
+    assert.deepEqual(await speaker.ready(), { running: true });
+    await speaker.close();
+    assert.equal(world.nodes[2].disconnected, 1);
+    assert.deepEqual(events, [
+        { recovered: true, reason: 'the failed audio processor was replaced' },
+        { recovered: false, reason: 'the audio processor stopped' },
+    ]);
+});
+
+test('refusing to close cannot hand back a table still playing', async()=>{
+    const { scope, world } = phone();
+    const speaker = openSpeaker({ scope: /** @type {any} */ (scope) });
+    const directory = soundDirectory(soundRun);
+    speaker.connect({ audio: { format: ()=>({ channels: 2 }) },
+        soundOutput: ()=>directory.memory });
+    const reader = deviceOf(world.nodes[0].options.processorOptions.output);
+    const slot = directory.publish(soundMemory().table);
+    assert.ok(reader.begin());
+    let count = 0;
+    const released = new Promise(done=>directory.withdraw(slot, ()=>done(++count)));
+    speaker.context.close = ()=>Promise.reject(new Error('still playing'));
+    await speaker.close();
+    assert.equal(count, 0);
+    reader.end();
+    assert.equal(await released, 1);
+});
+
+test('a late closed state retires a reader after close was refused', async()=>{
+    const { scope, world } = phone();
+    const speaker = openSpeaker({ scope: /** @type {any} */ (scope) });
+    const directory = soundDirectory(soundRun);
+    speaker.connect({ audio: { format: ()=>({ channels: 2 }) },
+        soundOutput: ()=>directory.memory });
+    const reader = deviceOf(world.nodes[0].options.processorOptions.output);
+    const slot = directory.publish(soundMemory().table);
+    assert.ok(reader.begin());
+    let count = 0;
+    const released = new Promise(done=>directory.withdraw(slot, ()=>done(++count)));
+    speaker.context.close = ()=>Promise.reject(new Error('another close pending'));
+    await speaker.close();
+    speaker.context.become('suspended');
+    assert.equal(count, 0);
+    speaker.context.become('closed');
+    assert.equal(speaker.context.count(), 0);
+    assert.equal(world.nodes[0].count(), 0);
+    assert.equal(await released, 1);
+    world.nodes[0].fire('processorerror');
+    assert.equal(count, 1);
+});
+
+test('a failed replacement settles readiness and leaves no device behind', async()=>{
+    const { scope, world } = phone();
+    const speaker = openSpeaker({ scope: /** @type {any} */ (scope) });
+    const directory = soundDirectory(soundRun);
+    const app = { audio: { format: ()=>({ channels: 2 }) }, soundOutput: ()=>directory.memory };
+    speaker.connect(app);
+    speaker.context.become('suspended');
+    const waiting = speaker.ready();
+    const create = speaker.context.createGain;
+    speaker.context.createGain = ()=>{ throw new Error('device gone'); };
+    world.nodes[0].fire('processorerror');
+    assert.deepEqual(await waiting,
+        { running: false, reason: 'the audio processor stopped: device gone' });
+    assert.equal(world.nodes[1].disconnected, 1);
+    speaker.context.createGain = create;
+    speaker.connect(app);
+    await speaker.close();
+    assert.equal(world.nodes.length, 3);
 });

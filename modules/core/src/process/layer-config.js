@@ -4,23 +4,22 @@
  * See LICENSE for details
  */
 
-import {
-    DEFAULT_INITIAL_STACK, DEFAULT_THUNK_BASE, DEFAULT_THUNK_CAPACITY,
-} from '../layers/cpu/module.js';
-import { KUSER, SHARED_USER_DATA } from '../layers/win32/kernel32/shared-data.js';
 import { corkArtifacts, engineVersion } from './system-host.js';
 import { SETTINGS, processorName } from '../settings.js';
 import { TEB, TEB64 } from '../layers/win32/kernel32/teb.js';
-import { moduleKeyOf, readWholeFile, withLibraryExtension } from './libraries.js';
+import {
+    moduleKeyOf, walkFile, WHOLE_READ_BYTES, withLibraryExtension,
+} from './libraries.js';
 import { GRAPHICS_CHOICES } from '../layers/graphics/choice.js';
 import { CORK_TSC_MHZ } from '../layers/cpu/internal/cork-host.js';
 import { DIR_EXCEPTION } from '../layers/loader/internal/pe.js';
 import { wholeAddress } from '../system/address.js';
+import { guestFields } from '../system/port.js';
 import { captureTrace, formatTrace } from '../trace.js';
 import { ENGINE_CODE_BYTES, FIRST_PROCESS_ID, LONG_SPACE } from './process-layout.js';
-import { allocateCleared, reusedRanges, TRACED_KEPT } from './process-layout.js';
+import { allocateCleared, TRACED_KEPT } from './process-layout.js';
 import {
-    compatibilityOf, imageInMemory, readImageNow, resourceLookup, versionResourceOf,
+    borrowImage, compatibilityOf, LibraryImage, readImageNow, resourceLookup, versionResourceOf,
 } from './image-resources.js';
 
 /**
@@ -42,13 +41,13 @@ import {
  */
 export async function layerConfig(deps){
     const {
-        HEAP_BASE, HEAP_SIZE, STACK_POOL_BASE, STACK_POOL_SIZE, STACK_POOL_START, areaOfCall,
-        callerImage, dataFiles, deviceCursor, display, dllNotifications, engineArea,
+        HEAP_BASE, HEAP_SIZE, STACK_POOL_BASE, STACK_POOL_SIZE, areaOfCall,
+        callerImage, dataFiles, deviceCursor, display, dllNotifications,
         engineCode, events, exitsAtFrameStart, fetchBundleBlocks, findModule, foreground, framed,
         giveBackBlocks, handed, heapAtFrameStart, heapReadable, heapUsed, holdBlock, imagesTold,
         interpretedAtFrameStart, journalCall, lastCreated, lastErrorOfWin32, layerTraces, long,
-        mainImage, mainStack, memorySize, modules, mouseHeld, options, processBits, ramLimit,
-        spaced, programLoaded, reportDivergence, retiredAtFrameStart, runPresenter, showCursor,
+        mainStack, memorySize, modules, mouseHeld, options, processBits, ramLimit,
+        programLoaded, reportDivergence, retiredAtFrameStart, runPresenter, showCursor,
         systemCursor, threadLocalImages, threadLocals, threadStackSize, translateAtFrameStart,
         translationStore, withoutThreadCalls, workerAtFrameStart, workerFrameTimes,
         writtenAtFrameStart,
@@ -133,6 +132,7 @@ export async function layerConfig(deps){
     };
     return {
         kernel: {
+            run: options.run,
             // How many guest instructions a thread runs before the next one
             // gets a turn. Lowering it is how a sampled profile gets enough
             // points to say anything; raising it costs nothing but resolution.
@@ -150,13 +150,6 @@ export async function layerConfig(deps){
                 base: STACK_POOL_BASE,
                 size: threadStackSize,
                 limit: STACK_POOL_BASE + STACK_POOL_SIZE,
-                // In a gone process's memory, where its stacks' bytes end: each
-                // stack zeroed below it as it is taken. The whole pool where that
-                // process's lay elsewhere.
-                ...options.reusedMemory ? { dirtyTo: options.reusedMemory.stacks
-                    && options.reusedMemory.stacks.from === STACK_POOL_BASE
-                    ? options.reusedMemory.stacks.to
-                    : STACK_POOL_BASE + STACK_POOL_SIZE } : {},
             },
             // The run's thread and process ids, which every process numbers
             // its own from (`system`).
@@ -167,29 +160,18 @@ export async function layerConfig(deps){
             remoteObjects: options.system?.objects ?? null,
         },
         cpu: {
-            // A space larger than the RAM (`spaced`): the RAM, and the space past it, a
+            // The process's space, larger than its RAM: the RAM, and the space past it, a
             // 64-bit process's past 4 GiB (`LONG_SPACE`).
-            memorySize: spaced ? 2 ** Math.ceil(Math.log2(ramLimit)) : memorySize,
-            ...spaced ? { space: processBits === 64 ? LONG_SPACE : memorySize } : {},
+            memorySize: 2 ** Math.ceil(Math.log2(ramLimit)),
+            space: processBits === 64 ? LONG_SPACE : memorySize,
             // The run's memory (`runMemoryOf`): in a space, its frames and tables pages of it,
             // beside the run's cache; another executor is attached by it.
             run: options.run,
             // What the program may be given of it: its RAM (`AppOptions.memorySize`).
             ramLimit,
-            ...(engineArea ? { engineArea } : {}),
             ...(options.memoryBudget ? { memoryBudget: options.memoryBudget,
-                memoryCredit: options.memoryCredit, memoryHolder: options.memoryHolder,
-                ...options.cpu?.guestCharge ? { guestCharge: options.cpu.guestCharge } : {} }
+                startup: options.buildingProcess, memoryHolder: options.memoryHolder }
                 : {}),
-            reused: options.reusedMemory ? { ...options.reusedMemory,
-                written: reusedRanges(options.reusedMemory, {
-                    // The thunk table, and the first thread's stack under it to
-                    // the initial stack where it lies there.
-                    below: Math.min(mainImage.imageBase, mainStack.initialStack === undefined
-                        ? DEFAULT_INITIAL_STACK : DEFAULT_THUNK_BASE + DEFAULT_THUNK_CAPACITY),
-                    mainStack: mainStack.initialStack === undefined ? null
-                        : [STACK_POOL_START, STACK_POOL_BASE],
-                    heapBase: HEAP_BASE }) } : undefined,
             initialStack: mainStack.initialStack,
             // The first 64 KiB, which Windows never maps: every access there
             // faults, as PECompact2's deliberate store through NULL needs to
@@ -197,10 +179,6 @@ export async function layerConfig(deps){
             // emits no null test, needs a field read through NULL to become its
             // NullReferenceException (decisions.md A79).
             closedBelow: 0x10000,
-            // The system's shared page in a RAM short of it, read where RAM keeps
-            // it (`sharedPageAt`).
-            readThrough: memorySize > SHARED_USER_DATA && engineArea === undefined ? []
-                : [[SHARED_USER_DATA, SHARED_USER_DATA + KUSER.SIZE]],
             // Nothing runs there all the same: a call through a null pointer
             // faults, as on Windows, rather than sliding through the zeroes.
             noExecuteBelow: 0x10000,
@@ -274,10 +252,10 @@ export async function layerConfig(deps){
             volume: options.system?.volume,
         },
         media: {
-            // The decoder, handed down rather than fetched: this layer is one
-            // module over one wasm blob, and which blob is
-            // the assembling caller's decision rather than something to fetch
-            // from inside a worker. Absent, the layer comes up and says so.
+            // The starter chooses a decoder. A URL travels to every worker
+            // while only a process that plays a clip needs to fetch it.
+            run: options.run,
+            wasmUrl: options.media?.wasmUrl,
             wasmBytes: options.media?.wasmBytes,
             // The decoder a machine that replaced this one already made, so
             // this process opens its cinematics over the same compiled module
@@ -711,6 +689,8 @@ export async function layerConfig(deps){
             inheritedHandles: handed.inherited,
             standardHandles: handed.standard,
             startup: options.startup,
+            run: options.run,
+            msiAt: options.msiAt,
             // A child's variables, as its parent handed them on; absent, the
             // machine's own.
             environment: options.environment,
@@ -766,7 +746,7 @@ export async function layerConfig(deps){
                 pixelFormat: {
                     size: ()=>core().api('graphics').opengl().pixelFormat.size(),
                     count: ()=>core().api('graphics').opengl().pixelFormat.count(),
-                    /** @param {Uint8Array} bytes */
+                    /** @param {Uint8Array | import('../system/port.js').GuestFields} bytes */
                     choose: bytes=>core().api('graphics').opengl().pixelFormat.choose(bytes),
                     /** @param {number} index @param {number} bytes */
                     describe: (index, bytes)=>
@@ -835,8 +815,9 @@ export async function layerConfig(deps){
                     }
                     try
                     {
-                        const bytes = await readWholeFile(filesystem(), blocks(), path);
-                        return await media.open(bytes);
+                        return await media.openFrom(
+                            /** @param {Parameters<typeof walkFile>[4]} put */
+                            put=>walkFile(filesystem(), blocks(), path, WHOLE_READ_BYTES, put));
                     }
                     catch (e){
                         // A film that cannot be read or cannot be decoded is an
@@ -969,15 +950,12 @@ export async function layerConfig(deps){
             // the page file's room beside it: in a space, whose RAM is the run's memory,
             // the run's commit limit past its RAM.
             ramLimit,
-            ...spaced && options.run ? { pageFile: options.run.limit - options.run.hot } : {},
-            // In a gone process's memory, where the bytes it left end: each block
-            // zeroed below it as it is handed out (`createHeapAllocator`). A 64-bit space's
-            // reaches to the space's end, split where the heap ends: past it only
-            // reservations, from 4 GiB (`app.js` holds the rest below).
+            ...options.run ? { pageFile: options.run.limit - options.run.hot } : {},
+            // A 64-bit space's arena reaches to the space's end, split where the heap ends:
+            // past it only reservations, from 4 GiB (`app.js` holds the rest below).
             arena: { base: HEAP_BASE,
-                ...long && spaced ? { size: LONG_SPACE - HEAP_BASE, split: HEAP_BASE + HEAP_SIZE }
-                    : { size: HEAP_SIZE },
-                ...options.reusedMemory ? { dirtyTo: options.reusedMemory.guestEnd } : {} },
+                ...long ? { size: LONG_SPACE - HEAP_BASE, split: HEAP_BASE + HEAP_SIZE }
+                    : { size: HEAP_SIZE } },
             modules: {
                 /**
                  * A module the process has loaded: one synthesised but not yet
@@ -1084,8 +1062,9 @@ export async function layerConfig(deps){
                 loaderLock: ()=>loaderLock(),
                 /** @param {any} asked */
                 resolved: asked=>events.emit('resolved', asked),
-                ...resourceLookup(()=>mainModule(), { get: modules.atBase }, dataFiles,
-                    (address, length)=>core().api('memory').window(address, length)),
+                ...resourceLookup(()=>mainModule(),
+                    { get: modules.atWholeBase, values: modules.all }, dataFiles,
+                    (address, length)=>guestFields(core().api('memory').port(), address, length)),
                 /**
                  * The version resource of a file on the volume, by path: what
                  * an installer compares before it replaces a shared component.
@@ -1112,18 +1091,35 @@ export async function layerConfig(deps){
                  * answers for it: what a setup finds in the system folder.
                  */
                 systemLibraries: ()=>Object.keys(builtLibraries() ?? {}),
+                /** The reserved span is known before placement. @param {string} name */
+                systemImageSize: name=>{
+                    const module = modules.named(moduleKeyOf(name));
+                    return module && !module.fromFile ? module.size : null;
+                },
+                /** Inspect headers without holding an open file. @param {string} name */
+                borrowSystemImage: name=>{
+                    const module = modules.named(moduleKeyOf(name));
+                    if (!module || module.fromFile)
+                    {
+                        return null;
+                    }
+                    module.place?.();
+                    return borrowImage(/** @type {any} */ (memory()), module);
+                },
                 /**
                  * A synthesised library's image, which its file holds where it
                  * stands in its folder (`withSystemLibraries`): read out of
                  * the guest's memory where it lies whole, rather than a copy
                  * of every library kept for a file few programs read.
                  *
-                 * @param {string} name
+                 * @param {string} name @param {LibraryImage} [previous]
                  */
-                systemImage: name=>{
+                systemImage: (name, previous)=>{
                     const module = modules.named(moduleKeyOf(name));
                     module?.place?.();
-                    return module && !module.fromFile ? imageInMemory(/** @type {any} */ (memory()), module) : null;
+                    return module && !module.fromFile && options.run
+                        ? new LibraryImage(/** @type {any} */ (memory()), module, options.run,
+                            previous) : null;
                 },
             },
             commandLine: options.commandLine,
@@ -1134,9 +1130,16 @@ export async function layerConfig(deps){
             // one of these tears the machine down and takes the logs with it.
             /** @param {any} request */
             spawned: request=>{
-                // The image as it is now (`readImageNow`), for every way the
-                // child is started to take before it reads the volume again.
-                request.image ??= readImageNow(filesystem(), request.imagePath);
+                // A worker asks the run to start its child synchronously. The
+                // run opens that image before answering, and a declined start
+                // reads it here in the same turn. No snapshot crosses that call.
+                const delegated = options.beside && options.system?.processes
+                    && !request.debugged && !request.completed;
+                if (!delegated && options.beside && !request.completed)
+                {
+                    request.image ??= readImageNow(filesystem(), request.imagePath,
+                        Boolean(options.cache?.reader), options.run);
+                }
                 events.emit('process-create', {
                     image: request.imagePath,
                     commandLine: request.commandLine,
@@ -1168,6 +1171,8 @@ export async function layerConfig(deps){
                 options.askChild?.(request, call) ?? null,
             // Its parent's ear when the parent debugs it (`debug-events.js`).
             debugger: options.debugger ?? null,
+            /** @param {number} teb */
+            exceptionCell: teb=>threadBlocks()?.exceptionCell(teb) ?? 0,
             /** @param {any} thread */
             threadBlock: thread=>{
                 if (!threadBlocks())

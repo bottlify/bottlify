@@ -16,13 +16,13 @@
  * has no import left to resolve.
  *
  * The processor itself does the least work an audio callback can: read every
- * open slot, resample and sum it into the block. No allocation in `process()`
- * - each table's slots, seams and copies of words are made once as it is
- * handed over (`playedTable`) - and nothing that can throw, because a callback that overruns
- * its deadline is heard as a click by everyone listening.
+ * open slot, resample and sum it into the block. Only a change to the list
+ * of outputs opens new tables. An unchanged block allocates nothing.
  */
 
-import { mixBlock, playedTable } from './mix.js';
+import { bufferReaching } from '@bottlify/cellar';
+import { mixBlock, playedTable, TABLE_BYTES } from './mix.js';
+import { deviceOf, ENTRY, HIGH } from './directory.js';
 
 /** @typedef {import('./mix.js').PlayedTable} PlayedTable */
 
@@ -30,45 +30,62 @@ class BottlifyOutput extends AudioWorkletProcessor {
     /** @param {any} options */
     constructor(options){
         super();
-        const { table, channels } = options.processorOptions;
+        const { output, channels } = options.processorOptions;
         this.channels = channels;
         // 128 is the largest block WebAudio has ever asked for; grown on a
         // bigger request rather than assumed, so a future engine's bigger
         // quantum does not overrun it.
         this.block = new Float32Array(128 * 2);
-        this.running = true;
-        this.port.onmessage = (/** @type {any} */ event)=>{
-            if (event.data === 'stop')
-            {
-                this.running = false;
-            }
-            else if (event.data?.type === 'table' && event.data.table)
-            {
-                this.tables.set(event.data.id, playedTable(event.data.table));
-                this.played = [...this.tables.values()];
-            }
-            else if (event.data?.type === 'untable')
-            {
-                this.tables.delete(event.data.id);
-                this.played = [...this.tables.values()];
-            }
-        };
-        /**
-         * Every table this output plays: the run's, and one for each process
-         * running beside another, which the page hands over as it starts and
-         * takes back as it goes. Each process's sound is its own, as two
-         * films playing at once are, and they meet only here. The run's comes
-         * later where its program had opened no sound device yet (`'run'`).
-         *
-         * @type {Map<string | number, PlayedTable>}
-         */
-        this.tables = new Map();
-        if (table)
+        this.device = deviceOf(output);
+        const { list, memory } = this.device;
+        this.fixed = memory.fixed ? playedTable(memory.fixed) : null;
+        this.generation = -1;
+        this.snapshot = new Int32Array(list.words);
+        /** @type {({ opening: number, played: PlayedTable } | undefined)[]} */
+        this.slots = [];
+        /** @type {PlayedTable[]} */
+        this.played = [];
+    }
+
+    /** Called with the block held. A torn read leaves silence for this quantum. */
+    refresh(){
+        const { list, memory } = this.device;
+        if (list.generation() === this.generation)
         {
-            this.tables.set('run', playedTable(table));
+            return true;
         }
-        /** The tables as a list, walked each block with no iterator made. */
-        this.played = [...this.tables.values()];
+        const words = this.snapshot;
+        const seen = list.tryRead(words);
+        if (seen < 0)
+        {
+            return false;
+        }
+        let count = 0;
+        for (let at = 0; at < words.length; at += ENTRY)
+        {
+            const slot = at / ENTRY;
+            const opening = words[at];
+            if (!opening)
+            {
+                this.slots[slot] = undefined;
+                continue;
+            }
+            let entry = this.slots[slot];
+            if (entry?.opening !== opening)
+            {
+                // A table placed after the device started can be beyond the
+                // original buffer. Fetch the current buffer only on opening.
+                const offset = (words[at + 1] >>> 0) + words[at + 2] * HIGH;
+                const buffer = bufferReaching(memory.ram, offset + TABLE_BYTES);
+                const table = new Uint8Array(buffer, offset, TABLE_BYTES);
+                entry = { opening, played: playedTable(table) };
+                this.slots[slot] = entry;
+            }
+            this.played[count++] = entry.played;
+        }
+        this.played.length = count;
+        this.generation = seen;
+        return true;
     }
 
     /**
@@ -78,23 +95,39 @@ class BottlifyOutput extends AudioWorkletProcessor {
      */
     process(_inputs, outputs){
         const output = outputs[0];
-        if (!output || output.length === 0)
+        const device = this.device;
+        if (!output || output.length === 0 || !device.begin())
         {
-            return this.running;
+            return device.current();
         }
-        const blockFrames = output[0].length;
-        if (this.block.length < blockFrames * 2)
+        let blockFrames;
+        try
         {
-            this.block = new Float32Array(blockFrames * 2);
+            blockFrames = output[0].length;
+            if (!device.current())
+            {
+                return false;
+            }
+            if (this.block.length < blockFrames * 2)
+            {
+                this.block = new Float32Array(blockFrames * 2);
+            }
+            this.block.fill(0, 0, blockFrames * 2);
+            if (this.fixed)
+            {
+                mixBlock(this.fixed, this.block, blockFrames);
+            }
+            if (this.refresh())
+            {
+                for (let index = 0; index < this.played.length; index++)
+                {
+                    mixBlock(this.played[index], this.block, blockFrames);
+                }
+            }
         }
-        // Each table at the engine's own idea of its output rate, not the audio
-        // context's: a mismatch between the two is a configuration error
-        // elsewhere, and resampling against the rate the engine assumed keeps
-        // this processor self-consistent regardless.
-        this.block.fill(0, 0, blockFrames * 2);
-        for (let index = 0; index < this.played.length; index++)
+        finally
         {
-            mixBlock(this.played[index], this.block, blockFrames);
+            device.end();
         }
         for (let channel = 0; channel < output.length; channel++)
         {
@@ -106,7 +139,7 @@ class BottlifyOutput extends AudioWorkletProcessor {
                 output[channel][frame] = this.block[frame * 2 + which];
             }
         }
-        return this.running;
+        return true;
     }
 }
 

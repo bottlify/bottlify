@@ -376,7 +376,8 @@ export function createMemoryStore(seed = {}){
                 return { size: entry.size, flat: entry.flat, pieces: [] };
             }
             entry.lent = entry.pieces.map(()=>true);
-            return { size: entry.size, flat: null, pieces: entry.pieces.slice() };
+            return { size: entry.size, flat: null, pieceSize: PIECE_SIZE,
+                pieces: entry.pieces.slice() };
         },
 
         /** @param {string} path @param {FileContents} contents */

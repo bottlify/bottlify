@@ -156,3 +156,18 @@ test('readGuid reads a negative dword unsigned and an address past 4 GiB whole',
     assert.equal(readGuid(memory, 0x1000), EXAMPLE);
     assert.deepEqual(asked, [0xfffffff0, 0x1_4000_0010, 0x1000]);
 });
+
+test('a guest GUID can cross a frame at every byte without a contiguous view', ()=>{
+    const address = 0x1_4000_0000;
+    for (let i = 1; i < GUID_SIZE; i++)
+    {
+        /** @type {import('./port.js').FoldBytes} */
+        const foldBytes = (at, length, take, seed)=>{
+            assert.equal(at, address - i);
+            assert.equal(length, GUID_SIZE);
+            return take(take(seed, 0, EXAMPLE_BYTES.subarray(0, i)), i, EXAMPLE_BYTES.subarray(i));
+        };
+        const port = { foldBytes, view: ()=>assert.fail('joined a GUID') };
+        assert.equal(readGuid(port, address - i), EXAMPLE);
+    }
+});

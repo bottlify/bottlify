@@ -5,12 +5,10 @@
  */
 
 /**
- * A 32-bit process whose space is larger than its RAM (`AppOptions.cpu.space`,
- * `roadmap/mmu.md` step 7.5), through `createApp`: its 2 GiB space laid out as a
- * growing memory's, each 64 KiB the program is given a frame of the RAM, the lowest
- * free, and the memory as long as the frames given and the process's tables - never
- * the RAM it may reach. A growing memory holds the highest address given instead:
- * the first heap block at 0x0C000000 grows it to 256 MiB.
+ * A 32-bit process whose space is larger than its RAM (`roadmap/mmu.md` step 7.5),
+ * through `createApp`: each 64 KiB of its 2 GiB space the program is given a frame of
+ * the RAM, the lowest free, and the memory as long as the frames given and the
+ * process's tables - never the RAM it may reach.
  */
 
 import { test } from 'node:test';
@@ -47,22 +45,15 @@ async function run(name, cpu){
 
 for (const name of ['hello', 'threads', 'crtdata'])
 {
-    test(`${name}.exe in a space larger than its RAM holds the frames it is given, where a`
-        + ' growing memory holds the highest address given', async()=>{
-        const growing = await run(name, { space: false });
-        assert.equal(growing.code, 0);
-        assert.equal(growing.guest.growing, true);
-        assert.equal(growing.guest.held, 256 * MiB, 'grown past the heap\'s first block');
-        // A 32-bit process's default.
+    test(`${name}.exe in a space larger than its RAM holds the frames it is given`, async()=>{
         const spaced = await run(name, {});
         assert.equal(spaced.code, 0);
-        assert.equal(spaced.guest.growing, false);
         // The frames given, the process's tables and the run's cache (all pages of the
         // one memory), not the RAM's 512 MiB.
         assert.ok(spaced.guest.held >= spaced.guest.given && spaced.guest.held < 128 * MiB,
             `the frames given, the tables and the cache, not the RAM: ${spaced.guest.held}`);
-        // Each region whole from when it is declared: a thread's stack and the engine's
-        // code span among them, not only what was written.
+        // Each region whole from when it is declared - a thread's stack among them - but
+        // the engine's code span and the startup span, held as they are taken.
         assert.ok(spaced.guest.given > 0 && spaced.guest.given < 16 * MiB,
             `${spaced.guest.given} bytes of frames given`);
     });
@@ -71,7 +62,7 @@ for (const name of ['hello', 'threads', 'crtdata'])
 // Every executor backs frames from the memory's one account of the RAM (Cellar's, in its
 // first page, shared): two never give one frame, and the memory grows with them all.
 test('threads.exe on three executors in a space larger than its RAM', async()=>{
-    const { code, guest } = await run('threads', { space: true, cores: 3 });
+    const { code, guest } = await run('threads', { cores: 3 });
     assert.equal(code, 0);
     assert.ok(guest.held < 512 * MiB, `the frames given and the tables: ${guest.held}`);
 });
@@ -81,7 +72,7 @@ test('threads.exe on three executors in a space larger than its RAM', async()=>{
 // host wrote its top into.
 test('a thread reaching 256 KiB down its stack in a space larger than its RAM', async()=>{
     const DEEP = [0x81, 0xec, 0, 0, 4, 0];
-    const app = await createApp({ cpu: { space: true }, memorySize: 512 * MiB,
+    const app = await createApp({ memorySize: 512 * MiB,
         imagePath: 'C:\\App\\deep.exe', executable: buildExe({
             imports: { 'KERNEL32.dll': ['ExitProcess'] },
             code: ({ iat })=>[...DEEP, 0x89, 0x04, 0x24, 0x81, 0xc4, 0, 0, 4, 0,

@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { openWords } from '@bottlify/cellar';
 import { createTranslatorPool } from './pool.js';
 import { testRun } from '../../layers/cpu/testing.fixture.js';
 
@@ -13,9 +14,11 @@ import { testRun } from '../../layers/cpu/testing.fixture.js';
  * A pool over workers that are cells and records: the test says how busy each
  * was, and reads what the pool told the processes.
  */
-function fakePool(perProcess = 4, extra = {}){
+function fakePool(perProcess = 4, extra = {}, hold = false){
+    /** @type {Int32Array[]} */
+    const loans = [];
     let clock = 0;
-    /** @type {{ posts: any[], busy: Int32Array | null, epoch: number, terminated: boolean }[]} */
+    /** @type {{ posts: any[], busy: Int32Array | null, terminated: boolean }[]} */
     const workers = [];
     /** @type {Map<number, { lent: number[], recalled: number[] }>} */
     const seen = new Map();
@@ -28,18 +31,14 @@ function fakePool(perProcess = 4, extra = {}){
         ...extra,
         open: async()=>{
             const worker = { posts: /** @type {any[]} */ ([]),
-                busy: /** @type {Int32Array | null} */ (null), epoch: 0, terminated: false };
+                busy: /** @type {Int32Array | null} */ (null), terminated: false };
             workers.push(worker);
             return {
                 post: message=>{
                     worker.posts.push(message);
-                    if (message.busy)
-                    {
-                        worker.busy = new Int32Array(message.busy.buffer,
-                            message.busy.index * 4, 4);
-                        worker.epoch = message.busy.epoch;
-                    }
-                    message.serve?.close();
+                    worker.busy = openWords(message.place).view;
+                    loans.push(worker.busy);
+                    message.port.close();
                 },
                 terminate: ()=>{
                     worker.terminated = true;
@@ -59,7 +58,13 @@ function fakePool(perProcess = 4, extra = {}){
                 port.close();
                 record.lent.push(token);
             },
-            recall: token=>record.recalled.push(token),
+            recall: token=>{
+                record.recalled.push(token);
+                if (!hold)
+                {
+                    Atomics.store(loans[token - 1], 3, -1);
+                }
+            },
             ...says ? { demand: ()=>demands.get(id) ?? 0 } : {},
         });
     };
@@ -96,7 +101,7 @@ function fakePool(perProcess = 4, extra = {}){
             const recalled = new Set(seen.get(Number(id))?.recalled ?? []);
             const live = tokens.filter(token=>!recalled.has(token));
             shares.forEach((share, i)=>{
-                const busy = workers[workerOfToken(live[i])]?.busy;
+                const busy = loans[live[i] - 1];
                 if (busy)
                 {
                     Atomics.add(busy, 0, Math.round(share * ms * 10));
@@ -109,28 +114,7 @@ function fakePool(perProcess = 4, extra = {}){
         await new Promise(resolve=>setImmediate(resolve));
         await new Promise(resolve=>setImmediate(resolve));
     };
-    /** Which opened worker a token was lent through, by the order of the serve posts. */
-    const workerOfToken = (/** @type {number | undefined} */ token)=>{
-        if (token === undefined)
-        {
-            return -1;
-        }
-        // Each lend posts `serve` to its worker and then hands the process a token, one
-        // after another: the token-th serve post is the token's worker.
-        let n = 0;
-        for (const [index, worker] of workers.entries())
-        {
-            for (const message of worker.posts)
-            {
-                if (message.serve && ++n === token)
-                {
-                    return index;
-                }
-            }
-        }
-        return -1;
-    };
-    return { pool, workers, seen, add, window, windowOf, demands };
+    return { pool, workers, seen, add, window, windowOf, demands, loans };
 }
 
 test('a process is lent a worker at its start, and more while its workers are busy', async()=>{
@@ -159,7 +143,7 @@ test('a process is lent a worker at its start, and more while its workers are bu
     }
     finally
     {
-        pool.dispose();
+        await pool.dispose();
     }
 });
 
@@ -177,7 +161,7 @@ test('a worker given back is lent again before a new one is opened', async()=>{
     }
     finally
     {
-        pool.dispose();
+        await pool.dispose();
     }
 });
 
@@ -196,7 +180,7 @@ test('no more than perProcess for one process; a process\'s exit trims the idle 
     }
     finally
     {
-        pool.dispose();
+        await pool.dispose();
     }
 });
 
@@ -213,13 +197,14 @@ test('a process gone without giving its workers back has each forget what it ser
             pool.removeProcess(1);
             for (const worker of workers)
             {
-                assert.deepEqual(worker.posts.at(-1), { forget: true },
-                    'its runtime never says done: the pool says it for it');
+                assert.deepEqual(worker.posts.map(m=>m.type), ['translator-port']);
+                assert.equal(openWords(worker.posts[0].place).load(3), 0,
+                    'its runtime never said done, the pool revoked its place');
             }
         }
         finally
         {
-            pool.dispose();
+            await pool.dispose();
         }
     });
 
@@ -232,14 +217,14 @@ test('a batch under way counts in the window it runs in, not only once it is don
         // and is still on it: the window it ran through was all work.
         await new Promise(resolve=>setTimeout(resolve, 300));
         const [first] = workers;
-        const began = performance.timeOrigin + performance.now() - first.epoch - 280;
+        const began = performance.timeOrigin + performance.now() - 280;
         Atomics.store(/** @type {Int32Array} */ (first.busy), 2, Math.round(began));
         await window(250, [0]);
         assert.equal(seen.get(1)?.lent.length, 2, 'it was busy: a second joins');
     }
     finally
     {
-        pool.dispose();
+        await pool.dispose();
     }
 });
 
@@ -267,7 +252,7 @@ test('a process is lent its first worker past the run\'s capacity; none joins pa
     }
     finally
     {
-        pool.dispose();
+        await pool.dispose();
     }
 });
 
@@ -307,7 +292,7 @@ test('a process idle past its rest gives back its first worker, sleepers past on
     }
     finally
     {
-        pool.dispose();
+        await pool.dispose();
     }
 });
 
@@ -324,6 +309,156 @@ test('a process that cannot say what it emitted keeps its first worker', async()
     }
     finally
     {
-        pool.dispose();
+        await pool.dispose();
     }
+});
+
+test('two borrowers cannot both reserve the one sleeper in the same turn', async()=>{
+    const { pool, add, workers } = fakePool(2);
+    try
+    {
+        await add(1);
+        pool.removeProcess(1);
+        await Promise.all([add(2), add(3)]);
+        assert.equal(workers.length, 2);
+        assert.deepEqual(pool.diagnostics().byProcess, { 2: 1, 3: 1 });
+        pool.removeProcess(2);
+        assert.deepEqual(pool.diagnostics().byProcess, { 3: 1 });
+        assert.equal(pool.diagnostics().idle, 1);
+    }
+    finally
+    {
+        await pool.dispose();
+    }
+});
+
+test('a late opening cannot lend to a replacement or outlive disposal', async()=>{
+    const { pool, add, workers } = fakePool(2);
+    const first = add(1);
+    pool.removeProcess(1);
+    await Promise.all([first, add(1)]);
+    assert.deepEqual(pool.diagnostics().byProcess, { 1: 1 });
+    const pending = [add(2), add(3)];
+    await pool.dispose();
+    await Promise.all(pending);
+    assert.ok(workers.every(worker=>worker.terminated));
+    assert.equal(pool.diagnostics().workers, 0);
+});
+
+test('a draining loan stays separate from a new borrower on the same worker', async()=>{
+    const { pool, add, workers, window, loans } = fakePool(2, {}, true);
+    try
+    {
+        await add(1);
+        await window(500, [1]);
+        await window(500, [0, 0]);
+        await add(2);
+        assert.equal(workers.length, 2);
+        const [, old, current] = loans;
+        assert.notEqual(old.byteOffset, current.byteOffset);
+        assert.equal(Atomics.load(old, 3), 1);
+        pool.removeProcess(1);
+        assert.equal(Atomics.load(old, 3), 0);
+        assert.equal(Atomics.load(current, 3), 1);
+        assert.deepEqual(pool.diagnostics().byProcess, { 2: 1 });
+    }
+    finally
+    {
+        await pool.dispose();
+    }
+});
+
+test('the run only gets the last place back after the worker has stopped', async()=>{
+    /** @type {number[]} */
+    const given = [];
+    let stopped = ()=>{};
+    const stopping = new Promise(resolve=>{
+        stopped = ()=>resolve(0);
+    });
+    let taking = 0;
+    const pool = createTranslatorPool({ perProcess: 1,
+        run: { ...testRun, give: at=>{
+            given.push(at);
+            testRun.give(at);
+        } },
+        open: async()=>({
+            post(message){
+                taking = message.place.at;
+                message.port.close();
+            },
+            terminate: ()=>/** @type {Promise<number>} */ (stopping),
+        }),
+    });
+    await pool.addProcess(1, { lend: port=>port.close(), recall: ()=>{} });
+    const disposing = pool.dispose();
+    assert.deepEqual(given, []);
+    stopped();
+    await disposing;
+    assert.deepEqual(given, [taking]);
+});
+
+test('a failed transfer returns the unclaimed place and retires the worker', async()=>{
+    const given = new Set();
+    let closed = 0;
+    const pool = createTranslatorPool({ perProcess: 1,
+        run: { ...testRun, give: at=>{
+            given.add(at);
+            testRun.give(at);
+        } },
+        open: async()=>({
+            post(){
+                throw new Error('transfer refused');
+            },
+            terminate(){
+                closed++;
+            },
+        }),
+    });
+    try
+    {
+        await pool.addProcess(1, { lend: ()=>assert.fail(), recall: ()=>assert.fail() });
+        assert.equal(given.size, 1);
+        assert.equal(closed, 1);
+        assert.equal(pool.diagnostics().refused, 1);
+        assert.equal(pool.diagnostics().workers, 0);
+    }
+    finally
+    {
+        await pool.dispose();
+    }
+});
+
+test('a refused stop retains the loan until a later stop succeeds', async()=>{
+    const given = new Set();
+    let attempts = 0;
+    const pool = createTranslatorPool({ perProcess: 1,
+        run: { ...testRun, give: at=>{
+            given.add(at);
+            testRun.give(at);
+        } },
+        open: async()=>({
+            post(message){
+                message.port.close();
+            },
+            terminate(){
+                if (++attempts === 1)
+                {
+                    throw new Error('immediate refusal');
+                }
+                return attempts === 2 ? Promise.reject(new Error('delayed refusal'))
+                    : Promise.resolve(0);
+            },
+        }),
+    });
+    await pool.addProcess(1, { lend: port=>port.close(), recall: ()=>{} });
+    for (const reason of ['immediate refusal', 'delayed refusal'])
+    {
+        await assert.rejects(pool.dispose(), e=>e instanceof AggregateError
+            && e.errors[0].message === reason);
+        assert.equal(pool.diagnostics().failedStops, 1);
+        assert.equal(given.size, 0);
+    }
+    await pool.dispose();
+    assert.equal(pool.diagnostics().failedStops, 0);
+    assert.equal(given.size, 1);
 });

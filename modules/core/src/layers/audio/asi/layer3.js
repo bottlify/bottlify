@@ -207,8 +207,9 @@ const PLANS = BANDS_LONG.map((_, rate)=>({
 }));
 
 // The bit reader: one stream of bits at a time, as decoding is one frame at a time.
+const EMPTY_BITS = new Uint8Array(0);
 /** @type {Uint8Array} */
-let bits = new Uint8Array(0);
+let bits = EMPTY_BITS;
 let at = 0;
 /** @param {number} count */
 const read = count=>{
@@ -858,6 +859,19 @@ export function resetLayer3(state){
  * @returns {boolean}
  */
 export function decodeLayer3Frame(state, frame, pcm){
+    try
+    {
+        return decode(state, frame, pcm);
+    }
+    finally
+    {
+        // Either the input or the reservoir can be a view of a whole run.
+        bits = EMPTY_BITS;
+    }
+}
+
+/** @param {Uint8Array} state @param {Uint8Array} frame @param {Int16Array} pcm */
+function decode(state, frame, pcm){
     const { buffer, byteOffset } = state;
     const words = new Int32Array(buffer, byteOffset + HEAD, HEAD_WORDS);
     const raw = new Int32Array(buffer, byteOffset + RAW, 576);

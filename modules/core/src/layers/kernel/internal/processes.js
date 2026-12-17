@@ -19,6 +19,9 @@
  * one place, by the caller that assembled the process.
  */
 
+import { ProcessDirectory, bindProcess, processRows, releaseProcess }
+    from '../../../system/process-directory.js';
+
 /**
  * What GetExitCodeProcess reports for a process that has not exited.
  */
@@ -75,8 +78,11 @@ export function takeId(ids, name, step){
 /**
  * @param {{ process: number }} [ids]  the run's, where processes are started
  *     from more than one: a child's children are numbered on from its parent's
+ * @param {import('@bottlify/cellar').MemoryHandle} [run]
+ * @param {Map<number, any>} [directory]
  */
-export function createProcessTable(ids = { process: FIRST_ID }){
+export function createProcessTable(ids = { process: FIRST_ID }, run, directory){
+    const rows = directory instanceof ProcessDirectory ? directory.rows : processRows(run);
     /** @type {ProcessRecord[]} */
     const records = [];
     return {
@@ -104,6 +110,8 @@ export function createProcessTable(ids = { process: FIRST_ID }){
                 handle: 0,
                 threadHandle: 0,
             };
+            bindProcess(rows, record);
+            directory?.set(id, record);
             records.push(record);
             return record;
         },
@@ -137,8 +145,36 @@ export function createProcessTable(ids = { process: FIRST_ID }){
          */
         finished: record=>record.exitCode !== STILL_ACTIVE,
 
+        /** @param {number} id */
+        find(id){
+            for (const record of records)
+            {
+                if (record.id === id)
+                {
+                    return record;
+                }
+            }
+            return null;
+        },
+
+        dispose(){
+            // The directory, when present, stays live through parent exit.
+            if (!directory)
+            {
+                for (const record of records)
+                {
+                    releaseProcess(record);
+                }
+                rows.dispose();
+            }
+            records.length = 0;
+        },
+
+        count: ()=>records.length,
+
         /** @returns {ProcessRecord[]} */
         all: ()=>[...records],
+        walk: ()=>records.values(),
 
         diagnostics(){
             return {
@@ -149,5 +185,86 @@ export function createProcessTable(ids = { process: FIRST_ID }){
                     ?.imagePath ?? null,
             };
         },
+    };
+}
+
+/**
+ * A process observed across the link. Getters are shared by all records
+ * and keep only the link's status reader until the exit code is known.
+ */
+class ObservedProcess {
+    /** @param {number} id @param {any} found @param {any} exited
+     * @param {(id: number) => number | null} read */
+    constructor(id, found, exited, read){
+        this.kind = 'process';
+        this.id = id;
+        this.threadId = found.threadId;
+        this.imagePath = found.imagePath;
+        this.commandLine = '';
+        this.suspended = false;
+        this.started = true;
+        this.exited = exited;
+        this.#code = found.exitCode;
+        this.#read = this.#code === null ? read : null;
+    }
+
+    /** @type {number | null} */
+    #code;
+    /** @type {((id: number) => number | null) | null} */
+    #read;
+
+    get completed(){
+        if (this.#read)
+        {
+            this.#code = this.#read(this.id);
+            if (this.#code !== null)
+            {
+                this.#read = null;
+            }
+        }
+        return this.#code !== null;
+    }
+
+    get exitCode(){
+        return this.completed ? this.#code : STILL_ACTIVE;
+    }
+}
+
+/**
+ * Handles and callers own the records. The index supplies identity across
+ * repeated opens, including a lookup before the first handle is created.
+ *
+ * @param {any} remote
+ * @param {any} sync
+ */
+export function observedProcesses(remote, sync){
+    /** @type {Map<number, WeakRef<ObservedProcess>>} */
+    const known = new Map();
+    const collected = new FinalizationRegistry((/** @type {number} */ id)=>{
+        // A caller can reopen before collection of the previous record
+        // is announced. That announcement must not forget a live one.
+        if (!known.get(id)?.deref())
+        {
+            known.delete(id);
+        }
+    });
+    return (/** @type {number} */ id)=>{
+        const current = known.get(id)?.deref();
+        if (current)
+        {
+            return current;
+        }
+        const found = remote.process(id);
+        if (!found)
+        {
+            return null;
+        }
+        const exited = sync.createEvent({ runOwned: true, manualReset: true,
+            signalled: found.exitCode !== null, name: `process ${id}` });
+        exited.remote = found.id;
+        const record = new ObservedProcess(id, found, exited, remote.exitCode);
+        known.set(id, new WeakRef(record));
+        collected.register(record, id);
+        return record;
     };
 }

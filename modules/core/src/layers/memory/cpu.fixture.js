@@ -18,14 +18,16 @@ export const cpuForMemory = raw=>({
     giveGuest: ()=>{},
     pageAccess: ()=>false,
     back: ()=>true,
+    // The fixture's physical bytes stay at the same address for its lifetime.
+    pin: ()=>true,
     hint: ()=>true,
     mapFile: ()=>false,
+    shareFrames: ()=>null,
+    takeFrames: ()=>null,
     own: ()=>{},
     unback: ()=>{},
     ramHeld: ()=>Infinity,
-    growing: ()=>false,
     backsByFrame: ()=>false,
-    engineRange: ()=>({ from: 0, to: 0 }),
     ramView: ()=>null,
     watchWrites: ()=>null,
     /** A dword of the guest's bytes, little-endian, as the cpu reads one. @param {number} at */
@@ -33,5 +35,7 @@ export const cpuForMemory = raw=>({
         const bytes = raw.readPhysical(at, 4);
         return (bytes[0] | bytes[1] << 8 | bytes[2] << 16 | bytes[3] << 24) >>> 0;
     },
+    /** @param {number} at @param {number} length */
+    snapshotPhysical: (at, length)=>raw.readPhysical(at, length).slice(),
     ...raw,
 });

@@ -173,18 +173,22 @@ function fixture({ pointerSize = 4, memory = guestMemory(), callGuest, createIns
     /** @type {number[]} */
     const signalled = [];
     let nextAddress = 0x50000;
+    /** @type {number[]} */
+    const freed = [];
     const mta = { users: 0, enter(){
         mta.users++;
     }, leave(){
         mta.users--;
     } };
+    const guest = withPointers(memory, pointerSize).guest;
     const dsound = createDirectSound({
-        guest: withPointers(memory, pointerSize).guest,
+        guest,
         allocate: (/** @type {number} */ bytes)=>{
             const address = nextAddress;
             nextAddress += (bytes + 0xfff) & ~0xfff;
             return address;
         },
+        free: at=>{ freed.push(at); },
         now: time.now,
         publishInterface: (object, id)=>bridge.publishInterface(object, id),
         signal: event=>signalled.push(event),
@@ -193,7 +197,7 @@ function fixture({ pointerSize = 4, memory = guestMemory(), callGuest, createIns
         callGuest,
         createInstance,
     });
-    return { memory, bridge, time, dsound, signalled, mta };
+    return { memory, bridge, time, dsound, signalled, mta, freed, guest };
 }
 
 /** DirectSoundCreate, giving back the interface pointer. */
@@ -860,6 +864,43 @@ test('GetFormat hands back the structure the program gave', ()=>{
     assert.equal(f.memory.u32(written), WAVEFORMATEX.SIZE);
 });
 
+test('an extended sound format survives caller reuse and duplication without a snapshot', ()=>{
+    const f = createRoot();
+    const from = 0x2000;
+    const desc = describeBuffer(f.memory, { format: from });
+    f.memory.setU16(from, 0xfffe);
+    f.memory.setU16(from + WAVEFORMATEX.cbSize, 22);
+    f.memory.setU16(from + 18, 16);
+    f.memory.setU32(from + 20, 3);
+    f.memory.setU32(from + 24, 1);
+    f.memory.setU32(from + WAVEFORMATEX.nAvgBytesPerSec, 100000);
+    const expected = f.memory.bytes.slice(from, from + 40);
+    f.guest.snapshot = ()=>assert.fail('staged a format in the host');
+    const slot = 0x1800;
+    assert.equal(f.bridge.call(f.root, 'CreateSoundBuffer', [desc, slot, 0]), DS_OK);
+    f.memory.bytes.fill(0xcc, from, from + 40);
+    assert.equal(f.bridge.call(f.root, 'DuplicateSoundBuffer', [f.memory.u32(slot), slot, 0]),
+        DS_OK);
+    const duplicate = f.memory.u32(slot);
+    assert.equal(f.bridge.call(duplicate, 'GetFormat', [from, 39, 0]), DSERR_INVALIDPARAM);
+    assert.equal(f.bridge.call(duplicate, 'GetFormat', [from, 40, slot]), DS_OK);
+    assert.equal(f.memory.u32(slot), 40);
+    assert.deepEqual(f.memory.bytes.subarray(from, from + 40), expected);
+});
+
+test('a PCM format can end exactly at the end of guest memory', ()=>{
+    const f = createRoot();
+    const format = f.memory.bytes.length - (WAVEFORMATEX.SIZE - 2);
+    const buffer = createBuffer(f, { format, channels: 2, rate: 44100, bits: 16 });
+    const out = 0x1b00;
+    f.memory.bytes.fill(0xcc, out, out + WAVEFORMATEX.SIZE);
+    f.memory.setU32(format + WAVEFORMATEX.nSamplesPerSec, 8000);
+    assert.equal(f.bridge.call(buffer, 'GetFormat', [out, WAVEFORMATEX.SIZE, 0]), DS_OK);
+    assert.equal(f.memory.u32(out + WAVEFORMATEX.nSamplesPerSec), 44100);
+    assert.equal(f.memory.bytes[out + WAVEFORMATEX.cbSize], 0);
+    assert.equal(f.memory.bytes[out + WAVEFORMATEX.cbSize + 1], 0);
+});
+
 test('GetFormat with a buffer too small refuses rather than truncating', ()=>{
     const f = createRoot();
     const buffer = createBuffer(f);
@@ -1094,6 +1135,46 @@ test('DuplicateSoundBuffer shares the samples and not the cursor', ()=>{
     const position = 0x1900;
     f.bridge.call(original, 'GetCurrentPosition', [position, 0]);
     assert.equal(f.memory.u32(position), 0, 'playing one does not move the other');
+});
+
+test('DirectSound frees guest samples exactly once, after the last duplicate goes', ()=>{
+    for (const order of [[0, 1, 2], [1, 2, 0], [2, 0, 1]])
+    {
+        const f = createRoot();
+        let pointer = createBuffer(f);
+        const out = 0x1e00;
+        for (let k = 0; k < 2; k++)
+        {
+            assert.equal(f.bridge.call(f.root, 'DuplicateSoundBuffer', [pointer, out, 0]), DS_OK);
+            pointer = f.memory.u32(out);
+        }
+        const all = [...f.dsound.buffers()];
+        const address = all[0].address;
+        for (const index of order)
+        {
+            assert.deepEqual(f.freed, []);
+            assert.equal(all[index].release(), 0);
+            f.dsound.pruneReleased();
+        }
+        f.dsound.pruneReleased();
+        assert.deepEqual(f.freed, [address]);
+    }
+});
+
+test('DirectSound gives an unshared guest allocation back after its last reference', ()=>{
+    const f = createRoot();
+    const pointer = createBuffer(f);
+    const [buffer] = f.dsound.buffers();
+    buffer.addRef();
+    buffer.release();
+    f.dsound.pruneReleased();
+    assert.deepEqual(f.freed, []);
+    buffer.release();
+    f.dsound.pruneReleased();
+    assert.deepEqual(f.freed, [buffer.address]);
+    assert.equal(f.bridge.call(f.root, 'DuplicateSoundBuffer', [pointer, 0x1e00, 0]),
+        DSERR_INVALIDPARAM, 'a released source cannot lend its old address');
+    assert.equal(f.dsound.buffers().length, 0);
 });
 
 test('DuplicateSoundBuffer refuses a pointer it never published', ()=>{
@@ -2256,6 +2337,13 @@ test('ENUMERATE calls the program back once a device, in the form it asked for',
         const guid = args[0] + (id === ENUMERATE_1 ? 0 : 8);
         assert.deepEqual([...p.memory.bytes.subarray(guid, guid + 16)], DEVICE_GUID);
         check(args[0]);
+        // The guest may have changed the description. Restore it in the same allocation.
+        p.memory.bytes.fill(0xcc, args[0], args[0] + (id === ENUMERATE_1 ? 1580 : 40));
+        assert.equal(await p.get(id, DATA, 8), DS_OK);
+        assert.equal(p.guestCalls[1].args[0], args[0]);
+        assert.deepEqual([...p.memory.bytes.subarray(guid, guid + 16)], DEVICE_GUID);
+        assert.equal(p.memory.u32(args[0] + (id === ENUMERATE_1 ? 1576 : 36)), 0);
+        check(args[0]);
     }
     p.memory.setU32(DATA, 0);
     assert.equal(p.get(ENUMERATE_A, DATA, 8) >>> 0, E_PROP_ID_UNSUPPORTED, 'no callback');
@@ -2409,7 +2497,9 @@ test('SetFX makes each effect through COM, gives it the buffer\'s format and run
         f.memory.bytes.fill(0x11, record.address, record.address + 64);
         assert.equal(await f.bridge.call(pointer, 'Play', [0, 0, 0]), DS_OK);
         assert.equal(effect.calls.filter(name=>name === 'Discontinuity').length, 1);
-        assert.deepEqual([...record.effectedWindow(0, 4)], [0xee, 0xee, 0xee, 0xee],
+        const at = record.playbackAddress;
+        assert.notEqual(at, record.address);
+        assert.deepEqual([...f.memory.bytes.subarray(at, at + 4)], [0xee, 0xee, 0xee, 0xee],
             'what is heard is what the effect made');
         assert.equal(f.memory.bytes[record.address], 0x11, 'the program\'s samples as written');
         f.bridge.call(pointer, 'Stop', []);
@@ -2443,7 +2533,8 @@ test('SetFX makes each effect through COM, gives it the buffer\'s format and run
             `the chain before it and the one made let go: ${before} -> ${effect.references}`);
         assert.equal(await f.bridge.call(pointer, 'GetObjectInPath', [all, 0, iid, out]),
             DSERR_OBJECTNOTFOUND);
-        assert.equal(record.effectedWindow(0, 4), null, 'the program\'s samples are heard again');
+        assert.equal(record.playbackAddress, record.address);
+        assert.equal(f.freed.length, 1, 'the failed replacement gives back the workspace');
         assert.deepEqual(asked.slice(-2), [OWN, '{00000000-0000-0000-0000-000000000000}']);
     });
 
@@ -2462,4 +2553,23 @@ test('the structures have their headers\' sizes and offsets at either width', ()
         [0x40, 0x5c, 0x60]);
     assert.deepEqual([DSBPOSITIONNOTIFY.hEventNotify, DSBPOSITIONNOTIFY.SIZE], [4, 8]);
     assert.deepEqual([DSBPOSITIONNOTIFY_64.hEventNotify, DSBPOSITIONNOTIFY_64.SIZE], [8, 16]);
+});
+
+test('level measurement carries a signed 16-bit sample across an odd frame boundary', ()=>{
+    const f = createRoot();
+    const handle = createBuffer(f, { bytes: 8192, channels: 1, bits: 16 });
+    const buffer = f.dsound.buffers().find((/** @type {any} */ b)=>!b.primary);
+    const at = buffer.address;
+    f.memory.setU16(at + 4094, 0x8000);
+    f.memory.setU16(at + 4096, 1234);
+    f.bridge.call(handle, 'Play', [0, 0, DSBPLAY_LOOPING]);
+    const direct = f.dsound.diagnostics().contents[0];
+    f.guest.foldBytes = (address, count, take, seed)=>{
+        const bytes = f.memory.bytes.subarray(address, address + count);
+        return take(take(seed, 0, bytes.subarray(0, 4095)), 4095, bytes.subarray(4095));
+    };
+    const split = f.dsound.diagnostics().contents[0];
+    assert.equal(split.peak, 32768);
+    assert.equal(split.nonzero, 2);
+    assert.deepEqual(split, direct);
 });

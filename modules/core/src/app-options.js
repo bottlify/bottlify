@@ -5,23 +5,15 @@
  */
 
 /**
- * What `createApp` is given (`AppOptions`) and the shapes it names: the types
- * alone, apart from `app.js` so that a module of the process (`process/`)
- * can name them without importing the process itself.
+ * A wait on the run's turn bell. When racing another event, the caller
+ * supplies a watch to receive the cancellation of just this wait.
+ * @typedef {(ms: number, watch?: { clear?: () => void }) => Promise<unknown>} Nap
  */
 
 /**
- * A gone process's memory, for the next process of the run to take
- * (`CorkHostConfig.reused`): below `guestEnd` its guest may have written, its
- * heap from `heapFrom` and its threads' stacks in [`stacks.from`, `stacks.to`);
- * the first `executors` executors' pages may hold its engine's state, laid out
- * as `engine` says. The process taking it zeroes at its start only what it
- * finds in place before anything hands it out (`reusedRanges`); the heap's
- * and the stacks' share as each block and stack is handed out.
- *
- * @typedef {{ memory: WebAssembly.Memory, guestEnd: number, executors?: number,
- *     heapFrom?: number, stacks?: { from: number, to: number },
- *     engine?: { layout: string, ranges: [number, number][] } }} SpareMemory
+ * What `createApp` is given (`AppOptions`) and the shapes it names: the types
+ * alone, apart from `app.js` so that a module of the process (`process/`)
+ * can name them without importing the process itself.
  */
 
 /**
@@ -40,7 +32,9 @@
 
 /**
  * @typedef {Object} AppOptions
- * @property {Uint8Array} executable      The program to run.
+ * @property {Uint8Array | (import('./layers/loader/internal/pe.js').FileBytes
+ *     & { place?: import('./system/laid-image.js').BodiesPlace })} executable
+ *           The program to run. A worker can read an image from the run by offset.
  * @property {Object} [cork]              The translator.
  * @property {string} [cork.moduleUrl]    Its entry module; the package beside core by default.
  * @property {import('./layers/cpu/engine.js').EngineConfig} [cork.config]  Its settings;
@@ -54,19 +48,22 @@
  *     (`translatorsInRun`). A process whose workers sat idle 5 s gives back its first.
  * @property {Object} [media]             Video decoding, when this build has it.
  * @property {ArrayBuffer} [media.wasmBytes]
- *           The decoder binary. Absent, the media layer comes up and reports
- *           that nothing can be played, which is what a build without it is.
+ *           The decoder binary, if already available. Takes precedence over wasmUrl.
+ * @property {string} [media.wasmUrl]
+ *           An absolute URL for the optional decoder. A worker only loads it
+ *           on its first prepare or open. Without either source the layer
+ *           reports that nothing can be played.
  * @property {any} [media.instance]
  *           The decoder one machine already made, so the machine that replaces
  *           it attaches to the same compiled module and linear memory rather
  *           than instantiate the binary again. Set by `createApp` on a rebuilt
  *           machine and not something a caller supplies.
- * @property {number} [memorySize]   Guest RAM in bytes; a power of two.
+ * @property {number} [memorySize]   Guest RAM in bytes. Cellar backs it in whole frames.
  * @property {number} [machineMemory]
  *           The machine's memory in bytes: what lies in the guest's memory, every
  *           process of the run together, as Windows' processes share its RAM - the
- *           guests' memories and the run's cache's segments. A process's memory is
- *           made and grown only within it; a grow past it has the run's cache let
+ *           guests' memories and the run's cache's segments. A process's frames are
+ *           given only within it; a frame past it has the run's cache let
  *           cold bodies go first, and where that makes no room is the guest's
  *           allocation refused, said as a loss; a process asked for while it is
  *           full waits for others to end. It is the limit of the machine's account
@@ -84,25 +81,22 @@
  *           carried to every process: set by the run.
  * @property {import('@bottlify/cellar').MemoryHandle} [run]
  *           The run's memory as this thread opened it (Cellar's `createMemory`,
- *           `openMemory`): its accounts, its cache, its links, and in a space a 32-bit
- *           process's frames and tables: set by the run.
+ *           `openMemory`): its accounts, its cache, its links, and every process's
+ *           frames and tables: set by the run.
  * @property {(run: import('@bottlify/cellar').MemoryHandle, turn: () => Promise<void>,
- *     nap: (ms: number) => Promise<unknown>) => Partial<AppOptions> | void} [onRunMemory]
+ *     nap: Nap) => Partial<AppOptions> | void} [onRunMemory]
  *           Told the run's memory once it is made, and this thread's turn of its event
  *           loop and nap over it, before anything is built: what a starter places there (the
  *           page's link) and makes over them (the pacing), answered as options.
  * @property {() => Promise<void>} [turn]
  *           A turn of this thread's event loop, a wait on a doorbell of the run's
  *           memory (its `turn`): set by the run.
- * @property {(ms: number) => Promise<unknown>} [nap]
+ * @property {Nap} [nap]
  *           A sleep of this thread to a deadline, `ms` at most: an async wait on the same
  *           doorbell, whose timeout is neither a clamped timer nor a message: set by the run.
  * @property {number} [memoryHolder]
  *           The holder of both accounts a process in a worker of its own holds
  *           what it takes on, claimed by its parent: set by the run.
- * @property {{ left: number }} [memoryCredit]
- *           What the run took of the machine's memory for this process's start,
- *           which its memory and grows draw on first: set by the run.
  * @property {number} [heapSize]     Bytes the guest's heap may allocate out of.
  *           Defaults to everything above the libraries up to the end of RAM.
  * @property {boolean} [traceStrings]  Keep the text an argument pointed at, for a trace.
@@ -252,11 +246,10 @@
  * @property {number} [quantum]  Guest instructions per scheduler turn. Lowering
  *           it is what makes `sample` a profile rather than a rumour.
  * @property {{ cores?: number, eager?: boolean, placement?: 'spread' | 'concentrate',
- *           gcNudge?: boolean | { everyMs?: number, bytes?: number }, grow?: boolean,
+ *           gcNudge?: boolean | { everyMs?: number, bytes?: number },
  *           executorTranslators?: { add: (index: number, reach: any) => void,
  *               remove: (index: number) => void },
- *               guestCharge?: 'length' | 'given', executorWorker?: string | URL,
- *           space?: boolean }} [cpu]
+ *               executorWorker?: string | URL }} [cpu]
  *           The machine's processor. `cores`: how many
  *           processors the program is told it has -- by every road Windows has to say
  *           it -- and the executors that run its threads at once, each a worker past
@@ -279,20 +272,15 @@
  *           past 256 MB, unless named) so that JavaScriptCore collects its young
  *           garbage before it piles up; on by default where JavaScriptCore runs and
  *           nowhere else, `false` for none.
- *           `grow`: `false` gives a process not in a space its whole `memorySize` from the
- *           start instead of a memory that grows as the program is given more.
  *           `executorTranslators`: the run's own, set for each process on the thread
  *           the run's translation pool is on: its other executors are lent workers
  *           of the pool, as its own is, instead of each opening a translator.
  *           `executorWorker`: the script an executor's worker runs, for a host that
  *           serves the engine's files elsewhere; the file beside the engine by default.
- *           `space`: a process's memory is the run's, its frames given as the program is
- *           given memory (`roadmap/mmu.md`, step 7.5): a 32-bit process's 2 GiB space, a
- *           64-bit one's 16 GiB (`LONG_SPACE`), its reservations past 4 GiB each 64 KiB
- *           its own frame, an image without relocations at its own base past 4 GiB.
- *           On by default where the run's memory holds the guests (a bottle of 16 GiB at
- *           most, past 4 GiB a memory64): for a 64-bit process, and for a 32-bit one that is
- *           not large-address-aware, its RAM 2 GiB at most.
+ *           Every process is a space of the run's memory (`roadmap/mmu.md`), its frames
+ *           given as the program is given memory: a 32-bit process's 2 GiB space (4 GiB
+ *           large-address-aware), a 64-bit one's 16 GiB (`LONG_SPACE`); `space`, `grow` and
+ *           `guestCharge`, which chose a memory of a process's own, are refused.
  * @property {(eip: number, instructions: number) => void} [sample]
  *           Called with the guest's instruction pointer at every turn boundary.
  *           This is the only view of what a program is doing between host calls,
@@ -337,6 +325,7 @@
  * @property {(name: string, payload: any) => void} [relay]
  *           Told every event this process emits, for a process in a worker of its own
  *           to tell the bus of the run that started it.
+ * @property {number | null} [msiAt]  Custom action link for this child only.
  * @property {import('./layers/win32/kernel32/startup-info.js').StartupRecord | null} [startup]
  *           The STARTUPINFO a child's parent handed CreateProcess, which its
  *           GetStartupInfo answers.
@@ -366,15 +355,6 @@
  * @property {Record<string, string>} [environment]
  *           The variables a process starts with: a child's are the block its
  *           parent handed CreateProcess, or the parent's own as they were then.
- * @property {SpareMemory | null} [reusedMemory]
- *           The memory of a process of the run that has gone, for this one to
- *           take: set by the run, not something a caller supplies.
- * @property {SpareMemory[]} [spareMemories]
- *           The run's memories of gone processes, where this run is a process the
- *           run put in a worker of its own: each process built here takes one,
- *           each gone puts its own back, and they are kept past `dispose` for the
- *           worker to hand back to the run's thread. Set by the run, not something
- *           a caller supplies.
  * @property {boolean} [exitNotice]
  *           Whether a run the program ended with exit code 0 says so to the
  *           player: a `message-box` of the engine's own (`exit: { code }`,
@@ -562,6 +542,7 @@
  * what the run hands a process it starts beside the first.
  *
  * @typedef {AppOptions & {
+ *     buildingProcess?: { active: boolean },
  *     events?: any,
  *     seed?: { path: string, bytes?: Uint8Array, delete?: boolean }[],
  *     spawned?: (request: any) => void,

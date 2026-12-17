@@ -33,7 +33,7 @@ import { createScratches } from './scratch.js';
  * @typedef {Object} CacheSpace
  * @property {(key: string) => 'hot' | 'cold' | null} look  where the body is, unread
  * @property {<T>(key: string, read: (body: Uint8Array) => T, options?: { wait?: boolean })
- *     => T | undefined} with  the body read in place inside `read`, never kept past it;
+ *     => T | undefined} with  the body on loan until `read` returns or its promise settles;
  *     undefined on a miss
  * @property {(key: string, timeoutMs: number) => boolean} [waitFor]  blocks until the key has a
  *     body some thread commits (Cellar's `reader.waitFor`): false where the time ran out. On a
@@ -172,6 +172,24 @@ export function cacheSpace(reader, name, { onlyCopy = false, disk = 'never', idl
 }
 
 /**
+ * A reader of bodies already in the run's memory. Its parent handles a
+ * request for a cold body, never this reader.
+ * @param {Joined} joined
+ */
+export function joinedReader(joined){
+    return createReader({
+        shared: joined.shared,
+        keeper: {
+            ownThread: false,
+            reserve: ()=>false,
+            raise: ()=>false,
+            raiseLater: ()=>{},
+            drop: ()=>{},
+        },
+    });
+}
+
+/**
  * The names `name/...` of the run's cache, read from a thread that only reads
  * them (an executor's): a reader over what `join` handed it, which asks the
  * keeper nothing. A cold body or a name past what it was told is a miss, and
@@ -182,16 +200,7 @@ export function cacheSpace(reader, name, { onlyCopy = false, disk = 'never', idl
  * @returns {{ space: CacheSpace }}
  */
 export function joinedSpace(joined, name){
-    const reader = createReader({
-        shared: joined.shared,
-        keeper: {
-            ownThread: false,
-            reserve: ()=>false,
-            raise: ()=>false,
-            raiseLater: ()=>{},
-            drop: ()=>{},
-        },
-    });
+    const reader = joinedReader(joined);
     const space = cacheSpace(reader, name);
     return {
         space: { ...space, put: ()=>false, fill: ()=>false, drop: ()=>{}, dropPrefix: ()=>{},
@@ -398,6 +407,8 @@ export function ownedSpace(reader, { prefix, release }){
         ask: async()=>!closed,
         /** @param {string} key @param {Uint8Array} bytes */
         put: (key, bytes)=>!closed && space.put(key, bytes),
+        /** @type {CacheSpace['fill']} */
+        fill: (key, length, write)=>!closed && space.fill(key, length, write),
         /** @type {(key: string, length: number) => void} */
         forgo: ()=>{},
         /** @returns {Promise<{ bodies: number, bytes: number, waiting: number } | null>} */
@@ -497,6 +508,10 @@ function holdingOf(holds){
     return { holds: holds.size, bytes };
 }
 
+// Standalone modules may share one reader. A leading zero separates their
+// names from the keeper's positive, unpadded owner numbers on that reader.
+let standaloneOwners = 0;
+
 /** The cache layer's module for one graph; see `defaultModules`. */
 export function createCacheModule(){
     /** @type {Reader | null} */
@@ -529,7 +544,7 @@ export function createCacheModule(){
          *     that writes the cache calls the keeper through (`channelSpace`);
          *     `own`: names an owner on this thread holds alone (`owner`, and the
          *     process's scratches), numbered by the keeper. A reader with no `own`
-         *     (a test's cache) numbers its owners itself, their names left to the cache;
+         *     (a test's cache) uses local owner numbers and releases by prefix;
          *     `room`: room made in the run's account for `bytes` more, its cold
          *     bodies let go for it (`RunCache.room`, or its keeper's across a link);
          *     `pageFile`: where a space's cold frames go and come back from, the run's
@@ -563,23 +578,34 @@ export function createCacheModule(){
             }
             reader = given;
             made = true;
-            let owners = 0;
             /** @type {Own} */
-            const own = config?.own ?? (name=>({ prefix: `${name}/${++owners}/`, release: ()=>null }));
+            const own = config?.own ?? (name=>{
+                const prefix = `${name}/0${++standaloneOwners}/`;
+                return { prefix, release: ()=>given.dropPrefix(prefix) };
+            });
             /** @param {string} name */
             const owner = name=>{
                 const owned = own(name);
                 return owned ? ownedSpace(given, owned) : null;
             };
             scratchOwner = owner('scratch');
-            const rooms = createScratches(scratchOwner?.space.hold ?? null);
+            const hold = scratchOwner?.space.hold;
+            const rooms = createScratches(hold ?? null);
             scratches = rooms;
             const join = config?.join ?? null;
             const serve = config?.serve ?? null;
             return {
                 /** @param {string} name @param {{ onlyCopy?: boolean,
                  *     disk?: 'kept' | 'run' | 'never', idle?: 'go' | 'stay' }} [options] */
-                space: (name, options)=>cacheSpace(given, name, options),
+                space(name, options){
+                    // Published bodies are shared. A mutable hold belongs to
+                    // this process, even when two processes on one reader
+                    // choose the same key. Scratch keys end in a number.
+                    const space = cacheSpace(given, name, options);
+                    space.hold = (key, length)=>
+                        hold?.(`${name.length}/${name}/${key}/held`, length) ?? null;
+                    return space;
+                },
                 join: ()=>join?.() ?? null,
                 serve: name=>serve?.(name) ?? null,
                 owner,

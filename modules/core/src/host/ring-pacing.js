@@ -29,7 +29,8 @@ const IDLE_SLEEP_MS = 50;
  * nothing to run and nothing outstanding sleeps on the doorbell.
  *
  * @param {Object} deps
- * @param {Pick<import('@bottlify/cellar').Link, 'pump' | 'idle' | 'idleAsync'>} deps.inbound
+ * @param {Pick<import('@bottlify/cellar').Link,
+ *     'pump' | 'idle' | 'idleAsync' | 'bell' | 'closed'>} deps.inbound
  *     the engine's side of the link: its waits pump it first and wait from the bell's count
  *     taken before that pump (`idle`), so nothing written meanwhile is slept through
  * @param {() => Promise<void>} deps.macrotask
@@ -46,18 +47,17 @@ const IDLE_SLEEP_MS = 50;
  * @returns {import('../app.js').RunPacing & { counts: () => Record<string, number> }}
  */
 export function ringPacing({ inbound, macrotask, now, intervalMs,
-    sleep = (link, timeoutMs)=>link.idle(timeoutMs), posted = null })
+    sleep, posted = null })
 {
     const counts = { drained: 0, yields: 0, slept: 0, sleptMs: 0, woken: 0, heard: 0 };
     const postedWords = posted ? new Int32Array(posted.buffer) : null;
-    let postedSeen = postedWords ? Atomics.load(postedWords, /** @type {any} */ (posted).index) : 0;
+    const postedCount = ()=>postedWords && posted ? Atomics.load(postedWords, posted.index) : 0;
+    let postedSeen = postedCount();
+    // A wait may notice a post, but only a yield consumes it.
+    const waitingPost = posted ? ()=>postedCount() !== postedSeen : undefined;
     /** Whether something was posted to this thread since the last look. */
     const signalled = ()=>{
-        if (!postedWords || !posted)
-        {
-            return false;
-        }
-        const count = Atomics.load(postedWords, posted.index);
+        const count = postedCount();
         if (count === postedSeen)
         {
             return false;
@@ -93,13 +93,19 @@ export function ringPacing({ inbound, macrotask, now, intervalMs,
             return yieldNow(pending);
         },
         wait({ sleep: idle, deadlineMs, wakes }){
-            // A message written after this drain is not slept through: each wait
-            // below pumps again from the bell's count taken before (`idle`).
+            // A short deadline may skip idle entirely. Sample before the first
+            // pump so a ring during that pump still wakes the final spin.
+            if (inbound.closed())
+            {
+                counts.yields++;
+                return macrotask();
+            }
+            const seen = idle && !wakes.length && machines <= 1 ? inbound.bell.seen() : null;
             if (drain() > 0)
             {
                 return Promise.resolve();
             }
-            if (!idle || signalled())
+            if (!idle || signalled() || inbound.closed())
             {
                 counts.yields++;
                 return macrotask();
@@ -107,21 +113,19 @@ export function ringPacing({ inbound, macrotask, now, intervalMs,
             // With another machine on the thread, or an answer due on the
             // event loop, the wait is the event loop's: blocking would stop
             // the other machine, or the answer, with it.
-            if (wakes.length > 0 || machines > 1)
+            if (seen === null || wakes.length > 0 || machines > 1)
             {
                 // An answer is due on the event loop: wait there, for it, the
                 // deadline or the doorbell.
-                /** @type {Promise<unknown>[]} */
-                const waits = [...wakes];
                 // The deadline is the doorbell wait's own timeout, not a timer
                 // beside it: a setTimeout nested in the loop's turns is clamped
                 // to 4 ms and more, and a guest timer due in one woke two to
                 // five late a third of the time, and one tick in sixty past its
                 // whole period - a game's sound thread, refilled once a tick,
                 // starved by as much.
-                waits.push(inbound.idleAsync(Math.min(deadlineMs ?? IDLE_SLEEP_MS, IDLE_SLEEP_MS)));
+                const limitMs = Math.min(deadlineMs ?? IDLE_SLEEP_MS, IDLE_SLEEP_MS);
                 counts.yields++;
-                return Promise.race(waits).then(()=>{});
+                return inbound.idleAsync(limitMs, waitingPost, wakes).then(()=>{});
             }
             const limit = Math.max(0, Math.min(deadlineMs ?? IDLE_SLEEP_MS, IDLE_SLEEP_MS));
             const started = now();
@@ -137,7 +141,8 @@ export function ringPacing({ inbound, macrotask, now, intervalMs,
             if (limit > grain)
             {
                 const asked = limit - grain;
-                woken = sleep(inbound, asked) !== 'timed-out';
+                const result = sleep ? sleep(inbound, asked) : inbound.idle(asked, waitingPost);
+                woken = result !== 'timed-out';
                 if (!woken)
                 {
                     const late = Math.max(0, now() - started - asked);
@@ -146,7 +151,11 @@ export function ringPacing({ inbound, macrotask, now, intervalMs,
             }
             while (!woken && now() < end)
             {
-                woken = drain() > 0;
+                if (inbound.bell.seen() !== seen)
+                {
+                    drain();
+                    woken = true;
+                }
             }
             if (woken)
             {

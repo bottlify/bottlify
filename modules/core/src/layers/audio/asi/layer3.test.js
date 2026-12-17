@@ -158,3 +158,30 @@ test('a granule whose scalefactors take more bits than it has is a broken frame:
     assert.equal(decodeLayer3Frame(new Uint8Array(LAYER3_STATE_BYTES), broken, pcm), false);
     assert.ok(pcm.every(sample=>sample === 0));
 });
+
+test('the bit reader lets go of the last frame and its run on success and refusal', async()=>{
+    const { setFlagsFromString } = await import('node:v8');
+    const { runInNewContext } = await import('node:vm');
+    setFlagsFromString('--expose-gc');
+    const gc = runInNewContext('gc');
+    /** @param {boolean} short */
+    const decode = short=>{
+        const state = new Uint8Array(new SharedArrayBuffer(LAYER3_STATE_BYTES));
+        const { frame } = makeFrame(frameConfigurations()[0], 19);
+        const input = new Uint8Array(new SharedArrayBuffer(short ? 4 : frame.length));
+        input.set(frame.subarray(0, input.length));
+        assert.equal(decodeLayer3Frame(state, input, new Int16Array(2304)), !short);
+        return { state: new WeakRef(state.buffer), file: new WeakRef(input.buffer) };
+    };
+    for (const short of [false, true])
+    {
+        const { state, file } = decode(short);
+        for (let turn = 0; turn < 3; turn++)
+        {
+            await new Promise(done=>setImmediate(done));
+            gc();
+        }
+        assert.equal(state.deref(), undefined, 'the run is no longer reachable');
+        assert.equal(file.deref(), undefined, 'the source file is no longer reachable');
+    }
+});

@@ -6,7 +6,7 @@
 
 import { bindDelayImports } from './internal/delayload.js';
 import { bindImports, buildImage, mapImage } from './internal/image.js';
-import { synthesiseModule } from './internal/synth.js';
+import { describeModule, synthesiseModule } from './internal/synth.js';
 import { jumpBytes, parseHexBytes, planHook, planSiteHook } from './internal/hooks.js';
 import { foldName } from '../../system/text.js';
 
@@ -140,9 +140,9 @@ function bindSiteHook(entry, image, memory, register, resolveHandler, allocate, 
 /**
  * loader — turning an executable file into something the guest can run.
  *
- * Parsing and layout happen in a host buffer (internal/image.js); this module
- * is what commits the result to guest memory and records the region it now
- * occupies, so the address space map knows about the image like anything else.
+ * The file provides the headers and section data. The loader places and
+ * binds the image directly in its guest region, then returns the parsed
+ * metadata so the process can release the file.
  *
  * Import resolution is a parameter rather than a dependency: what an import
  * binds to belongs to whoever assembles the process, and wiring it as a `requires`
@@ -151,6 +151,27 @@ function bindSiteHook(entry, image, memory, register, resolveHandler, allocate, 
 
 /** What this layer publishes as numbers (`log.metrics`): the PE images it has loaded. */
 export const LOADER_COUNTERS = ['images'];
+
+// An immediately placed module needs no per-module placement closures.
+const ready = { placed: ()=>true, place: ()=>{} };
+
+/**
+ * Drop the builder before invoking it. Besides making nested calls no-ops,
+ * this releases its export descriptions and headers when the call returns.
+ *
+ * @template T
+ * @param {(() => T) | null} build @param {T} done
+ */
+function deferredPlacement(build, done){
+    return {
+        placed: ()=>build === null,
+        place: ()=>{
+            const run = build;
+            build = null;
+            return run ? run() : done;
+        },
+    };
+}
 
 /** The loader layer's module for one graph; see `defaultModules`. */
 export function createLoaderModule(){
@@ -236,7 +257,7 @@ export function createLoaderModule(){
                 /**
                  * Maps an executable and binds its imports.
                  *
-                 * @param {Uint8Array} file
+                 * @param {Uint8Array | import('./internal/pe.js').FileBytes} file
                  * @param {Object} options
                  * @param {ImportResolver} options.resolveImport
                  * @param {number} [options.base]
@@ -249,6 +270,7 @@ export function createLoaderModule(){
                  *     Where its file lies in the run's cache: its frames read from there as
                  *     they are touched, where the memory can.
                  * @returns {{ base: number, entryPoint: number, unresolved: string[],
+                 *     headers: import('./internal/pe.js').PeImage,
                  *     unbound: { rva: number, value: number }[] }}
                  *     `unbound`: each import's IAT slot as the file left it, for the
                  *     caller that wants them once; the loader keeps no copy
@@ -272,7 +294,7 @@ export function createLoaderModule(){
                         unresolved: image.unresolved,
                     };
                     took(record);
-                    return { ...record, unbound: image.unbound };
+                    return { ...record, unbound: image.unbound, headers: image.image };
                 },
 
                 /**
@@ -310,10 +332,11 @@ export function createLoaderModule(){
                  * @param {ImportResolver} resolveImport
                  * @param {ImportResolver}
                  *     [missing]  Where a call to an import nothing claims should land.
+                 * @param {import('./internal/pe.js').ImportedDll[]} [imports]
                  * @returns {string[]} what nothing claimed
                  */
-                bind(mapped, resolveImport, missing){
-                    const unresolved = bindImports(mapped.image, resolveImport, missing);
+                bind(mapped, resolveImport, missing, imports){
+                    const unresolved = bindImports(mapped.image, resolveImport, missing, imports);
                     mapped.record.unresolved = unresolved;
                     return unresolved;
                 },
@@ -362,7 +385,7 @@ export function createLoaderModule(){
                  * @param {Uint8Array} [options.headers]  The real library's own headers
                  *        (`installedHeaders`), laid over the synthesised ones.
                  * @param {boolean} [options.later]  Its span held and its bytes
-                 *        written only at `place()`: the same bytes, made again.
+                 *        written only at `place()`.
                  * @returns {{ base: number, size: number, entryPoint: number,
                  *   addressOf: (name: string) => number | null,
                  *   ordinalOf: (name: string) => number | null,
@@ -374,8 +397,10 @@ export function createLoaderModule(){
                     const { name, base, exports, entryPoint, long, headers } = options;
                     const later = options.later ?? false;
                     const region = options.region ?? name;
+                    const spec = { name, base, exports, entryPoint, long };
+                    const plan = later ? describeModule(spec) : null;
                     const built = ()=>{
-                        const module = synthesiseModule({ name, base, exports, entryPoint, long });
+                        const module = plan ? plan.build() : synthesiseModule(spec);
                         // The real library's own headers, where its file is
                         // installed (`installedHeaders`): within the headers' page.
                         if (headers)
@@ -386,18 +411,21 @@ export function createLoaderModule(){
                     };
                     /** @param {ReturnType<typeof synthesiseModule>} module */
                     const write = module=>writeModule(module, base, region);
-                    const module = built();
-                    // Placed later (`later`): its span held now, so nothing else
-                    // is given those addresses, its bytes not kept - they are
-                    // made again from the same exports when it is placed.
                     const pending = later ? `${region} (not placed)` : null;
-                    if (pending)
+                    let module;
+                    if (pending && plan)
                     {
+                        module = plan;
+                        if (headers && headers.length > module.size)
+                        {
+                            throw new RangeError('headers exceed the module size');
+                        }
                         memory.register({ name: pending, base, size: module.size,
                             kind: memory.RegionKind.RESERVED, access: memory.Access.NONE });
                     }
                     else
                     {
+                        module = built();
                         write(module);
                     }
 
@@ -405,7 +433,10 @@ export function createLoaderModule(){
                         ? 0 : base + module.entryPointRva;
                     const record = { base, entryPoint: entryAddress, unresolved: [], name };
                     took(record);
-                    let placed = !later;
+                    const placement = pending ? deferredPlacement(()=>{
+                        memory.unregister(pending);
+                        write(built());
+                    }, undefined) : ready;
                     return {
                         base,
                         size: module.size,
@@ -414,18 +445,8 @@ export function createLoaderModule(){
                         ordinalOf: module.ordinalOf,
                         addressOfOrdinal: module.addressOfOrdinal,
                         entries: module.entries,
-                        /** Whether its bytes are in guest memory. */
-                        placed: ()=>placed,
-                        /** Writes its bytes where its span was held; nothing once it has. */
-                        place: ()=>{
-                            if (placed)
-                            {
-                                return;
-                            }
-                            placed = true;
-                            memory.unregister(/** @type {string} */ (pending));
-                            write(built());
-                        },
+                        placed: placement.placed,
+                        place: placement.place,
                     };
                 },
 
@@ -449,32 +470,23 @@ export function createLoaderModule(){
                     memory.register({ name: pending, base, size,
                         kind: memory.RegionKind.RESERVED, access: memory.Access.NONE });
                     took({ base, entryPoint, unresolved: [], name });
-                    let placed = false;
-                    return {
-                        placed: ()=>placed,
-                        place: ()=>{
-                            if (placed)
-                            {
-                                return null;
-                            }
-                            placed = true;
-                            const made = exportsAt();
-                            const module = synthesiseModule({ name, base, exports: made.exports,
-                                entryPoint: made.entryPoint, long });
-                            if (module.size !== size)
-                            {
-                                throw new Error(`loader: ${name} came out ${module.size} bytes,`
-                                    + ` laid out as ${size}`);
-                            }
-                            if (made.headers)
-                            {
-                                module.bytes.set(made.headers, 0);
-                            }
-                            memory.unregister(pending);
-                            writeModule(module, base, region);
-                            return module;
-                        },
-                    };
+                    return deferredPlacement(()=>{
+                        const made = exportsAt();
+                        const module = synthesiseModule({ name, base, exports: made.exports,
+                            entryPoint: made.entryPoint, long });
+                        if (module.size !== size)
+                        {
+                            throw new Error(`loader: ${name} came out ${module.size} bytes,`
+                                + ` laid out as ${size}`);
+                        }
+                        if (made.headers)
+                        {
+                            module.bytes.set(made.headers, 0);
+                        }
+                        memory.unregister(pending);
+                        writeModule(module, base, region);
+                        return module;
+                    }, null);
                 },
 
                 list: ()=>[...loaded],

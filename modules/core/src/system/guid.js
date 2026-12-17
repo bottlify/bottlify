@@ -61,20 +61,11 @@ const BYTE_HEX = Array.from({ length: 256 }, (unused, byte)=>
  * @returns {string} the canonical uppercase form, braces included
  */
 export function formatGuid(bytes){
-    /**
-     * Bytes `from` up to `to`, backwards - a little-endian field - when `to < from`.
-     *
-     * @param {number} from @param {number} to
-     */
-    const digits = (from, to)=>{
-        let text = '';
-        for (let at = from; at !== to; at += from < to ? 1 : -1)
-        {
-            text += BYTE_HEX[bytes[at]];
-        }
-        return text;
-    };
-    return `{${digits(3, -1)}-${digits(5, 3)}-${digits(7, 5)}-${digits(8, 10)}-${digits(10, 16)}}`;
+    const h = BYTE_HEX;
+    return '{' + h[bytes[3]] + h[bytes[2]] + h[bytes[1]] + h[bytes[0]]
+        + '-' + h[bytes[5]] + h[bytes[4]] + '-' + h[bytes[7]] + h[bytes[6]]
+        + '-' + h[bytes[8]] + h[bytes[9]] + '-' + h[bytes[10]] + h[bytes[11]]
+        + h[bytes[12]] + h[bytes[13]] + h[bytes[14]] + h[bytes[15]] + '}';
 }
 
 /**
@@ -124,15 +115,41 @@ export function canonicalGuid(text){
 }
 
 /**
+ * A split field may cross a frame in the middle of a word. Collect only
+ * hex digits in memory order in that case, never the bytes of a second view.
+ * @param {string} text @param {number} offset @param {Uint8Array} part
+ */
+function guidPart(text, offset, part){
+    if (part.length === GUID_SIZE)
+    {
+        return formatGuid(part);
+    }
+    for (let i = 0; i < part.length; i++)
+    {
+        text += BYTE_HEX[part[i]];
+    }
+    if (offset + part.length < GUID_SIZE)
+    {
+        return text;
+    }
+    return '{' + text.slice(6, 8) + text.slice(4, 6) + text.slice(2, 4) + text.slice(0, 2)
+        + '-' + text.slice(10, 12) + text.slice(8, 10) + '-' + text.slice(14, 16)
+        + text.slice(12, 14) + '-' + text.slice(16, 20) + '-' + text.slice(20) + '}';
+}
+
+/**
  * A GUID in guest memory, read where it lies.
  *
- * @param {{ view: (address: number, length: number) => Uint8Array }} port  the guest's
+ * @param {{ view: (address: number, length: number) => Uint8Array,
+ *     foldBytes?: import('./port.js').FoldBytes }} port
  * @param {number} address  A dword as a program passed it (a negative one is the
  *     same address read unsigned) or a whole address past 4 GiB.
  * @returns {string}
  */
 export function readGuid(port, address){
-    return formatGuid(port.view(wholeAddress(address), GUID_SIZE));
+    const at = wholeAddress(address);
+    return port.foldBytes ? port.foldBytes(at, GUID_SIZE, guidPart, '')
+        : formatGuid(port.view(at, GUID_SIZE));
 }
 
 /**

@@ -247,13 +247,12 @@ test('a timed wait on a child running beside its parent runs out while the child
         assert.equal(await app.run({ timeoutMs: 60_000 }), 0x102, 'WAIT_TIMEOUT');
     });
 
-test('a child takes the memory of the child before it, zeroed where that one wrote',
+test('a child is given frames of the run\'s memory the child before it held, zeroed',
     { timeout: 60000 }, async t=>{
-        // A gone process's memory is freed by a garbage collection nothing
-        // prompts; a parent that starts one short-lived child after another
-        // -- a compiler a shader at a time -- held one memory per child until
-        // the page could allocate no more. The second child is handed the
-        // first's, and finds zero where the first left its mark.
+        // A parent that starts one short-lived child after another - a compiler a
+        // shader at a time - makes no memory a child: each is a space of the run's
+        // memory, and the frames a gone one held come back to the run, given again
+        // zeroed. The second child finds zero where the first left its mark.
         /**
          * CreateProcessA on a command line and the wait on what it started.
          * @param {string} command
@@ -300,9 +299,8 @@ test('a child takes the memory of the child before it, zeroed where that one wro
         let whole = 0;
         WebAssembly.Memory = /** @type {any} */ (function(/** @type {any} */ descriptor){
             const memory = new Made(descriptor);
-            // A process's memory: one that may hold the whole RAM. One that holds
-            // it from the start is counted too -- it should be none, every process
-            // holding what it was given and growing as it is given more.
+            // A memory that may hold the whole RAM: the run's alone. One that holds it
+            // from the start is counted too - none, the run's growing as frames are given.
             made += Number(descriptor.maximum ?? descriptor.initial) * 65536 >= memorySize ? 1 : 0;
             whole += memory.buffer.byteLength >= memorySize ? 1 : 0;
             return memory;
@@ -315,9 +313,6 @@ test('a child takes the memory of the child before it, zeroed where that one wro
             executable: parent,
             imagePath: 'C:\\App\\parent.exe',
             memorySize,
-            // Memories of gone processes handed on are the growing memory's: in a space
-            // the run's one memory is every process's (one-machine-buffer.md).
-            cpu: { space: false },
             storage: { load: async()=>({ files: [
                 { path: 'C:\\App\\writer.exe', bytes: writer },
                 { path: 'C:\\App\\reader.exe', bytes: reader },
@@ -331,17 +326,14 @@ test('a child takes the memory of the child before it, zeroed where that one wro
         assert.equal(codes.length, 2, 'both children ran');
         assert.notEqual(codes[0], 0, 'the writer was given a block');
         assert.equal(codes[1], codes[0], 'the reader was given the same block, and found it zero');
-        assert.equal(made, 3, 'the run\'s memory, the parent\'s and one more, not one per child');
+        assert.equal(made, 1, 'the run\'s memory alone, not one a process');
         assert.equal(whole, 0, 'none of them holding the whole RAM from its start');
     });
 
-test('children that ran at once hand their memories to the ones started after them',
+test('children that ran at once, and the ones started after them, make no memory of their own',
     { timeout: 60000 }, async t=>{
         // ngen keeps several workers at once and starts each next one as one
-        // ends: a run that kept only the last gone process's memory let every
-        // other one wait for a collection, and held whatever of them anything
-        // still reached - one memory per worker until the page ran out. Two
-        // children at once, then two more: the second pair runs in the first's.
+        // ends. Two children at once, then two more: each a space of the run's memory.
         const sleeper = buildExe({
             imports: { 'KERNEL32.dll': ['Sleep', 'ExitProcess'] },
             code: ({ iat })=>[0x68, ...u32(200), 0xff, 0x15, ...u32(iat('Sleep')),
@@ -387,9 +379,6 @@ test('children that ran at once hand their memories to the ones started after th
             executable: parent,
             imagePath: 'C:\\App\\parent.exe',
             memorySize,
-            // Memories of gone processes handed on are the growing memory's: in a space
-            // the run's one memory is every process's (one-machine-buffer.md).
-            cpu: { space: false },
             storage: { load: async()=>({ files: [
                 { path: 'C:\\App\\child.exe', bytes: sleeper },
             ] }) },
@@ -399,12 +388,11 @@ test('children that ran at once hand their memories to the ones started after th
         app.on('process-started', ()=>children++);
         assert.equal(await app.run({ timeoutMs: 60_000 }), 0);
         assert.equal(children, 4, 'four children ran');
-        assert.equal(made, 4,
-            'the run\'s memory, the parent\'s, the first pair\'s: not one a child');
+        assert.equal(made, 1, 'the run\'s memory alone, not one a process');
     });
 
 test('a child starts from its image as it was when CreateProcess was called, gone from the disk'
-    + ' after', { timeout: 60000 }, async t=>{
+    + ' after', { timeout: 60000 }, async()=>{
     // A setup that copies itself to a file opened delete-on-close, starts the
     // copy and exits: the file is gone before the child is built, and Windows
     // mapped the image at CreateProcess. Deleting it right after the call is
@@ -438,11 +426,22 @@ test('a child starts from its image as it was when CreateProcess was called, gon
             0xff, 0x15, ...u32(iat('ExitProcess')),
         ],
     });
-    const app = await createApp({
-        executable: parent,
-        imagePath: 'C:\\App\\setup.exe',
-        files: [{ path: 'C:\\App\\copy.tmp', bytes: leaf }],
-    });
-    t.after(()=>app.dispose());
-    assert.equal(await app.run({ timeoutMs: 60_000 }), 7, 'the child ran and its code came back');
+    for (const concurrency of /** @type {const} */ ([1, 2]))
+    {
+        const app = await createApp({
+            executable: parent,
+            concurrency,
+            imagePath: 'C:\\App\\setup.exe',
+            files: [{ path: 'C:\\App\\copy.tmp', bytes: leaf }],
+        });
+        try
+        {
+            assert.equal(await app.run({ timeoutMs: 60_000 }), 7,
+                `the child ran and its code came back (concurrency ${concurrency})`);
+        }
+        finally
+        {
+            await app.dispose();
+        }
+    }
 });

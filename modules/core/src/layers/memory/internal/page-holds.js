@@ -49,17 +49,36 @@ const WALKED_PAGES = 16;
 
 /**
  * @param {Object} options
- * @param {(address: number, length: number) => boolean} options.close  closes whole
- *     pages, those held already as they are: false, none closed, where one cannot be
- * @param {(address: number, length: number) => void} options.open  opens held pages
- * @param {(detail: string) => void} options.lost  a reader that did not finish in time:
- *     the write goes on over bytes it has not read
- * @param {(address: number, length: number) => boolean} [options.held]  whether any page of
- *     a range is held: a host write over none has nothing to claim
- * @param {(address: number, length: number) => boolean} [options.untested]  whether a store
- *     into the range may test no page, so no closing would stop it
+ * @param {(address: number, length: number) => boolean} options.close  Hold whole pages.
+ *     Preserve existing holds. On failure return false without closing new pages.
+ * @param {(address: number, length: number) => void} options.open  Open held pages.
+ * @param {(detail: string) => void} options.lost  Report a reader that timed out
+ *     before the write proceeds over unread bytes.
+ * @param {(address: number, length: number) => boolean} [options.held]  Any page held?
+ * @param {(address: number, length: number) => boolean} [options.untested]  May skip page checks?
  */
-export function createPageHolds({ close, open, lost, held = ()=>true, untested = ()=>false }){
+export function createPageHolds({ close, open: release, lost, held = ()=>true,
+    untested = ()=>false })
+{
+    // One writer can borrow memory at a time. A competing writer can always
+    // use an ordinary store. A reader must never see a partially written page.
+    /** @type {{ from: number, end: number, finish: () => void } | null} */
+    let writer = null;
+    /** @param {number} address @param {number} length */
+    const overlaps = (address, length)=>writer !== null && address < writer.end
+        && address + length > writer.from;
+    /** @param {number} address @param {number} length */
+    const before = (address, length)=>{
+        if (writer && overlaps(address, length))
+        {
+            writer.finish();
+        }
+    };
+    /** An old reader's hold may still be on the sweep list. */
+    const open = (/** @type {number} */ address, /** @type {number} */ length)=>{
+        before(address, length);
+        release(address, length);
+    };
     /** Who holds pages: each asked of every page a write or a store reaches. @type {Set<PageReader>} */
     const readers = new Set();
     /** The ranges closed and not looked at since, from `head`. @type {Hold[]} */
@@ -199,6 +218,39 @@ export function createPageHolds({ close, open, lost, held = ()=>true, untested =
     };
 
     return {
+        /** @param {number} address @param {number} length */
+        borrowed: (address, length)=>overlaps(address, length)
+            || (closed.length !== head && readBy(address, length) >= 0),
+        /**
+         * A writer needs the pages exclusively until its last store. Never
+         * wait for a reader here: it may be on the thread asking to write.
+         * The writer must stop before any competing use or release. A
+         * failure to stop leaves the range pinned and the operation fails.
+         *
+         * @param {number} address @param {number} length
+         * @param {() => void} stop
+         */
+        write(address, length, stop){
+            const from = Math.floor(address / 4096) * 4096;
+            const end = Math.ceil((address + length) / 4096) * 4096;
+            if (writer || length <= 0 || untested(from, end - from)
+                || readBy(from, end - from) >= 0 || !close(from, end - from))
+            {
+                return null;
+            }
+            const finish = ()=>{
+                if (writer?.finish === finish)
+                {
+                    stop();
+                    writer = null;
+                    release(from, end - from);
+                }
+            };
+            writer = { from, end, finish };
+            return finish;
+        },
+        /** Before closing a region, changing its protection or tearing the machine down. */
+        finishWrite: ()=>writer?.finish(),
         /**
          * Holds whole pages while `reader` reads them: the hold, whose `lend` the caller
          * sets once it lent the range; one marked `untested`, closing nothing, where a
@@ -214,6 +266,7 @@ export function createPageHolds({ close, open, lost, held = ()=>true, untested =
                 throw new Error(`memory: a hold of 0x${length.toString(16)} bytes at`
                     + ` 0x${address.toString(16)} is not of whole pages`);
             }
+            before(address, length);
             readers.add(reader);
             lookAt(LOOKED_AT);
             if (untested(address, length))
@@ -240,6 +293,10 @@ export function createPageHolds({ close, open, lost, held = ()=>true, untested =
          * @param {string} [what]  what waits, for a reader that did not finish
          */
         writing(address, length, what = `a write of ${length} bytes`){
+            if (writer)
+            {
+                before(address, length);
+            }
             if (closed.length === head || length <= 0 || !held(address, length))
             {
                 return;
@@ -260,6 +317,7 @@ export function createPageHolds({ close, open, lost, held = ()=>true, untested =
          */
         faulted(address){
             const page = Math.floor(address / 4096) * 4096;
+            before(page, 4096);
             claim(page, 4096, `the program's access at 0x${address.toString(16)}`);
             // The claim left the lends over the page stashed: a range closed over it that
             // nothing else reads in place opens whole, where the program writing it on

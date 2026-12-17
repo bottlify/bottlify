@@ -27,7 +27,7 @@ async function run(){
     const gpuDevice = /** @type {any} */ (gpu.device);
     gpuDevice.features = new Set();
     gpuDevice.createSampler = (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor });
-    const { thread, worker } = graphicsThread({ frames: 'none' });
+    const { thread, openWorker } = graphicsThread({ frames: 'none' });
     try
     {
         const app = await createApp({
@@ -35,7 +35,7 @@ async function run(){
             device: {
                 device: gpu.device, queue: gpu.queue, screen: gpu.screen, canvas: gpu.canvas,
                 adapter: { vendor: 'fake', architecture: '', description: 'a stand-in' },
-                worker,
+                openWorker,
             },
         });
         /** @type {string[]} */

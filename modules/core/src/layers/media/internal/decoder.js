@@ -4,7 +4,46 @@
  * See LICENSE for details
  */
 
+import { ByteRange } from '../../../system/byte-range.js';
+import { writeRange } from '../../../system/port.js';
 import { utf8 } from '../../../system/text.js';
+
+/**
+ * @typedef {(chunk: Uint8Array, at: number, size: number) => void} PutPiece
+ * @typedef {(put: PutPiece) => Promise<number | null>} ReadContainer
+ * @typedef {{ block: number, byteLength: number }} Container
+ * @typedef {Set<{ close: () => void }>} Clips
+ */
+
+/**
+ * Each piece is borrowed, at an offset within the file. A cache miss can
+ * replay a prefix. Never expose a gap or let a retry change the file size.
+ * @param {ReadContainer} read
+ * @param {(size: number) => Uint8Array} destination  renewed after every wait
+ */
+async function fillContainer(read, destination){
+    let filled = 0;
+    let length = 0;
+    const count = await read((bytes, at, size)=>{
+        const end = at + bytes.length;
+        if (!Number.isSafeInteger(size) || size <= 0 || size > 0x7fffffff
+            || (length && size !== length) || !Number.isSafeInteger(at)
+            || at < 0 || at > filled || end > size)
+        {
+            throw new RangeError('media: invalid container range');
+        }
+        length = size;
+        if (end > filled)
+        {
+            writeRange(destination(size), at, bytes);
+            filled = end;
+        }
+    });
+    if (!length || count !== filled || filled !== length)
+    {
+        throw new Error('media: incomplete container');
+    }
+}
 
 /**
  * The JavaScript half of the video decoder: the C surface of the wasm module
@@ -139,6 +178,35 @@ function hostImports(){
  */
 export async function createDecoder(wasmBytes){
     const { instance } = await WebAssembly.instantiate(wasmBytes, hostImports());
+    return decoderOver(instance);
+}
+
+/**
+ * Compile while downloading when the server serves WebAssembly. A generic
+ * static server can use application/octet-stream. Use the same response there,
+ * with no second download or retry of a broken module.
+ * @param {string} url @param {AbortSignal} signal
+ */
+export async function fetchDecoder(url, signal){
+    const response = await fetch(url, { signal });
+    signal.throwIfAborted();
+    if (!response.ok)
+    {
+        throw new Error(`media: decoder request returned HTTP ${response.status}`);
+    }
+    if (typeof WebAssembly.instantiateStreaming === 'function'
+        && response.headers.get('content-type')?.toLowerCase() === 'application/wasm')
+    {
+        const { instance } = await WebAssembly.instantiateStreaming(response, hostImports());
+        return decoderOver(instance);
+    }
+    const bytes = await response.arrayBuffer();
+    signal.throwIfAborted();
+    return createDecoder(bytes);
+}
+
+/** @param {WebAssembly.Instance} instance */
+function decoderOver(instance){
     const wasm = /** @type {DecoderExports} */ (/** @type {unknown} */ (instance.exports));
 
     const infoBuffer = wasm.media_alloc(INFO_FIELDS * 4);
@@ -193,21 +261,50 @@ export async function createDecoder(wasmBytes){
         };
     };
 
-    /**
-     * One of a file's two readings: its picture or its sound, the other kind
-     * discarded by the demuxer. Null when the file has none of that kind.
-     *
-     * @param {Uint8Array} bytes @param {number} keep  a `Keep`
-     * @returns {any}
-     */
-    const openKept = (bytes, keep)=>{
-        const size = bytes.byteLength;
+    /** @param {number} size */
+    const allocate = size=>{
+        if (!Number.isSafeInteger(size) || size <= 0 || size > 0x7fffffff)
+        {
+            throw new RangeError('media: invalid container size');
+        }
         const block = wasm.media_alloc(size);
         if (!block)
         {
             throw new Error(`media: no room for ${size} bytes in the decoder`);
         }
-        view(block, size).set(bytes);
+        return block;
+    };
+
+    /**
+     * One of a file's two readings: its picture or its sound, the other kind
+     * discarded by the demuxer. Null when the file has none of that kind.
+     *
+     * @param {Uint8Array | Container} bytes @param {number} keep  a `Keep`
+     * @returns {any}
+     */
+    const openKept = (bytes, keep)=>{
+        const size = bytes.byteLength;
+        let block;
+        if ('block' in bytes && keep === Keep.AUDIO)
+        {
+            // The final reader takes the block the volume filled.
+            block = bytes.block;
+            bytes.block = 0;
+        }
+        else
+        {
+            block = allocate(size);
+            try
+            {
+                // Allocation can grow memory. Only take views after it returned.
+                const source = 'block' in bytes ? view(bytes.block, size) : bytes;
+                writeRange(view(block, size), 0, source);
+            }
+            catch (e){
+                wasm.media_free(block);
+                throw e;
+            }
+        }
         // The decoder owns the block from here, whether or not it succeeds.
         const id = wasm.media_open_streams(block, size, keep);
         if (id === NO_STREAM)
@@ -219,7 +316,15 @@ export async function createDecoder(wasmBytes){
             throw new Error(`media: ${Failure.get(id) ?? `unknown failure ${id}`}`);
         }
 
-        const info = infoOf(id);
+        let info;
+        try
+        {
+            info = infoOf(id);
+        }
+        catch (e){
+            wasm.media_close(id);
+            throw e;
+        }
         let closed = false;
         /** @param {string} what */
         const alive = what=>{
@@ -284,13 +389,13 @@ export async function createDecoder(wasmBytes){
             },
 
             /**
-             * Takes the decoded PCM, interleaved and signed 16-bit at the
-             * clip's own sample rate. A copy, not a view: what consumes it
-             * outlives the next call into the decoder.
-             *
+             * Consume PCM synchronously before releasing the decoder block.
+             * The standalone API still returns owned samples to a caller
+             * that needs to keep them across further decoder calls.
+             * @param {(samples: Int16Array) => void} [consume]
              * @returns {Int16Array | null}
              */
-            readAudio(){
+            readAudio(consume){
                 alive('readAudio');
                 const pending = wasm.media_audio_pending(id);
                 if (pending <= 0)
@@ -302,12 +407,22 @@ export async function createDecoder(wasmBytes){
                 {
                     return null;
                 }
-                const count = wasm.media_audio_read(id, scratch, pending);
-                const pcm = new Int16Array(
-                    view(scratch, count).slice().buffer, 0, count >> 1);
-                wasm.media_free(scratch);
-                counters.audioBytes += count;
-                return pcm;
+                try
+                {
+                    const count = wasm.media_audio_read(id, scratch, pending);
+                    const pcm = new Int16Array(wasm.memory.buffer, scratch, count >> 1);
+                    counters.audioBytes += count;
+                    if (consume)
+                    {
+                        consume(pcm);
+                        return null;
+                    }
+                    return pcm.slice();
+                }
+                finally
+                {
+                    wasm.media_free(scratch);
+                }
             },
 
             close(){
@@ -326,7 +441,34 @@ export async function createDecoder(wasmBytes){
 
     const decoder = {
         /**
-         * Opens a container held in host memory, read twice over: once for its
+         * Fill a decoder allocation as the volume lends each piece. A miss may
+         * replay a prefix. Never give an unfilled range to a reader or keep a
+         * view across a wait, when another clip can grow the decoder memory.
+         * @param {ReadContainer} read @param {Clips} [owner]
+         * @returns {Promise<any>}
+         */
+        async openFrom(read, owner){
+            const source = { block: 0, byteLength: 0 };
+            try
+            {
+                await fillContainer(read, size=>{
+                    source.block ||= allocate(size);
+                    source.byteLength = size;
+                    return view(source.block, size);
+                });
+                return decoder.open(source, owner);
+            }
+            finally
+            {
+                if (source.block)
+                {
+                    wasm.media_free(source.block);
+                }
+            }
+        },
+
+        /**
+         * Opens a container held in memory, read twice over: once for its
          * picture and once for its sound, each with the other discarded.
          *
          * A file lays its sound out wherever its muxer chose, and an MPEG
@@ -340,10 +482,11 @@ export async function createDecoder(wasmBytes){
          * second copy while a film plays; one shared block needs the C side
          * to stop owning what it is given.
          *
-         * @param {Uint8Array} bytes The whole file.
+         * @param {Uint8Array | Container} bytes The whole file.
+         * @param {Clips} [owner]
          * @returns {any} the clip
          */
-        open(bytes){
+        open(bytes, owner){
             const picture = openKept(bytes, Keep.VIDEO);
             let sound = null;
             try
@@ -400,9 +543,11 @@ export async function createDecoder(wasmBytes){
                 },
                 frame: ()=>picture?.frame() ?? null,
                 audioPending: ()=>sound?.audioPending() ?? 0,
-                readAudio: ()=>sound?.readAudio() ?? null,
+                /** @param {(samples: Int16Array) => void} [consume] */
+                readAudio: consume=>sound?.readAudio(consume) ?? null,
                 close(){
                     closed = true;
+                    owner?.delete(clip);
                     picture?.close();
                     sound?.close();
                 },
@@ -430,6 +575,49 @@ export async function createDecoder(wasmBytes){
 }
 
 /**
+ * An older decoder may have only open(bytes) and may borrow its argument
+ * for the whole clip. Lend it a run range until close, including when a
+ * pending open outlives its process. Never give it a private host buffer.
+ * @param {any} instance @param {ReadContainer} read @param {Clips} owner
+ * @param {() => void} check @param {import('../../../system/byte-range.js').ByteRun} [run]
+ */
+async function openLegacy(instance, read, owner, check, run){
+    const source = new ByteRange(run);
+    try
+    {
+        await fillContainer(read, size=>{
+            source.reserveInRun(size);
+            return source.bytes;
+        });
+        check();
+        const clip = await instance.open(source.bytes);
+        let closed = false;
+        const lent = Object.create(clip, {
+            close: { value(){
+                if (!closed)
+                {
+                    closed = true;
+                    owner.delete(lent);
+                    try
+                    {
+                        clip.close();
+                    }
+                    finally
+                    {
+                        source.dispose();
+                    }
+                }
+            } },
+        });
+        return lent;
+    }
+    catch (e){
+        source.dispose();
+        throw e;
+    }
+}
+
+/**
  * A view of one decoder instance for one owner.
  *
  * A machine is a process, and the decoder is not: the compiled module and its
@@ -444,21 +632,52 @@ export async function createDecoder(wasmBytes){
  * used it.
  *
  * @param {any} instance  A decoder built by `createDecoder`.
+ * @param {import('../../../system/byte-range.js').ByteRun} [run]
  * @returns {any}
  */
-export function decoderSession(instance){
+export function decoderSession(instance, run = undefined){
     /** @type {Set<{ close: () => void }>} */
     const mine = new Set();
+    let generation = 0;
     return {
         /** @param {Uint8Array} bytes @returns {any} */
         open(bytes){
-            const clip = instance.open(bytes);
+            const clip = instance.open(bytes, mine);
+            mine.add(clip);
+            return clip;
+        },
+        /** @param {ReadContainer} read @returns {Promise<any>} */
+        async openFrom(read){
+            const started = generation;
+            const check = ()=>{
+                if (started !== generation)
+                {
+                    throw new Error('media: closed during open');
+                }
+            };
+            /** @type {ReadContainer} */
+            const receive = async put=>{
+                const count = await read((bytes, at, size)=>{
+                    check();
+                    put(bytes, at, size);
+                });
+                check();
+                return count;
+            };
+            const clip = instance.openFrom ? await instance.openFrom(receive, mine)
+                : await openLegacy(instance, receive, mine, check, run);
+            if (started !== generation)
+            {
+                clip.close();
+                throw new Error('media: closed during open');
+            }
             mine.add(clip);
             return clip;
         },
         /** Closes the clips this view opened; the instance stays. */
         closeAll(){
-            for (const clip of [...mine])
+            generation++;
+            for (const clip of mine)
             {
                 clip.close();
             }

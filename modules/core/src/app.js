@@ -4,9 +4,10 @@
  * See LICENSE for details
  */
 
+import { ByteRange, roomDenied } from './system/byte-range.js';
 import { visibleCursor } from './cursor.js';
 import { createJsSampler } from './host/js-samples.js';
-import { fitFrame, isShown, placementOf, stretchFrame } from './letterbox.js';
+import { filmSurface, isShown, placementOf } from './letterbox.js';
 import { assembleModules } from './core.js';
 import { createEvents } from './events.js';
 
@@ -22,36 +23,35 @@ import { createPresenter } from './layers/graphics/webgpu/internal/presenter.js'
 import {
     baseOf, compositionPlan, needsComposing,
 } from './layers/graphics/webgpu/internal/compose.js';
-import { attachGraphicsWorker, connectGraphicsWorker, lendBackend }
-    from './layers/graphics/remote/connect.js';
+import { connectGraphicsWorker, lendBackend } from './layers/graphics/remote/connect.js';
+import { requireGraphicsWorker } from './host/graphics-worker.js';
 import {
-    DIR_EXPORT, imageKind, parseExportDirectory, parsePe, readExports, readImports,
+    DIR_EXPORT, imageKind, parsePe, readGuestExports, readImports,
 } from './layers/loader/internal/pe.js';
 import { planDependencies } from './layers/loader/internal/dependencies.js';
 import { WINDOWS_LIBRARIES } from './layers/loader/internal/windows-libraries.js';
 import { LIBRARIES_SINCE } from './layers/loader/internal/libraries-since.js';
 import { STATUS } from './layers/win32/ntdll/status.js';
-import { readMappedTls } from './layers/loader/internal/tls.js';
+import { readGuestTls } from './layers/loader/internal/tls.js';
 import { jumpBytes, relocatablePrefix } from './layers/loader/internal/hooks.js';
 
 import { blockLayouts, createProcessBlocks } from './layers/win32/kernel32/teb.js';
 import { DEBUG_EVENT } from './layers/win32/kernel32/debug-events.js';
 import { listedFrom, markGuest, noteBuffer, runBuffers, watchBuffers, watchingBuffers }
     from './system/buffers.js';
-import { KUSER, KUSER_REGION, SHARED_USER_DATA, createSharedUserData, sharedPageAt }
+import { KUSER, SHARED_USER_DATA, createSharedUserData, sharedPageAt }
     from './layers/win32/kernel32/shared-data.js';
 import { windowsFor, windowsVersion } from './layers/win32/kernel32/versions.js';
 import { KNOWN_ROUTINES } from './layers/win32/msvcrt/known-routines.js';
 import { graphicsChoice } from './layers/graphics/choice.js';
 
-import { sectionImageInformation } from './layers/win32/kernel32/mapping.js';
 import { announceSteamClient } from './layers/win32/steamclient/functions.js';
 import { synthesiseProcessInit, synthesiseStartRefused } from './layers/loader/internal/init.js';
 import {
     createSharingMemory, openSharedSharing,
 } from './layers/filesystem/internal/shared-sharing.js';
 import { createPageFile } from './layers/filesystem/internal/page-file.js';
-import { openRunFolder, originRoot } from './layers/filesystem/internal/run-folder.js';
+import { hasOriginRoot, openRunFolder, originRoot } from './layers/filesystem/internal/run-folder.js';
 import { keepOriginStorageWithin } from './storage-budget.js';
 import { resolveTranslationStore } from './layers/cpu/internal/translation-store.js';
 import { createClassTable } from './layers/win32/ole32/remote.js';
@@ -60,12 +60,15 @@ import { createCallRepeats } from './call-repeats.js';
 import { withConcurrency } from './concurrency.js';
 import { SHARED_MODULE_BYTES, withHeldModules } from './layers/cpu/internal/store-link.js';
 import { runSharedCharge } from './layers/cpu/internal/cork-host.js';
-import { createDoorbell, createMemory, doorbellBytes, openAccount, openDoorbell }
-    from '@bottlify/cellar';
+import { createDoorbell, createMemory, deadlineOf, doorbellBytes, openAccount,
+    openDoorbell } from '@bottlify/cellar';
+import { timerAt, waitForWake } from '@bottlify/cellar/advanced';
 import { PROGRAMS_LIBRARY, WINDOWS_DIRECTORY } from './layers/win32/programs/table.js';
 import { RUN_ONCE_ROUTINE } from './layers/win32/programs/functions.js';
 import { frameworkNeeded } from './layers/win32/mscoree/need.js';
 import { shareTransport } from './layers/win32/wsock32/transport.js';
+import { RunNames } from './system/object-names.js';
+import { ProcessDirectory } from './system/process-directory.js';
 import { createSharedViews } from './layers/win32/kernel32/shared-views.js';
 import { pipeStandIn } from './layers/win32/kernel32/pipes.js';
 import { HANDLE_STDERR, HANDLE_STDIN, HANDLE_STDOUT } from './layers/win32/kernel32/console.js';
@@ -77,7 +80,7 @@ import { createModuleTable, pathKey } from './process/module-table.js';
 import { createSystemModules, shapeOf } from './process/system-modules.js';
 import { bindSidecar } from './process/sidecar.js';
 import { joinedScratches, openRunCache } from './process/run-cache.js';
-import { RUN_CACHE_BYTES, createRunAccount } from './layers/cache/account.js';
+import { createRunAccount } from './layers/cache/account.js';
 import { cacheSpace } from './layers/cache/module.js';
 import { processesBeside } from './process/beside.js';
 import { processMemories } from './process/memories.js';
@@ -119,7 +122,6 @@ const hashText = (hash, text)=>fnv1aWord(text.length, fnv1aString(text, hash));
  * implements. Neither should. Assembling a process is what knows both.
  */
 
-/** @typedef {import('./app-options.js').SpareMemory} SpareMemory */
 
 /** @typedef {import('./app-options.js').BundleLayer} BundleLayer */
 
@@ -148,7 +150,7 @@ export function pageIsHidden(){
 /**
  * How the run loop waits when every guest thread is waiting on a deadline.
  *
- * A real timer, ordinarily: the machine has nothing to run, and spinning the
+ * A timed sleep, ordinarily: the machine has nothing to run, and spinning the
  * event loop to discover that again immediately is heat rather than progress.
  *
  * Except when nobody is looking. A browser clamps a hidden page's timers to
@@ -252,9 +254,28 @@ export function pacedYield({ macrotask, now, intervalMs, signalled = ()=>false, 
 }
 
 /**
+ * Sleep on the run's doorbell. A host answer can withdraw this particular
+ * wait, even when other machines are asleep on the same thread.
+ *
+ * @param {ReturnType<typeof openDoorbell>} bell
+ * @returns {import('./app-options.js').Nap}
+ */
+export function napOn(bell){
+    return (ms, watch)=>{
+        if (!watch)
+        {
+            return bell.waitAsync(bell.seen(), ms);
+        }
+        const quit = { asleep: false, ended: false };
+        watch.clear = ()=>bell.quit(quit);
+        return bell.waitAsync(bell.seen(), ms, quit);
+    };
+}
+
+/**
  * The pacing of a thread that cannot block: a yield when something is pending
  * or the page's interval is up, and an idle wait that looks again on a short
- * timer, or on a macrotask when the page is hidden and its timers clamped.
+ * deadline, or on a macrotask when the page is hidden and its timers clamped.
  *
  * @param {Object} deps
  * @param {() => Promise<void>} deps.macrotask
@@ -263,15 +284,17 @@ export function pacedYield({ macrotask, now, intervalMs, signalled = ()=>false, 
  * @param {number} [deps.yieldMs]
  * @param {() => number} [deps.now]
  * @param {() => boolean} [deps.signalled]
- * @param {((ms: number) => Promise<unknown>) | null} [deps.nap]  A sleep to a deadline, the
+ * @param {Pick<import('@bottlify/cellar').Link, 'idleAsync'>} [deps.inbound]
+ * @param {import('./app-options.js').Nap | null} [deps.nap]  A sleep to a deadline, the
  *     run's (`AppOptions.nap`); null or left out spins macrotasks to it.
  * @returns {RunPacing}
  */
 export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs = PAGE_YIELD_MS,
-    now = ()=>performance.now(), signalled, nap = null })
+    now = ()=>performance.now(), signalled, nap = null, inbound })
 {
     /** Turns kept on the thread and trips to the event loop, by why. @type {Record<string, number>} */
     const counts = {};
+    const rested = ()=>{};
     // A nap to a deadline is an async wait's timeout, not a timer, so it is
     // neither clamped to milliseconds as nested timers are nor a message.
     // Spinning macrotasks to a deadline instead posted one message per lap -- a
@@ -283,6 +306,13 @@ export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs =
         now,
         yield: pacedYield({ macrotask, now, intervalMs: yieldMs, signalled, counts }),
         wait({ timer, sleep, deadlineMs, wakes }){
+            const limit = deadlineMs === null ? lookMs : Math.min(deadlineMs, lookMs);
+            // The link samples the bell before pumping. Input either reaches
+            // this turn or wakes it, including a post while the pump is busy.
+            if (inbound && sleep && (timer || (deadlineMs !== null && limit > 0)))
+            {
+                return inbound.idleAsync(Math.max(0, limit), undefined, wakes).then(rested);
+            }
             if (!timer)
             {
                 // Nothing can run until the guest's own deadline: sleep to it,
@@ -292,18 +322,26 @@ export function pagePacing({ macrotask, hidden, lookMs = IDLE_LOOK_MS, yieldMs =
                 if (nap && sleep && deadlineMs !== null && deadlineMs > 0 && !hidden())
                 {
                     counts.napped = (counts.napped ?? 0) + 1;
-                    return nap(Math.min(deadlineMs, lookMs)).then(()=>{});
+                    return nap(limit).then(rested);
                 }
                 return macrotask();
             }
+            // Bound the gap between guest device updates even without input.
+            /** @type {{ clear?: () => void } | undefined} */
+            const watch = wakes.length ? {} : undefined;
             const look = timedWait({
                 hidden,
                 macrotask,
-                timer: ()=>new Promise(resolve=>{
-                    setTimeout(resolve, lookMs);
+                timer: ()=>nap ? nap(limit, watch).then(rested) : new Promise(resolve=>{
+                    const deadline = timerAt(deadlineOf(limit), resolve);
+                    if (watch)
+                    {
+                        watch.clear = deadline.clear;
+                    }
                 }),
             });
-            return wakes.length > 0 ? Promise.race([look, ...wakes]).then(()=>{}) : look;
+            return watch ? waitForWake(look, wakes).finally(()=>watch.clear?.()).then(()=>{})
+                : look;
         },
     };
 }
@@ -348,21 +386,6 @@ export { jumpBytes, relocatablePrefix };
 const HEAP_FLOOR = 0x0c000000;
 
 /**
- * Where the engine's range is cut out of the heap when neither the libraries'
- * space nor the heap's start below 0x10000000 holds it: past the bases a
- * library is most often linked for, 0x10000000 and the few megabytes above it,
- * which a library that cannot move takes out of the heap (`claim`). Recorded
- * in roadmap/decisions.md (A233).
- */
-export const ENGINE_CUT_AT = 0x14000000;
-
-/**
- * The engine's range of one executor, in MiB: its tables and what lies past
- * them, and the record the executors keep together (`engineAreaFor`).
- */
-const ENGINE_FIRST_MIB = 28;
-
-/**
  * Where a large-address-aware 32-bit process's space ends on a 64-bit Windows:
  * the last 64 KiB below 4 GiB are never the program's.
  */
@@ -373,78 +396,6 @@ const LARGE_ADDRESS_TOP = 0xfffe0000;
  * 64 KiB below 3 GiB are never the program's either.
  */
 const INCREASED_USER_VA_TOP = 0xbfff0000;
-
-/**
- * The engine's range in a process's guest space: its tables and other
- * executors' pages (19.25 MiB an executor, 4.2 MiB of a record they share past
- * one). With it the memory holds only the RAM the guest has been given and
- * grows as it is given more (`CorkHostConfig.engineArea`); without one every
- * process commits the whole of `memorySize` at its start.
- *
- * At the top of the libraries' space, under the thread stacks, where 16 MiB is
- * left the libraries below it -- one that does not fit takes heap space, as it
- * does already when the space is full; otherwise at the heap's start, the heap
- * past it (`inHeap`), where it ends short of 0x10000000, the base a library is
- * most often linked for; otherwise cut out of the heap past the bases libraries
- * are linked for (`ENGINE_CUT_AT`, `cut`): four executors or more fit neither
- * place, and without a range every process committed its whole RAM at its start
- * (2.1 GiB a process on an eight-core machine). There the first executor's
- * tables and the record the executors share stay at the top of the libraries'
- * space and only the other executors' pages are cut out (`others`): the memory
- * holds the RAM up to the first range from the start, as with one executor, and
- * reaches the others' when one opens -- a process whose threads open none (most
- * of a run's helpers) never does, where every process started at 512 MiB. A
- * 64-bit process's 4 GiB layout takes one as a 32-bit one does (`longLayout`).
- * None for a RAM that is not a power of two, or an image of the program's own
- * lying where the range would.
- *
- * @param {{ memorySize: number, moduleBase: number, stackPoolStart: number,
- *     heapStart: number, executors: number,
- *     image: { imageBase: number, sizeOfImage: number } }} what
- * @returns {{ at: number, span: number, inHeap: boolean, cut?: true,
- *     others?: { at: number, span: number } } | undefined}
- */
-export function engineAreaFor({ memorySize, moduleBase, stackPoolStart, heapStart,
-    executors, image })
-{
-    const MIB = 0x100000;
-    const span = (20 * Math.max(1, executors) + 8) * MIB;
-    if (memorySize < 2 ** 28 || 2 ** Math.round(Math.log2(memorySize)) !== memorySize)
-    {
-        return undefined;
-    }
-    const clear = (/** @type {number} */ at)=>at % MIB === 0 && at + span < memorySize
-        && !(image.imageBase < at + span && image.imageBase + image.sizeOfImage > at);
-    const top = Math.floor((stackPoolStart - span) / MIB) * MIB;
-    if (top >= moduleBase + 16 * MIB && clear(top))
-    {
-        return { at: top, span, inHeap: false };
-    }
-    if (heapStart + span <= 0x10000000 && clear(heapStart))
-    {
-        return { at: heapStart, span, inHeap: true };
-    }
-    if (heapStart >= ENGINE_CUT_AT)
-    {
-        return clear(heapStart) ? { at: heapStart, span, inHeap: true } : undefined;
-    }
-    // The first executor's part where one executor's whole range goes, the
-    // others' cut out of the heap.
-    const first = ENGINE_FIRST_MIB * MIB;
-    const othersSpan = span - first;
-    const firstTop = Math.floor((stackPoolStart - first) / MIB) * MIB;
-    /** @param {number} at @param {number} bytes */
-    const free = (at, bytes)=>at + bytes < memorySize
-        && !(image.imageBase < at + bytes && image.imageBase + image.sizeOfImage > at);
-    if (othersSpan > 0 && firstTop >= moduleBase + 16 * MIB && free(firstTop, first)
-        && free(ENGINE_CUT_AT, othersSpan))
-    {
-        return { at: firstTop, span: first, inHeap: false,
-            others: { at: ENGINE_CUT_AT, span: othersSpan } };
-    }
-    return clear(ENGINE_CUT_AT) ? { at: ENGINE_CUT_AT, span, inHeap: false, cut: true }
-        : undefined;
-}
 
 /**
  * Where the address space above the program begins: the system modules, the
@@ -553,8 +504,10 @@ export function heapSizeFor(memorySize, asked, base = 0x0c000000){
  * A film's sound on its way to its track: what the track took, in the device's
  * frames, and what it had no room for yet, kept whole and offered again.
  *
- * @typedef {{ taken: number, held: Uint8Array[], heldBytes: number,
- *     framesPerByte: number }} FilmSoundLedger
+ * @typedef {{ taken: number, held: (Uint8Array | ByteRange)[], heldBytes: number,
+ *     framesPerByte: number, offset?: number,
+ *     run?: import('./system/byte-range.js').ByteRun }} FilmSoundLedger
+ * @typedef {{write: (bytes: Uint8Array) => number, room?: () => number}} FilmTrack
  */
 
 /**
@@ -567,36 +520,175 @@ export function heapSizeFor(memorySize, asked, base = 0x0c000000){
  * once, past what a track holds: refused, that was heard as gaps, and a gap
  * owed until played was owed for ever and held the picture back behind it.
  *
- * @param {{ write: (bytes: Uint8Array) => number, room?: () => number }} track
- * @param {Int16Array[]} blocks
- * @param {number} channels     the film's
+ * @param {FilmTrack} track
+ * @param {Int16Array[] | Int16Array | null} blocks
+ * @param {number} channels
  * @param {FilmSoundLedger} ledger
  */
 export function feedFilmSound(track, blocks, channels, ledger){
-    for (const block of blocks)
-    {
-        ledger.held.push(new Uint8Array(block.buffer, block.byteOffset, block.byteLength));
-        ledger.heldBytes += block.byteLength;
-    }
     const stride = channels * 2;
     while (ledger.held.length > 0)
     {
         const first = ledger.held[0];
-        const room = track.room?.() ?? Infinity;
-        const length = Math.min(first.length, room - room % stride);
-        if (length <= 0)
+        const bytes = first instanceof ByteRange ? first.result() : first;
+        const offset = ledger.offset ?? 0;
+        const count = offerPcm(track, bytes, offset, stride, ledger);
+        ledger.heldBytes -= count;
+        ledger.offset = offset + count;
+        if (ledger.offset < bytes.length)
         {
-            return;
+            break;
         }
-        ledger.taken += track.write(first.subarray(0, length));
-        ledger.heldBytes -= length;
-        if (length < first.length)
-        {
-            ledger.held[0] = first.subarray(length);
-            return;
-        }
+        ledger.offset = 0;
         ledger.held.shift();
+        if (first instanceof ByteRange)
+        {
+            first.dispose();
+        }
     }
+    if (blocks instanceof Int16Array)
+    {
+        queuePcm(track, blocks, stride, ledger);
+    }
+    else if (blocks)
+    {
+        for (const block of blocks)
+        {
+            queuePcm(track, block, stride, ledger);
+        }
+    }
+}
+
+/**
+ * @param {FilmTrack} track @param {Uint8Array} bytes @param {number} offset
+ * @param {number} stride @param {FilmSoundLedger} ledger
+ */
+function offerPcm(track, bytes, offset, stride, ledger){
+    const room = Math.min(bytes.length - offset, track.room?.() ?? Infinity);
+    const count = room - room % stride;
+    if (count <= 0)
+    {
+        return 0;
+    }
+    ledger.taken += track.write(offset || count < bytes.length
+        ? bytes.subarray(offset, offset + count) : bytes);
+    return count;
+}
+
+/**
+ * A decoder lends its samples until the synchronous mixer write returns.
+ * Keep only the suffix that did not fit. The standalone helper accepts
+ * already-owned blocks and can keep a view over those instead.
+ * @param {FilmTrack} track @param {Int16Array} block
+ * @param {number} stride @param {FilmSoundLedger} ledger
+ */
+function queuePcm(track, block, stride, ledger){
+    const bytes = new Uint8Array(block.buffer, block.byteOffset, block.byteLength);
+    const written = ledger.held.length ? 0 : offerPcm(track, bytes, 0, stride, ledger);
+    if (written === bytes.length)
+    {
+        return;
+    }
+    const tail = written ? bytes.subarray(written) : bytes;
+    if (ledger.run)
+    {
+        const range = new ByteRange(ledger.run);
+        range.store(tail);
+        ledger.held.push(range);
+    }
+    else
+    {
+        ledger.held.push(tail);
+    }
+    ledger.heldBytes += tail.length;
+}
+
+/**
+ * One film track and its queue. A track change discards any pending bytes
+ * of the old format before the first block of the new one reaches the mixer.
+ * @param {import('./system/byte-range.js').ByteRun} run
+ * @param {() => any} output @param {(detail: string) => void} lost
+ */
+export function createFilmAudio(run, output, lost){
+    /** @type {{track: any, film: number, sampleRate: number, channels: number,
+     *     ledger: FilmSoundLedger} | null} */
+    let current = null;
+    let closed = false;
+    const discard = ()=>{
+        if (!current)
+        {
+            return;
+        }
+        const { track, ledger } = current;
+        current = null;
+        for (const range of ledger.held)
+        {
+            if (range instanceof ByteRange)
+            {
+                range.dispose();
+            }
+        }
+        ledger.held.length = 0;
+        ledger.heldBytes = 0;
+        track.close();
+    };
+    /** @type {import('./layers/win32/quartz/clip.js').FilmAudio} */
+    const play = (block, film, sampleRate, channels)=>{
+        if (closed)
+        {
+            return;
+        }
+        try
+        {
+            const sound = output();
+            if (!sound)
+            {
+                return;
+            }
+            if (current && (current.film !== film || current.sampleRate !== sampleRate
+                || current.channels !== channels))
+            {
+                discard();
+            }
+            current ??= {
+                film, sampleRate, channels,
+                track: sound.open({ sampleRate, channels, bitsPerSample: 16 }),
+                ledger: { taken: 0, held: [], heldBytes: 0, run,
+                    framesPerByte: sound.sampleRate / sampleRate / (channels * 2) },
+            };
+            feedFilmSound(current.track, block, channels, current.ledger);
+        }
+        catch (e){
+            if (!roomDenied(e))
+            {
+                throw e;
+            }
+            lost(`film audio dropped for lack of room: ${String(e)}`);
+        }
+    };
+    return {
+        play,
+        /** @param {number} film */
+        select(film){
+            if (current && current.film !== film)
+            {
+                discard();
+            }
+        },
+        flush(){
+            if (current?.ledger.heldBytes)
+            {
+                feedFilmSound(current.track, null, current.channels, current.ledger);
+            }
+        },
+        get current(){
+            return current;
+        },
+        close(){
+            closed = true;
+            discard();
+        },
+    };
 }
 
 /**
@@ -1113,7 +1205,8 @@ export async function mapShippedLibraries(options){
         const record = loader.map(file, { base, name: region, bits,
             lies: await imageLies(filesystem, blocks, redirect(name)?.source ?? region)
                 ?? undefined });
-        const { exports } = readExports(file, image);
+        const { guest, at } = record.image;
+        const { exports } = readGuestExports(guest, image, at);
 
         const held = {
             name,
@@ -1368,7 +1461,7 @@ export const APP_COUNTERS = ['bundle.distinct', 'bundle.rangeBytes'];
  * image, after the first has been disposed -- so everything here belongs to the
  * program it was built for, and nothing survives except what is passed back in.
  *
- * @param {ProcessOptions} options
+ * @param {ProcessOptions & { run: import('@bottlify/cellar').MemoryHandle }} options
  * @returns {Promise<any>} an AppController
  */
 async function buildApp(options){
@@ -1429,63 +1522,28 @@ async function buildApp(options){
     const long = mainImage.bits === 64;
     /** The machine every image mapped into the process must be (`parsePe`). */
     const processBits = long ? 64 : 32;
-    const { moduleBase: MODULE_BASE, stackPoolBase: STACK_POOL_START, heapBase: HEAP_START }
+    const { moduleBase: MODULE_BASE, stackPoolBase: STACK_POOL_START, heapBase: HEAP_BASE }
         = spaceAbove(mainImage.imageBase + mainImage.sizeOfImage, mainImage.imageBase);
-    // The engine's range in the guest's space (`engineAreaFor`): where the
-    // memory grows as the guest is given more, rather than every process
-    // committing the whole of `memorySize`. Not where the run asks for the
-    // whole memory from the start (`cpu.grow` false).
-    const mayGrow = options.cpu?.grow !== false;
-    /** @param {number} size */
-    const areaFor = size=>{
-        const area = mayGrow && !spaced ? engineAreaFor({ memorySize: size,
-            moduleBase: MODULE_BASE, stackPoolStart: STACK_POOL_START, heapStart: HEAP_START,
-            executors: options.cpu?.cores ?? 1, image: mainImage }) : undefined;
-        // Where the heap begins: the memory's window holds it and the RAM past it.
-        return area && { ...area, heapAt: HEAP_START };
-    };
-    // `memorySize` is the program's RAM: a limit on what it is given in all, not
+    // `options.memorySize` is the program's RAM: a limit on what it is given in all, not
     // its address space. The address space is Windows's: 2 GiB, and for a program
     // linked /LARGEADDRESSAWARE 4 GiB under WOW64 or 3 GiB on a 32-bit Windows
-    // (`HEAP_SIZE`), whatever RAM the machine has. A memory that grows holds only
-    // what the program was given of that space, so its window is the whole of it;
-    // one that cannot grow is made whole, and is as large as the RAM.
-    // Past 2 GiB the window is all of wasm's 4 GiB -- the tables inside the
-    // guest's space, not past it -- and only a memory that grows holds it.
+    // (`HEAP_SIZE`), whatever RAM the machine has: a space (`roadmap/mmu.md`) over the
+    // run's memory (`runMemoryOf`), each frame a page of it given as the program is given
+    // memory, the process's tables in a range of its own past the space.
     // A 64-bit space's 4 GiB below is laid out as a 2 GiB one - its libraries and
     // stacks where any process has them - and its heap reaches on to 4 GiB
     // (`HEAP_SIZE`), the image's low dword span cut from it. Past 4 GiB a reservation
     // is handed out once the space below has no room, or a large one at once (`FAR_FIRST`
     // in kernel32's heap): the arena reaches on to the space's end.
     const largeSpace = mainImage.largeAddressAware && options.heapSize === undefined;
-    // A space larger than the RAM (`AppOptions.cpu.space`): laid out as a growing
-    // memory's, its tables past the RAM rather than in it, each frame given as it is.
-    // The default wherever the run's memory holds the guests (`guestMemoryAsked`): a 64-bit
-    // process's `LONG_SPACE`, and a 32-bit one's 2 GiB space, a large-address-aware one's
-    // 4 GiB where its RAM is 2 GiB or less, as a 32-bit space holds (`roadmap/mmu.md` B4).
-    // A space has no memory of its own to grow or not.
-    const spaced = options.cpu?.space ?? (guestMemoryAsked(options) && (long || !largeSpace
-        || (options.memorySize ?? DEFAULT_MEMORY_SIZE) <= 2 ** 31));
-    // The RAM: the bottle, a 32-bit space's 2 GiB at most, a memory of the process's own
-    // 4 GiB at most.
+    // The RAM: the bottle, at most what the space holds - a 64-bit process's 16 GiB, a
+    // 32-bit one's 2 GiB, a large-address-aware one's 4 GiB (`roadmap/mmu.md` B4).
     const ramLimit = Math.min(options.memorySize ?? DEFAULT_MEMORY_SIZE,
-        spaced ? long ? SPACE_RAM_MOST : 2 ** 31 : 2 ** 32);
-    if (programLoaded.codeBase !== undefined && !spaced)
-    {
-        throw new Error(`image: an x86-64 program at 0x${programLoaded.imageBase.toString(16)}`
-            + ` that carries no relocations runs in a space (\`cpu.space\`), its RAM`
-            + ` ${SPACE_RAM_MOST / 2 ** 30} GiB at most`);
-    }
-    const askedMemory = spaced ? largeSpace && !long ? 2 ** 32 : 2 ** 31
-        : !mayGrow ? ramLimit
-            : largeSpace ? 2 ** 32 : 2 ** 31;
-    const memorySize = !spaced && askedMemory > 2 ** 31 && areaFor(askedMemory) === undefined
-        ? 2 ** 31 : askedMemory;
-    const engineArea = areaFor(memorySize);
-    const HEAP_BASE = HEAP_START + (engineArea?.inHeap ? engineArea.span : 0);
-    /** Where the libraries' space ends: at the engine's range where that lies at its top. */
-    const LIBRARIES_END = engineArea && !engineArea.inHeap && !engineArea.cut ? engineArea.at
-        : STACK_POOL_START;
+        long ? SPACE_RAM_MOST : largeSpace ? 2 ** 32 : 2 ** 31);
+    /** The space below 4 GiB: 4 GiB for a large-address-aware 32-bit process, else 2 GiB. */
+    const memorySize = largeSpace && !long ? 2 ** 32 : 2 ** 31;
+    /** Where the libraries' space ends. */
+    const LIBRARIES_END = STACK_POOL_START;
     /** The program's image lies in the heap's span, which gives that part up (`spaceAbove`). */
     const imageInHeap = mainImage.imageBase >= HEAP_BASE;
     // Where a thread that is not the first gets its stack. Above the space
@@ -1506,7 +1564,7 @@ async function buildApp(options){
     // 4 GiB on a 64-bit Windows, up to 3 GiB on a 32-bit one, taken as started
     // with /3GB (`roadmap/decisions.md` A287). Any other stays below, where it may
     // keep a pointer's sign.
-    const HEAP_SIZE = (memorySize > 2 ** 31 || (long && spaced)) && largeSpace
+    const HEAP_SIZE = (memorySize > 2 ** 31 || long) && largeSpace
         ? (long || options.machine === 'amd64' ? LARGE_ADDRESS_TOP : INCREASED_USER_VA_TOP)
             - HEAP_BASE
         : heapSizeFor(memorySize, options.heapSize, HEAP_BASE);
@@ -1544,21 +1602,12 @@ async function buildApp(options){
         /**
          * A block of the span, reading as zeroes as a heap block does: what the
          * engine keeps there (a routine's tables, the clock's last answer) is
-         * read before it is written. A memory just made is zero; one a gone
-         * process left holds what that process kept at the same addresses
-         * (`reusedMemory`), and the clock's last answer read from it held the
-         * counter still for as long as the gone process had lived.
+         * read before it is written: a frame is given zeroed.
          *
          * @param {number} bytes
          */
         take(bytes){
-            const size = Math.ceil(bytes / 16) * 16;
-            const at = this.from(size);
-            if (at !== null && options.reusedMemory)
-            {
-                memory.fillBytes(at, 0, size);
-            }
-            return at;
+            return this.from(Math.ceil(bytes / 16) * 16);
         },
         /** @param {number} size */
         from(size){
@@ -1688,6 +1737,7 @@ async function buildApp(options){
      * block each thread is given a copy of, and its TLS callbacks.
      *
      * @type {Map<number, { index: number, template: Uint8Array, size: number,
+     *     owner?: import('./system/byte-range.js').ByteRange,
      *     callbacks: number[] }>}
      */
     const threadLocalImages = new Map();
@@ -1847,7 +1897,8 @@ async function buildApp(options){
      * } | null}
      */
     let threadBlocks = null;
-    /** @type {(() => Uint8Array) | null} */
+    /** @type {(() => import('./layers/win32/kernel32/section-information.js').ImageSource)
+     *     | null} */
     let imageInformation = null;
     /**
      * The callbacks LdrRegisterDllNotification registered, by their cookie, in
@@ -2163,13 +2214,13 @@ async function buildApp(options){
     };
 
     const core = await assembleModules(await layerConfig({
-        HEAP_BASE, HEAP_SIZE, STACK_POOL_BASE, STACK_POOL_SIZE, STACK_POOL_START, areaOfCall,
-        callerImage, dataFiles, deviceCursor, display, dllNotifications, engineArea,
+        HEAP_BASE, HEAP_SIZE, STACK_POOL_BASE, STACK_POOL_SIZE, areaOfCall,
+        callerImage, dataFiles, deviceCursor, display, dllNotifications,
         engineCode, events, exitsAtFrameStart, fetchBundleBlocks, findModule, foreground, framed,
         giveBackBlocks, handed, heapAtFrameStart, heapReadable, heapUsed, holdBlock, imagesTold,
         interpretedAtFrameStart, journalCall, lastCreated, lastErrorOfWin32, layerTraces, long,
-        mainImage, mainStack, memorySize, modules, mouseHeld, options, processBits, ramLimit,
-        spaced, programLoaded, reportDivergence, retiredAtFrameStart, runPresenter, showCursor,
+        mainStack, memorySize, modules, mouseHeld, options, processBits, ramLimit,
+        programLoaded, reportDivergence, retiredAtFrameStart, runPresenter, showCursor,
         systemCursor, threadLocalImages, threadLocals, threadStackSize, translateAtFrameStart,
         translationStore, withoutThreadCalls, workerAtFrameStart, workerFrameTimes,
         writtenAtFrameStart,
@@ -2341,34 +2392,13 @@ async function buildApp(options){
         name: 'stack', base: initialStack - stackSize, size: stackSize,
         kind: memory.RegionKind.STACK, access: memory.Access.READ_WRITE,
     });
-    // The engine's range where it is cut out of the heap (`engineAreaFor`'s
-    // `cut`): never handed out, and the heap's region two, on either side of it,
-    // as a span a library claims leaves it.
-    // The other executors' pages, where only they are cut out (`others`).
-    const cutRange = engineArea?.cut ? engineArea : engineArea?.others ?? null;
-    const cutArea = cutRange && cutRange.at > HEAP_BASE
-        && cutRange.at + cutRange.span < HEAP_BASE + HEAP_SIZE ? cutRange : null;
-    if (cutRange && !cutArea)
-    {
-        throw new Error(`app: the engine's range at 0x${cutRange.at.toString(16)} lies`
-            + ` outside the heap's span 0x${HEAP_BASE.toString(16)}+0x${HEAP_SIZE.toString(16)}`);
-    }
-    /** @type {{ name: string, base: number, end: number }[]} */
-    const heapParts = cutArea
-        ? [{ name: 'heap', base: HEAP_BASE, end: cutArea.at },
-            { name: `heap@${(cutArea.at + cutArea.span).toString(16)}`,
-                base: cutArea.at + cutArea.span, end: HEAP_BASE + HEAP_SIZE }]
-        : [{ name: 'heap', base: HEAP_BASE, end: HEAP_BASE + HEAP_SIZE }];
-    for (const { name, base, end } of heapParts)
-    {
-        memory.register({
-            name, base, size: end - base,
-            kind: memory.RegionKind.ARENA, access: memory.Access.READ_WRITE,
-        });
-    }
+    memory.register({
+        name: 'heap', base: HEAP_BASE, size: HEAP_SIZE,
+        kind: memory.RegionKind.ARENA, access: memory.Access.READ_WRITE,
+    });
     // A 64-bit space's arena past 4 GiB, around an image there, which it holds: what
     // lies between the heap and 4 GiB is no one's.
-    if (long && spaced)
+    if (long)
     {
         const heapEnd = HEAP_BASE + HEAP_SIZE;
         win32.heap().allocateAt(heapEnd, 2 ** 32 - heapEnd,
@@ -2387,11 +2417,6 @@ async function buildApp(options){
             memory.register({ name: `heap@${base.toString(16)}`, base, size: end - base,
                 kind: memory.RegionKind.ARENA, access: memory.Access.READ_WRITE });
         }
-    }
-    if (cutArea)
-    {
-        win32.heap().allocateAt(cutArea.at, cutArea.span,
-            { owner: 'engine', reserving: true, held: true });
     }
     // A heap past 2 GiB (`LARGE_ADDRESS_TOP`) runs over the system's shared
     // page, where it lies once the RAM held reaches past it: the heap never
@@ -2758,34 +2783,26 @@ async function buildApp(options){
     libraryLoader.nextLibraryBase = shipped.reduce(
         (highest, library)=>Math.max(highest, library.base + library.size), systemModules.end());
 
-    const image = loader.load(options.executable, { resolveImport, missing: missingImport,
+    const { headers: ownImage, ...image } = loader.load(options.executable, {
+        resolveImport, missing: missingImport,
         bits: processBits,
-        lies: await imageLies(filesystem, blocks, options.imagePath ?? 'C:\\app.exe')
-            ?? undefined,
+        // A bundled worker was given the location of the image it parsed.
+        // A synthesized substitute must not map the original file under it.
+        lies: options.executable instanceof Uint8Array
+            ? await imageLies(filesystem, blocks, options.imagePath ?? 'C:\\app.exe') ?? undefined
+            : options.executable.place,
         ...long || programLoaded.moved ? { base: programLoaded.imageBase } : {} });
     win32.imageMapped(image.base);
 
-    // An executable exports too: a library a program ships imports from the
-    // program that loads it, by name or by ordinal, and is bound to those
-    // addresses the way it is bound to any other module's.
-    //
-    // Read out of the mapping when asked, as Windows reads them, never out of
-    // the file at load: an executable may carry its table encoded and write it
-    // out in place before it asks for its own exports. Read again whenever the
-    // directory's head has changed since; one the image could not hold is no
-    // exports at all, said once.
-    const ownImage = parsePe(options.executable, { wide: true });
-    // From the mapping, as Windows answers from the image it mapped: the
-    // headers on its first page, the .NET header where it lies. The file's
-    // length is the one thing the mapping does not hold, kept as a number.
-    const fileSize = options.executable.length;
-    const ownBytes = (/** @type {number} */ rva, /** @type {number} */ length)=>
-        memory.window(image.base + rva,
-            Math.max(0, Math.min(length, ownImage.sizeOfImage - rva)));
-    imageInformation = ()=>sectionImageInformation({ image: ownImage, size: fileSize,
-        headers: ownBytes(0, ownImage.sizeOfHeaders), read: ownBytes });
+    // Keep the original file size with the loader's parsed layout. Process
+    // queries read the live PE and CLR fields from this mapping.
+    const information = { image: ownImage, size: options.executable.length, mappedAt: image.base };
+    imageInformation = ()=>information;
+    const imagePort = win32.guest;
+    // A DLL can import from the executable. Its exports may be unpacked in
+    // place, so refresh them whenever the directory header changes.
     const ownDirectory = ownImage.directories[DIR_EXPORT];
-    /** @type {({ head: string } & ReturnType<typeof exportTables>) | null} */
+    /** @type {({ head: number[] } & ReturnType<typeof exportTables>) | null} */
     let ownTable = null;
     let ownRefusal = '';
     const ownExports = ()=>{
@@ -2793,12 +2810,23 @@ async function buildApp(options){
         {
             return null;
         }
-        const head = memory.window(image.base + ownDirectory.address, 40).join(',');
-        if (ownTable?.head !== head)
+        const at = image.base + ownDirectory.address;
+        if (ownDirectory.address + 40 > ownImage.sizeOfImage)
         {
-            const parsed = parseExportDirectory((rva, length)=>(rva >= ownImage.sizeOfImage ? null
-                : memory.window(image.base + rva, Math.min(length, ownImage.sizeOfImage - rva))),
-            ownDirectory);
+            return null;
+        }
+        let index = 0;
+        if (ownTable)
+        {
+            while (index < 10 && ownTable.head[index] === imagePort.u32(at + index * 4))
+            {
+                index++;
+            }
+        }
+        if (index !== 10)
+        {
+            const head = Array.from({ length: 10 }, (_, i)=>imagePort.u32(at + i * 4));
+            const parsed = readGuestExports(imagePort, ownImage, image.base);
             if (parsed.refused !== null && parsed.refused !== ownRefusal)
             {
                 ownRefusal = parsed.refused;
@@ -2906,7 +2934,6 @@ async function buildApp(options){
         mainModule: ()=>mainModule,
     });
 
-    const stubs = cpu.thunkImage();
     memory.register({
         // Sized to what the table may grow to rather than to what it holds
         // now. Slots go on being taken for the life of the process -- one per
@@ -2916,7 +2943,7 @@ async function buildApp(options){
         name: 'thunks', base: thunkBase, size: cpu.layout.thunkCapacity,
         kind: memory.RegionKind.THUNK_CODE, access: memory.Access.READ_WRITE_EXECUTE,
     });
-    memory.writeBytes(thunkBase, stubs);
+    cpu.writeThunks(memory.port(long ? 8 : 4).writeInto);
     // Read-execute from the guest's side. Later slots are written from ours,
     // which does not go through this permission -- so a guest writing here is
     // still corruption and is still refused.
@@ -2932,16 +2959,18 @@ async function buildApp(options){
     let nextLocal = 0;
     const withTls = [mainModule, ...shipped].map(held=>{
         const directory = held.fromFile && held.image
-            ? readMappedTls((rva, length)=>memory.window(held.base + rva, length),
-                held.image, held.base) : null;
+            ? readGuestTls(imagePort, held.image, held.base) : null;
         if (!directory)
         {
             return held;
         }
         const size = directory.templateSize + directory.zeroFillSize;
         const blockAddress = allocateFromHeap(size);
-        memory.writeBytes(blockAddress, new Uint8Array(size));
         memory.writeBytes(blockAddress, directory.template);
+        if (directory.zeroFillSize > 0)
+        {
+            memory.fillBytes(blockAddress + directory.templateSize, 0, directory.zeroFillSize);
+        }
         const index = nextLocal++;
         memory.writeU32(held.base + directory.indexRva, index);
 
@@ -2952,6 +2981,7 @@ async function buildApp(options){
                 blockAddress,
                 callbacks: directory.callbackRvas.map(rva=>held.base + rva),
                 template: directory.template,
+                owner: directory.owner,
                 size,
             },
         };
@@ -2966,8 +2996,8 @@ async function buildApp(options){
     {
         if (held.tls)
         {
-            const { index, template, size, callbacks } = held.tls;
-            threadLocalImages.set(held.base, { index, template, size, callbacks });
+            const { index, template, size, callbacks, owner } = held.tls;
+            threadLocalImages.set(held.base, { index, template, size, callbacks, owner });
         }
     }
 
@@ -2982,7 +3012,7 @@ async function buildApp(options){
     // process, and the whole is 40 bytes there.
     const pointerSize = long ? 8 : 4;
     loaderLock = allocateFromHeap(long ? 40 : 24);
-    memory.writeBytes(loaderLock, new Uint8Array(long ? 40 : 24));
+    memory.fillBytes(loaderLock, 0, long ? 40 : 24);
     memory.writeU32(loaderLock + pointerSize, 0xffffffff);
     const enter = kernel32?.addressOf('EnterCriticalSection') ?? 0;
     const leave = kernel32?.addressOf('LeaveCriticalSection') ?? 0;
@@ -3009,7 +3039,7 @@ async function buildApp(options){
                 }
             }
             const breakpoint = allocateFromHeap(1);
-            memory.writeBytes(breakpoint, new Uint8Array([0xcc]));
+            memory.writeU8(breakpoint, 0xcc);
             debugStarted = true;
             await report({ code: DEBUG_EVENT.EXCEPTION, threadId, exception: {
                 code: EXCEPTION_BREAKPOINT, flags: 0, address: breakpoint, parameters: [0],
@@ -3061,16 +3091,7 @@ async function buildApp(options){
     }
 
     // A quadword in long mode: an image may start past 4 GiB.
-    if (long)
-    {
-        const vector = new Uint8Array(8);
-        new DataView(vector.buffer).setBigUint64(0, BigInt(start), true);
-        memory.writeBytes(entryVector, vector);
-    }
-    else
-    {
-        memory.writeU32(entryVector, start);
-    }
+    memory.port(pointerSize).setPtr(entryVector, start);
 
     // What FS points at. A program reaches this in code its compiler emitted
     // rather than code anybody wrote -- a thread-local variable is an index off
@@ -3133,8 +3154,7 @@ async function buildApp(options){
     // What IsDebuggerPresent reads: a debuggee's process block says so.
     if (debuggerNow())
     {
-        memory.writeBytes(process.peb + blockLayouts(pointerSize).peb.BEING_DEBUGGED,
-            new Uint8Array([1]));
+        memory.writeU8(process.peb + blockLayouts(pointerSize).peb.BEING_DEBUGGED, 1);
     }
 
     // The page every NT process reads at 0x7FFE0000 without a call: the same
@@ -3142,20 +3162,7 @@ async function buildApp(options){
     // In a RAM short of 0x7FFE0000 the page is kept where the engine's
     // untested reads find it: an engine that wraps elsewhere would have the
     // program read the heap there, so it stops the start instead.
-    // In a memory that grows (`engineArea`) the page is where the engine
-    // wraps 0x7FFE0000 into the RAM it holds now, and moves up with it.
-    const growing = cpu.growing?.() === true;
-    if (growing)
-    {
-        // The page is kept 128 KiB short of the RAM held, so the RAM held from
-        // the start reaches that far past the thread stacks and a program image
-        // in the heap's span: what is handed out from neither goes through the
-        // heap, which keeps clear of the page itself (`SHARED_PAGE_GUARD`).
-        const placed = Math.max(STACK_POOL_BASE + STACK_POOL_SIZE,
-            imageInHeap ? mainImage.imageBase + mainImage.sizeOfImage : 0);
-        memory.back?.(placed, placed + (0x80000000 - SHARED_USER_DATA));
-    }
-    let sharedAt = growing ? cpu.wrappedAddress(SHARED_USER_DATA) : sharedPageAt(memorySize);
+    const sharedAt = sharedPageAt(memorySize);
     const wrapped = cpu.wrappedAddress?.(SHARED_USER_DATA) ?? null;
     if (wrapped !== null && wrapped !== sharedAt)
     {
@@ -3163,11 +3170,11 @@ async function buildApp(options){
             + ` the shared page is kept at 0x${sharedAt.toString(16)}`);
     }
     const version = windowsVersion(options.windows);
-    // Inside the heap's span (a memory that grows, a 64-bit space's heap to 4 GiB) the
+    // Inside the heap's span (a 64-bit space's heap to 4 GiB) the
     // page is no region of its own; past the heap's end it is one.
     /** @param {number} at */
     const ownsPlace = at=>memory.find(at) === undefined;
-    let sharedOwn = ownsPlace(sharedAt);
+    const sharedOwn = ownsPlace(sharedAt);
     // Inside the heap's span the page is the heap's held block, which holds no frame of a
     // space until something is given there: the page is.
     if (!sharedOwn && memory.back?.(sharedAt, sharedAt + KUSER.SIZE) === false)
@@ -3175,7 +3182,7 @@ async function buildApp(options){
         throw Object.assign(new Error('kernel32: the guest\'s memory cannot hold the shared page'),
             { code: 'MACHINE_MEMORY' });
     }
-    let sharedData = createSharedUserData({ memory, version, at: sharedAt,
+    const sharedData = createSharedUserData({ memory, version, at: sharedAt,
         ownRegion: sharedOwn });
     const refresh = ()=>sharedData?.refresh(kernel.clock.virtualTime(),
         kernel.clock.wallClock());
@@ -3183,34 +3190,6 @@ async function buildApp(options){
     {
         refresh();
         kernel.clock.whenMoved(refresh);
-    }
-    if (growing)
-    {
-        // The engine's range is the engine's: nothing is mapped there.
-        const range = cpu.engineRange();
-        memory.register({ name: 'engine', base: range.from, size: range.to - range.from,
-            kind: memory.RegionKind.THUNK_DATA, access: memory.Access.NONE });
-        cpu.onGrow(()=>{
-            const at = cpu.wrappedAddress(SHARED_USER_DATA);
-            if (at === sharedAt || !sharedData)
-            {
-                return;
-            }
-            // Its old place becomes the heap's: left as zeros, as arena never
-            // handed out is. A region of its own is given back instead.
-            if (sharedOwn)
-            {
-                memory.unregister(KUSER_REGION);
-            }
-            else
-            {
-                memory.writeBytes(sharedAt, new Uint8Array(KUSER.SIZE));
-            }
-            sharedAt = at;
-            sharedOwn = ownsPlace(at);
-            sharedData = createSharedUserData({ memory, version, at, ownRegion: sharedOwn });
-            refresh();
-        });
     }
 
     /**
@@ -3306,30 +3285,11 @@ async function buildApp(options){
      */
     const soundIsHeard = audioLayer?.available?.() === true;
 
-    /**
-     * Where a film's frames go, and its sound.
-     *
-     * The graph decodes and hands a frame back; showing one is this layer's
-     * business because win32 may not reach graphics. The pixels are copied into
-     * guest memory rather than handed over as a view: presenting takes a
-     * surface the guest owns, which is also what a real video renderer writes
-     * into -- the window's own bits.
-     *
-     * @type {{ address: number, bytes: number, pixels: Uint8Array } | null}
-     */
-    let filmSurface = null;
-
-    /**
-     * The track a film's sound goes to, opened at the film's own rate, with
-     * everything ever written to it -- which, less what has been played, is how
-     * much sound the picture is ahead of.
-     */
-    /** @type {{ track: any, sampleRate: number, channels: number,
-     *           ledger: FilmSoundLedger } | null} */
-    let filmTrack = null;
-
-    /** Which film that track is playing, so that the next one gets a fresh one. */
-    let filmPlaying = 0;
+    // Scale directly into the guest surface presented by the graphics layer.
+    const drawFilm = filmSurface(win32.heap(), memory.port(pointerSize));
+    const filmAudio = createFilmAudio(options.run,
+        ()=>(sound ??= audioLayer?.openOutput?.() ?? null),
+        detail=>events.emit('loss', { api: 'DirectShow', detail }));
     /** When a film last handed anything over: one that did, recently, is still owed ticks. */
     let filmTickedAt = -Infinity;
     const FILM_ACTIVE_MS = 500;
@@ -3344,9 +3304,12 @@ async function buildApp(options){
      *
      * @returns {number | null}
      */
-    const filmSoundOwedMs = ()=>(sound && filmTrack && soundIsHeard
-        ? filmSoundOwed(filmTrack.ledger, filmTrack.track.played()) * 1000 / sound.sampleRate
-        : null);
+    const filmSoundOwedMs = ()=>{
+        const track = filmAudio.current;
+        return sound && track && soundIsHeard
+            ? filmSoundOwed(track.ledger, track.track.played()) * 1000 / sound.sampleRate
+            : null;
+    };
 
     /**
      * Why a decoded frame did not reach the screen.
@@ -3375,52 +3338,21 @@ async function buildApp(options){
     const showVideoFrame = shown=>{
         // Sound held for want of room goes in as the track drains, tick by
         // tick, whether or not this one brought anything.
-        if (filmTrack && sound)
-        {
-            feedFilmSound(filmTrack.track, [], filmTrack.channels, filmTrack.ledger);
-        }
+        filmAudio.flush();
         if (!shown)
         {
             return;
         }
         film.ticks++;
         filmTickedAt = clockSource();
-        if (shown.film !== filmPlaying)
+        filmAudio.select(shown.film);
+        // Older clip providers return owned blocks. A synchronous decoder
+        // has already delivered its samples while their memory was valid.
+        for (const block of shown.audio)
         {
-            // A new film gets a track of its own: what the last one left queued
-            // is not played over it, and the position its picture follows
-            // starts again at zero rather than at the end of the one before.
-            filmPlaying = shown.film;
-            filmTrack?.track.close();
-            filmTrack = null;
+            filmAudio.play(block, shown.film, shown.sampleRate, shown.channels);
         }
-        if (shown.audio.length > 0)
-        {
-            // A film's sound is the program's sound device as much as its own is.
-            sound ??= audioLayer?.openOutput?.() ?? null;
-        }
-        if (shown.audio.length > 0 && sound)
-        {
-            // A film carries its own rate and its own channel count, and they
-            // are not the device's: a track opened at the wrong one plays the
-            // whole cinematic at the wrong pitch.
-            if (!filmTrack || filmTrack.sampleRate !== shown.sampleRate
-                || filmTrack.channels !== shown.channels)
-            {
-                filmTrack = {
-                    track: sound.open({
-                        sampleRate: shown.sampleRate,
-                        channels: shown.channels,
-                        bitsPerSample: 16,
-                    }),
-                    sampleRate: shown.sampleRate,
-                    channels: shown.channels,
-                    ledger: { taken: 0, held: [], heldBytes: 0,
-                        framesPerByte: sound.sampleRate / shown.sampleRate / (shown.channels * 2) },
-                };
-            }
-            feedFilmSound(filmTrack.track, shown.audio, shown.channels, filmTrack.ledger);
-        }
+        const filmTrack = filmAudio.current;
         if (filmTrack && sound)
         {
             film.heldMs = Math.round(filmTrack.ledger.heldBytes * filmTrack.ledger.framesPerByte
@@ -3468,36 +3400,14 @@ async function buildApp(options){
             film.offScreen++;
             return;
         }
-        const needed = width * height * 4;
-        if (!filmSurface || filmSurface.bytes < needed)
+        if (drawFilm(screen.present, shown, width, height, placement))
         {
-            const address = win32.heap().allocate(needed);
-            if (address === 0)
-            {
-                film.noRoom++;
-                return;
-            }
-            filmSurface = { address, bytes: needed, pixels: new Uint8Array(needed) };
-        }
-        film.shown++;
-        const surface = filmSurface;
-        if (placement)
-        {
-            stretchFrame(shown, surface.pixels, width, height, placement);
+            film.shown++;
         }
         else
         {
-            fitFrame(shown, surface.pixels, width, height);
+            film.noRoom++;
         }
-        memory.writeBytes(surface.address, surface.pixels);
-        screen.present({
-            buffer: surface.address,
-            width,
-            height,
-            pitch: width * 4,
-            bitCount: 32,
-            palette: null,
-        }, placement ? shown.hwnd >>> 0 : 0);
     };
 
     /** The guest's own clock, and the host clock it is credited from. */
@@ -3622,8 +3532,6 @@ async function buildApp(options){
         return events.emit('error', { reason, error: thrown, trace, text }) ?? thrown;
     };
 
-    /** This process's memory, once it has gone (`spareMemory`). @type {{ value: SpareMemory | null }} */
-    const spare = { value: null };
     /**
      * Set by `dispose`: the machine under a run still turning is gone. A process
      * standing beside the program runs on a clock of its own, so the program's
@@ -3637,13 +3545,13 @@ async function buildApp(options){
         { reason: 'disposed' });
 
     return processController({
-        HEAP_BASE, STACK_POOL_BASE, allocateFromHeap, blocksSeen, bridge, bundleReads,
+        allocateFromHeap, blocksSeen, bridge, bundleReads,
         clock, clockSource, core, cpu, creditClock, disposed, events, fail, filesystem, film,
-        filmSoundOwedMs, findModule, foreground, glCounters, gone, guestHeld, idlers, image,
-        input, installWatch, journal, jsSampler, kernel, layerTraces, leftOutAt64,
+        filmAudio, filmSoundOwedMs, findModule, foreground, glCounters, gone, guestHeld, idlers,
+        image, input, installWatch, journal, jsSampler, kernel, layerTraces, leftOutAt64,
         lentTranslators, logSinks, mainThread, memory, missingCalls, modules, nextDeadlineMs,
         options, ownsTranslationStore, pacing, pauseRun, reportDivergence, resumeRun, saver,
-        showVideoFrame, soundOutput, spare, stopSavingRegistry, systemLibraries, translationStore,
+        showVideoFrame, soundOutput, stopSavingRegistry, systemLibraries, translationStore,
         wasDisposed, watches, win32, windowsLibraries,
         // The machine its children run on: a system program's width there.
         machine: options.machine ?? (processBits === 64 ? 'amd64' : 'x86'),
@@ -3710,21 +3618,30 @@ function volumeMemory(run){
 const LONG_IMAGE_BASE = 0x00400000;
 
 /**
- * The most RAM the run's memory holds as the guests' (`guestMemoryAsked`): a memory64's
- * 16 GiB, past 4 GiB its frame entries 8 bytes (Cellar's `createMemory`).
+ * The most RAM the run's memory holds: a memory64's 16 GiB, past 4 GiB its frame entries
+ * 8 bytes (Cellar's `createMemory`).
  */
 const SPACE_RAM_MOST = 2 ** 34;
 
 /**
- * Whether the run's memory is the guests' (`runMemoryOf`): a space asked or not refused,
- * a bottle the memory holds (`SPACE_RAM_MOST`), shared memory there to make it of.
+ * Refuses a run whose processes could not be spaces of its memory: every process's
+ * memory is frames of the run's (`runMemoryOf`), and there is no other.
  *
  * @param {import('./app-options.js').AppOptions} options
  */
-function guestMemoryAsked(options){
+function refuseNoSpace(options){
     const bottle = options.memorySize ?? DEFAULT_MEMORY_SIZE;
-    return options.cpu?.space !== false && bottle <= SPACE_RAM_MOST
-        && typeof SharedArrayBuffer === 'function';
+    if (bottle > SPACE_RAM_MOST)
+    {
+        throw new Error(`a bottle of ${bottle / 2 ** 30} GiB: the run's memory, every process's`
+            + ` RAM, holds ${SPACE_RAM_MOST / 2 ** 30} GiB at most`);
+    }
+    const cpu = /** @type {Record<string, unknown>} */ (options.cpu ?? {});
+    for (const name of ['space', 'grow', 'guestCharge'].filter(one=>cpu[one] !== undefined))
+    {
+        throw new Error(`unknown option cpu.${name}: it was removed - every process is a space`
+            + ' of the run\'s memory, with no memory of its own');
+    }
 }
 
 /** The threads one run names at once in its memory's identities: every worker, with room. */
@@ -3733,21 +3650,21 @@ const RUN_THREADS = 256;
 /**
  * The run's memory (`roadmap/one-machine-buffer.md`), Cellar's (`createMemory`), made
  * once by the run and opened by every thread of it: the run's accounts, its cache and
- * its links, and, where the run asks a space (`guestMemoryAsked`), every 32-bit
- * process's frames and tables. `hot` is the RAM: the bottle rounded up to a power of
- * two; where the guests' RAM is a memory of each process's own, the cache's budget beside
- * it. `limit` is the commit limit Windows
+ * its links, and every process's frames and tables. Cellar rounds the bottle to whole
+ * frames. Only the CPU address window needs a power of two. The commit limit Windows
  * answers (`GlobalMemoryStatusEx`): the RAM and a page file twice as large, within what
- * the disk has room for.
+ * the disk has room for, or RAM alone when there is no disk.
  *
  * @param {import('./app-options.js').AppOptions} options
  */
-async function runMemoryOf(options){
-    const ram = 2 ** Math.ceil(Math.log2(options.memorySize ?? DEFAULT_MEMORY_SIZE));
-    const budget = options.cache?.budget;
-    const hot = guestMemoryAsked(options) ? ram
-        : ram + (Number.isFinite(budget) ? /** @type {number} */ (budget) : RUN_CACHE_BYTES);
-    const run = await createMemory({ memory: { hot }, threads: RUN_THREADS });
+export async function runMemoryOf(options){
+    const hot = options.memorySize ?? DEFAULT_MEMORY_SIZE;
+    // A browser can report spare disk on a thread that cannot use it.
+    // Ask for no backing there, without opening the store a second time.
+    const spec = options.pageFile ?? 'local';
+    const disk = spec === 'local' ? hasOriginRoot() : spec !== false && Boolean(spec.root);
+    const run = await createMemory({ memory: { hot }, threads: RUN_THREADS,
+        diskRoom: disk ? undefined : 0 });
     markGuest(noteBuffer({ layer: 'cpu', purpose: 'guest memory', kind: 'guest' }, run.memory));
     return run;
 }
@@ -3771,7 +3688,7 @@ async function runMemoryOf(options){
  * 512 MiB for a few hundred kilobytes, the memory being as large as the highest address it
  * holds. One not linked for ASLR stays at its base, as Windows keeps it.
  *
- * @param {Uint8Array} executable
+ * @param {Uint8Array | import('./layers/loader/internal/pe.js').FileBytes} executable
  * @returns {import('./layers/loader/internal/pe.js').PeImage
  *     & { codeBase?: number, moved?: boolean }}
  */
@@ -3805,7 +3722,7 @@ function programImage(executable){
  * image, its manifest, its imports and its header; an image that is no PE (an
  * MS-DOS or 16-bit program) names none, and runs on the default.
  *
- * @param {Uint8Array} executable
+ * @param {Uint8Array | import('./layers/loader/internal/pe.js').FileBytes} executable
  * @returns {ReturnType<typeof windowsFor>}
  */
 function autoWindows(executable){
@@ -3833,6 +3750,34 @@ function autoWindows(executable){
  * @returns {Promise<any>} an AppController
  */
 export async function createApp(options){
+    // Until startup hands ownership to dispose, unwind the keeper on failure.
+    /** @type {() => any} */
+    let release = ()=>{};
+    try
+    {
+        return await startApp(options, close=>{
+            release = close;
+        });
+    }
+    catch (e){
+        await release();
+        // Only startup translates Cellar refusals. Once running, each API
+        // answers an allocation failure according to its own contract.
+        if (!roomDenied(e))
+        {
+            throw e;
+        }
+        throw Object.assign(new Error('process startup: ' + String(e), { cause: e }),
+            { code: 'MACHINE_MEMORY' });
+    }
+}
+
+/**
+ * @param {AppOptions} options
+ * @param {(close: () => any) => void} onFailure
+ * @returns {Promise<any>}
+ */
+async function startApp(options, onFailure){
     // `auto`: the Windows the program was made for, chosen once for the whole
     // run, so a process it starts runs on the same one.
     const chosenWindows = options.windows === 'auto' ? autoWindows(options.executable) : null;
@@ -3843,6 +3788,7 @@ export async function createApp(options){
     // Refused before anything is built: a machine made to the wrong Windows
     // fails later somewhere that says nothing about why.
     windowsVersion(options.windows);
+    refuseNoSpace(options);
     // Settled once, here, so every process the run makes is built in it.
     options = withConcurrency(withCpuSetup(withKnownRoutines(options)));
     options = { ...options, processId: options.processId ?? runProcessId() };
@@ -3866,6 +3812,23 @@ export async function createApp(options){
     // The run's memory (`runMemoryOf`), which a process of the run is handed.
     const runGiven = options.run;
     const run = runGiven ?? await runMemoryOf(options);
+    // The machine's memory is a commit limit, and a Windows commits no more than its RAM
+    // and page file hold (`run.limit`): an account of the caller's that promises more
+    // is refused, a `machineMemory` past it is that limit, said once (`machineSaid`).
+    if (!runGiven && options.memoryBudget !== undefined)
+    {
+        const promised = openAccount(options.memoryBudget.machine).figures().limit;
+        if (promised === null || promised > run.limit)
+        {
+            await run.close();
+            throw new Error(`createApp: a machine's account of ${promised === null ? 'no limit'
+                : `${promised / 2 ** 20} MiB`} over a run whose RAM and page file hold`
+                + ` ${run.limit / 2 ** 20} MiB: it would promise its guests pages there are`
+                + ' none of');
+        }
+    }
+    /** @type {string | null} */
+    let machineSaid = null;
     // This thread's turns of its event loop wait on a doorbell of the run's memory
     // (Cellar's `turn`), placed for the run's life. What a starter makes over the run's
     // memory and that turn - the page's link, the pacing - is made once, for every
@@ -3874,23 +3837,43 @@ export async function createApp(options){
         at: run.place(doorbellBytes()) }));
     /** @type {() => Promise<void>} */
     const turn = ()=>turnBell.turn().then(()=>{});
-    /** @param {number} ms */
-    const nap = ms=>turnBell.waitAsync(turnBell.seen(), ms);
+    const nap = napOn(turnBell);
     options = { ...options, run, turn, nap, ...options.onRunMemory?.(run, turn, nap) };
     // The run's graphics worker joins its memory as every worker of the run does, over a
     // link its frames come back on, which the devices are handed with it.
-    if (!runGiven && options.device?.worker)
+    if (!options.system && !options.device?.link
+        && (options.device?.openWorker || options.device?.worker))
     {
-        options = { ...options, device: { ...options.device,
-            link: await attachGraphicsWorker(run, options.device.worker) } };
+        const { openWorker, worker, ...local } = options.device;
+        const open = openWorker ?? requireGraphicsWorker({ make: ()=>worker });
+        try
+        {
+            const drawing = await open(run);
+            options = { ...options, device: drawing?.worker
+                ? { ...local, worker: drawing.worker, link: drawing.link } : local };
+        }
+        catch (e){
+            if (!runGiven)
+            {
+                await run.close();
+            }
+            throw e;
+        }
     }
     if (options.memoryBudget === undefined)
     {
         // A cache in the guest's memory has no budget of its own: the bottle bounds it
         // with the guest, and the guest's need lets its cold bodies go.
-        const inGuest = !options.system && guestMemoryAsked(options);
+        const inGuest = !options.system;
+        const asked = options.machineMemory ?? options.memorySize ?? DEFAULT_MEMORY_SIZE;
+        if (asked > run.limit)
+        {
+            machineSaid = `machineMemory of ${asked / 2 ** 20} MiB is past the commit limit,`
+                + ` the RAM and page file of ${run.limit / 2 ** 20} MiB: the machine's memory`
+                + ' is that';
+        }
         const memoryBudget = createRunAccount(run, {
-            machineMemory: options.machineMemory ?? options.memorySize ?? DEFAULT_MEMORY_SIZE,
+            machineMemory: Math.min(asked, run.limit),
             tabMemory: options.tabMemory,
             cacheBytes: options.cache?.budget ?? (inGuest ? Infinity : undefined) });
         // In a tab, the tab's own: the page, the engine's thread, the graphics
@@ -3924,6 +3907,10 @@ export async function createApp(options){
     {
         events.onAny(options.relay);
     }
+    if (machineSaid !== null)
+    {
+        events.emit('divergence', { api: 'machineMemory', detail: machineSaid });
+    }
     // The Windows `auto` chose, and why: what the program was made for.
     if (chosenWindows)
     {
@@ -3950,8 +3937,6 @@ export async function createApp(options){
     // process that named it too: the single-instance idiom this exists for is
     // exactly a parent naming an object and a child -- what a replacement
     // makes of this same process -- discovering it by that name.
-    /** @type {Map<string, { kind: string, object: any }>} */
-    const namedObjects = new Map();
     /**
      * What every process of the run shares (`win32`'s `system`): the named
      * objects, and the registry -- the first process's hive, the one each
@@ -3966,13 +3951,14 @@ export async function createApp(options){
      */
     // A process in a worker of its own is handed the run's across a link
     // (`system-link.js`), and joins it rather than making one.
-    const system = options.system ?? { namedObjects, registry: null, bundle: null, windows: null,
+    const system = options.system ?? { namedObjects: new RunNames(),
+        registry: null, bundle: null, windows: null,
         // The descriptors programs set on files (`named-security.js`).
         fileSecurity: new Map(),
         // Views of one page-file section, kept agreeing at the edges of each
         // process's turns (`shared-views.js`).
-        sharedViews: createSharedViews(),
-        processDirectory: new Map(),
+        sharedViews: createSharedViews(run),
+        processDirectory: new ProcessDirectory(run),
         // Every process's handle table on this thread, by id (DuplicateHandle).
         processTables: new Map(),
         ids: { thread: 1, process: 0x2000 },
@@ -4010,6 +3996,9 @@ export async function createApp(options){
     // device (`soundOpened`).
     /** @type {any} */
     let audioMemory = options.audio?.memory ?? null;
+    const { sharedSound, ownSound, publishRun, soundOutput } = processSound({
+        events, options, audioMemory: ()=>audioMemory,
+    });
     /**
      * The run's output, made by the machine whose program opened the first sound
      * device: kept for every machine built after, and told to the page, which mixes
@@ -4019,6 +4008,7 @@ export async function createApp(options){
      */
     const soundOpened = memory=>{
         audioMemory = memory;
+        publishRun(memory);
         events.emit('sound-table', { id: 'run', table: memory.table });
     };
     // The decoded binary's instance outlives the process too: a machine is a
@@ -4062,6 +4052,11 @@ export async function createApp(options){
                 ? 'held by an owner that went without letting go of them'
                 : `past the ${tail.held} its owner said it held`}` }) });
 
+    if (runCache)
+    {
+        onFailure(()=>runCache.close());
+    }
+
     // The pieces of the run's writable layers are the run's, as its volume is:
     // a process in a worker of its own writes through the run's.
     if (runCache)
@@ -4072,7 +4067,7 @@ export async function createApp(options){
     // its own there, as the presenter below does here.
     if (runCache && options.device?.worker)
     {
-        lendBackend(options.device.worker, runCache);
+        await lendBackend(options.device.link, runCache);
     }
 
     // A process joined to the run's cache (a child) holds its scratches in it
@@ -4322,8 +4317,7 @@ export async function createApp(options){
 
     });
     const {
-        claimHolder, dropHolder, dropSpare, holderOf, keepMemory, keepSpare, releaseCredit,
-        releaseHolder, roomForProcess, spareMemories, spareToProcess, spareToRun,
+        claimHolder, dropHolder, holderOf, processGone, roomForProcess,
     } = processMemoriesParts;
 
     /**
@@ -4335,27 +4329,24 @@ export async function createApp(options){
         const process = {};
         /** The machine, once built: what its children are started beside. @type {any} */
         let self = null;
-        const reusedMemory = spareMemories.pop() ?? null;
         // Its own holder of the machine's memory; the first process of a
         // worker holds the one its parent claimed for it.
         const given = extra === undefined ? options.memoryHolder : undefined;
         const holder = given ?? claimHolder();
-        spareToProcess(reusedMemory, holder);
-        const start = { reused: reusedMemory };
-        const memoryCredit = await roomForProcess(start, holder).catch(e=>{
-            // No room: the memory it was to run in goes back to the run.
+        try
+        {
+            roomForProcess(holder);
+        }
+        catch (e){
             if (given === undefined)
             {
-                releaseHolder(holder, [start.reused]);
-            }
-            else if (start.reused)
-            {
-                spareToRun(start.reused, holder);
-                keepSpare(start.reused);
+                dropHolder(holder);
             }
             throw e;
-        });
-        const built = await buildApp(machine({ ...extra, reusedMemory: start.reused, memoryCredit,
+        }
+        // Keep the build lifetime separate from the caller’s STARTUPINFO.
+        const buildingProcess = { active: true };
+        const built = await buildApp(machine({ ...extra, buildingProcess,
             memoryHolder: holder,
             com: { table: classTable, process },
             // With concurrency a child runs from CreateProcess on, beside
@@ -4379,16 +4370,13 @@ export async function createApp(options){
                 || besides.size > 0
                 || [...standing].some(other=>other !== self) }))
             .catch(e=>{
-                // Given back before the holder goes: a holder released is
-                // the next claim's at once, and a give after it is refused.
-                releaseCredit(memoryCredit, holder);
                 if (given === undefined)
                 {
                     dropHolder(holder);
                 }
                 throw e;
             })
-            .finally(()=>releaseCredit(memoryCredit, holder));
+            .finally(()=>{ buildingProcess.active = false; });
         holderOf.set(built, { holder, own: given === undefined });
         self = built;
         standing.add(built);
@@ -4437,8 +4425,8 @@ export async function createApp(options){
     /** The system libraries the run's own program knew, once it is over. @type {{ value: string[] }} */
     const rootLibraries = { value: [] };
     let current = rootAcross
-        ? await buildSystemHost({ options, events, system, translationStore, now: journalClock,
-            reader: runCache?.reader ?? null,
+        ? await buildSystemHost({ options, events, system, soundOpened, translationStore,
+            now: journalClock, reader: runCache?.reader ?? null,
             home: /** @type {NonNullable<typeof runCache>} */ (runCache),
             across: ()=>[...standingAcross], libraries: ()=>rootLibraries.value })
         : await build();
@@ -4554,13 +4542,8 @@ export async function createApp(options){
         }
     };
 
-    const { sharedSound, ownSound } = processSound({
-        events, options,
-        audioMemory: ()=>audioMemory,
-    });
-
     const classServersParts = classServers({
-        bindLogLevels, build, events, keepMemory, newProcessIds, ownSound, retire, serving,
+        bindLogLevels, build, events, processGone, newProcessIds, ownSound, retire, serving,
         current: ()=>current,
         noteMachines: ()=>noteMachines,
         runOptionsNow: ()=>runOptionsNow,
@@ -4654,6 +4637,12 @@ export async function createApp(options){
                 if (dropped)
                 {
                     return false;
+                }
+                // Local input has no incoming link. Wake the run's pending
+                // naps before yielding control back to any of its machines.
+                if (!options.pacing)
+                {
+                    turnBell.ring();
                 }
                 for (const built of target === null ? [] : processes.values())
                 {
@@ -4773,13 +4762,33 @@ export async function createApp(options){
         return screen;
     };
 
+    const stopProcesses = async()=>{
+        // Includes children still building and workers outside standing.
+        for (const child of reachable.values())
+        {
+            child.terminate(0);
+        }
+        // Every machine of the run on this thread, not only the servers: a child
+        // beside its parent turns on a loop of its own, which ends when its
+        // machine is disposed and not when the program's does.
+        await Promise.all([...new Set([...[...serving].map(line=>line.current), ...standing])]
+            .filter(one=>one !== current).map(one=>one.dispose()));
+        await current.dispose();
+        // The child exit callbacks still read and update their directory
+        // rows. A machine stopping does not finish those callbacks.
+        while (besides.size)
+        {
+            await Promise.allSettled([...besides]);
+        }
+    };
+
     const processesBesideParts = processesBeside({
         across, besides, bindLogLevels, build, claimHolder, classTable, dropHolder, endServices,
-        events, facade, inWorker, keepMemory, keepSpare, sharedSound, lentConfig, mainLine,
+        events, facade, inWorker, processGone, sharedSound, lentConfig, mainLine,
         mediaInstance, names, newProcessIds, noteLogSequence, noticeExit, options, ownSound,
-        presenter, releaseHolder, replayLogLevels, retire, rootAcross, rootLibraries,
+        presenter, replayLogLevels, retire, rootAcross, rootLibraries,
         routedInput, runDesktop, runMachine, runWindows, serverImage, servers, servicesAcross,
-        serving, spareMemories, standing, standingAcross, standingBeside, starting, system,
+        serving, standing, standingAcross, standingBeside, starting, system,
         translationPool, translationStore, runCache,
         audioMemory: ()=>audioMemory,
         current: ()=>current,
@@ -4815,6 +4824,7 @@ export async function createApp(options){
     };
 
     const own = {
+        soundOutput,
         /**
          * The process's report (`controller.report`), and where the run's
          * buffers are listed (`AppOptions.watchBuffers`) every thread's of
@@ -4826,8 +4836,11 @@ export async function createApp(options){
             {
                 return made;
             }
+            // The report's own tables too: a run whose program is over has no
+            // process standing, and its list is in the tables it ended with.
             const found = await own.standing();
-            return { ...made, buffers: runBuffers(found.map(each=>each.diagnostics)) };
+            return { ...made, buffers: runBuffers([made.diagnostics,
+                ...found.map(each=>each.diagnostics)]) };
         },
         /**
          * The run's translation pool as it stands: its workers, the idle ones,
@@ -4926,39 +4939,16 @@ export async function createApp(options){
          * earlier, because the process that takes this one's place still needs
          * them.
          */
-        dispose: ()=>Promise.all(
-            // Every machine of the run on this thread, not only the servers: a child
-            // beside its parent turns on a loop of its own, which ends when its
-            // machine is disposed and not when the program's does.
-            [...new Set([...[...serving].map(line=>line.current), ...standing])]
-                .filter(one=>one !== current).map(one=>one.dispose()))
-            .then(()=>current.dispose())
+        dispose: ()=>stopProcesses()
             .then(()=>{
-                // A process in a worker of its own keeps its memories for the
-                // worker to hand back to the run's thread.
-                if (options.spareMemories)
-                {
-                    [...serving].forEach(line=>keepMemory(line.current));
-                    keepMemory(current);
-                }
-                else
-                {
-                    // The run is over: what its last processes held goes with them.
-                    for (const gone of [...serving.values()].map(line=>line.current)
-                        .concat(current))
-                    {
-                        const held = holderOf.get(gone);
-                        holderOf.delete(gone);
-                        if (held?.own)
-                        {
-                            dropHolder(held.holder);
-                        }
-                    }
-                }
+                // The run is over: what its last processes held goes with them.
+                [...serving.values()].map(line=>line.current).concat(current)
+                    .forEach(processGone);
                 system.bundle?.stop();
                 // Closed once the last save under way has read its files.
                 if (!options.system)
                 {
+                    system.processDirectory?.clear();
                     system.volume.pageFile?.close();
                 }
                 // The run's store outlives each machine it was handed to, and
@@ -4970,13 +4960,9 @@ export async function createApp(options){
                 return storeClosed.finally(()=>runCache?.close());
             })
             .finally(()=>{
-                if (!options.spareMemories)
-                {
-                    spareMemories.splice(0).forEach(dropSpare);
-                }
                 shownHere?.dispose();
                 presenter?.dispose?.();
-                translationPool?.dispose();
+                return translationPool?.dispose();
             }),
 
         /**

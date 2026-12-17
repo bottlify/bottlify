@@ -4,14 +4,18 @@
  * See LICENSE for details
  */
 
-import { guestOver, heapOver, piecesVolume } from '../../win32/common/guest.fixture.js';
-import { withHeldFile } from '../../win32/kernel32/vfs.js';
+import { soundRun } from '../output/sound.fixture.js';
+import { guestOver, heapGuest, heapOver, piecesVolume } from '../../win32/common/guest.fixture.js';
+import { withFile } from '../../win32/kernel32/vfs.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createComObject } from '../../win32/ole32/objects.js';
 import { parseGuid } from '../../../system/guid.js';
 import { createDirectMusic } from './objects.js';
-import { dmsgSegment, wavFile } from './test-fixtures.js';
+import { frameConfigurations, makeStream } from '../asi/layer3-frames.fixture.js';
+import { decodeLayer3Frame, LAYER3_STATE_BYTES } from '../asi/layer3.js';
+import { WaveStore } from './waves.js';
+import { ascii, chunk, dmsgSegment, wavFile } from './test-fixtures.js';
 import * as ids from './ids.js';
 
 const S_OK = 0;
@@ -103,6 +107,7 @@ function rig(configure){
     let pointer = 0x20000000;
     const host = /** @type {any} */ ({
         registry: {},
+        run: soundRun,
         guest: guestOver(space.ram),
         publishInterface: (/** @type {any} */ object, /** @type {string} */ iid)=>{
             let byInterface = published.get(object);
@@ -122,7 +127,7 @@ function rig(configure){
         signal: (/** @type {number} */ handle)=>signals.push(handle),
         allocate: (/** @type {number} */ bytes)=>space.alloc(bytes),
         free: ()=>{},
-        withHeldFile: async(/** @type {string} */ path,
+        withFile: async(/** @type {string} */ path,
             /** @type {(bytes: Uint8Array) => any} */ use)=>
         {
             const held = files.get(path) ?? files.get(path.toLowerCase());
@@ -146,6 +151,34 @@ function call(object, iid, name, args){
     const method = record.methods.find((/** @type {any} */ m)=>m.name === name);
     assert.ok(method, `${name} is not in this interface`);
     return method.invoke(object, args);
+}
+
+/**
+ * @param {any} host @param {ReturnType<typeof arena>} space
+ * @param {any} object @param {Uint8Array} bytes
+ */
+async function loadWave(host, space, object, bytes){
+    const previous = host.callGuest;
+    const stream = space.alloc(4);
+    const methods = space.alloc(24);
+    space.writeU32(stream, methods);
+    space.writeU32(methods + 12, 1);
+    let at = 0;
+    host.callGuest = async(/** @type {number} */ _, /** @type {number[]} */ args)=>{
+        const got = Math.min(args[2], bytes.length - at);
+        space.writeBytes(args[1], bytes.subarray(at, at + got));
+        space.writeU32(args[3], got);
+        at += got;
+        return got < args[2] ? S_FALSE : S_OK;
+    };
+    try
+    {
+        assert.equal(await call(object, ids.IID_IPERSIST_STREAM, 'Load', [stream]), S_OK);
+    }
+    finally
+    {
+        host.callGuest = previous;
+    }
 }
 
 /** A segment's bytes with one wave, and the wave itself, ready for the loader. */
@@ -249,9 +282,9 @@ test('a wave past a mebibyte is read into the heap, held while it decodes, then 
     const heap = heapOver(0x1000, memory.length);
     const volume = piecesVolume({ 'a.wav': wave });
     const { space, out, divergences, dm } = rig(host=>{
-        host.withHeldFile = (/** @type {string} */ path,
-            /** @type {(bytes: Uint8Array) => any} */ use)=>withHeldFile(volume,
-            { heap, guest: guestOver(memory) }, path, use);
+        host.withFile = (/** @type {string} */ path,
+            /** @type {(bytes: Uint8Array) => any} */ use)=>withFile(volume,
+            { heap, guest: heapGuest(memory) }, path, use);
     });
     const loader = createComObject(ids.CLSID_DIRECTMUSIC_LOADER, dm.loader());
     const performance = createComObject(ids.CLSID_DIRECTMUSIC_PERFORMANCE, dm.performance());
@@ -528,7 +561,7 @@ test('a segment\'s wave is read through the loader its stream names', async()=>{
     let waveObject = null;
     /** @type {number} */
     let stream = 0;
-    const { dm } = rig((host, space)=>{
+    const { dm, host: bridge, space: memory } = rig((host, space)=>{
         const streamVtable = space.alloc(16 * 4);
         const glVtable = space.alloc(8 * 4);
         const loaderVtable = space.alloc(8 * 4);
@@ -596,7 +629,7 @@ test('a segment\'s wave is read through the loader its stream names', async()=>{
         host.callGuest = guest;
     });
     waveObject = createComObject(ids.CLSID_DIRECTSOUND_WAVE, dm.wave());
-    waveObject.state.bytes = wave;
+    await loadWave(bridge, memory, waveObject, wave);
     const object = createComObject(ids.CLSID_DIRECTMUSIC_SEGMENT, dm.segment());
     assert.equal(await call(object, ids.IID_IPERSIST_STREAM, 'Load', [stream]), S_OK);
     assert.notEqual(object.state.loader, 0, 'the loader was captured from the stream');
@@ -699,11 +732,11 @@ test('PlaySegmentEx plays an IDirectSoundWave a program loaded itself', async()=
     const bytes = wavFile(samples, { sampleRate: 1000, channels: 1 });
     /** @type {any} */
     let waveObject = null;
-    const { space, out, dm } = rig(host=>{
+    const { space, out, dm, host: bridge, time } = rig(host=>{
         host.objectAt = ()=>waveObject;
     });
     waveObject = createComObject(ids.CLSID_DIRECTSOUND_WAVE, dm.wave());
-    waveObject.state.bytes = bytes;
+    await loadWave(bridge, space, waveObject, bytes);
     const performance = createComObject(ids.CLSID_DIRECTMUSIC_PERFORMANCE, dm.performance());
     const stateOut = space.alloc(4);
     assert.equal(await call(performance, ids.IID_DIRECTMUSIC_PERFORMANCE8, 'PlaySegmentEx',
@@ -711,6 +744,11 @@ test('PlaySegmentEx plays an IDirectSoundWave a program loaded itself', async()=
     assert.equal(out.tracks.length, 1);
     assert.equal(out.tracks[0].format.sampleRate, 1000);
     assert.equal(out.tracks[0].bytes, samples.length * 2, 'the wave samples reached the mixer');
+    assert.equal(waveObject.release(), 0);
+    assert.equal(dm.diagnostics().waveBytes, samples.byteLength, 'the playing voice holds it');
+    time.at += 1100;
+    dm.tick();
+    assert.equal(dm.diagnostics().waveBytes, 0);
 });
 
 test('a segment that repeats for ever keeps playing past its length', async()=>{
@@ -765,4 +803,179 @@ test('a pointer the bridge hands out again names its new object', async()=>{
     assert.equal(await call(performance, ids.IID_DIRECTMUSIC_PERFORMANCE8, 'PlaySegmentEx',
         [reused, 0, 0, 0, 0, 0, space.alloc(4), 0, 0]), S_OK);
     assert.equal(out.tracks.length, 1, 'the segment now behind the pointer played');
+});
+
+test('a downloaded wave stays in the run across play, unload and segment replacement', async()=>{
+    const { dm, host, files, out, time } = rig();
+    const { segment, wave } = segmentWithWave();
+    files.set('a.wav', wave);
+    const api = dm.createSegment(segment, '');
+    host.objectAt = ()=>api.object;
+    const performance = createComObject(ids.CLSID_DIRECTMUSIC_PERFORMANCE, dm.performance());
+    const iid = ids.IID_DIRECTMUSIC_SEGMENT8;
+    assert.equal(await call(api.object, iid, 'Download', []), S_OK);
+    const { samples } = (await api.resolve()).items[0];
+    assert.equal(samples.buffer, soundRun.memory.buffer);
+    assert.equal(samples.length, 4000);
+    wave.fill(255, wave.length - 4);
+    assert.equal(samples.at(-1), 0, 'the file has gone back to its owner');
+    assert.equal(await call(performance, ids.IID_DIRECTMUSIC_PERFORMANCE8, 'PlaySegmentEx',
+        [0x50000000, 0, 0, 0, 0, 0, 0, 0, 0]), S_OK);
+    assert.equal(out.tracks[0].dmusicFeed.samples, samples, 'playing took no snapshot');
+    assert.equal(await call(api.object, iid, 'Unload', []), S_OK);
+    assert.equal(dm.diagnostics().waveBytes, 4000, 'still playing');
+    assert.equal(await call(api.object, iid, 'Download', []), S_OK);
+    assert.equal(dm.diagnostics().waveBytes, 8000, 'opened anew');
+    api.load(segment, '');
+    await Promise.resolve();
+    assert.equal(dm.diagnostics().waveBytes, 4000);
+    time.at += 1000;
+    dm.tick();
+    assert.equal(dm.diagnostics().waveBytes, 0);
+    await api.resolve();
+    api.object.release();
+    await Promise.resolve();
+    assert.equal(dm.diagnostics().waveBytes, 0);
+});
+
+test('a refused second allocation releases the first and the download can be retried', async()=>{
+    let calls = 0;
+    const { dm, files } = rig(host=>{
+        host.run = { memory: soundRun.memory, give: soundRun.give,
+            place(/** @type {number} */ bytes){
+                if (++calls === 2)
+                {
+                    throw new RangeError('no room');
+                }
+                return soundRun.place(bytes);
+            } };
+    });
+    const data = dmsgSegment([{ file: 'a.wav', time: 0 }, { file: 'b.wav', time: 1 }], {});
+    files.set('a.wav', segmentWithWave().wave);
+    files.set('b.wav', segmentWithWave().wave);
+    const { object } = dm.createSegment(data, '');
+    const iid = ids.IID_DIRECTMUSIC_SEGMENT8;
+    assert.equal(await call(object, iid, 'Download', []), 0x8007000e | 0);
+    assert.equal(dm.diagnostics().waveBytes, 0);
+    assert.equal(await call(object, iid, 'Download', []), S_OK);
+    assert.equal(dm.diagnostics().waveBytes, 8000);
+    dm.dispose();
+    assert.equal(dm.diagnostics().waveBytes, 0);
+    object.release();
+});
+
+test('MPEG writes the same samples straight into the run and returns its scratch', ()=>{
+    const frames = makeStream(frameConfigurations()[0], 19, 3);
+    const format = new Uint8Array(16);
+    format[0] = 0x55;
+    const file = chunk('RIFF', ascii('WAVE'), chunk('fmt ', format),
+        chunk('data', ...frames.map(each=>each.frame)));
+    const state = new Uint8Array(LAYER3_STATE_BYTES);
+    const allocations = new Set();
+    const run = Object.create(soundRun);
+    run.place = (/** @type {number} */ size)=>{
+        const at = soundRun.place(size);
+        allocations.add(at);
+        return at;
+    };
+    run.give = (/** @type {number} */ at)=>{
+        assert.ok(allocations.delete(at));
+        soundRun.give(at);
+    };
+    const store = new WaveStore(run);
+    const wave = store.read(file, detail=>assert.fail(detail))?.wave;
+    assert.ok(wave);
+    assert.equal(allocations.size, 1, 'only PCM remains');
+    const { samples } = wave;
+    assert.equal(samples.buffer, soundRun.memory.buffer);
+    let at = samples.byteOffset;
+    for (const { frame, header } of frames)
+    {
+        const expected = new Int16Array(header.samples * header.channels);
+        assert.ok(decodeLayer3Frame(state, frame, expected));
+        assert.deepEqual(new Int16Array(samples.buffer, at, expected.length), expected);
+        at += expected.byteLength;
+    }
+    assert.equal(at, samples.byteOffset + samples.length);
+    wave.release();
+    assert.equal(allocations.size, 0);
+});
+
+test('unloading a pending download leaves its wave with the voice that already asked', async()=>{
+    const { dm, host, time, out } = rig();
+    const { segment, wave } = segmentWithWave();
+    const { object } = dm.createSegment(segment, '');
+    /** @type {() => void} */
+    let resume = ()=>{};
+    const gate = new Promise(resolve=>{ resume = ()=>resolve(true); });
+    host.withFile = async(/** @type {string} */ _, /** @type {any} */ use)=>{
+        await gate;
+        return use(wave);
+    };
+    host.objectAt = ()=>object;
+    const performance = createComObject(ids.CLSID_DIRECTMUSIC_PERFORMANCE, dm.performance());
+    const playing = call(performance, ids.IID_DIRECTMUSIC_PERFORMANCE8, 'PlaySegmentEx',
+        [0x50000000, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert.equal(call(object, ids.IID_DIRECTMUSIC_SEGMENT8, 'Unload', []), S_OK);
+    resume();
+    assert.equal(await playing, S_OK);
+    assert.equal(out.tracks[0].bytes, 4000);
+    assert.equal(dm.diagnostics().waveBytes, 4000);
+    time.at += 1000;
+    dm.tick();
+    assert.equal(dm.diagnostics().waveBytes, 0);
+});
+
+test('a contiguous wave is read in place even when the guest heap is full', async()=>{
+    const { segment, wave } = segmentWithWave();
+    const volume = piecesVolume({ 'a.wav': wave });
+    const heap = heapOver(0x1000, 0x2000);
+    heap.allocate = ()=>assert.fail('no guest copy of the file');
+    const { dm } = rig(host=>{
+        host.withFile = (/** @type {string} */ path,
+            /** @type {(bytes: Uint8Array) => any} */ use)=>withFile(volume,
+            { heap, guest: host.guest }, path, use);
+    });
+    const api = dm.createSegment(segment, '');
+    const program = await api.resolve();
+    assert.equal(program.items[0].samples.length, 4000);
+    assert.equal(dm.diagnostics().waveBytes, 4000);
+    dm.dispose();
+    assert.equal(dm.diagnostics().waveBytes, 0);
+});
+
+test('repeated cues for one file share PCM for one download only', async()=>{
+    const { dm, files } = rig();
+    const data = dmsgSegment([{ file: 'a.wav', time: 0 }, { file: 'b.wav', time: 1 },
+        { file: 'a.wav', time: 2 }]);
+    files.set('a.wav', segmentWithWave().wave);
+    files.set('b.wav', segmentWithWave().wave);
+    const api = dm.createSegment(data, '');
+    const { items } = await api.resolve();
+    assert.equal(items.length, 3);
+    assert.equal(items[0].samples, items[2].samples);
+    assert.notEqual(items[0].samples, items[1].samples);
+    assert.equal(dm.diagnostics().waveBytes, 8000);
+    await call(api.object, ids.IID_DIRECTMUSIC_SEGMENT8, 'Unload', []);
+    assert.equal(dm.diagnostics().waveBytes, 0);
+    const next = await api.resolve();
+    assert.notEqual(items[0].samples, next.items[0].samples);
+    dm.dispose();
+});
+
+test('a borrowed PCM file leaves only its samples in the run until the last release', ()=>{
+    const store = new WaveStore(soundRun);
+    const file = wavFile(Int16Array.of(1, -2, 3, -4));
+    const wave = store.read(file, detail=>assert.fail(detail))?.wave;
+    assert.ok(wave);
+    file.fill(0);
+    assert.equal(wave.samples.buffer, soundRun.memory.buffer);
+    assert.equal(store.bytes, 8);
+    assert.deepEqual([...wave.samples], [1, 0, 254, 255, 3, 0, 252, 255]);
+    wave.keep();
+    wave.release();
+    assert.equal(store.bytes, 8);
+    wave.release();
+    assert.equal(store.bytes, 0);
+    assert.equal(store.first, null);
 });

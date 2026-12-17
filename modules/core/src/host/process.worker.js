@@ -16,24 +16,30 @@
  *
  * The same file runs under a page's `Worker` and Node's `worker_threads`. The
  * run attaches it (Cellar's `attach`): the run's memory, its side of the link and
- * `{ volume, memories, options, run, ... }` -- the run's volume memory
- * (`volume-link.js`), the memories of gone processes it may run in, the process as
+ * `{ volume, options, run, ... }` -- the run's volume memory
+ * (`volume-link.js`), the process as
  * `createApp` takes it, how long it may run, its way in to the run's graphics worker and
- * the port its surfaces' pictures go out on, which cross with the attach. It answers
- * `{ type: 'exited', code, diagnostics, memories }` (the memories it leaves, for the
- * run's next process), or `{ type: 'failed', message, diagnostics }`.
+ * where the engine acknowledges the frames from its surfaces. The result,
+ * journal, diagnostics and layouts return on the link.
  */
 
+import { fileBytes } from '../layers/loader/internal/pe.js';
+import { programInPlaceOf } from '../layers/win32/programs/table.js';
+import { programFile } from '../process/libraries.js';
+import { plainOf } from '../process/report.js';
+import { publishResult } from '../process/result.js';
+import { memoryRefused } from '../process/memories.js';
 import { createApp } from '../app.js';
-import { joined } from '@bottlify/cellar';
-import { remoteSystem } from '../system-link.js';
+import { bufferReaching, joined } from '@bottlify/cellar';
+import { askSystem, remoteSystem } from '../system-link.js';
 import { linkSide } from '../system/run-link.js';
+import { translatorInbox } from '../system/translator-loans.js';
 import { remoteStore } from '../layers/cpu/internal/store-link.js';
 import { recordsIn } from '../layers/cpu/internal/translation-store.js';
 import { ringPacing } from './ring-pacing.js';
 import { traceOpfsRejections } from './opfs-trace.js';
-import { portEnd } from '../layers/graphics/remote/connect.js';
-import { openShown } from '../layers/graphics/remote/shown.js';
+import { joinGraphicsClient } from '../layers/graphics/remote/client-link.js';
+import { SHOWN_BYTES, openShown } from '../layers/graphics/remote/shown.js';
 import { plainEvent } from '../system/events-across.js';
 import { handedFiles } from '../system/inherited-files.js';
 import { remoteCache } from '../process/run-cache.js';
@@ -71,9 +77,9 @@ const heapNow = ()=>{
 };
 
 /**
- * The pictures of this process's surfaces, sent on `port` for the thread with
+ * The pictures of this process's surfaces, sent over the process link for the thread with
  * the GPU to show: each written into memory held in the run's cache (`hold`),
- * whose view the message carries for that thread to read in place, and let go
+ * whose place the link carries for that thread to read in place, and let go
  * of once that thread says it took it (`shown.js`), read at the next frame -
  * this thread blocks while it idles.
  * A frame in flight is held under the lowest free `frame/<n>`, so a run of
@@ -81,11 +87,12 @@ const heapNow = ()=>{
  * shown one let go of is the keeper's again at the next hold. One with no
  * room is not sent, and said once (`lost`).
  *
- * @param {MessagePort} port
+ * @param {import('@bottlify/cellar').Link} link
+ * @param {WebAssembly.Memory} memory @param {number} at
  * @param {import('../layers/cache/scratch.js').Hold | null} hold  the process's frame names
  * @param {(detail: string) => void} lost
  */
-export const sendFrames = (port, hold, lost)=>{
+export const sendFrames = (link, memory, at, hold, lost)=>{
     /**
      * The frames sent and not yet seen shown, the oldest first.
      *
@@ -96,21 +103,13 @@ export const sendFrames = (port, hold, lost)=>{
     let writing = null;
     let frameIndex = 0;
     let refused = 0;
-    /** Where the showing thread says the last frame it took. @type {import('../layers/graphics/remote/shown.js').Shown | null} */
-    let shownBy = null;
-    port.onmessage = ({ data })=>{
-        if (data?.type === 'showing')
-        {
-            shownBy = openShown(data.buffer, data.at);
-        }
-    };
-    /** Lets go of the frames the showing thread took. */
+    const shownBy = openShown(/** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (
+        bufferReaching(memory, at + SHOWN_BYTES))), at);
     const letGoShown = ()=>{
-        const taken = shownBy?.serial() ?? 0;
-        const at = shown.findIndex(frame=>shownBy === null || ((taken - frame.serial) | 0) < 0);
-        for (const frame of shown.splice(0, at < 0 ? shown.length : at))
+        const taken = shownBy.serial();
+        while (shown.length && ((taken - shown[0].serial) | 0) >= 0)
         {
-            frame.release();
+            shown.shift()?.release();
         }
     };
     return {
@@ -136,10 +135,32 @@ export const sendFrames = (port, hold, lost)=>{
          *     format: string }} frame */
         send: frame=>{
             frameIndex++;
-            shown.push({ ...(/** @type {NonNullable<typeof writing>} */ (writing)),
-                serial: frameIndex });
+            const held = writing;
+            if (!held || frame.pixels.byteOffset !== held.bytes.byteOffset
+                || frame.pixels.buffer !== held.bytes.buffer
+                || frame.pixels.length > held.bytes.length)
+            {
+                throw new Error('a process frame must use its held pixels');
+            }
             writing = null;
-            port.postMessage({ type: 'frame', ...frame, frameIndex, serial: frameIndex });
+            let sent = false;
+            try
+            {
+                sent = tellOpen(link, 'surfaces', 'frame', [frame.pixels.byteOffset,
+                    frame.pixels.length, frame.width, frame.height, frame.bytesPerRow,
+                    frame.format, frameIndex]);
+                if (sent)
+                {
+                    shown.push({ slot: held.slot, release: held.release, serial: frameIndex });
+                }
+            }
+            finally
+            {
+                if (!sent)
+                {
+                    held.release();
+                }
+            }
         },
         figures: ()=>{
             letGoShown();
@@ -149,30 +170,15 @@ export const sendFrames = (port, hold, lost)=>{
 };
 
 /**
- * What a report reads, as data that crosses to another thread; where reading
- * it fails or it holds something that does not cross, what `failed` makes of
- * the error -- null by default.
- *
- * @param {() => any} read
- * @param {(message: string) => any} [failed]
- */
-export const plainOf = (read, failed = ()=>null)=>{
-    try
-    {
-        return JSON.parse(JSON.stringify(read()));
-    }
-    catch (e){
-        return failed(e instanceof Error ? e.message : String(e));
-    }
-};
-
-/**
  * Runs one process to its end.
  *
  * @param {{ volume?: import('../layers/filesystem/internal/volume-link.js').VolumeMemory | null,
- *     graphics?: MessagePort | null,
- *     display?: MessagePort | null, options: any, run?: any,
- *     windowCells?: Int32Array | null, memories?: any[],
+ *     imagePlace?: import('../system/laid-image.js').BodiesPlace,
+ *     imageRange?: { at: number, length: number },
+ *     graphics?: number | null,
+ *     display?: number | null, options: any, run?: any,
+ *     windowCells?: import('../layers/win32/user32/manager.js').WindowCells | null,
+ *     objectNames?: import('../system/object-names.js').NameMemory | null,
  *     records?: string | null, cache: import('../layers/cache/module.js').Joined,
  *     knobs?: Record<string, any> | null }} start
  * @param {import('@bottlify/cellar').MemoryHandle & { parent: import('@bottlify/cellar').Link }}
@@ -180,17 +186,18 @@ export const plainOf = (read, failed = ()=>null)=>{
  * @param {Record<string, Record<string, (...args: any[]) => any>>} handlers  what that side
  *     answers with, filled here
  * @param {import('@bottlify/cellar').Link} link  that side as core uses it (`linkSide`)
- *     `memories`: the run's memories of gone processes (`SpareMemory`) the
- *     process takes from, and puts its own back into as it goes; `records`: where the
+ *     `records`: where the
  *     run's translation store keeps its records in the run's cache, read here in place
+ * @param {() => void} [built] Marks the end of startup for failure reporting.
+ * @param {ReturnType<typeof translatorInbox>} [loans]
  * @returns {Promise<{ code: number, diagnostics: any, systemLibraries: any,
  *     journal?: { time: number, text: string }[] | null }>} its exit
  *     code, its layers' diagnostics as it ended and the system libraries it knew, as
  *     plain data, or null
  */
-export async function serveProcess(start, here, handlers, link){
+export async function serveProcess(start, here, handlers, link, built, loans){
     const { volume, graphics, display, options, run, windowCells = null,
-        memories = [], cache, records = null, knobs = null } = start;
+        cache, records = null, knobs = null } = start;
     /** @type {any} */
     let app = null;
     /**
@@ -222,7 +229,7 @@ export async function serveProcess(start, here, handlers, link){
         ask: (/** @type {any} */ call)=>made.then(()=>app?.answerCall(call) ?? null),
     };
     /** @param {string} target @param {string} method @param {any[]} args */
-    const ask = (target, method, args)=>link.ask(target, method, args);
+    const ask = (target, method, args)=>askSystem(link, here, target, method, args);
     /**
      * Told the run, needing no answer; a link closed under it means the process is
      * ending, with nobody left to tell.
@@ -238,17 +245,34 @@ export async function serveProcess(start, here, handlers, link){
     {
         throw new Error('a process in a worker of its own is started without the run\'s cache');
     }
-    const cacheOwners = remoteCache(cache, link, toRun);
+    const cacheOwners = remoteCache(cache, link);
     const cacheReader = cacheOwners.reader;
     // The names its pictures are held under while the run's thread shows them.
-    const framesOwned = display ? cacheOwners.own('frames') : null;
+    const shownAt = display ?? null;
+    const framesOwned = shownAt !== null ? cacheOwners.own('frames') : null;
     const frames = framesOwned ? ownedSpace(/** @type {any} */ (cacheReader), framesOwned)
         : null;
+    const closeFrames = async()=>{
+        if (frames)
+        {
+            try
+            {
+                if (!link.closed())
+                {
+                    await link.call('surfaces', 'drain', []);
+                }
+            }
+            finally
+            {
+                await frames.close();
+            }
+        }
+    };
     // What it reads of the run's volume is kept in the run's cache, read in
     // place by every process standing on the drive.
     const volumeKept = volume ? { revisions: volume.revisions, sharing: volume.sharing,
         identity: here.identity, chunks: cacheSpace(cacheReader, 'volume') } : null;
-    const system = remoteSystem(ask, handlers, link, volumeKept, windowCells);
+    const system = remoteSystem(ask, handlers, link, volumeKept, windowCells, start.objectNames);
     // A wait on another process's object ended there: its word comes in
     // with whatever else the link carries, at a turn's end or while idle.
     handlers.kernel = { wake: (/** @type {number} */ token, /** @type {number} */ result)=>
@@ -282,8 +306,9 @@ export async function serveProcess(start, here, handlers, link){
         { name: 'heap', status: 'ready', metrics: heapNow() }];
     /** The tables as data, or a table that says why they could not be read: a
      * report that loses them unsaid looks like a process that had none. */
-    const plainTables = ()=>plainOf(tables, message=>[{ name: 'diagnostics', status: 'error',
-        metrics: { error: message } }]);
+    const plainTables = (final = false)=>plainOf(tables, message=>[
+        { name: 'diagnostics', status: 'error', metrics: { error: message } },
+    ], final);
     handlers.report = {
         diagnostics: ()=>(app ? plainTables() : null),
         // The last frames its process presented, each with its phases: what a
@@ -333,13 +358,6 @@ export async function serveProcess(start, here, handlers, link){
             return plainEvent(await owner[method](...args));
         },
     };
-    // The link is served on the event loop for as long as the process
-    // stands, beside the program's turns, which look at it too: while the
-    // machine is built nothing runs turns, and a block of the bundle a
-    // library is read from is answered there; and once the program is over,
-    // what it waits on as it ends -- a class it served taken out of the run's
-    // table, a release sent to another process's object -- is answered there.
-    const serving = link.serve();
     // Named as a worker before the app is: its first process may carry the
     // engine thread's id (the run's root), and the run's list takes each
     // realm's name once, so a shared name lost this thread's whole list.
@@ -348,11 +366,29 @@ export async function serveProcess(start, here, handlers, link){
         watchBuffers(`process worker of process ${options.processId}`,
             listedFrom(options.watchBuffers));
     }
+    const client = graphics === null || graphics === undefined ? null
+        : joinGraphicsClient(here, graphics,
+            detail=>tell('events', 'emit', ['loss', { api: 'graphics', detail }]));
     try
     {
+        const place = start.imagePlace;
+        if (start.imageRange)
+        {
+            const { at, length } = start.imageRange;
+            // A mutable program file, lent until process.built. Expose a
+            // reader so diagnostics never count the whole run as a file.
+            options.executable = fileBytes(new Uint8Array(
+                bufferReaching(here.memory, at + length), at, length));
+        }
+        else if (place)
+        {
+            const file = programFile(cacheSpace(cacheReader, place.space), place,
+                name=>ask('bundle', 'bring', [place.space, name]));
+            const replacement = programInPlaceOf(file);
+            options.executable = replacement ? fileBytes(replacement) : file;
+        }
         app = await createApp({
             ...options,
-            spareMemories: memories,
             // The run's memory as this worker opened it.
             run: here,
             // The open files it inherited, at the position the parent's opens
@@ -360,9 +396,10 @@ export async function serveProcess(start, here, handlers, link){
             inheritedFiles: handedFiles(options.inheritedFiles,
                 handle=>ask('inherited', 'position', [handle]),
                 (handle, at)=>ask('inherited', 'setPosition', [handle, at])),
-            graphics: { ...options.graphics, worker: graphics ? portEnd(graphics) : undefined,
+            graphics: { ...options.graphics, worker: client, clientLink: client,
                 knobs,
-                display: display ? sendFrames(display, frames?.space.hold ?? null,
+                display: shownAt !== null ? sendFrames(link, here.memory, shownAt,
+                    frames?.space.hold ?? null,
                     detail=>tell('events', 'emit', ['loss', { api: 'graphics', detail }]))
                     : undefined },
             system,
@@ -382,11 +419,12 @@ export async function serveProcess(start, here, handlers, link){
             cork: { ...options.cork, config: { ...options.cork?.config,
                 // The run's store, kept by the system's thread.
                 store: options.cork?.config?.store === 'run'
-                    ? remoteStore({ ask: (method, args)=>ask('store', method, args),
+                    ? remoteStore({ rooms: link, ask: (method, args)=>ask('store', method, args),
                         call: (method, args)=>link.call('store', method, args),
                         tell: (method, args)=>tell('store', method, args),
                         post: toRun ?? undefined }, undefined,
-                    records ? recordsIn(cacheReader, records) : null,
+                    records ? { ...recordsIn(cacheReader, records),
+                        recordIndex: cache.shared } : null,
                     detail=>tell('events', 'emit', ['divergence', { api: 'cork', detail }]))
                     : options.cork?.config?.store,
                 doorbell: { posted, bell: link.bell.memory } } },
@@ -398,13 +436,13 @@ export async function serveProcess(start, here, handlers, link){
         // of here and in the message it came in (decision A13).
         options.executable = undefined;
         // Its machine stands: what only a process answers (a report) can now be asked.
+        built?.();
         tell('process', 'built', []);
     }
     catch (e){
         madeNow();
-        await frames?.close();
-        link.close();
-        await serving;
+        await client?.close();
+        await closeFrames();
         throw e;
     }
     madeNow();
@@ -414,22 +452,10 @@ export async function serveProcess(start, here, handlers, link){
     {
         app.terminate(terminated);
     }
-    lendings.apply = ()=>{
-        // Each to the process it names: this worker's own, or a child
-        // beside it here.
-        for (const { type, port, token, process } of lendings.splice(0))
-        {
-            if (type === 'translator')
-            {
-                app.lendTranslatorTo(process, port, token);
-            }
-            else
-            {
-                app.recallTranslatorFrom(process, token);
-            }
-        }
-    };
-    lendings.apply();
+    loans?.start({
+        lend: (port, token, process)=>app.lendTranslatorTo(process, port, token),
+        recall: (token, process)=>app.recallTranslatorFrom(process, token),
+    });
     try
     {
         let code;
@@ -441,9 +467,9 @@ export async function serveProcess(start, here, handlers, link){
             // A run that failed is read as one that ended: what it did up to
             // the failure is what is asked of it next.
             throw Object.assign(e instanceof Error ? e : new Error(String(e)),
-                { diagnostics: plainTables() });
+                { diagnostics: plainTables(true) });
         }
-        return { code, diagnostics: plainTables(),
+        return { code, diagnostics: plainTables(true),
             // What an installer's output is sorted against, read while the
             // machine that knows it still stands.
             systemLibraries: plainOf(()=>app.systemLibraries?.() ?? []),
@@ -452,12 +478,8 @@ export async function serveProcess(start, here, handlers, link){
     finally
     {
         await app.dispose();
-        await frames?.close();
-        link.close();
-        await serving;
-        graphics?.postMessage({ type: 'close' });
-        graphics?.close();
-        display?.close();
+        await closeFrames();
+        await client?.close();
     }
 }
 
@@ -477,13 +499,6 @@ const journalOf = (app, options)=>{
 };
 
 /**
- * The pool's lendings and recalls, in the order they came, and what hands them
- * to the machine once it stands.
- * @type {any[] & { apply?: () => void }}
- */
-const lendings = [];
-
-/**
  * What posts a message to the thread that started this worker, the run's,
  * once bound: a message, unlike the link, can carry a compiled module.
  *
@@ -498,12 +513,13 @@ let toRun = null;
  */
 const bind = (listen, send)=>{
     toRun = send;
+    const loans = translatorInbox();
     /**
      * What its side of the link answers with, filled by `serveProcess`.
      *
      * @type {Record<string, Record<string, (...args: any[]) => any>>}
      */
-    const handlers = {};
+    const handlers = { translator: loans.handlers };
     // Before its own listener: the run's attach is the first message (Cellar's `joined`).
     // What the run tells it that fails here, and what its link met that no caller could be
     // told, is said there, as a loss.
@@ -519,30 +535,32 @@ const bind = (listen, send)=>{
     const side = linkSide({ handlers, lost });
     joined({ handlers: side.handlers, calls: { onTellFailure: (e, target, method)=>lost(
         toldFailure(e, target, method)) } }).then(here=>{
-        parent = side.open(here.parent, here);
+        parent = side.open(here.parent);
         const data = here.extra;
         const graphics = data.graphics ?? null;
         const display = data.display ?? null;
-        // What the process ran in and left goes back with its exit: the run's
-        // next process takes it rather than a memory of its own.
-        const memories = Array.isArray(data.memories) ? data.memories : [];
-        return serveProcess({ ...data, graphics, display, memories }, here, handlers,
-            parent).then(
-            ({ code, diagnostics, systemLibraries, journal })=>
-                send({ type: 'exited', code, diagnostics, systemLibraries, journal,
-                    memories: memories.splice(0) }),
-            (/** @type {any} */ e)=>send({ type: 'failed', message: errorText(e),
-                diagnostics: e?.diagnostics ?? null }));
-    }, (/** @type {any} */ e)=>send({ type: 'failed', message: errorText(e), diagnostics: null }));
-    listen(data=>{
-        // A worker of the run's translation pool, lent to this process or asked
-        // back: taken by the machine, or kept until the machine is built.
-        if (data?.type === 'translator' || data?.type === 'recall')
-        {
-            lendings.push(data);
-            lendings.apply?.();
-        }
+        let starting = true;
+        const channel = parent;
+        const running = serveProcess({ ...data, graphics, display }, here, handlers,
+            channel, ()=>{
+                starting = false;
+            }, loans);
+        // Keep answering through application disposal and the result acknowledgement.
+        const serving = channel.serve();
+        return Promise.race([running, serving.then(()=>running)]).then(
+            report=>publishResult(channel, report),
+            (/** @type {any} */ e)=>publishResult(channel, { message: errorText(e),
+                memoryRefused: starting && memoryRefused(e),
+                diagnostics: e?.diagnostics ?? null })).finally(async()=>{
+            channel.close();
+            await serving;
+        });
+    }).catch((/** @type {any} */ e)=>{
+        // A failed join or a lost link must still end the parent's wait.
+        send({ type: 'failed', message: errorText(e), memoryRefused: memoryRefused(e),
+            diagnostics: null });
     });
+    listen(loans.receive);
 };
 
 if (typeof self !== 'undefined' && typeof (/** @type {any} */ (self)).postMessage === 'function')

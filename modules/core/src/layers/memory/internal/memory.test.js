@@ -7,8 +7,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Access, RegionKind, createRegionMap } from './regions.js';
-import { createAccessors, decodeAnsiBytes } from './accessors.js';
+import { createAccessors } from './accessors.js';
+import { decodeAnsiBytes } from '../../../system/text.js';
 import { DwordReader } from './reader.js';
+
+/** @this {{readPhysical: (at: number, bytes: number) => Uint8Array}}
+ * @param {number} at @param {number} length */
+function snapshotPhysical(at, length){
+    return this.readPhysical(at, length).slice();
+}
 
 /**
  * A stand-in for guest physical memory.
@@ -21,6 +28,7 @@ function fakeMemory(size = 0x10000){
         bytes,
         /** @param {number} address @param {number} length */
         readPhysical: (address, length)=>bytes.slice(address, address + length),
+        snapshotPhysical,
         /** @param {number} address @param {Uint8Array} data */
         writePhysical: (address, data)=>bytes.set(data, address),
     };
@@ -44,6 +52,7 @@ function machineMemory(size = 0x10000){
         took,
         /** @param {number} address @param {number} length */
         readPhysical: (address, length)=>bytes.subarray(address, address + length),
+        snapshotPhysical,
         /** @param {number} address @param {Uint8Array} data */
         writePhysical: (address, data)=>{
             took.push('writePhysical');
@@ -88,6 +97,53 @@ function mapWithCode(){
     });
     return regions;
 }
+
+test('an integer split over MMU frames never needs a joined physical window', ()=>{
+    const machine = machineMemory(0x20000);
+    machine.bytes.set([0xcc, 0xab, 0xfe, 0x80], 0xfffe);
+    const regions = createRegionMap();
+    regions.register({ name: 'data', base: 0xf000, size: 0x2000,
+        kind: RegionKind.THUNK_DATA, access: Access.READ_WRITE });
+    let visits = 0;
+    /** @type {import('../../../system/port.js').FoldBytes} */
+    const foldPhysical = (address, length, take, seed)=>{
+        for (let at = 0; at < length; at++)
+        {
+            visits++;
+            seed = take(seed, at, machine.readPhysical(address + at, 1));
+        }
+        return seed;
+    };
+    const raw = { ...machine, foldPhysical, ramView: ()=>machine.bytes,
+        readU32: ()=>assert.fail('read beyond the word'), readPhysical: ()=>assert.fail('join') };
+    const reader = new DwordReader(regions, raw);
+    const memory = createAccessors({ raw, regions, reader });
+    assert.equal(memory.readU16(0xfffe), 0xabcc);
+    assert.equal(visits, 0, 'single-frame reads still borrow the RAM');
+    assert.equal(memory.readU16(0xffff), 0xfeab);
+    assert.equal(visits, 2);
+    assert.throws(()=>memory.readU16(0x10fff), /Unmapped/);
+    assert.equal(visits, 2);
+    const fallback = createAccessors({ raw: { ...raw, readU32: undefined }, regions });
+    assert.equal(fallback.readU32(0xfffe), 0x80feabcc);
+});
+
+test('a fold checks every region before the first borrowed byte', ()=>{
+    const machine = machineMemory();
+    machine.bytes.set([3, 4], 0x1fff);
+    let visits = 0;
+    /** @type {import('../../../system/port.js').FoldBytes} */
+    const foldPhysical = (address, length, take, seed)=>{
+        visits++;
+        return take(seed, 0, machine.readPhysical(address, length));
+    };
+    const raw = { ...machine, foldPhysical, readPhysical: ()=>assert.fail('joined bytes') };
+    const { foldBytes } = createAccessors({ raw, regions: mapWithCode() });
+    assert.throws(()=>foldBytes(0x2fff, 2, ()=>assert.fail('partial read'), 0), /Unmapped/);
+    assert.equal(visits, 0);
+    assert.equal(foldBytes(0x1fff, 2, (sum, at, part)=>sum + part[0] + part[1], 0), 7);
+    assert.equal(visits, 1);
+});
 
 test('a layout that overlaps is refused when it is registered', ()=>{
     const regions = mapWithCode();
@@ -260,6 +316,7 @@ test('a dword read alternating between the stack and the TEB hits the cache both
     const raw = {
         readPhysical: (/** @type {number} */ address, /** @type {number} */ length)=>
             bytes.slice(address, address + length),
+        snapshotPhysical,
         writePhysical: (/** @type {number} */ address, /** @type {Uint8Array} */ data)=>
             bytes.set(data, address),
         readU32: (/** @type {number} */ address)=>view.getUint32(address, true),
@@ -292,6 +349,7 @@ test('a call\'s stack, TEB and data are each validated once, until a permission 
     const raw = {
         readPhysical: (/** @type {number} */ address, /** @type {number} */ length)=>
             bytes.subarray(address, address + length),
+        snapshotPhysical,
         writePhysical: (/** @type {number} */ address, /** @type {Uint8Array} */ data)=>
             bytes.set(data, address),
         readU32: (/** @type {number} */ address)=>view.getUint32(address, true),
@@ -339,6 +397,13 @@ test('a read is a snapshot, not a window onto guest memory', ()=>{
     assert.deepEqual([...before], [1, 2, 3, 4]);
 });
 
+test('a read takes ownership of a host snapshot without copying it again', ()=>{
+    const bytes = Uint8Array.of(1, 2, 3, 4);
+    const raw = { ...fakeMemory(), snapshotPhysical: ()=>bytes };
+    const accessors = createAccessors({ raw, regions: mapWithCode() });
+    assert.equal(accessors.readBytes(0x2000, 4), bytes);
+});
+
 test('C strings are read up to the NUL, and a missing one is an error', ()=>{
     const raw = fakeMemory();
     const accessors = createAccessors({ raw, regions: mapWithCode() });
@@ -348,6 +413,31 @@ test('C strings are read up to the NUL, and a missing one is an error', ()=>{
 
     accessors.writeBytes(0x2200, new Uint8Array(8).fill(0x41));
     assert.throws(()=>accessors.readCString(0x2200, 8), /No NUL within 8 bytes/);
+});
+
+test('strings and byte searches can span borrowed pieces without a joined window', ()=>{
+    const machine = machineMemory();
+    /** @type {import('../../../system/port.js').FoldBytes} */
+    const foldPhysical = (address, length, take, seed)=>{
+        for (let at = 0; at < length; at++)
+        {
+            seed = take(seed, at, machine.readPhysical(address + at, 1));
+        }
+        return seed;
+    };
+    const raw = { ...machine, foldPhysical, readPhysical: ()=>assert.fail('joined a string') };
+    const memory = createAccessors({ raw, regions: mapWithCode() });
+    machine.bytes.fill(0x61, 0x2000, 0x2100);
+    machine.bytes.set([0x80, 0x81, 0, 0x62], 0x2100);
+    assert.equal(memory.readCString(0x2000), 'a'.repeat(256) + '€\x81');
+    const marks = new Uint8Array(256);
+    marks[0x81] = 1;
+    assert.deepEqual(memory.scanCString(0x2000, 300, marks), { index: 257, byte: 0x81 });
+    assert.deepEqual(memory.scanCString(0x2000), { index: 258, byte: 0 });
+    machine.bytes.set([0x41, 0, 0, 0xd8, 0, 1, 0, 0, 0x61, 0], 0x2201);
+    assert.equal(memory.readWideString(0x2201), 'A\ud800\u0100');
+    assert.equal(memory.scanWideString(0x2201, 8), 3);
+    assert.throws(()=>memory.scanWideString(0x2201, 7), /wide NUL/);
 });
 
 test('a string read copies the string, not the region it sits in', ()=>{
@@ -364,6 +454,7 @@ test('a string read copies the string, not the region it sits in', ()=>{
             asked += length;
             return bytes.subarray(address, address + length);
         },
+        snapshotPhysical,
         /** @param {number} address @param {Uint8Array} data */
         writePhysical: (address, data)=>bytes.set(data, address),
     };
@@ -387,6 +478,10 @@ test('a string read copies the string, not the region it sits in', ()=>{
     bytes.set([0x41, 0x00, 0x42, 0x00, 0x00, 0x00], 0x4000); // "AB" as UTF-16LE
     assert.equal(accessors.readWideString(0x4000, size), 'AB');
     assert.equal(accessors.scanWideString(0x4000, size), 2, 'its length in units, no text');
+    assert.equal(accessors.scanWideString(0x4000, 0xfffffffe), 2);
+    assert.throws(()=>accessors.scanWideString(0xffffffff, 0xfffffffe),
+        { code: 'GUEST_ACCESS' });
+    assert.throws(()=>accessors.scanWideString(0x4000, 3), { code: 'UNTERMINATED' });
     // Half a surrogate pair is a unit like any other in a Windows string.
     bytes.set([0x41, 0x00, 0x00, 0xd8, 0x42, 0x00, 0x00, 0x00], 0x4100);
     assert.equal(accessors.readWideString(0x4100, size), 'A\ud800B');
@@ -407,6 +502,7 @@ test('a scan answers from the chunks it walked, not the string behind them', ()=
             asked += length;
             return bytes.subarray(address, address + length);
         },
+        snapshotPhysical,
         /** @param {number} address @param {Uint8Array} data */
         writePhysical: (address, data)=>bytes.set(data, address),
     };
@@ -597,6 +693,7 @@ test('readU32sInto validates the whole span once and reads without an intermedia
     const raw = {
         readPhysical: (/** @type {number} */ address, /** @type {number} */ length)=>
             bytes.slice(address, address + length),
+        snapshotPhysical,
         writePhysical: (/** @type {number} */ address, /** @type {Uint8Array} */ data)=>
             bytes.set(data, address),
         readU32: (/** @type {number} */ address)=>view.getUint32(address, true),
@@ -623,6 +720,7 @@ test('readU32sInto hands a checked span to the machine in one call when it takes
     const raw = {
         readPhysical: (/** @type {number} */ address, /** @type {number} */ length)=>
             bytes.slice(address, address + length),
+        snapshotPhysical,
         writePhysical: (/** @type {number} */ address, /** @type {Uint8Array} */ data)=>
             bytes.set(data, address),
         readU32: (/** @type {number} */ address)=>{
@@ -706,6 +804,7 @@ test('readF32sInto decodes floats through raw.readF32 with one span check', ()=>
     const raw = {
         readPhysical: (/** @type {number} */ address, /** @type {number} */ length)=>
             bytes.slice(address, address + length),
+        snapshotPhysical,
         writePhysical: (/** @type {number} */ address, /** @type {Uint8Array} */ data)=>
             bytes.set(data, address),
         readF32: (/** @type {number} */ address)=>view.getFloat32(address, true),
@@ -764,6 +863,7 @@ test('with a reader the dword reads are its own: over a boundary word by word, r
     const raw = {
         /** @param {number} address @param {number} length */
         readPhysical: (address, length)=>bytes.slice(address, address + length),
+        snapshotPhysical,
         /** @param {number} address @param {Uint8Array} data */
         writePhysical: (address, data)=>bytes.set(data, address),
         /** @param {number} address */
@@ -805,6 +905,7 @@ test('an address above 2 GiB handed over signed names the same guest bytes', ()=
     const raw = {
         /** @param {number} address @param {number} length */
         readPhysical: (address, length)=>bytes.slice(address - HIGH, address - HIGH + length),
+        snapshotPhysical,
         /** @param {number} address @param {Uint8Array} data */
         writePhysical: (address, data)=>bytes.set(data, address - HIGH),
     };
@@ -880,6 +981,7 @@ test('a string is decoded where it lies in shared memory, ANSI and UTF-16, with 
             };
             return view;
         },
+        snapshotPhysical,
         /** @param {number} address @param {Uint8Array} data */
         writePhysical: (address, data)=>shared.set(data, address),
     };
@@ -937,6 +1039,37 @@ test('a copy inside guest memory moves as memmove, both ways, across frames, by 
             assert.ok(raw.took.length > 0, 'written through the write path');
         }
     });
+
+test('a backward guest move protects unread bytes when the target spans MMU frames', ()=>{
+    const raw = machineMemory(0x40000);
+    const regions = createRegionMap();
+    regions.register({ name: 'data', base: 0x8000, size: 0x30000,
+        kind: RegionKind.THUNK_DATA, access: Access.READ_WRITE });
+    // The CPU writes the physical pieces of each request in increasing address order.
+    raw.writeData = (address, data)=>{
+        for (let done = 0; done < data.length;)
+        {
+            const n = Math.min(data.length - done, 0x10000 - (address + done) % 0x10000);
+            raw.bytes.set(data.subarray(done, done + n), address + done);
+            done += n;
+        }
+    };
+    const memory = createAccessors({ raw, regions });
+    for (const [to, from, length] of [[0x1fff8, 0x1fff0, 16], [0xfffe, 0xfff9, 0x20004],
+        [0x10001, 0x10000, 0x10000], [0xfff9, 0xfffe, 0x20004]])
+    {
+        for (const checked of [false, true])
+        {
+            for (let i = 0; i < raw.bytes.length; i++)
+            {
+                raw.bytes[i] = i % 251;
+            }
+            const expected = raw.bytes.slice().copyWithin(to, from, from + length);
+            memory.copyBytes(to, from, length, checked);
+            assert.equal(raw.bytes.findIndex((byte, i)=>byte !== expected[i]), -1);
+        }
+    }
+});
 
 test('a copy as long as the guest says faults where its memory ends, nothing made for the rest',
     ()=>{

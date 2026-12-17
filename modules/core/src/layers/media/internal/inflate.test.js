@@ -78,6 +78,16 @@ test('dynamic blocks decode what a deflate encoder wrote', ()=>{
     }
 });
 
+test('an estimated output size leaves no spare capacity in the result', ()=>{
+    const text = bytes('a known number of bytes');
+    for (const expected of [0, text.length, 4096])
+    {
+        const out = createInflater().inflate(deflateRawSync(text), expected);
+        assert.equal(out.buffer.byteLength, text.length);
+        assert.deepEqual(out, text);
+    }
+});
+
 test('MSZIP keeps the history from one block to the next, and a reset forgets it', ()=>{
     const first = bytes('DirectX redistributable, 32 KiB at a time. '.repeat(20));
     const second = bytes('DirectX redistributable, 32 KiB at a time. '.repeat(5));
@@ -87,7 +97,10 @@ test('MSZIP keeps the history from one block to the next, and a reset forgets it
     const blockTwo = Uint8Array.from([0x43, 0x4b,
         ...deflateRawSync(second, { dictionary: first })]);
     const inflater = createInflater();
-    assert.deepEqual(inflateMszipBlock(inflater, blockOne, first.length), first);
+    const decoded = inflateMszipBlock(inflater, blockOne, first.length);
+    assert.deepEqual(decoded, first);
+    assert.equal(decoded.buffer.byteLength, first.length);
+    decoded.fill(0); // A caller changing the returned block must not affect the dictionary.
     assert.deepEqual(inflateMszipBlock(inflater, blockTwo, second.length), second);
 
     inflater.reset();
@@ -109,4 +122,53 @@ test('a stream cut short, or of the reserved block type, is an error rather than
     assert.throws(()=>createInflater().inflate(packed.subarray(0, packed.length - 2)),
         InflateError);
     assert.throws(()=>createInflater().inflate(Uint8Array.from([0x07])), InflateError);
+});
+
+test('deflate accepts split inputs and disjoint unfiltered output spans', ()=>{
+    const source = bytes('a short repeated phrase. '.repeat(4000));
+    for (const options of [{ level: 0 }, { strategy: constants.Z_FIXED }, { level: 9 }])
+    {
+        const input = deflateRawSync(source, options);
+        const parts = [input.subarray(0, 0), input.subarray(0, 2), input.subarray(2, 3),
+            input.subarray(3, 5), input.subarray(5, 5), input.subarray(5)];
+        const row = new Uint8Array(777);
+        let done = 0;
+        function* rows(){
+            while (done < source.length)
+            {
+                const n = Math.min(row.length, source.length - done);
+                yield row.subarray(0, n);
+                assert.deepEqual(row.subarray(0, n), source.subarray(done, done + n));
+                row.fill(0x55);
+                done += n;
+            }
+        }
+        createInflater().inflateInto(parts, rows());
+        assert.equal(done, source.length);
+    }
+});
+
+test('deflate checks both ends of a destination and closes an interrupted consumer', ()=>{
+    const engine = createInflater();
+    const packed = [deflateRawSync(bytes('abcd'))];
+    const empty = new Uint8Array(0);
+    const out = new Uint8Array(4);
+    engine.inflateInto(packed, [empty, out, empty]);
+    assert.deepEqual(out, bytes('abcd'));
+    engine.inflateInto([deflateRawSync(empty)], []);
+    assert.throws(()=>engine.inflateInto(packed, [out, out]), /not filled/);
+    assert.throws(()=>engine.inflateInto(packed, [out.subarray(0, 1)]), /more data/);
+    let closed = false;
+    function* waiting(){
+        try
+        {
+            yield out;
+        }
+        finally
+        {
+            closed = true;
+        }
+    }
+    assert.throws(()=>engine.inflateInto([], waiting()), InflateError);
+    assert.ok(closed);
 });

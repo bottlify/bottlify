@@ -40,17 +40,15 @@ export * from './ids.js';
  * @property {() => any} [output]
  * @property {() => boolean} [device]  the sound device made: false where there is none
  * @property {() => number} [now]
- * @property {<T>(path: string, use: (bytes: Uint8Array) => T | Promise<T>)
- *     => Promise<T | typeof import('../../win32/kernel32/vfs.js').NO_ROOM | null>} [withHeldFile]
- *     `use` on a file read into the process's heap, held while `use` runs.
- * @property {(bytes: Uint8Array, shape: any) => Promise<any>} [decodeWave]
+ * @property {import('./objects.js').DmusicHost['withFile']} [withFile]
+ * @property {import('@bottlify/cellar').MemoryHandle} [run]
  */
 
 /**
  * The classes this engine answers for, and what drives them.
  *
  * @param {DirectMusicHost} host
- * @returns {{ tick: () => void, diagnostics: () => any }}
+ * @returns {{ tick: () => void, dispose: () => void, diagnostics: () => any }}
  */
 export function registerDirectMusic(host){
     const music = createDirectMusic(/** @type {any} */ (host));
@@ -68,6 +66,7 @@ export function registerDirectMusic(host){
     host.registry.registerClass(ids.CLSID_DIRECTSOUND_WAVE, ()=>music.wave());
     return {
         tick: music.tick,
+        dispose: music.dispose,
         diagnostics: music.diagnostics,
     };
 }

@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createLinkMemory, openLink } from '@bottlify/cellar';
 import { decodeValue, encodeValue } from '@bottlify/cellar/advanced';
 import { createClassTable } from './layers/win32/ole32/remote.js';
 import { comHandlers, remoteClassTable } from './com-link.js';
@@ -55,6 +56,29 @@ const endpointOf = process=>({
         return { hr: 0, reply: [message.kind, new Uint8Array([1, 2, 3])] };
     },
     async rundown(){},
+});
+
+test('a moniker keeps decoded bytes directly and snapshots only a link room', ()=>{
+    const table = createClassTable();
+    const { handlers } = comHandlers(table, { call: async()=>assert.fail() });
+    const owned = /** @type {Uint8Array} */ (across(Uint8Array.of(1, 2)));
+    handlers.rotRegister({ key: 'decoded', moniker: { clsid: CLSID, bytes: owned } });
+    assert.equal(table.rotFind('decoded')?.moniker?.bytes, owned);
+    const link = openLink(createLinkMemory().a, {});
+    try
+    {
+        const room = link.buffer(2048);
+        assert.ok(room);
+        room.fill(3);
+        handlers.rotRegister({ key: 'lent', moniker: { clsid: CLSID, bytes: room } });
+        room.fill(4);
+        link.giveBack(room);
+    }
+    finally
+    {
+        link.close();
+    }
+    assert.deepEqual(table.rotFind('lent')?.moniker?.bytes, new Uint8Array(2048).fill(3));
 });
 
 test('what one process sends another goes through the run\'s table and comes back answered',

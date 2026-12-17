@@ -18,7 +18,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
 import { createLinkMemory, linkBytes, openLink } from '@bottlify/cellar';
-import { attachOver } from './keeper.js';
+import { journalPlaces } from './keeper.js';
 import { createJournal, Level } from '../layers/log/internal/journal.js';
 import { createLogModule } from '../layers/log/module.js';
 import { createMetrics } from '../layers/log/internal/metrics.js';
@@ -56,26 +56,16 @@ function openKeeper(options = {}){
     `, { eval: true, workerData: { url, options } });
 
     // The run's link to the keeper, as the engine places it in the run's memory:
-    // the page's end here, the keeper's handed with the first block.
+    // the page's end here, the keeper's handed with the join.
     const memory = createLinkMemory({ memory: testRun.memory, at: testRun.place(linkBytes({})) });
     const link = openLink(memory.a, {});
     link.serve().catch(()=>{});
-    let handed = false;
+    worker.postMessage({ type: 'join', link: memory.b });
     /**
-     * A block handed to the keeper as the page hands it: the first posted with the
-     * link's end, every next over the link (`attachOver`).
-     *
      * @param {any} block @param {number} sequenceBase
      */
-    const attach = async(block, sequenceBase)=>{
-        if (!handed)
-        {
-            handed = true;
-            worker.postMessage({ type: 'attach', memory: block, sequenceBase, link: memory.b });
-            return;
-        }
-        await attachOver(link, memory.a, block, sequenceBase);
-    };
+    const attach = (block, sequenceBase)=>
+        link.call('keeper', 'attach', [journalPlaces(block), sequenceBase]);
     /** @param {string} name @param {unknown[]} [args] */
     const ask = (name, args = [])=>link.call('keeper', 'request', [name, args]);
     /**
@@ -100,7 +90,7 @@ test('the keeper answers reads on the run\'s link, and a failed one with its fai
     journal.write(Level.INFO, 'boot', 'one');
     journal.write(Level.WARN, 'call.cpu', 'two');
     journal.write(Level.INFO, 'boot', 'three');
-    keeper.attach({ journal: journal.memory() }, 0);
+    await keeper.attach({ journal: journal.memory() }, 0);
     await keeper.poll();
 
     assert.deepEqual((await keeper.ask('recent', [10])).map(/** @param {any} r */ r=>r.text),
@@ -124,7 +114,7 @@ test('a read catches the current block up, so a tail since the last poll is not 
     // for a capture of a call area leaves it.
     const journal = createJournal({ run: testRun, now: ()=>0, capacity: 512 });
     journal.write(Level.INFO, 'boot', 'one');
-    keeper.attach({ journal: journal.memory() }, 0);
+    await keeper.attach({ journal: journal.memory() }, 0);
     await keeper.poll();
 
     // The program writes its last lines and exits; no poll runs for them. A
@@ -158,7 +148,7 @@ test('a second block attached continues the first, and a cursor from it resolves
 
     const first = createJournal({ run: testRun, now: ()=>0, capacity: 64 });
     first.write(Level.INFO, 'boot', 'one');
-    keeper.attach({ journal: first.memory() }, 0);
+    await keeper.attach({ journal: first.memory() }, 0);
     await keeper.poll();
     /** A cursor a live view would be holding before the handover. */
     const cursor = 0;
@@ -175,7 +165,7 @@ test('a second block attached continues the first, and a cursor from it resolves
     t.after(()=>registry.dispose());
     registry.counters('child', ['n']).set(0, 0, 7);
     // Not waited for: a read sent after the block is answered from it, as the page's is.
-    keeper.attach({ journal: second.memory(), tables: registry.describe() }, base);
+    await keeper.attach({ journal: second.memory(), tables: registry.describe() }, base);
     assert.deepEqual((await keeper.ask('table', ['child', 'counters']))?.rows, [{ n: 7 }],
         'answered from the block handed before the read');
     await keeper.poll();
@@ -243,7 +233,7 @@ test('a live view is answered by the keeper from what the layers published', asy
     log.end('trap');
     time = 4;
     log.endFrame();
-    keeper.attach(log.memory(), 0);
+    await keeper.attach(log.memory(), 0);
     await keeper.poll();
 
     const first = await keeper.ask('live');
@@ -279,7 +269,7 @@ test('the keeper follows the journal as records arrive, with no clock: it drains
     /** @type {any} */
     const port = { postMessage: ()=>{}, onmessage: null };
     const serving = serveKeeper(port, { capacity: 64 });
-    const memory = createLinkMemory();
+    const memory = createLinkMemory({ memory: testRun.memory, at: testRun.place(linkBytes({})) });
     const link = openLink(memory.a, {});
     link.serve().catch(()=>{});
     t.after(()=>{
@@ -287,8 +277,8 @@ test('the keeper follows the journal as records arrive, with no clock: it drains
         link.close();
     });
     const journal = createJournal({ run: testRun, now: ()=>0, capacity: 16 });
-    port.onmessage({ data: { type: 'attach', memory: { journal: journal.memory() },
-        sequenceBase: 0, link: memory.b } });
+    port.onmessage({ data: { type: 'join', link: memory.b } });
+    await link.call('keeper', 'attach', [journalPlaces({ journal: journal.memory() }), 0]);
     // Bursts of most of the ring, a few turns of the event loop apart: far less than
     // any clock's tick, enough for a reader the journal's doorbell wakes.
     for (let burst = 0; burst < 8; burst++)
@@ -315,7 +305,7 @@ test('a read waiting on the link when its block arrives is answered from it', as
     /** @type {any} */
     const port = { postMessage: ()=>{}, onmessage: null };
     const serving = serveKeeper(port, { follow: false, capacity: 64 });
-    const memory = createLinkMemory();
+    const memory = createLinkMemory({ memory: testRun.memory, at: testRun.place(linkBytes({})) });
     const link = openLink(memory.a, {});
     link.serve().catch(()=>{});
     t.after(()=>{
@@ -324,8 +314,9 @@ test('a read waiting on the link when its block arrives is answered from it', as
     });
     const journal = createJournal({ run: testRun, now: ()=>0, capacity: 64 });
     journal.write(Level.INFO, 'boot', 'one');
+    const ready = link.call('keeper', 'attach', [journalPlaces({ journal: journal.memory() }), 0]);
     const asked = link.call('keeper', 'request', ['recent', [10]]);
-    port.onmessage({ data: { type: 'attach', memory: { journal: journal.memory() },
-        sequenceBase: 0, link: memory.b } });
+    port.onmessage({ data: { type: 'join', link: memory.b } });
+    await ready;
     assert.deepEqual((await asked).map(/** @param {any} r */ r=>r.text), ['one']);
 });

@@ -68,4 +68,13 @@ test('the buffers of a run whose program stands in a worker of its own list that
         assert.deepEqual(listed.filter(one=>one.purpose === 'program file').map(one=>
             [one.realm, one.bytes]), [], 'no file of the program is held anywhere');
         assert.equal(await running, 9);
+        // Once the program is over no process stands, and the run's list is
+        // read from the tables it ended with - what a report after a timed run
+        // (game.mjs --watch-buffers) asks for.
+        const after = await app.report();
+        assert.equal(after.buffers?.status, 'ready', JSON.stringify(after.buffers));
+        assert.deepEqual(after.buffers.metrics.listed
+            .filter((/** @type {any} */ one)=>one.purpose === 'guest memory')
+            .map((/** @type {any} */ one)=>one.realm), [guest[0].realm],
+        'the program\'s memory as it ended, under its worker\'s name');
     });

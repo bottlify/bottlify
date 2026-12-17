@@ -27,114 +27,222 @@ const PAGE_LINK_BYTES = 256 << 10;
 export const placePageLink = run=>createLinkMemory({ capacity: PAGE_LINK_BYTES,
     memory: run.memory, at: run.place(linkBytes({ capacity: PAGE_LINK_BYTES })) });
 
-/**
- * Whether Cellar's codec carries `value` as it is: undefined, null, booleans,
- * numbers, strings, bytes, and arrays and plain objects of them.
- *
- * @param {unknown} value @returns {boolean}
- */
-const crossable = value=>{
-    if (value === null || typeof value !== 'object')
-    {
-        return typeof value !== 'function' && typeof value !== 'symbol'
-            && typeof value !== 'bigint';
-    }
-    if (value instanceof Uint8Array)
-    {
-        return true;
-    }
-    if (Array.isArray(value))
-    {
-        return value.every(crossable);
-    }
-    return Object.getPrototypeOf(value) === Object.prototype
-        && Object.values(value).every(crossable);
-};
+/** The event must travel whole by structured clone to keep a native handle live. */
+const native = Symbol('native handle');
 
 /**
- * Whether `value` holds shared memory (a SharedArrayBuffer, a view of one, a
- * WebAssembly.Memory), which a link would carry as a dead copy: a process's
- * track table, which the page's worklet reads as the process writes it.
- * Cellar gap: the codec carries no shared memory nor a range naming it; such an
- * event is posted, replace with a link value of a range when it exists.
+ * Keep plain subtrees by reference. Only a container with a changed field needs
+ * a replacement, and its earlier fields have already been checked. Events supply
+ * the run's buffer so the same walk can recognise live ranges and native handles.
  *
- * @param {unknown} value @param {number} [depth] @returns {boolean}
+ * @param {unknown} value @param {ArrayBufferLike | undefined} buffer
+ * @param {number} depth @returns {unknown}
  */
-export const holdsShared = (value, depth = 0)=>{
-    if (value === null || typeof value !== 'object' || depth > 16)
+function prepare(value, buffer, depth){
+    if (value === null || typeof value !== 'object')
     {
-        return false;
+        if (typeof value === 'bigint')
+        {
+            return Number(value);
+        }
+        return typeof value === 'function' || typeof value === 'symbol' ? undefined : value;
     }
-    if (typeof SharedArrayBuffer === 'function' && value instanceof SharedArrayBuffer)
+    if (depth > 64)
     {
-        return true;
+        throw new RangeError('page link value too deeply nested');
     }
     if (ArrayBuffer.isView(value))
     {
-        return typeof SharedArrayBuffer === 'function'
-            && value.buffer instanceof SharedArrayBuffer;
+        if (buffer && typeof SharedArrayBuffer === 'function'
+            && value.buffer instanceof SharedArrayBuffer
+            && (!(value instanceof Uint8Array) || value.buffer !== buffer))
+        {
+            return native;
+        }
+        if (value instanceof Uint8Array)
+        {
+            return value;
+        }
+        if (!(value instanceof DataView))
+        {
+            return Array.from(/** @type {ArrayLike<number>} */ (/** @type {unknown} */ (value)));
+        }
     }
-    if (typeof WebAssembly === 'object' && value instanceof WebAssembly.Memory)
+    if (buffer && (value instanceof WebAssembly.Memory
+        || (typeof SharedArrayBuffer === 'function' && value instanceof SharedArrayBuffer)))
     {
-        return true;
-    }
-    return Object.values(value).some(field=>holdsShared(field, depth + 1));
-};
-
-/**
- * A value as a link carries it: as it is, or, where the codec would refuse it,
- * made plain - a typed array its numbers, an Error its name, message and own
- * fields, another object its own fields (a `toJSON` one's answer), a function
- * or symbol nothing - as a structured clone's refusal fell back to before.
- *
- * @param {unknown} value @param {number} [depth] @returns {unknown}
- */
-export const linkable = (value, depth = 0)=>{
-    if (crossable(value))
-    {
-        return value;
-    }
-    if (typeof value === 'bigint')
-    {
-        return Number(value);
-    }
-    if (value === null || typeof value !== 'object' || depth > 16)
-    {
-        return undefined;
-    }
-    if (ArrayBuffer.isView(value) && !(value instanceof DataView))
-    {
-        return Array.from(/** @type {ArrayLike<number>} */ (/** @type {unknown} */ (value)));
+        return native;
     }
     if (value instanceof Map)
     {
-        return new Map([...value].map(([key, field])=>[linkable(key, depth + 1) ?? null,
-            linkable(field, depth + 1) ?? null]));
+        return prepareMap(value, buffer, depth);
     }
     if (value instanceof Set)
     {
-        return new Set([...value].map(item=>linkable(item, depth + 1) ?? null));
+        return prepareSet(value, buffer, depth);
     }
-    if (typeof (/** @type {any} */ (value)).toJSON === 'function')
+    const record = /** @type {Record<string, unknown>} */ (value);
+    const toJSON = record.toJSON;
+    if (typeof toJSON === 'function')
     {
-        return linkable((/** @type {any} */ (value)).toJSON(), depth + 1);
+        return prepare(toJSON.call(value), buffer, depth + 1);
     }
     if (Array.isArray(value))
     {
-        return value.map(item=>linkable(item, depth + 1) ?? null);
+        return prepareArray(value, buffer, depth);
     }
-    /** @type {Record<string, unknown>} */
-    const plain = value instanceof Error ? { name: value.name, message: value.message } : {};
-    for (const [key, field] of Object.entries(value))
+    /** @type {Record<string, unknown> | null} */
+    let made = Object.getPrototypeOf(value) === Object.prototype ? null
+        : value instanceof Error ? { name: value.name, message: value.message } : {};
+    for (const key in record)
     {
-        const made = linkable(field, depth + 1);
-        if (made !== undefined)
+        if (!Object.hasOwn(record, key))
         {
-            plain[key] = made;
+            continue;
+        }
+        const field = record[key];
+        const next = prepare(field, buffer, depth + 1);
+        if (next === native)
+        {
+            return native;
+        }
+        if (!made && !Object.is(next, field))
+        {
+            made = {};
+            for (const earlier in record)
+            {
+                if (earlier === key)
+                {
+                    break;
+                }
+                if (Object.hasOwn(record, earlier))
+                {
+                    keep(made, earlier, record[earlier]);
+                }
+            }
+        }
+        if (made)
+        {
+            keep(made, key, next);
         }
     }
-    return plain;
-};
+    return made ?? value;
+}
+
+/**
+ * @param {Map<unknown, unknown>} value @param {ArrayBufferLike | undefined} buffer
+ * @param {number} depth @returns {unknown}
+ */
+function prepareMap(value, buffer, depth){
+    /** @type {Map<unknown, unknown> | null} */
+    let made = null;
+    for (const [key, field] of value)
+    {
+        const k = prepare(key, buffer, depth + 1) ?? null;
+        if (k === native)
+        {
+            return native;
+        }
+        const v = prepare(field, buffer, depth + 1) ?? null;
+        if (v === native)
+        {
+            return native;
+        }
+        if (!made && (!Object.is(key, k) || !Object.is(field, v)))
+        {
+            made = new Map();
+            for (const [earlier, item] of value)
+            {
+                if (Object.is(earlier, key))
+                {
+                    break;
+                }
+                made.set(earlier, item);
+            }
+        }
+        made?.set(k, v);
+    }
+    return made ?? value;
+}
+
+/**
+ * @param {Set<unknown>} value @param {ArrayBufferLike | undefined} buffer
+ * @param {number} depth @returns {unknown}
+ */
+function prepareSet(value, buffer, depth){
+    /** @type {Set<unknown> | null} */
+    let made = null;
+    for (const item of value)
+    {
+        const next = prepare(item, buffer, depth + 1) ?? null;
+        if (next === native)
+        {
+            return native;
+        }
+        if (!made && !Object.is(item, next))
+        {
+            made = new Set();
+            for (const earlier of value)
+            {
+                if (Object.is(earlier, item))
+                {
+                    break;
+                }
+                made.add(earlier);
+            }
+        }
+        made?.add(next);
+    }
+    return made ?? value;
+}
+
+/**
+ * @param {unknown[]} value @param {ArrayBufferLike | undefined} buffer
+ * @param {number} depth @returns {unknown}
+ */
+function prepareArray(value, buffer, depth){
+    /** @type {unknown[] | null} */
+    let made = null;
+    for (let i = 0; i < value.length; i++)
+    {
+        const field = value[i];
+        const next = prepare(field, buffer, depth + 1);
+        if (next === native)
+        {
+            return native;
+        }
+        if (!made && !Object.is(next, field))
+        {
+            made = [];
+            for (let j = 0; j < i; j++)
+            {
+                made.push(value[j] ?? null);
+            }
+        }
+        made?.push(next ?? null);
+    }
+    return made ?? value;
+}
+
+/** @param {Record<string, unknown>} target @param {string} key @param {unknown} field */
+function keep(target, key, field){
+    if (field === undefined)
+    {
+        return;
+    }
+    if (key === '__proto__')
+    {
+        Object.defineProperty(target, key, { value: field, enumerable: true, writable: true,
+            configurable: true });
+    }
+    else
+    {
+        target[key] = field;
+    }
+}
+
+/** A reply always travels on the link. @param {unknown} value */
+export const linkable = value=>prepare(value, undefined, 0);
 
 /**
  * The engine's end: `event` tells the page, never waiting for it; `handlers` answer the
@@ -147,9 +255,9 @@ export const linkable = (value, depth = 0)=>{
  * @param {import('../system/run-link.js').PlacingRun | null} [run]
  */
 export function openEngineEnd(end, handlers, said = ()=>{}, run = null){
-    const side = linkSide({ handlers, run, lost: said });
-    const link = side.open(openLink(end, side.handlers, { onTellFailure: (e, target, method)=>
-        said(toldFailure(e, target, method)) }));
+    const side = linkSide({ handlers, lost: said });
+    const link = side.open(openLink(end, side.handlers, { arena: run?.arena,
+        onTellFailure: (e, target, method)=>said(toldFailure(e, target, method)) }));
     link.serve().catch(e=>said(`the page's link stopped: ${errorText(e)}`));
     const figures = { eventsLost: 0, lastLost: '' };
     /** @param {string} name @param {unknown} e */
@@ -168,15 +276,26 @@ export function openEngineEnd(end, handlers, said = ()=>{}, run = null){
     };
     return {
         link,
-        /** @param {string} name @param {unknown} payload */
+        /**
+         * False asks the caller to post the original event with its native handles.
+         * @param {string} name @param {unknown} payload
+         */
         event(name, payload){
             try
             {
-                link.tell('page', 'event', [name, linkable(payload)]);
+                const memory = end.memory;
+                const made = prepare(payload, memory instanceof WebAssembly.Memory
+                    ? memory.buffer : memory, 0);
+                if (made === native)
+                {
+                    return false;
+                }
+                link.tell('page', 'event', [name, made]);
             }
             catch (e){
                 lost(name, e);
             }
+            return true;
         },
         figures: ()=>({ ...figures }),
         close: ()=>link.close(),
@@ -189,11 +308,12 @@ export function openEngineEnd(end, handlers, said = ()=>{}, run = null){
  * @param {import('@bottlify/cellar').LinkEnd} end
  * @param {(name: string, payload: unknown) => void} event
  * @param {(text: string) => void} [said]
+ * @param {(places: unknown, base: number) => Promise<void>} [journal]
  */
-export function openPageEnd(end, event, said = console.error){
+export function openPageEnd(end, event, said = console.error, journal = async()=>{}){
     // The page holds no part of the run's memory: it reads what the engine placed, and
     // gives it back through the engine.
-    const side = linkSide({ handlers: { page: { event } }, lost: said });
+    const side = linkSide({ handlers: { page: { event, journal } }, lost: said });
     const link = side.open(openLink(end, side.handlers, { onTellFailure: (e, target, method)=>
         said(toldFailure(e, target, method)) }));
     link.serve().catch(e=>said(`the engine's link stopped: ${errorText(e)}`));

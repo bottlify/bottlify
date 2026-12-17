@@ -962,12 +962,13 @@ export function createOverlay({
          * `placeOf`): null for one the program wrote, or a source keeps elsewhere.
          *
          * @param {string[]} components
+         * @param {boolean} [scan]
          * @returns {import('./memory-store.js').FilePlace | null}
          */
-        placeOf(components){
+        placeOf(components, scan = true){
             const node = mustFind(components);
             return !node.directory && !node.inWritable && node.inSource && source
-                ? source.placeOf?.(node.sourcePath) ?? null : null;
+                ? source.placeOf?.(node.sourcePath, scan) ?? null : null;
         },
 
         /**

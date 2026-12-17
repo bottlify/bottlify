@@ -6,9 +6,13 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createMemory, openTable, RoomRefused } from '@bottlify/cellar';
+import { RunNames } from './system/object-names.js';
 import { objectHandlers } from './system-objects.js';
+import { createHandleTable } from './layers/kernel/internal/handles.js';
 import { createSyncObjects } from './layers/kernel/internal/sync.js';
 import { remoteObjects } from './system-link.js';
+import { createNamedObjects, createRemoteNamedObjects } from './layers/win32/kernel32/named-objects.js';
 
 const OBJECT_0 = 0;
 
@@ -118,6 +122,7 @@ function farProcess(){
     far = createSyncObjects({ scheduler, remote: {
         wait: (id, threadId, token)=>objects.wait(id, threadId, token),
         cancel: token=>objects.cancel(token),
+        abandon: id=>objects.abandon(id),
         poll: (id, threadId)=>objects.poll(id, threadId),
         set: id=>objects.set(id),
         reset: id=>objects.reset(id),
@@ -326,4 +331,763 @@ test('a process across a link that ends gives its names back, and a name another
     assert.equal(other.objects.releaseMutex(found, 8), true, 'the mutex works on');
     other.objects.close(found);
     assert.equal(table.size, 0, 'and the last close frees its name');
+});
+
+test('closing named objects releases them while the two links stay open', async()=>{
+    const table = new Map();
+    const first = service(table);
+    const second = service(table);
+    /** @type {WeakRef<object>[]} */
+    const gone = [];
+    for (const kind of ['event', 'semaphore', 'mutex'])
+    {
+        const name = 'Shared-' + kind;
+        const made = /** @type {any} */ (first.objects.create(kind, name, {}));
+        const other = /** @type {any} */ (second.objects.create(kind, name, {}));
+        gone.push(new WeakRef(table.get(name).object));
+        first.objects.close(made.id);
+        assert.equal(table.get(name).refs, 1);
+        second.objects.close(other.id);
+    }
+    assert.equal(table.size, 0);
+    await collect();
+    assert.equal(gone.filter(ref=>ref.deref()).length, 0, 'neither link retains closed objects');
+    first.dispose();
+    second.dispose();
+});
+
+test('closing an owned mutex before the link ends still abandons it for its next waiter', ()=>{
+    const table = new Map();
+    const first = service(table);
+    const second = service(table);
+    const made = /** @type {any} */ (first.objects.create('mutex', 'shared', { owner: 8 }));
+    const peer = /** @type {any} */ (second.objects.create('mutex', 'shared', {}));
+    first.objects.close(made.id);
+    assert.equal(second.objects.wait(peer.id, 8, 41), null);
+    first.dispose();
+    assert.deepEqual(second.woken, [[41, 0x80]]);
+    assert.equal(second.objects.releaseMutex(peer.id, 8), true);
+    second.dispose();
+    assert.equal(table.size, 0);
+});
+
+test('a stale lookup cannot touch a new object with the same name', ()=>{
+    const table = new Map();
+    const first = service(table);
+    const second = service(table);
+    const made = /** @type {any} */ (first.objects.create('event', 'again', {}));
+    const peek = /** @type {any} */ (second.objects.peek('event', 'again'));
+    first.objects.close(made.id);
+    first.objects.create('event', 'again', {});
+    assert.throws(()=>second.objects.set(peek.id), /nothing is numbered/);
+    second.objects.close(peek.id);
+    second.dispose();
+    assert.equal(table.get('again').refs, 1);
+    assert.equal(table.get('again').object.signalled, false);
+    first.dispose();
+    assert.equal(table.size, 0);
+});
+
+test('a name probe never reserves a link id', ()=>{
+    const table = new Map();
+    const first = service(table);
+    const second = service(table);
+    first.objects.create('event', 'Taken', {});
+    assert.equal(second.objects.peek('event', 'Taken', true), true);
+    assert.deepEqual(second.objects.peek('mutex', 'Taken', true), { taken: true });
+    assert.equal(second.objects.peek('event', 'Gone', true), null);
+    assert.equal(table.get('Taken').refs, 1);
+    assert.deepEqual(second.objects.create('event', 'Another', {}), { id: 1, reused: false });
+    first.dispose();
+    second.dispose();
+    assert.equal(table.size, 0);
+});
+
+test('a remote wait-any reports the event that fired and removes the other wait', ()=>{
+    for (const index of [0, 1])
+    {
+        const { objects, one, standIn } = twoOnOneLink();
+        const child = one();
+        const a = standIn(child.sync, 'first');
+        const b = standIn(child.sync, 'second');
+        const thread = { id: 8, suspendCount: 0, waitSet: null, queuedOn: null, state: 'running',
+            waitResult: -1 };
+        assert.equal(child.sync.waitAny([a.event, b.event], thread), null);
+        const first = index === 0 ? a : b;
+        const other = index === 0 ? b : a;
+        objects.set(first.id);
+        assert.equal(thread.waitResult, index);
+        objects.set(other.id);
+        assert.deepEqual(child.woken, [thread]);
+        assert.equal(objects.poll(other.id, 9), OBJECT_0, 'the other signal was not consumed');
+        child.unwake();
+    }
+});
+
+test('each remote mutex wait keeps its token and the thread can release both grants', ()=>{
+    const { objects, woken, dispose } = service();
+    const a = /** @type {any} */ (objects.create('mutex', 'a', { owner: 1 }));
+    const b = /** @type {any} */ (objects.create('mutex', 'b', { owner: 2 }));
+    assert.equal(objects.wait(a.id, 9, 31), null);
+    assert.equal(objects.wait(b.id, 9, 32), null);
+    assert.equal(objects.releaseMutex(a.id, 1), true);
+    assert.equal(objects.releaseMutex(b.id, 2), true);
+    assert.deepEqual(woken, [[31, OBJECT_0], [32, OBJECT_0]]);
+    assert.equal(objects.poll(a.id, 9), OBJECT_0);
+    assert.equal(objects.releaseMutex(a.id, 9), true);
+    assert.equal(objects.poll(a.id, 1), null);
+    assert.equal(objects.releaseMutex(a.id, 9), true);
+    assert.equal(objects.releaseMutex(b.id, 9), true);
+    assert.equal(objects.poll(a.id, 1), OBJECT_0);
+    dispose();
+});
+
+test('cancelled and completed wait records leave a live link before the names close', async()=>{
+    const { objects, table, dispose } = service();
+    const event = /** @type {any} */ (objects.create('event', 'ready', {}));
+    const mutex = /** @type {any} */ (objects.create('mutex', 'held', { owner: 3 }));
+    const records = (()=>{
+        assert.equal(objects.wait(event.id, 4, 1), null);
+        const cancelled = new WeakRef(table.get('ready').object.waiters[0]);
+        assert.equal(objects.cancel(1), null);
+        assert.equal(objects.wait(event.id, 5, 2), null);
+        const woken = new WeakRef(table.get('ready').object.waiters[0]);
+        objects.set(event.id);
+        const released = new WeakRef(table.get('held').object.owner);
+        assert.equal(objects.releaseMutex(mutex.id, 3), true);
+        return [cancelled, woken, released];
+    })();
+    await collect();
+    assert.equal(records.filter(record=>record.deref()).length, 0);
+    assert.equal(objects.poll(mutex.id, 5), OBJECT_0);
+    dispose();
+});
+
+test('mixed wait slots keep their indices on wake and drop every token on timeout', ()=>{
+    const { objects, one, standIn } = twoOnOneLink();
+    const child = one();
+    const a = standIn(child.sync, 'first');
+    const b = standIn(child.sync, 'last');
+    const local = child.sync.createEvent();
+    const thread = { id: 21, suspendCount: 0, waitSet: null, queuedOn: null, state: 'running',
+        waitResult: -1 };
+    const set = [a.event, local, b.event];
+    Object.defineProperty(set, 'filter', { value: ()=>assert.fail('copied the local subset') });
+    assert.equal(child.sync.waitAny(set, thread), null);
+    objects.set(b.id);
+    assert.equal(thread.waitResult, 2);
+    assert.equal(thread.queuedOn, null);
+    assert.equal(local.waiters.length, 0);
+    assert.equal(child.sync.waitAny(set, thread), null);
+    child.expire(thread);
+    assert.equal(thread.queuedOn, null);
+    assert.equal(local.waiters.length, 0);
+    objects.set(a.id);
+    objects.set(b.id);
+    assert.equal(child.woken.length, 1);
+    assert.equal(objects.poll(a.id, 22), OBJECT_0);
+    assert.equal(objects.poll(b.id, 22), OBJECT_0);
+    child.unwake();
+});
+
+test('a remote signal during registration satisfies the call without waking an unparked thread',
+    ()=>{
+        const { objects, one, standIn } = twoOnOneLink();
+        const child = one();
+        const a = standIn(child.sync, 'first');
+        const b = standIn(child.sync, 'second');
+        const wait = objects.wait;
+        objects.wait = (id, threadId, token)=>{
+            const got = wait(id, threadId, token);
+            if (id === b.id)
+            {
+                objects.set(a.id);
+                objects.set(b.id);
+            }
+            return got;
+        };
+        const thread = { id: 8, suspendCount: 0, waitSet: null, queuedOn: null, state: 'running' };
+        assert.deepEqual(child.sync.waitAny([a.event, b.event], thread), { index: 0, result: 0 });
+        assert.equal(thread.queuedOn, null);
+        assert.equal(thread.waitSet, null);
+        assert.deepEqual(child.woken, []);
+        assert.equal(objects.poll(a.id, 9), null);
+        assert.equal(objects.poll(b.id, 9), OBJECT_0, 'the second grant was returned');
+        child.unwake();
+    });
+
+test('a signal delivered inside cancellation is given back without a second wake', ()=>{
+    const { objects, one, standIn } = twoOnOneLink();
+    const child = one();
+    const a = standIn(child.sync, 'first');
+    const b = standIn(child.sync, 'second');
+    const local = child.sync.createEvent();
+    const thread = { id: 8, suspendCount: 0, waitSet: null, queuedOn: null, state: 'running',
+        waitResult: -1 };
+    const cancel = objects.cancel;
+    objects.cancel = token=>{
+        objects.cancel = cancel;
+        objects.set(b.id);
+        return cancel(token);
+    };
+    assert.equal(child.sync.waitAny([a.event, b.event, local], thread), null);
+    child.sync.setEvent(local);
+    assert.deepEqual(child.woken, [thread]);
+    assert.equal(thread.waitResult, 2);
+    assert.equal(objects.poll(b.id, 9), OBJECT_0);
+    child.unwake();
+});
+
+test('a refused slot leaves no part of the wait registered on either side', ()=>{
+    const { objects, one, standIn } = twoOnOneLink();
+    const child = one();
+    const a = standIn(child.sync, 'first');
+    const b = standIn(child.sync, 'second');
+    const wait = objects.wait;
+    objects.wait = (id, threadId, token)=>{
+        const got = wait(id, threadId, token);
+        if (id === b.id)
+        {
+            throw new Error('registration failed');
+        }
+        return got;
+    };
+    const thread = { id: 8, suspendCount: 0, waitSet: null, queuedOn: null, state: 'running',
+        remoteSet: null };
+    assert.throws(()=>child.sync.waitAny([a.event, b.event], thread), /registration failed/);
+    assert.equal(thread.remoteSet, null);
+    objects.set(a.id);
+    objects.set(b.id);
+    assert.deepEqual(child.woken, []);
+    assert.equal(objects.poll(a.id, 9), OBJECT_0);
+    assert.equal(objects.poll(b.id, 9), OBJECT_0);
+    child.unwake();
+});
+
+test('a thread ending on a live link abandons only its own recursive mutex', ()=>{
+    const { objects, one } = twoOnOneLink();
+    const parent = one();
+    const child = one();
+    const owner = { id: 21 };
+    const peer = { id: 22, waitResult: null };
+    const other = { id: 23 };
+    const mutex = { kind: 'mutex', remote: /** @type {any} */ (
+        objects.create('mutex', 'Owned', {})).id };
+    const second = { kind: 'mutex', remote: /** @type {any} */ (
+        objects.create('mutex', 'Second', {})).id };
+    assert.equal(parent.sync.poll(mutex, owner), 0);
+    assert.equal(parent.sync.wait(mutex, owner), 0);
+    assert.equal(parent.sync.wait(second, other), 0);
+    assert.equal(child.sync.wait(mutex, peer), null);
+    parent.sync.abandonMutexesOwnedBy(owner);
+    assert.deepEqual(child.woken, [peer]);
+    assert.equal(peer.waitResult, 0x80);
+    assert.equal(child.sync.poll(second, peer), null);
+    assert.equal(parent.sync.releaseMutex(second, other), true);
+    child.sync.abandonMutexesOwnedBy(peer);
+    assert.equal(parent.sync.poll(mutex, other), 0x80, 'the queued owner can die too');
+});
+
+test('a machine leaving a shared link withdraws all waits before abandoning ownership', ()=>{
+    const { objects, one, standIn } = twoOnOneLink();
+    const gone = one();
+    const live = one();
+    const { id, event } = standIn(gone.sync, 'Pulse');
+    const mutex = { kind: 'mutex', remote: /** @type {any} */ (
+        objects.create('mutex', 'Guard', {})).id };
+    const owner = { id: 1 };
+    const waiting = { id: 2 };
+    const single = { id: 3 };
+    const peer = { id: 4, waitResult: null };
+    const local = gone.sync.createEvent();
+    assert.equal(gone.sync.wait(mutex, owner), 0);
+    assert.equal(gone.sync.waitAny([mutex, local, event], waiting), null);
+    assert.equal(gone.sync.wait(event, single), null);
+    assert.equal(live.sync.wait(mutex, peer), null);
+    gone.sync.settleAll(thread=>thread !== peer, [owner, waiting, single]);
+    gone.unwake();
+    objects.set(id);
+    assert.deepEqual(gone.woken, []);
+    assert.deepEqual(local.waiters, []);
+    assert.equal(live.sync.poll(event, peer), 0, 'neither dead wait took the pulse');
+    assert.deepEqual(live.woken, [peer]);
+    assert.equal(peer.waitResult, 0x80);
+});
+
+test('an initially owned mutex forgets its creator and is abandoned after local close', ()=>{
+    const { objects, one } = twoOnOneLink();
+    const host = one();
+    const names = createRemoteNamedObjects({ objects, kernel: host.sync });
+    const mutex = host.sync.createMutex({ runOwned: true });
+    const owner = { id: 31 };
+    host.sync.wait(mutex, owner);
+    names.remember('Initial', 'mutex', mutex, false, ()=>{});
+    const id = /** @type {any} */ (mutex).remote;
+    objects.reference(id);
+    names.forget(mutex);
+    assert.equal(mutex.owner, null);
+    assert.equal(mutex.recursion, 0);
+    assert.equal(objects.poll(id, 32), null);
+    host.sync.abandonMutexesOwnedBy(owner);
+    assert.equal(objects.poll(id, 32), 0x80);
+});
+
+test('ending a thread leaves a namesake on another link alone', ()=>{
+    const a = service();
+    const b = service(a.table);
+    const first = /** @type {any} */ (a.objects.create('mutex', 'first', { owner: 4 })).id;
+    const second = /** @type {any} */ (b.objects.create('mutex', 'second', { owner: 4 })).id;
+    a.objects.abandon(4);
+    assert.equal(a.objects.poll(first, 9), 0x80);
+    assert.equal(b.objects.poll(second, 9), null);
+    assert.equal(b.objects.releaseMutex(second, 4), true);
+});
+
+test('a mutex handed out during cancellation is abandoned by the exiting thread', ()=>{
+    const { objects, one } = twoOnOneLink();
+    const gone = one();
+    const id = /** @type {any} */ (objects.create('mutex', 'racing', { owner: 4 })).id;
+    const thread = { id: 8 };
+    assert.equal(gone.sync.wait({ kind: 'mutex', remote: id }, thread), null);
+    const cancel = objects.cancel;
+    objects.cancel = token=>{
+        assert.equal(objects.releaseMutex(id, 4), true);
+        return cancel(token);
+    };
+    gone.sync.stopWaiting(thread);
+    gone.sync.abandonMutexesOwnedBy(thread);
+    assert.deepEqual(gone.woken, []);
+    assert.equal(objects.poll(id, 9), 0x80);
+});
+
+test('looking up process exits leaves no numbered objects on a live link', async()=>{
+    const directory = new Map();
+    const { objects } = service(new Map(), directory);
+    const find = ()=>{
+        const exited = { kind: 'event', manualReset: true, signalled: true, waiters: [] };
+        directory.set(42, { exited });
+        const found = /** @type {any} */ (objects.process(42));
+        assert.equal(objects.poll(found.id, 9), OBJECT_0);
+        directory.delete(42);
+        return new WeakRef(exited);
+    };
+    const seen = find();
+    await collect();
+    assert.equal(seen.deref(), undefined);
+    const named = /** @type {any} */ (objects.create('event', 'first', {}));
+    assert.equal(named.id, 1, 'a directory lookup did not allocate a name slot');
+});
+
+test('a process exit signalled by another scheduler withdraws the remote half of a wait', ()=>{
+    const { objects, one, standIn } = twoOnOneLink();
+    const observer = one();
+    const signaller = createSyncObjects({ scheduler: { block(){}, wake(){}, onTimeout(){} } });
+    const exit = signaller.createEvent({ manualReset: true, runOwned: true });
+    const other = standIn(observer.sync, 'Other');
+    const thread = { id: 8, waitResult: -1,
+        scheduler: { wake: (/** @type {any} */ who)=>observer.woken.push(who) } };
+    assert.equal(observer.sync.waitAny([other.event, exit], thread), null);
+    signaller.setEvent(exit);
+    assert.equal(thread.waitResult, 1);
+    objects.set(other.id);
+    assert.deepEqual(observer.woken, [thread]);
+    assert.equal(objects.poll(other.id, 9), OBJECT_0, 'the other signal was not consumed');
+});
+
+test('a late acknowledgement cannot drop the result of a reused wait token', async()=>{
+    /** @type {(reason: Error) => void} */
+    let reject = ()=>{};
+    const second = new Promise((resolve, fail)=>{
+        reject = fail;
+    });
+    let calls = 0;
+    const { objects, dispose } = objectHandlers({ table: new Map(),
+        wake: ()=>++calls === 1 ? Promise.resolve() : second });
+    const event = /** @type {any} */ (objects.create('event', 'twice', {}));
+    assert.equal(objects.wait(event.id, 1, 7), null);
+    objects.set(event.id);
+    assert.equal(objects.wait(event.id, 2, 7), null);
+    objects.set(event.id);
+    await new Promise(done=>setImmediate(done));
+    assert.equal(objects.cancel(7), OBJECT_0);
+    reject(new Error('link ended'));
+    await new Promise(done=>setImmediate(done));
+    assert.equal(objects.cancel(7), null);
+    dispose();
+});
+
+test('an outstanding wake does not hold a disposed link or the object it signalled', async()=>{
+    let finish = ()=>{};
+    const pending = new Promise(resolve=>{
+        finish = ()=>resolve(null);
+    });
+    const references = (()=>{
+        const table = new Map();
+        const rings = new SharedArrayBuffer(65536);
+        const { objects, dispose } = objectHandlers({ table, wake: ()=>{
+            assert.equal(rings.byteLength, 65536);
+            return pending;
+        } });
+        const event = /** @type {any} */ (objects.create('event', 'pending', {}));
+        const object = table.get('pending').object;
+        assert.equal(objects.wait(event.id, 1, 5), null);
+        const waiter = new WeakRef(object.waiters[0]);
+        objects.set(event.id);
+        dispose();
+        assert.equal(table.size, 0);
+        return [new WeakRef(rings), new WeakRef(object), waiter];
+    })();
+    await collect();
+    assert.equal(references.filter(ref=>ref.deref()).length, 0);
+    finish();
+});
+
+test('a synchronous delivery error removes the result before propagating', ()=>{
+    const { objects, dispose } = objectHandlers({ table: new Map(), wake: ()=>{
+        throw new Error('test delivery');
+    } });
+    const event = /** @type {any} */ (objects.create('event', 'failure', {}));
+    assert.equal(objects.wait(event.id, 1, 4), null);
+    assert.throws(()=>objects.set(event.id), /test delivery/);
+    assert.equal(objects.cancel(4), null);
+    dispose();
+});
+
+test('one Cellar name table spans links and survives until the last worker leaves', async t=>{
+    const run = await createMemory({ memory: { hot: 8 << 20 } });
+    t.after(()=>run.close());
+    const table = new RunNames();
+    const a = objectHandlers({ table, wake: async()=>{} });
+    const b = objectHandlers({ table, wake: async()=>{} });
+    let reserved = 0;
+    let returned = 0;
+    const owner = { memory: run.memory,
+        place: (/** @type {number} */ size)=>{
+            assert.ok(size <= 65536);
+            reserved++;
+            return run.place(size);
+        },
+        give: (/** @type {number} */ at)=>{
+            returned++;
+            return run.give(at);
+        } };
+    const local = createNamedObjects({ table });
+    const event = { kind: 'event', manualReset: false, signalled: false, waiters: [] };
+    local.remember('Ready', 'event', event, false, ()=>{});
+    const memory = a.shareNames(owner);
+    assert.ok(memory);
+    assert.equal(b.shareNames(owner), memory);
+    assert.equal(reserved, 1);
+    const slots = openTable(memory);
+    assert.equal(slots.used(), 1);
+    const across = remoteObjects(()=>assert.fail('unexpected lookup'), structuredClone(memory));
+    const key = local.win32Key('Ready');
+    assert.ok(key);
+    const found = across.peek('event', key);
+    assert.ok(found.id);
+    assert.equal(across.peek('event', key, true), true);
+    assert.deepEqual(across.peek('mutex', key), { taken: true });
+    b.objects.reference(found.id);
+    b.objects.set(found.id);
+    assert.equal(event.signalled, true);
+    local.ended();
+    assert.equal(slots.used(), 1);
+    a.dispose();
+    a.dispose();
+    assert.equal(returned, 0);
+    b.objects.close(found.id);
+    assert.equal(slots.used(), 0);
+    const other = /** @type {any} */ (b.objects.create('mutex', key, {}));
+    assert.deepEqual(across.peek('mutex', key), { id: other.id });
+    assert.throws(()=>b.objects.reference(found.id), /nothing is numbered/);
+    b.dispose();
+    assert.equal(returned, 1);
+    assert.equal(table.has(key), false);
+});
+
+test('direct probes preserve exact names, local link ids and stale generations', async t=>{
+    const run = await createMemory({ memory: { hot: 8 << 20 } });
+    t.after(()=>run.close());
+    const table = new RunNames();
+    const host = objectHandlers({ table, wake: async()=>{} });
+    const memory = host.shareNames(run);
+    assert.ok(memory);
+    const slots = openTable(memory);
+    let asked = 0;
+    const remote = remoteObjects((target, method, args)=>{
+        asked++;
+        return /** @type {any} */ (host.objects)[method](...args);
+    }, memory);
+    const name = 'x\u0101\ud800';
+    const old = /** @type {any} */ (host.objects.create('event', name, {}));
+    const other = /** @type {any} */ (host.objects.create('mutex', 'x\u0301\ud800', {}));
+    assert.equal(remote.peek('event', name).id, old.id);
+    assert.equal(remote.peek('mutex', 'x\u0301\ud800').id, other.id);
+    assert.equal(asked, 0);
+    assert.equal(remote.peek('event', name.toUpperCase()), null);
+    assert.equal(asked, 1);
+    host.objects.close(old.id);
+    host.objects.close(other.id);
+    for (let i = 0; i < memory.rows - 2; i++)
+    {
+        const made = /** @type {any} */ (host.objects.create('event', name, {}));
+        host.objects.close(made.id);
+    }
+    const next = /** @type {any} */ (host.objects.create('semaphore', name, { maximum: 3 }));
+    assert.equal(next.id % (memory.rows * 2), old.id % (memory.rows * 2));
+    assert.notEqual(next.id, old.id);
+    assert.throws(()=>host.objects.set(old.id), /nothing is numbered/);
+    assert.equal(remote.peek('semaphore', name).id, next.id);
+    assert.equal(asked, 1);
+    const long = 'a'.repeat(1024);
+    const saved = /** @type {any} */ (host.objects.create('event', long, {}));
+    assert.equal(remote.peek('event', long).id, saved.id);
+    assert.equal(asked, 2);
+    assert.equal(slots.used(), 1);
+    for (let i = 0; i < memory.rows * 2; i++)
+    {
+        const key = 'key-' + i;
+        const made = /** @type {any} */ (host.objects.create('event', key, {}));
+        assert.equal(remote.peek('event', key).id, made.id);
+    }
+    assert.ok(asked > 2);
+    assert.equal(slots.used(), memory.rows);
+    host.dispose();
+    assert.equal(table.size, 0);
+});
+
+test('a refused shared name table leaves normal link lookup and cleanup available', async t=>{
+    const run = await createMemory({ memory: { hot: 8 << 20 } });
+    t.after(()=>run.close());
+    const table = new RunNames();
+    const host = objectHandlers({ table, wake: async()=>{} });
+    const memory = host.shareNames({ memory: run.memory, give: ()=>assert.fail(),
+        place: ()=>{
+            throw new RoomRefused('full', 'none');
+        } });
+    assert.equal(memory, null);
+    const made = /** @type {any} */ (host.objects.create('event', 'ok', {}));
+    assert.deepEqual(host.objects.peek('event', 'ok'), { id: made.id });
+    host.dispose();
+    assert.equal(table.size, 0);
+});
+
+test('Win32 stands in for a live name without a peek request and drops its last hold', async t=>{
+    const run = await createMemory({ memory: { hot: 8 << 20 } });
+    t.after(()=>run.close());
+    const table = new RunNames();
+    const local = createNamedObjects({ table });
+    const connection = objectHandlers({ table, wake: async()=>{} });
+    const memory = connection.shareNames(run);
+    assert.ok(memory);
+    const calls = /** @type {string[]} */ ([]);
+    const objects = remoteObjects((target, method, args)=>{
+        calls.push(method);
+        return /** @type {any} */ (connection.objects)[method](...args);
+    }, structuredClone(memory));
+    const kernel = createSyncObjects({ scheduler: { block(){}, wake(){}, onTimeout(){} } });
+    const other = createRemoteNamedObjects({ objects, kernel });
+    const event = kernel.createEvent({ name: 'Ready', runOwned: true });
+    local.remember('Ready', 'event', event, false, ()=>{});
+    const found = other.existing('Local\\Ready', 'event');
+    assert.ok(found?.remote);
+    assert.equal(other.existing('Ready', 'event', true), true);
+    assert.deepEqual(calls, []);
+    other.reference(found);
+    local.ended();
+    assert.equal(openTable(memory).used(), 1);
+    other.forget(found);
+    assert.equal(openTable(memory).used(), 0);
+    assert.deepEqual(calls, ['reference', 'close']);
+    connection.dispose();
+});
+
+test('the first worker after a gap indexes only names still held locally', async t=>{
+    const run = await createMemory({ memory: { hot: 8 << 20 } });
+    t.after(()=>run.close());
+    const table = new RunNames();
+    const first = objectHandlers({ table, wake: async()=>{} });
+    const a = first.shareNames(run);
+    assert.ok(a);
+    const old = /** @type {any} */ (first.objects.create('event', 'before', {}));
+    table.clear();
+    assert.equal(openTable(a).used(), 0);
+    assert.throws(()=>first.objects.set(old.id), /nothing is numbered/);
+    first.dispose();
+    table.set('after', { kind: 'mutex', object: {}, refs: 1 });
+    const next = objectHandlers({ table, wake: async()=>{} });
+    const b = next.shareNames(run);
+    assert.ok(b);
+    const reader = remoteObjects(()=>null, b);
+    assert.equal(reader.peek('event', 'before'), null);
+    assert.ok(reader.peek('mutex', 'after').id);
+    next.dispose();
+});
+
+test('a removed wake subscription cannot cancel its replacement or retain its link', async()=>{
+    const held = (()=>{
+        const rings = new SharedArrayBuffer(4096);
+        const context = new Uint8Array(4096);
+        const link = remoteObjects(()=>rings.byteLength);
+        /** @param {number} token */
+        const receive = token=>{
+            context[0] = token;
+        };
+        const remove = link.onWake(receive);
+        remove();
+        const again = link.onWake(receive);
+        remove();
+        link.deliver(12, 0);
+        assert.equal(context[0], 12);
+        again();
+        return { remove, again, rings: new WeakRef(rings), context: new WeakRef(context) };
+    })();
+    await collect();
+    assert.equal(held.context.deref() === undefined, true);
+    assert.equal(held.rings.deref() === undefined, true);
+    held.remove();
+    held.again();
+});
+
+test('nested wake delivery sees subscription changes while the outer call keeps its audience', ()=>{
+    const link = remoteObjects(()=>assert.fail());
+    /** @type {string[]} */
+    const heard = [];
+    let second = ()=>{};
+    const first = link.onWake(token=>{
+        heard.push('first ' + token);
+        if (token === 1)
+        {
+            second();
+            link.onWake(next=>heard.push('third ' + next));
+            link.deliver(2, 0);
+        }
+    });
+    second = link.onWake(token=>heard.push('second ' + token));
+    link.deliver(1, 0);
+    first();
+    link.deliver(3, 0);
+    assert.deepEqual(heard, ['first 1', 'first 2', 'third 2', 'second 1', 'third 3']);
+});
+
+test('an exception during delivery leaves subsequent wake subscriptions usable', ()=>{
+    const link = remoteObjects(()=>assert.fail());
+    let calls = 0;
+    const stop = link.onWake(()=>{
+        throw new Error('test wake');
+    });
+    assert.throws(()=>link.deliver(1, 0), /test wake/);
+    stop();
+    const listener = ()=>calls++;
+    link.onWake(listener);
+    link.onWake(listener);
+    link.deliver(2, 0);
+    assert.equal(calls, 1);
+});
+
+test('two subscriptions of the same wake callback share one lifetime', async()=>{
+    const held = (()=>{
+        const rings = new SharedArrayBuffer(4096);
+        const link = remoteObjects(()=>rings.byteLength);
+        let calls = 0;
+        const listener = ()=>calls++;
+        const remove = link.onWake(listener);
+        const duplicate = link.onWake(listener);
+        link.deliver(1, 0);
+        remove();
+        const second = link.onWake(listener);
+        duplicate();
+        link.deliver(2, 0);
+        assert.equal(calls, 2);
+        const again = link.onWake(listener);
+        second();
+        return { again, rings: new WeakRef(rings) };
+    })();
+    await collect();
+    assert.equal(held.rings.deref() === undefined, true);
+    held.again();
+});
+
+test('cancelling the final linked wait releases a closed local object and its word', ()=>{
+    const handles = createHandleTable();
+    let forgotten = 0;
+    const here = createSyncObjects({ scheduler: { onTimeout(){} },
+        words: { made(){}, settle(){}, forget(){ forgotten++; } } });
+    const { objects, table, dispose } = service();
+    const event = here.createEvent({ handleOwned: true, name: 'Pending' });
+    const handle = handles.open('event', event);
+    table.set('Pending', { kind: 'event', object: event, refs: 1 });
+    const { id } = /** @type {any} */ (objects.peek('event', 'Pending'));
+    objects.reference(id);
+    assert.equal(objects.wait(id, 1, 21), null);
+    assert.equal(objects.wait(id, 2, 22), null);
+    handles.close(handle);
+    table.get('Pending').refs--;
+    objects.close(id);
+    assert.equal(table.has('Pending'), false);
+    assert.equal(objects.cancel(21), null);
+    assert.equal(forgotten, 0);
+    assert.equal(here.summary().objects, 1);
+    assert.equal(objects.cancel(22), null);
+    assert.equal(here.summary().objects, 0);
+    assert.equal(forgotten, 1);
+    objects.cancel(22);
+    dispose();
+    assert.equal(forgotten, 1);
+});
+
+test('one link ending leaves the other waiters in order without splicing out arrays', ()=>{
+    const table = new Map();
+    const a = service(table);
+    const b = service(table);
+    const first = /** @type {any} */ (a.objects.create('event', 'Queue', {}));
+    const second = /** @type {any} */ (b.objects.peek('event', 'Queue'));
+    b.objects.reference(second.id);
+    const queue = table.get('Queue').object.waiters;
+    queue.splice = ()=>assert.fail('splice allocates the removed waiters');
+    for (let token = 1; token <= 4; token++)
+    {
+        a.objects.wait(first.id, token, token);
+        b.objects.wait(second.id, token, token);
+    }
+    b.objects.cancel(3);
+    a.dispose();
+    assert.equal(queue.length, 3);
+    for (let i = 0; i < 3; i++)
+    {
+        b.objects.set(second.id);
+    }
+    assert.deepEqual(b.woken, [[1, OBJECT_0], [2, OBJECT_0], [4, OBJECT_0]]);
+    b.dispose();
+    assert.equal(table.size, 0);
+});
+
+test('looking up process status and probing names need no per-link maps', ()=>{
+    const table = new Map([['Ready', { kind: 'event', object: {}, refs: 1 }]]);
+    const processes = new Map([[7, { completed: true, exitCode: 4 }]]);
+    const Original = Map;
+    let maps = 0;
+    class Counted extends Original {
+        constructor(){
+            super();
+            maps++;
+        }
+    }
+    try
+    {
+        globalThis.Map = /** @type {MapConstructor} */ (Counted);
+        const { objects, dispose } = objectHandlers({ table, processes, wake: async()=>{} });
+        objects.exitCode(7);
+        objects.peek('event', 'Ready', true);
+        objects.peek('event', 'Missing');
+        objects.close(2);
+        objects.cancel(3);
+        dispose();
+        dispose();
+    }
+    finally
+    {
+        globalThis.Map = Original;
+    }
+    assert.equal(maps, 0);
 });

@@ -5,14 +5,11 @@
  */
 
 /**
- * The gate of a process taking a gone one's memory: what a program reads
- * there is what it reads in a memory just made. A process taking the memory
- * zeroes at its start only what it finds in place, and the heap, the stack
- * pool and the engine's pages as each is handed out (`reusedRanges`,
- * `createHeapAllocator`'s `dirtyTo`); a second path beside zeroing all of it
- * at once, so seeded programs read every block, reservation and thread stack
- * they are given, before writing over it, down both: run alone, and run after
- * another program that wrote over everything it was given.
+ * The gate of a process given the frames a gone one gave back to the run: what a
+ * program reads there is what it reads in a run just made. Every process is a space
+ * of the run's memory, its frames given zeroed (Cellar's pages), so seeded programs
+ * read every block, reservation and thread stack they are given, before writing over
+ * it: run alone, and run after another program that wrote over everything it was given.
  */
 
 import { test } from 'node:test';
@@ -215,13 +212,14 @@ function parentOf(commands){
 }
 
 /**
- * Whether a process's diagnostics say it ran in a gone process's memory
- * (the cpu layer's `memoryReused`), wherever in its tables that is.
+ * A flag of a process's diagnostics (the cpu layer's `inRunMemory`), wherever in its
+ * tables that is.
  *
  * @param {any} tables
+ * @param {string} key
  * @returns {boolean | undefined}
  */
-const memoryReused = (tables, key = 'memoryReused')=>{
+const flagOf = (tables, key)=>{
     if (tables === null || typeof tables !== 'object')
     {
         return undefined;
@@ -232,7 +230,7 @@ const memoryReused = (tables, key = 'memoryReused')=>{
     }
     for (const value of Object.values(tables))
     {
-        const found = memoryReused(value, key);
+        const found = flagOf(value, key);
         if (found !== undefined)
         {
             return found;
@@ -243,7 +241,7 @@ const memoryReused = (tables, key = 'memoryReused')=>{
 
 /**
  * Runs the commands one after another in one run, and answers each child's
- * exit code and whether it ran in a gone process's memory.
+ * exit code and whether it ran in the run's memory.
  *
  * @param {string[]} commands
  * @param {{ path: string, bytes: Uint8Array }[]} files
@@ -264,17 +262,14 @@ async function runChildren(commands, files, cores, concurrency = 1){
         /** @type {number[]} */
         const codes = [];
         /** @type {(boolean | undefined)[]} */
-        const reused = [];
-        /** @type {(boolean | undefined)[]} */
         const inRun = [];
         app.on('process-resumed', (/** @type {any} */ event)=>{
             codes.push(event.code >>> 0);
-            reused.push(memoryReused(event.diagnostics));
-            inRun.push(memoryReused(event.diagnostics, 'inRunMemory'));
+            inRun.push(flagOf(event.diagnostics, 'inRunMemory'));
         });
         assert.equal(await app.run({ timeoutMs: 120_000 }), 0);
         assert.equal(codes.length, commands.length, 'every child ran');
-        return Object.assign(codes, { reused, inRun });
+        return Object.assign(codes, { inRun });
     }
     finally
     {
@@ -285,7 +280,8 @@ async function runChildren(commands, files, cores, concurrency = 1){
 for (const [seed, cores, concurrency] of /** @type {[number, number, 1 | 2][]} */ ([[1, 1, 1],
     [2, 1, 1], [3, 3, 1], [4, 1, 1], [5, 3, 1], [6, 8, 1], [7, 1, 2], [8, 3, 2]]))
 {
-    test(`seeded program ${seed} reads in a gone program's memory what it reads in a new one`
+    test(`seeded program ${seed} reads in the frames a gone program gave back what it reads in a`
+        + ' new run'
         + ` (${cores} executor${cores > 1 ? 's' : ''}${concurrency > 1
             ? ', each in a worker of its own' : ''})`, { timeout: 600_000 }, async()=>{
         // The writer is handed more and wider than the reader, and writes over
@@ -298,27 +294,15 @@ for (const [seed, cores, concurrency] of /** @type {[number, number, 1 | 2][]} *
         const files = [{ path: 'C:\\App\\writer.exe', bytes: writer },
             { path: 'C:\\App\\reader.exe', bytes: reader }];
         const [alone] = await runChildren(['C:\\App\\reader.exe'], files, cores, concurrency);
-        // And once more, in the memory the reader itself left: what a gone
-        // process's bytes are must carry from one taker to the next.
+        // And once more, after the reader itself.
         const chain = await runChildren(['C:\\App\\writer.exe',
             'C:\\App\\reader.exe', 'C:\\App\\reader.exe'], files, cores, concurrency);
         const [, after, again] = chain;
         if (concurrency > 1)
         {
-            // A child in a worker of its own says what it ran in as it exits: the run's one
-            // memory (its frames given back zeroed, `roadmap/one-machine-buffer.md`), or -
-            // where the run has none - the memory the child before it left.
-            if (chain.inRun.includes(true))
-            {
-                assert.deepEqual(chain.inRun, [true, true, true],
-                    'each child in the one memory of the run, across workers');
-            }
-            else
-            {
-                assert.deepEqual(chain.reused, [false, true, true],
-                    'each child after the first in the memory the one before it left, across'
-                    + ' workers');
-            }
+            // A child in a worker of its own says what it ran in as it exits.
+            assert.deepEqual(chain.inRun, [true, true, true],
+                'each child in the run\'s one memory, across workers');
         }
         assert.equal(after, alone, 'the same reads after the writer as in a memory just made');
         assert.equal(again, alone, 'and after the reader');
@@ -357,7 +341,7 @@ function clockProgram(runMs){
 
 for (const [cores, concurrency] of /** @type {[number, 1 | 2][]} */ ([[1, 1], [3, 1], [1, 2]]))
 {
-    test(`a process in a gone one's memory reads its own performance counter, not the gone one's`
+    test(`a process after a gone one reads its own performance counter, not the gone one's`
         + ` (${cores} executor${cores > 1 ? 's' : ''}${concurrency > 1
             ? ', each in a worker of its own' : ''})`, { timeout: 300_000 }, async t=>{
         const files = [{ path: 'C:\\App\\long.exe', bytes: clockProgram(1500) },

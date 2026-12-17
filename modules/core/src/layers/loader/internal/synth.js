@@ -147,8 +147,90 @@ const DEFAULT_ORDINAL_BASE = 1;
  *   that is one in long mode (`LONG_HOT_PATCH_PROLOGUE`).
  * @returns {SynthesisedModule}
  */
-export function synthesiseModule({ name, base, exports, entryPoint, long = false }){
-    const prologue = long ? LONG_HOT_PATCH_PROLOGUE : HOT_PATCH_PROLOGUE;
+export function synthesiseModule(options){
+    return materialise(options, layoutOf(options));
+}
+
+/**
+ * Reserve only the span and lookups. Check the same fixups the writer
+ * will apply, then keep the layout for that one write.
+ *
+ * @param {Parameters<typeof synthesiseModule>[0]} options
+ */
+export function describeModule(options){
+    const layout = layoutOf(options);
+    for (const entry of options.exports)
+    {
+        if (entry.pointers?.length || entry.jumps?.length)
+        {
+            const address = /** @type {number} */ (layout.summary.addressOf(entry.name));
+            const rva = address - options.base - (entry.data ? entry.entry ?? 0 : 0);
+            fixups(entry, rva, options.base, options.long ?? false, layout);
+        }
+    }
+    return { ...layout.summary, build: ()=>materialise(options, layout) };
+}
+
+/**
+ * Check the destination within the image even before a DataView exists.
+ *
+ * @param {number} at @param {number} width @param {number} size
+ */
+function checkField(at, width, size){
+    if (!Number.isInteger(at) || at < 0 || at + width > size)
+    {
+        throw new RangeError('export field outside the module');
+    }
+}
+
+/**
+ * @param {SynthExport} entry @param {number} rva @param {number} base
+ * @param {boolean} long @param {ReturnType<typeof layoutOf>} layout
+ * @param {DataView} [view]  absent when only reserving the module
+ */
+function fixups(entry, rva, base, long, layout, view){
+    if (entry.code && entry.jumps)
+    {
+        for (const { at, target } of entry.jumps)
+        {
+            checkField(rva + at, 4, layout.summary.size);
+            view?.setUint32(rva + at, (target - (base + rva + at + 4)) >>> 0, true);
+        }
+    }
+    if (!entry.pointers || !(entry.data || entry.code))
+    {
+        return;
+    }
+    for (const { at, to, offset = 0 } of entry.pointers)
+    {
+        const target = layout.table.get(to);
+        if (!target)
+        {
+            throw new Error(`export "${entry.name}" points at "${to}", which is not one`);
+        }
+        const address = target.address + offset;
+        if (long && entry.data)
+        {
+            checkField(rva + at, 8, layout.summary.size);
+            const value = BigInt(address);
+            view?.setBigUint64(rva + at, value, true);
+        }
+        else
+        {
+            // Code holds an absolute disp32, sign-extended in long mode.
+            if (long && address >= 2 ** 31)
+            {
+                throw new Error(`export "${entry.name}" holds the address of "${to}" as a `
+                    + `disp32, which does not reach 0x${address.toString(16)}`);
+            }
+            checkField(rva + at, 4, layout.summary.size);
+            view?.setUint32(rva + at, address >>> 0, true);
+        }
+    }
+}
+
+/** @param {Parameters<typeof synthesiseModule>[0]} options */
+function layoutOf({ name, base, exports, entryPoint }){
     requireAscii(name, 'module name');
     const entryIndex = entryPoint === undefined ? -1
         : exports.findIndex(entry=>entry.name === entryPoint);
@@ -156,9 +238,9 @@ export function synthesiseModule({ name, base, exports, entryPoint, long = false
     {
         throw new Error(`entry point "${entryPoint}" is not among the exports`);
     }
-    const ordinals = assignOrdinals(exports);
-    const ordinalBase = ordinals.length === 0 ? DEFAULT_ORDINAL_BASE : Math.min(...ordinals);
-    const functionCount = ordinals.length === 0 ? 0 : Math.max(...ordinals) - ordinalBase + 1;
+    /** @type {Map<string, { address: number, ordinal: number }>} */
+    const table = new Map();
+    const { ordinalBase, functionCount } = assignOrdinals(exports, table);
 
     // Trampolines come first, before the export directory: a function RVA that
     // fell inside the directory's own address range would be read as a forwarder
@@ -169,14 +251,11 @@ export function synthesiseModule({ name, base, exports, entryPoint, long = false
     const namesRva = functionsRva + functionCount * 4;
     const nameOrdinalsRva = namesRva + exports.length * 4;
 
-    const strings = [name, ...exports.map(entry=>entry.name)];
-    /** @type {number[]} */
-    const stringRvas = [];
-    let cursor = nameOrdinalsRva + exports.length * 2;
-    for (const text of strings)
+    const stringsRva = nameOrdinalsRva + exports.length * 2;
+    let cursor = stringsRva + name.length + 1;
+    for (const entry of exports)
     {
-        stringRvas.push(cursor);
-        cursor += text.length + 1;
+        cursor += entry.name.length + 1;
     }
 
     // The directory's size spans everything it owns, which is what tells a loader
@@ -186,9 +265,11 @@ export function synthesiseModule({ name, base, exports, entryPoint, long = false
     // The functions that are code of their own, after the directory -- outside
     // its range, so none is taken for a forwarder string -- each aligned like
     // a slot.
-    /** @type {Map<number, number>} */
-    const codeRvas = new Map();
-    exports.forEach((entry, index)=>{
+    let index = 0;
+    let hasData = false;
+    for (const record of table.values())
+    {
+        const entry = exports[index];
         if (entry.code)
         {
             if (entry.data)
@@ -196,42 +277,66 @@ export function synthesiseModule({ name, base, exports, entryPoint, long = false
                 throw new Error(`export "${entry.name}" is both code and a variable`);
             }
             cursor = align(cursor, TRAMPOLINE_STRIDE);
-            codeRvas.set(index, cursor);
+            record.address = base + cursor;
             cursor += entry.code.length;
         }
-    });
+        else if (entry.data)
+        {
+            hasData = true;
+        }
+        else
+        {
+            record.address = base + trampolinesRva + index * TRAMPOLINE_STRIDE;
+        }
+        index++;
+    }
     const sectionSize = cursor - SECTION_RVA;
 
     // The variables, on the pages after the code -- outside the directory's
     // range, so none is taken for a forwarder string -- each aligned like a
     // slot.
-    const hasData = exports.some(entry=>entry.data);
     const dataRva = hasData ? SECTION_RVA + align(sectionSize, PAGE) : 0;
-    /** @type {Map<number, number>} */
-    const dataRvas = new Map();
     let dataCursor = dataRva;
-    exports.forEach((entry, index)=>{
-        if (entry.data)
+    if (hasData)
+    {
+        index = 0;
+        for (const record of table.values())
         {
-            dataCursor = align(dataCursor, TRAMPOLINE_STRIDE);
-            dataRvas.set(index, dataCursor);
-            dataCursor += entry.data.length;
+            const entry = exports[index++];
+            if (entry.data)
+            {
+                dataCursor = align(dataCursor, TRAMPOLINE_STRIDE);
+                record.address = base + dataCursor + (entry.entry ?? 0);
+                dataCursor += entry.data.length;
+            }
         }
-    });
+    }
     const dataSize = hasData ? dataCursor - dataRva : 0;
     const size = hasData
         ? dataRva + align(dataSize, PAGE)
         : SECTION_RVA + align(sectionSize, PAGE);
 
+    const entryPointRva = entryIndex < 0 ? 0 : trampolinesRva + entryIndex * TRAMPOLINE_STRIDE;
+    const summary = { size, exportDirectoryRva, entryPointRva, dataRva, ...lookupsOf(table) };
+    return {
+        summary, sectionSize, dataSize, exportDirectorySize, stringsRva,
+        table, trampolinesRva, functionsRva, namesRva, nameOrdinalsRva, ordinalBase, functionCount,
+    };
+}
+
+/**
+ * @param {Parameters<typeof synthesiseModule>[0]} options
+ * @param {ReturnType<typeof layoutOf>} layout
+ */
+function materialise({ name, base, exports, long = false }, layout){
+    const {
+        summary, sectionSize, dataSize, exportDirectorySize, stringsRva,
+        table, trampolinesRva, functionsRva, namesRva, nameOrdinalsRva, ordinalBase, functionCount,
+    } = layout;
+    const { size, exportDirectoryRva, entryPointRva, dataRva } = summary;
+    const prologue = long ? LONG_HOT_PATCH_PROLOGUE : HOT_PATCH_PROLOGUE;
     const bytes = new Uint8Array(size);
     const view = new DataView(bytes.buffer);
-    const entryPointRva = entryIndex < 0 ? 0 : trampolinesRva + entryIndex * TRAMPOLINE_STRIDE;
-    /** @param {number} index @returns {number} the export's RVA */
-    const exportRva = index=>(dataRvas.has(index)
-        ? /** @type {number} */ (dataRvas.get(index)) + (exports[index].entry ?? 0)
-        : codeRvas.get(index) ?? trampolinesRva + index * TRAMPOLINE_STRIDE);
-    const indexOf = new Map(exports.map((entry, index)=>[entry.name, index]));
-
     writeHeaders(bytes, view, {
         base, size, sectionSize, dataRva, dataSize,
         exportDirectoryRva, exportDirectorySize, entryPointRva, long,
@@ -240,52 +345,14 @@ export function synthesiseModule({ name, base, exports, entryPoint, long = false
     exports.forEach((entry, index)=>{
         const slot = trampolinesRva + index * TRAMPOLINE_STRIDE;
         bytes.fill(INT3, slot, slot + TRAMPOLINE_STRIDE);
-        const rva = dataRvas.get(index) ?? codeRvas.get(index) ?? slot;
-        /**
-         * The addresses of other exports the entry's bytes hold: a variable's
-         * slot is a pointer, a quadword in a 64-bit module, wherever it is
-         * placed; code holds an absolute disp32, which x86-64 extends by its
-         * sign, so its target lies below 2 GiB there.
-         *
-         * @param {boolean} code
-         */
-        const point = code=>{
-            for (const { at, to, offset = 0 } of entry.pointers ?? [])
-            {
-                const target = indexOf.get(to);
-                if (target === undefined)
-                {
-                    throw new Error(`export "${entry.name}" points at "${to}", which is not one`);
-                }
-                const address = base + exportRva(target) + offset;
-                if (long && !code)
-                {
-                    view.setBigUint64(rva + at, BigInt(address), true);
-                }
-                else if (long && address >= 2 ** 31)
-                {
-                    throw new Error(`export "${entry.name}" holds the address of "${to}" as a `
-                        + `disp32, which does not reach 0x${address.toString(16)}`);
-                }
-                else
-                {
-                    view.setUint32(rva + at, address >>> 0, true);
-                }
-            }
-        };
-        if (entry.data)
+        const record = /** @type {{ address: number, ordinal: number }} */ (table.get(entry.name));
+        const exported = record.address - base;
+        const rva = entry.data ? exported - (entry.entry ?? 0) : exported;
+        const source = entry.data ?? entry.code;
+        if (source)
         {
-            bytes.set(entry.data, rva);
-            point(false);
-        }
-        else if (entry.code)
-        {
-            bytes.set(entry.code, rva);
-            for (const { at, target } of entry.jumps ?? [])
-            {
-                view.setUint32(rva + at, (target - (base + rva + at + 4)) >>> 0, true);
-            }
-            point(true);
+            bytes.set(source, rva);
+            fixups(entry, rva, base, long, layout, view);
         }
         else
         {
@@ -296,10 +363,10 @@ export function synthesiseModule({ name, base, exports, entryPoint, long = false
             // so any pair of guest addresses is reachable regardless of sign.
             view.setUint32(jump + 1, ((entry.target ?? 0) - (base + jump + 5)) >>> 0, true);
         }
-        view.setUint32(functionsRva + (ordinals[index] - ordinalBase) * 4, exportRva(index), true);
+        view.setUint32(functionsRva + (record.ordinal - ordinalBase) * 4, exported, true);
     });
 
-    view.setUint32(exportDirectoryRva + 12, stringRvas[0], true); // Name
+    view.setUint32(exportDirectoryRva + 12, stringsRva, true); // Name
     view.setUint32(exportDirectoryRva + 16, ordinalBase, true); // Base
     view.setUint32(exportDirectoryRva + 20, functionCount, true); // NumberOfFunctions
     view.setUint32(exportDirectoryRva + 24, exports.length, true); // NumberOfNames
@@ -307,34 +374,34 @@ export function synthesiseModule({ name, base, exports, entryPoint, long = false
     view.setUint32(exportDirectoryRva + 32, namesRva, true); // AddressOfNames
     view.setUint32(exportDirectoryRva + 36, nameOrdinalsRva, true); // AddressOfNameOrdinals
 
-    // The name table must be sorted: the binary search a loader performs over it
-    // is only correct on sorted input, and an unsorted table fails per-name in a
-    // way that looks random. ASCII names make this comparison the byte-wise one
-    // that search assumes.
+    // Only the writer needs offsets into the string table. Names are ASCII.
+    const stringRvas = new Uint32Array(exports.length);
+    let cursor = stringsRva;
+    for (let i = -1; i < exports.length; i++)
+    {
+        if (i >= 0)
+        {
+            stringRvas[i] = cursor;
+        }
+        const text = i < 0 ? name : exports[i].name;
+        for (let k = 0; k < text.length; k++)
+        {
+            bytes[cursor++] = text.charCodeAt(k);
+        }
+        cursor++;
+    }
+
+    // A loader binary-searches the name table in byte order.
     const sorted = exports
         .map((entry, index)=>index)
         .sort((a, b)=>exports[a].name < exports[b].name ? -1 : 1);
-
     sorted.forEach((index, slot)=>{
-        view.setUint32(namesRva + slot * 4, stringRvas[index + 1], true);
-        view.setUint16(nameOrdinalsRva + slot * 2, ordinals[index] - ordinalBase, true);
+        const record = /** @type {{ ordinal: number }} */ (table.get(exports[index].name));
+        view.setUint32(namesRva + slot * 4, stringRvas[index], true);
+        view.setUint16(nameOrdinalsRva + slot * 2, record.ordinal - ordinalBase, true);
     });
 
-    strings.forEach((text, index)=>bytes.set(utf8.encode(text), stringRvas[index]));
-
-    const table = new Map(exports.map((entry, index)=>[entry.name, {
-        address: base + exportRva(index),
-        ordinal: ordinals[index],
-    }]));
-
-    return {
-        bytes,
-        size,
-        exportDirectoryRva,
-        entryPointRva,
-        dataRva,
-        ...lookupsOf(table),
-    };
+    return { bytes, ...summary };
 }
 
 /**
@@ -355,12 +422,19 @@ function lookupsOf(table){
         ordinalOf: exported=>table.get(exported)?.ordinal ?? null,
         /** An export's address by its number, indexed at the first ask. @param {number} ordinal */
         addressOfOrdinal: ordinal=>{
-            byOrdinal ??= new Map([...table.values()].map(entry=>[entry.ordinal, entry.address]));
+            if (!byOrdinal)
+            {
+                byOrdinal = new Map();
+                for (const entry of table.values())
+                {
+                    byOrdinal.set(entry.ordinal, entry.address);
+                }
+            }
             return byOrdinal.get(ordinal) ?? null;
         },
         /** Every export's name and address. */
         /** @returns {[string, number][]} */
-        entries: ()=>[...table].map(([name, entry])=>[name, entry.address]),
+        entries: ()=>Array.from(table, ([name, entry])=>[name, entry.address]),
     };
 }
 
@@ -480,11 +554,10 @@ const le32 = value=>[value & 0xff, value >>> 8 & 0xff, value >>> 16 & 0xff, valu
 
 /**
  * @param {SynthExport[]} exports
- * @returns {number[]} the ordinal of each export, in declaration order
+ * @param {Map<string, { address: number, ordinal: number }>} names
+ * @returns {{ ordinalBase: number, functionCount: number }}
  */
-function assignOrdinals(exports){
-    /** @type {Set<string>} */
-    const names = new Set();
+function assignOrdinals(exports, names){
     for (const entry of exports)
     {
         requireAscii(entry.name, 'export name');
@@ -492,7 +565,7 @@ function assignOrdinals(exports){
         {
             throw new Error(`duplicate export "${entry.name}"`);
         }
-        names.add(entry.name);
+        names.set(entry.name, { address: 0, ordinal: entry.ordinal ?? 0 });
     }
 
     // A declared ordinal is a fact about what a program compiled against and is
@@ -501,6 +574,8 @@ function assignOrdinals(exports){
     // import by and lets its linker assign the others.
     /** @type {Set<number>} */
     const taken = new Set();
+    let highest = DEFAULT_ORDINAL_BASE - 1;
+    let lowest = Infinity;
     for (const entry of exports)
     {
         if (entry.ordinal === undefined)
@@ -517,18 +592,22 @@ function assignOrdinals(exports){
             throw new Error(`two exports claim ordinal ${ordinal}`);
         }
         taken.add(ordinal);
+        highest = Math.max(highest, ordinal);
+        lowest = Math.min(lowest, ordinal);
     }
 
     // Above everything claimed, so an assigned number can never collide with a
     // declared one and the two sets stay legible when something goes wrong.
-    let next = Math.max(DEFAULT_ORDINAL_BASE - 1, ...taken) + 1;
-    return exports.map(entry=>{
-        if (entry.ordinal !== undefined)
+    for (const record of names.values())
+    {
+        if (record.ordinal === 0)
         {
-            return entry.ordinal;
+            record.ordinal = ++highest;
+            lowest = Math.min(lowest, highest);
         }
-        return next++;
-    });
+    }
+    const ordinalBase = names.size ? lowest : DEFAULT_ORDINAL_BASE;
+    return { ordinalBase, functionCount: highest - ordinalBase + 1 };
 }
 
 /**

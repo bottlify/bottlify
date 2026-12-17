@@ -4,6 +4,10 @@
  * See LICENSE for details
  */
 
+import { deadlineOf } from '@bottlify/cellar';
+import { timerAt } from '@bottlify/cellar/advanced';
+import { connectSound } from '../layers/audio/output/directory.js';
+
 /**
  * The page's speaker: the audio context and the worklet that play what the
  * engine mixes.
@@ -43,8 +47,6 @@ const READY_MS = 1000;
  * @property {new (context: any, name: string, options: any) => any} AudioWorkletNode
  * @property {any} [navigator]
  * @property {any} [document]
- * @property {(callback: () => void, ms: number) => any} setTimeout
- * @property {(timer: any) => void} clearTimeout
  */
 
 /**
@@ -71,7 +73,8 @@ const READY_MS = 1000;
  * Opens the speaker. Call it inside the gesture that starts the run (a
  * click's or a touch's own handler), before any await.
  *
- * @param {{ worklet?: string | URL, latencyHint?: string, scope?: SpeakerScope }} [options]
+ * @param {{ worklet?: string | URL, latencyHint?: string, scope?: SpeakerScope,
+ *     onProcessorError?: (event: { recovered: boolean, reason: string }) => void }} [options]
  *     `worklet`: where the engine's `worklet.js` is served; beside this file
  *     in the package by default.
  * @returns {Speaker}
@@ -124,49 +127,195 @@ export function openSpeaker(options = {}){
         page?.addEventListener?.(type, wake, { capture: true, passive: true });
     }
 
-    /** @type {Promise<{ running: boolean, reason?: string }> | null} */
-    let loading = null;
+    let loading = false;
+    let loaded = false;
+    let failure = '';
+    let processorFailure = '';
+    let retry = false;
+    let channelCount = 0;
     /** @type {any} */
     let node = null;
     /** @type {any} */
     let gain = null;
     let level = 1;
-    /** @type {(() => void)[]} */
-    const unsubscribe = [];
+    /** @type {ReturnType<typeof connectSound> | undefined} */
+    let device;
+    /** @type {Promise<void> | undefined} */
+    let closing;
 
-    /** @param {number} timeoutMs */
-    const running = timeoutMs=>new Promise(settle=>{
-        if (context.state === 'running')
+    const disconnect = ()=>{
+        node?.disconnect();
+        gain?.disconnect?.();
+        gain = null;
+    };
+
+    // A close can lose the race to an external close. Keep listening for
+    // confirmation from either the context or the worklet in that case.
+    const stopped = ()=>{
+        context.removeEventListener?.('statechange', checkStopped);
+        node?.removeEventListener?.('processorerror', failed);
+        if (!closed)
         {
-            settle(true);
+            disconnect();
+        }
+        node = null;
+        device?.stopped();
+        device = undefined;
+    };
+    const checkStopped = ()=>{
+        if (context.state === 'closed')
+        {
+            stopped();
+        }
+    };
+
+    /** @typedef {{ running: boolean, reason?: string }} Ready */
+    /** @typedef {{ settle: (result: Ready) => void, timer?: ReturnType<typeof timerAt> }} Waiter */
+    /** @type {Waiter[]} */
+    const waiting = [];
+    /** @returns {Ready | null} */
+    const status = ()=>{
+        if (closed || context.state === 'closed')
+        {
+            return { running: false, reason: 'the audio context closed' };
+        }
+        if (failure || processorFailure)
+        {
+            return { running: false, reason: failure || processorFailure };
+        }
+        return loaded && context.state === 'running' ? { running: true } : null;
+    };
+    const check = ()=>{
+        if (!waiting.length)
+        {
             return;
         }
-        const done = ()=>{
+        const result = status();
+        if (result)
+        {
             context.removeEventListener?.('statechange', check);
-            scope.clearTimeout(timer);
-            settle(context.state === 'running');
-        };
-        const check = ()=>{
-            if (context.state === 'running')
+            for (const waiter of waiting)
             {
-                done();
+                waiter.timer?.clear();
+                waiter.settle(result);
             }
-        };
-        const timer = scope.setTimeout(done, timeoutMs);
-        context.addEventListener?.('statechange', check);
-    });
+            waiting.length = 0;
+        }
+    };
+    const load = async()=>{
+        loading = true;
+        try
+        {
+            await context.audioWorklet.addModule(worklet);
+            loaded = true;
+        }
+        catch (e){
+            failure = `the audio worklet did not load: ${/** @type {any} */ (e)?.message ?? e}`;
+        }
+        check();
+    };
+
+    /** @param {Parameters<typeof connectSound>[0]} memory @param {number} channels */
+    const start = (memory, channels)=>{
+        channelCount = channels;
+        device = connectSound(memory);
+        try
+        {
+            node = new scope.AudioWorkletNode(context, 'bottlify-output', {
+                outputChannelCount: [channels],
+                processorOptions: { output: device.output, channels },
+            });
+            // Muting must leave the guest's play cursors advancing.
+            gain = context.createGain();
+            gain.gain.value = level;
+            node.connect(gain);
+            gain.connect(context.destination);
+            node.addEventListener?.('processorerror', failed, { once: true });
+            context.addEventListener?.('statechange', checkStopped);
+            checkStopped();
+        }
+        catch (e){
+            context.removeEventListener?.('statechange', checkStopped);
+            node?.removeEventListener?.('processorerror', failed);
+            device.close();
+            device = undefined;
+            disconnect();
+            node = null;
+            throw e;
+        }
+    };
+
+    // One replacement per explicit connection. A faulty processor must
+    // neither restart indefinitely nor leave ready() reporting playback.
+    const failed = ()=>{
+        const memory = device?.output.memory;
+        stopped();
+        if (closed || context.state === 'closed')
+        {
+            return;
+        }
+        processorFailure = 'the audio processor stopped';
+        if (memory && retry)
+        {
+            retry = false;
+            try
+            {
+                start(memory, channelCount);
+                processorFailure = '';
+            }
+            catch (e){
+                processorFailure += `: ${/** @type {any} */ (e)?.message ?? e}`;
+            }
+        }
+        check();
+        const recovered = !processorFailure;
+        const reason = processorFailure || 'the failed audio processor was replaced';
+        if (options.onProcessorError)
+        {
+            options.onProcessorError({ recovered, reason });
+        }
+        else
+        {
+            console.warn(reason);
+        }
+    };
 
     return {
         context,
         state: ()=>context.state,
         ready(timeoutMs = READY_MS){
-            loading ??= Promise.resolve(context.audioWorklet.addModule(worklet)).then(
-                ()=>({ running: true }),
-                (/** @type {any} */ error)=>({ running: false,
-                    reason: `the audio worklet did not load: ${error?.message ?? error}` }));
-            return loading.then(loaded=>(!loaded.running ? loaded
-                : running(timeoutMs).then(on=>(on ? { running: true }
-                    : { running: false, reason: `the audio context stayed ${context.state}` }))));
+            const deadline = deadlineOf(timeoutMs);
+            const now = status();
+            if (now)
+            {
+                return Promise.resolve(now);
+            }
+            return new Promise(settle=>{
+                /** @type {Waiter} */
+                const waiter = { settle };
+                if (deadline !== Infinity)
+                {
+                    waiter.timer = timerAt(deadline, ()=>{
+                        waiting.splice(waiting.indexOf(waiter), 1);
+                        if (!waiting.length)
+                        {
+                            context.removeEventListener?.('statechange', check);
+                        }
+                        settle({ running: false, reason: loaded
+                            ? `the audio context stayed ${context.state}`
+                            : 'the audio worklet did not load in time' });
+                    });
+                }
+                if (!waiting.length)
+                {
+                    context.addEventListener?.('statechange', check);
+                }
+                waiting.push(waiter);
+                if (!loading)
+                {
+                    void load();
+                }
+            });
         },
         resume(){
             wanted = true;
@@ -180,30 +329,18 @@ export function openSpeaker(options = {}){
             return { drained: true, sampleRate: context.sampleRate };
         },
         connect(app){
+            if (closed || context.state === 'closed')
+            {
+                throw new Error('this speaker is closed');
+            }
             if (node)
             {
                 throw new Error('this speaker already plays a run');
             }
             const { channels } = app.audio.format();
-            node = new scope.AudioWorkletNode(context, 'bottlify-output', {
-                outputChannelCount: [channels],
-                processorOptions: { table: app.audio.memory()?.table ?? null, channels },
-            });
-            // Each process started beside another plays into a table of its
-            // own; the worklet mixes every one with the run's and drops it
-            // when the process is gone. The run's own comes so (`id: 'run'`)
-            // where its program had opened no sound device yet.
-            const playing = node;
-            unsubscribe.push(app.on('sound-table', (/** @type {any} */ event)=>
-                playing.port.postMessage({ type: 'table', id: event.id, table: event.table })));
-            unsubscribe.push(app.on('sound-table-closed', (/** @type {any} */ event)=>
-                playing.port.postMessage({ type: 'untable', id: event.id })));
-            // A gain on the way out, so the page can silence or turn down what
-            // is heard while the guest's cursors keep advancing as they would.
-            gain = context.createGain();
-            gain.gain.value = level;
-            node.connect(gain);
-            gain.connect(context.destination);
+            start(app.soundOutput(), channels);
+            retry = true;
+            processorFailure = '';
         },
         volume(value){
             level = Math.max(0, value);
@@ -212,24 +349,23 @@ export function openSpeaker(options = {}){
                 gain.gain.value = level;
             }
         },
-        async close(){
-            if (closed)
+        close(){
+            if (closing)
             {
-                return;
+                return closing;
             }
             closed = true;
-            for (const off of unsubscribe.splice(0))
-            {
-                off?.();
-            }
+            check();
+            device?.close();
             context.removeEventListener?.('statechange', wake);
             for (const type of GESTURES)
             {
                 page?.removeEventListener?.(type, wake, { capture: true });
             }
-            node?.port.postMessage('stop');
-            node?.disconnect();
-            await Promise.resolve(context.close()).catch(()=>{});
+            disconnect();
+            // Disconnect and suspend can both leave a block in flight.
+            closing = Promise.resolve(context.close()).then(stopped, checkStopped);
+            return closing;
         },
     };
 }

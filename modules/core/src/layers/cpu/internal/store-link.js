@@ -41,6 +41,8 @@
  * are heap and wasm no one takes.
  */
 
+import { writeRange } from '../../../system/port.js';
+import { readsImmediately, writeInput } from './store-writes.js';
 import { runsJavaScriptCore } from './gc-nudge.js';
 import { errorText } from '../../../system/error-text.js';
 
@@ -85,10 +87,9 @@ export function storeHandlers(store){
             /** @param {string} key */
             get: key=>store.get(key),
             /** @param {string} key @param {Uint8Array} bytes @param {{ needs?: string }} [options] */
-            // A copy: the store keeps it, and frames it in a Blob, which refuses shared memory.
-            put: (key, bytes, options)=>store.put(key, bytes.slice(), options),
+            put: (key, bytes, options)=>store.put(key, writeInput(store, 'put', bytes), options),
             /** @param {string} key @param {Uint8Array} bytes */
-            append: (key, bytes)=>store.append?.(key, bytes),
+            append: (key, bytes)=>store.append?.(key, writeInput(store, 'append', bytes)),
             /** @param {string} key */
             touch: key=>store.touch?.(key),
         },
@@ -172,13 +173,15 @@ export function withHeldModules(store, cap, { holderOf, agent = undefined, charg
  * @param {{ ask: (method: string, args: any[]) => any,
  *     call: (method: string, args: any[]) => Promise<any>,
  *     tell: (method: string, args: any[]) => void,
+ *     rooms?: Pick<import('@bottlify/cellar').Link, 'buffer' | 'giveBack' | 'tell'>,
  *     post?: (message: { type: 'module', key: string, module: WebAssembly.Module,
  *         bytes: number }) => void }} link
  *     `ask` blocks for `storeHandlers`' answer, `call` does not, `tell` sends what needs no
  *     answer; `post` sends a message to the store's
  *     thread, which can carry a compiled module
  * @param {string} [agent]  the thread's agent string
- * @param {ReturnType<typeof import('./translation-store.js').recordsIn> | null} [records]
+ * @param {(ReturnType<typeof import('./translation-store.js').recordsIn>
+ *     & Pick<TranslationStore, 'recordIndex'>) | null} [records]
  *     the store's records read in place, where they lie in the run's cache: a lookup then
  *     crosses nothing, and only what is written goes across the link
  * @param {(detail: string) => void} [said]  told of a record the link failed to read, which
@@ -188,15 +191,46 @@ export function withHeldModules(store, cap, { holderOf, agent = undefined, charg
  */
 export function remoteStore(link, agent = undefined, records = null, said = console.error){
     const post = keepsCodeByBytes(agent) ? link.post : undefined;
-    /** What is written: across the link, to the store's thread, not waited on. */
-    const written = {
+    /**
+     * A relay cannot forward an address from another link: closing that link gives
+     * its stash back even during a call. Fill the outgoing link's own room directly.
+     *
+     * @param {string} method @param {any[]} args
+     */
+    const send = (method, args)=>{
+        const bytes = /** @type {Uint8Array} */ (args[1]);
+        if (!bytes.length || bytes.buffer instanceof ArrayBuffer)
+        {
+            link.tell(method, args);
+            return;
+        }
+        const { rooms } = link;
+        const room = rooms?.buffer(bytes.length);
+        if (!rooms || !room)
+        {
+            // The relay reports a rejected write as a store loss. Never
+            // queue borrowed data beyond the lifetime of the incoming link.
+            throw new RangeError('translation store link stash unavailable');
+        }
+        try
+        {
+            writeRange(room, 0, bytes);
+            args[1] = room;
+            rooms.tell('store', method, args);
+        }
+        catch (e){
+            rooms.giveBack(room);
+            throw e;
+        }
+    };
+    const written = readsImmediately({
         /** @param {string} key @param {Uint8Array} bytes @param {{ needs?: string }} [options] */
         put: async(key, bytes, options)=>{
-            link.tell('put', options === undefined ? [key, bytes] : [key, bytes, options]);
+            send('put', options === undefined ? [key, bytes] : [key, bytes, options]);
         },
         /** @param {string} key @param {Uint8Array} bytes */
         append: async(key, bytes)=>{
-            link.tell('append', [key, bytes]);
+            send('append', [key, bytes]);
         },
         /** @param {string} key */
         touch: key=>{
@@ -205,7 +239,7 @@ export function remoteStore(link, agent = undefined, records = null, said = cons
         ...post ? { hold: (/** @type {string} */ key, /** @type {WebAssembly.Module} */
             module, /** @type {number} */ bytes)=>post({ type: 'module', key, module, bytes }) }
             : {},
-    };
+    });
     if (records !== null)
     {
         return { alone: true, ...records, ...written,

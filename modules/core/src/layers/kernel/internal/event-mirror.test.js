@@ -29,7 +29,7 @@ test('each handle onto an event says whether it is signalled, through every chan
     const { mirror, sync, handles, wordOf } = machine();
     const before = sync.createEvent({ signalled: true });
     const early = handles.open('event', before);
-    mirror.attach(TABLE, 1024, handles.list());
+    mirror.attach(TABLE, 1024, handles.visit);
     assert.equal(wordOf(early), MIRROR.SET, 'an event open before the table has its word');
 
     const auto = sync.createEvent();
@@ -64,7 +64,7 @@ test('a handle past the table has no word, and nothing is written before the tab
     const handle = handles.open('event', event);
     sync.setEvent(event);
     assert.equal(wordOf(handle), MIRROR.NONE);
-    mirror.attach(TABLE, handle >>> 2, []);
+    mirror.attach(TABLE, handle >>> 2, handles.visit);
     const past = handles.open('event', sync.createEvent());
     assert.equal(wordOf(past), MIRROR.NONE);
 });
@@ -75,9 +75,9 @@ test('a table detached says nothing for any handle until it is attached again', 
     const { mirror, sync, handles, wordOf } = machine();
     const event = sync.createEvent({ signalled: true });
     const open = handles.open('event', event);
-    mirror.attach(TABLE, 1024, handles.list());
+    mirror.attach(TABLE, 1024, handles.visit);
     assert.equal(mirror.attached(), true);
-    mirror.detach();
+    mirror.detach(handles.visit);
     assert.equal(mirror.attached(), false);
     assert.equal(wordOf(open), MIRROR.NONE, 'an open handle says nothing');
     sync.resetEvent(event);
@@ -86,7 +86,7 @@ test('a table detached says nothing for any handle until it is attached again', 
     assert.deepEqual([wordOf(open), wordOf(later)], [MIRROR.NONE, MIRROR.NONE],
         'nor a change, nor a handle opened since');
     sync.resetEvent(event);
-    mirror.reattach(handles.list());
+    mirror.reattach(handles.visit);
     assert.equal(mirror.attached(), true);
     assert.deepEqual([wordOf(open), wordOf(later)], [MIRROR.CLEAR, MIRROR.CLEAR],
         'attached again: every open handle as its event stands now');
@@ -99,7 +99,7 @@ test('a handle granted fewer than all rights has no word: its calls are the host
         // An OpenEvent without SYNCHRONIZE cannot be waited on, which only the
         // host can refuse; a word would let the guest take the event anyway.
         const { mirror, sync, handles, wordOf } = machine();
-        mirror.attach(TABLE, 1024, []);
+        mirror.attach(TABLE, 1024, handles.visit);
         const event = sync.createEvent({ signalled: true });
         const all = handles.open('event', event);
         const narrow = handles.open('event', event, 0x20002);
@@ -109,3 +109,39 @@ test('a handle granted fewer than all rights has no word: its calls are the host
         assert.equal(handles.access(all), null);
         assert.deepEqual(handles.list().map(entry=>entry.access), [null, 0x20002]);
     });
+
+test('replacing the mirror clears the old table and stops publishing into it', ()=>{
+    const { mirror, handles, sync, wordOf } = machine();
+    const event = sync.createEvent();
+    const first = handles.open('event', event);
+    const second = handles.open('event', event);
+    mirror.attach(TABLE, 1024, handles.visit);
+    assert.equal(wordOf(first), MIRROR.CLEAR);
+    mirror.attach(TABLE + 0x10000, 1024, handles.visit);
+    sync.setEvent(event);
+    assert.equal(wordOf(first), MIRROR.NONE);
+    assert.equal(wordOf(second), MIRROR.NONE);
+    assert.equal(wordOf(0), MIRROR.NONE);
+    handles.close(first);
+    sync.resetEvent(event);
+    assert.equal(wordOf(first), MIRROR.NONE);
+    assert.equal(wordOf(second), MIRROR.NONE);
+});
+
+test('closing duplicate handles leaves only the live event words to update', ()=>{
+    const { mirror, handles, sync, wordOf } = machine();
+    const event = sync.createEvent();
+    mirror.attach(TABLE, 1024, handles.visit);
+    const a = handles.open('event', event);
+    const b = handles.open('event', event);
+    const c = handles.open('event', event);
+    handles.close(b);
+    sync.setEvent(event);
+    assert.deepEqual([wordOf(a), wordOf(b), wordOf(c)], [MIRROR.SET, MIRROR.NONE, MIRROR.SET]);
+    handles.close(a);
+    sync.resetEvent(event);
+    assert.deepEqual([wordOf(a), wordOf(b), wordOf(c)], [MIRROR.NONE, MIRROR.NONE, MIRROR.CLEAR]);
+    handles.close(c);
+    sync.setEvent(event);
+    assert.equal(wordOf(c), MIRROR.NONE);
+});

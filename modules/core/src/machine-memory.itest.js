@@ -8,21 +8,21 @@
  * The gate of the machine's memory (`machineMemory`, the run's account): a run
  * whose processes would together hold more than the machine has never holds
  * more. A parent starts children four at a time, each asking its heap for
- * 100 MiB, which grows its memory to 512 MiB: four at once are 2 GiB past the
- * parent's, and a machine of 1.25 GiB has room for two. The run ends, every
- * child either has its block or is told there is none (as on a machine out of
- * memory, at its block or at its start), and the most the run held is within
- * the machine's memory; the same
- * run without one holds past it.
+ * 100 MiB (`machine-memory.fixture.js`). The run ends, every child either has its
+ * block or is told there is none (as on a machine out of memory, at its block or
+ * at its start), and the most the run held is within the machine's memory.
  */
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { Worker } from 'node:worker_threads';
 import { createApp } from './app.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
-import { openAccount } from '@bottlify/cellar';
-import { testAccount } from './layers/cpu/testing.fixture.js';
+import { PAGE_BYTES, linkBytes } from '@bottlify/cellar';
+import { CACHE_CALLS } from './process/run-cache.js';
+import { MEMORY_SIZE, runParent } from './machine-memory.fixture.js';
 import { fakeOpfs } from './layers/filesystem/internal/opfs.fixture.js';
+import { testAccount } from './layers/cpu/testing.fixture.js';
 import { bigLibrary } from '../../../tools/fixtures/big-library.mjs';
 
 /** @param {number} value */
@@ -36,7 +36,6 @@ const NO_MEMORY = 0xc0000017;
 /** A child that had its block, was refused it, or found no room to start. */
 const told = (/** @type {number} */ code)=>code === 0 || code === 1 || code === NO_MEMORY;
 const BLOCK = 100 * MiB;
-const MEMORY_SIZE = 512 * MiB;
 
 /** A child that takes a heap block of `BLOCK`, writes its last byte, sleeps, and exits 0; 1 where there was none. */
 const child = buildExe({
@@ -85,6 +84,9 @@ function parentOf(at, rounds){
     });
 }
 
+/** The parent, four children at once, twice, and its child. */
+const IMAGES = { parent: parentOf(4, 2), child };
+
 /**
  * Every byte of WebAssembly.Memory made or grown while `run` goes on, summed:
  * what a run without a machine's memory takes from the browser, memories
@@ -113,67 +115,63 @@ function countMemories(t){
 }
 
 /**
- * Runs the parent, and answers each child's exit code.
+ * `runParent(how, IMAGES)` on a thread of its own: its answer, or a failure where it gave none in
+ * `ms` (the worker ended then) - a wait nothing ends holds its thread, not the test file.
  *
- * @param {{ budget?: import('./layers/cache/account.js').RunAccounts, machineMemory?: number,
- *     cores?: number, concurrency?: 1 | 2, guestCharge?: 'length' | 'given' }} how
+ * @param {import('./machine-memory.fixture.js').ParentRun} how @param {number} ms
+ * @returns {Promise<Awaited<ReturnType<typeof runParent>>>}
  */
-async function runParent(how){
-    const { budget, machineMemory, cores = 1, concurrency = 1, guestCharge } = how;
-    const app = await createApp({
-        executable: parentOf(4, 2),
-        imagePath: 'C:\\App\\parent.exe',
-        memorySize: MEMORY_SIZE,
-        // The growing memory's account: a process in a space counted by its frames, not
-        // its RAM's length, is `roadmap/mmu.md` B3, open with the owner.
-        cpu: { cores, space: false, ...guestCharge ? { guestCharge } : {} },
-        concurrency,
-        ...budget ? { memoryBudget: budget } : {},
-        ...machineMemory ? { machineMemory } : {},
-        storage: { load: async()=>({ files: [{ path: 'C:\\App\\child.exe', bytes: child }] }) },
+const runParentOnItsOwnThread = (how, ms)=>new Promise((resolve, reject)=>{
+    const url = JSON.stringify(new URL('./machine-memory.fixture.js', import.meta.url).href);
+    const worker = new Worker(`const threads = require('node:worker_threads');
+        import(${url}).then(fixture=>fixture.runParent(threads.workerData.how,
+            threads.workerData.images)).then(answer=>threads.parentPort.postMessage(answer))`,
+    { eval: true, workerData: { how, images: IMAGES } });
+    const timer = setTimeout(()=>{
+        void worker.terminate();
+        reject(new Error(`the run did not end in ${ms} ms: a wait nothing ends`));
+    }, ms);
+    worker.once('message', answer=>{
+        clearTimeout(timer);
+        void worker.terminate();
+        resolve(answer);
     });
-    try
-    {
-        /** @type {number[]} */
-        const codes = [];
-        app.on('process-resumed', (/** @type {any} */ event)=>codes.push(event.code >>> 0));
-        assert.equal(await app.run({ timeoutMs: 300_000 }), 0, 'the parent ran to its end');
-        return { codes, diagnostics: app.diagnostics() };
-    }
-    finally
-    {
-        await app.dispose();
-    }
-}
-
-test('with a machine of 8 GiB, four children at once hold past what a machine of 1.25 GiB has',
-    { timeout: 600_000 }, async t=>{
-        const made = countMemories(t);
-        const { codes } = await runParent({ machineMemory: 8192 * MiB });
-        assert.deepEqual(codes, new Array(8).fill(0), 'every child had its block');
-        assert.ok(made() > 1280 * MiB, `${made() / MiB} MiB made and grown`);
+    worker.once('error', error=>{
+        clearTimeout(timer);
+        reject(error);
     });
+});
 
-/** How guests are counted, each run both ways. @type {('length' | 'given')[]} */
-const CHARGES = ['length', 'given'];
-const CASES = CHARGES.flatMap(guestCharge=>/** @type {[number, 1 | 2][]} */ (
-    [[1, 1], [3, 1], [1, 2]]).map(([cores, concurrency])=>({ guestCharge, cores, concurrency })));
-for (const { guestCharge, cores, concurrency } of CASES)
+test('four children at once, twice, each have their block in frames of the run\'s memory, and'
+    + ' make no memory of their own', { timeout: 600_000 }, async t=>{
+    const made = countMemories(t);
+    // Four blocks of 100 MiB, each child's range and images beside them: a bottle of 1 GiB.
+    const { codes } = await runParent({ memorySize: 2 * MEMORY_SIZE }, IMAGES);
+    assert.deepEqual(codes, new Array(8).fill(0), 'every child had its block');
+    assert.ok(made() <= 2 * MEMORY_SIZE + 2 * MiB, `${made() / MiB} MiB made and grown: the`
+            + ' run\'s memory alone');
+});
+
+const CASES = /** @type {[number, 1 | 2][]} */ ([[1, 1], [3, 1], [1, 2]])
+    .map(([cores, concurrency])=>({ cores, concurrency }));
+for (const { cores, concurrency } of CASES)
 {
     const executors = `${cores} executor${cores > 1 ? 's' : ''}`;
-    test(`a run never holds more than the machine's memory, guests counted by ${guestCharge}`
+    test('a run never holds more than the machine\'s memory, its guests counted by their frames'
         + ` (${executors}${concurrency > 1 ? ', each child in a worker of its own' : ''})`,
     { timeout: 600_000 }, async()=>{
-        const budget = testAccount({ machineMemory: 1280 * MiB });
-        const { codes } = await runParent({ budget, cores, concurrency, guestCharge });
-        const report = openAccount(budget.machine).figures();
-        const tab = openAccount(budget.tab).figures();
+        // An account of 1.25 GiB over a bottle of 512 MiB and its page file: four blocks
+        // at once fill its RAM, and a child whose block finds no page waited for one for
+        // ever, the spaces that held the pages its own thread's or asleep.
+        const { codes, machine: report, tab } = /** @type {any} */ (
+            await runParentOnItsOwnThread({ account: { machineMemory: 1280 * MiB }, cores,
+                concurrency, pageFile: true }, 120_000));
         assert.equal(codes.length, 8, 'every child ran');
         assert.ok(codes.every(told), `codes ${codes}`);
         assert.ok(codes.includes(0), 'a child had its block');
         const limit = /** @type {number} */ (report.limit);
         assert.ok(report.usedPeak <= limit, `peak ${report.usedPeak / MiB} MiB of ${limit / MiB}`);
-        assert.ok(report.usedPeak > (guestCharge === 'length' ? 512 : 400) * MiB,
+        assert.ok(report.usedPeak > 400 * MiB,
             `the budget counted the guests: ${report.usedPeak / MiB} MiB`);
         // What is kept with the run is its keepers': the cache's segments and
         // their own records and index beside them.
@@ -187,54 +185,57 @@ for (const { guestCharge, cores, concurrency } of CASES)
 }
 
 /**
- * The machine each way of counting is run on: by length a child's memory is
- * its whole 512 MiB, and none has room to start; by what it is given, one
- * child of four has room for its block and the rest are refused theirs. At
- * 640 MiB four children by what they were given all but fitted, and whether
- * one was refused hung on when the round before let its memory go; at 384 MiB
- * they fitted once a process wrote only the system modules it loads (A280).
- * The run's cache is a kind of the same account, its sound output's table and
- * a segment held from the start: the machine is larger by that than one that
- * counted the guests and the engine alone (320 MiB then). The compiled
- * modules' cap is no longer taken at the start (a 32nd of the machine, 11 MiB
- * of 352): smaller by that.
+ * A machine with room for one or two children's blocks of four: the rest are refused
+ * their block, or their start where it has no room for a child's own range.
  */
-const MACHINE = { length: 640 * MiB, given: 341 * MiB };
-for (const guestCharge of CHARGES)
-{
-    test(`a run made with machineMemory reports it, and a block past it is refused, not a fault`
-    + ` (guests counted by ${guestCharge})`,
+const MACHINE = 341 * MiB;
+test('a run made with machineMemory reports it, and a block past it is refused, not a fault',
     { timeout: 300_000 }, async()=>{
-        const limit = MACHINE[guestCharge];
-        const { codes, diagnostics } = await runParent({ machineMemory: limit, guestCharge });
+        const limit = MACHINE;
+        const { codes, cpu } = await runParent({ machineMemory: limit }, IMAGES);
         assert.equal(codes.length, 8, 'every child ran');
         assert.ok(codes.some(code=>code === 1 || code === NO_MEMORY),
             `a child was told there is no memory: ${codes}`);
-        if (guestCharge === 'given')
-        {
-            // The second round starts in the memories of the first, which the
-            // machine counts as given: a child it has no room for fails to start
-            // at once (NO_MEMORY), where it once waited for a sibling to end.
-            assert.ok(codes.includes(0), `a child had its block: ${codes}`);
-            assert.ok(codes.includes(NO_MEMORY), `a child was refused its start: ${codes}`);
-        }
-        const cpu = diagnostics.find((/** @type {any} */ table)=>table.name === 'cpu');
-        const machine = cpu?.metrics?.machineMemory;
+        assert.ok(codes.includes(0), `a child had its block: ${codes}`);
+        const machine = cpu?.machineMemory;
         assert.ok(machine && machine.limit === limit, JSON.stringify(machine));
         assert.ok(machine.usedPeak <= machine.limit);
         // A bound on the machine's memory nudges no collector V8 runs: it sizes
         // its young generation by what it allocates, and an untouched buffer of
         // a quarter of the guest's memory every 20 ms only forces full
         // collections (api.md: on by default where JavaScriptCore runs alone).
-        assert.equal(cpu.metrics.gcNudges, null, 'no nudge on V8');
+        assert.equal(cpu.gcNudges, null, 'no nudge on V8');
     });
-}
 
-// The program and the engine, and the run's cache beside them (its sound output's
-// table and a segment, 36 MiB), in 240 MiB: room for a 120 MiB library's span, not
-// for its image as well; none for a 300 MiB one's span, which the heap cannot give up.
+// A Windows commits no more than its RAM and page file hold. A bottle of 512 MiB with no disk
+// for a page file promised a machine of 1.25 GiB the pages its RAM did not have.
+test('a machine\'s memory past the RAM and page file is the commit limit, said; the children'
+    + ' past it are refused their block', { timeout: 300_000 }, async()=>{
+    const { codes, said, cpu } = /** @type {any} */ (await runParentOnItsOwnThread(
+        { machineMemory: 1280 * MiB }, 120_000));
+    assert.equal(cpu.machineMemory.limit, MEMORY_SIZE, 'no page file: the RAM alone');
+    assert.ok(said.some((/** @type {string} */ line)=>/^machineMemory: machineMemory of 1280 MiB is past the commit limit, the RAM and page file of 512 MiB/
+        .test(line)), `said: ${said}`);
+    assert.equal(codes.length, 8, 'every child ran');
+    assert.ok(codes.every(told), `codes ${codes}`);
+    assert.ok(codes.includes(0), `a child had its block: ${codes}`);
+    assert.ok(codes.some((/** @type {number} */ code)=>code !== 0), `a child was refused: ${codes}`);
+    assert.ok(cpu.machineMemory.usedPeak <= MEMORY_SIZE);
+});
+
+test('an account of the caller\'s that promises more than the RAM and page file is refused',
+    { timeout: 60_000 }, async()=>{
+        await assert.rejects(createApp({ executable: IMAGES.child, memorySize: 64 * MiB,
+            memoryBudget: testAccount({ machineMemory: 1280 * MiB }) }),
+        /a machine's account of 1280 MiB over a run whose RAM and page file hold 64 MiB/);
+        await assert.rejects(createApp({ executable: IMAGES.child, memorySize: 64 * MiB,
+            memoryBudget: testAccount() }), /a machine's account of no limit/);
+    });
+
+// The program, its process's range and the run's cache beside them, in 240 MiB: no room
+// for a 300 MiB library's span. An image's frames are its file's until written, charged
+// to the commit limit, not the RAM: a smaller one loads in a space.
 for (const { megabytes, refused } of [
-    { megabytes: 120, refused: /machine's memory has no room/ },
     { megabytes: 300, refused: /no room/ },
 ])
 {
@@ -256,9 +257,7 @@ for (const { megabytes, refused } of [
             ],
         });
         const app = await createApp({ executable: program, imagePath: 'C:\\App\\program.exe',
-            memorySize: 1024 * MiB, machineMemory: 240 * MiB,
-            // The growing memory's account (`runParent`), B3 open with the owner.
-            cpu: { cores: 1, space: false },
+            memorySize: 1024 * MiB, machineMemory: 240 * MiB, cpu: { cores: 1 },
             storage: { load: async()=>({ files: [{ path: 'C:\\App\\big.dll',
                 bytes: bigLibrary(megabytes) }] }) } });
         try
@@ -280,9 +279,21 @@ for (const { megabytes, refused } of [
     });
 }
 
-test('a guest growing past the machine\'s memory has the run\'s cache let cold bodies go first, '
+test("a guest growing past the machine's memory has the run's cache let cold bodies go first, "
     + 'then its allocation answers NULL and the journal says a loss',
-{ timeout: 120_000 }, async()=>{
+{ timeout: 120_000 }, ()=>checkColdBodies(312 * MiB));
+
+test('a guest in a space reclaims cold cache pages only if that admits another block',
+    { timeout: 120_000 }, async()=>{
+        // About 317 MiB is held before the next 16 MiB request, of which
+        // 8 MiB can leave. Check both sides of that boundary.
+        const short = await checkColdBodies(324 * MiB, false);
+        const reclaimed = await checkColdBodies(328 * MiB, true);
+        assert.equal(reclaimed, short + 1);
+    });
+
+/** @param {number} machineMemory @param {boolean} [reclaims] */
+async function checkColdBodies(machineMemory, reclaims = true){
     const STEP = 16 * MiB;
     const DATA = 8 * MiB;
     // A file of 8 MiB, its pieces the run's cache's (the page file's, in a segment of
@@ -310,15 +321,8 @@ test('a guest growing past the machine\'s memory has the run\'s cache let cold b
             0x53, 0xff, 0x15, ...u32(iat('ExitProcess')),
         ],
     });
-    // The guest's blocks, the program and the cache's 36 MiB, the last block short
-    // of no more than the file's pieces the cache can let go (the machine is the
-    // guest's alone, A243): 318 and 322 MiB both are.
-    const machineMemory = 320 * MiB;
     const app = await createApp({ executable: program, imagePath: 'C:\\App\\program.exe',
-        // The growing memory's account, a commit counted as the heap reaches: a space
-        // charges a block's frames whole, and its own case of this is still to write.
-        memorySize: 1024 * MiB, machineMemory,
-        cpu: { cores: 1, guestCharge: 'given', space: false },
+        memorySize: 1024 * MiB, machineMemory, cpu: { cores: 1 },
         // The run's folder, where the cache's only copies go for room.
         pageFile: { root: fakeOpfs().root },
         storage: { load: async()=>({ files: [{ path: 'C:\\App\\data.bin',
@@ -330,12 +334,24 @@ test('a guest growing past the machine\'s memory has the run\'s cache let cold b
         app.on('loss', (/** @type {any} */ event)=>losses.push(event));
         const blocks = await app.run({ timeoutMs: 60_000 });
         assert.ok(blocks >= 1 && blocks < machineMemory / STEP, `${blocks} blocks`);
+        const cpu = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'cpu');
+        assert.equal(cpu.metrics.guestMemory.inRun, true);
         const cache = /** @type {any} */ (app.runCache());
-        assert.ok(cache.roomAsked >= 1 && cache.roomMade >= 1, `the cache made room first: ${
-            JSON.stringify({ asked: cache.roomAsked, made: cache.roomMade,
-                refused: cache.roomRefused, letGo: cache.segmentsLetGo, cooled: cache.cooled })}`);
-        assert.ok(cache.segmentsLetGo >= 1, 'its segments let go for the guest');
-        assert.ok(cache.cooled >= 1, 'the file\'s pieces went to the run\'s folder for it');
+        assert.ok(cache.roomAsked >= 1);
+        assert.ok(cache.account.usedPeak <= machineMemory);
+        if (reclaims)
+        {
+            assert.ok(cache.roomMade >= 1, 'the cache made room first');
+            assert.ok(cache.segmentsLetGo >= 1, 'its segments let go for the guest');
+            assert.ok(cache.cooled >= 1, 'the file pieces went to the run folder');
+        }
+        else
+        {
+            assert.equal(cache.roomMade, 0);
+            assert.ok(cache.roomRefused >= 1);
+            assert.equal(cache.segmentsLetGo, 0);
+            assert.equal(cache.cooled, 0, 'no disk write for a request that cannot fit');
+        }
         assert.ok(cache.account.refused >= 1, 'then the account refused the guest');
         const said = losses.filter(loss=>loss.api === 'cpu' && /no room for \d+ bytes of guest/
             .test(loss.detail));
@@ -345,12 +361,13 @@ test('a guest growing past the machine\'s memory has the run\'s cache let cold b
         const zones = report.diagnostics.find((/** @type {any} */ table)=>table.name === 'zones');
         assert.equal(zones.metrics.limit, machineMemory);
         assert.ok(zones.metrics.account.used <= machineMemory);
+        return blocks;
     }
     finally
     {
         await app.dispose();
     }
-});
+}
 
 /**
  * A program that takes heap blocks of `STEP` until one is refused, a byte
@@ -369,46 +386,40 @@ const heapFiller = buildExe({
     ],
 });
 
-for (const guestCharge of CHARGES)
-{
-    test(`a guest may take the machine's memory less the run's cache, whatever the engine and`
-        + ` the translator hold (guests counted by ${guestCharge})`,
-    { timeout: 120_000 }, async()=>{
-        // The machine is the guest's memory alone (the owner's ruling of
-        // 2026-12-03): the engine's parts and the translator's modules are the
-        // tab's, and a 2 GiB machine whose program was refused its heap at 300
-        // MiB held 1.8 GB of them. By length the memory grows in powers of two:
-        // a machine of 512 MiB and the cache for one that is 512 MiB long.
-        const machineMemory = (guestCharge === 'length' ? 544 : 384) * MiB;
-        const app = await createApp({ executable: heapFiller, imagePath: 'C:\\App\\program.exe',
-            memorySize: 1024 * MiB, machineMemory,
-            cpu: { cores: 1, guestCharge, space: false } });
-        try
-        {
-            const blocks = await app.run({ timeoutMs: 60_000 });
-            const cpu = app.diagnostics().find((/** @type {any} */ table)=>table.name === 'cpu');
-            const machine = cpu.metrics.machineMemory;
-            const tab = cpu.metrics.tabMemory;
-            // The guest took all of it but the cache and the block it was refused:
-            // by its memory's length (the space below its heap among it), or by
-            // what it was given (its blocks, images, stack and heap's pages).
-            const cache = machine.kinds.cache.bytes + (machine.kinds.keeper?.bytes ?? 0);
-            assert.ok(blocks >= 1, `${blocks} blocks`);
-            assert.ok(machine.kinds.guest.bytesPeak >= machineMemory - cache - 2 * STEP,
-                `the guest held ${machine.kinds.guest.bytesPeak / MiB} MiB at most of a machine`
-                + ` of ${machineMemory / MiB}, the cache ${cache / MiB}, ${blocks} blocks:`
-                + ` ${JSON.stringify(machine.kinds)}`);
-            assert.ok(machine.usedPeak <= machineMemory);
-            assert.deepEqual(Object.keys(machine.kinds).sort(), ['cache', 'guest', 'keeper']);
-            assert.ok(tab.kinds.engine.bytes > 0, 'the engine\'s parts are counted, on the tab');
-            assert.equal(tab.limit, null, 'the tab has no limit unless one is named');
-        }
-        finally
-        {
-            await app.dispose();
-        }
-    });
-}
+test('a guest may take the machine\'s memory less the run\'s cache, whatever the engine and'
+    + ' the translator hold', { timeout: 120_000 }, async()=>{
+    // The machine is the guest's memory alone (the owner's ruling of
+    // 2026-12-03): the engine's parts and the translator's modules are the
+    // tab's, and a 2 GiB machine whose program was refused its heap at 300
+    // MiB held 1.8 GB of them.
+    const machineMemory = 384 * MiB;
+    const app = await createApp({ executable: heapFiller, imagePath: 'C:\\App\\program.exe',
+        memorySize: 1024 * MiB, machineMemory, cpu: { cores: 1 } });
+    try
+    {
+        const blocks = await app.run({ timeoutMs: 60_000 });
+        const cpu = app.diagnostics().find((/** @type {any} */ table)=>table.name === 'cpu');
+        const machine = cpu.metrics.machineMemory;
+        const tab = cpu.metrics.tabMemory;
+        // The guest took all of it but the cache and the block it was refused:
+        // by its memory's length (the space below its heap among it), or by
+        // what it was given (its blocks, images, stack and heap's pages).
+        const cache = machine.kinds.cache.bytes + (machine.kinds.keeper?.bytes ?? 0);
+        assert.ok(blocks >= 1, `${blocks} blocks`);
+        assert.ok(machine.kinds.guest.bytesPeak >= machineMemory - cache - 2 * STEP,
+            `the guest held ${machine.kinds.guest.bytesPeak / MiB} MiB at most of a machine`
+            + ` of ${machineMemory / MiB}, the cache ${cache / MiB}, ${blocks} blocks:`
+            + ` ${JSON.stringify(machine.kinds)}`);
+        assert.ok(machine.usedPeak <= machineMemory);
+        assert.deepEqual(Object.keys(machine.kinds).sort(), ['cache', 'guest', 'keeper']);
+        assert.ok(tab.kinds.engine.bytes > 0, 'the engine\'s parts are counted, on the tab');
+        assert.equal(tab.limit, null, 'the tab has no limit unless one is named');
+    }
+    finally
+    {
+        await app.dispose();
+    }
+});
 
 test('the compiled modules a run keeps are paid as they are kept, not their cap at the start',
     { timeout: 60_000 }, async()=>{
@@ -430,3 +441,67 @@ test('the compiled modules a run keeps are paid as they are kept, not their cap 
             await app.dispose();
         }
     });
+
+// Hold the free pages while the child starts, then return them to the parent.
+for (const phase of ['local', 'attach', 'worker'])
+{
+    test(`a child whose start finds no pages reports STATUS_NO_MEMORY (${phase})`,
+        { timeout: 120_000 }, async t=>{
+            const concurrency = phase === 'local' ? 1 : 2;
+            /** @type {any} */
+            let run = null;
+            /** @type {number[]} */
+            const held = [];
+            const app = await createApp({ executable: parentOf(1, 1),
+                imagePath: 'C:\\App\\parent.exe', memorySize: 128 * MiB,
+                concurrency, cpu: { cores: 1 }, cache: { budget: 32 * MiB },
+                onRunMemory: (/** @type {any} */ memory)=>{
+                    run = memory;
+                },
+                storage: { load: async()=>({ files: [{ path: 'C:\\App\\child.exe',
+                    bytes: child }] }) } });
+            try
+            {
+                /** @type {number[]} */
+                const codes = [];
+                /** @type {string[]} */
+                const errors = [];
+                app.on('error', (/** @type {any} */ event)=>errors.push(String(event.error)));
+                const attach = t.mock.method(run, 'attach');
+                const beginning = concurrency === 1 ? 'process-child' : 'process-started';
+                app.on(beginning, (/** @type {any} */ event)=>{
+                    if (!/child[.]exe$/i.test(event.image))
+                    {
+                        return;
+                    }
+                    for (let page = run.pages.take(); page !== null; page = run.pages.take())
+                    {
+                        held.push(page.page);
+                    }
+                    if (phase === 'worker')
+                    {
+                        // Leave just enough for the link to the new worker.
+                        const count = Math.ceil(linkBytes(CACHE_CALLS) / PAGE_BYTES);
+                        held.splice(-count).forEach(page=>run.pages.give(page));
+                    }
+                });
+                app.on('process-resumed', (/** @type {any} */ event)=>{
+                    codes.push(event.code >>> 0);
+                    held.splice(0).forEach(page=>run.pages.give(page));
+                });
+                assert.equal(await app.run({ timeoutMs: 60_000 }), 0);
+                assert.ok(held.length === 0 && codes.length === 1, `${codes}`);
+                assert.equal(codes[0], NO_MEMORY, `the child's code: ${codes[0]}, ${errors}`);
+                assert.deepEqual(errors, []);
+                if (phase === 'worker')
+                {
+                    assert.ok(await attach.mock.calls.at(-1)?.result, 'the child joined');
+                }
+            }
+            finally
+            {
+                held.splice(0).forEach(page=>run.pages.give(page));
+                await app.dispose();
+            }
+        });
+}

@@ -26,16 +26,78 @@
  * Unicode data, a page of 256 units at a time as a page is first met.
  */
 
+import { writeRange } from './port.js';
+
+/** @type {boolean | undefined} */
+let acceptsShared;
+/** @type {Uint8Array<ArrayBuffer> | undefined} */
+let decoderScratch;
+const MORE = Object.freeze({ stream: true });
+
 /**
- * Bytes a decoder takes: a view of shared memory is copied out first, as
- * every browser refuses to decode one in place.
+ * Probe the host once with an empty view, independent of the caller's decoder
+ * state and of malformed input. Hosts requiring plain memory share one bounded
+ * buffer. The decoder carries unfinished characters and BOM state across chunks.
  *
+ * @param {TextDecoder} decoder
  * @param {ArrayBufferView | ArrayBuffer} bytes
- * @returns {ArrayBufferView | ArrayBuffer}
+ * @param {boolean} [more]
  */
-const decodable = bytes=>(typeof SharedArrayBuffer === 'function' && 'buffer' in bytes
-    && bytes.buffer instanceof SharedArrayBuffer
-    ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength).slice() : bytes);
+function decode(decoder, bytes, more = false){
+    if (typeof SharedArrayBuffer !== 'function' || !('buffer' in bytes)
+        || !(bytes.buffer instanceof SharedArrayBuffer))
+    {
+        return decoder.decode(bytes, more ? MORE : undefined);
+    }
+    if (acceptsShared === undefined)
+    {
+        try
+        {
+            utf8Decoder.decode(new Uint8Array(bytes.buffer, 0, 0));
+            acceptsShared = true;
+        }
+        catch (e){
+            if (!(e instanceof TypeError))
+            {
+                throw e;
+            }
+            acceptsShared = false;
+        }
+    }
+    if (acceptsShared)
+    {
+        return decoder.decode(bytes, more ? MORE : undefined);
+    }
+    const block = decoderScratch ??= new Uint8Array(4096);
+    const input = bytes instanceof Uint8Array ? bytes
+        : new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let at = 0;
+    let text = '';
+    try
+    {
+        while (input.length - at > block.length)
+        {
+            writeRange(block, 0, input.subarray(at, at + block.length));
+            text += decoder.decode(block, MORE);
+            at += block.length;
+        }
+        writeRange(block, 0, at ? input.subarray(at) : input);
+        const tail = block.subarray(0, input.length - at);
+        return text + decoder.decode(tail, more ? MORE : undefined);
+    }
+    catch (e){
+        // A fatal error inside a streamed block can leave the decoder mid-input.
+        // End that stream before the next caller reuses the cached decoder.
+        try
+        {
+            decoder.decode();
+        }
+        catch {
+            // An unfinished trailing unit can fail too. Keep the original error.
+        }
+        throw e;
+    }
+}
 
 /**
  * A decoder wrapped so it takes bytes wherever they are.
@@ -44,17 +106,18 @@ const decodable = bytes=>(typeof SharedArrayBuffer === 'function' && 'buffer' in
  */
 const decoding = decoder=>Object.freeze({
     /** @param {ArrayBufferView | ArrayBuffer} bytes @returns {string} */
-    decode: bytes=>decoder.decode(decodable(bytes)),
+    decode: bytes=>decode(decoder, bytes),
 });
 
 const encoder = new TextEncoder();
+const utf8Decoder = new TextDecoder('utf-8');
 
 /**
  * UTF-8. Decoding replaces what is malformed with U+FFFD and drops a leading
  * byte order mark, as TextDecoder does by default.
  */
 export const utf8 = Object.freeze({
-    ...decoding(new TextDecoder('utf-8')),
+    ...decoding(utf8Decoder),
     /** @param {string} text @returns {Uint8Array<ArrayBuffer>} */
     encode: text=>encoder.encode(text),
     /**
@@ -77,6 +140,119 @@ export const utf16be = decoding(new TextDecoder('utf-16be'));
  * Latin-1, but for 0x80-0x9F, where 1252 has its own characters.
  */
 export const windows1252 = decoding(new TextDecoder('windows-1252'));
+
+/**
+ * Windows-1252 from 0x80 to 0x9F, where it parts from Latin-1: the character
+ * each byte stands for, 0 where the page defines none and the byte reads as
+ * its own code point.
+ */
+const CP1252_C1 = [
+    0x20ac, 0x0000, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021,
+    0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0x0000, 0x017d, 0x0000,
+    0x0000, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
+    0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0x0000, 0x017e, 0x0178,
+];
+const LATIN1 = windows1252;
+const C1 = /[\u0080-\u009f]/;
+const C1_ALL = /[\u0080-\u009f]/g;
+
+/** Units given to `String.fromCharCode` at once: well under any engine's argument limit. */
+const TEXT_CHUNK = 0x2000;
+
+/** Units made of bytes that are not them already, a chunk at a time. */
+const unitScratch = new Uint16Array(TEXT_CHUNK);
+
+/** Whether this host lays a 16-bit unit out low byte first, as the guest does. */
+const LITTLE_ENDIAN = new Uint8Array(Uint16Array.of(1).buffer)[0] === 1;
+
+/**
+ * Bytes of the ANSI page as text. The encoding standard makes 'latin1' a
+ * label of windows-1252, and Chrome decodes it so; Node 22 decodes it -- and
+ * 'windows-1252' itself -- as ISO-8859-1, reading 0x80 to 0x9F as C1
+ * controls, so what those come back as is mapped here and both hosts agree.
+ *
+ * @param {Uint8Array} bytes
+ */
+export const decodeAnsiBytes = bytes=>{
+    const text = LATIN1.decode(bytes);
+    return C1.test(text)
+        ? text.replace(C1_ALL, c=>String.fromCharCode(CP1252_C1[c.charCodeAt(0) - 0x80]
+            || c.charCodeAt(0)))
+        : text;
+};
+
+/**
+ * UTF-16 units as a string, unit for unit. A Windows string is a sequence of
+ * units, not of characters: half a surrogate pair is a legal unit in a file
+ * name or a message, and a decoder would replace it with U+FFFD.
+ *
+ * @param {Uint8Array} bytes  little-endian, an even count
+ * @returns {string}
+ */
+function unitsText(bytes){
+    const count = bytes.length >> 1;
+    // The units themselves where they lie on a unit's boundary and the host
+    // reads them as the guest wrote them; made a chunk at a time otherwise.
+    const units = LITTLE_ENDIAN && (bytes.byteOffset & 1) === 0
+        ? new Uint16Array(bytes.buffer, bytes.byteOffset, count) : null;
+    let text = '';
+    for (let at = 0; at < count; at += TEXT_CHUNK)
+    {
+        const end = Math.min(count, at + TEXT_CHUNK);
+        if (units)
+        {
+            text += String.fromCharCode.apply(null, /** @type {any} */ (units.subarray(at, end)));
+            continue;
+        }
+        for (let i = at; i < end; i++)
+        {
+            unitScratch[i - at] = bytes[i * 2] | bytes[i * 2 + 1] << 8;
+        }
+        text += String.fromCharCode.apply(null,
+            /** @type {any} */ (unitScratch.subarray(0, end - at)));
+    }
+    return text;
+}
+
+/**
+ * @typedef {string | { text: string, low: number }} WidePart
+ * @param {WidePart} state @param {number} offset @param {Uint8Array} bytes
+ * @returns {WidePart}
+ */
+function appendWide(state, offset, bytes){
+    let text;
+    if (typeof state === 'string')
+    {
+        text = state;
+    }
+    else
+    {
+        text = state.text + String.fromCharCode(state.low | bytes[0] << 8);
+        bytes = bytes.subarray(1);
+    }
+    text += unitsText(bytes);
+    return (bytes.length & 1) ? { text, low: bytes[bytes.length - 1] } : text;
+}
+
+/** @param {string} text @param {number} offset @param {Uint8Array} bytes */
+function appendAnsi(text, offset, bytes){
+    return text + decodeAnsiBytes(bytes);
+}
+
+/**
+ * Windows-1252 or raw UTF-16 units. The only state besides the answer
+ * is one low byte where a frame ends in the middle of a unit.
+ * @param {import('./port.js').FoldBytes} fold
+ * @param {number} address @param {number} length @param {boolean} wide
+ */
+export function readGuestText(fold, address, length, wide){
+    if (!wide)
+    {
+        return fold(address, length, appendAnsi, '');
+    }
+    const result = fold(address, length, appendWide, '');
+    return typeof result === 'string' ? result : result.text;
+}
 
 /** @type {Map<string, Readonly<{ decode: (bytes: ArrayBufferView | ArrayBuffer) => string }>>} */
 const byLabel = new Map();
@@ -110,7 +286,7 @@ export function streamDecoder(label = 'utf-8'){
     const decoder = new TextDecoder(label);
     return {
         /** @param {ArrayBufferView | ArrayBuffer} bytes @returns {string} */
-        decode: bytes=>decoder.decode(decodable(bytes), { stream: true }),
+        decode: bytes=>decode(decoder, bytes, true),
         /** @returns {string} */
         end: ()=>decoder.decode(),
     };

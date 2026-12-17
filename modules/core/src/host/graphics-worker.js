@@ -4,74 +4,97 @@
  * See LICENSE for details
  */
 
+import { deadlineOf } from '@bottlify/cellar';
+import { timerAt } from '@bottlify/cellar/advanced';
+import { attachGraphicsWorker } from '../layers/graphics/remote/connect.js';
+
 /**
- * Opens the graphics worker (`graphics.worker.js`) and waits for its GPU
- * device: a worker that has none is no worker to draw in, and the devices
- * then draw where the engine does.
+ * @typedef {Object} DrawingOptions
+ * @property {URL | string} [url]
+ * @property {number} [timeoutMs]
+ * @property {string} [frames]
+ * @property {boolean} [software]
+ * @property {boolean} [capture]
+ * @property {boolean | number} [watchBuffers]
+ * @property {{ everyMs: number, bytes: number } | null} [gcNudge]
+ * @property {(url: URL | string) => any} [make]
  */
 
 /**
- * @param {{ url?: URL | string, timeoutMs?: number, frames?: string, capture?: boolean,
- *     software?: boolean, watchBuffers?: boolean | number,
- *     gcNudge?: { everyMs: number, bytes: number } | null,
- *     make?: (url: URL | string) => any }} [options]
- *     `frames` is how the worker sends a presented frame back (`worker.js`);
- *     `capture` has it write down everything it is sent (`remote/capture.js`);
- *     `gcNudge` how it brings its collections forward (`gc-nudge.js`), none when null;
- *     `software` the browser's software adapter in place of the GPU (AppOptions.gpuAdapter);
- *     `watchBuffers` has it list its large buffers (AppOptions.watchBuffers)
- * @returns {Promise<{ worker: any, adapter: any } | { worker: null, reason: string }>}
+ * Joining and requesting a device share the startup deadline. If the device
+ * fails or times out, detach the worker before drawing on the engine.
+ *
+ * @param {import('@bottlify/cellar').MemoryHandle} run
+ * @param {DrawingOptions} [options]
  */
-export async function openGraphicsWorker(options = {}){
+export async function openGraphicsWorker(run, options = {}){
     const url = options.url ?? new URL('./graphics.worker.js', import.meta.url);
     const make = options.make ?? ((/** @type {URL | string} */ at)=>
         new Worker(at, { type: 'module' }));
     /** @type {any} */
     let worker;
+    /** @type {ReturnType<typeof timerAt> | undefined} */
+    let timer;
+    let joined = false;
     try
     {
+        const timeout = options.timeoutMs ?? 10000;
+        const deadline = deadlineOf(timeout);
         worker = make(url);
+        const link = await attachGraphicsWorker(run, worker, console.error, timeout);
+        joined = true;
+        const opening = link.link.call('graphics', 'open', [{
+            frames: options.frames ?? 'bitmap', software: options.software,
+            capture: options.capture, watchBuffers: options.watchBuffers, gcNudge: options.gcNudge,
+        }]);
+        const adapter = deadline === Infinity ? await opening : await Promise.race([
+            opening,
+            new Promise((_, reject)=>{
+                timer = timerAt(deadline, ()=>reject(
+                    new Error('the graphics worker did not open a device in time')));
+            }),
+        ]);
+        return { worker, adapter, link };
     }
     catch (e){
-        return { worker: null, reason: String(/** @type {any} */ (e)?.message ?? e) };
+        const reason = e instanceof Error ? e.message : String(e);
+        if (joined)
+        {
+            try
+            {
+                await run.end(worker);
+            }
+            catch (_e){
+                // Cellar may already have detached a worker that failed during open.
+                await worker.terminate();
+                return { worker: null, reason: `${reason} (worker teardown: ${_e})` };
+            }
+        }
+        else
+        {
+            await worker?.terminate?.();
+        }
+        return { worker: null, reason };
     }
-    /** @type {{ worker: any, adapter: any } | { worker: null, reason: string }} */
-    const answer = await new Promise(resolve=>{
-        const timer = setTimeout(()=>finish({ worker: null,
-            reason: 'the graphics worker did not open a device in time' }),
-        options.timeoutMs ?? 10000);
-        /** @param {any} result */
-        const finish = result=>{
-            clearTimeout(timer);
-            worker.removeEventListener('message', listen);
-            worker.removeEventListener('error', fail);
-            resolve(result);
-        };
-        /** @param {{ data: any }} event */
-        const listen = ({ data })=>{
-            if (data?.type === 'opened')
-            {
-                finish({ worker, adapter: data.adapter });
-            }
-            else if (data?.type === 'failed')
-            {
-                finish({ worker: null, reason: String(data.message) });
-            }
-        };
-        /** @param {any} event */
-        const fail = event=>finish({ worker: null,
-            reason: String(event?.message ?? 'the graphics worker failed to load') });
-        worker.addEventListener('message', listen);
-        worker.addEventListener('error', fail);
-        worker.postMessage({ type: 'open', frames: options.frames ?? 'bitmap',
-            ...options.software === true ? { software: true } : {},
-            ...options.capture === true ? { capture: true } : {},
-            ...options.watchBuffers ? { watchBuffers: options.watchBuffers } : {},
-            ...options.gcNudge ? { gcNudge: options.gcNudge } : {} });
-    });
-    if (!answer.worker)
+    finally
     {
-        worker.terminate?.();
+        timer?.clear();
     }
-    return answer;
 }
+
+/**
+ * Test pages and tools that explicitly request a worker need the run to fail
+ * if it could only draw locally.
+ *
+ * @param {DrawingOptions} options
+ */
+export const requireGraphicsWorker = options=>
+    /** @param {import('@bottlify/cellar').MemoryHandle} run */
+    async run=>{
+        const opened = await openGraphicsWorker(run, options);
+        if (!opened.worker)
+        {
+            throw new Error(`graphics worker: ${opened.reason}`);
+        }
+        return opened;
+    };

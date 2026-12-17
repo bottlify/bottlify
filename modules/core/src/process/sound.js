@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { soundDirectory } from '../layers/audio/output/directory.js';
+
 /**
  * sound - the sound output a run's processes play into: the run's own, whose
  * arena any of them places its voices' mirrors in, or a table of a process's
@@ -22,6 +24,14 @@ export function processSound(deps){
     const {
         audioMemory,
     } = deps;
+
+    /** @type {ReturnType<typeof soundDirectory> | undefined} */
+    let directory;
+    // A table already open when the speaker connects lives for the run.
+    // It may even have been supplied from another memory by its caller.
+    const output = ()=>directory ??= soundDirectory(options.run, audioMemory()?.table);
+    /** @param {{ table: Uint8Array }} memory */
+    const publishRun = memory=>directory?.publish(memory.table);
 
     /**
      * The options of the sound a process started beside `parent` plays
@@ -52,14 +62,14 @@ export function processSound(deps){
          */
     const ownSound = ()=>{
         const id = ++soundTables;
-        let told = false;
+        let slot = -1;
         /** The process's own output, let go of with it. @type {(() => void) | null} */
         let release = null;
         return {
             options: { ...options.audio, memory: undefined, beside: undefined,
                 // Made at its program's first sound device, and told then.
                 opened: (/** @type {{ table: Uint8Array }} */ memory)=>{
-                    told = true;
+                    slot = output().publish(memory.table);
                     events.emit('sound-table', { id, table: memory.table });
                 } },
             /** @param {any} built */
@@ -67,21 +77,23 @@ export function processSound(deps){
                 release = ()=>built?.audio?.release?.();
             },
             giveBack(){
-                // Its table is memory the run held for it, given back.
-                release?.();
+                const done = release;
                 release = null;
-                if (told)
+                if (slot < 0)
                 {
-                    told = false;
-                    // Its table is not handed to a speaker connected later.
-                    events.withdraw('sound-table', (/** @type {any} */ event)=>event.id === id);
-                    events.emit('sound-table-closed', { id });
+                    done?.();
+                    return;
                 }
+                const held = slot;
+                slot = -1;
+                events.withdraw('sound-table', (/** @type {any} */ event)=>event.id === id);
+                output().withdraw(held, done ?? (()=>{}));
+                events.emit('sound-table-closed', { id });
             },
         };
     };
 
     return {
-        sharedSound, ownSound,
+        sharedSound, ownSound, publishRun, soundOutput: ()=>output().memory,
     };
 }

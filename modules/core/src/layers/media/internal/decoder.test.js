@@ -130,6 +130,65 @@ test('a clip reports what it holds, and hands back every sample of it', async t=
     assert.throws(()=>clip.decodeAudio(), /closed clip/);
 });
 
+test('a container streams straight to the decoder over misses and concurrent opens', async t=>{
+    const decoder = await loadDecoder();
+    if (!decoder)
+    {
+        return t.skip(MISSING);
+    }
+    const session = decoderSession(decoder);
+    const file = wav(new Int16Array(64).fill(700), 22050);
+    const clip = await session.openFrom(async(/** @type {import('./decoder.js').PutPiece} */ put)=>{
+        put(file.subarray(0, 9), 0, file.length);
+        await Promise.resolve();
+        const second = session.open(wav(new Int16Array(1 << 19), 44100));
+        put(file.subarray(0, 21), 0, file.length);
+        put(file.subarray(21), 21, file.length);
+        second.close();
+        return file.length;
+    });
+    file.fill(0);
+    assert.equal(clip.sampleRate, 22050);
+    clip.decodeAudio();
+    assert.deepEqual(clip.readAudio(), new Int16Array(64).fill(700));
+    const closes = t.mock.method(clip, 'close');
+    clip.close();
+    session.closeAll();
+    assert.equal(closes.mock.callCount(), 1);
+    assert.equal(decoder.diagnostics().clips, 0);
+});
+
+test('a failed read or closing the owner mid-read leaves no open clip', async t=>{
+    const decoder = await loadDecoder();
+    if (!decoder)
+    {
+        return t.skip(MISSING);
+    }
+    const session = decoderSession(decoder);
+    const file = wav(new Int16Array(64), 22050);
+    /** @typedef {import('./decoder.js').PutPiece} Put */
+    await assert.rejects(session.openFrom(async(/** @type {Put} */ put)=>{
+        put(file.subarray(0, 4), 0, file.length);
+        throw new Error('not resident');
+    }), /not resident/);
+    await assert.rejects(session.openFrom(async(/** @type {Put} */ put)=>{
+        put(file.subarray(1), 1, file.length);
+        return file.length;
+    }), /invalid container range/);
+    await assert.rejects(session.openFrom(async(/** @type {Put} */ put)=>{
+        put(file.subarray(0, 4), 0, file.length);
+        return 4;
+    }), /incomplete container/);
+    await assert.rejects(session.openFrom(async(/** @type {Put} */ put)=>{
+        put(file, 0, file.length);
+        session.closeAll();
+        return file.length;
+    }), /closed during open/);
+    assert.equal(decoder.diagnostics().clips, 0);
+    session.open(file).close();
+    assert.equal(decoder.diagnostics().clips, 0);
+});
+
 test('a decoded clip is counted, and closeAll lets go of it', async t=>{
     const decoder = await loadDecoder();
     if (!decoder)
@@ -174,3 +233,41 @@ test('clips belong to the machine, the instance to the run', async t=>{
     second.closeAll();
     assert.equal(instance.diagnostics().clips, 0);
 });
+
+test('a synchronous audio sink borrows the decoder block and a failing sink releases it',
+    async t=>{
+        const decoder = await loadDecoder();
+        if (!decoder)
+        {
+            return t.skip(MISSING);
+        }
+        const samples = new Int16Array(64).fill(601);
+        const file = wav(samples, 22050);
+        for (const fail of [true, false])
+        {
+            const clip = decoder.open(file);
+            clip.decodeAudio();
+            let called = 0;
+            const take = ()=>clip.readAudio((/** @type {Int16Array} */ pcm)=>{
+                called++;
+                assert.equal(pcm.buffer.byteLength, decoder.diagnostics().heapBytes);
+                assert.deepEqual(pcm, samples);
+                if (fail)
+                {
+                    throw new Error('device stopped');
+                }
+            });
+            if (fail)
+            {
+                assert.throws(take, /device stopped/);
+            }
+            else
+            {
+                assert.equal(take(), null);
+            }
+            assert.equal(called, 1);
+            assert.equal(clip.audioPending(), 0);
+            clip.close();
+        }
+        assert.equal(decoder.diagnostics().clips, 0);
+    });

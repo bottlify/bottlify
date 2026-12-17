@@ -6,7 +6,8 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { soundMemory } from './sound.fixture.js';
+import { soundDirectory, connectSound, deviceOf } from './directory.js';
+import { soundMemory, soundRun } from './sound.fixture.js';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { buildSync } from 'esbuild';
@@ -93,7 +94,8 @@ test('two tracks at different rates and gains come out summed', ()=>{
     effect.write(pcm16([16384, 16384]));
 
     const Processor = loadWorkletClass();
-    const processor = new Processor({ processorOptions: { table: mixer.table, channels: 2 } });
+    const { output } = connectSound(soundDirectory(soundRun, mixer.table).memory);
+    const processor = new Processor({ processorOptions: { output, channels: 2 } });
     const outputs = [outputBlock(2)];
     processor.process([], outputs);
 
@@ -118,16 +120,21 @@ test('each process\'s table is its own, and the output plays them all at once', 
     voice.write(pcm16([8192, 8192, 8192]));
 
     const Processor = loadWorkletClass();
-    const processor = new Processor({ processorOptions: { table: run.table, channels: 2 } });
-    processor.port.onmessage({ data: { type: 'table', id: 7, table: child.table } });
+    const directory = soundDirectory(soundRun);
+    directory.publish(run.table);
+    const device = connectSound(directory.memory);
+    const processor = new Processor({ processorOptions: { output: device.output, channels: 2 } });
+    const childSlot = directory.publish(child.table);
     const both = [outputBlock(1)];
     processor.process([], both);
     assert.ok(Math.abs(both[0][0][0] - 0.75) < 1e-6, `both: ${both[0][0][0]}`);
 
-    processor.port.onmessage({ data: { type: 'untable', id: 7 } });
+    const first = processor.played[0];
+    directory.withdraw(childSlot, ()=>{});
     const alone = [outputBlock(1)];
     processor.process([], alone);
     assert.ok(Math.abs(alone[0][0][0] - 0.5) < 1e-6, `the run's alone: ${alone[0][0][0]}`);
+    assert.equal(processor.played[0], first, 'the remaining track kept its seam');
     assert.equal(voice.played(), 1, 'a table given back is not read again');
 });
 
@@ -143,7 +150,8 @@ test('a track\'s balance reaches the audio thread, one side at a time', ()=>{
     right.write(pcm16([16384, 16384]));
 
     const Processor = loadWorkletClass();
-    const processor = new Processor({ processorOptions: { table: mixer.table, channels: 2 } });
+    const { output } = connectSound(soundDirectory(soundRun, mixer.table).memory);
+    const processor = new Processor({ processorOptions: { output, channels: 2 } });
     const outputs = [outputBlock(1)];
     processor.process([], outputs);
 
@@ -158,7 +166,8 @@ test('a silent block counts STARVED_BLOCKS and STARVED_FRAMES', ()=>{
     mixer.open({ sampleRate: 48000, channels: 1, bitsPerSample: 16 }); // nothing written
 
     const Processor = loadWorkletClass();
-    const processor = new Processor({ processorOptions: { table: mixer.table, channels: 2 } });
+    const { output } = connectSound(soundDirectory(soundRun, mixer.table).memory);
+    const processor = new Processor({ processorOptions: { output, channels: 2 } });
     processor.process([], [outputBlock(16)]);
 
     assert.deepEqual(readSoundTable(mixer.table),
@@ -172,7 +181,8 @@ test('MIXED_FRAMES and the ring\'s consumed count advance by exactly what was mi
     track.write(pcm16(new Array(40).fill(1000)));
 
     const Processor = loadWorkletClass();
-    const processor = new Processor({ processorOptions: { table: mixer.table, channels: 2 } });
+    const { output } = connectSound(soundDirectory(soundRun, mixer.table).memory);
+    const processor = new Processor({ processorOptions: { output, channels: 2 } });
     const { ring } = tableViews(mixer.table).slots[track.slot];
     processor.process([], [outputBlock(16)]);
     assert.equal(track.played(), 16);
@@ -196,7 +206,8 @@ test('a page reads the speaker\'s gaps off the table the worklet plays', ()=>{
     music.gain = 1;
     music.write(pcm16([1, 2, 3, 4, 5, 6]));
     const Processor = loadWorkletClass();
-    const processor = new Processor({ processorOptions: { table: mixer.table, channels: 2 } });
+    const { output } = connectSound(soundDirectory(soundRun, mixer.table).memory);
+    const processor = new Processor({ processorOptions: { output, channels: 2 } });
     for (let block = 0; block < 3; block++)
     {
         processor.process([], [outputBlock(4)]);
@@ -226,7 +237,8 @@ test('each slot is Cellar\'s: the engine\'s words, the device\'s and a ring of b
     const engineBefore = engine.generation();
     const deviceBefore = device.generation();
     const Processor = loadWorkletClass();
-    const processor = new Processor({ processorOptions: { table: mixer.table, channels: 2 } });
+    const { output } = connectSound(soundDirectory(soundRun, mixer.table).memory);
+    const processor = new Processor({ processorOptions: { output, channels: 2 } });
     processor.process([], [outputBlock(4)]);
     assert.equal(engine.generation(), engineBefore, 'the device wrote none of the engine\'s words');
     assert.ok(device.generation() > deviceBefore, 'it wrote its own');
@@ -239,4 +251,82 @@ test('each slot is Cellar\'s: the engine\'s words, the device\'s and a ring of b
     assert.equal(claims.used(), 1, 'held until the device has seen the close');
     processor.process([], [outputBlock(4)]);
     assert.equal(claims.used(), 0, 'the device released it');
+});
+
+test('late publication, a busy writer and reuse of the same address are distinct blocks', ()=>{
+    const directory = soundDirectory(soundRun);
+    const device = connectSound(directory.memory);
+    const Processor = loadWorkletClass();
+    const processor = new Processor({ processorOptions: { output: device.output, channels: 2 } });
+    assert.equal(processor.process([], [outputBlock(1)]), true);
+    assert.equal(processor.played.length, 0);
+    const mixer = createMixer({ made: soundMemory(), sampleRate: 48000 });
+    const slot = directory.publish(mixer.table);
+    processor.process([], [outputBlock(1)]);
+    const first = processor.played[0];
+    assert.ok(first);
+    const { list } = deviceOf(device.output);
+    list.begin();
+    const silent = [outputBlock(1)];
+    assert.equal(processor.process([], silent), true);
+    assert.equal(silent[0][0][0], 0);
+    list.end();
+    directory.withdraw(slot, ()=>{});
+    assert.equal(directory.publish(mixer.table), slot);
+    processor.process([], [outputBlock(1)]);
+    assert.notEqual(processor.played[0], first);
+    assert.throws(()=>connectSound(directory.memory), /already/);
+    device.close();
+    const next = connectSound(directory.memory);
+    device.close();
+    assert.equal(processor.process([], [outputBlock(1)]), false);
+    assert.ok(deviceOf(next.output).current());
+    next.close();
+});
+
+test('the engine only gives back a table after the block reading it ends', async()=>{
+    const directory = soundDirectory(soundRun);
+    const device = connectSound(directory.memory);
+    const reader = deviceOf(device.output);
+    const slot = directory.publish(soundMemory().table);
+    assert.ok(reader.begin());
+    let returned = false;
+    const released = new Promise(resolve=>directory.withdraw(slot, ()=>{
+        returned = true;
+        resolve(true);
+    }));
+    assert.equal(returned, false);
+    reader.end();
+    assert.ok(reader.begin());
+    await released;
+    reader.end();
+    device.close();
+});
+
+test('an earlier device cannot retire the block of its replacement', async()=>{
+    const directory = soundDirectory(soundRun);
+    const old = connectSound(directory.memory);
+    const reader = deviceOf(old.output);
+    assert.ok(reader.begin());
+    old.close();
+    const next = connectSound(directory.memory);
+    const replacement = deviceOf(next.output);
+    assert.equal(replacement.begin(), false);
+    old.stopped();
+    assert.ok(replacement.begin());
+    const slot = directory.publish(soundMemory().table);
+    let freed = false;
+    const released = new Promise(done=>directory.withdraw(slot, ()=>{
+        freed = true;
+        done(true);
+    }));
+    old.stopped();
+    reader.end();
+    assert.ok(replacement.current());
+    assert.equal(replacement.begin(), false);
+    await Promise.resolve();
+    assert.equal(freed, false);
+    replacement.end();
+    await released;
+    next.close();
 });

@@ -40,7 +40,8 @@
  * next.
  */
 
-import { ChannelClosed, SPIN_MS, answerKeeper, createChannel, createReader, keeperWords,
+import { ChannelClosed, SPIN_MS, answerKeeper, bufferReaching, channelBytes, createChannel,
+    createReader, keeperWords,
     linkCarrier, mayWait, openKeeper, openKeeperClient, openServer, whileWaiting }
     from '@bottlify/cellar';
 import { RUN_CACHE_BYTES } from '../layers/cache/account.js';
@@ -299,6 +300,8 @@ export async function openRunCache(opened = {}){
     const ownersOut = new Set();
     /** Whether the run is going: an owner let go of with it leaves no tail. */
     let closing = false;
+    /** @type {Promise<void> | undefined} */
+    let draining;
     /** @param {string} name */
     const numbered = name=>`${name}/${++owners}/`;
     /** What owners that went left behind them, summed. */
@@ -345,9 +348,9 @@ export async function openRunCache(opened = {}){
      * names let go of by its release, or, where it never said so, when the
      * channel closes - a tail unless the run closed it, going.
      *
-     * @param {Uint8Array} channel @param {string} prefix
+     * @param {Uint8Array} channel @param {string} prefix @param {string} slot
      */
-    const serveOn = (channel, prefix)=>{
+    const serveOn = (channel, prefix, slot)=>{
         let out = true;
         /** @param {number | null} held */
         const release = held=>{
@@ -360,8 +363,9 @@ export async function openRunCache(opened = {}){
         };
         // What the thread on the channel reserves is its own, taken back once
         // the channel ends: nothing writes through a closed one.
+        const server = openServer(channel);
         const writer = keeper.newWriter();
-        const one = serveChannel(channel, answerKeeper({ keeper: remote, writer, owners: {
+        const one = serveChannel(server, answerKeeper({ keeper: remote, writer, owners: {
             // One channel is one owner's, given no names past its own.
             own: ()=>null,
             release: (owned, held)=>(owned === prefix ? release(held) : null),
@@ -372,7 +376,39 @@ export async function openRunCache(opened = {}){
             served.delete(one);
             keeper.writerGone(writer);
             release(null);
+            dropChannel(slot);
         });
+    };
+    /** @param {string} slot */
+    const dropChannel = slot=>{
+        reader.abandon(slot);
+        keeper.release(slot);
+    };
+    /** @param {string} name */
+    const serve = name=>{
+        if (closing)
+        {
+            throw new Error('run cache: closed');
+        }
+        const prefix = numbered(name);
+        // An owner releases its names through the channel itself. Its slots
+        // stay pinned separately through the last answer and the client close.
+        const slot = `channels/${owners}/`;
+        const room = reader.hold(slot, channelBytes(), { urgent: true });
+        if (!room)
+        {
+            throw new Error('run cache: no room for a channel');
+        }
+        try
+        {
+            const channel = createChannel({ memory: keeper.shared.memory, at: room.byteOffset });
+            serveOn(channel, prefix, slot);
+            return { channel, prefix };
+        }
+        catch (e){
+            dropChannel(slot);
+            throw e;
+        }
     };
     /**
      * The run's own scratches (its presenter's), under names of its own,
@@ -465,20 +501,14 @@ export async function openRunCache(opened = {}){
         pageFile,
 
         /**
-         * A process in a worker of its own, as the keeper serves it: the
-         * handler of its link's calls in place it calls the keeper through
-         * (`words`, the link made with `CACHE_CALLS`), the names its owners
-         * there are given (`own`, numbered here as every owner of the run is)
-         * and let go of (`release`), and the channel of one
-         * of them that a graphics worker writes through, which comes as a
-         * message, since the link carries no shared memory (`served`). `end`:
-         * the process went, and every owner of it still out is let go of -
-         * past what it said it held, a tail - but one whose channel is served,
-         * which goes when its graphics root does.
+         * A process calls the keeper through its link. The run numbers
+         * its owners and places each graphics channel in the shared cache.
+         * A channel lives until its root goes, even past the process.
          */
         across(){
             /** Its owners out, by prefix. @type {Set<string>} */
             const mine = new Set();
+            let ended = false;
             // What the process reserves and does not commit, taken back as it ends.
             const writer = keeper.newWriter();
             return {
@@ -493,27 +523,21 @@ export async function openRunCache(opened = {}){
                         release: (prefix, held)=>(mine.delete(prefix)
                             ? releaseOut(prefix, held) : null),
                     } })),
-                /**
-                 * The channel of an owner of its own: served from now on. One
-                 * that is not its, or comes after it went, is closed unserved,
-                 * so nothing waits on it.
-                 *
-                 * @param {string} prefix @param {Uint8Array} channel
-                 */
-                served(prefix, channel){
-                    const shared = typeof SharedArrayBuffer === 'function'
-                        && channel?.buffer instanceof SharedArrayBuffer;
-                    if (!shared || !mine.delete(prefix) || !ownersOut.delete(prefix))
-                    {
-                        if (shared)
-                        {
-                            openServer(channel).close();
-                        }
-                        return;
-                    }
-                    serveOn(channel, prefix);
+                handlers: {
+                    cache: {
+                        /** @param {string} name */
+                        serve(name){
+                            if (ended)
+                            {
+                                throw new Error('run cache: process ended');
+                            }
+                            const { prefix, channel } = serve(name);
+                            return { prefix, at: channel.byteOffset, length: channel.byteLength };
+                        },
+                    },
                 },
                 end(){
+                    ended = true;
                     keeper.writerGone(writer);
                     for (const prefix of mine)
                     {
@@ -573,21 +597,10 @@ export async function openRunCache(opened = {}){
         },
 
         /**
-         * A channel one owner on a worker of this thread's (a graphics root)
-         * calls the keeper through, served on this thread's event loop: the
-         * worker asks for room without waiting and waits only to bring a cold
-         * body back. Its shared memory, which the worker opens its end over,
-         * and the prefix of the owner's names, `name/<n>/`: let go of when the
-         * owner goes, or when its end of the channel closes.
-         *
-         * @param {string} name
+         * A graphics worker's channel and the names it writes through it.
+         * Its memory is part of the keeper's budget until the channel closes.
          */
-        serve(name){
-            const channel = createChannel();
-            const prefix = numbered(name);
-            serveOn(channel, prefix);
-            return { channel, prefix };
-        },
+        serve,
 
         /**
          * What is held under names that begin with `prefix`: an owner's, by
@@ -610,6 +623,10 @@ export async function openRunCache(opened = {}){
                 .map(prefix=>[prefix, keeper.under(prefix)])) }),
 
         close(){
+            if (closing)
+            {
+                return draining;
+            }
             closing = true;
             closed = true;
             clearTimeout(later);
@@ -620,20 +637,32 @@ export async function openRunCache(opened = {}){
             {
                 releaseOut(prefix, null);
             }
+            whileWaiting(null);
+            clearInterval(sweeping);
+            const finish = ()=>{
+                unlist();
+                if (!keeper.close() && persistent)
+                {
+                    const lost = keeper.figures().lostAtClose;
+                    onLoss(`the run's cache did not save whole as it closed: `
+                        + `${lost} bodies lost, the next run makes them again`);
+                }
+                letGo();
+            };
+            if (served.size === 0)
+            {
+                return finish();
+            }
+            // Let the serving waits leave the shared words before the keeper
+            // returns their memory to the run.
+            const ends = [];
             for (const one of served)
             {
                 one.close();
+                ends.push(one.ended);
             }
-            served.clear();
-            whileWaiting(null);
-            clearInterval(sweeping);
-            unlist();
-            if (!keeper.close() && persistent)
-            {
-                onLoss(`the run's cache did not save whole as it closed: `
-                    + `${keeper.figures().lostAtClose} bodies lost, the next run makes them again`);
-            }
-            letGo();
+            draining = Promise.all(ends).then(finish);
+            return draining;
         },
     };
 }
@@ -647,12 +676,11 @@ export async function openRunCache(opened = {}){
  * loop cannot reach. `ended` once either side closed it, every request sent
  * before the close answered.
  *
- * @param {Uint8Array} memory  a channel's range (`createChannel`)
+ * @param {ReturnType<typeof openServer>} server
  * @param {Parameters<typeof keeperWords>[0]} answer
  * @returns {{ close: () => void, ended: Promise<void>, now: () => void }}
  */
-function serveChannel(memory, answer){
-    const server = openServer(memory);
+function serveChannel(server, answer){
     const canBlock = mayWait();
     const words = keeperWords(answer);
     /** Where the answer is written: room as Cellar's own serving has. */
@@ -711,6 +739,7 @@ function serveChannel(memory, answer){
         {
             server.serve(handle);
         }
+        await server.clientFinished();
     })();
     return {
         close: server.close,
@@ -821,17 +850,12 @@ function releaseOwner(keeper, prefix, held, { onTail, quiet }){
  * process's reader (`ownedSpace`: an in-thread root, the process's
  * scratches), let go of by a call it waits on, so its going is counted
  * before its process is; `serve` one in a worker of the process's (a
- * graphics root, `channelSpace`), whose channel is made here and sent to the
- * keeper's thread as a message (`post`), since the link carries no shared
- * memory. The owner may call through it at once: what it asks waits in the
- * channel until the keeper's thread serves it.
+ * graphics root, `channelSpace`). Only the channel's place crosses the link.
  *
  * @param {{ shared: import('@bottlify/cellar').SharedIndex }} joined
  * @param {import('@bottlify/cellar').Link} link
- * @param {((message: { type: 'cache-serve', prefix: string,
- *     channel: Uint8Array }) => void) | null} post  to the keeper's thread
  */
-export function remoteCache(joined, link, post){
+export function remoteCache(joined, link){
     const client = openKeeperClient(linkCarrier(link));
     /** @param {string} name */
     const prefixOf = name=>{
@@ -859,13 +883,9 @@ export function remoteCache(joined, link, post){
         },
         /** @type {import('../layers/cache/module.js').Serve} */
         serve: name=>{
-            if (post === null)
-            {
-                return null;
-            }
-            const channel = createChannel();
-            const prefix = prefixOf(name);
-            post({ type: 'cache-serve', prefix, channel });
+            const { prefix, at, length } = link.ask('cache', 'serve', [name]);
+            const buffer = bufferReaching(joined.shared.memory, at + length);
+            const channel = new Uint8Array(buffer, at, length);
             return { channel, prefix };
         },
     };

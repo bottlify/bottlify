@@ -6,8 +6,8 @@
 
 /**
  * Numbers and small helpers of a process's layout and accounts: the first
- * process's id, the engine code's span, how memory a gone process leaves is
- * reused, a cleared allocation's alignment, how many trace lines a report keeps.
+ * process's id, the engine code's span, a cleared allocation's alignment, how many
+ * trace lines a report keeps.
  */
 
 
@@ -16,38 +16,6 @@
  * kernel's, its windows' and its frames' alike, wherever it stands.
  */
 export const FIRST_PROCESS_ID = 0x1000;
-
-/**
- * The guest ranges a process taking a gone one's memory zeroes at its start
- * (`CorkHostConfig.reused`'s `written`): what it finds in place before anything
- * hands it out -- the thunk table and the first thread's stack under the image,
- * that stack where it lies at the stack pool's start -- and what the gone
- * process's heap left below this one's, which this heap never hands out again.
- * Images are written whole as they are mapped, the heap zeroes a block as it
- * hands it out (`createHeapAllocator`'s `dirtyTo`), and the stack pool a stack
- * as it is taken: zeroing all the gone process wrote made every page of it
- * resident at the start, a quarter of a gigabyte for the smallest program.
- *
- * @param {{ guestEnd: number, heapFrom?: number }} spare
- * @param {{ below: number, mainStack: [number, number] | null, heapBase: number }} here
- *     `below`: where the thunk table and the first thread's stack under the image end
- * @returns {[number, number][]}
- */
-export function reusedRanges(spare, { below, mainStack, heapBase }){
-    /** @type {[number, number][]} */
-    const ranges = [[0, below]];
-    if (mainStack)
-    {
-        ranges.push(mainStack);
-    }
-    // A gone heap's start unknown: everything it may have reached below this heap.
-    const heapFrom = spare.heapFrom ?? below;
-    if (heapFrom < heapBase)
-    {
-        ranges.push([heapFrom, Math.min(spare.guestEnd, heapBase)]);
-    }
-    return ranges.filter(([from, to])=>to > from);
-}
 
 /**
  * Where a graphics resource's memory starts: on a multiple of sixteen bytes,

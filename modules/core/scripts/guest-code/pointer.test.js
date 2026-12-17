@@ -8,7 +8,7 @@
  * The pointer type: `ptr` parameters and the variables made of them, held to
  * the same JavaScript three ways. Below 4 GiB through `equivalence`, the i386
  * and the x86-64 alike; past 4 GiB on cork's long-mode machine over a wide
- * window, where the x86-64 has to carry every pointer whole and a `u32` in
+ * space, where the x86-64 has to carry every pointer whole and a `u32` in
  * its place reads another byte; and the sources the language refuses,
  * because their 32-bit code would take half of what the handler takes.
  */
@@ -332,7 +332,7 @@ test('pointers past 4 GiB: the x86-64 carries each whole, where a u32 reads the 
         /** @type {Map<string, import('./long.mjs').LongMachine>} One a function, its translations kept. */
         const machines = new Map();
         /**
-         * Runs a function on its window, its bytes at HIGH and others at
+         * Runs a function on its space, its bytes at HIGH and others at
          * the address 4 GiB below, and answers RAX and what HIGH holds.
          *
          * @param {any} fn @param {number[]} bytes @param {bigint[]} args
@@ -342,7 +342,7 @@ test('pointers past 4 GiB: the x86-64 carries each whole, where a u32 reads the 
             let m = machines.get(fn.name);
             if (!m)
             {
-                m = longMachine({ window: 2 ** 33 });
+                m = longMachine({ space: 2 ** 33 });
                 m.write(CODE_64, fn.code);
                 m.write(HALT, [0xf4]);
                 machines.set(fn.name, m);
@@ -414,14 +414,14 @@ export function length({ u8 }, text){
 `, { file: 'narrow.js', bits: 64 });
         assert.equal(narrow.name, 'length');
         const text = [...Buffer.from('four\0')];
-        const m = longMachine({ window: 2 ** 33 });
+        const m = longMachine({ space: 2 ** 33 });
         m.write(CODE_64, narrow.code);
         m.write(HALT, [0xf4]);
         m.write(HIGH, text);
         m.write(TWIN, [...Buffer.from('sixsix\0')]);
         callLong(m, CODE_64, { args: [BigInt(HIGH)], returnTo: HALT });
         assert.equal(m.reg('rax'), 6n, 'a u32 parameter is the low half of the pointer');
-        const whole = longMachine({ window: 2 ** 33 });
+        const whole = longMachine({ space: 2 ** 33 });
         whole.write(CODE_64, long.length.code);
         whole.write(HALT, [0xf4]);
         whole.write(HIGH, text);
@@ -434,7 +434,7 @@ test('a hand-over gives the trap a pointer past 4 GiB as it came, though the bod
     async()=>{
         const { long } = await load(SAMPLE);
         const HOST = 0x0e00;
-        const m = longMachine({ window: 2 ** 33 });
+        const m = longMachine({ space: 2 ** 33 });
         const code = long.firstOr.code.slice();
         new DataView(code.buffer).setUint32(long.firstOr.host,
             (HOST - (CODE_64 + long.firstOr.host + 4)) >>> 0, true);

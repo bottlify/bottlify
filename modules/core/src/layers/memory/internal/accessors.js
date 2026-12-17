@@ -16,9 +16,9 @@
  */
 
 import { guestFault, unterminated } from './faults.js';
-import { windows1252 } from '../../../system/text.js';
+import { readGuestText } from '../../../system/text.js';
 import { wholeAddress } from '../../../system/address.js';
-import { writeMade } from '../../../system/port.js';
+import { writeByParts, writeMade } from '../../../system/port.js';
 
 /**
  * @typedef {Object} RawMemory
@@ -32,6 +32,10 @@ import { writeMade } from '../../../system/port.js';
  *     A dword stored into data, with no bytes made for it; the region
  *     checks are the caller's, as writeData's are.
  * @property {(address: number, length: number) => Uint8Array} readPhysical
+ * @property {(address: number, length: number) => Uint8Array} snapshotPhysical
+ *     Owned bytes, even when the range fits in one frame.
+ * @property {import('../../../system/port.js').FoldBytes} [foldPhysical]
+ * @property {(address: number, length: number) => Uint8Array | null} [contiguousPhysical]
  * @property {(address: number) => number} [readU32]
  *     A dword read in place, with nothing allocated. Absent in a build whose
  *     memory has no such path.
@@ -46,6 +50,7 @@ import { writeMade } from '../../../system/port.js';
  * @property {(address: number) => number} [placed]
  *     Where a guest address's byte lies in `ramView` (the frame table's place);
  *     a span lies there whole only within one 64 KiB frame.
+ * @property {import('../../../system/port.js').WriteInto} [writePhysicalInto]
  * @property {(address: number, bytes: Uint8Array) => void} writePhysical
  * @property {(address: number, length: number) => void} [markWritten]
  * @property {(address: number, length: number) => void} [wrote]  bytes already in the
@@ -74,67 +79,72 @@ const SCAN_CHUNK = 256;
 const NO_BYTES = new Uint8Array(256);
 
 /**
- * Windows-1252 from 0x80 to 0x9F, where it parts from Latin-1: the character
- * each byte stands for, 0 where the page defines none and the byte reads as
- * its own code point.
+ * A chunk begins and ends on a unit, but a frame may end on its low byte.
+ * Carry only whether that byte was zero. Nonnegative answers are byte offsets.
+ * @param {number} found @param {number} offset @param {Uint8Array} bytes
  */
-const CP1252_C1 = [
-    0x20ac, 0x0000, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021,
-    0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0x0000, 0x017d, 0x0000,
-    0x0000, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
-    0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0x0000, 0x017e, 0x0178,
-];
-const LATIN1 = windows1252;
-const C1 = /[\u0080-\u009f]/;
-const C1_ALL = /[\u0080-\u009f]/g;
-
-/** Units given to `String.fromCharCode` at once: well under any engine's argument limit. */
-const TEXT_CHUNK = 0x2000;
-
-/** Units made of bytes that are not them already, a chunk at a time. */
-const unitScratch = new Uint16Array(TEXT_CHUNK);
-
-/**
- * A string's bytes put where the decoder takes them: `TextDecoder` refuses a
- * view of shared memory, and a string of guest memory is one. Made once; a
- * longer string is copied on its own.
- */
-const ansiScratch = new Uint8Array(4096);
-
-/** Whether this host lays a 16-bit unit out low byte first, as the guest does. */
-const LITTLE_ENDIAN = new Uint8Array(Uint16Array.of(1).buffer)[0] === 1;
-
-/**
- * Bytes of the ANSI page as text. The encoding standard makes 'latin1' a
- * label of windows-1252, and Chrome decodes it so; Node 22 decodes it -- and
- * 'windows-1252' itself -- as ISO-8859-1, reading 0x80 to 0x9F as C1
- * controls, so what those come back as is mapped here and both hosts agree.
- * A view of shared memory is decoded through one buffer made once, not a
- * copy of its own: the native decoder over a copy is faster than decoding
- * the view by code units, and the copy is no allocation.
- *
- * @param {Uint8Array} bytes
- */
-export const decodeAnsiBytes = bytes=>{
-    let plain = bytes;
-    if (typeof SharedArrayBuffer === 'function' && bytes.buffer instanceof SharedArrayBuffer)
+function wideEnd(found, offset, bytes){
+    if (found >= 0)
     {
-        if (bytes.length <= ansiScratch.length)
+        return found;
+    }
+    const odd = offset & 1;
+    if (odd && found === LOW_ZERO && bytes[0] === 0)
+    {
+        return offset - 1;
+    }
+    for (let i = odd; i + 1 < bytes.length; i += 2)
+    {
+        if (bytes[i] === 0 && bytes[i + 1] === 0)
         {
-            ansiScratch.set(bytes);
-            plain = ansiScratch.subarray(0, bytes.length);
-        }
-        else
-        {
-            plain = bytes.slice();
+            return offset + i;
         }
     }
-    const text = LATIN1.decode(plain);
-    return C1.test(text)
-        ? text.replace(C1_ALL, c=>String.fromCharCode(CP1252_C1[c.charCodeAt(0) - 0x80]
-            || c.charCodeAt(0)))
-        : text;
-};
+    return ((offset + bytes.length) & 1) && bytes[bytes.length - 1] === 0 ? LOW_ZERO : -1;
+}
+const LOW_ZERO = -2;
+
+/**
+ * @typedef {{ index: number, byte: number }} Match
+ * @param {Uint8Array | Match} wanted @param {number} offset @param {Uint8Array} bytes
+ * @returns {Uint8Array | Match}
+ */
+function findByte(wanted, offset, bytes){
+    if (!(wanted instanceof Uint8Array))
+    {
+        return wanted;
+    }
+    if (wanted === NO_BYTES)
+    {
+        const at = bytes.indexOf(0);
+        return at < 0 ? wanted : { index: offset + at, byte: 0 };
+    }
+    for (let i = 0; i < bytes.length; i++)
+    {
+        const byte = bytes[i];
+        if (byte === 0 || wanted[byte] !== 0)
+        {
+            return { index: offset + i, byte };
+        }
+    }
+    return wanted;
+}
+
+/** @param {number} found @param {number} offset @param {Uint8Array} bytes */
+function narrowEnd(found, offset, bytes){
+    const at = found < 0 ? bytes.indexOf(0) : -1;
+    return at < 0 ? found : offset + at;
+}
+
+// The fast reader declines a word that crosses a physical frame.
+/** @param {number} value @param {number} offset @param {Uint8Array} bytes */
+function integerPart(value, offset, bytes){
+    for (let i = 0; i < bytes.length; i++)
+    {
+        value |= bytes[i] << ((offset + i) * 8);
+    }
+    return value >>> 0;
+}
 
 /**
  * @param {Object} options
@@ -204,13 +214,8 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
         // The region the last read fell in, as for a dword below: a handler
         // that reads a structure reads it out of the region its pointer is in.
         readableSpan(address, length);
-        // A copy, not a window. The engine hands back a subarray of its own
-        // memory, and a caller that holds one has a value that changes under it
-        // -- read two ranges, write one, and the other has silently moved. The
-        // shape of that bug is a wrong result with nothing to point at. A hot
-        // path that genuinely wants the window can ask for one explicitly, once
-        // there is a measurement saying the copy costs something.
-        return raw.readPhysical(address, length).slice();
+        // A host joining separate frames already owns the result.
+        return raw.snapshotPhysical(address, length);
     };
 
     /**
@@ -227,6 +232,18 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
         return raw.readPhysical(address, length);
     };
 
+    /** @type {import('../../../system/port.js').FoldBytes} */
+    const foldBytes = (address, length, take, seed)=>{
+        address = wholeAddress(address);
+        readableSpan(address, length);
+        if (!length)
+        {
+            return seed;
+        }
+        return raw.foldPhysical ? raw.foldPhysical(address, length, take, seed)
+            : take(seed, 0, raw.readPhysical(address, length));
+    };
+
     /**
      * The terminator's place in a UTF-16 string, in code units: its length,
      * for a caller that does not want the text.
@@ -236,21 +253,19 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
      * @returns {number}
      */
     const scanWideString = (address, limit = 8192)=>{
-        // The span and the chunk are both even, so a code unit never straddles
-        // two chunks and the scan can read a chunk at a time like the byte one.
-        const span = scannable(address, limit) & ~1;
+        // The byte limit can be twice INT_MAX. Keep it positive even
+        // where no region bounds the scan and the first read must fault.
+        const whole = Math.floor(limit / 2) * 2;
+        const span = Math.floor(scannable(address, whole) / 2) * 2;
         for (let at = 0; at < span; at += SCAN_CHUNK)
         {
-            const bytes = view(address + at, Math.min(SCAN_CHUNK, span - at));
-            for (let i = 0; i + 1 < bytes.length; i += 2)
+            const end = foldBytes(address + at, Math.min(SCAN_CHUNK, span - at), wideEnd, -1);
+            if (end >= 0)
             {
-                if (bytes[i] === 0 && bytes[i + 1] === 0)
-                {
-                    return (at + i) >>> 1;
-                }
+                return (at + end) / 2;
             }
         }
-        throw unended('wide NUL', address, limit & ~1, span, 2);
+        throw unended('wide NUL', address, whole, span, 2);
     };
 
     /**
@@ -305,6 +320,28 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
             return;
         }
         raw.writePhysical(address, bytes);
+    };
+
+    /** @type {import('../../../system/port.js').WriteInto} */
+    const writeInto = (address, length, make, preserve)=>{
+        address = wholeAddress(address);
+        if (preserve)
+        {
+            readableSpan(address, length);
+        }
+        regions.assert(address, length, 'write');
+        if (!length)
+        {
+            return;
+        }
+        if (!raw.writePhysicalInto)
+        {
+            writeByParts(foldBytes, write, address, length, make, preserve);
+            return;
+        }
+        holds?.writing(address, length);
+        charge?.(length);
+        raw.writePhysicalInto(address, length, make, preserve);
     };
 
     /**
@@ -386,14 +423,7 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
             readableSpan(address, 4);
             return raw.readU32(address);
         }
-        // In place: a byte or a word read is never a copy of its own.
-        const bytes = view(address, length);
-        let value = 0;
-        for (let i = length - 1; i >= 0; i--)
-        {
-            value = value * 0x100 + bytes[i];
-        }
-        return value >>> 0;
+        return foldBytes(address, length, integerPart, 0);
     };
 
     /**
@@ -529,19 +559,22 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
     };
 
     /**
-     * Copies `length` bytes from `from` to `to` inside the guest's memory as memmove
-     * does, nothing made on the host: each piece read in place, within one 64 KiB
-     * frame so it is one run of the RAM, and written through the write path (its
-     * charge, its watch, the translator told). Overlapping ranges go from the far end.
-     * A copy onto itself is copied too: Windows' memmove reads and writes it, and
-     * faults where it is not there or not writable.
+     * Guest memmove reads a frame at a time and uses the normal write path
+     * for accounting, watches and translation. Overlaps copy in the safe
+     * direction. Even a self-copy must check read and write access.
      *
      * @param {number} to @param {number} from @param {number} length
+     * @param {boolean} [checked] Validate both spans before the first write.
      */
-    const copy = (to, from, length)=>{
+    const copy = (to, from, length, checked = false)=>{
         if (length <= 0)
         {
             return;
+        }
+        if (checked)
+        {
+            readableSpan(from, length);
+            regions.assert(wholeAddress(to), length, 'write');
         }
         // Piece by piece as it goes, no list of them first: a length the guest made up
         // faults at its first piece not there, as memmove does.
@@ -550,8 +583,26 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
             // A destination past the source within it would be overwritten before it is read.
             for (let end = length; end > 0;)
             {
-                const start = Math.max(0, end - 1 - (from + end - 1) % 0x10000);
-                write(to + start, view(from + start, end - start));
+                const last = end - 1;
+                const start = Math.max(0, last - (from + last) % 0x10000);
+                // The raw writer splits at destination frames in ascending order.
+                // With a live source the lower write can destroy the upper input.
+                // Keep the original piece's fault boundary, then write high first.
+                const split = last - (to + last) % 0x10000;
+                if (split > start)
+                {
+                    if (!checked)
+                    {
+                        readableSpan(from + start, end - start);
+                        regions.assert(wholeAddress(to + start), end - start, 'write');
+                    }
+                    write(to + split, view(from + split, end - split));
+                    write(to + start, view(from + start, split - start));
+                }
+                else
+                {
+                    write(to + start, view(from + start, end - start));
+                }
                 end = start;
             }
             return;
@@ -566,9 +617,19 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
 
     return {
         readBytes: read,
+        foldBytes,
+        /** @param {number} address @param {number} length */
+        contiguous(address, length){
+            address = wholeAddress(address);
+            readableSpan(address, length);
+            return raw.contiguousPhysical?.(address, length) ?? null;
+        },
         writeBytes: write,
+        writeInto,
         fillBytes: fill,
         copyBytes: copy,
+        /** @param {number} address @param {number} length @param {'read' | 'write'} mode */
+        assert: (address, length, mode)=>regions.assert(wholeAddress(address), length, mode),
 
         /**
          * Bytes another thread wrote into the guest's memory in place -- a
@@ -651,7 +712,8 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
             let length = -1;
             for (let at = 0; at < span; at += SCAN_CHUNK)
             {
-                const end = view(address + at, Math.min(SCAN_CHUNK, span - at)).indexOf(0);
+                const size = Math.min(SCAN_CHUNK, span - at);
+                const end = foldBytes(address + at, size, narrowEnd, -1);
                 if (end !== -1)
                 {
                     length = at + end;
@@ -663,7 +725,7 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
                 throw unended('NUL', address, limit, span, 1);
             }
             // Decoded where it lies: nothing runs between the scan and the decode.
-            return decodeAnsiBytes(view(address, length));
+            return readGuestText(foldBytes, address, length, false);
         },
 
         /**
@@ -687,14 +749,12 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
             const span = scannable(address, limit);
             for (let at = 0; at < span; at += SCAN_CHUNK)
             {
-                const bytes = view(address + at, Math.min(SCAN_CHUNK, span - at));
-                for (let i = 0; i < bytes.length; i++)
+                const size = Math.min(SCAN_CHUNK, span - at);
+                const found = foldBytes(address + at, size, findByte, wanted);
+                if (!(found instanceof Uint8Array))
                 {
-                    const byte = bytes[i];
-                    if (byte === 0 || wanted[byte] !== 0)
-                    {
-                        return { index: at + i, byte };
-                    }
+                    found.index += at;
+                    return found;
                 }
             }
             throw unended('NUL', address, limit, span, 1);
@@ -710,42 +770,9 @@ export function createAccessors({ raw, regions, charge = null, reader = null, ho
          */
         readWideString(address, limit = 8192){
             const units = scanWideString(address, limit);
-            return unitsText(view(address, units * 2));
+            return readGuestText(foldBytes, address, units * 2, true);
         },
 
         scanWideString,
     };
-}
-
-/**
- * UTF-16 units as a string, unit for unit. A Windows string is a sequence of
- * units, not of characters: half a surrogate pair is a legal unit in a file
- * name or a message, and a decoder would replace it with U+FFFD.
- *
- * @param {Uint8Array} bytes  little-endian, an even count
- * @returns {string}
- */
-function unitsText(bytes){
-    const count = bytes.length >> 1;
-    // The units themselves where they lie on a unit's boundary and the host
-    // reads them as the guest wrote them; made a chunk at a time otherwise.
-    const units = LITTLE_ENDIAN && (bytes.byteOffset & 1) === 0
-        ? new Uint16Array(bytes.buffer, bytes.byteOffset, count) : null;
-    let text = '';
-    for (let at = 0; at < count; at += TEXT_CHUNK)
-    {
-        const end = Math.min(count, at + TEXT_CHUNK);
-        if (units)
-        {
-            text += String.fromCharCode.apply(null, /** @type {any} */ (units.subarray(at, end)));
-            continue;
-        }
-        for (let i = at; i < end; i++)
-        {
-            unitScratch[i - at] = bytes[i * 2] | bytes[i * 2 + 1] << 8;
-        }
-        text += String.fromCharCode.apply(null,
-            /** @type {any} */ (unitScratch.subarray(0, end - at)));
-    }
-    return text;
 }

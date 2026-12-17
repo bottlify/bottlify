@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import { roomy } from '../cache/testing.fixture.js';
 import { cpuModule } from './module.js';
 import { testLog } from '../log/testing.fixture.js';
-import { openTable } from '@bottlify/cellar';
+import { createMemory, openTable } from '@bottlify/cellar';
 import { testAccount } from './testing.fixture.js';
 
 const GUEST_CODE = 0x8000;
@@ -200,4 +200,52 @@ test('a thread\'s saved context lies in the run\'s memory, its record reused at 
         assert.equal(api.captureContext(context), context);
         assert.equal(context.block, before, 'the same record');
         await cpuModule.dispose();
+    });
+
+test('the CPU write watch distinguishes guest pages across 4 GiB and untested stacks',
+    async t=>{
+        const memorySize = 64 << 20;
+        const run = await createMemory({ memory: { hot: memorySize } });
+        const log = await testLog();
+        const base = 2 ** 32;
+        const api = await cpuModule.create({ engineUrl: CORK, memoryBudget: testAccount(),
+            run, bits: 64, space: base * 2, codeBase: base, memorySize,
+            cork: { hashSlots: 1 << 16, looseStacks: true } }, /** @type {any} */ ({
+            requireApi: (/** @type {string} */ name)=>(name === 'cache' ? roomy.api : log),
+            provide: ()=>{},
+        }));
+        t.after(async()=>{
+            await cpuModule.dispose();
+            run.close();
+        });
+        const at = 0x200000;
+        api.noteStack(base + at + 4096, 4096);
+        await api.boot();
+        assert.equal(api.back(at, at + 65536), true);
+        assert.equal(api.back(base + at, base + at + 65536), true);
+        const low = api.watchWrites(at, 4);
+        const high = api.watchWrites(base + at, 4);
+        assert.ok(low && high);
+        api.markWritten(base + at, 4);
+        assert.deepEqual(low.take(at, 4), []);
+        assert.deepEqual(high.take(base + at, 4), [(base + at) / 4096]);
+        api.markWritten(at, 4);
+        assert.deepEqual(high.take(base + at, 4), []);
+        assert.deepEqual(low.take(at, 4), [at / 4096]);
+        assert.equal(api.storesTested(at + 4096, 4), true);
+        assert.equal(api.storesTested(base + at + 4096, 4), true, 'rsp past 4 GiB is checked');
+        api.noteStack(at, 4096);
+        assert.equal(api.storesTested(at, 4), false);
+        assert.deepEqual(low.take(at, 4), [at / 4096]);
+        assert.deepEqual(low.take(at, 4), [at / 4096]);
+        assert.deepEqual(high.take(base + at, 4), []);
+        // One watch covers the final low page and the first high page.
+        const both = api.watchWrites(base - 2, 4);
+        assert.ok(both);
+        api.markWritten(base - 2, 4);
+        assert.deepEqual(both.take(base - 2, 4), [0xfffff, 0x100000]);
+        assert.deepEqual(both.take(base - 2, 4), []);
+        api.markWritten(-2, 2);
+        assert.deepEqual(both.take(-2, 2), [0xfffff], 'a signed dword still names the low block');
+        assert.deepEqual(both.take(base, 2), []);
     });

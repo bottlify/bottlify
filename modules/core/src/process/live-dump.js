@@ -17,48 +17,59 @@
  * `dumped()` is the last of them as the worker sent it -- from the device
  * that drew it, which a diagnostics table read a report later need not be.
  *
- * @param {any} worker  the graphics worker, when the run has one
- * @param {{ pause: () => void, resume: () => void, paused: () => boolean }} [control]
- *     the run's pause, which `pick` holds while it takes a frame apart and
- *     `freeze` while it shows one
+ * @param {import('../layers/graphics/remote/connect.js').WorkerLink | null} [worker]
+ * @param {{ pause: () => void, resume: () => void, paused: () => boolean,
+ *     pauseForPick?: () => Promise<void> }} [control]
  */
 export function liveDumpOf(worker, control){
     /** @type {{ lines: string[], frame: number } | null} */
     let last = null;
-    let listening = false;
-    /** Whether `freeze` paused the run, and so is the one to resume it. */
-    let frozePaused = false;
-    /** The textures read off the GPU on asking (`snapshot`), by the id a dump gives. @type {Map<string, any>} */
+    let frozen = false;
+    let ownsPause = false;
+    let picking = 0;
+    /** @type {Promise<void> | null} */
+    let paused = null;
+    /** @type {Promise<void> | null} */
+    let previous = null;
+    // Freeze and pixel queries share one pause. Neither ends a caller's pause.
+    const release = ()=>{
+        if (!frozen && picking === 0 && ownsPause)
+        {
+            ownsPause = false;
+            paused = null;
+            control?.resume();
+        }
+    };
+    /** @type {Map<string, any>} */
     const shots = new Map();
     const listen = ()=>{
-        if (listening || !worker)
+        if (!worker || worker.handlers.debug === events)
         {
             return;
         }
-        listening = true;
-        worker.addEventListener('message', (/** @type {{ data: any }} */ event)=>{
-            if (event.data?.type === 'dumped')
-            {
-                last = { lines: event.data.lines, frame: event.data.frame };
-            }
-            if (event.data?.type === 'frozen')
-            {
-                // The frame a pause holds, as a dump: what `snapshot` then reads from.
-                last = { lines: event.data.lines, frame: -1 };
-            }
-            if (event.data?.type === 'snapped')
-            {
-                const { id, width, height, format, data, info } = event.data;
-                shots.set(id, { width, height, format, data, info: info ?? null });
-            }
-        });
+        worker.handlers.debug = events;
     };
-    /**
-     * A question or a switch for the graphics worker, one message.
-     *
-     * @param {Record<string, unknown>} fields
-     */
-    const debug = fields=>worker.postMessage({ type: 'debug', ...fields });
+    const events = {
+        /** @param {string[]} lines @param {number} frame */
+        dumped(lines, frame){
+            last = { lines, frame };
+        },
+        /** @param {string} id @param {any} shot */
+        snapped(id, shot){
+            shots.set(id, { width: shot.width, height: shot.height, format: shot.format,
+                data: shot.data, info: shot.info ?? null });
+        },
+    };
+    /** @param {Record<string, unknown>} fields */
+    const debug = fields=>worker?.link.tell('graphics', 'debug', [fields]);
+    /** @param {Record<string, unknown>} fields @returns {Promise<any>} */
+    const request = async fields=>{
+        if (!worker)
+        {
+            throw new Error('this run draws without a graphics worker');
+        }
+        return worker.link.call('graphics', 'debug', [fields]);
+    };
     /** @param {number} [frames] */
     const dumpFrames = (frames = 1)=>{
         if (!worker)
@@ -98,19 +109,7 @@ export function liveDumpOf(worker, control){
                 return Promise.reject(
                     new Error('captured: this run draws without a graphics worker'));
             }
-            return new Promise(resolve=>{
-                /** @param {{ data: any }} event */
-                const take = event=>{
-                    if (event.data?.type === 'captured')
-                    {
-                        worker.removeEventListener('message', take);
-                        resolve({ bytes: event.data.bytes ?? null,
-                            counts: event.data.counts ?? null });
-                    }
-                };
-                worker.addEventListener('message', take);
-                debug({ captured: true });
-            });
+            return request({ captured: true });
         },
         /**
          * The figures of every OpenGL renderer the graphics worker plays, its frames
@@ -120,23 +119,8 @@ export function liveDumpOf(worker, control){
          * @returns {Promise<{ devices: any[], compressed: string | null,
          *     compressedList: string[], pixelList: string[], images: string[] }>}
          */
-        devices: ()=>(worker ? new Promise(resolve=>{
-            /** @param {{ data: any }} event */
-            const take = event=>{
-                if (event.data?.type === 'devices')
-                {
-                    worker.removeEventListener('message', take);
-                    resolve({ devices: event.data.devices ?? [],
-                        compressed: event.data.compressed ?? null,
-                        compressedList: event.data.compressedList ?? [],
-                        pixelList: event.data.pixelList ?? [],
-                        images: event.data.images ?? [] });
-                }
-            };
-            worker.addEventListener('message', take);
-            debug({ devices: true });
-        }) : Promise.resolve({ devices: [], compressed: null, compressedList: [], pixelList: [],
-            images: [] })),
+        devices: ()=>(worker ? request({ devices: true }) : Promise.resolve({ devices: [],
+            compressed: null, compressedList: [], pixelList: [], images: [] })),
         /**
          * A texture as the GPU holds it at the end of the next frame -- `t4414`
          * as a frame dump names it, its top level, in its GPU format -- for
@@ -312,17 +296,20 @@ export function liveDumpOf(worker, control){
                 throw new Error('freeze: this run draws without a graphics worker');
             }
             listen();
-            if (on && !frozePaused && control && !control.paused())
+            if (on && control && !control.paused())
             {
                 control.pause();
-                frozePaused = true;
+                ownsPause = true;
             }
-            else if (!on && frozePaused)
+            try
             {
-                control?.resume();
-                frozePaused = false;
+                debug({ freeze: on });
+                frozen = on;
             }
-            debug({ freeze: on });
+            finally
+            {
+                release();
+            }
             return on;
         },
         /**
@@ -334,22 +321,8 @@ export function liveDumpOf(worker, control){
          * @returns {Promise<{ tokens: number[], translations: { tag: string, wgsl: string,
          *     error: string | null }[] } | null>}
          */
-        shader: id=>new Promise((resolve, reject)=>{
-            if (!worker)
-            {
-                reject(new Error('shader: this run draws without a graphics worker'));
-                return;
-            }
-            const hear = (/** @type {{ data: any }} */ event)=>{
-                if (event.data?.type === 'shaderText' && event.data.id === id)
-                {
-                    worker.removeEventListener('message', hear);
-                    resolve(event.data.result);
-                }
-            };
-            worker.addEventListener('message', hear);
-            debug({ shader: id });
-        }),
+        shader: id=>(worker ? request({ shader: id })
+            : Promise.reject(new Error('shader: this run draws without a graphics worker'))),
         /**
          * Which draw painted a pixel of the picture: the program is paused and
          * the graphics worker plays its last frame again cut after fewer and
@@ -368,41 +341,39 @@ export function liveDumpOf(worker, control){
             {
                 throw new Error('pick: this run draws without a graphics worker');
             }
-            const wasPaused = control?.paused() ?? true;
-            if (!wasPaused)
+            if (picking === 0 && control && !control.paused())
             {
-                control?.pause();
-                // The frames on their way when it paused land first.
-                await new Promise(done=>setTimeout(done, 400));
+                ownsPause = true;
+                if (control.pauseForPick)
+                {
+                    paused = control.pauseForPick();
+                }
+                else
+                {
+                    control.pause();
+                }
             }
+            // The renderer replays the same frame at several cut points.
+            // Two searches must not change its cut while the other reads it.
+            picking++;
+            const prior = previous;
+            const result = (async()=>{
+                await prior;
+                await paused;
+                return request({ pick: { x, y, tolerance: options.tolerance,
+                    depth: options.depth } });
+            })();
+            previous = result.then(()=>{}, ()=>{});
             try
             {
-                return await new Promise((resolve, reject)=>{
-                    const hear = (/** @type {{ data: any }} */ event)=>{
-                        if (event.data?.type !== 'picked')
-                        {
-                            return;
-                        }
-                        worker.removeEventListener('message', hear);
-                        if (event.data.error)
-                        {
-                            reject(new Error(event.data.error));
-                        }
-                        else
-                        {
-                            resolve(event.data.result);
-                        }
-                    };
-                    worker.addEventListener('message', hear);
-                    debug({
-                        pick: { x, y, tolerance: options.tolerance, depth: options.depth } });
-                });
+                return await result;
             }
             finally
             {
-                if (!wasPaused)
+                if (--picking === 0)
                 {
-                    control?.resume();
+                    previous = null;
+                    release();
                 }
             }
         },

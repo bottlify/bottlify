@@ -6,7 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fitFrame, isShown, placementOf, stretchFrame } from './letterbox.js';
+import { filmSurface, fitFrame, isShown, placementOf, stretchFrame } from './letterbox.js';
 
 /** @param {number} width @param {number} height @param {number[]} colour */
 function picture(width, height, colour){
@@ -147,3 +147,67 @@ test('a window cut short shows the part of the film that falls inside, at the wi
         });
         assert.deepEqual([0, 1, 2, 3, 4].map(x=>pixel(out, 8, x, 0)[0]), [3, 3, 4, 4, 0]);
     });
+
+test('fitted and placed films fill arbitrary guest pieces even across a split pixel', ()=>{
+    const frame = { width: 7, height: 5, bgra: Uint8Array.from({ length: 140 }, (_, i)=>i) };
+    const placement = { target: { left: -3, top: -1, right: 12, bottom: 10 },
+        visible: { left: 0, top: 0, right: 12, bottom: 9 } };
+    for (const positioned of [false, true])
+    {
+        /** @param {Uint8Array} out @param {number} offset */
+        const write = (out, offset)=>positioned
+            ? stretchFrame(frame, out, 14, 9, placement, offset)
+            : fitFrame(frame, out, 14, 9, offset);
+        const expected = new Uint8Array(14 * 9 * 4);
+        write(expected, 0);
+        for (const step of [1, 3, 5, 16, 55, 75])
+        {
+            const bytes = new Uint8Array(expected.length).fill(0xcc);
+            for (let i = 0; i < bytes.length; i += step)
+            {
+                write(bytes.subarray(i, i + step), i);
+            }
+            assert.deepEqual(bytes, expected);
+        }
+    }
+});
+
+test('a film replaces its guest surface only after presentation succeeds', ()=>{
+    const ram = new Uint8Array(4096);
+    /** @type {number[]} */
+    const freed = [];
+    let next = 512;
+    let fault = false;
+    const frame = { ...picture(1, 1, [1, 2, 3, 4]), hwnd: 17 };
+    const draw = filmSurface({ allocate: ()=>next, free: at=>freed.push(at) }, {
+        writeInto(at, length, make){
+            make(ram.subarray(at, at + 3), 0);
+            make(ram.subarray(at + 3, at + length), 3);
+        },
+    });
+    let front = 0;
+    const screen = { present(/** @type {{ buffer: number }} */ { buffer }){
+        if (fault)
+        {
+            throw new Error('present failed');
+        }
+        assert.ok(!freed.includes(front));
+        front = buffer;
+    } };
+    assert.equal(draw(screen.present, frame, 2, 2, null), true);
+    assert.deepEqual([...ram.subarray(512, 516)], [1, 2, 3, 255]);
+    next = 0;
+    assert.equal(draw(screen.present, frame, 3, 3, null), false);
+    assert.equal(draw(screen.present, frame, 2, 2, null), true);
+    assert.equal(front, 512);
+    next = 1024;
+    fault = true;
+    assert.throws(()=>draw(screen.present, frame, 3, 3, null), /present failed/);
+    assert.deepEqual(freed, [1024]);
+    fault = false;
+    next = 1536;
+    assert.equal(draw(screen.present, frame, 3, 3, null), true);
+    assert.equal(front, 1536);
+    assert.deepEqual(freed, [1024, 512]);
+    assert.equal(draw(screen.present, frame, -5, -5, null), false);
+});

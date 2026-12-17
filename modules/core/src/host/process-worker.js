@@ -46,6 +46,6 @@ export async function openProcessWorker(url = new URL('./process.worker.js', imp
             worker.on('error', error=>handler(error?.message ?? String(error)));
             worker.on('exit', code=>handler(`the worker exited (${code})`));
         },
-        terminate: ()=>void worker.terminate(),
+        terminate: ()=>worker.terminate(),
     };
 }

@@ -161,8 +161,31 @@ export function folded(units, hash = FOLDED_OFFSET){
  */
 export function contentName(content){
     const a = typeof content === 'string' ? fnv1aString(content) : fnv1a(content);
-    return `${a.toString(16).padStart(8, '0')}${folded(content).toString(16).padStart(8, '0')}`
-        + `-${content.length.toString(36)}`;
+    return nameOf(a, folded(content), content.length);
+}
+
+/** @param {number} a @param {number} b @param {number} length */
+function nameOf(a, b, length){
+    return `${a.toString(16).padStart(8, '0')}${b.toString(16).padStart(8, '0')}`
+        + `-${length.toString(36)}`;
+}
+
+/**
+ * @param {{ a: number, b: number }} state @param {number} _offset @param {Uint8Array} part
+ */
+function namePart(state, _offset, part){
+    state.a = fnv1a(part, state.a);
+    state.b = folded(part, state.b);
+    return state;
+}
+
+/**
+ * The same cache name across guest pages, carrying both lanes in one traversal.
+ * @param {import('./port.js').FoldBytes} fold @param {number} address @param {number} length
+ */
+export function guestContentName(fold, address, length){
+    const { a, b } = fold(address, length, namePart, { a: FNV_OFFSET, b: FOLDED_OFFSET });
+    return nameOf(a, b, length);
 }
 
 /** @type {Uint32Array | null} */

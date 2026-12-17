@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { createMemory, openTable } from '@bottlify/cellar';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { FIRST_HANDLE, createHandleTable } from './handles.js';
@@ -148,4 +149,244 @@ test('a handle\'s flags are its own: set on it, read back, gone with it', ()=>{
     table.close(reused);
     assert.equal(table.adopt(reused, 'event', {}, null, 1), true);
     assert.equal(table.flags(reused), 1, 'an adopted handle takes the flags it is given');
+});
+
+test('closing a high inherited number keeps it out of the fresh range and preserves FIFO', ()=>{
+    const table = createHandleTable({ limit: 0x50 });
+    assert.ok(table.adopt(0x48, 'event', 'inherited'));
+    table.close(0x48);
+    const first = table.open('event', 'a');
+    table.close(first);
+    assert.deepEqual(['b', 'c', 'd'].map(name=>table.open('event', name)), [0x44, 0x4c, 0x50]);
+    assert.equal(table.open('event', 'again'), 0x48);
+    assert.equal(table.open('event', 'last'), first);
+    assert.throws(()=>table.open('event', 'duplicate'), /exhausted/);
+    assert.equal(table.resolve(0x48), 'again');
+    assert.equal(table.diagnostics().pendingReuse, 0);
+});
+
+test('a long sequence of closed numbers takes one interval, split only when adopted', ()=>{
+    const count = 10000;
+    const table = createHandleTable({ limit: FIRST_HANDLE + 4 * (count - 1) });
+    for (let i = 0; i < count; i++)
+    {
+        const handle = table.open('event', i);
+        assert.equal(handle, FIRST_HANDLE + i * 4);
+        table.close(handle);
+    }
+    assert.equal(table.diagnostics().pendingReuse, count);
+    assert.equal(table.diagnostics().reuseRanges, 1);
+    const chosen = FIRST_HANDLE + 4 * (count / 2);
+    assert.ok(table.adopt(chosen, 'event', 'held'));
+    assert.equal(table.diagnostics().reuseRanges, 2);
+    for (let i = 0; i < count; i++)
+    {
+        const expected = FIRST_HANDLE + i * 4;
+        if (expected !== chosen)
+        {
+            assert.equal(table.open('event', i), expected);
+        }
+    }
+    assert.equal(table.resolve(chosen), 'held');
+    assert.equal(table.diagnostics().pendingReuse, 0);
+    assert.equal(table.diagnostics().reuseRanges, 0);
+});
+
+test('fragmented closes follow FIFO through growth, wrap, adoption and disposal', async t=>{
+    const run = await createMemory({ memory: { hot: 8 << 20 } });
+    t.after(()=>run.close());
+    const held = new Set();
+    let refuse = false;
+    const owner = /** @type {any} */ ({
+        memory: run.memory,
+        /** @param {number} size */
+        place(size){
+            if (refuse)
+            {
+                throw new RangeError('no room');
+            }
+            const at = run.place(size);
+            assert.ok(!held.has(at));
+            held.add(at);
+            return at;
+        },
+        /** @param {number} at */
+        give(at){
+            assert.ok(held.delete(at));
+            run.give(at);
+        },
+    });
+    const table = createHandleTable({ run: owner, limit: FIRST_HANDLE + 4 * 99 });
+    const handles = Array.from({ length: 100 }, (_, i)=>table.open('event', i));
+    assert.equal(held.size, 1, 'one page of live slots');
+    const buffer = /** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (run.memory.buffer));
+    const slots = openTable({ buffer, at: [...held][0], rows: 128,
+        slots: true, local: true, columns: ['access', 'flags'] });
+    assert.equal(slots.used(), 100);
+    table.close(handles[0]);
+    assert.equal(slots.used(), 99);
+    assert.equal(held.size, 1, 'no page for one closed range');
+    refuse = true;
+    assert.throws(()=>table.close(handles[2]), /no room/);
+    assert.equal(table.resolve(handles[2]), 2);
+    assert.equal(slots.used(), 99);
+    refuse = false;
+    const pending = [handles[0]];
+    for (let i = 2; i < handles.length; i += 2)
+    {
+        table.close(handles[i]);
+        pending.push(handles[i]);
+    }
+    assert.equal(held.size, 2);
+    for (let i = 0; i < 30; i++)
+    {
+        const handle = table.open('event', i);
+        assert.equal(handle, pending.shift());
+        table.close(handle);
+        pending.push(handle);
+    }
+    for (const index of [39, 10, 0])
+    {
+        assert.ok(table.adopt(pending.splice(index, 1)[0], 'event', 'kept'));
+    }
+    for (const expected of pending)
+    {
+        assert.equal(table.open('event', 'reused'), expected);
+    }
+    assert.equal(held.size, 1);
+    for (const handle of handles.slice().reverse())
+    {
+        table.close(handle);
+    }
+    assert.equal(table.diagnostics().reuseRanges, 1);
+    assert.equal(held.size, 1);
+    assert.equal(slots.used(), 0);
+    refuse = true;
+    assert.throws(()=>table.adopt(handles[50], 'event', 'middle'), /no room/);
+    assert.equal(slots.used(), 0, 'a refused split leaves no lease');
+    refuse = false;
+    assert.ok(table.adopt(handles[50], 'event', 'middle'));
+    assert.equal(held.size, 2);
+    assert.equal(table.open('event', 'new'), handles[99]);
+    table.dispose();
+    table.dispose();
+    assert.equal(held.size, 0);
+});
+
+test('open, close and adopt agree with a FIFO of distinct numbers after many wraps', async t=>{
+    const run = await createMemory({ memory: { hot: 8 << 20 } });
+    t.after(()=>run.close());
+    let seed = 0x13572468;
+    /** @param {number} n */
+    const pick = n=>{
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        return Math.floor(seed * n / 2 ** 32);
+    };
+    const pool = Array.from({ length: 70 }, (_, i)=>FIRST_HANDLE + 4 * i);
+    const table = createHandleTable({ run, limit: pool[pool.length - 1] });
+    const fresh = new Set(pool);
+    /** @type {number[]} */
+    const idle = [];
+    /** @type {number[]} */
+    const live = [];
+    for (let i = 0; i < 5000; i++)
+    {
+        const action = pick(10);
+        if (live.length && action < 5)
+        {
+            const [number] = live.splice(pick(live.length), 1);
+            table.close(number);
+            idle.push(number);
+        }
+        else if (action < 8)
+        {
+            const number = pool[pick(pool.length)];
+            assert.equal(table.adopt(number, 'event', i), !live.includes(number));
+            if (!live.includes(number))
+            {
+                if (!fresh.delete(number))
+                {
+                    idle.splice(idle.indexOf(number), 1);
+                }
+                live.push(number);
+            }
+        }
+        else if (fresh.size || idle.length)
+        {
+            const expected = fresh.values().next().value ?? idle.shift();
+            const actual = table.open('event', i);
+            assert.equal(actual, expected);
+            fresh.delete(actual);
+            live.push(actual);
+        }
+        else
+        {
+            assert.throws(()=>table.open('event', i), /exhausted/);
+        }
+        assert.equal(table.diagnostics().pendingReuse, idle.length);
+    }
+    table.dispose();
+});
+
+test('process teardown closes protected handles without reserving reuse space', async t=>{
+    const run = await createMemory({ memory: { hot: 8 << 20 } });
+    t.after(()=>run.close());
+    const table = createHandleTable({ run });
+    const handles = Array.from({ length: 5 }, (_, i)=>table.open('event', i, null, 2));
+    t.mock.method(run, 'place', ()=>assert.fail('an exiting process asked for room'));
+    for (const index of [1, 3, 0, 4, 2])
+    {
+        assert.equal(table.close(handles[index], true), index);
+    }
+    assert.equal(table.diagnostics().pendingReuse, 0);
+    assert.equal(table.diagnostics().open, 0);
+});
+
+test('live rights and flags are in the leased row, even for sparse inherited handles', async t=>{
+    const run = await createMemory({ memory: { hot: 8 << 20 } });
+    t.after(()=>run.close());
+    const places = t.mock.method(run, 'place');
+    const table = createHandleTable({ run });
+    const number = 0x40000000;
+    assert.ok(table.adopt(number, 'event', 'inherited', 0xffffffff, 1));
+    const buffer = /** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (run.memory.buffer));
+    const slots = openTable({ buffer, at: places.mock.calls[0].result,
+        local: true, slots: true, columns: ['access', 'flags'], rows: 128 });
+    const [lease] = slots.owned(number);
+    const row = slots.slot(lease);
+    assert.equal(slots.get(row, 2), 0xffffffff);
+    assert.equal(slots.get(row, 3), 1);
+    slots.set(row, 3, 2);
+    assert.throws(()=>table.close(number), /protected/);
+    assert.equal(table.setFlags(number, 2, 0), true);
+    assert.ok(table.replace(number, -1, 1));
+    assert.equal(slots.get(row, 2), -1);
+    assert.equal(table.access(number), -1);
+    table.close(number);
+    assert.equal(slots.slot(lease), -1);
+    assert.ok(table.adopt(number, 'file', 'again'));
+    assert.equal(table.access(number), null);
+    assert.equal(table.flags(number), 0);
+    assert.equal(table.typeOf(number), 'file');
+    table.dispose();
+});
+
+test('refusing another slot page consumes neither a fresh nor a reused number', async t=>{
+    const run = await createMemory({ memory: { hot: 8 << 20 } });
+    t.after(()=>run.close());
+    const table = createHandleTable({ run, limit: FIRST_HANDLE + 128 * 4 });
+    for (let i = 0; i < 128; i++)
+    {
+        table.open('thread', i);
+    }
+    const fail = t.mock.method(run, 'place', ()=>{ throw new RangeError('no room'); });
+    assert.throws(()=>table.open('event', 'fresh'), /no room/);
+    fail.mock.restore();
+    const last = table.open('event', 'last');
+    assert.equal(last, FIRST_HANDLE + 128 * 4);
+    table.close(last);
+    t.mock.method(run, 'place', ()=>{ throw new RangeError('no room'); });
+    assert.throws(()=>table.open('event', 'reused'), /no room/);
+    assert.equal(table.diagnostics().pendingReuse, 1);
+    table.dispose();
 });

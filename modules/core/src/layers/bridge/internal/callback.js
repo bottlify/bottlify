@@ -231,6 +231,20 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap }){
         }
     }
 
+    /** @param {number} at @param {number | bigint} value */
+    const quad = (at, value)=>{
+        if (typeof value === 'bigint')
+        {
+            memory.writeU32(at, Number(BigInt.asUintN(32, value)));
+            memory.writeU32(at + 4, Number(BigInt.asUintN(32, value >> 32n)));
+            return;
+        }
+        // A number past 4 GiB is an address whole - a thrown object a
+        // destructor is handed in a space past 4 GiB - not its low dword.
+        memory.writeU32(at, value >>> 0);
+        memory.writeU32(at + 4, value < 0 ? 0xffffffff : Math.floor(value / 2 ** 32));
+    };
+
     /**
      * A 64-bit routine's frame below `resting`: the routine's quadword below
      * it, then RCX, RDX, R8 and R9, for `LONG_CALL_CODE` to pop, then the
@@ -253,28 +267,23 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap }){
     function longFrame(resting, args, entry){
         const slots = LONG_FRAME_SLOTS + Math.max(0, args.length - 4);
         const frameBase = ((resting - slots * 8 - 8) & ~15) + 8;
-        /** @param {number} at @param {number | bigint} value */
-        const quad = (at, value)=>{
-            if (typeof value === 'bigint')
-            {
-                memory.writeU32(at, Number(BigInt.asUintN(32, value)));
-                memory.writeU32(at + 4, Number(BigInt.asUintN(32, value >> 32n)));
-                return;
-            }
-            // A number past 4 GiB is an address whole - a thrown object a
-            // destructor is handed in a space past 4 GiB - not its low dword.
-            memory.writeU32(at, value >>> 0);
-            memory.writeU32(at + 4, value < 0 ? 0xffffffff : Math.floor(value / 2 ** 32));
-        };
         for (let index = 0; index < slots; index++)
         {
             quad(frameBase + index * 8, 0);
         }
-        args.slice(0, 4).forEach((value, index)=>{
-            quad(frameBase + index * 8, value);
+        for (let index = 0; index < args.length; index++)
+        {
+            if (!(index in args))
+            {
+                continue;
+            }
+            const value = args[index];
+            if (index < 4)
+            {
+                quad(frameBase + index * 8, value);
+            }
             quad(frameBase + 40 + index * 8, value);
-        });
-        args.slice(4).forEach((value, index)=>quad(frameBase + 72 + index * 8, value));
+        }
         quad(frameBase + 32, sentinelAddress);
         // The routine, popped first (`LONG_CALL_CODE`): below the frame, so the
         // stack the routine starts on is the frame's alone.
@@ -371,11 +380,13 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap }){
         // back there. A thread that has ended owns no stack: its record
         // outlives it while a handle is open, and its stack is handed to the
         // next thread made.
-        const other = kernel.threads().find((/** @type {any} */ one)=>one !== thread
-            && one.state !== 'terminated' && one.stackLimit !== undefined
-            && frameBase >= one.stackLimit && frameBase <= one.stackTop);
-        if (other)
+        for (const other of kernel.threads('walk'))
         {
+            if (other === thread || other.state === 'terminated' || other.stackLimit === undefined
+                || !(frameBase >= other.stackLimit && frameBase <= other.stackTop))
+            {
+                continue;
+            }
             throw new Error(`bridge: a callback frame for ${thread.name} at`
                 + ` 0x${(frameBase >>> 0).toString(16)} is on ${other.name}'s stack`
                 + ` (0x${(other.stackLimit >>> 0).toString(16)}`
@@ -384,8 +395,15 @@ export function createCallbacks({ cpu, kernel, memory, reserveTrap }){
         if (!long)
         {
             memory.writeU32(frameBase, sentinelAddress);
-            args.forEach((value, index)=>memory.writeU32(frameBase + 4 + index * 4,
-                typeof value === 'bigint' ? Number(BigInt.asUintN(32, value)) : value));
+            for (let index = 0; index < args.length; index++)
+            {
+                if (index in args)
+                {
+                    const value = args[index];
+                    memory.writeU32(frameBase + 4 + index * 4,
+                        typeof value === 'bigint' ? Number(BigInt.asUintN(32, value)) : value);
+                }
+            }
         }
 
         const frames = callbackFrames(thread);

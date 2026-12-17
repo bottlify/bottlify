@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
 import { createLinkMemory, openLink } from '@bottlify/cellar';
+import { linkSide } from '../system/run-link.js';
 import { ringPacing } from './ring-pacing.js';
 
 /**
@@ -18,10 +19,11 @@ import { ringPacing } from './ring-pacing.js';
  */
 function pacingOver(/** @type {any[]} */ received, deps = {}){
     const memory = createLinkMemory({ capacity: 4096 });
-    const engine = openLink(memory.a, { engine: {
+    const side = linkSide({ lost: detail=>assert.fail(detail), handlers: { engine: {
         input: (/** @type {any} */ event)=>received.push({ type: 'input', event }),
         visibility: (/** @type {boolean} */ hidden)=>received.push({ type: 'visibility', hidden }),
-    } });
+    } } });
+    const engine = side.open(openLink(memory.a, side.handlers));
     /** @type {import('@bottlify/cellar').Link | null} */
     let page = null;
     let macrotasks = 0;
@@ -35,7 +37,7 @@ function pacingOver(/** @type {any[]} */ received, deps = {}){
         intervalMs: 4,
         ...deps,
     });
-    return { memory, pacing, macrotasks: ()=>macrotasks,
+    return { memory, engine, pacing, macrotasks: ()=>macrotasks,
         page: ()=>(page ??= openLink(memory.b, {})) };
 }
 
@@ -115,6 +117,102 @@ test('a timed sleep that ends a timer\'s grain late is learned, and the wait sti
     assert.equal(pacing.counts().woken, 0);
 });
 
+test('the final spin pumps only when the bell changed, including during the first pump', t=>{
+    let clock = 0;
+    /** @type {any[]} */
+    const received = [];
+    const { engine, page, pacing } = pacingOver(received, {
+        now: ()=>(clock += 0.05),
+        sleep: ()=>{
+            clock += 8;
+            return 'timed-out';
+        },
+    });
+    const short = { ...idle, deadlineMs: 2 };
+    pacing.wait(short);
+    const pump = engine.pump;
+    const calls = t.mock.method(engine, 'pump');
+    pacing.wait(short);
+    assert.equal(calls.mock.callCount(), 1, 'one initial pump, no work during a quiet spin');
+    calls.mock.mockImplementationOnce(()=>{
+        const taken = pump();
+        page().tell('engine', 'visibility', [true]);
+        return taken;
+    });
+    pacing.wait(short);
+    assert.deepEqual(received, [{ type: 'visibility', hidden: true }]);
+    assert.equal(calls.mock.callCount(), 3, 'one initial pump and one after the ring');
+    assert.equal(pacing.counts().woken, 1);
+    engine.close();
+    page().close();
+    const seen = t.mock.method(engine.bell, 'seen');
+    pacing.wait(short);
+    assert.equal(seen.mock.callCount(), 0, 'a retired link no longer owns its bell');
+});
+
+test('a closed link yields to the event loop even with more than one machine', async t=>{
+    const { engine, pacing, macrotasks } = pacingOver([]);
+    engine.close();
+    const pump = t.mock.method(engine, 'pump');
+    const wait = t.mock.method(engine, 'idleAsync');
+    await pacing.wait(idle);
+    pacing.machines?.(2);
+    await pacing.wait(idle);
+    assert.equal(macrotasks(), 2);
+    assert.equal(pump.mock.callCount(), 0);
+    assert.equal(wait.mock.callCount(), 0);
+});
+
+test('a post during the final spin wakes the thread and the next yield still hears it', async()=>{
+    const posted = { buffer: new SharedArrayBuffer(4), index: 0 };
+    const words = new Int32Array(posted.buffer);
+    let clock = 0;
+    /** @type {(() => void) | null} */
+    let send = null;
+    const { engine, pacing, macrotasks } = pacingOver([], { posted, now: ()=>{
+        clock += 0.05;
+        send?.();
+        return clock;
+    }, sleep: ()=>{
+        clock += 8;
+        return 'timed-out';
+    } });
+    const short = { ...idle, deadlineMs: 2 };
+    pacing.wait(short);
+    send = ()=>{
+        send = null;
+        Atomics.add(words, 0, 1);
+        engine.bell.ring();
+    };
+    pacing.wait(short);
+    assert.equal(pacing.counts().woken, 1);
+    await pacing.yield({ suspended: 0, fetching: 0, idlers: 0, spun: 0 });
+    assert.equal(macrotasks(), 1);
+    assert.equal(pacing.counts().heard, 1);
+    engine.close();
+});
+
+test('a post after the initial check but before idle is heard without blocking', async()=>{
+    const posted = { buffer: new SharedArrayBuffer(4), index: 0 };
+    const words = new Int32Array(posted.buffer);
+    let post = false;
+    const { engine, pacing, macrotasks } = pacingOver([], { posted, now: ()=>{
+        if (post)
+        {
+            post = false;
+            Atomics.add(words, 0, 1);
+            engine.bell.ring();
+        }
+        return performance.now();
+    } });
+    post = true;
+    await pacing.wait({ ...idle, deadlineMs: 5 });
+    assert.equal(pacing.counts().woken, 1);
+    await pacing.yield({ suspended: 0, fetching: 0, idlers: 0, spun: 0 });
+    assert.equal(macrotasks(), 1);
+    engine.close();
+});
+
 test('a sleep ends at the guest\'s own deadline, and a message already written is read rather than'
     + ' slept through', ()=>{
     /** @type {any[]} */
@@ -162,6 +260,17 @@ test('with a host answer outstanding the wait stays on the event loop and ends w
         await waiting;
         assert.deepEqual(blocked, [], 'the thread was never blocked while the event loop owed it');
     });
+
+test('a range still in flight across idle waits has just one listener', async t=>{
+    const { pacing } = pacingOver([]);
+    const slow = new Promise(()=>{});
+    const subscriptions = t.mock.method(slow, 'then');
+    for (let turn = 0; turn < 32; turn++)
+    {
+        await pacing.wait({ ...idle, wakes: [slow, Promise.resolve()] });
+    }
+    assert.equal(subscriptions.mock.callCount(), 1);
+});
 
 test('a thread still running gives the event loop a turn when the interval is up, and only then',
     async()=>{

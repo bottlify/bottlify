@@ -4,6 +4,9 @@
  * See LICENSE for details
  */
 
+import { CapturedProgram } from './image-resources.js';
+import { memoryRefused } from './memories.js';
+
 /**
  * servers - the class servers COM starts beside the process that asked for
  * one: the executable its command line names, run with -Embedding until it
@@ -18,21 +21,22 @@
  */
 export function classServers(deps){
     const {
-        bindLogLevels, build, events, keepMemory, newProcessIds, ownSound, retire, serving,
+        bindLogLevels, build, events, processGone, newProcessIds, ownSound, retire, serving,
     } = deps;
     const {
         current, noteMachines, runOptionsNow, runProcesses, stand, standingBeside,
     } = deps;
 
     /**
-     * The executable a server's command line names: quoted, the text inside
-     * the quotes; unquoted, the shortest run of words up to a space that is a
-     * file, as CreateProcess reads a command line without quotes.
-     *
+     * As in CreateProcess, use the quoted path or the shortest existing
+     * filename at a word boundary.
      * @param {any} parent @param {string} command
-     * @returns {Promise<{ path: string, image: Uint8Array } | null>}
+     * @param {boolean} [worker] whether the server will read its bundle in its own worker
+     * @returns {Promise<{ path: string,
+     *     image: Uint8Array | CapturedProgram | import('../system/laid-image.js').BodiesPlace
+     *     | import('../layers/loader/internal/pe.js').FileBytes } | null>}
      */
-    const serverImage = async(parent, command)=>{
+    const serverImage = async(parent, command, worker = false)=>{
         const text = command.trim();
         /** @type {string[]} */
         const candidates = [];
@@ -52,7 +56,14 @@ export function classServers(deps){
         for (const path of candidates.flatMap(one=>(/\.[^\\.]+$/.test(one)
             ? [one] : [one, `${one}.exe`])))
         {
-            const image = await parent.readImage(path).catch(()=>null);
+            const image = await parent.readImage(path, worker).catch(
+                (/** @type {unknown} */ error)=>{
+                    if (memoryRefused(error))
+                    {
+                        throw error;
+                    }
+                    return null;
+                });
             if (image)
             {
                 return { path, image };
@@ -73,25 +84,36 @@ export function classServers(deps){
      */
     const startServer = async(parent, request)=>{
         const found = await serverImage(parent, request.command);
-        const sound = ownSound();
         if (!found)
         {
             events.emit('divergence', { api: 'COM',
                 detail: `the server ${request.command} of ${request.clsid} is not on the volume` });
             return -1;
         }
-        const ids = newProcessIds();
-        const server = await build({
-            executable: found.image,
-            imagePath: found.path,
-            // A service is started as the manager starts it, on its image's line alone.
-            commandLine: request.service ? request.command.trim()
-                : `${request.command.trim()} -Embedding`,
-            ...request.service ? { service: request.service } : {},
-            ...ids,
-            audio: sound.options,
-            startedBeside: true,
-        });
+        const capture = found.image instanceof CapturedProgram ? found.image : null;
+        let sound;
+        let ids;
+        let server;
+        try
+        {
+            sound = ownSound();
+            ids = newProcessIds();
+            server = await build({
+                executable: capture ? capture.result() : found.image,
+                imagePath: found.path,
+                // A service starts on its image's line alone.
+                commandLine: request.service ? request.command.trim()
+                    : `${request.command.trim()} -Embedding`,
+                ...request.service ? { service: request.service } : {},
+                ...ids,
+                audio: sound.options,
+                startedBeside: true,
+            });
+        }
+        finally
+        {
+            capture?.dispose();
+        }
         sound.announce(server);
         // A line of processes of its own: a server that starts a child and
         // waits on it, or hands over to another image, is run the way the
@@ -126,7 +148,7 @@ export function classServers(deps){
         serving.delete(line);
         noteMachines()();
         await line.current.dispose();
-        keepMemory(line.current);
+        processGone(line.current);
         sound.giveBack();
         stand()(current());
         bindLogLevels();

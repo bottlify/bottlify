@@ -24,8 +24,10 @@
 
 import { fileBytes, parsePe, rvaToFileOffset } from './pe.js';
 import { foldName } from '../../../system/text.js';
+import { checkedSpan } from '../../../system/byte-source.js';
+import { guestFields } from '../../../system/port.js';
 
-const DIR_RESOURCE = 2;
+export const DIR_RESOURCE = 2;
 
 /** IMAGE_RESOURCE_DIRECTORY: four fields we skip, then the two counts. */
 const DIRECTORY_HEADER_SIZE = 16;
@@ -61,10 +63,10 @@ const PRIMARY_MASK = 0x3ff;
  * whichever sorts first; one that carries a neutral entry beside a localised
  * one gets the neutral, which is the one it was built to read.
  *
- * @param {number} ui
- * @returns {number[]}
+ * @param {number | string} language @param {number} ui
  */
-const neutralPreference = ui=>[...new Set([0x0000, ui, ui & PRIMARY_MASK, 0x0400, ENGLISH])];
+const languageRank = (language, ui)=>language === 0 ? 0 : language === ui ? 1
+    : language === (ui & PRIMARY_MASK) ? 2 : language === 0x400 ? 3 : language === ENGLISH ? 4 : 5;
 
 /** Only the types worth naming in a listing; anything else is reported by number. */
 const TYPE_NAMES = new Map([
@@ -74,12 +76,26 @@ const TYPE_NAMES = new Map([
 ]);
 
 /**
+ * A directory record or string bundle can cross physical frames. Use the
+ * same field access contract for a borrowed file range and the guest port.
+ * @typedef {Uint8Array | import('../../../system/port.js').GuestFields} ResourceRange
+ * @typedef {Uint8Array | {length: number,
+ *     at: (offset: number, length: number) => ResourceRange}} ResourceFile
+ */
+
+/** @param {ResourceRange} range */
+export function resourceFields(range){
+    return range instanceof Uint8Array
+        ? new DataView(range.buffer, range.byteOffset, range.byteLength) : range;
+}
+
+/**
  * An image as it lies mapped, indexed by RVA: a module's own memory, read in
  * place, where Windows reads a module's resources from. Its file is no longer
  * needed once it is mapped, and a packed image's directory is the one its own
  * code left there.
  *
- * @typedef {{ mapped: Uint8Array }} MappedImage
+ * @typedef {{ mapped: ResourceFile }} MappedImage
  */
 
 /**
@@ -87,18 +103,18 @@ const TYPE_NAMES = new Map([
  * sections, in bytes of the host's own or read by offset where it lies, or a mapped
  * image at the RVA itself.
  *
- * @param {Uint8Array | import('./pe.js').FileBytes | MappedImage} source
+ * @param {ResourceFile | MappedImage} source
  * @param {import('./pe.js').PeImage} image
  */
 const layoutOf = (source, image)=>{
-    if (source instanceof Uint8Array || !('mapped' in source))
-    {
-        const file = fileBytes(source);
-        return { read: file.at, at: (/** @type {number} */ rva)=>rvaToFileOffset(image, rva) };
-    }
-    const { mapped } = source;
-    return { read: (/** @type {number} */ offset, /** @type {number} */ length)=>
-        mapped.subarray(offset, offset + length), at: (/** @type {number} */ rva)=>rva };
+    const mapped = 'mapped' in source;
+    const bytes = mapped ? source.mapped : source;
+    const file = bytes instanceof Uint8Array ? fileBytes(bytes) : bytes;
+    return {
+        read: file.at, length: file.length, direct: bytes instanceof Uint8Array,
+        /** @param {number} rva */
+        at: rva=>mapped ? rva : rvaToFileOffset(image, rva),
+    };
 };
 
 /**
@@ -109,6 +125,7 @@ const layoutOf = (source, image)=>{
  *                              Already mapped, so a caller adds the base and has
  *                              an address -- there is nothing to copy.
  * @property {number} size
+ * @property {number} entryOffset  IMAGE_RESOURCE_DATA_ENTRY relative to the directory.
  * @property {number} codePage
  * @property {number | string} language
  */
@@ -126,13 +143,13 @@ const layoutOf = (source, image)=>{
 /**
  * Finds one resource by type, name and language.
  *
- * `null` for the language is LANG_NEUTRAL: the search `neutralPreference`
+ * `null` for the language is LANG_NEUTRAL: the search `languageRank`
  * orders, ending with whatever the image has, since a title that ships one
  * locale still tags its resources with it and must be given them. A language
  * named is that language alone (Wine's kernel32 resource tests,
  * test_find_resource).
  *
- * @param {Uint8Array | import('./pe.js').FileBytes | MappedImage} bytes  The raw file,
+ * @param {ResourceFile | MappedImage} bytes  The raw file,
  *     or the image as mapped.
  * @param {import('./pe.js').PeImage} image
  * @param {number | string} type
@@ -142,7 +159,31 @@ const layoutOf = (source, image)=>{
  * @returns {FoundResource | null}
  */
 export function findResource(bytes, image, type, name, language = null, uiLanguage = UI_LANGUAGE){
-    const tree = openTree(bytes, image);
+    return lookupResource(openTree(bytes, image), type, name, language, uiLanguage);
+}
+
+/**
+ * The resource directory can cover the payloads too. A ranged reader starts
+ * with the tables and expands the prefix only for entries the lookup visited.
+ * A missing entry can change even a successful match (language fallback).
+ *
+ * @param {Uint8Array} bytes @param {number} limit
+ * @param {string | number} type @param {string | number} name
+ */
+export function resourceInPrefix(bytes, limit, type, name){
+    let need = 0;
+    const tree = treeOf(bytes, limit, end=>{ need = Math.max(need, end); });
+    const found = lookupResource(tree, type, name, null, UI_LANGUAGE);
+    return { found, need };
+}
+
+/**
+ * @param {ReturnType<typeof openTree>} tree
+ * @param {number | string} type @param {number | string} name
+ * @param {number | string | null} language @param {number} uiLanguage
+ * @returns {FoundResource | null}
+ */
+function lookupResource(tree, type, name, language, uiLanguage){
     if (!tree)
     {
         return null;
@@ -171,9 +212,28 @@ export function findResource(bytes, image, type, name, language = null, uiLangua
         return tree.leaf(byName.offset, language ?? 0);
     }
 
-    const byLanguage = language !== null ? tree.lookup(byName.offset, language)
-        : neutralPreference(uiLanguage).map(each=>tree.lookup(byName.offset, each))
-            .find(found=>found !== null) ?? tree.lookup(byName.offset, null);
+    let byLanguage = null;
+    if (language !== null)
+    {
+        byLanguage = tree.lookup(byName.offset, language);
+    }
+    else
+    {
+        let best = Infinity;
+        for (const candidate of tree.entries(byName.offset))
+        {
+            const rank = languageRank(candidate.key, uiLanguage);
+            if (rank < best)
+            {
+                best = rank;
+                byLanguage = candidate;
+                if (rank === 0)
+                {
+                    break;
+                }
+            }
+        }
+    }
     if (byLanguage === null || byLanguage.directory)
     {
         return null;
@@ -211,7 +271,7 @@ function numbered(key){
  * A slot whose length is zero holds no string. That is how a gap in a range of
  * identifiers is stored, so it is absence rather than an empty string.
  *
- * @param {Uint8Array | import('./pe.js').FileBytes | MappedImage} bytes  The raw file,
+ * @param {ResourceFile | MappedImage} bytes  The raw file,
  *     or the image as mapped.
  * @param {import('./pe.js').PeImage} image
  * @param {number} id
@@ -245,15 +305,15 @@ export function loadString(bytes, image, id, language = null){
  * The string in one slot of a string bundle's bytes; null for an empty slot,
  * and for one the bytes end before.
  *
- * @param {Uint8Array} bundle @param {number} slot
+ * @param {ResourceRange} bundle @param {number} slot
  * @returns {string | null}
  */
 export function stringInBundle(bundle, slot){
-    const view = new DataView(bundle.buffer, bundle.byteOffset, bundle.byteLength);
+    const view = resourceFields(bundle);
     let at = 0;
     for (let index = 0; index < STRINGS_PER_BUNDLE; index++)
     {
-        if (at + 2 > bundle.length)
+        if (at + 2 > view.byteLength)
         {
             return null;
         }
@@ -261,7 +321,7 @@ export function stringInBundle(bundle, slot){
         at += 2;
         if (index === slot)
         {
-            if (length === 0 || at + length * 2 > bundle.length)
+            if (length === 0 || at + length * 2 > view.byteLength)
             {
                 return null;
             }
@@ -284,20 +344,36 @@ export function stringInBundle(bundle, slot){
  * not load a string either has none, or has them somewhere this reader is not
  * looking, and a listing says which without guessing.
  *
- * @param {Uint8Array | import('./pe.js').FileBytes | MappedImage} bytes  The raw file,
+ * @param {ResourceFile | MappedImage} bytes  The raw file,
  *     or the image as mapped.
  * @param {import('./pe.js').PeImage} image
  * @returns {ListedResource[]}
  */
 export function listResources(bytes, image){
+    /** @type {ListedResource[]} */
+    const found = [];
+    visitResources(bytes, image, (type, name, language, rva, size)=>{
+        found.push({ type, name, language, rva, size,
+            typeName: typeof type === 'number' ? TYPE_NAMES.get(type) ?? String(type) : type });
+        return true;
+    });
+    return found;
+}
+
+/**
+ * Visit each valid leaf while the directory is borrowed. Return false
+ * from the callback as soon as the answer is known.
+ * @param {ResourceFile | MappedImage} bytes
+ * @param {import('./pe.js').PeImage} image
+ * @param {(type: number | string, name: number | string, language: number | string,
+ *     rva: number, size: number) => boolean} each
+ */
+export function visitResources(bytes, image, each){
     const tree = openTree(bytes, image);
     if (!tree)
     {
-        return [];
+        return;
     }
-
-    /** @type {ListedResource[]} */
-    const found = [];
     for (const type of tree.entries(tree.root))
     {
         if (!type.directory)
@@ -312,27 +388,14 @@ export function listResources(bytes, image){
             }
             for (const language of tree.entries(name.offset))
             {
-                const leaf = language.directory
-                    ? null
-                    : tree.leaf(language.offset, language.key);
-                if (!leaf)
+                if (!language.directory && !tree.visitLeaf(language.offset, type.key,
+                    name.key, language.key, each))
                 {
-                    continue;
+                    return;
                 }
-                found.push({
-                    type: type.key,
-                    typeName: typeof type.key === 'number'
-                        ? TYPE_NAMES.get(type.key) ?? String(type.key)
-                        : type.key,
-                    name: name.key,
-                    language: language.key,
-                    rva: leaf.rva,
-                    size: leaf.size,
-                });
             }
         }
     }
-    return found;
 }
 
 /**
@@ -342,7 +405,7 @@ export function listResources(bytes, image){
  * bound once and the walk never has to remember which of its numbers are
  * relative to what.
  *
- * @param {Uint8Array | import('./pe.js').FileBytes | MappedImage} source
+ * @param {ResourceFile | MappedImage} source
  * @param {import('./pe.js').PeImage} image
  */
 function openTree(source, image){
@@ -352,16 +415,56 @@ function openTree(source, image){
         return null;
     }
 
-    const { read, at: offsetOf } = layoutOf(source, image);
-    // The directory alone: what it names lies past it and is read when it is wanted.
-    const bytes = read(offsetOf(directory.address), directory.size);
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const base = 0;
-    const limit = directory.size;
+    const layout = layoutOf(source, image);
+    const start = layout.at(directory.address);
+    const limit = Math.min(directory.size, layout.length - start);
+    if (limit <= 0)
+    {
+        return null;
+    }
+    if (layout.direct)
+    {
+        return treeOf(layout.read(start, limit), limit);
+    }
+    // A module may span unrelated or absent pages. Keep only the current
+    // window, expanding across a boundary only for a record that straddles it.
+    /** @param {number} offset @param {number} span */
+    const windowAt = (offset, span)=>{
+        const room = 0x1000 - (start + offset) % 0x1000;
+        return layout.read(start + offset, Math.min(limit - offset, Math.max(room, span)));
+    };
+    return treeOf(windowAt(0, DIRECTORY_HEADER_SIZE), limit, undefined, windowAt);
+}
+
+/**
+ * @param {ResourceRange} bytes @param {number} limit @param {(end: number) => void} [missing]
+ * @param {(offset: number, span: number) => ResourceRange} [windowAt]
+ */
+function treeOf(bytes, limit, missing, windowAt){
+    let view = resourceFields(bytes);
+    let base = 0;
 
     /** A node outside the directory is a malformed image, not a resource. */
-    const within = (/** @type {number} */ offset, /** @type {number} */ span)=>
-        offset >= 0 && offset + span <= limit && offset + span <= bytes.length;
+    const within = (/** @type {number} */ offset, /** @type {number} */ span)=>{
+        const end = offset + span;
+        if (offset < 0 || end > limit)
+        {
+            return false;
+        }
+        if (base + offset >= 0 && base + end <= view.byteLength)
+        {
+            return true;
+        }
+        if (!windowAt)
+        {
+            missing?.(end);
+            return false;
+        }
+        const next = windowAt(offset, span);
+        view = resourceFields(next);
+        base = -offset;
+        return span <= view.byteLength;
+    };
 
     /**
      * The entries of one directory node, in file order: named first, then id.
@@ -455,6 +558,21 @@ function openTree(source, image){
         },
 
         /**
+         * @param {number} offset @param {number | string} type
+         * @param {number | string} name @param {number | string} language
+         * @param {Parameters<typeof visitResources>[2]} each
+         */
+        visitLeaf(offset, type, name, language, each){
+            if (!within(offset, 16))
+            {
+                return true;
+            }
+            const at = base + offset;
+            return each(type, name, language, view.getUint32(at, true),
+                view.getUint32(at + 4, true));
+        },
+
+        /**
          * IMAGE_RESOURCE_DATA_ENTRY. Its first field is an RVA, unlike every
          * other offset in this directory.
          *
@@ -472,6 +590,7 @@ function openTree(source, image){
                 rva: view.getUint32(at, true),
                 size: view.getUint32(at + 4, true),
                 codePage: view.getUint32(at + 8, true),
+                entryOffset: offset,
                 language,
             };
         },
@@ -479,10 +598,36 @@ function openTree(source, image){
 }
 
 /**
- * One resource of an image's bytes, by type and numeric id -- or, for a null
- * id, the one of the type with the lowest numeric id, in whichever language,
- * as the loader takes an assembly's manifest out of its DLL -- or null for a
- * file that is not an image or has none.
+ * A synchronous consumer of a mapped resource borrows its address. No
+ * table or payload outlives the mapping, even across physical frames.
+ * @param {import('../../../system/port.js').Port} guest
+ * @param {import('./pe.js').PeImage} image @param {number} base
+ * @param {number} type @param {number} id
+ */
+export function guestResource(guest, image, base, type, id){
+    const mapped = {
+        length: image.sizeOfImage,
+        /** @param {number} offset @param {number} length */
+        at: (offset, length)=>guestFields(guest, base + offset, length),
+    };
+    try
+    {
+        const found = findResource({ mapped }, image, type, id);
+        return found && found.rva + found.size <= mapped.length
+            ? checkedSpan(guest, base + found.rva, found.size) : null;
+    }
+    catch (e){
+        if (e instanceof RangeError || /** @type {{code?: string}} */ (e)?.code === 'GUEST_ACCESS')
+        {
+            return null;
+        }
+        throw e;
+    }
+}
+
+/**
+ * Borrow one resource until the next file read. A null id asks for the
+ * lowest numbered entry of the type. All callers parse synchronously.
  *
  * @param {Uint8Array | import('./pe.js').FileBytes | null} file @param {number} type
  * @param {number | null} id
@@ -510,7 +655,7 @@ export function resourceOfImage(file, type, id){
         {
             return null;
         }
-        return fileBytes(file).at(rvaToFileOffset(image, found.rva), found.size).slice();
+        return fileBytes(file).at(rvaToFileOffset(image, found.rva), found.size);
     }
     catch {
         return null;

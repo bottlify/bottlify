@@ -78,10 +78,15 @@ export function createEventMirror(write, own = ()=>true){
     let slots = 0;
     /** The table's handles while it is detached (`detach`), 0 while attached. */
     let detachedSlots = 0;
-    /** The word of each handle given one, and its event. @type {Map<number, any>} */
-    const byHandle = new Map();
-    /** The words of each event's handles. @type {WeakMap<any, number[]>} */
-    let words = new WeakMap();
+    /** @param {string} type @param {any} object */
+    const localWord = (type, object)=>(type === 'mutex' || type === 'semaphore' || type === 'event')
+        && !object.remote && own(object);
+
+    // Only events without their own sync word need a list of places to
+    // update. Store the common single handle as its address alone.
+    /** @type {WeakMap<object, number | number[]>} */
+    const words = new WeakMap();
+    /** @typedef {ReturnType<typeof import('./handles.js').createHandleTable>['visit']} Visit */
 
     /** @param {any} event */
     const state = event=>(event.signalled ? MIRROR.SET : MIRROR.CLEAR);
@@ -93,18 +98,17 @@ export function createEventMirror(write, own = ()=>true){
          *
          * @param {number} at  the table's address
          * @param {number} count  how many handles it has a word for
-         * @param {{ handle: number, type: string, object: any, access?: number | null }[]} open
+         * @param {Visit} visit
          */
-        attach(at, count, open){
+        attach(at, count, visit){
+            mirror.detach(visit);
+            detachedSlots = 0;
             table = at >>> 0;
             slots = count;
             if (slots > 0)
             {
                 write(table, MIRROR.INVALID);
-            }
-            for (const { handle, type, object, access } of open)
-            {
-                mirror.opened(handle, type, object, access);
+                visit(mirror.opened);
             }
         },
 
@@ -120,58 +124,65 @@ export function createEventMirror(write, own = ()=>true){
          */
         opened(handle, type, object, access = null){
             const index = handle >>> HANDLE_SHIFT;
-            if (slots === 0 || object.remote || index >= slots || !own(object) || access !== null)
+            if (index >= slots || access !== null || !localWord(type, object))
             {
                 return;
             }
             const address = table + index * 4;
-            if (type === 'mutex' && typeof object.word === 'number')
+            if (typeof object.word === 'number')
             {
-                byHandle.set(handle, object);
-                write(address, (object.word | MUTEX_TAG) >>> 0);
-                return;
-            }
-            if (type === 'semaphore' && typeof object.word === 'number')
-            {
-                byHandle.set(handle, object);
-                write(address, (object.word | SEMAPHORE_TAG) >>> 0);
+                const tag = type === 'event' ? EVENT_TAG
+                    : type === 'mutex' ? MUTEX_TAG : SEMAPHORE_TAG;
+                write(address, (object.word | tag) >>> 0);
                 return;
             }
             if (type !== 'event')
             {
                 return;
             }
-            byHandle.set(handle, object);
-            if (typeof object.word === 'number')
-            {
-                write(address, (object.word | EVENT_TAG) >>> 0);
-                return;
-            }
             const held = words.get(object);
-            if (held)
+            if (Array.isArray(held))
             {
                 held.push(address);
             }
             else
             {
-                words.set(object, [address]);
+                words.set(object, held === undefined ? address : [held, address]);
             }
             write(address, state(object));
         },
 
-        /** @param {number} handle */
-        closed(handle){
-            const object = byHandle.get(handle);
-            if (object === undefined)
+        /**
+         * @param {number} handle @param {string} type @param {any} object
+         * @param {number | null} access
+         */
+        closed(handle, type, object, access){
+            const index = handle >>> HANDLE_SHIFT;
+            if (index >= slots || access !== null || !localWord(type, object))
             {
                 return;
             }
-            byHandle.delete(handle);
-            const address = table + (handle >>> HANDLE_SHIFT) * 4;
-            const held = words.get(object);
-            if (held !== undefined && held.includes(address))
+            const address = table + index * 4;
+            if (type === 'event')
             {
-                held.splice(held.indexOf(address), 1);
+                const held = words.get(object);
+                if (held === address)
+                {
+                    words.delete(object);
+                }
+                else if (Array.isArray(held))
+                {
+                    const at = held.indexOf(address);
+                    if (at >= 0)
+                    {
+                        held[at] = held[held.length - 1];
+                        held.pop();
+                        if (held.length === 1)
+                        {
+                            words.set(object, held[0]);
+                        }
+                    }
+                }
             }
             write(address, MIRROR.NONE);
         },
@@ -180,36 +191,26 @@ export function createEventMirror(write, own = ()=>true){
          * Every word says nothing from now on, and none is written until
          * `reattach`: each wait, SetEvent, ResetEvent, ReleaseMutex and
          * ReleaseSemaphore the guest makes crosses, as where there is no table.
+         *
+         * @param {Visit} visit
          */
-        detach(){
+        detach(visit){
             if (slots === 0)
             {
                 return;
             }
-            for (const handle of byHandle.keys())
-            {
-                write(table + (handle >>> HANDLE_SHIFT) * 4, MIRROR.NONE);
-            }
+            visit(mirror.closed);
             write(table, MIRROR.NONE);
-            byHandle.clear();
-            words = new WeakMap();
             detachedSlots = slots;
             slots = 0;
         },
 
-        /**
-         * The words written again from the handles open now.
-         *
-         * @param {{ handle: number, type: string, object: any }[]} open
-         */
-        reattach(open){
-            if (detachedSlots === 0)
+        /** @param {Visit} visit  the handles open now */
+        reattach(visit){
+            if (detachedSlots > 0)
             {
-                return;
+                mirror.attach(table, detachedSlots, visit);
             }
-            const count = detachedSlots;
-            detachedSlots = 0;
-            mirror.attach(table, count, open);
         },
 
         /** Whether the guest reads the table now. */
@@ -227,6 +228,11 @@ export function createEventMirror(write, own = ()=>true){
                 return;
             }
             const value = state(event);
+            if (typeof held === 'number')
+            {
+                write(held, value);
+                return;
+            }
             for (const address of held)
             {
                 write(address, value);

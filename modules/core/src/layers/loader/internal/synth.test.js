@@ -12,12 +12,35 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { imagePlacementOf, installedHeaders, synthesiseModule, synthesiseProgram }
+import { describeModule, imagePlacementOf, installedHeaders, synthesiseModule, synthesiseProgram }
     from './synth.js';
 import { parsePe, readExports, readImports, rvaToFileOffset } from './pe.js';
 import { buildExe } from '../../../../../../tools/fixtures/make-pe.mjs';
 
 const BASE = 0x70000000;
+
+test('a deferred layout exposes the same exports and section boundaries without an image', ()=>{
+    const options = { name: 'layout.dll', base: BASE, entryPoint: 'init', exports: [
+        { name: 'value', data: new Uint8Array(8200), entry: 4, ordinal: 7 },
+        { name: 'init', target: 0x400000, ordinal: 12 },
+        { name: 'extra', code: new Uint8Array(16) },
+    ] };
+    const plan = describeModule(options);
+    const image = synthesiseModule(options);
+    assert.equal('bytes' in plan, false);
+    assert.equal(plan.size, image.bytes.length);
+    assert.equal(plan.dataRva, image.dataRva);
+    assert.equal(plan.entryPointRva, image.entryPointRva);
+    assert.equal(plan.exportDirectoryRva, image.exportDirectoryRva);
+    assert.deepEqual(plan.entries(), image.entries());
+    for (const { name } of options.exports)
+    {
+        const ordinal = image.ordinalOf(name);
+        assert.equal(plan.ordinalOf(name), ordinal);
+        assert.ok(ordinal !== null);
+        assert.equal(plan.addressOfOrdinal(ordinal), image.addressOf(name));
+    }
+});
 
 /** Trap stubs the exports jump to, deliberately on both sides of BASE. */
 const STUBS = {
@@ -321,6 +344,13 @@ test('a library may pin some ordinals and leave the rest to us', ()=>{
 
     assert.equal(module.ordinalOf('Pinned'), 7, 'a declared ordinal is honoured exactly');
     assert.equal(module.ordinalOf('AlsoPinned'), 151);
+    assert.equal(module.addressOfOrdinal(151), module.addressOf('AlsoPinned'));
+    assert.equal(module.addressOfOrdinal(152), module.addressOf('Free'));
+    assert.equal(module.addressOfOrdinal(150), null);
+    const entries = module.entries();
+    assert.deepEqual(entries.map(([name])=>name), ['Pinned', 'Free', 'AlsoPinned']);
+    entries[0][1] = 0;
+    assert.equal(module.entries()[0][1], module.addressOfOrdinal(7));
     assert.equal(module.ordinalOf('Free'), 152,
         'and one we assign sits above everything claimed, so it cannot collide');
 });
@@ -664,4 +694,44 @@ test('a file says where its image belongs: its ImageBase and the span of its sec
         assert.equal(aslr.base, imageBase);
     }
     assert.equal(imagePlacementOf(new Uint8Array(0x100)), null, 'not an image: no place');
+});
+
+test('planning a module with fixups reads no payload and checks fields before placement', ()=>{
+    for (const long of [false, true])
+    {
+        const data = new Uint8Array(8192);
+        const options = { name: 'planned.dll', base: BASE, long, exports: [
+            { name: 'data', data, entry: 8, pointers: [{ at: 0, to: 'value' }] },
+            { name: 'value', code: new Uint8Array(16), jumps: [{ at: 1, target: BASE }] },
+        ] };
+        const before = Uint8Array.prototype.set;
+        let copies = 0;
+        /** @param {ArrayLike<number>} source @param {number} [at] */
+        Uint8Array.prototype.set = function(source, at){
+            if (source === data)
+            {
+                copies++;
+            }
+            before.call(this, source, at);
+        };
+        try
+        {
+            const plan = describeModule(options);
+            assert.equal(copies, 0);
+            const made = plan.build();
+            assert.equal(copies, 1);
+            assert.deepEqual(made.bytes, synthesiseModule(options).bytes);
+            assert.equal(made.addressOf, plan.addressOf);
+        }
+        finally
+        {
+            Uint8Array.prototype.set = before;
+        }
+        assert.throws(()=>describeModule({ ...options, exports: [
+            { name: 'data', data, pointers: [{ at: data.length - 3, to: 'data' }] },
+        ] }), RangeError);
+        assert.throws(()=>describeModule({ ...options, exports: [
+            { name: 'value', code: new Uint8Array(8), jumps: [{ at: 0x20000, target: BASE }] },
+        ] }), RangeError);
+    }
 });

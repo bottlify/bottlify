@@ -6,8 +6,10 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createMemory, RoomRefused } from '@bottlify/cellar';
 import {
-    THREAD_CONTROL_WORD, THREAD_MXCSR, freshThreadFpu, setContextEflags, setThreadBase,
+    THREAD_CONTROL_WORD, THREAD_MXCSR, captureBlockContext, contextStore, freshThreadFpu,
+    releaseContext, setContextEflags, setThreadBase,
 } from './context.js';
 
 /** A 32-bit state block's fields, where the engine's own layout puts them. */
@@ -70,4 +72,53 @@ test('a context given a flags word whole keeps no arithmetic record beside it', 
     assert.equal(view.getUint32(LAYOUT.flagRecord, true), 0, 'no record: the word says everything');
     assert.equal(view.getUint32(LAYOUT.flagRecord + 4, true), 0x5a5a5a5a,
         'and nothing past it is touched');
+});
+
+test('saved registers belong to the run until thread retirement or CPU teardown', async t=>{
+    const run = await createMemory({ memory: { hot: 8 << 20 } });
+    t.after(()=>run.close());
+    const place = t.mock.method(run, 'place');
+    const give = t.mock.method(run, 'give');
+    const store = contextStore(run, { hold: ()=>assert.fail('unexpected cache lease') });
+    const cpu = context();
+    const host = { block: ()=>cpu.block, blockLayout: ()=>LAYOUT, haltedFlag: ()=>0,
+        captureContext: (/** @type {any} */ into)=>captureBlockContext(host, into) };
+    const pending = store.prepare(host);
+    const first = store.capture(host);
+    assert.equal(first, pending);
+    assert.equal(first.block.buffer, run.memory.buffer);
+    assert.equal(first.block[18], 0x5a);
+    cpu.block[18] = 77;
+    const second = store.capture(host);
+    assert.notEqual(first.block.byteOffset, second.block.byteOffset);
+    assert.equal(first.block[18], 0x5a);
+    assert.equal(second.block[18], 77);
+    assert.equal(store.capture(host, first), first);
+    assert.equal(first.block[18], 77);
+    assert.equal(place.mock.callCount(), 2);
+    releaseContext(first);
+    releaseContext(first);
+    assert.equal(give.mock.callCount(), 1);
+    assert.throws(()=>store.capture(host, first), /already returned/);
+    store.prepare(host);
+    store.cancel();
+    assert.equal(give.mock.callCount(), 2);
+    store.close();
+    store.close();
+    releaseContext(second);
+    assert.equal(give.mock.callCount(), 3);
+});
+
+test('refusal never spills a context to private RAM and a failed capture returns its slot', ()=>{
+    const host = { block: ()=>new Uint8Array(512), blockLayout: ()=>LAYOUT,
+        captureContext: ()=>{ throw new Error('interrupted'); } };
+    const refused = contextStore(undefined, { hold: ()=>null });
+    assert.throws(()=>refused.capture(host), RoomRefused);
+    let returned = 0;
+    const store = contextStore(undefined, { hold: ()=>({
+        bytes: new Uint8Array(512), release: ()=>returned++,
+    }) });
+    assert.throws(()=>store.capture(host), /interrupted/);
+    store.close();
+    assert.equal(returned, 1);
 });

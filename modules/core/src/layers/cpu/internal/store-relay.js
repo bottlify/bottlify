@@ -10,15 +10,14 @@
  * executor's Cellar link (`answerStoreAsks`'s handlers on the process's side,
  * `storeClient` on the executor's).
  *
- * A record looked up crosses as a copy to the executor that asked for it. A
- * record whose bytes never change under its key - a batch's module, named by
- * what its bytes hash to, which the translator reads in place (`withRecord`) -
- * is laid once into the run's cache instead (`STORE_SPACE`), and every
- * executor of the process reads it there in place, the second and later ones
- * without asking the process at all.
+ * With the run's own store the executor reads the same bodies in Cellar.
+ * A cold record asks the process to bring that body back. A separate store
+ * can instead lay an immutable module in STORE_SPACE for the executors.
  */
 
-import { joinedSpace } from '../../cache/module.js';
+import { writeInput } from './store-writes.js';
+import { joinedReader, joinedSpace } from '../../cache/module.js';
+import { recordsIn } from './translation-store.js';
 
 /**
  * The names of the run's cache the process puts those records under, read by
@@ -97,6 +96,17 @@ export function answerStoreAsks({ store, space, kept, failed }){
     return {
         counts,
         handlers: {
+            /** @param {string} key */
+            async warm(key){
+                try
+                {
+                    return await store?.warm?.(key) ?? false;
+                }
+                catch (e){
+                    said(`could not warm ${key}`)(e);
+                    return false;
+                }
+            },
             /**
              * A record: its bytes, null for none, or `true` where it was laid in the
              * run's cache for an ask `fixed`. A read that failed is answered as none -
@@ -128,20 +138,25 @@ export function answerStoreAsks({ store, space, kept, failed }){
                 counts.cachedBytes += got;
                 return true;
             },
-            // Bytes a handler is handed lie in the link's stash until it returns
-            // (Cellar's lent bytes): what the store keeps past that is its own copy.
             /** @param {string} key @param {Uint8Array} bytes @param {any} [options] */
-            put(key, bytes, options){
-                if (store !== null)
+            async put(key, bytes, options){
+                try
                 {
-                    Promise.resolve(store.put(key, bytes.slice(), options ?? undefined))
-                        .catch(said(`did not write ${key}`));
+                    await store?.put(key, writeInput(store, 'put', bytes), options ?? undefined);
+                }
+                catch (e){
+                    said(`did not write ${key}`)(e);
                 }
             },
             /** @param {string} key @param {Uint8Array} bytes */
-            append(key, bytes){
-                Promise.resolve(store?.append?.(key, bytes.slice()))
-                    .catch(said(`did not append to ${key}`));
+            async append(key, bytes){
+                try
+                {
+                    await store?.append?.(key, writeInput(store, 'append', bytes));
+                }
+                catch (e){
+                    said(`did not append to ${key}`)(e);
+                }
             },
             /** @param {string} key */
             touch(key){
@@ -176,7 +191,8 @@ export function storeClient({ call, tell }){
      */
     let functions = null;
     /** How the records asked for came: from the cache unasked, from it once laid there, or copied. */
-    const counts = { cacheHits: 0, cachePut: 0, copied: 0 };
+    const counts = { cacheHits: 0, cachePut: 0, copied: 0, copiedBytes: 0,
+        reads: 0, borrowedBytes: 0, inflatedBytes: 0 };
     /**
      * Asks the process for a record; `answer` is told its bytes, or that it was laid in
      * the run's cache (`cached`).
@@ -198,6 +214,7 @@ export function storeClient({ call, tell }){
             else if (got)
             {
                 counts.copied++;
+                counts.copiedBytes += got.byteLength;
             }
             return answer(got === true ? null : got, got === true);
         });
@@ -243,14 +260,47 @@ export function storeClient({ call, tell }){
     return {
         store,
         counts,
-        /** @param {import('../../cache/module.js').Joined | null | undefined} joined */
-        join(joined){
+        /** @param {import('../../cache/module.js').Joined | null | undefined} joined
+         * @param {string} [records] */
+        join(joined, records){
             if (!joined)
             {
                 return;
             }
-            cache = joinedSpace(joined, STORE_SPACE);
             functions = { read: joinedSpace(joined, KEPT_SPACE), joined };
+            if (!records)
+            {
+                cache = joinedSpace(joined, STORE_SPACE);
+                return;
+            }
+            // The original framed body is already in this cache. A second
+            // uncompressed copy in STORE_SPACE would stick around until eviction.
+            const source = recordsIn(joinedReader(joined), records, counts);
+            /** @template T @param {string} key
+             * @param {(bytes: Uint8Array, lent: boolean) => T} take
+             * @returns {T | null | Promise<T | null>} */
+            const current = (key, take)=>{
+                // A reader may itself answer null. Warming and reading
+                // again would call it twice for the same live record.
+                const before = counts.reads;
+                const found = source.readCurrent(key, take);
+                if (counts.reads !== before)
+                {
+                    counts.cacheHits++;
+                    return found;
+                }
+                // A failed link means a miss. No bytes cross on this call.
+                return call('warm', [key]).catch(()=>false).then(ready=>{
+                    if (!ready)
+                    {
+                        return null;
+                    }
+                    counts.cachePut++;
+                    return source.readCurrent(key, take);
+                });
+            };
+            store.readCurrent = current;
+            store.withRecord = current;
         },
         /**
          * The run's cache as this executor's translator keeps its functions in

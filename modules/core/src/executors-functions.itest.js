@@ -95,7 +95,8 @@ function expected(){
 test('a routine a thread made hot on one executor is taken from the run\'s cache on another',
     { timeout: 120_000 }, async()=>{
         const app = await createApp({ executable: buildExecutable(),
-            cpu: { cores: 3 } });
+            // Block whole-module reuse so the second executor must request the function.
+            cpu: { cores: 3 }, cork: { config: { store: null } } });
         try
         {
             const code = await app.run({ timeoutMs: 60_000 });

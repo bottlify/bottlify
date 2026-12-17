@@ -13,6 +13,8 @@
  * naming which.
  */
 
+import { PixelPlane } from './encoded-image.js';
+
 /** A TIFF this decoder cannot read, with the reason. */
 export class TiffError extends Error {}
 
@@ -38,10 +40,10 @@ const TYPE_BYTES = [0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8];
 /**
  * A strip packed with PackBits.
  *
- * @param {Uint8Array} data @param {number} size  the bytes it unpacks to
+ * @param {Uint8Array} data @param {Uint8Array} out
  */
-function unpackBits(data, size){
-    const out = new Uint8Array(size);
+function unpackBits(data, out){
+    const size = out.length;
     let to = 0;
     for (let at = 0; at < data.length && to < size;)
     {
@@ -59,39 +61,24 @@ function unpackBits(data, size){
             to += 1 - n;
         }
     }
-    return out;
 }
 
 /**
  * A strip packed with TIFF's LZW: codes most significant bit first, the code
  * size growing a code early.
  *
- * @param {Uint8Array} data @param {number} size
+ * The previous string and the first byte of this string are consecutive
+ * in the decoded strip, so a dictionary entry needs only a range there.
+ * @param {Uint8Array} data @param {Uint8Array} out @param {Uint32Array} ranges
  */
-function unpackLzw(data, size){
-    const out = new Uint8Array(size);
-    /** @type {Uint8Array[]} */
-    let table = [];
-    const reset = ()=>{
-        table = Array.from({ length: 258 }, (_, i)=>Uint8Array.of(i));
-    };
-    reset();
+function unpackLzw(data, out, ranges){
+    let next = 258;
+    let previous = -1;
     let to = 0;
     let bits = 9;
     let bit = 0;
-    /** @type {Uint8Array | null} */
-    let previous = null;
-    /** @param {Uint8Array} run */
-    const put = run=>{
-        out.set(run.subarray(0, Math.max(0, size - to)), to);
-        to += run.length;
-    };
-    for (;;)
+    while (to < out.length && bit + bits <= data.length * 8)
     {
-        if (to >= size || bit + bits > data.length * 8)
-        {
-            break;
-        }
         let code = 0;
         for (let i = 0; i < bits; i++, bit++)
         {
@@ -99,51 +86,65 @@ function unpackLzw(data, size){
         }
         if (code === 256)
         {
-            reset();
+            next = 258;
             bits = 9;
-            previous = null;
+            previous = -1;
             continue;
         }
         if (code === 257)
         {
             break;
         }
-        /** @type {Uint8Array} */
-        let run;
-        if (code < table.length)
+        const start = to;
+        if (code < 256)
         {
-            run = table[code];
-            if (previous)
-            {
-                table.push(Uint8Array.of(...previous, run[0]));
-            }
+            out[to++] = code;
         }
-        else if (previous && code === table.length)
+        else if (code < next)
         {
-            run = Uint8Array.of(...previous, previous[0]);
-            table.push(run);
+            const slot = (code - 258) * 2;
+            const from = ranges[slot];
+            const length = Math.min(ranges[slot + 1], out.length - to);
+            out.copyWithin(to, from, from + length);
+            to += length;
+        }
+        else if (previous >= 0 && code === next)
+        {
+            // The one forward reference is the previous string plus its first byte.
+            const length = Math.min(start - previous, out.length - to);
+            out.copyWithin(to, previous, previous + length);
+            to += length;
+            if (to < out.length)
+            {
+                out[to++] = out[previous];
+            }
         }
         else
         {
-            throw new TiffError(`a TIFF LZW code ${code} past the table's ${table.length}`);
+            throw new TiffError(`a TIFF LZW code ${code} past the table's ${next}`);
         }
-        put(run);
-        previous = run;
-        if (table.length + 1 >= 1 << bits && bits < 12)
+        if (previous >= 0 && next < 4096)
         {
-            bits++;
+            const slot = (next++ - 258) * 2;
+            ranges[slot] = previous;
+            ranges[slot + 1] = start - previous + 1;
+            if (next + 1 >= 1 << bits && bits < 12)
+            {
+                bits++;
+            }
         }
+        previous = start;
     }
-    return out;
 }
 
 /**
  * The first image of a TIFF file.
  *
  * @param {Uint8Array} bytes
+ * @param {import('./encoded-image.js').PixelTarget} [target]
  * @returns {DecodedTiff}
  */
-export function decodeTiff(bytes){
+export function decodeTiff(bytes, target){
     if (!isTiff(bytes))
     {
         throw new TiffError('not a TIFF file');
@@ -229,7 +230,13 @@ export function decodeTiff(bytes){
     const perStrip = Math.min(height, one(TAG.ROWS_PER_STRIP, height) || height);
     const offsets = tags.get(TAG.STRIP_OFFSETS) ?? [];
     const sizes = tags.get(TAG.STRIP_BYTES) ?? [];
-    const pixels = new Uint8Array(rowBytes * height);
+    const plane = new PixelPlane(target);
+    // Missing or short strips leave zero samples, even in reused storage.
+    const pixels = plane.input(rowBytes * height, width * height * 4).fill(0);
+    // At most one new entry per output byte and 12 bits per code. A new
+    // strip resets the next code before consulting any previously used slot.
+    const ranges = compression === 5
+        ? new Uint32Array(2 * Math.min(rowBytes * perStrip, 4096 - 258)) : null;
     offsets.forEach((offset, strip)=>{
         const first = strip * perStrip;
         if (first >= height)
@@ -240,9 +247,20 @@ export function decodeTiff(bytes){
         const stored = sizes[strip] ?? (compression === 1 ? size : bytes.length - offset);
         need(offset, Math.min(stored, bytes.length - offset));
         const data = bytes.subarray(offset, offset + stored);
-        const plain = compression === 5 ? unpackLzw(data, size)
-            : compression === 32773 ? unpackBits(data, size) : data.subarray(0, size);
-        pixels.set(plain.subarray(0, size), first * rowBytes);
+        const start = first * rowBytes;
+        const out = pixels.subarray(start, start + size);
+        if (ranges)
+        {
+            unpackLzw(data, out, ranges);
+        }
+        else if (compression === 32773)
+        {
+            unpackBits(data, out);
+        }
+        else
+        {
+            out.set(data.subarray(0, size));
+        }
     });
     if (one(TAG.PREDICTOR, 1) === 2)
     {
@@ -294,7 +312,7 @@ export function decodeTiff(bytes){
     const colours = 1 << depth;
     const alpha = (photometric === 2 ? samples > 3 : samples > 1)
         && (tags.get(TAG.EXTRA_SAMPLES)?.[0] ?? 2) !== 0;
-    const rgba = new Uint8Array(width * height * 4);
+    const rgba = plane.pixels;
     for (let y = 0; y < height; y++)
     {
         for (let x = 0; x < width; x++)
@@ -302,10 +320,14 @@ export function decodeTiff(bytes){
             const to = (y * width + x) * 4;
             if (photometric === 2)
             {
-                rgba[to] = sample(x, y, 0);
-                rgba[to + 1] = sample(x, y, 1);
-                rgba[to + 2] = sample(x, y, 2);
-                rgba[to + 3] = alpha ? sample(x, y, 3) : 255;
+                const r = sample(x, y, 0);
+                const g = sample(x, y, 1);
+                const b = sample(x, y, 2);
+                const a = alpha ? sample(x, y, 3) : 255;
+                rgba[to] = r;
+                rgba[to + 1] = g;
+                rgba[to + 2] = b;
+                rgba[to + 3] = a;
             }
             else if (photometric === 3)
             {
@@ -319,8 +341,9 @@ export function decodeTiff(bytes){
             else
             {
                 const grey = photometric === 0 ? 255 - sample(x, y, 0) : sample(x, y, 0);
+                const a = alpha ? sample(x, y, 1) : 255;
                 rgba.fill(grey, to, to + 3);
-                rgba[to + 3] = alpha ? sample(x, y, 1) : 255;
+                rgba[to + 3] = a;
             }
         }
     }

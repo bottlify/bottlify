@@ -702,6 +702,12 @@ test('a module placed later writes the bytes it would have written at once, its 
             return { memory, log, placed };
         };
         const now = await synthesised(false);
+        const other = await synthesised(false);
+        assert.equal(other.placed.place, now.placed.place);
+        assert.equal(other.placed.placed, now.placed.placed);
+        const logSize = now.log.length;
+        now.placed.place();
+        assert.equal(now.log.length, logSize);
         const later = await synthesised(true);
         assert.equal(later.placed.placed(), false);
         assert.ok(later.memory.bytes.every(byte=>byte === 0), 'nothing written before placing');
@@ -719,6 +725,31 @@ test('a module placed later writes the bytes it would have written at once, its 
         assert.equal(later.log.filter(line=>line === 'unregister MSVCRT.dll (not placed)').length,
             1,
             'placed once');
+
+        const memory = memoryWith([]);
+        const loader = await loaderModule.create({}, /** @type {any} */ ({
+            requireApi: withLog({ memory }) }));
+        const pending = { name: 'invalid.dll', base: 0x70000000, later: true };
+        assert.throws(()=>loader.synthesise({ ...pending, exports: [],
+            headers: new Uint8Array(0x10000) }), RangeError);
+        assert.throws(()=>loader.synthesise({ ...pending, exports: [
+            { name: 'value', data: new Uint8Array(4), pointers: [{ at: 0, to: 'missing' }] },
+        ] }), /missing/);
+        assert.deepEqual(memory.regions, []);
+        let calls = 0;
+        const held = loader.hold({ name: 'MSVCRT.dll', base: 0x70000000,
+            size: now.placed.size, entryPoint: now.placed.entryPoint, exportsAt: ()=>{
+                calls++;
+                assert.ok(held.placed());
+                assert.equal(held.place(), null);
+                return { exports: exports() };
+            } });
+        const place = held.place;
+        assert.equal(held.placed(), false);
+        assert.equal(place()?.size, now.placed.size);
+        assert.equal(place(), null);
+        assert.equal(calls, 1);
+        assert.deepEqual(memory.regions, now.memory.regions);
     });
 
 test('an image is laid out and bound where it is mapped, no copy written there', async()=>{
@@ -752,11 +783,21 @@ test('an image is laid out and bound where it is mapped, no copy written there',
         const resolveImport = ()=>0x7000;
         if (how === 'load')
         {
-            loader.load(file, { base, resolveImport });
+            const loaded = loader.load(file, { base, resolveImport });
+            assert.deepEqual(loaded.headers, mapImage(file, base).image);
+            assert.equal(loaded.base, base);
+            assert.ok(!('file' in loaded.headers));
         }
         else
         {
             const mapped = loader.map(file, { base });
+            // Once mapped, no stage of binding should need the original file.
+            mapped.image.file = {
+                length: file.length,
+                at: ()=>assert.fail('read the source after mapping'),
+            };
+            guest.snapshot = ()=>assert.fail('copied an import table');
+            guest.view = ()=>assert.fail('joined an import table');
             loader.bind(mapped, resolveImport);
             loader.bindDelayed(mapped, resolveImport);
         }

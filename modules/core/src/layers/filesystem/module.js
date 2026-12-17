@@ -898,15 +898,16 @@ export function createFilesystemModule(){
                  * not there yet. Null for a file the program wrote, or kept elsewhere.
                  *
                  * @param {string} path
+                 * @param {boolean} [scan] list missing blocks for a prefetch
                  * @returns {import('./internal/memory-store.js').FilePlace | null}
                  */
-                placeOf(path){
+                placeOf(path, scan = true){
                     if (!live())
                     {
                         return null;
                     }
                     const { tree, components } = locate(path);
-                    return tree.placeOf?.(components) ?? null;
+                    return tree.placeOf?.(components, scan) ?? null;
                 },
 
                 /**

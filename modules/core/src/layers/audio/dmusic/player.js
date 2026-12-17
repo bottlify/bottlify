@@ -38,6 +38,8 @@ export function volumeToGain(volume){
 /**
  * @typedef {Object} WaveProgramItem
  * @property {number} timeMs      When into the segment this wave begins.
+ * @property {string} [file]  The ordinary file this download has read.
+ * @property {import('./waves.js').Wave} [wave]  Held until this voice ends.
  * @property {Uint8Array} samples  Interleaved 16-bit PCM, as the mixer wants it.
  * @property {number} sampleRate
  * @property {number} channels
@@ -145,6 +147,10 @@ export function createPlayer({ now, output, onVoice }){
             return;
         }
         closeTracks(voice);
+        for (const item of voice.program.items)
+        {
+            item.wave?.release();
+        }
         ended++;
     };
 
@@ -209,8 +215,15 @@ export function createPlayer({ now, output, onVoice }){
             // than left for the next tick: a tick is a frame away and a
             // program that plays and at once asks whether it is playing would
             // be told no.
-            this.advance(voice, output());
-            return voice;
+            try
+            {
+                this.advance(voice, output());
+                return voice;
+            }
+            catch (e){
+                stop(voice);
+                throw e;
+            }
         },
 
         /** @param {any} voice */
@@ -335,6 +348,11 @@ export function createPlayer({ now, output, onVoice }){
 
         /** Open tracks, bytes handed over, and voices that ended. */
         diagnostics: ()=>({ opened, fedBytes, ended, playing: voices.size }),
+
+        /** At process exit the mixer handles ownership of any remaining tracks. */
+        discard(){
+            voices.clear();
+        },
 
         stopAll(){
             for (const voice of [...voices])

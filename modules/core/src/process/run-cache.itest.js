@@ -13,7 +13,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../app.js';
-import { RUN_CACHE_BYTES } from '../layers/cache/account.js';
 import { buildExe } from '../../../../tools/fixtures/make-pe.mjs';
 
 /** @param {number} value */
@@ -27,7 +26,12 @@ const exitAtOnce = ()=>buildExe({
 
 test('a run answers its cache\'s figures, with the budget it was given and what it held at most',
     { timeout: 60000 }, async t=>{
-        const app = await createApp({ executable: exitAtOnce() });
+        // Exercise a real cache body. Saved registers now live in the
+        // process's Cellar allocation (A243), outside the cache.
+        const executable = exitAtOnce();
+        const app = await createApp({ executable, storage: { load: async()=>({
+            files: [{ path: 'C:\\App\\quiet.exe', bytes: executable }],
+        }) } });
         t.after(()=>app.dispose());
         assert.equal(await app.run(), 0);
         const figures = app.runCache();
@@ -40,6 +44,7 @@ test('a run answers its cache\'s figures, with the budget it was given and what 
         {
             assert.equal(typeof figures[name], 'number', name);
         }
+        assert.ok(figures.spacesPeak.pages.placedBytes >= executable.length);
         // The shared segments - one for bodies, one for holds - which a paged memory
         // counts whole.
         assert.ok(figures.segmentBytesPeak > 0 && figures.segmentBytesPeak <= 2 * (16 << 20),
@@ -47,9 +52,16 @@ test('a run answers its cache\'s figures, with the budget it was given and what 
 
         // A budget just past the shared segment's.
         const smaller = await createApp({ executable: exitAtOnce(), cache: { budget: 48 << 20 } });
-        const apart = await createApp({ executable: exitAtOnce(), cpu: { space: false } });
-        t.after(()=>apart.dispose());
-        assert.equal(apart.runCache().budget, RUN_CACHE_BYTES, 'the default budget apart');
         t.after(()=>smaller.dispose());
         assert.equal(smaller.runCache().budget, 48 << 20, 'the budget the run named');
     });
+
+test('an exit alone consumes no cache segment for saved registers', async t=>{
+    const app = await createApp({ executable: exitAtOnce() });
+    t.after(()=>app.dispose());
+    assert.equal(await app.run(), 0);
+    const figures = app.runCache();
+    assert.equal(figures.segmentBytesPeak, 0);
+    assert.equal(figures.placedBytesPeak, 0);
+    assert.ok(figures.controlBytes > 0);
+});

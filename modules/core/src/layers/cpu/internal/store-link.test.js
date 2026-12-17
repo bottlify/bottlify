@@ -20,6 +20,7 @@ import {
 import { openRunCache } from '../../../process/run-cache.js';
 import { createDirectoryTranslationStore } from '../../../process/directory-translation-store.js';
 import { remoteStore, storeHandlers, withHeldModules } from './store-link.js';
+import { answerStoreAsks } from './store-relay.js';
 import { createLinkMemory, createMemory, linkBytes, openAccount, openLink }
     from '@bottlify/cellar';
 import { CACHE_CALLS } from '../../../process/run-cache.js';
@@ -84,6 +85,144 @@ function overLink(store){
 /** @param {Uint8Array | null | undefined} bytes */
 const shown = bytes=>(bytes === null || bytes === undefined ? String(bytes)
     : Array.from(bytes).join(','));
+
+test('a link transfers decoded records but only lends shared writes to immediate consumers',
+    async()=>{
+        const run = await openRunCache({ budget: 16 << 20 });
+        const room = run.reader.hold('source', 2048);
+        assert.ok(room);
+        const cache = createCacheTranslationStore(run, 'test');
+        const received = /** @type {Uint8Array[]} */ ([]);
+        /** @param {string} key @param {Uint8Array} bytes */
+        const keep = async(key, bytes)=>{
+            await Promise.resolve();
+            received.push(bytes);
+        };
+        // A wrapper can replace either write and still have the cache's other methods.
+        const retaining = { ...cache, put: keep, append: keep };
+        try
+        {
+            for (const store of [cache, retaining])
+            {
+                const direct = storeHandlers(store).store;
+                const relay = answerStoreAsks({ store, failed: detail=>assert.fail(detail) });
+                for (const side of [direct, relay.handlers])
+                {
+                    const part = room.subarray(11, 14);
+                    part.set([1, 2, 3]);
+                    const put = side.put('record', part);
+                    part.fill(4);
+                    const append = side.append('parts', part);
+                    part.fill(5);
+                    await Promise.all([put, append]);
+                    if (store === cache)
+                    {
+                        assert.deepEqual(cache.getNow('record'), Uint8Array.of(1, 2, 3));
+                        assert.deepEqual(cache.getNow('parts'), Uint8Array.of(4, 4, 4));
+                        cache.forget('parts');
+                    }
+                    else
+                    {
+                        assert.deepEqual(received.splice(0), [Uint8Array.of(1, 2, 3),
+                            Uint8Array.of(4, 4, 4)]);
+                        const own = Uint8Array.of(9);
+                        await side.put('own', own);
+                        assert.equal(received.shift(), own);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            run.reader.abandon('source');
+            await cache.close();
+            run.close();
+        }
+    });
+
+test('a relay writes in the outgoing stash before the incoming link can close', async()=>{
+    const memory = createLinkMemory();
+    const cache = await opened();
+    const system = openLink(memory.a, storeHandlers(cache));
+    const process = openLink(memory.b, {});
+    const run = await openRunCache({ budget: 16 << 20 });
+    const room = run.reader.hold('source', 2048);
+    assert.ok(room);
+    try
+    {
+        const remote = remoteStore({ ask: ()=>assert.fail(), call: async()=>assert.fail(),
+            tell: ()=>assert.fail('staged a private record'), rooms: process });
+        const relay = answerStoreAsks({ store: remote, failed: detail=>assert.fail(detail) });
+        const sent = room.subarray(17, 2001);
+        sent.fill(13);
+        const put = relay.handlers.put('record', sent);
+        sent.fill(14);
+        const append = relay.handlers.append('parts', sent);
+        sent.fill(15);
+        run.reader.abandon('source');
+        await Promise.all([put, append]);
+        assert.equal(process.figures().lentBytes, 2 * sent.length);
+        system.pump();
+        await cache.flush();
+        assert.deepEqual(cache.getNow('record'), new Uint8Array(sent.length).fill(13));
+        assert.deepEqual(cache.getNow('parts'), new Uint8Array(sent.length).fill(14));
+    }
+    finally
+    {
+        process.close();
+        system.close();
+        await cache.close();
+        run.close();
+    }
+});
+
+test('a relay returns unsent rooms, reports failures and refuses a full stash',
+    async()=>{
+        const run = await openRunCache({ budget: 16 << 20 });
+        const source = run.reader.hold('source', 2048);
+        const outgoing = run.reader.hold('outgoing', 2048);
+        assert.ok(source && outgoing);
+        const failures = /** @type {string[]} */ ([]);
+        const queued = /** @type {Uint8Array[]} */ ([]);
+        let givenBack = 0;
+        try
+        {
+            const remote = remoteStore({ ask: ()=>assert.fail(), call: async()=>assert.fail(),
+                tell: (method, args)=>queued.push(args[1]),
+                rooms: { buffer: ()=>givenBack ? null : outgoing,
+                    giveBack: room=>{
+                        assert.equal(room, outgoing);
+                        givenBack++;
+                        return true;
+                    },
+                    tell: ()=>{
+                        throw new Error('send cancelled');
+                    } } });
+            const relay = answerStoreAsks({ store: remote, failed: detail=>failures.push(detail) });
+            await relay.handlers.put('lost', source);
+            assert.equal(givenBack, 1);
+            assert.deepEqual(failures,
+                ['the translation store did not write lost: send cancelled']);
+            source.fill(17);
+            await relay.handlers.append('later', source);
+            source.fill(20);
+            assert.deepEqual(queued, []);
+            assert.equal(failures.length, 2);
+            assert.match(failures[1], /did not append to later: .*stash/);
+            const oversized = remoteStore({ ask: ()=>assert.fail(), call: async()=>assert.fail(),
+                tell: ()=>assert.fail(), rooms: {
+                    buffer: ()=>{ throw new RangeError('oversized'); },
+                    giveBack: ()=>assert.fail(), tell: ()=>assert.fail(),
+                } });
+            await assert.rejects(oversized.put('large', source), /oversized/);
+        }
+        finally
+        {
+            run.reader.abandon('outgoing');
+            run.reader.abandon('source');
+            run.close();
+        }
+    });
 
 for (const seed of [1, 2, 3, 4, 5, 6])
 {
@@ -365,10 +504,10 @@ test('records longer than a process\'s link to the run gathers cross it whole bo
         at: placing.place(linkBytes(CACHE_CALLS)) });
     // Both sides as the run and the process open theirs (`beside.js`, `process.worker.js`).
     const lost = (/** @type {string} */ detail)=>assert.fail(detail);
-    const systemSide = linkSide({ handlers: storeHandlers(store), lost, run: placing });
-    const processSide = linkSide({ handlers: {}, lost, run: placing });
-    const system = systemSide.open(openLink(memory.a, systemSide.handlers));
-    const process = processSide.open(openLink(memory.b, processSide.handlers));
+    const systemSide = linkSide({ handlers: storeHandlers(store), lost });
+    const processSide = linkSide({ handlers: {}, lost });
+    const system = systemSide.open(placing.link(memory.a, systemSide.handlers));
+    const process = processSide.open(placing.link(memory.b, processSide.handlers));
     system.serve().catch(()=>{});
     process.serve().catch(()=>{});
     try
@@ -378,7 +517,7 @@ test('records longer than a process\'s link to the run gathers cross it whole bo
             call: (method, args)=>process.call('store', method, args),
             tell: (method, args)=>process.tell('store', method, args) }, undefined, null,
         detail=>assert.fail(detail));
-        const { small, runBytes } = placing.figures().places;
+        const before = placing.figures().pages.free;
         /** @param {Uint8Array | null | undefined} bytes */
         const digest = bytes=>(bytes ? `${bytes.length}:${bytes.reduce((sum, b, at)=>
             (sum + b * (at % 251 + 1)) >>> 0, 0)}` : String(bytes));
@@ -396,9 +535,9 @@ test('records longer than a process\'s link to the run gathers cross it whole bo
         assert.equal(digest(await remote.get('m/1')), digest(record), 'looked up whole');
         assert.deepEqual(remote.getManyNow(['m/1', 'none', 'm/1'])?.map(digest),
             [digest(record), 'null', digest(record)], 'a batch looked up whole');
-        const after = placing.figures().places;
-        assert.equal(after.small.used + after.runBytes, small.used + runBytes,
-            'every place given back');
+        system.pump();
+        process.pump();
+        assert.equal(placing.figures().pages.free, before, 'every arena page given back');
     }
     finally
     {

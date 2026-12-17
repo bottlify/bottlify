@@ -8,7 +8,7 @@
  * A pointer in memory: `ptr(address)` and `setPtr(address, value)`, a dword to
  * the i386 (the code of `u32` and `setU32`) and a quadword at 64 bits, held to
  * the same JavaScript below 4 GiB at both widths and, on cork's long-mode
- * machine over a wide window, past it, where a list's links and a stored
+ * machine over a wide space, past it, where a list's links and a stored
  * pointer have upper halves a dword load would drop.
  */
 
@@ -203,7 +203,7 @@ test('past 4 GiB: a list\'s links, a table\'s entry and a stored pointer are qua
     /** @param {string} name @param {(m: import('./long.mjs').LongMachine) => void} lay
      *  @param {bigint[]} args */
     const run = (name, lay, args)=>{
-        const m = longMachine({ window: 2 ** 33 });
+        const m = longMachine({ space: 2 ** 33 });
         m.write(CODE_64, long[name].code);
         m.write(HALT, [0xf4]);
         lay(m);

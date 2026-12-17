@@ -132,10 +132,14 @@ export function engineContractProblem(engineModule, url){
  * @property {string} id           A hash of every field above.
  */
 
+/** @typedef {(why: 'stackCode' | 'stackFar') => void} CheckStackStores */
+
 /**
  * What the layer hands an engine factory.
  *
  * @typedef {Object} EngineEnv
+ * @property {CheckStackStores} [onStackChecks]  Notify the image once, before the
+ *     low block retires its own unchecked stack translations.
  * @property {WebAssembly.Memory} memory  The layer's memory.
  * @property {StateLayout} layout
  * @property {StateLayout} [sharedLayout]  Cork's own: the process's shared layout
@@ -181,7 +185,8 @@ export function engineContractProblem(engineModule, url){
  *
  * @typedef {Object} KeptStore
  * @property {{ with: <T>(name: string, read: (body: Uint8Array) => T) => T | undefined,
- *     put: (name: string, bytes: Uint8Array) => boolean }} space
+ *     put: (name: string, bytes: Uint8Array) => boolean,
+ *     fill?: (name: string, length: number, write: (into: Uint8Array) => void) => boolean }} space
  * @property {string} prefix
  * @property {(() => ({ shared: import('@bottlify/cellar').SharedIndex } | null)) | null} [join]
  */
@@ -271,7 +276,7 @@ export function engineContractProblem(engineModule, url){
  * @property {number} [inFlightMs]  How long a batch may be with the worker before it is given
  *     up, on time the engine thread was free to hear its answer -- past it by the clock and the
  *     event loop come round twice since. Default 10000; tests shorten it.
- * @property {TranslationStore} [store]  The per-bundle cache; none = translate every run.
+ * @property {TranslationStore | null} [store]  Per-bundle cache. Null disables module reuse.
  * @property {string} [bundleId]         The cache's namespace.
  * @property {boolean} [translate]       Test-only: false keeps the translator off, so a run
  *     is the interpreter tier's alone. Default true.
@@ -415,7 +420,13 @@ export function engineContractProblem(engineModule, url){
  * instructions run straight from guest memory over the state block, the host's own
  * interpreter taking what it leaves. It is the engine's `createWasmInterpreter` that makes one.
  *
+ * @typedef {{ source: string, key: string, module: WebAssembly.Module }} WasmInterpreterModule
+ */
+
+/**
  * @typedef {Object} WasmInterpreter
+ * @property {() => WasmInterpreterModule | null} [compiled]  A warm module ready to send.
+ * @property {(seed: WasmInterpreterModule) => boolean} [reuse]  A peer's exact build only.
  * @property {(budget: number) => number} run  runs from the state block's eip, at most
  *     `budget` instructions; answers a `WasmExit`, with eip and the eager flags word back
  *     in the block
@@ -446,6 +457,11 @@ export function engineContractProblem(engineModule, url){
  *
  * @typedef {Object} TranslationStore
  * @property {(key: string) => Promise<Uint8Array | null>} get  The record, the caller's own.
+ * @property {<T>(key: string, read: (bytes: Uint8Array, lent: boolean) => T)
+ *     => T | null | undefined | Promise<T | null>} [readCurrent]  Reads a replaceable
+ *     record synchronously if the store has `getNow`. A relay may first warm its body.
+ *     Lent bytes are valid only inside the callback. A reader can keep bytes inflated
+ *     for it alone. Returns null for a miss and undefined while the store is loading.
  * @property {<T>(key: string, read: (record: Uint8Array) => T) => T | null
  *     | Promise<T | null>} [withRecord]  The record read where the store keeps it: `read` is
  *     handed its bytes, which are the store's and valid only inside the call, and answers
@@ -486,6 +502,9 @@ export function engineContractProblem(engineModule, url){
  *     other runtimes of its thread (`sharedModuleBytes`) only from the second
  *     runtime handed it on, a child run beside its parent; `hold` is called all the same.
  *     Optional.
+ * @property {(key: string) => boolean | Promise<boolean>} [warm]  Ask the keeper to
+ *     bring a cold record into the same cache where every executor reads it.
+ * @property {import('@bottlify/cellar').SharedIndex} [recordIndex] The cache owning the prefix.
  * @property {string} [records]  The names its records lie under in the run's cache, where it
  *     keeps them there: a process in a worker of its own reads them in place (`recordsIn`).
  *     Optional.
@@ -600,8 +619,15 @@ export function engineContractProblem(engineModule, url){
  *     regions' guest code: its bytes counted in every region holding them, and once.
  * @property {number} [sharedModules]  Store hits whose batch module a runtime sharing the store
  *     had compiled already (`sharedModuleBytes`), instantiated without compiling.
- * @property {{ held: number, bytes: number, hits: number, added: number, dropped: number }
- *     | null} [sharedHeld]  The compiled modules the runtimes sharing the store hold: how
+ * @property {{ weight: number, accountUnitBytes: number,
+ *     privateWasmBytes: number, privateChargedBytes: number, sharedWasmBytes: number,
+ *     sharedChargedBytes: number, holderTranslationBytes: number,
+ *     nodeProcessResidentBytes: number | null }} [translationMemory]
+ *     Private to this runtime, shared on this JS thread, and the account holder's
+ *     translation total. RSS covers the whole Node process when available.
+ * @property {{ held: number, bytes: number, hits: number, added: number, dropped: number,
+ *     activeBytes?: number } | null} [sharedHeld]
+ *     The compiled modules the runtimes sharing the store hold: how
  *     many, their wasm bytes, and what was found, added and let go since the store's first.
  * @property {number} [toStoredRegion]  Candidates at a block of a region the store holds, formed
  *     as that region instead.
@@ -675,6 +701,9 @@ export function engineContractProblem(engineModule, url){
  *     was formed from, and dropped none.
  * @property {number} [codePageCopies]  Pages whose bytes are kept to judge a later store into
  *     none of their regions by: pages code was on when a store came.
+ * @property {{ regions: number, sources: number, summaries: number, entries: number,
+ *     queue: number, codePages: number, total: number }} [stateBytes]
+ *     Estimated live translation state by kind, where the engine measures it.
  * @property {number} [dropped]        Regions dropped at publication because a page moved.
  * @property {number} [queued]         Candidates noted and not yet formed.
  * @property {number} [barren]         Candidate keys a region formed nothing at.
@@ -765,6 +794,7 @@ export function engineContractProblem(engineModule, url){
  *     host interpreted from an address on, for the diagnostics' `interpretedFrom`.
  * @property {() => Promise<number>} translatePending
  *     Regions published; resolves when the batch is instantiated.
+ * @property {() => void} [releaseModules] Release this runtime's shared code at disposal.
  * @property {() => Promise<void>} flush  Writes the store's own bookkeeping (a directory
  *     store's index) before a run ends.
  * @property {(records: [string, Uint8Array][], nameOf: (key: string) => string)
@@ -799,10 +829,15 @@ export function engineContractProblem(engineModule, url){
  * @property {(what: string, since: number, floorMs?: number) => void} [noteStall]
  *     A hold of the engine thread since that `performance.now`, kept when over the floor.
  * @property {(page: number) => boolean} holdsPage  Whether a published region spans the page.
- * @property {(page: number) => boolean} [storesTested]  Whether every store into the page
- *     tests its flags: not a thread's stack while stores through esp go untested.
- * @property {(address: number, length: number) => number[]} [takeWrites]  The range's pages
- *     written since they were armed (or never armed, or on a stack whose stores go untested),
+ * @property {CheckStackStores} [checkStackStores]  Retire unchecked translations
+ *     and test future stack stores, even when the lower block switched first.
+ * @property {(page: number) => boolean} [storesTested]  Whether stores test the flags of
+ *     this absolute guest page (address divided by 4096, rounded down). The low stack
+ *     is shared by code blocks. A high rsp ends unchecked stack stores.
+ * @property {(address: number, length: number,
+ *     tested?: (page: number) => boolean) => number[]} [takeWrites]  Absolute pages
+ *     written since arming. A machine with two code blocks supplies their combined test.
+ *     Include pages never armed or on a stack whose stores go untested,
  *     each armed from now: a store finds an armed page by the flag its page check reads
  *     already. One set of marks for every caller, and blind to a store another executor
  *     tested before the arming: the cpu layer's write watch (`write-clock.js`) answers both.

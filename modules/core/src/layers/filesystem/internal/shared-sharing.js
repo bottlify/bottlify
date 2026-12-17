@@ -36,6 +36,8 @@ const KEY_UNITS = 300;
 const LOCK = 0;
 const SEQUENCE = 1;
 const HIGH = 2;
+const SEQUENCE_MASK = 0x7ffff;
+const INDEXED = SEQUENCE_MASK + 1;
 const HEADER = 4;
 
 // A slot: its token (0: free), its terms, its key's length and hashes, its key.
@@ -46,6 +48,15 @@ const HASH_A = 3;
 const HASH_B = 4;
 const KEY = 5;
 const SLOT_WORDS = KEY + KEY_UNITS / 2;
+
+// The low byte contains the open's terms. The remaining bits count slots
+// from this bucket to its last open, independent of who occupies this slot.
+const TERM_BITS = 8;
+const TERM_MASK = (1 << TERM_BITS) - 1;
+const SLOT_MASK = SLOTS - 1;
+
+/** @param {number} slot */
+const startOf = slot=>HEADER + (slot & SLOT_MASK) * SLOT_WORDS;
 
 const READ = 1;
 const WRITE = 2;
@@ -103,41 +114,63 @@ const refuses = (mine, theirs)=>(mine & ACCESS) !== 0 && (theirs & ACCESS) !== 0
  * @returns {import('./handles.js').Sharing}
  */
 export function openSharedSharing(words, identity){
-    // Held for a scan of the table and a write of one slot, by the thread's id: a
-    // thread gone while it holds it is repaired by Cellar, not waited on for good. A
-    // slot it left half written holds no token, which is written last.
+    /** @param {number} home */
+    const reach = home=>words[startOf(home) + TERMS] >>> TERM_BITS;
+    /** @param {number} home @param {number} count */
+    const bound = (home, count)=>{
+        const at = startOf(home) + TERMS;
+        words[at] = (words[at] & TERM_MASK) | (count << TERM_BITS);
+    };
+    /** @param {number} home @param {number} slot */
+    const include = (home, slot)=>{
+        const count = ((slot - home) & SLOT_MASK) + 1;
+        if (count > reach(home))
+        {
+            bound(home, count);
+        }
+    };
     const lock = ()=>{
         lockOwned(words, LOCK, identity, null, 'the run\'s file sharing');
+        // An older writer masks the sequence to 19 bits before overwriting
+        // a terms word. Restore any lost bounds even if the sequence wrapped.
+        if (!(words[SEQUENCE] & INDEXED))
+        {
+            for (let slot = 0; slot < words[HIGH]; slot++)
+            {
+                const at = startOf(slot);
+                if (words[at + TOKEN])
+                {
+                    include(words[at + HASH_A] & SLOT_MASK, slot);
+                }
+            }
+            words[SEQUENCE] |= INDEXED;
+        }
     };
     const unlock = ()=>{
         unlockOwned(words, LOCK, identity);
     };
 
-    /** @param {string} key */
-    const shapeOf = key=>({ key, length: key.length, a: hashOf(key, FNV_OFFSET),
-        b: hashOf(key, 0x2545f491) });
-
     /**
      * Whether the slot at `at` holds the key: whole, or by its hashes past
      * what a slot holds.
      *
-     * @param {number} at @param {ReturnType<typeof shapeOf>} shape
+     * @param {number} at @param {string} key @param {number} a @param {number} b
      */
-    const holds = (at, shape)=>{
-        if (words[at + LENGTH] !== shape.length || words[at + HASH_A] !== shape.a
-            || words[at + HASH_B] !== shape.b)
+    const holds = (at, key, a, b)=>{
+        if (words[at + LENGTH] !== key.length || words[at + HASH_A] !== a
+            || words[at + HASH_B] !== b)
         {
             return false;
         }
-        if (shape.length > KEY_UNITS)
+        if (key.length > KEY_UNITS)
         {
             return true;
         }
-        for (let index = 0; index < shape.length; index += 2)
+        for (let index = 0; index < key.length; index += 2)
         {
             const pair = words[at + KEY + (index >> 1)];
-            if ((pair & 0xffff) !== shape.key.charCodeAt(index)
-                || (index + 1 < shape.length && (pair >>> 16) !== shape.key.charCodeAt(index + 1)))
+            if ((pair & 0xffff) !== key.charCodeAt(index)
+                || (index + 1 < key.length && (pair >>> 16) !== key.charCodeAt(index + 1)))
             {
                 return false;
             }
@@ -145,27 +178,47 @@ export function openSharedSharing(words, identity){
         return true;
     };
 
-    /** @param {number} slot */
-    const startOf = slot=>HEADER + slot * SLOT_WORDS;
+    /** Shrink only after unpublishing the tail. @param {number} slot @param {number} home */
+    const trim = (slot, home)=>{
+        let count = reach(home);
+        if (count !== ((slot - home) & SLOT_MASK) + 1)
+        {
+            return;
+        }
+        while (--count > 0)
+        {
+            const at = startOf(home + count - 1);
+            if (words[at + TOKEN] && (words[at + HASH_A] & SLOT_MASK) === home)
+            {
+                break;
+            }
+        }
+        bound(home, count);
+    };
 
     return {
         admit(terms){
-            const shape = shapeOf(terms.key);
+            const key = terms.key;
+            const a = hashOf(key, FNV_OFFSET);
+            const b = hashOf(key, 0x2545f491);
+            const home = a & SLOT_MASK;
             const mine = bitsOf(terms);
             lock();
             try
             {
-                const high = words[HIGH];
+                const count = terms.inherited ? 0 : reach(home);
                 let free = -1;
-                for (let slot = 0; slot < high; slot++)
+                // Keep looking past a hole for incompatible opens. Beyond
+                // the indexed range, only the first free slot matters.
+                for (let i = 0; i < SLOTS && (i < count || free === -1); i++)
                 {
+                    const slot = (home + i) & SLOT_MASK;
                     const at = startOf(slot);
                     if (words[at + TOKEN] === 0)
                     {
                         free = free === -1 ? slot : free;
-                        continue;
                     }
-                    if (!terms.inherited && holds(at, shape) && refuses(mine, words[at + TERMS]))
+                    else if (i < count && refuses(mine, words[at + TERMS]) && holds(at, key, a, b))
                     {
                         throw fsError(ErrorCode.SHARING_VIOLATION,
                             `"${terms.path}" is already open on incompatible terms`);
@@ -173,29 +226,28 @@ export function openSharedSharing(words, identity){
                 }
                 if (free === -1)
                 {
-                    if (high >= SLOTS)
-                    {
-                        throw fsError(ErrorCode.ACCESS_DENIED, 'Too many files open in the run');
-                    }
-                    free = high;
-                    words[HIGH] = high + 1;
+                    throw fsError(ErrorCode.ACCESS_DENIED, 'Too many files open in the run');
                 }
+                // A stopped writer can leave the search too wide, never too
+                // narrow. Publish the token last and withdraw it before trim.
+                include(home, free);
+                words[HIGH] = Math.max(words[HIGH], free + 1);
                 // A token names its slot, and which of the slot's opens it was:
                 // a token released twice frees nothing the second time.
-                const sequence = (words[SEQUENCE] + 1) & 0x7ffff;
-                words[SEQUENCE] = sequence;
+                const sequence = (words[SEQUENCE] + 1) & SEQUENCE_MASK;
+                words[SEQUENCE] = sequence | INDEXED;
                 const token = (sequence * SLOTS + free) + 1;
                 const at = startOf(free);
-                words[at + TERMS] = mine;
-                words[at + LENGTH] = shape.length;
-                words[at + HASH_A] = shape.a;
-                words[at + HASH_B] = shape.b;
-                if (shape.length <= KEY_UNITS)
+                words[at + TERMS] = (words[at + TERMS] & ~TERM_MASK) | mine;
+                words[at + LENGTH] = key.length;
+                words[at + HASH_A] = a;
+                words[at + HASH_B] = b;
+                if (key.length <= KEY_UNITS)
                 {
-                    for (let index = 0; index < shape.length; index += 2)
+                    for (let index = 0; index < key.length; index += 2)
                     {
-                        const next = index + 1 < shape.length ? shape.key.charCodeAt(index + 1) : 0;
-                        words[at + KEY + (index >> 1)] = shape.key.charCodeAt(index) | (next << 16);
+                        const next = index + 1 < key.length ? key.charCodeAt(index + 1) : 0;
+                        words[at + KEY + (index >> 1)] = key.charCodeAt(index) | (next << 16);
                     }
                 }
                 words[at + TOKEN] = token;
@@ -219,6 +271,7 @@ export function openSharedSharing(words, identity){
                 if (words[at + TOKEN] === token)
                 {
                     words[at + TOKEN] = 0;
+                    trim(slot, words[at + HASH_A] & SLOT_MASK);
                 }
             }
             finally
@@ -227,15 +280,17 @@ export function openSharedSharing(words, identity){
             }
         },
         isOpen(key){
-            const shape = shapeOf(key);
+            const a = hashOf(key, FNV_OFFSET);
+            const b = hashOf(key, 0x2545f491);
+            const home = a & SLOT_MASK;
             lock();
             try
             {
-                const high = words[HIGH];
-                for (let slot = 0; slot < high; slot++)
+                const count = reach(home);
+                for (let i = 0; i < count; i++)
                 {
-                    const at = startOf(slot);
-                    if (words[at + TOKEN] !== 0 && holds(at, shape))
+                    const at = startOf(home + i);
+                    if (words[at + TOKEN] !== 0 && holds(at, key, a, b))
                     {
                         return true;
                     }

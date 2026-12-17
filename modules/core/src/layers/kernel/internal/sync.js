@@ -14,6 +14,31 @@
  * mostly works, which is the worst kind.
  */
 
+import { HANDLE_CHANGE } from './handles.js';
+
+/**
+ * A local thread or a stand-in on a link leaves the same queue.
+ * The last waiter can outlive every handle to the object.
+ * @param {any} thread @param {any} object
+ */
+export function unqueue(thread, object){
+    if (object.remote)
+    {
+        return;
+    }
+    const queue = object.waiters;
+    const at = queue.indexOf(thread);
+    if (at >= 0)
+    {
+        queue.copyWithin(at, at + 1);
+        queue.pop();
+        if (object.handleRefs === 0)
+        {
+            object[HANDLE_CHANGE]?.(object, 0);
+        }
+    }
+}
+
 /** What a wait returns. The numeric values are the ones the guest expects. */
 export const WaitResult = {
     OBJECT_0: 0x00000000,
@@ -39,6 +64,9 @@ export const SyncKind = {
     TIMER: 'timer',
 };
 
+/** Canonical order for the five kinds in a wait statistic. */
+const WAIT_KINDS = Object.values(SyncKind).sort();
+
 /**
  * The run's named objects as a process across a link reaches them: the
  * operations of `system-objects.js`, each a blocking call.
@@ -46,6 +74,7 @@ export const SyncKind = {
  * @typedef {Object} RemoteObjects
  * @property {(id: number, threadId: number, token: number) => number | null} wait
  * @property {(token: number) => number | null} cancel
+ * @property {(threadId: number) => void} abandon
  * @property {(id: number, threadId: number) => number | null} poll
  * @property {(id: number) => void} set
  * @property {(id: number) => void} reset
@@ -94,17 +123,32 @@ export function signalledNow(object){
  *     event's signalled state is written, for the words the guest reads it by
  *     (`event-mirror.js`)
  * @param {{ made: (object: any) => void, settle: () => void,
- *     detach?: () => void } | null} [options.words]
+ *     forget?: (object: any) => void,
+ *     dispose?: () => void, detach?: () => void } | null} [options.words]
  *     The words the guest answers events, mutexes and semaphores by
  *     (`sync-words.js`): told of each object made, and asked after every call
  *     here and every wait run out to hand back to the guest the words of
  *     objects nobody is queued on
  */
 export function createSyncObjects({ scheduler, remote = null, eventChanged, words = null }){
-    /** @type {any[]} */
-    const objects = [];
-    /** The same, to ask of one whether it was made here (`owns`). @type {WeakSet<any>} */
-    const made = new WeakSet();
+    // Objects owned by the run are plain. Only this process's own objects
+    // need a local word and an entry to settle at process exit.
+    /** @type {Set<any>} */
+    const objects = new Set();
+
+    // A mirror without a guest word must hear direct writes too. Share
+    // these accessors until the word takes over the object's held state.
+    const mirrored = {
+        /** @this {any} */
+        get(){
+            return this.held;
+        },
+        /** @this {any} @param {boolean} value */
+        set(value){
+            this.held = value;
+            eventChanged?.(this);
+        },
+    };
     /** How many of each kind were ever made; the cheap answer about the table. */
     const created = {
         [SyncKind.EVENT]: 0, [SyncKind.MUTEX]: 0, [SyncKind.SEMAPHORE]: 0, [SyncKind.TIMER]: 0,
@@ -146,7 +190,21 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
         }
     };
     /** @param {string} how @param {any[]} set */
-    const setKind = (how, set)=>`${how}:${[...new Set(set.map(one=>one.kind))].sort().join('+')}`;
+    const setKind = (how, set)=>{
+        let kinds = 0;
+        for (const one of set)
+        {
+            kinds |= 1 << WAIT_KINDS.indexOf(one.kind);
+        }
+        let label = how + ':';
+        while (kinds)
+        {
+            const index = 31 - Math.clz32(kinds & -kinds);
+            kinds &= kinds - 1;
+            label += WAIT_KINDS[index] + (kinds ? '+' : '');
+        }
+        return label;
+    };
     /** ReleaseSemaphore calls, and those that woke a queued thread. */
     const releases = { semaphoreReleases: 0, semaphoreWakes: 0 };
 
@@ -180,7 +238,7 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
             const granted = withdrawSet(thread, null);
             if (granted !== null)
             {
-                thread.waitResult = granted;
+                thread.waitResult = (granted.result + granted.index) >>> 0;
             }
         }
         if (thread.remoteWait && remote)
@@ -198,11 +256,7 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
         }
         for (const object of thread.queuedOn ?? objects)
         {
-            const at = object.waiters.indexOf(thread);
-            if (at >= 0)
-            {
-                object.waiters.splice(at, 1);
-            }
+            unqueue(thread, object);
         }
         thread.queuedOn = null;
         thread.waitSet = null;
@@ -301,12 +355,19 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
         {
             return;
         }
-        for (let at = object.waiters.length - 1; at >= 0; at--)
+        const queue = object.waiters;
+        let kept = 0;
+        for (let i = 0; i < queue.length; i++)
         {
-            if (ours(object.waiters[at]))
+            if (!ours(queue[i]))
             {
-                object.waiters.splice(at, 1);
+                queue[kept++] = queue[i];
             }
+        }
+        queue.length = kept;
+        if (object.handleRefs === 0)
+        {
+            object[HANDLE_CHANGE]?.(object, 0);
         }
         if (object.kind === SyncKind.MUTEX && object.owner && ours(object.owner))
         {
@@ -352,21 +413,51 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
             default:
                 break;
         }
+        delete object[HANDLE_CHANGE];
+        delete object.handleRefs;
         delete object.word;
         delete object.held;
+        delete object.hostOwner;
+        delete object.hostDepth;
         delete object.hostKeeps;
+    };
+
+    // All tables holding the same object report to its maker, even
+    // when the last close is in a child. A queued wait holds it too.
+    /** @param {any} object @param {number} delta */
+    const change = (object, delta)=>{
+        object.handleRefs = (object.handleRefs ?? 0) + delta;
+        if (object.handleRefs === 0 && !object.waiters.length)
+        {
+            words?.forget?.(object);
+            settle(object);
+            objects.delete(object);
+        }
+    };
+
+    /** @param {any} object @param {boolean} handleOwned */
+    const keepObject = (object, handleOwned)=>{
+        objects.add(object);
+        if (handleOwned)
+        {
+            object[HANDLE_CHANGE] = change;
+        }
     };
 
     /** @param {any} thread @param {any} object  What woke it, when it waited alone. */
     const leaveQueues = (thread, object)=>{
-        for (const one of thread.waitSet?.objects ?? [object])
+        if (thread.waitSet)
         {
-            const at = one.waiters.indexOf(thread);
-            if (at >= 0)
+            for (const one of thread.waitSet.objects)
             {
-                one.waiters.splice(at, 1);
+                unqueue(thread, one);
             }
         }
+        else
+        {
+            unqueue(thread, object);
+        }
+        thread.queuedOn = null;
         thread.waitSet = null;
     };
 
@@ -394,10 +485,9 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
      */
     const releaseTo = object=>{
         // Arrival order. Windows does not promise FIFO, but choosing an order
-        // and keeping it makes a multithreaded program reproducible, which is
-        // worth more here than matching an unspecified detail. Over a copy,
-        // because whoever takes it leaves the queue as it goes.
-        for (const thread of [...object.waiters])
+        // and keeping it makes a multithreaded program reproducible. Only
+        // hand removes a waiter here and we return immediately afterwards.
+        for (const thread of object.waiters)
         {
             // A suspended waiter is not waiting while it is suspended: what it
             // took it could not use, and whoever else waits would starve for
@@ -427,12 +517,9 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
      */
     const hand = (thread, object)=>{
         const set = thread.waitSet;
-        if (thread.remoteSet && remote)
-        {
-            // An object here ended a wait that also asked other processes:
-            // those waits go back, with anything they were handed.
-            withdrawSet(thread, -1);
-        }
+        // A directory event may be set by another machine. Only the
+        // waiting machine has the tokens and the link that registered them.
+        thread.remoteSet?.withdraw(thread, -1);
         leaveQueues(thread, object);
         if (set?.all === true)
         {
@@ -461,8 +548,14 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
     };
 
     /** @param {any[]} objects_ */
-    const describeSet = objects_=>objects_
-        .map(object=>`${object.kind} "${object.name}"`).join(', ');
+    const describeSet = objects_=>{
+        let result = '';
+        for (const one of objects_)
+        {
+            result += `${result ? ', ' : ''}${one.kind} "${one.name}"`;
+        }
+        return result;
+    };
 
     /**
      * A wait on all of a set holding another process's object is not carried
@@ -504,38 +597,76 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
     };
 
     /**
+     * @typedef {{ objects: any[], all: false, active: boolean, granted: boolean,
+     *     withdraw: (thread: any, keep: number) => void,
+     *     tokens: (number | { grant: number })[] }} RemoteSet
+     */
+
+    /**
      * Takes back a set wait's waits on other processes' objects, all but
      * `keep`'s. Each one that was handed its object meanwhile is given back,
      * except the first in the set's order when nothing has ended the wait
      * yet (`keep` null): that one ends it, and its answer is returned.
      *
      * @param {any} thread @param {number | null} keep
-     * @returns {number | null} the answer, the object's index added, or null
+     * @returns {{ index: number, result: number } | null}
      */
     const withdrawSet = (thread, keep)=>{
-        const tokens = /** @type {Map<number, number>} */ (thread.remoteSet);
-        const objects_ = thread.waitSet?.objects ?? thread.remoteObjects ?? [];
-        thread.remoteSet = null;
-        thread.remoteObjects = null;
+        const set = /** @type {RemoteSet} */ (thread.remoteSet);
+        // Link calls can deliver another signal during cancellation.
+        // Leave the slots visible, but only the original wake may run.
+        set.active = false;
+        const { tokens } = set;
         let answer = null;
-        for (const [token, index] of [...tokens].sort((a, b)=>a[1] - b[1]))
+        try
         {
-            remoteWaits.delete(token);
-            if (token === keep)
+            for (let index = 0; index < tokens.length; index++)
             {
-                continue;
+                const slot = tokens[index];
+                if (slot === undefined || slot === keep)
+                {
+                    continue;
+                }
+                let granted;
+                if (typeof slot === 'number')
+                {
+                    const result = /** @type {RemoteObjects} */ (remote).cancel(slot);
+                    remoteWaits.delete(slot);
+                    const after = tokens[index];
+                    granted = typeof after === 'number' ? result : after.grant;
+                }
+                else
+                {
+                    granted = slot.grant;
+                }
+                if (granted !== null)
+                {
+                    if (keep === null && answer === null)
+                    {
+                        answer = { index, result: granted };
+                    }
+                    else
+                    {
+                        giveBack(set.objects[index], thread);
+                    }
+                }
             }
-            const granted = /** @type {RemoteObjects} */ (remote).cancel(token);
-            if (granted === null)
+        }
+        catch (e){
+            // A broken link can refuse cancellation. No late delivery may
+            // still reach this thread as a different, single-object wait.
+            for (const slot of tokens)
             {
-                continue;
+                if (typeof slot === 'number')
+                {
+                    remoteWaits.delete(slot);
+                }
             }
-            if (keep === null && answer === null)
-            {
-                answer = (granted + index) >>> 0;
-                continue;
-            }
-            giveBack(objects_[index], thread);
+            throw e;
+        }
+        finally
+        {
+            thread.remoteSet = null;
         }
         return answer;
     };
@@ -557,11 +688,12 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
             return ready;
         }
         countWait(setKind('any', objects_), 'blocked');
-        const local = objects_.filter(object=>!object.remote);
-        /** @type {Map<number, number>} */
-        const tokens = new Map();
-        thread.remoteSet = tokens;
-        thread.remoteObjects = objects_;
+        // Publish each slot before asking. A signal for this or an
+        // earlier slot can arrive while the call is still on the stack.
+        /** @type {RemoteSet} */
+        const set = { objects: objects_, all: false, tokens: [], active: false, granted: false,
+            withdraw: withdrawSet };
+        thread.remoteSet = set;
         for (let index = 0; index < objects_.length; index++)
         {
             const object = objects_[index];
@@ -570,34 +702,57 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
                 continue;
             }
             const token = newToken();
-            asking = { token, result: null };
+            set.tokens[index] = token;
+            remoteWaits.set(token, thread);
             let now;
             try
             {
-                now = /** @type {RemoteObjects} */ (remote).wait(object.remote, thread.id, token)
-                    ?? asking.result;
+                now = /** @type {RemoteObjects} */ (remote).wait(object.remote, thread.id, token);
             }
-            finally
-            {
-                asking = null;
+            catch (e){
+                withdrawSet(thread, -1);
+                throw e;
             }
             if (now !== null)
             {
-                // Handed over at once: the waits already asked for go back.
-                withdrawSet(thread, -1);
-                return { index, result: now };
+                remoteWaits.delete(token);
+                set.tokens[index] = { grant: now };
             }
-            tokens.set(token, index);
-            remoteWaits.set(token, thread);
+            if (now !== null || set.granted)
+            {
+                return withdrawSet(thread, null);
+            }
         }
-        thread.waitSet = { objects: objects_, all: false };
-        thread.queuedOn = local;
-        for (const object of local)
+        set.active = true;
+        thread.waitSet = set;
+        thread.queuedOn = objects_;
+        for (const object of objects_)
         {
-            object.waiters.push(thread);
+            if (!object.remote)
+            {
+                object.waiters.push(thread);
+            }
         }
         scheduler.block(thread, `any of ${describeSet(objects_)}`, timed);
         return null;
+    };
+
+    // A queued wait can take ownership before its wake gets here.
+    // Remember the possibility, never a list of the objects or handles.
+    /** @param {any} object @param {any} thread */
+    const noteMutex = (object, thread)=>{
+        if (object.kind === SyncKind.MUTEX)
+        {
+            thread.usedRemoteMutex = true;
+        }
+    };
+    /** @param {any} thread */
+    const abandonRemote = thread=>{
+        if (remote && thread.usedRemoteMutex)
+        {
+            remote.abandon(thread.id);
+            thread.usedRemoteMutex = false;
+        }
     };
 
     const api = {
@@ -621,16 +776,24 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
             {
                 // One of a set's objects came: the set's other waits go back,
                 // and the thread leaves the queues of its objects here.
-                const index = /** @type {number} */ (thread.remoteSet.get(token));
+                const set = /** @type {RemoteSet} */ (thread.remoteSet);
+                const index = set.tokens.indexOf(token);
+                remoteWaits.delete(token);
+                if (!set.active)
+                {
+                    set.tokens[index] = { grant: result };
+                    set.granted = true;
+                    return;
+                }
                 withdrawSet(thread, token);
                 leaveQueues(thread, null);
-                thread.queuedOn = null;
                 thread.waitResult = (result + index) >>> 0;
                 (thread.scheduler ?? scheduler).wake(thread);
                 return;
             }
             remoteWaits.delete(token);
             thread.remoteWait = null;
+            thread.queuedOn = null;
             thread.waitResult = result;
             (thread.scheduler ?? scheduler).wake(thread);
         },
@@ -679,38 +842,47 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
          * @param {Object} options
          * @param {boolean} [options.manualReset]
          * @param {boolean} [options.signalled]
-         * @param {string} [options.name]
+         * @param {string} [options.name] @param {boolean} [options.runOwned]
+         * @param {boolean} [options.handleOwned]
          */
-        createEvent({ manualReset = false, signalled = false, name } = {}){
-            let state = signalled;
+        createEvent({ manualReset = false, signalled = false, name, runOwned = false,
+            handleOwned = false } = {})
+        {
             const object = {
                 kind: SyncKind.EVENT, name: name ?? 'event',
-                manualReset, waiters: [],
-                // Every write goes by here, wherever it is made: a guest's
-                // word left behind one would answer a poll from the past.
-                get signalled(){
-                    return state;
-                },
-                set signalled(value){
-                    state = value;
-                    eventChanged?.(object);
-                },
+                manualReset, waiters: [], signalled,
             };
-            objects.push(object);
-            made.add(object);
+            if (runOwned)
+            {
+                return object;
+            }
+            keepObject(object, handleOwned);
             created[SyncKind.EVENT]++;
             words?.made(object);
+            if (eventChanged && !('word' in object))
+            {
+                Object.defineProperty(object, 'held', { value: signalled, writable: true,
+                    configurable: true });
+                Object.defineProperty(object, 'signalled', mirrored);
+            }
             return object;
         },
 
-        /** @param {Object} [options] @param {string} [options.name] */
-        createMutex({ name } = {}){
+        /**
+         * @param {Object} [options]
+         * @param {string} [options.name] @param {boolean} [options.runOwned]
+         * @param {boolean} [options.handleOwned]
+         */
+        createMutex({ name, runOwned = false, handleOwned = false } = {}){
             const object = {
                 kind: SyncKind.MUTEX, name: name ?? 'mutex',
                 owner: null, recursion: 0, abandoned: false, waiters: [],
             };
-            objects.push(object);
-            made.add(object);
+            if (runOwned)
+            {
+                return object;
+            }
+            keepObject(object, handleOwned);
             created[SyncKind.MUTEX]++;
             words?.made(object);
             return object;
@@ -720,9 +892,10 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
          * @param {Object} options
          * @param {number} options.initial
          * @param {number} options.maximum
-         * @param {string} [options.name]
+         * @param {string} [options.name] @param {boolean} [options.runOwned]
+         * @param {boolean} [options.handleOwned]
          */
-        createSemaphore({ initial, maximum, name }){
+        createSemaphore({ initial, maximum, name, runOwned = false, handleOwned = false }){
             if (initial < 0 || initial > maximum)
             {
                 throw new Error('Semaphore initial count must be within [0, maximum]');
@@ -731,8 +904,11 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
                 kind: SyncKind.SEMAPHORE, name: name ?? 'semaphore',
                 count: initial, maximum, waiters: [],
             };
-            objects.push(object);
-            made.add(object);
+            if (runOwned)
+            {
+                return object;
+            }
+            keepObject(object, handleOwned);
             created[SyncKind.SEMAPHORE]++;
             words?.made(object);
             return object;
@@ -756,8 +932,7 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
                 /** @type {((at: number) => void) | null} */
                 fired: null,
             };
-            objects.push(object);
-            made.add(object);
+            objects.add(object);
             created[SyncKind.TIMER]++;
             return object;
         },
@@ -837,35 +1012,39 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
             {
                 return false;
             }
-            // Only the queues it still stands in: a thread whose last wait was
-            // answered keeps the list of what it was queued on, and a later
-            // block of another kind must not be ended by an object from it.
-            const queued = (thread.queuedOn ?? []).filter(
-                (/** @type {any} */ one)=>one.waiters.includes(thread));
-            if (queued.length === 0)
+            // A stand-in's queue is on the other side of the link. Only
+            // an object still holding this thread here can release it.
+            const queued = thread.queuedOn;
+            if (!queued)
             {
                 return false;
             }
-            const set = thread.waitSet;
-            /** @param {any} one */
-            const takeable = one=>isSignalled(one) || owns(one, thread);
-            if (set?.all === true)
+            if (thread.waitSet?.all === true)
             {
-                if (!set.objects.every(takeable))
+                for (const one of queued)
+                {
+                    if (!one.waiters.includes(thread) || !(isSignalled(one) || owns(one, thread)))
+                    {
+                        return false;
+                    }
+                }
+                if (!queued.length)
                 {
                     return false;
                 }
-                hand(thread, set.objects[0]);
+                hand(thread, queued[0]);
                 return true;
             }
-            // The first in the caller's order, which is the index it is told.
-            const object = (set ? set.objects : queued).find(takeable);
-            if (!object)
+            for (const one of queued)
             {
-                return false;
+                if (!(one.remote && remote) && one.waiters.includes(thread)
+                    && (isSignalled(one) || owns(one, thread)))
+                {
+                    hand(thread, one);
+                    return true;
+                }
             }
-            hand(thread, object);
-            return true;
+            return false;
         },
 
         /**
@@ -885,6 +1064,7 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
         wait(object, thread, timed){
             if (object.remote && remote)
             {
+                noteMutex(object, thread);
                 const token = newToken();
                 asking = { token, result: null };
                 let now;
@@ -947,6 +1127,7 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
         poll(object, thread){
             if (object.remote && remote)
             {
+                noteMutex(object, thread);
                 return remote.poll(object.remote, thread.id);
             }
             if (object.kind === SyncKind.MUTEX && object.owner === thread)
@@ -1146,6 +1327,7 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
          * @param {any} thread
          */
         abandonMutexesOwnedBy(thread){
+            abandonRemote(thread);
             for (const object of objects)
             {
                 if (object.kind === SyncKind.MUTEX && object.owner === thread)
@@ -1185,9 +1367,16 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
          * @param {Iterable<any>} threads  this process's threads
          */
         settleAll(ours, threads){
+            // Other machines can outlive this one on the same link. Drop
+            // all its waits first so no dying thread inherits a mutex.
+            for (const thread of remoteWaits.values())
+            {
+                stopWaiting(thread);
+            }
             words?.detach?.();
             for (const thread of threads)
             {
+                abandonRemote(thread);
                 for (const object of thread.queuedOn ?? [])
                 {
                     forsake(object, ours);
@@ -1200,7 +1389,8 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
                 forsake(object, ours);
                 settle(object);
             }
-            objects.length = 0;
+            objects.clear();
+            words?.dispose?.();
         },
 
         /**
@@ -1230,7 +1420,7 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
 
         /** The counts alone: what a snapshot taken often can afford. */
         summary(){
-            return { objects: objects.length, ...created, ...unchanged, ...releases,
+            return { objects: objects.size, ...created, ...unchanged, ...releases,
                 // A string: a report keeps the flat metrics only.
                 waits: JSON.stringify(waits) };
         },
@@ -1243,16 +1433,15 @@ export function createSyncObjects({ scheduler, remote = null, eventChanged, word
          * @param {any} object
          */
         owns(object){
-            return made.has(object);
+            return objects.has(object);
         },
 
         /**
-         * One row per object ever created. A program makes thousands of these
-         * and never lets one go, so this is asked for on purpose, not carried
-         * in every snapshot.
+         * One row per object still held. Asked for on purpose, since a
+         * program may have thousands of them.
          */
         diagnostics(){
-            return objects.map(object=>({
+            return Array.from(objects, object=>({
                 kind: object.kind,
                 name: object.name,
                 waiters: object.waiters.length,

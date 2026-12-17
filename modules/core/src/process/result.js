@@ -1,0 +1,25 @@
+/*
+ * Copyright © 2026 Bottlify Project
+ * Licensed under the Mozilla Public License, version 2.0
+ * See LICENSE for details
+ */
+
+/**
+ * @typedef {{ code: number, diagnostics: any, systemLibraries: string[], journal?: any }
+ *     | { message: string, diagnostics: any, memoryRefused: boolean }} Report
+ */
+
+/**
+ * The parent acknowledges the report on the process link before the
+ * worker closes it. The space returns its pages directly to the run.
+ * @param {Pick<import('@bottlify/cellar').Link, 'call'>} link
+ * @param {Report} report
+ */
+export async function publishResult(link, report){
+    await link.call('process', 'result', [report]);
+}
+
+/** @param {(report: Report) => void} finish */
+export function receiveResult(finish){
+    return { result: finish };
+}

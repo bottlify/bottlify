@@ -31,6 +31,8 @@
  * mapped at, exactly as it does with every other address in this tree.
  */
 
+import { ByteRange } from '../../../system/byte-range.js';
+import { guestFields, paddedBigUnsigned, paddedUnsigned } from '../../../system/port.js';
 import { DIR_BASERELOC, fileBytes, rvaToFileOffset } from './pe.js';
 
 const DIR_TLS = 9;
@@ -45,6 +47,7 @@ const MAX_CALLBACKS = 64;
 /**
  * @typedef {Object} TlsDirectory
  * @property {Uint8Array} template    The initialised bytes, zero-padded to templateSize.
+ * @property {ByteRange} [owner]      Owns the template until module unload or process teardown.
  * @property {number} templateSize    Bytes copied into each thread's block.
  * @property {number} zeroFillSize    Zeroes that follow the template in that block.
  * @property {number} indexRva        The dword the loader writes its slot number into.
@@ -108,6 +111,82 @@ export function readTls(bytes, image, mapped){
 }
 
 /**
+ * A directory crossing the image end cannot supply a valid slot address.
+ * @param {import('./pe.js').PeImage} image
+ */
+function mappedDirectory(image){
+    const directory = image.directories[DIR_TLS];
+    const length = image.bits === 64 ? 40 : 24;
+    return directory?.size && directory.address + length <= image.sizeOfImage
+        ? directory.address : 0;
+}
+
+/** @param {import('./pe.js').PeImage} image @param {number} base */
+const addressBase = (image, base)=>(image.directories[DIR_BASERELOC]?.size ?? 0) > 0
+    ? base : image.imageBase;
+
+/**
+ * Read the mapped directory and each callback at its guest address.
+ * New threads need the original template even if the image has changed.
+ * @param {import('../../../system/port.js').Port &
+ *     {run?: import('../../../system/byte-range.js').ByteRun}} guest
+ * @param {import('./pe.js').PeImage} image @param {number} base
+ * @returns {TlsDirectory | null}
+ */
+export function readGuestTls(guest, image, base){
+    const directory = mappedDirectory(image);
+    if (!directory)
+    {
+        return null;
+    }
+    const size = image.bits === 64 ? 8 : 4;
+    const fields = guestFields(guest, base + directory, 4 * size + 8);
+    const owner = new ByteRange(guest.run);
+    /** @param {number} rva @param {number} length */
+    const template = (rva, length)=>{
+        owner.reserveInRun(length);
+        const bytes = owner.bytes;
+        const count = Math.max(0, Math.min(length, image.sizeOfImage - rva));
+        if (count)
+        {
+            guest.snapshot(base + rva, count, bytes);
+        }
+        bytes.fill(0, count);
+        owner.used = length;
+        return bytes;
+    };
+    /** @param {number} rva @param {number} index */
+    const callbackAt = (rva, index)=>{
+        const offset = rva + index * size;
+        const room = image.sizeOfImage - offset;
+        if (room >= size)
+        {
+            return size === 8 ? Number(guest.u64(base + offset)) : guest.u32(base + offset);
+        }
+        if (room <= 0)
+        {
+            return 0;
+        }
+        // Match the zero-padded tail without reading a neighbouring region.
+        const tail = guestFields(guest, base + offset, room);
+        return size === 8 ? Number(paddedBigUnsigned(tail, 0)) : paddedUnsigned(tail, 0, size);
+    };
+    try
+    {
+        const tls = unpackTls(fields, size, addressBase(image, base), template, callbackAt);
+        if (owner.used)
+        {
+            tls.owner = owner;
+        }
+        return tls;
+    }
+    catch (e){
+        owner.dispose();
+        throw e;
+    }
+}
+
+/**
  * The same, read wholly out of the image where it lies mapped -- in guest
  * memory, once its file is gone. Its addresses were relocated there with
  * everything else, so they are taken against the base it was mapped at -- but
@@ -122,11 +201,8 @@ export function readTls(bytes, image, mapped){
  * @returns {TlsDirectory | null}
  */
 export function readMappedTls(mapped, image, base){
-    const directory = image.directories[DIR_TLS];
-    if (directory && directory.address + (image.bits === 64 ? 40 : 24) > image.sizeOfImage)
+    if (!mappedDirectory(image))
     {
-        // Outside the image: read as zeroes it would name the image's first
-        // dword as the slot to write, so none is declared.
         return null;
     }
     // Never past the image: the callback table's read is a bound, not a size.
@@ -140,8 +216,7 @@ export function readMappedTls(mapped, image, base){
         }
         return out;
     };
-    const relocated = (image.directories[DIR_BASERELOC]?.size ?? 0) > 0;
-    return tlsDirectory(within, image, relocated ? base : image.imageBase, within);
+    return tlsDirectory(within, image, addressBase(image, base));
 }
 
 /**
@@ -160,13 +235,31 @@ function tlsDirectory(read, image, base, template = read){
         return null;
     }
 
-    /** A stored virtual address, as the RVA everything else here speaks in. */
-    const toRva = (/** @type {number} */ va)=>va === 0 ? 0 : va - base >>> 0;
-    // IMAGE_TLS_DIRECTORY64 widens the four addresses to quadwords; the two
-    // dwords after them move with them.
     const size = image.bits === 64 ? 8 : 4;
     const fields = read(directory.address, 4 * size + 8);
     const view = new DataView(fields.buffer, fields.byteOffset, fields.byteLength);
+    /** @type {DataView | undefined} */
+    let entries;
+    return unpackTls(view, size, base, template, (rva, index)=>{
+        if (!entries)
+        {
+            const table = read(rva, MAX_CALLBACKS * size);
+            entries = new DataView(table.buffer, table.byteOffset, table.byteLength);
+        }
+        return size === 8 ? Number(entries.getBigUint64(index * 8, true))
+            : entries.getUint32(index * 4, true);
+    });
+}
+
+/**
+ * @param {import('../../../system/port.js').GuestFields} view
+ * @param {number} size @param {number} base
+ * @param {(rva: number, length: number) => Uint8Array} template
+ * @param {(rva: number, index: number) => number} callbackAt
+ * @returns {TlsDirectory}
+ */
+function unpackTls(view, size, base, template, callbackAt){
+    const toRva = (/** @type {number} */ va)=>va === 0 ? 0 : va - base >>> 0;
     /** @param {number} offset */
     const address = offset=>(size === 8 ? Number(view.getBigUint64(offset, true))
         : view.getUint32(offset, true));
@@ -190,12 +283,9 @@ function tlsDirectory(read, image, base, template = read){
     const callbackRvas = [];
     if (callbacksRva !== 0)
     {
-        const table = read(callbacksRva, MAX_CALLBACKS * size);
-        const entries = new DataView(table.buffer, table.byteOffset, table.byteLength);
         for (let index = 0; index < MAX_CALLBACKS; index++)
         {
-            const callback = size === 8 ? Number(entries.getBigUint64(index * 8, true))
-                : entries.getUint32(index * 4, true);
+            const callback = callbackAt(callbacksRva, index);
             if (callback === 0)
             {
                 break;

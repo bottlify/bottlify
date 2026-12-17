@@ -12,9 +12,9 @@
  *
  * A number of every width and sign is read and written where it lies: no
  * buffer, no DataView and no closure made for it, a float reinterpreted
- * through one scratch word. A block is either a snapshot (`snapshot`, a copy
- * the caller keeps) or a view in place (`view`, valid until anything else
- * runs), never a call that may be either. Every access is checked by the
+ * through one scratch word. Use `foldBytes` for a synchronous read in place
+ * and `snapshot` for an owned copy. A contiguous `view` can join frames.
+ * Every access is checked by the
  * memory layer against its regions: an address not there, or not for this,
  * is the memory layer's `GUEST_ACCESS` fault, which a handler's guard turns
  * into the access violation Windows raises; a write goes by the memory
@@ -25,6 +25,24 @@
  * process's: 8 bytes in a 64-bit one, an address read and written whole up
  * to 2^53, 4 in a 32-bit one; any address below 2^53 is reached, past 4 GiB
  * too.
+ */
+
+/**
+ * Reduce a range in guest order, borrowing each nonempty piece only inside
+ * `take`. Consume it synchronously without re-entering the guest or retaining
+ * it. The offset is relative to the request. An empty span returns the seed.
+ *
+ * @typedef {<T>(address: number, length: number,
+ *     take: (state: T, offset: number, bytes: Uint8Array) => T, seed: T) => T} FoldBytes
+ */
+
+/**
+ * Fill each writable piece synchronously in guest order. Neither retain a
+ * piece nor re-enter the guest. By default produce all bytes. With preserve
+ * the existing bytes can be edited in place and the range must be readable.
+ * Offsets are relative to the request. A frame boundary can split a record.
+ * @typedef {(address: number, length: number,
+ *     make: (chunk: Uint8Array, offset: number) => void, preserve?: boolean) => void} WriteInto
  */
 
 /**
@@ -39,11 +57,15 @@
  * @property {(address: number, value: number) => void} writeU32
  * @property {(address: number, length: number) => Uint8Array} readBytes  a copy
  * @property {(address: number, length: number) => Uint8Array} window
- *     The bytes where they lie, until anything else runs.
+ *     One contiguous result, valid until anything else runs.
+ * @property {FoldBytes} [foldBytes]
+ * @property {(address: number, length: number) => Uint8Array | null} [contiguous]
+ * @property {(address: number, length: number, mode: 'read' | 'write') => void} [assert]
+ * @property {WriteInto} [writeInto]
  * @property {(address: number, bytes: Uint8Array) => void} writeBytes
  * @property {(address: number, value: number, length: number) => void} fillBytes
- * @property {(to: number, from: number, length: number) => void} [copyBytes]  memmove in
- *     place; absent, the port copies through a read
+ * @property {(to: number, from: number, length: number, checked?: boolean) => void} [copyBytes]
+ *     memmove in place, optionally checking both spans first.
  * @property {(address: number, count: number, into: Float32Array | number[]) => void}
  *     [readF32sInto]  the memory layer's floats read with one check of their span
  * @property {(address: number) => number} [loadU32]  the memory layer's ordered read
@@ -93,17 +115,22 @@
  *     The bytes copied, the caller's to keep: into `into` from its start
  *     where it is given, which is answered, or into one new buffer.
  * @property {(address: number, length: number) => Uint8Array} view
- *     The bytes in place, read before anything else runs and never kept.
+ *     One contiguous result, possibly joined from several frames. Never kept.
+ * @property {FoldBytes} foldBytes
+ * @property {(address: number, length: number) => Uint8Array | null} contiguous
+ *     Borrow a single run until the next guest operation. Null when a direct
+ *     range is unavailable. Use foldBytes to consume separate pieces.
+ * @property {PortMemory['assert']} [assertRange]
+ * @property {WriteInto} writeInto
  * @property {(address: number, bytes: Uint8Array) => void} setBytes
  * @property {(address: number, value: number, length: number) => void} fill
  * @property {(address: number, length: number,
- *     make: (chunk: Uint8Array, offset: number) => void) => void} setMade
+ *     make: (chunk: Uint8Array, offset: number) => void, unit?: number) => void} setMade
  *     `length` bytes made a chunk at a time and each written as it is made:
  *     `make` fills the chunk with the bytes from `offset` on, a multiple of
- *     eight. Bytes a handler makes to a guest's length (a pattern, random
- *     bytes) are never all on the host at once, and a destination that is not
- *     there faults at its first chunk, before the rest is made.
- * @property {(to: number, from: number, length: number) => void} copy
+ *     eight by default. Supply a unit in bytes to keep records such as DIB
+ *     rows whole. A missing destination faults before the next chunk is made.
+ * @property {(to: number, from: number, length: number, checked?: boolean) => void} copy
  *     Guest bytes moved within the guest, ranges overlapping or not.
  * @property {(address: number) => number} load32
  *     A dword read in order after the store it finds, against the guest's
@@ -118,13 +145,19 @@ const word = new DataView(new ArrayBuffer(8));
 /** The same word's bytes, a quadword stored whole. */
 const wordBytes = new Uint8Array(word.buffer);
 
-/** The chunk `writeMade` makes its bytes in, a multiple of eight. */
-const made = new Uint8Array(0x10000);
+/**
+ * Capacity of the shared write scratch, a multiple of eight. A consumer
+ * with a dependency on an adjacent record can walk backwards in pieces
+ * no larger than this without requiring a private row-sized allocation.
+ */
+export const MADE_BYTES = 0x10000;
+/** @type {Uint8Array | undefined} */
+let made;
 
 /**
  * `length` bytes made a chunk at a time, each written as it is made (the
  * port's `setMade`, over any write of guest memory): `make` fills the chunk
- * with the bytes from `offset` on, a multiple of eight, and makes no other
+ * with the bytes from `offset` on, a multiple of `unit`, and makes no other
  * bytes this way, the chunk being one for every caller. A destination that is
  * not there faults at its first chunk, before the rest is made, as Windows'
  * loop faults at its first byte not there.
@@ -132,14 +165,36 @@ const made = new Uint8Array(0x10000);
  * @param {(address: number, bytes: Uint8Array) => void} write
  * @param {number} address @param {number} length
  * @param {(chunk: Uint8Array, offset: number) => void} make
+ * @param {number} [unit]  Keep each record in one chunk. A record wider
+ *     than the shared scratch needs one reusable record of its own.
  */
-export function writeMade(write, address, length, make){
-    for (let offset = 0; offset < length; offset += made.length)
+export function writeMade(write, address, length, make, unit = 1){
+    if (unit !== 1 && (!Number.isSafeInteger(unit) || unit <= 0 || length % unit !== 0))
     {
-        const chunk = made.subarray(0, Math.min(made.length, length - offset));
+        throw new RangeError('Expected a whole number of records');
+    }
+    const scratch = unit > MADE_BYTES && length > 0 ? new Uint8Array(unit)
+        : (made ??= new Uint8Array(MADE_BYTES));
+    const size = unit === 1 ? scratch.length : scratch.length - scratch.length % unit;
+    for (let offset = 0; offset < length; offset += size)
+    {
+        const chunk = scratch.subarray(0, Math.min(size, length - offset));
         make(chunk, offset);
         write(address + offset, chunk);
     }
+}
+
+/**
+ * Legacy ports without writable windows reuse the bounded writer's scratch.
+ * @param {FoldBytes} fold @param {Port['setBytes']} write
+ * @param {number} address @param {number} length
+ * @param {Parameters<WriteInto>[2]} make @param {boolean} [preserve]
+ */
+export function writeByParts(fold, write, address, length, make, preserve){
+    writeMade(write, address, length, preserve ? (part, offset)=>{
+        fold(address + offset, part.length, copyPart, part);
+        make(part, offset);
+    } : make);
 }
 
 /** @param {Uint8Array} chunk */
@@ -160,17 +215,25 @@ export const writeZeros = (write, address, length)=>writeMade(write, address, le
  * that reads each byte before it is written over. A copy onto itself is copied
  * too, as Windows' memmove copies it.
  *
- * @param {PortMemory} memory @param {number} to @param {number} from @param {number} length
+ * @param {FoldBytes} fold @param {PortMemory['writeBytes']} put
+ * @returns {NonNullable<PortMemory['copyBytes']>}
  */
-function moveInPlace(memory, to, from, length){
-    const piece = to === from ? 0x10000 : Math.min(Math.abs(to - from), 0x10000);
-    for (let done = 0; done < length;)
-    {
-        const size = Math.min(piece, length - done);
-        const at = to <= from || to >= from + length ? done : length - done - size;
-        memory.writeBytes(to + at, memory.window(from + at, size));
-        done += size;
-    }
+function inPlaceMover(fold, put){
+    /** @param {number} address @param {number} offset @param {Uint8Array} part */
+    const write = (address, offset, part)=>{
+        put(address + offset, part);
+        return address;
+    };
+    return (to, from, length)=>{
+        const piece = to === from ? 0x10000 : Math.min(Math.abs(to - from), 0x10000);
+        for (let done = 0; done < length;)
+        {
+            const size = Math.min(piece, length - done);
+            const at = to <= from || to >= from + length ? done : length - done - size;
+            fold(from + at, size, write, to + at);
+            done += size;
+        }
+    };
 }
 
 /**
@@ -182,6 +245,18 @@ export function createPort(memory, pointerSize = 4){
     const { readU8, readU16, readU32, writeU8, writeU16, writeU32, writeBytes, readF32sInto } =
         memory;
     const wide = pointerSize === 8;
+    // The graphics mirror is lent by 4 KiB page. Keep each fallback window
+    // inside one page even for an unaligned first byte.
+    /** @type {FoldBytes} */
+    const foldBytes = memory.foldBytes ?? ((address, length, take, seed)=>{
+        for (let done = 0; done < length;)
+        {
+            const size = Math.min(0x1000 - (address + done) % 0x1000, length - done);
+            seed = take(seed, done, memory.window(address + done, size));
+            done += size;
+        }
+        return seed;
+    });
     /**
      * A quadword stored in one write, as the processor's one store: one that
      * faults on its second half writes nothing of its first.
@@ -273,23 +348,25 @@ export function createPort(memory, pointerSize = 4){
             {
                 return memory.readBytes(address, length);
             }
-            // A 4 KiB page at a time: a memory whose bytes lie in pieces - the
-            // graphics worker's mirror, lent and sent by the page - copies a window
-            // over two of them before handing it out.
-            for (let done = 0; done < length;)
+            if (length > into.length)
             {
-                const size = Math.min(0x1000 - (address + done) % 0x1000, length - done);
-                into.set(memory.window(address + done, size), done);
-                done += size;
+                throw new RangeError('snapshot destination too small');
             }
-            return into;
+            return length > 0 ? foldBytes(address, length, copyPart, into) : into;
         },
+        foldBytes,
+        assertRange: memory.assert,
+        contiguous: memory.contiguous ?? ((address, length)=>
+            !memory.foldBytes && length <= 0x1000 - (address >>> 0) % 0x1000
+                ? memory.window(address, length) : null),
         view: memory.window,
         setBytes: writeBytes,
+        writeInto: memory.writeInto ?? ((address, length, make, preserve)=>
+            writeByParts(foldBytes, writeBytes, address, length, make, preserve)),
         fill: memory.fillBytes,
-        setMade: (address, length, make)=>writeMade(writeBytes, address, length, make),
+        setMade: (address, length, make, unit)=>writeMade(writeBytes, address, length, make, unit),
         // In place, as memmove (`copyBytes`): no copy of the bytes on the host.
-        copy: memory.copyBytes ?? ((to, from, length)=>moveInPlace(memory, to, from, length)),
+        copy: memory.copyBytes ?? inPlaceMover(foldBytes, writeBytes),
         load32: memory.loadU32 ?? readU32,
         compareExchange32: memory.compareExchangeU32 ?? ((address, expected, value)=>{
             const was = readU32(address);
@@ -361,6 +438,18 @@ export function observed(port, { read = unseen, writing = unseen, wrote = unseen
             read(address, length);
             return port.snapshot(address, length);
         },
+        foldBytes: (address, length, take, seed)=>{
+            read(address, length);
+            return port.foldBytes(address, length, take, seed);
+        },
+        contiguous: (address, length)=>{
+            const bytes = port.contiguous(address, length);
+            if (bytes !== null)
+            {
+                read(address, length);
+            }
+            return bytes;
+        },
         window: (address, length)=>{
             read(address, length);
             return port.view(address, length);
@@ -370,6 +459,15 @@ export function observed(port, { read = unseen, writing = unseen, wrote = unseen
             port.setBytes(address, bytes);
             wrote(address, bytes.length);
         },
+        writeInto: (address, length, make, preserve)=>{
+            if (preserve)
+            {
+                read(address, length);
+            }
+            writing(address, length);
+            port.writeInto(address, length, make, preserve);
+            wrote(address, length);
+        },
         fillBytes: (address, value, length)=>{
             writing(address, length);
             port.fill(address, value, length);
@@ -377,10 +475,10 @@ export function observed(port, { read = unseen, writing = unseen, wrote = unseen
         },
         // The port's own memmove, one access as memory makes it: rebuilt from small
         // pieces, a fault in a later piece left the earlier ones written.
-        copyBytes: (to, from, length)=>{
+        copyBytes: (to, from, length, checked)=>{
             read(from, length);
             writing(to, length);
-            port.copy(to, from, length);
+            port.copy(to, from, length, checked);
             wrote(to, length);
         },
         readF32sInto: (address, count, into)=>{
@@ -403,6 +501,318 @@ export function observed(port, { read = unseen, writing = unseen, wrote = unseen
 }
 
 /**
+ * @param {Uint8Array | number} left @param {number} offset @param {Uint8Array} right
+ * @returns {Uint8Array | number}
+ */
+function compareRight(left, offset, right){
+    if (typeof left === 'number')
+    {
+        return left;
+    }
+    for (let i = 0; i < right.length; i++)
+    {
+        const difference = left[offset + i] - right[i];
+        if (difference)
+        {
+            // The sign gives the order, the magnitude the one-based mismatch.
+            return Math.sign(difference) * (offset + i + 1);
+        }
+    }
+    return left;
+}
+
+/**
+ * The two ranges can start at different offsets in their frames. Compare
+ * each left piece against just its own range on the right, synchronously.
+ * @param {{ fold: FoldBytes, right: number, order: number }} state
+ * @param {number} offset @param {Uint8Array} left
+ */
+function compareLeft(state, offset, left){
+    if (!state.order)
+    {
+        const result = state.fold(state.right + offset, left.length, compareRight,
+            /** @type {Uint8Array | number} */ (left));
+        if (typeof result === 'number')
+        {
+            state.order = Math.sign(result) * (offset + Math.abs(result));
+        }
+    }
+    return state;
+}
+
+/**
+ * Compare two guest ranges as unsigned bytes, without joining either.
+ * @param {FoldBytes} fold @param {number} left @param {number} right @param {number} length
+ */
+export function compareGuestBytes(fold, left, right, length){
+    return length ? Math.sign(fold(left, length, compareLeft, { fold, right, order: 0 }).order)
+        : 0;
+}
+
+/**
+ * The number of equal leading bytes, including matches over different frame boundaries.
+ * @param {FoldBytes} fold @param {number} left @param {number} right @param {number} length
+ */
+export function matchingGuestBytes(fold, left, right, length){
+    const order = length ? fold(left, length, compareLeft, { fold, right, order: 0 }).order : 0;
+    return order ? Math.abs(order) - 1 : length;
+}
+
+/**
+ * @param {ArrayLike<number> | null} wanted @param {number} offset @param {Uint8Array} part
+ * @returns {ArrayLike<number> | null}
+ */
+function matchPart(wanted, offset, part){
+    if (wanted)
+    {
+        for (let i = 0; i < part.length; i++)
+        {
+            if (wanted[offset + i] !== part[i])
+            {
+                return null;
+            }
+        }
+    }
+    return wanted;
+}
+
+/**
+ * Compare guest bytes to an existing constant or encoded field.
+ * @param {FoldBytes} fold @param {number} address @param {ArrayLike<number>} wanted
+ */
+export function guestBytesEqual(fold, address, wanted){
+    return fold(address, wanted.length, matchPart,
+        /** @type {ArrayLike<number> | null} */ (wanted)) !== null;
+}
+
+function checkPiece(){
+    return undefined;
+}
+
+/**
+ * Validate without materialising a view. Raw adapters can read their pieces but
+ * cannot preflight writes, which still check access as they go.
+ * @param {Pick<Port, 'foldBytes' | 'assertRange'>} guest
+ * @param {number} address @param {number} length @param {'read' | 'write'} [mode]
+ */
+export function verifyGuestRange(guest, address, length, mode = 'read'){
+    if (guest.assertRange)
+    {
+        guest.assertRange(address < 0 ? address >>> 0 : address, length, mode);
+    }
+    else if (mode === 'read')
+    {
+        guest.foldBytes(address, length, checkPiece, undefined);
+    }
+}
+
+/**
+ * Convert whole records with bounded setMade scratch. Read only the
+ * corresponding input records per call and do not nest scratch writes.
+ * On expansion, write forwards up to the crossing, then backwards from
+ * the end. On shrink, round the crossing down and write the suffix first.
+ * @param {Port} guest @param {number} source @param {number} target @param {number} count
+ * @param {number} input @param {number} output
+ * @param {(bytes: Uint8Array, first: number) => void} make
+ */
+export function transformGuestRecords(guest, source, target, count, input, output, make){
+    if (!Number.isSafeInteger(input) || !Number.isSafeInteger(output) || input < 1
+        || output < 1 || output > MADE_BYTES || !Number.isSafeInteger(count * input)
+        || !Number.isSafeInteger(count * output) || !Number.isSafeInteger(count) || count < 0)
+    {
+        throw new RangeError('Expected whole guest records');
+    }
+    if (!count)
+    {
+        return;
+    }
+    const from = source < 0 ? source >>> 0 : source;
+    const to = target < 0 ? target >>> 0 : target;
+    verifyGuestRange(guest, from, count * input);
+    verifyGuestRange(guest, to, count * output, 'write');
+
+    let forward = 0;
+    let end = count;
+    if (to < from + count * input && from < to + count * output)
+    {
+        if (input < output)
+        {
+            end = Math.max(0, Math.min(count, Math.floor((from - to) / (output - input))));
+        }
+        else if (to > from)
+        {
+            forward = input === output ? count : Math.min(count,
+                Math.floor((to - from) / (input - output)));
+        }
+    }
+
+    let first = forward;
+    /** @param {Uint8Array} bytes @param {number} offset */
+    const fill = (bytes, offset)=>make(bytes, first + offset / output);
+    if (end > forward)
+    {
+        guest.setMade(to + forward * output, (end - forward) * output, fill, output);
+    }
+    const capacity = Math.floor(MADE_BYTES / output);
+    let next = forward || count;
+    const stop = forward ? 0 : end;
+    while (next > stop)
+    {
+        first = Math.max(stop, next - capacity);
+        guest.setMade(to + first * output, (next - first) * output, fill, output);
+        next = first;
+    }
+}
+
+/**
+ * A read-only little-endian structure spanning disjoint frames. Keep the
+ * bounds of the structure, even where more memory follows it in the region.
+ * @private
+ */
+class SplitFields {
+    /** @param {Port} port @param {number} base @param {number} length */
+    constructor(port, base, length){
+        this.port = port;
+        this.base = base;
+        this.byteLength = length;
+    }
+
+    /** @param {number} offset @param {number} width @param {true} little */
+    at(offset, width, little){
+        if (!little || !Number.isSafeInteger(offset) || offset < 0
+            || offset + width > this.byteLength)
+        {
+            throw new RangeError('Expected a little-endian field within the guest structure');
+        }
+        return this.base + offset;
+    }
+
+    /** @param {number} offset */
+    getUint8(offset){ return this.port.u8(this.at(offset, 1, true)); }
+    /** @param {number} offset */
+    getInt8(offset){ return this.port.i8(this.at(offset, 1, true)); }
+
+    /** @param {number} offset @param {boolean} little */
+    getUint16(offset, little){
+        const value = this.port.u16(this.at(offset, 2, true));
+        return little ? value : (value >>> 8 | value << 8) & 0xffff;
+    }
+
+    /** @param {number} offset @param {true} little */
+    getInt16(offset, little){
+        return this.port.i16(this.at(offset, 2, little));
+    }
+
+    /** @param {number} offset @param {boolean} little */
+    getUint32(offset, little){
+        const value = this.port.u32(this.at(offset, 4, true));
+        return little ? value : (value >>> 24 | (value >>> 8 & 0xff00)
+            | (value & 0xff00) << 8 | value << 24) >>> 0;
+    }
+
+    /** @param {number} offset @param {true} little */
+    getInt32(offset, little){
+        return this.port.i32(this.at(offset, 4, little));
+    }
+
+    /** @param {number} offset @param {true} little */
+    getBigUint64(offset, little){
+        return this.port.u64(this.at(offset, 8, little));
+    }
+
+    /** @param {number} offset @param {true} little */
+    getBigInt64(offset, little){
+        return this.port.i64(this.at(offset, 8, little));
+    }
+
+    /** @param {number} offset @param {true} little */
+    getFloat32(offset, little){
+        return this.port.f32(this.at(offset, 4, little));
+    }
+
+    /** @param {number} offset @param {true} little */
+    getFloat64(offset, little){
+        return this.port.f64(this.at(offset, 8, little));
+    }
+}
+
+/**
+ * A little-endian unsigned field with zero padding past the end of a record.
+ * The record may end halfway through a value, even in a larger mapping.
+ * @param {GuestFields} view @param {number} at @param {1 | 2 | 4} size
+ */
+export function paddedUnsigned(view, at, size){
+    if (at + size <= view.byteLength)
+    {
+        return size === 4 ? view.getUint32(at, true)
+            : size === 2 ? view.getUint16(at, true) : view.getUint8(at);
+    }
+    let value = 0;
+    for (let i = 0; at + i < view.byteLength; i++)
+    {
+        value |= view.getUint8(at + i) << (i * 8);
+    }
+    return value >>> 0;
+}
+
+/** @param {GuestFields} view @param {number} at */
+export function paddedBigUnsigned(view, at){
+    return at + 8 <= view.byteLength ? view.getBigUint64(at, true)
+        : BigInt(paddedUnsigned(view, at, 4)) | (BigInt(paddedUnsigned(view, at + 4, 4)) << 32n);
+}
+
+/** @typedef {DataView | SplitFields} GuestFields */
+
+/**
+ * Borrow a structure for a synchronous parse. Unsigned 16/32-bit fields
+ * support either byte order. Other multi-byte fields are little-endian.
+ * @param {Port} port @param {number} address @param {number} length
+ * @returns {GuestFields}
+ */
+export function guestFields(port, address, length){
+    const base = address < 0 ? address >>> 0 : address;
+    const bytes = port.contiguous(base, length);
+    if (bytes)
+    {
+        return new DataView(bytes.buffer, bytes.byteOffset, length);
+    }
+    verifyGuestRange(port, base, length);
+    return new SplitFields(port, base, length);
+}
+
+/** @param {Uint8Array} out @param {number} offset @param {Uint8Array} bytes */
+function copyPart(out, offset, bytes){
+    writeRange(out, offset, bytes);
+    return out;
+}
+
+/**
+ * Write a contiguous range into existing bytes. Identical windows need
+ * no work. TypedArray.set handles both directions of partial overlap.
+ *
+ * @param {Uint8Array} out @param {number} at @param {Uint8Array} bytes
+ */
+export function writeRange(out, at, bytes){
+    if (out.buffer === bytes.buffer && at >= 0 && at + bytes.length <= out.length
+        && out.byteOffset + at === bytes.byteOffset)
+    {
+        return;
+    }
+    out.set(bytes, at);
+}
+
+/**
+ * Take private ownership before a borrowed span outlives its source. Use
+ * plain typed-array semantics even for a view whose slice aliases its bytes.
+ * @param {Uint8Array} bytes @param {number} [from] @param {number} [end]
+ */
+export function ownedBytes(bytes, from = 0, end = bytes.length){
+    const plain = bytes.constructor === Uint8Array ? bytes
+        : new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    return plain.slice(from, end);
+}
+
+/**
  * A port over a host buffer, its offsets the addresses: for a structure put
  * together before it is written whole (`system/layout.js`), read and written
  * by the same calls as the guest's memory.
@@ -420,9 +830,20 @@ export function bufferPort(bytes, pointerSize = 4){
         writeU8: (at, value)=>view.setUint8(at, value & 0xff),
         writeU16: (at, value)=>view.setUint16(at, value & 0xffff, true),
         writeU32: (at, value)=>view.setUint32(at, value >>> 0, true),
-        readBytes: (at, length)=>bytes.slice(at, at + length),
+        readBytes: (at, length)=>ownedBytes(bytes, at, at + length),
+        contiguous: (at, length)=>bytes.subarray(at, at + length),
         window: (at, length)=>bytes.subarray(at, at + length),
-        writeBytes: (at, data)=>bytes.set(data, at),
+        writeInto: (at, length, make)=>{
+            if (at < 0 || length < 0 || at + length > bytes.length)
+            {
+                throw new RangeError('write outside the supplied bytes');
+            }
+            if (length)
+            {
+                make(bytes.subarray(at, at + length), 0);
+            }
+        },
+        writeBytes: (at, data)=>writeRange(bytes, at, data),
         fillBytes: (at, value, length)=>void bytes.fill(value, at, at + length),
         copyBytes: (to, from, length)=>void bytes.copyWithin(to, from, from + length),
     }, pointerSize);

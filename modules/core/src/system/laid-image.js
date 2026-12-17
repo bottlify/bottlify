@@ -61,85 +61,104 @@ export function laidRanges(file, layout){
         }
         return here;
     };
-    /**
-     * The relocation blocks, null while their bytes are not all here: an executor makes
-     * the source when it first faults the image, with the bytes maybe still cold.
-     *
-     * @returns {[number, [number, number]][] | null}
-     */
-    const readBlocks = ()=>{
-        if (delta === 0 || layout.relocations === null)
-        {
-            return [];
-        }
-        let here = true;
-        const found = relocationBlocks(layout.relocations, (rva, out)=>{
-            here = unrelocated(rva, out) && here;
-        });
-        return here ? found : null;
-    };
+    if (!delta)
+    {
+        return unrelocated;
+    }
+
+    // One bounded window for a moved image's relocation table. Revisit
+    // entries by offset rather than retaining them for every executor.
+    const directory = layout.relocations;
+    const table = directory && new Uint8Array(Math.min(PAGE, Math.max(8, directory.size)));
+    const readBlocks = ()=>directory && table
+        ? relocationBlocks(directory, unrelocated, table) : [];
     let blocks = readBlocks();
     const step = BigInt(delta);
+    const base = BigInt(layout.base);
+    /** @type {Uint8Array | undefined} */
+    let edge;
+
+    /**
+     * @param {DataView} view @param {number} at @param {number} width
+     * @param {boolean} header
+     */
+    const change = (view, at, width, header)=>{
+        if (width === 4)
+        {
+            view.setUint32(at, header ? layout.base : view.getUint32(at, true) + delta, true);
+        }
+        else
+        {
+            view.setBigUint64(at, header ? base : view.getBigUint64(at, true) + step, true);
+        }
+    };
     return (rva, out)=>{
         blocks ??= readBlocks();
-        const fixups = blocks;
-        if (fixups === null || !unrelocated(rva, out))
+        if (blocks === null || !unrelocated(rva, out))
         {
             return false;
         }
-        if (delta === 0)
-        {
-            return true;
-        }
         const end = rva + out.length;
-        let here = true;
-        /** @param {number} at @param {number} width @param {(value: bigint) => bigint} change */
-        const fix = (at, width, change)=>{
+        const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
+        /** @param {number} at @param {number} width @param {boolean} [header] */
+        const fix = (at, width, header = false)=>{
             if (at >= end || at + width <= rva)
             {
-                return;
+                return true;
             }
-            const value = new Uint8Array(8);
-            here = unrelocated(at, value.subarray(0, width)) && here;
-            for (let k = Math.max(at, rva); k < Math.min(at + width, end); k++)
+            if (at >= rva && at + width <= end)
+            {
+                change(view, at - rva, width, header);
+                return true;
+            }
+            // Only a field split at an edge needs anything from the file.
+            const value = edge ??= new Uint8Array(8);
+            if (!header && !unrelocated(at, value.subarray(0, width)))
+            {
+                return false;
+            }
+            const from = Math.max(at, rva);
+            const to = Math.min(at + width, end);
+            for (let k = from; k < to; k++)
             {
                 value[k - at] = out[k - rva];
             }
-            const view = new DataView(value.buffer);
-            view.setBigUint64(0, change(view.getBigUint64(0, true)), true);
-            for (let k = Math.max(at, rva); k < Math.min(at + width, end); k++)
+            change(new DataView(value.buffer), 0, width, header);
+            for (let k = from; k < to; k++)
             {
                 out[k - rva] = value[k - at];
             }
+            return true;
         };
-        for (const [pageRva, entries] of fixups)
+        if (table)
         {
-            if (pageRva >= end || pageRva + PAGE + 8 <= rva)
+            for (const [pageRva, entries] of blocks)
             {
-                continue;
-            }
-            const read = new Uint8Array(entries[1]);
-            here = unrelocated(entries[0], read) && here;
-            for (let k = 0; k + 1 < read.length; k += 2)
-            {
-                const entry = read[k] | read[k + 1] << 8;
-                const type = entry >> 12;
-                const at = pageRva + (entry & 0x0fff);
-                if (type === 3)
+                if (pageRva >= end || pageRva + PAGE + 8 <= rva)
                 {
-                    fix(at, 4, value=>BigInt.asUintN(32, value + step));
+                    continue;
                 }
-                else if (type === 10)
+                for (let start = 0; start < entries[1]; start += table.length)
                 {
-                    fix(at, 8, value=>BigInt.asUintN(64, value + step));
+                    const read = table.subarray(0, Math.min(table.length, entries[1] - start));
+                    if (!unrelocated(entries[0] + start, read))
+                    {
+                        return false;
+                    }
+                    for (let k = 0; k + 1 < read.length; k += 2)
+                    {
+                        const entry = read[k] | read[k + 1] << 8;
+                        const type = entry >> 12;
+                        const at = pageRva + (entry & 0x0fff);
+                        if ((type === 3 || type === 10) && !fix(at, type === 3 ? 4 : 8))
+                        {
+                            return false;
+                        }
+                    }
                 }
             }
         }
-        if (layout.imageBaseAt >= 0)
-        {
-            fix(layout.imageBaseAt, layout.width, ()=>BigInt(layout.base));
-        }
-        return here;
+        return layout.imageBaseAt < 0 || fix(layout.imageBaseAt, layout.width, true);
     };
 }
 
@@ -148,33 +167,49 @@ export function laidRanges(file, layout){
  * their length]], checked whole as `applyRelocations` checks them.
  *
  * @param {{ address: number, size: number }} directory
- * @param {(rva: number, out: Uint8Array) => void} read  the image unrelocated
- * @returns {[number, [number, number]][]}
+ * @param {(rva: number, out: Uint8Array) => boolean} read  the image unrelocated
+ * @param {Uint8Array} table
+ * @returns {[number, [number, number]][] | null}
  */
-function relocationBlocks(directory, read){
+function relocationBlocks(directory, read, table){
     /** @type {[number, [number, number]][]} */
     const blocks = [];
-    const head = new Uint8Array(8);
-    const view = new DataView(head.buffer);
-    for (let block = directory.address; block < directory.address + directory.size;)
+    const head = table.subarray(0, 8);
+    const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
+    const end = directory.address + directory.size;
+    for (let block = directory.address; block < end;)
     {
-        read(block, head);
-        const [pageRva, blockSize] = [view.getUint32(0, true), view.getUint32(4, true)];
+        if (!read(block, head))
+        {
+            return null;
+        }
+        const pageRva = view.getUint32(0, true);
+        const blockSize = view.getUint32(4, true);
         if (blockSize === 0)
         {
             break;
         }
-        const entries = new Uint8Array(Math.max(0, blockSize - 8));
-        read(block + 8, entries);
-        for (let k = 0; k + 1 < entries.length; k += 2)
+        if (blockSize < 8 || blockSize > end - block)
         {
-            const type = entries[k + 1] >> 4;
-            if (type !== 0 && type !== 3 && type !== 10)
+            throw new Error('relocation block outside its directory');
+        }
+        for (let at = block + 8; at < block + blockSize; at += table.length)
+        {
+            const entries = table.subarray(0, Math.min(table.length, block + blockSize - at));
+            if (!read(at, entries))
             {
-                throw new Error(`unsupported relocation type ${type}`);
+                return null;
+            }
+            for (let k = 0; k + 1 < entries.length; k += 2)
+            {
+                const type = entries[k + 1] >> 4;
+                if (type !== 0 && type !== 3 && type !== 10)
+                {
+                    throw new Error(`unsupported relocation type ${type}`);
+                }
             }
         }
-        blocks.push([pageRva, [block + 8, entries.length]]);
+        blocks.push([pageRva, [block + 8, blockSize - 8]]);
         block += blockSize;
     }
     return blocks;

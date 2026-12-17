@@ -25,6 +25,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createApp } from './app.js';
 import { opfsSession, packSession, unpackSession } from './storage.js';
+import { readStore, STORE_FOLDER } from './layers/cache/store.js';
 import { fakeOpfs } from './layers/filesystem/internal/opfs.fixture.js';
 
 const FIXTURE = new URL('../test/fixtures/session.exe', import.meta.url);
@@ -230,16 +231,12 @@ function originDirectory(){
     return { files, written, read, root: { getDirectoryHandle: async()=>folder } };
 }
 
-test('on a page file, what the program wrote is saved, counted, and the run\'s folder goes with '
-    + 'the run',
+test('on a page file, what the program wrote is saved, counted, and only persistent bodies '
+    + 'survive disposal',
 { timeout: 30000 }, async()=>{
     const exe = await readFile(FIXTURE);
     const origin = fakeOpfs();
-    const folder = ()=>{
-        const [run] = origin.names('bottlify-runs');
-        return run === undefined ? [] : origin.names(`bottlify-runs/${run}`);
-    };
-        /** @type {any[]} */
+    /** @type {any[]} */
     let saved = [];
     const app = await createApp({
         executable: new Uint8Array(exe),
@@ -262,8 +259,10 @@ test('on a page file, what the program wrote is saved, counted, and the run\'s f
         assert.equal(typeof filesystem.metrics.pageFile?.keptPieces, 'number',
             'the run stands on its page file');
         assert.ok(filesystem.metrics.bytesHeld.heaps.writable >= PAYLOAD.length);
-        assert.deepEqual(folder(), ['cache'],
-            'the run cache\'s disk alone in the run\'s own folder: the page file is in the cache');
+        const files = origin.names(STORE_FOLDER);
+        assert.ok(files.some(file=>origin.node(`${STORE_FOLDER}/${file}`)?.locked),
+            'the run is using the keeper disk');
+        assert.deepEqual(origin.names('bottlify-runs'), []);
     }
     finally
     {
@@ -272,6 +271,11 @@ test('on a page file, what the program wrote is saved, counted, and the run\'s f
     assert.deepEqual(saved.map(file=>[file.path, String.fromCharCode(...file.bytes)]),
         [['C:\\save.dat', PAYLOAD]]);
     await new Promise(resolve=>setTimeout(resolve, 0));
+    const index = await readStore(origin.root);
+    assert.ok(index);
+    assert.deepEqual([...index.bodies.keys()].filter(key=>key.startsWith('pages/')), []);
+    assert.ok(origin.names(STORE_FOLDER).every(file=>
+        origin.node(`${STORE_FOLDER}/${file}`)?.locked === false));
     assert.deepEqual(origin.names('bottlify-runs'), [],
         'the run\'s folder is taken away with it');
 });

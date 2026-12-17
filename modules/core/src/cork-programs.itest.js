@@ -116,7 +116,8 @@ function buildVectorReturnExe(){
 async function run(executable, translated = true){
     const app = await createApp({
         executable,
-        cork: { config: { feed: 'slice', timings: true, ...translated ? {} : MODEL } },
+        cork: { config: { feed: 'slice', timings: true, hotThreshold: 2,
+            worker: false, ...translated ? {} : MODEL } },
     });
     /** @type {string[]} */
     const output = [];
@@ -345,7 +346,7 @@ function buildComputeExe(count = 2_000_000){
 
 test('a cold loop becomes a region on its second visit',
     async()=>{
-        // Eight iterations are more than the default threshold of two and far
+        // Eight iterations are more than the configured threshold of two and far
         // fewer than the sampler's old two thousand: before the translation
         // policy was lowered for cork this loop stayed interpreted and formed
         // no region at all.
@@ -623,7 +624,7 @@ test('a program\'s calls to the engine\'s own msvcrt memset and strlen are forme
 });
 
 test('a 64-bit program\'s calls to the engine\'s own msvcrt memset and strlen through its import'
-    + ' slots are formed as their operations, and answer as the routines do', async()=>{
+    + ' slots run guest code and return the filled byte and length', async()=>{
     const exe = buildExe({
         bits: 64,
         imports: { 'msvcrt.dll': ['memset', 'strlen'], 'KERNEL32.dll': ['ExitProcess'] },
@@ -645,16 +646,20 @@ test('a 64-bit program\'s calls to the engine\'s own msvcrt memset and strlen th
             out.push(0xff, 0xcb, 0x75, (loop - (out.length + 4)) & 0xff);  // dec ebx; jnz
             out.push(0x48, 0x8d, 0x0d, ...rip(at('buffer'), 7));
             out.push(0xff, 0x15, ...rip(iat('strlen'), 6));           // call [strlen]
-            out.push(0x89, 0xc1);                                     // mov ecx, eax
+            out.push(0x0f, 0xb6, 0x0d, ...rip(at('buffer') + 99, 7)); // movzx ecx, byte [last]
+            out.push(0xc1, 0xe1, 0x08, 0x09, 0xc1);                   // shl ecx, 8; or ecx, eax
             out.push(0xff, 0x15, ...rip(iat('ExitProcess'), 6), 0xf4);
             return out;
         },
     });
     const cork = await run(exe);
-    assert.equal(cork.code, 100);
-    const formed = /** @type {Record<string, number>} */ (cork.cork.crtFormed ?? {});
-    assert.ok((formed.memset ?? 0) >= 1 && (formed.strlen ?? 0) >= 1,
-        `formed: ${JSON.stringify(formed)}`);
+    // 9ab5d42d0: a space cannot use a 32-bit guard for a long-mode import slot.
+    // The guest routines themselves must run, with no substitution or host trap.
+    assert.equal(cork.code, (0x42 << 8) | 100);
+    assert.ok(cork.cork.regions > 0);
+    assert.deepEqual(cork.trapsHot.filter(([name])=>/memset|strlen/i.test(name)), []);
+    assert.equal(cork.cork.crtFormed.memset ?? 0, 0);
+    assert.equal(cork.cork.crtFormed.strlen ?? 0, 0);
 });
 
 test('a 64-bit program\'s msvcrt sin, atan2, acos and pow run as guest code, crossing nothing',

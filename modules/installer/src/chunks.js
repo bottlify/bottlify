@@ -20,9 +20,11 @@
  * @typedef {Object} ChunkedFile
  * @property {string} path
  * @property {number} [size]
+ * @property {number} [pieceSize]  The stride, even when only a short last piece is present.
  * @property {(Uint8Array | null | undefined)[]} [pieces]
  * @property {{ size: number, flat: Uint8Array | null,
- *     pieces: (Uint8Array | undefined)[] }} [contents]  The volume's own, not enumerable.
+ *     pieceSize?: number, pieces: (Uint8Array | undefined)[],
+ *     paged?: { read: (offset: number, length: number) => Uint8Array } }} [contents]
  * @property {Uint8Array} bytes
  * @property {() => Promise<Uint8Array>} [read]  A file not read yet: its bytes when asked,
  *     as a session kept in the origin's file system hands them out (`load({ lazy })`).
@@ -35,34 +37,67 @@
  *
  * @param {ChunkedFile} file
  */
-export const sizeOf = file=>(file.pieces ? file.size ?? 0
-    : file.contents ? file.contents.size : file.bytes.length);
+export const sizeOf = file=>(file.contents ? file.contents.size
+    : file.pieces ? file.size ?? 0 : file.bytes.length);
 
 /** @param {ChunkedFile} file @returns {(Uint8Array | null | undefined)[]} */
 const piecesOf = file=>file.pieces ?? (file.contents
     ? (file.contents.flat ? [file.contents.flat] : file.contents.pieces) : [file.bytes]);
 
 /**
+ * Older exports give the stride only through the length of a populated piece.
+ * @param {ChunkedFile} file @param {(Uint8Array | null | undefined)[]} pieces
+ */
+function stride(file, pieces){
+    const unit = file.pieceSize ?? file.contents?.pieceSize;
+    if (unit === undefined)
+    {
+        return pieces.find(one=>one)?.length || sizeOf(file) || 1;
+    }
+    if (!Number.isSafeInteger(unit) || unit <= 0)
+    {
+        throw new RangeError('invalid file piece size');
+    }
+    return unit;
+}
+
+/**
  * A file of pieces, its `bytes` made whole only when read.
  *
  * @param {string} path @param {number} size @param {(Uint8Array | null | undefined)[]} pieces
+ * @param {number} [pieceSize]
  * @returns {ChunkedFile}
  */
-export function chunkedFile(path, size, pieces){
+export function chunkedFile(path, size, pieces, pieceSize){
     /** @type {Uint8Array | null} */
     let whole = null;
     const file = /** @type {ChunkedFile} */ ({ path, size, pieces });
+    if (pieceSize !== undefined)
+    {
+        file.pieceSize = pieceSize;
+    }
     Object.defineProperty(file, 'bytes', {
         enumerable: false,
         get: ()=>{
             if (!whole)
             {
-                whole = new Uint8Array(size);
-                let at = 0;
-                for (const block of blocksOf(file, 1 << 20))
+                const first = pieces[0];
+                if (first && first.length >= size)
                 {
-                    whole.set(block, at);
-                    at += block.length;
+                    whole = first.length === size ? first : first.subarray(0, size);
+                    return whole;
+                }
+                const unit = stride(file, pieces);
+                whole = new Uint8Array(size);
+                for (let i = 0; i < pieces.length && i * unit < size; i++)
+                {
+                    const part = pieces[i];
+                    if (part)
+                    {
+                        const at = i * unit;
+                        const length = Math.min(unit, size - at);
+                        whole.set(part.length > length ? part.subarray(0, length) : part, at);
+                    }
                 }
             }
             return whole;
@@ -77,10 +112,30 @@ export function chunkedFile(path, size, pieces){
  * @param {ChunkedFile} file @param {string} path
  * @returns {ChunkedFile}
  */
-export const atPath = (file, path)=>(file.read && !file.pieces && !file.contents
-    ? /** @type {ChunkedFile} */ ({ path, size: file.size, read: file.read })
-    : file.pieces || file.contents
-        ? chunkedFile(path, sizeOf(file), piecesOf(file)) : { path, bytes: file.bytes });
+export function atPath(file, path){
+    const contents = file.contents;
+    if (contents?.paged)
+    {
+        // Keep the snapshot alive. The legacy pieces getter materialises every
+        // piece, so a rename must leave it untouched until explicitly requested.
+        /** @type {(Uint8Array | undefined)[] | undefined} */
+        let pieces;
+        const moved = /** @type {ChunkedFile} */ ({ path, size: contents.size,
+            pieceSize: contents.pieceSize });
+        return Object.defineProperties(moved, {
+            contents: { value: contents },
+            bytes: { get: ()=>file.bytes },
+            pieces: { enumerable: true, get: ()=>(pieces ??= contents.pieces) },
+        });
+    }
+    if (file.read && !file.pieces && !contents)
+    {
+        return /** @type {ChunkedFile} */ ({ path, size: file.size, read: file.read });
+    }
+    return file.pieces || contents
+        ? chunkedFile(path, sizeOf(file), piecesOf(file), file.pieceSize ?? contents?.pieceSize)
+        : { path, bytes: file.bytes };
+}
 
 /**
  * A file's bytes in blocks of `blockSize`, the last shorter: views of its
@@ -91,9 +146,22 @@ export const atPath = (file, path)=>(file.read && !file.pieces && !file.contents
  * @returns {Generator<Uint8Array>}
  */
 export function* blocksOf(file, blockSize){
+    if (!Number.isSafeInteger(blockSize) || blockSize <= 0)
+    {
+        throw new RangeError('invalid block size');
+    }
     const size = sizeOf(file);
+    const paged = file.contents?.paged;
+    if (paged)
+    {
+        for (let at = 0; at < size; at += blockSize)
+        {
+            yield paged.read(at, Math.min(blockSize, size - at));
+        }
+        return;
+    }
     const pieces = piecesOf(file);
-    const unit = pieces.find(one=>one)?.length || size || 1;
+    const unit = stride(file, pieces);
     for (let at = 0; at < size; at += blockSize)
     {
         const length = Math.min(blockSize, size - at);

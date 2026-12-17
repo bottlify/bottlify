@@ -7,7 +7,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parsePe } from './pe.js';
-import { findResource, listResources, loadString, RT_STRING, UI_LANGUAGE } from './resources.js';
+import { splitGuestOver } from '../../win32/common/guest.fixture.js';
+import { guestResource, resourceOfImage } from './resources.js';
+import { findResource, listResources, loadString, RT_STRING, UI_LANGUAGE, visitResources }
+    from './resources.js';
 
 /**
  * Where the resource section is mapped, and where its bytes are in the file.
@@ -430,4 +433,66 @@ test('a mapped image answers as its file does, every offset in it an RVA', ()=>{
     assert.equal(loadString(mapped, image, 0), null, 'an empty slot is absent there too');
     // Read as a file, the image's own layout puts the directory elsewhere.
     assert.equal(findResource(laidOut, image, 2, 101), null);
+});
+
+test('resource windows revisit parent entries and follow a name spanning two pages', ()=>{
+    const types = [
+        { type: 'A'.repeat(2400), names: [{ name: 7, langs: [
+            { lang: 0x407, data: [1] }, { lang: UI_LANGUAGE, data: [2] },
+        ] }] },
+        { type: 16, names: [{ name: 1, langs: [{ lang: 0, data: [3] }] }] },
+    ];
+    const { image, bytes } = buildImage(buildResources(types));
+    const file = { length: bytes.length,
+        /** @param {number} offset @param {number} length */
+        at: (offset, length)=>bytes.subarray(offset, offset + length) };
+    assert.deepEqual(listResources(file, image), listResources(bytes, image));
+    assert.deepEqual(findResource(file, image, 16, 1), findResource(bytes, image, 16, 1));
+    assert.equal(findResource(file, image, types[0].type, 7)?.language, UI_LANGUAGE);
+});
+
+test('a resource visitor can stop at one leaf without touching the rest of the directory', ()=>{
+    const { bytes, image } = buildImage(buildResources([{
+        type: 10, names: [{ name: 1, langs: [
+            { lang: 0, data: [1] }, { lang: 0x409, data: new Array(8192).fill(2) },
+        ] }],
+    }]));
+    const all = listResources(bytes, image);
+    assert.equal(all.length, 2);
+    let visited = 0;
+    visitResources(bytes, image, (type, name, language, rva, size)=>{
+        assert.deepEqual([type, name, language, rva, size], [10, 1, 0, all[0].rva, 1]);
+        visited++;
+        return false;
+    });
+    assert.equal(visited, 1);
+});
+
+test('a DLL manifest is borrowed from its mapping and bounded by the image', ()=>{
+    const resources = buildResources([{ type: 24,
+        names: [{ name: 2, langs: [{ lang: 0, data: [1, 2, 3, 4] }] }] }]);
+    const { bytes, image } = buildImage(resources);
+    const file = resourceOfImage(bytes, 24, 2);
+    assert.ok(file);
+    assert.equal(file.buffer, bytes.buffer);
+    const found = findResource(bytes, image, 24, 2);
+    assert.ok(found);
+    const memory = new Uint8Array(image.sizeOfImage + 4096);
+    memory.set(resources, RSRC_RVA);
+    const base = 0x1_40000000;
+    const guest = splitGuestOver(memory, 8, [
+        base + RSRC_RVA + 15, base + RSRC_RVA + found.entryOffset + 3, base + found.rva + 1,
+    ], 0, base);
+    guest.snapshot = ()=>assert.fail('staged manifest');
+    guest.view = ()=>assert.fail('joined manifest');
+    const read = ()=>guestResource(guest, image, base, 24, 2);
+    const span = read();
+    assert.ok(span);
+    assert.equal(span.address, base + found.rva);
+    assert.equal(span.length, 4);
+    guest.set32(span.address, 0x12345678);
+    assert.equal(span.guest.u32(span.address), 0x12345678);
+    assert.deepEqual([...file], [1, 2, 3, 4]);
+    guest.set32(base + RSRC_RVA + found.entryOffset, image.sizeOfImage - 2);
+    assert.equal(read(), null);
 });

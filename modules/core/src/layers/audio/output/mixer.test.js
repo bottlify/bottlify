@@ -546,3 +546,31 @@ test('the open tracks are counted without building the report', async()=>{
     }) < 4);
     assert.equal(open, 1);
 });
+
+test('direct slot production rounds once, even on wrap, and cancels a failed fill', ()=>{
+    const mixer = createMixer({ made: soundMemory() });
+    const track = mixer.open(DIRECT);
+    const { ring, pcm } = slotView(mixer, track.slot);
+    const end = pcm.length - 1;
+    track.write(new Uint8Array(end));
+    ring.consume(end);
+    assert.throws(()=>track.writeMade(6, (dst, offset)=>{
+        if (offset > 0)
+        {
+            throw new Error('second part');
+        }
+        dst.fill(42);
+    }), /second part/);
+    assert.equal(ring.available(), 0);
+    const frames = track.writeMade(6, (dst, offset)=>{
+        for (let i = 0; i < dst.length; i++)
+        {
+            dst[i] = offset + i;
+        }
+    });
+    assert.equal(frames, 2);
+    assert.equal(ring.available(), 6);
+    assert.deepEqual([pcm[end], ...pcm.subarray(0, 5)], [0, 1, 2, 3, 4, 5]);
+    assert.equal(track.writeMade(pcm.length, dst=>dst.fill(8)), Math.round((pcm.length - 6) / 4));
+    assert.equal(ring.available(), pcm.length);
+});

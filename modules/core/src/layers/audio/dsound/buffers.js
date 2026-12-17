@@ -75,15 +75,19 @@ export const DSBPAN_LEFT = -10000;
 export const DSBPAN_RIGHT = 10000;
 
 /**
- * @typedef {Object} SoundFormat
- * @property {number} channels
- * @property {number} sampleRate
- * @property {number} bitsPerSample
+ * @typedef {{ channels: number, sampleRate: number, bitsPerSample: number }} SampleLayout
+ */
+
+/**
+ * @typedef {Object} FormatFields
  * @property {number} blockAlign      Bytes one frame occupies, across channels.
+ * @property {number} [tag]  Original WAVEFORMATEX tag, PCM by default.
+ * @property {number} [cbSize]  Extension size as given, zero for plain PCM.
  * @property {number} [averageBytes]   nAvgBytesPerSec as the program gave it, which
  *     GetFormat hands back; DirectSound accepts one that disagrees with the rest.
- * @property {boolean} [float]  Thirty-two-bit IEEE floats rather than integers.
+ * @property {boolean} [float]  Samples are 32-bit IEEE floats.
  */
+/** @typedef {SampleLayout & FormatFields} SoundFormat */
 
 /**
  * @param {Partial<SoundFormat>} format
@@ -188,11 +192,10 @@ export function createSoundBuffer({
      */
     let device = null;
     /**
-     * What the buffer's effects made of it (`setEffected`), heard in place of
-     * the program's samples; null while it has no effects.
-     * @type {Uint8Array | null}
+     * Address of the committed effects output in the guest heap. Never
+     * expose an effect's in-progress workspace to a device callback.
      */
-    let effected = null;
+    let effected = 0;
     /** The device's lap count as last seen. */
     let seenLaps = 0;
     /** The device's position as it last reported it, and the clock then (`devicePosition`). */
@@ -533,6 +536,8 @@ export function createSoundBuffer({
     };
 
     return {
+        /** @type {{ owners: number } | null} Set only when sharing the guest allocation. */
+        sharedSamples: null,
         get bytes(){
             return bytes;
         },
@@ -547,29 +552,23 @@ export function createSoundBuffer({
          * A span as its effects made it: what the device and the mix play
          * of it from now on, the program's own samples left as written.
          *
-         * @param {number} from @param {Uint8Array} samples
+         * @param {number} at @param {number} from @param {number} count
          */
-        setEffected(from, samples){
-            effected ??= new Uint8Array(bytes);
-            effected.set(samples.subarray(0, Math.max(0, bytes - from)), from);
-            device?.copy(from, Math.min(samples.length, bytes - from));
+        setEffected(at, from, count){
+            effected = at;
+            device?.copy(from, count);
         },
         /** The effects gone: the program's samples are heard again. */
         clearEffected(){
             if (effected)
             {
-                effected = null;
+                effected = 0;
                 device?.copy(0, bytes);
             }
         },
-        /**
-         * What is heard of a span when effects run on the buffer, or null
-         * when the program's samples are.
-         *
-         * @param {number} from @param {number} count
-         */
-        effectedWindow(from, count){
-            return effected ? effected.subarray(from, from + count) : null;
+        /** Playback reads this address. Lock always returns the original. */
+        get playbackAddress(){
+            return effected || address;
         },
 
         /**

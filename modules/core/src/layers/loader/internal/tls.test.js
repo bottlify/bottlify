@@ -6,9 +6,13 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { NoRoom } from '@bottlify/cellar';
+import { processBytes } from '../../../system/byte-range.js';
+import { trackedRun } from '../../../system/byte-range.fixture.js';
 import { parsePe } from './pe.js';
 import { mapImage } from './image.js';
-import { readMappedTls, readTls } from './tls.js';
+import { splitGuestOver } from '../../win32/common/guest.fixture.js';
+import { readGuestTls, readMappedTls, readTls } from './tls.js';
 
 const IMAGE_BASE = 0x400000;
 const SECTION_RVA = 0x1000;
@@ -195,7 +199,7 @@ test('a template past its section\'s raw data is zeroes, whatever the file holds
     assert.equal(tls.indexRva, SECTION_RVA + 0x200, 'the directory itself is read as it was');
 });
 
-test('a PE32+ directory holds quadword addresses, its callbacks a quadword each', ()=>{
+test('a PE32+ directory holds quadword addresses, its callbacks a quadword each', async t=>{
     // IMAGE_TLS_DIRECTORY64: the four addresses are eight bytes, so the zero
     // fill and the characteristics sit at 32 and 36. Read as the 32-bit one,
     // the end address would be the start's high half -- zero -- and the
@@ -219,7 +223,10 @@ test('a PE32+ directory holds quadword addresses, its callbacks a quadword each'
     view.setBigUint64(0x308, va(0x500), true);
     view.setBigUint64(0x318, va(0x700), true);
     const bytes = fixture(section, { 9: { address: SECTION_RVA, size: 40 } }, base);
-    const tls = readTls(bytes, parsePe(bytes, { wide: true }));
+    const image = parsePe(bytes, { wide: true });
+    const tls = readTls(bytes, image);
+    const mapped = mapImage(bytes, base, { wide: true }).bytes;
+    assert.deepEqual(await fromGuest(t, mapped, image, base, 2), tls);
 
     assert.ok(tls);
     assert.equal(tls.templateSize, 8);
@@ -230,7 +237,7 @@ test('a PE32+ directory holds quadword addresses, its callbacks a quadword each'
     assert.deepEqual(tls.callbackRvas, [SECTION_RVA + 0x400, SECTION_RVA + 0x500]);
 });
 
-test('read where the image lies mapped, the directory answers as its file does', ()=>{
+test('read where the image lies mapped, the directory answers as its file does', async t=>{
     // A process keeps no copy of an image's file once it is mapped: the
     // directory is read out of guest memory, where its addresses were moved
     // with the image when it had relocations and were left as the file has
@@ -246,6 +253,7 @@ test('read where the image lies mapped, the directory answers as its file does',
         'at its own base');
 
     const moved = 0x10000000;
+    assert.deepEqual(await fromGuest(t, inPlace, image, moved, 2), fromFile);
     assert.deepEqual(readMappedTls(reader(inPlace), image, moved), fromFile,
         'moved with no relocations: its addresses as the file has them');
 
@@ -260,6 +268,7 @@ test('read where the image lies mapped, the directory answers as its file does',
     const withRelocations = { ...image,
         directories: image.directories.map((each, index)=>(index === 5
             ? { address: SECTION_RVA + 0x800, size: 8 } : each)) };
+    assert.deepEqual(await fromGuest(t, relocated, withRelocations, moved, 2), fromFile);
     assert.deepEqual(readMappedTls(reader(relocated), withRelocations, moved), fromFile,
         'moved with relocations: its addresses against where it lies');
 });
@@ -270,5 +279,202 @@ test('a mapped directory past the end of its image declares nothing', ()=>{
     const outside = { ...image, directories: image.directories.map((each, index)=>(index === 9
         ? { address: image.sizeOfImage - 8, size: 24 } : each)) };
     assert.equal(readMappedTls(()=>new Uint8Array(0), outside, IMAGE_BASE), null);
+    const empty = splitGuestOver(new Uint8Array(1));
+    assert.equal(readGuestTls(empty, outside, IMAGE_BASE), null);
+    assert.equal(readGuestTls(empty, { ...image, directories: [] }, IMAGE_BASE), null);
     assert.ok(readTls(bytes, image));
+});
+
+/**
+ * Split the directory, template and each table entry across frames. No
+ * request for the rest of the callback page can pass unnoticed.
+ * @param {import('node:test').TestContext} t
+ * @param {Uint8Array} mapped @param {import('./pe.js').PeImage} image
+ * @param {number} base @param {number} callbacks
+ */
+async function fromGuest(t, mapped, image, base, callbacks){
+    const size = image.bits === 64 ? 8 : 4;
+    const at = base + SECTION_RVA;
+    const table = at + 0x300;
+    const guest = splitGuestOver(mapped, size, [at + 2, at + 0x103, table + 1,
+        table + size + 2, table + size * 2 + 3], 0, base);
+    const run = await trackedRun();
+    const scope = processBytes(run);
+    guest.run = scope;
+    t.after(()=>{
+        scope.scope.close();
+        run.close();
+    });
+    const read = size === 8 ? guest.u64 : guest.u32;
+    const limit = table + Math.min(64, callbacks + 1) * size;
+    const contiguous = guest.contiguous;
+    guest.contiguous = (address, count)=>{
+        assert.ok(address + count <= limit);
+        return contiguous(address, count);
+    };
+    let entries = 0;
+    /** @param {number} address */
+    const pointer = address=>{
+        if (address >= table)
+        {
+            assert.equal(address, table + entries++ * size);
+            assert.ok(address < limit);
+        }
+        return read(address);
+    };
+    if (size === 8)
+    {
+        guest.u64 = address=>BigInt(pointer(address));
+    }
+    else
+    {
+        guest.u32 = address=>Number(pointer(address));
+    }
+    const snapshot = guest.snapshot;
+    /** @type {Uint8Array | undefined} */
+    let owned;
+    guest.snapshot = (address, count, into)=>{
+        assert.equal(address, at + 0x100);
+        assert.equal(owned, undefined);
+        assert.ok(into);
+        owned = into;
+        return snapshot(address, count, into);
+    };
+    const tls = readGuestTls(guest, image, base);
+    assert.ok(tls);
+    assert.equal(entries, Math.min(64, callbacks + 1));
+    if (tls.templateSize)
+    {
+        assert.equal(tls.template, owned);
+        assert.equal(tls.template.buffer, run.memory.buffer);
+    }
+    else
+    {
+        assert.equal(owned, undefined);
+    }
+    const { owner, ...directory } = tls;
+    assert.equal(!!owner, !!tls.templateSize);
+    return directory;
+}
+
+test('the mapped template is captured once and later guest writes cannot change it', async t=>{
+    const { bytes, image } = withTls({ callbacks: [0x400] });
+    const mapped = mapImage(bytes).bytes;
+    mapped[SECTION_RVA + 0x100] = 0x55;
+    const tls = await fromGuest(t, mapped, image, IMAGE_BASE, 1);
+    mapped.fill(0);
+    assert.deepEqual([...tls.template], [0x55, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7]);
+    assert.deepEqual(tls.callbackRvas, [SECTION_RVA + 0x400]);
+});
+
+test('the guest walk accepts an empty template and caps an unterminated callback table', async t=>{
+    const { bytes, image } = withTls({ templateSize: 0, callbacks: Array(65).fill(0x400) });
+    const mapped = mapImage(bytes).bytes;
+    const tls = await fromGuest(t, mapped, image, IMAGE_BASE, 65);
+    assert.equal(tls.templateSize, 0);
+    assert.deepEqual(tls.callbackRvas, Array(64).fill(SECTION_RVA + 0x400));
+});
+
+test('a guest TLS tail is zero-padded without borrowing bytes from the next region', async t=>{
+    const { bytes, image } = withTls();
+    const mapped = mapImage(bytes).bytes;
+    const view = new DataView(mapped.buffer);
+    const last = image.sizeOfImage - 2;
+    view.setUint32(SECTION_RVA, IMAGE_BASE + last, true);
+    view.setUint32(SECTION_RVA + 4, IMAGE_BASE + last + 5, true);
+    view.setUint32(SECTION_RVA + 12, IMAGE_BASE + last, true);
+    mapped.set([9, 8], last);
+    const guest = splitGuestOver(mapped, 4, [IMAGE_BASE + last + 1], 0, IMAGE_BASE);
+    const expected = readMappedTls((rva, size)=>mapped.subarray(rva, rva + size),
+        image, IMAGE_BASE);
+    const run = await trackedRun();
+    guest.run = run;
+    const tls = readGuestTls(guest, image, IMAGE_BASE);
+    assert.ok(tls?.owner);
+    const { owner, ...directory } = tls;
+    t.after(()=>{
+        owner.dispose();
+        run.close();
+    });
+    assert.deepEqual(directory, expected);
+    assert.deepEqual([...tls.template], [9, 8, 0, 0, 0]);
+});
+
+test('Cellar owns the TLS template until explicit unload or the end of its process', async()=>{
+    const run = await trackedRun();
+    const scope = processBytes(run);
+    const { bytes, image } = withTls({ callbacks: [0x400] });
+    const mapped = mapImage(bytes).bytes;
+    const guest = splitGuestOver(mapped, 4,
+        [IMAGE_BASE + SECTION_RVA + 0x104], 0, IMAGE_BASE);
+    guest.run = scope;
+    const read = ()=>readGuestTls(guest, image, IMAGE_BASE);
+    const first = read();
+    const second = read();
+    assert.ok(first?.owner && second?.owner);
+    assert.equal(first.template, first.owner.result());
+    assert.equal(first.template.buffer, run.memory.buffer);
+    assert.equal(run.count(), 2);
+    mapped.fill(0);
+    first.owner.dispose();
+    assert.equal(run.count(), 1);
+    assert.deepEqual([...second.template], [0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7]);
+    scope.scope.close();
+    assert.equal(second.owner.at, -1);
+    second.owner.dispose();
+    run.close();
+});
+
+test('a refused placement or failed guest read never strands a TLS template', async()=>{
+    const run = await trackedRun();
+    const { bytes, image } = withTls({ callbacks: [0x400] });
+    const mapped = mapImage(bytes).bytes;
+    const guest = splitGuestOver(mapped, 4, [], 0, IMAGE_BASE);
+    const read = ()=>readGuestTls(guest, image, IMAGE_BASE);
+    const snapshot = guest.snapshot;
+    delete guest.run;
+    guest.snapshot = ()=>assert.fail('never fall back to a host copy');
+    assert.throws(read, NoRoom);
+    guest.run = { ...run, place: size=>{ throw new NoRoom('TLS', size, 'nothing'); } };
+    assert.throws(read, NoRoom);
+    guest.run = processBytes(run);
+    guest.snapshot = ()=>{ throw new Error('test template read'); };
+    assert.throws(read, /test template read/);
+    assert.equal(run.count(), 0);
+    guest.snapshot = snapshot;
+    guest.u32 = ()=>{
+        assert.equal(run.count(), 1);
+        throw new Error('test callback read');
+    };
+    assert.throws(read, /test callback read/);
+    assert.equal(run.count(), 0);
+    guest.run.scope?.close();
+    assert.throws(read, NoRoom);
+    run.close();
+});
+
+test('Cellar zeroes a template tail and reserves nothing for a zero-length template', async()=>{
+    const run = await trackedRun();
+    const { bytes, image } = withTls({ templateSize: 0 });
+    const mapped = mapImage(bytes).bytes;
+    const guest = splitGuestOver(mapped, 4, [], 0, IMAGE_BASE);
+    guest.run = run;
+    const empty = readGuestTls(guest, image, IMAGE_BASE);
+    assert.equal(empty?.template.length, 0);
+    assert.equal(empty?.owner, undefined);
+    assert.equal(run.count(), 0);
+    const first = IMAGE_BASE + image.sizeOfImage - 2;
+    guest.set32s(IMAGE_BASE + SECTION_RVA, [first, first + 6]);
+    guest.set16(first, 0x0201);
+    const snapshot = guest.snapshot;
+    guest.snapshot = (address, count, into)=>{
+        assert.ok(into);
+        into.fill(0xcc);
+        return snapshot(address, count, into);
+    };
+    const tls = readGuestTls(guest, image, IMAGE_BASE);
+    assert.ok(tls?.owner);
+    assert.deepEqual([...tls.template], [1, 2, 0, 0, 0, 0]);
+    tls.owner.dispose();
+    run.close();
 });

@@ -23,16 +23,29 @@
  * is zero.
  */
 
-import { bufferPort } from '../../../system/port.js';
+import { GuestSpan, byteOf, sourceFields } from '../../../system/byte-source.js';
 import { windows1252 } from '../../../system/text.js';
 
 /** A four-character code as text, so a chunk reads as what a person calls it. */
 const FOURCC = windows1252;
 
+/** @typedef {import('../../../system/byte-source.js').ByteSource} Source */
+
+/** @param {Source} bytes @param {number} at */
+function fourcc(bytes, at){
+    if (at + 4 > bytes.length)
+    {
+        return '';
+    }
+    return bytes instanceof GuestSpan
+        ? String.fromCharCode(byteOf(bytes, at), byteOf(bytes, at + 1), byteOf(bytes, at + 2),
+            byteOf(bytes, at + 3)) : FOURCC.decode(bytes.subarray(at, at + 4));
+}
+
 /**
  * @typedef {Object} Chunk
  * @property {string} id      The four-character code.
- * @property {Uint8Array} data  The chunk's body; for RIFF/LIST, after the form.
+ * @property {Source} data  The chunk's body; for RIFF/LIST, after the form.
  * @property {string} form    The form/list type of a RIFF/LIST chunk, else ''.
  * @property {Chunk[]} children  The chunks inside a RIFF/LIST, else [].
  */
@@ -44,29 +57,26 @@ const FOURCC = windows1252;
  * truncated file is a file that failed to load, not one that walks off into
  * whatever memory follows it.
  *
- * @param {Uint8Array} bytes
+ * @param {Source} bytes
  * @param {number} [from]
  * @param {number} [to]
  * @returns {Chunk[]}
  */
 export function readChunks(bytes, from = 0, to = bytes.length){
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const at = (/** @type {number} */ offset)=>offset + 4 <= to
-        ? FOURCC.decode(bytes.subarray(offset, offset + 4))
-        : '';
+    const view = sourceFields(bytes);
     /** @type {Chunk[]} */
     const chunks = [];
     let offset = from;
     while (offset + 8 <= to)
     {
-        const id = at(offset);
+        const id = fourcc(bytes, offset);
         const size = view.getUint32(offset + 4, true);
         const bodyStart = offset + 8;
         const bodyEnd = Math.min(bodyStart + size, to);
         const body = bytes.subarray(bodyStart, bodyEnd);
         if (id === 'RIFF' || id === 'LIST')
         {
-            const form = body.length >= 4 ? FOURCC.decode(body.subarray(0, 4)) : '';
+            const form = fourcc(body, 0);
             chunks.push({
                 id,
                 form,
@@ -106,16 +116,16 @@ export function listOf(chunks, form){
 }
 
 /**
- * The chunk's body as a port, or null where `width` bytes at `offset` are not
+ * The chunk's body as fields, or null where `width` bytes at `offset` are not
  * all inside it (a field the file did not carry reads as zero).
  *
  * @param {Chunk | null} chunk @param {number} offset @param {number} width
  */
 const bodyAt = (chunk, offset, width)=>(chunk && offset + width <= chunk.data.length
-    ? bufferPort(chunk.data) : null);
+    ? sourceFields(chunk.data) : null);
 
 /** @param {Chunk | null} chunk @param {number} offset @returns {number} */
-const field32 = (chunk, offset)=>bodyAt(chunk, offset, 4)?.u32(offset) ?? 0;
+const field32 = (chunk, offset)=>bodyAt(chunk, offset, 4)?.getUint32(offset, true) ?? 0;
 
 /**
  * A 64-bit field the way Windows lays one out: two little-endian dwords.
@@ -128,7 +138,7 @@ const field32 = (chunk, offset)=>bodyAt(chunk, offset, 4)?.u32(offset) ?? 0;
  */
 const field64 = (chunk, offset)=>{
     const body = bodyAt(chunk, offset, 8);
-    return body ? Number(body.u64(offset)) : 0;
+    return body ? Number(body.getBigUint64(offset, true)) : 0;
 };
 
 /**
@@ -142,14 +152,18 @@ export function wideString(chunk){
     {
         return '';
     }
-    const units = new Uint16Array(chunk.data.buffer, chunk.data.byteOffset,
-        Math.floor(chunk.data.byteLength / 2));
-    let end = units.indexOf(0);
-    if (end === -1)
+    const input = sourceFields(chunk.data);
+    let text = '';
+    for (let at = 0; at + 2 <= input.byteLength; at += 2)
     {
-        end = units.length;
+        const unit = input.getUint16(at, true);
+        if (!unit)
+        {
+            break;
+        }
+        text += String.fromCharCode(unit);
     }
-    return String.fromCharCode(...units.subarray(0, end));
+    return text;
 }
 
 /**
@@ -206,11 +220,11 @@ const DEFAULT_TEMPO = 120;
  * as part of the double is exactly the field-alignment mistake that turns a
  * tempo of 100 into a subnormal.
  *
- * @param {Uint8Array} bytes
+ * @param {Source} bytes
  * @returns {Tempo[]}
  */
 export function parseTempo(bytes){
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const view = sourceFields(bytes);
     const tempos = [];
     for (let at = 0; at + 20 <= bytes.length; at += 20)
     {
@@ -261,7 +275,7 @@ export function musicToMs(tempos, ticks){
  * those items are collected. The track count is kept because a program that
  * reads a segment and is told it has no tracks concludes the file is empty.
  *
- * @param {Uint8Array} bytes
+ * @param {Source} bytes
  * @returns {Segment}
  */
 export function parseSegment(bytes){
@@ -354,9 +368,40 @@ export function parseSegment(bytes){
  * @property {number} sampleRate
  * @property {number} bitsPerSample
  * @property {number} blockAlign
- * @property {Uint8Array} data   The samples, or the compressed stream.
+ * @property {Source} data   The samples, or the compressed stream.
  */
 
+/**
+ * Only the first RIFF, fmt and data ranges are needed for a wave. Skip
+ * unrelated lists as a unit, without materialising a tree or decoding names.
+ *
+ * @param {Source} bytes @param {number} start @param {string} name
+ * @returns {Source | null}
+ */
+function waveChunk(bytes, start, name){
+    const view = sourceFields(bytes);
+    for (let at = start; at + 8 <= bytes.length;)
+    {
+        const size = view.getUint32(at + 4, true);
+        if (fourcc(bytes, at) === name)
+        {
+            return bytes.subarray(at + 8, at + 8 + size);
+        }
+        at += 8 + size + (size & 1);
+    }
+    return null;
+}
+
+/**
+ * @overload
+ * @param {Uint8Array} bytes
+ * @returns {(WaveFile & {data: Uint8Array}) | null}
+ */
+/**
+ * @overload
+ * @param {Source} bytes
+ * @returns {WaveFile | null}
+ */
 /**
  * A `WAVE` file's format and samples.
  *
@@ -365,27 +410,27 @@ export function parseSegment(bytes){
  * described but its samples are not offered, because handing a program's
  * decoder compressed bytes as if they were samples is noise, not silence.
  *
- * @param {Uint8Array} bytes
+ * @param {Source} bytes
  * @returns {WaveFile | null}
  */
 export function parseWave(bytes){
-    const root = chunkOf(readChunks(bytes), 'RIFF');
-    if (!root || root.form !== 'WAVE')
+    const root = waveChunk(bytes, 0, 'RIFF');
+    if (!root || fourcc(root, 0) !== 'WAVE')
     {
         return null;
     }
-    const fmt = chunkOf(root.children, 'fmt ');
-    const data = chunkOf(root.children, 'data');
+    const fmt = waveChunk(root, 4, 'fmt ');
+    const data = waveChunk(root, 4, 'data');
     if (!fmt || !data)
     {
         return null;
     }
-    const view = new DataView(fmt.data.buffer, fmt.data.byteOffset, fmt.data.byteLength);
-    const tag = fmt.data.length >= 2 ? view.getUint16(0, true) : 0;
-    const channels = fmt.data.length >= 4 ? view.getUint16(2, true) : 0;
-    const sampleRate = fmt.data.length >= 8 ? view.getUint32(4, true) : 0;
-    const blockAlign = fmt.data.length >= 14 ? view.getUint16(12, true) : 0;
-    const bitsPerSample = fmt.data.length >= 16 ? view.getUint16(14, true) : 0;
+    const view = sourceFields(fmt);
+    const tag = fmt.length >= 2 ? view.getUint16(0, true) : 0;
+    const channels = fmt.length >= 4 ? view.getUint16(2, true) : 0;
+    const sampleRate = fmt.length >= 8 ? view.getUint32(4, true) : 0;
+    const blockAlign = fmt.length >= 14 ? view.getUint16(12, true) : 0;
+    const bitsPerSample = fmt.length >= 16 ? view.getUint16(14, true) : 0;
     return {
         format: tag === 1 ? 'pcm' : 'other',
         formatTag: tag,
@@ -393,6 +438,6 @@ export function parseWave(bytes){
         sampleRate,
         bitsPerSample,
         blockAlign,
-        data: data.data,
+        data,
     };
 }

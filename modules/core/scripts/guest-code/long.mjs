@@ -68,7 +68,7 @@ export const argumentOf = (word, index)=>BigInt(word >>> 0)
 export const HIGH_64 = 2 ** 32;
 
 /**
- * A machine with its RAM open but for the engine's pages. With `space`, a
+ * A machine with its RAM open but for the engine's pages. Above 4 GiB, a
  * space's bytes (8 GiB: cork's `spaceLayout`), its RAM open past 4 GiB too, as
  * much of it from `HIGH_64` as below, frames of their own past the RAM below:
  * where a 64-bit process's pointer may lie.
@@ -79,19 +79,23 @@ export const HIGH_64 = 2 ** 32;
  * @param {{ space?: number, config?: Record<string, unknown> }} [options]
  * @returns {LongMachine}
  */
-export function longMachine({ space, config } = {}){
+export function longMachine({ space = HIGH_64, config, ...unknown } = {}){
+    for (const name of Object.keys(unknown))
+    {
+        throw new TypeError(`longMachine: unknown option ${name}`);
+    }
     // A space's state and tables past both RAMs, the process's own range.
-    const layout = space === undefined ? ownLayout({ ramSize: RAM, ramBase: 0, bits: 64 })
+    const layout = space === HIGH_64 ? ownLayout({ ramSize: RAM, ramBase: 0, bits: 64 })
         : ownLayout({ ramSize: 2 * RAM, ramBase: 0, bits: 64, space, codeBase: 0,
             stateAt: 2 * RAM });
     const memory = new WebAssembly.Memory({ initial: pagesFor(layout, tablesSize(layout)) });
     const runner = createRuntimeRunner64({ memory, layout, config });
     // The runtime closed the space past the RAM: the RAM past 4 GiB opened after it.
-    const flags = new Uint8Array(memory.buffer, pageFlagsAt(layout), (space ?? 2 ** 32) / 4096);
+    const flags = new Uint8Array(memory.buffer, pageFlagsAt(layout), space / 4096);
     flags.fill(PageFlag.INACCESSIBLE);
     flags.fill(0, 0, RAM >>> 12);
     flags.fill(PageFlag.INACCESSIBLE, ENGINE_PAGES[0] >>> 12, ENGINE_PAGES[1] >>> 12);
-    if (space !== undefined)
+    if (space > HIGH_64)
     {
         flags.fill(0, HIGH_64 / 4096, (HIGH_64 + RAM) / 4096);
         // Its frames past the RAM below, a delta of the address's low half (Cellar's
@@ -103,22 +107,40 @@ export function longMachine({ space, config } = {}){
     const state = blockState64({ memory, layout,
         onCodeWrite: (at, size)=>runner.invalidate(at, size) });
     const view = ()=>new DataView(memory.buffer);
-    /** Where an address lies in the memory, by its frame. @param {number} address */
-    const placeOf = address=>/** @type {number} */ (readableFrameOffset(new Uint8Array(memory.buffer),
-        layout, address, 1));
+    /**
+     * A fixture transfer must fit in one of the two contiguous RAM banks.
+     * Check the whole range before converting an address to a frame offset.
+     * An address outside the configured space must never reach its low twin.
+     * @param {number} address @param {number} length
+     */
+    const placeOf = (address, length)=>{
+        const base = space > HIGH_64 && address >= HIGH_64 ? HIGH_64 : 0;
+        if (!Number.isSafeInteger(address) || !Number.isSafeInteger(length)
+            || address < base || length < 0 || address - base > RAM - length)
+        {
+            throw new RangeError(`longMachine: ${length} bytes at ${address} outside RAM`);
+        }
+        const at = readableFrameOffset(view(), layout, address, length);
+        if (at === null)
+        {
+            throw new RangeError(`longMachine: ${length} bytes at ${address} on a closed page`);
+        }
+        return at;
+    };
     const guestBytes = ()=>new Uint8Array(memory.buffer);
     return {
         layout,
         bytes: guestBytes,
         write(address, bytes){
-            guestBytes().set(bytes, placeOf(address));
+            guestBytes().set(bytes, placeOf(address, bytes.length));
         },
         read(address, length){
-            return guestBytes().slice(placeOf(address), placeOf(address) + length);
+            const at = placeOf(address, length);
+            return guestBytes().slice(at, at + length);
         },
-        quad: address=>view().getBigUint64(placeOf(address), true),
+        quad: address=>view().getBigUint64(placeOf(address, 8), true),
         setQuad(address, value){
-            view().setBigUint64(placeOf(address), BigInt.asUintN(64, value), true);
+            view().setBigUint64(placeOf(address, 8), BigInt.asUintN(64, value), true);
         },
         reg: name=>view().getBigUint64(layout.regs + QUADS.indexOf(name) * 8, true),
         rip: ()=>Number(view().getBigUint64(layout.eip, true)),

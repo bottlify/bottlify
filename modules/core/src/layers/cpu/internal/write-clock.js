@@ -29,8 +29,9 @@
  *   between its slices or in a call into the host.
  */
 
-/** Bytes in a guest page, as a shift. */
-const PAGE_SHIFT = 12;
+import { wholeAddress } from '../../../system/address.js';
+
+const PAGE = 4096;
 
 /**
  * A watch over a range: the pages of it that may differ from what the caller
@@ -95,7 +96,7 @@ export function createWriteClock({ take, epochs }){
      */
     const look = (first, last)=>{
         tick++;
-        const written = take(first << PAGE_SHIFT >>> 0, (last - first + 1) << PAGE_SHIFT >>> 0);
+        const written = take(first * PAGE, (last - first + 1) * PAGE);
         // After the arming: an executor running then may have tested a page
         // before it.
         const during = written.length > 0 ? running() : null;
@@ -138,15 +139,18 @@ export function createWriteClock({ take, epochs }){
          * @returns {WriteWatch}
          */
         watch(address, length){
-            const first = address >>> PAGE_SHIFT;
-            const last = (address + Math.max(length, 1) - 1) >>> PAGE_SHIFT;
+            const start = wholeAddress(address);
+            const first = Math.floor(start / PAGE);
+            const last = Math.floor((start + Math.max(length, 1) - 1) / PAGE);
             // A look, not an arming of its own: that would wipe a mark another
             // watch of the page has not taken yet.
             const seen = new Float64Array(last - first + 1).fill(look(first, last));
             return {
                 take(from, bytes){
-                    const low = Math.max(first, from >>> PAGE_SHIFT);
-                    const high = Math.min(last, (from + Math.max(bytes, 1) - 1) >>> PAGE_SHIFT);
+                    const atByte = wholeAddress(from);
+                    const low = Math.max(first, Math.floor(atByte / PAGE));
+                    const high = Math.min(last, Math.floor((atByte + Math.max(bytes, 1) - 1)
+                        / PAGE));
                     /** @type {number[]} */
                     const changed = [];
                     if (high < low)

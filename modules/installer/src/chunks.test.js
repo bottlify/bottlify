@@ -30,6 +30,40 @@ function sample(){
     return { data, pieces };
 }
 
+test('an explicit piece size survives a rename when only the short tail is present', ()=>{
+    const file = chunkedFile('sparse', 10, [null, null, Uint8Array.of(7, 8)], 4);
+    const moved = atPath(file, 'moved');
+    const expected = Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 0, 7, 8);
+    assert.deepEqual(moved.bytes, expected);
+    assert.deepEqual(Buffer.concat([...blocksOf(moved, 3)]), Buffer.from(expected));
+    const one = Uint8Array.of(7, 8);
+    assert.equal(chunkedFile('one', 2, [one]).bytes, one);
+    const trimmed = chunkedFile('trimmed', 1, [one]);
+    assert.deepEqual(trimmed.bytes, Uint8Array.of(7));
+    assert.equal(trimmed.bytes.buffer, one.buffer);
+});
+
+test('renaming and packing a local page-file snapshot reads only requested blocks', ()=>{
+    /** @type {number[][]} */
+    const reads = [];
+    const file = /** @type {any} */ ({ path: 'local', get bytes(){ throw new Error('whole'); },
+        contents: { size: 10, pieceSize: 4, flat: null,
+            get pieces(){ throw new Error('all pieces'); },
+            paged: { read(/** @type {number} */ at, /** @type {number} */ length){
+                reads.push([at, length]);
+                return new Uint8Array(length).fill(at);
+            } },
+        },
+    });
+    const moved = atPath(file, 'other');
+    assert.equal(sizeOf(moved), 10);
+    const blocks = blocksOf(moved, 4);
+    assert.equal(reads.length, 0);
+    assert.deepEqual(blocks.next().value, Uint8Array.of(0, 0, 0, 0));
+    assert.deepEqual(reads, [[0, 4]]);
+    assert.deepEqual([...blocks], [Uint8Array.of(4, 4, 4, 4), Uint8Array.of(8, 8)]);
+});
+
 test('a file of pieces is read in blocks across their seams, a missing one as zeros', ()=>{
     // A game's 1.5 GB archive file, glued whole to cross to the page and
     // again to be hashed, was an allocation the tab could not make.

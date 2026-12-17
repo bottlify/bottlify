@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import zlib from 'node:zlib';
 import {
     FNV_OFFSET, contentName, crc32, fnv1a, fnv1aLowBytes, fnv1aStep, fnv1aString, fnv1aWord,
-    x65599Step,
+    guestContentName, x65599Step,
 } from './hash.js';
 
 const ascii = (/** @type {string} */ text)=>Uint8Array.from(text, c=>c.charCodeAt(0));
@@ -369,4 +369,22 @@ test('the helpers answer what the callers\' own copies did', ()=>{
     }
     const name = ascii('gWorldViewProjection');
     assert.equal(fnv1a(name) | 0, resolveCopy(name));
+});
+
+test('cache names agree for direct and disjoint bytes, including an empty range', ()=>{
+    const memory = Uint8Array.from({ length: 9261 }, (_, i)=>i * 13 + 251);
+    /** @type {import('./port.js').FoldBytes} */
+    const fold = (address, length, take, state)=>{
+        for (let at = address; at < address + length;)
+        {
+            const end = Math.min(address + length, (at | 4095) + 1);
+            state = take(state, at - address, memory.slice(at, end));
+            at = end;
+        }
+        return state;
+    };
+    for (const [at, size] of [[0, 0], [1, 23], [4095, 2], [317, 8823]])
+    {
+        assert.equal(guestContentName(fold, at, size), contentName(memory.subarray(at, at + size)));
+    }
 });

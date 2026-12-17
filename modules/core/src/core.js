@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { roomDenied } from './system/byte-range.js';
 import { makeScopedHost } from './system/host.js';
 import { ModuleRegistry } from './system/registry.js';
 import { defaultModules } from './layers/index.js';
@@ -65,6 +66,12 @@ export async function assembleModules(config = {}, modules = defaultModules()){
         catch (e){
             // The creation error is the caller's; a rollback failure must not replace it.
             await disposeReverse(created);
+            // Cellar knows the requested byte count. Only the assembler
+            // knows which module requested it.
+            if (e instanceof Error && roomDenied(e))
+            {
+                e.message = entry.name + ': ' + e.message;
+            }
             throw e;
         }
     }

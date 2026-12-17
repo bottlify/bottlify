@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { openSync } from './system/opfs-file.js';
+
 /**
  * A bundle's bytes put where they go (`bundle.fetch`): a range of the
  * container is asked for with the places its bytes land in, in order - a view
@@ -134,5 +136,114 @@ export function blobFetcher(file){
             throw new Error(`range ${offset}+${length} is past the bundle's end at ${file.size}`);
         }
         await pour(file.slice(offset, offset + length).stream(), places);
+    };
+}
+
+/**
+ * A local bundle is a Blob or an OPFS FileSystemFileHandle cloned to the
+ * engine worker. The latter lets the browser fill fixed Cellar views itself.
+ * @typedef {Blob | { getFile: () => Promise<Blob>,
+ *     createSyncAccessHandle?: (options: {mode: 'read-only'}) => Promise<any> }} LocalBundle
+ */
+
+/**
+ * @param {import('./system/opfs-file.js').SyncFile} access
+ * @param {{ getFile: () => Promise<Blob> }} file
+ * @returns {BundleFetch}
+ */
+function readAccess(access, file){
+    return async(offset, places)=>{
+        const size = access.getSize();
+        const length = placesLength(places);
+        if (offset + length > size)
+        {
+            throw new Error(`range ${offset}+${length} is past the bundle's end at ${size}`);
+        }
+        let at = offset;
+        for (const place of places)
+        {
+            if (typeof place === 'number')
+            {
+                at += place;
+                continue;
+            }
+            // The browser refuses resizable and growable backing stores.
+            // Keep the stream fallback local to this one destination.
+            const memory = /** @type {any} */ (place.buffer);
+            if (memory.growable || memory.resizable)
+            {
+                await blobFetcher(await file.getFile())(at, [place]);
+                at += place.length;
+                continue;
+            }
+            let done = 0;
+            while (done < place.length)
+            {
+                const remaining = done ? place.subarray(done) : place;
+                const read = access.read(remaining, { at });
+                if (read <= 0 || read > remaining.length)
+                {
+                    throw new Error(`short read at ${at} in a local bundle`);
+                }
+                at += read;
+                done += read;
+            }
+        }
+    };
+}
+
+/**
+ * One owner's bundle and layers. Hold the read handles until the app has
+ * finished even on a failed start. A page thread or an older browser can
+ * still stream a snapshot through the existing Blob path.
+ */
+export function bundleReaders(){
+    /** @type {import('./system/opfs-file.js').SyncFile[]} */
+    const readers = [];
+    return {
+        /** @param {LocalBundle} file @returns {Promise<BundleFetch>} */
+        async open(file){
+            if (!('getFile' in file))
+            {
+                return blobFetcher(file);
+            }
+            let access;
+            try
+            {
+                access = await openSync(file, { readOnly: true });
+            }
+            catch (e){
+                const name = /** @type {Error} */ (e).name;
+                if (!(e instanceof TypeError) && name !== 'NotSupportedError'
+                    && name !== 'NoModificationAllowedError')
+                {
+                    throw e;
+                }
+            }
+            if (!access)
+            {
+                return blobFetcher(await file.getFile());
+            }
+            readers.push(access);
+            return readAccess(access, file);
+        },
+        close(){
+            let failure;
+            for (const access of readers)
+            {
+                try
+                {
+                    access.close();
+                }
+                catch (e){
+                    failure ??= e;
+                }
+            }
+            readers.length = 0;
+            if (failure)
+            {
+                throw failure;
+            }
+        },
     };
 }

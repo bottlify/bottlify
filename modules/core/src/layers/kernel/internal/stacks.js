@@ -40,12 +40,8 @@ const MEGABYTE = 0x100000;
  * @param {number} options.base
  * @param {number} options.size   The default reserve: what a thread asking for nothing gets.
  * @param {number} options.limit  Where the pool ends.
- * @param {number} [options.dirtyTo]  Where the bytes a gone process left in the pool end,
- *     in a memory it handed on: a stack this process takes there for the first time is
- *     zeroed below it, as a new thread's stack reads zero on Windows -- each as it is
- *     taken, where zeroing the gone process's whole reach at the start made it resident.
  */
-export function createStackPool({ memory, base, size, limit, dirtyTo = base }){
+export function createStackPool({ memory, base, size, limit }){
     /** @type {{ base: number, size: number, name: string, owner: any }[]} */
     const held = [];
     /** Stacks taken from the lender, outside the pool's span. @type {typeof held} */
@@ -146,21 +142,10 @@ export function createStackPool({ memory, base, size, limit, dirtyTo = base }){
                 access: memory.Access.READ_WRITE,
             });
             held.push(slot);
-            const stale = { from: Math.max(slot.base, reached),
-                to: Math.min(slot.base + slot.size, dirtyTo) };
-            if (stale.to > stale.from)
-            {
-                memory.fillBytes(stale.from, 0, stale.to - stale.from);
-            }
             reached = Math.max(reached, slot.base + slot.size);
             return slot;
         },
 
-        /**
-         * Where what any process wrote in the pool ends: the stacks this one
-         * took, or the bytes a gone one left (`dirtyTo`).
-         */
-        reached: ()=>Math.max(reached, dirtyTo),
 
         /**
          * Where stacks past the pool's span come from from now on.

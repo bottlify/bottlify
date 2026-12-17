@@ -106,7 +106,8 @@ export function createMemoryModule(){
         async create(config, host){
             // The module contract describes an API as an open record, so the shape
             // this layer needs from cpu is asserted here rather than inferred.
-            const cpu = /** @type {import('./internal/accessors.js').RawMemory} */ (
+            const cpu = /** @type {import('./internal/accessors.js').RawMemory & {
+                pin: (low: number, high: number) => boolean }} */ (
                 /** @type {unknown} */ (host.requireApi('cpu')));
             const log = host.requireApi('log');
 
@@ -216,14 +217,16 @@ export function createMemoryModule(){
             /** The RAM as dwords, where it is shared with other threads; null where not. */
             /** @type {Int32Array | null | undefined} */
             let ramWords;
-            const sharedWords = ()=>{
-                if (ramWords === undefined)
+            /** @param {number} end  exclusive physical end */
+            const sharedWords = end=>{
+                if (ramWords === undefined || (ramWords && end > ramWords.byteLength))
                 {
+                    ramQuads = undefined;
                     /** @type {Uint8Array | null} */
                     let ram;
                     try
                     {
-                        ram = /** @type {any} */ (cpu).ramView();
+                        ram = /** @type {any} */ (cpu).ramView(end);
                     }
                     catch {
                         // No machine yet: asked again next time.
@@ -253,7 +256,8 @@ export function createMemoryModule(){
              */
             const placedRun = (address, length)=>{
                 const start = placedWord(address);
-                for (let at = (address & ~0xffff) + 0x10000; at < address + length; at += 0x10000)
+                const next = (Math.floor(address / FRAME) + 1) * FRAME;
+                for (let at = next; at < address + length; at += FRAME)
                 {
                     if (placedWord(at) !== start + (at - address))
                     {
@@ -262,12 +266,26 @@ export function createMemoryModule(){
                 }
                 return start;
             };
+            /**
+             * A compare-exchange can store on the first attempt. Settle
+             * loans and check the current mapping before taking ownership.
+             * Either step may have replaced the physical destination.
+             * @param {number} address @param {number} length
+             */
+            const atomicDestination = (address, length)=>{
+                const whole = wholeAddress(address);
+                holds.writing(whole, length);
+                state.regions.assert(whole, length, 'write');
+                machine.own?.(whole, whole + length);
+                return placedWord(whole);
+            };
             /** The same RAM by quadword, for the 64-bit swap. @type {BigInt64Array | null | undefined} */
             let ramQuads;
-            const sharedQuads = ()=>{
-                if (ramQuads === undefined)
+            /** @param {number} end */
+            const sharedQuads = end=>{
+                if (ramQuads === undefined || (ramQuads && end > ramQuads.byteLength))
                 {
-                    const words = sharedWords();
+                    const words = sharedWords(end);
                     if (words === null)
                     {
                         return null;
@@ -326,7 +344,13 @@ export function createMemoryModule(){
                     const framed = /** @type {any} */ (cpu).backsByFrame() === true
                         && region?.kind !== RegionKind.RESERVED && region?.kind !== RegionKind.ARENA
                         && region?.access !== Access.NONE;
+                    // A source owns whole frames. Never let a first fill replace
+                    // bytes already declared for the neighbours at either edge.
+                    // Ordinary backing preserves them and writeInto only fills
+                    // the image's own span.
                     const sourced = framed && region.image !== undefined
+                        && region.base % FRAME === 0
+                        && !state.regions.occupied(end, Math.ceil(end / FRAME) * FRAME - end)
                         && /** @type {any} */ (cpu).mapFile(region.base, end, region.image) === true;
                     if (framed && !sourced
                         && /** @type {any} */ (cpu).back(region.base, end) === false)
@@ -346,6 +370,7 @@ export function createMemoryModule(){
                     {
                         return;
                     }
+                    holds.finishWrite();
                     state.regions.unregister(name);
                     publish();
                 },
@@ -362,6 +387,7 @@ export function createMemoryModule(){
                     {
                         return;
                     }
+                    holds.finishWrite();
                     const { base, size } = state.regions.unregister(name);
                     publish();
                     const low = Math.floor(base / FRAME) * FRAME;
@@ -376,6 +402,7 @@ export function createMemoryModule(){
                     {
                         return;
                     }
+                    holds.finishWrite();
                     state.regions.protect(name, access);
                     publish();
                 },
@@ -387,8 +414,14 @@ export function createMemoryModule(){
                  * @param {number} address @param {number} length @param {boolean} open
                  * @returns {boolean}
                  */
-                pageAccess: (address, length, open)=>live()
-                    && /** @type {any} */ (cpu).pageAccess(address, length, open) === true,
+                pageAccess: (address, length, open)=>{
+                    if (!live())
+                    {
+                        return false;
+                    }
+                    holds.finishWrite();
+                    return machine.pageAccess(address, length, open) === true;
+                },
                 /**
                  * Holds whole pages from the program's writes, its stores on any
                  * executor and the host's, while `reader` reads them where they lie:
@@ -476,16 +509,18 @@ export function createMemoryModule(){
                 },
                 /** The RAM the guest's memory holds now. @returns {number} */
                 held: ()=>(live() ? /** @type {any} */ (cpu).ramHeld() : 0),
-                /** Whether the guest's memory grows as the guest is given more. */
-                growing: ()=>live() && /** @type {any} */ (cpu).growing() === true,
+                /**
+                 * Whether the guest's memory grows as the guest is given more, wrapping its
+                 * addresses into the RAM it holds: never - every process is a space of the
+                 * run's memory. Kept for the heap, which still asks (`win32/module.js`).
+                 */
+                growing: ()=>false,
                 /**
                  * Called with the RAM held each time the guest's memory grows.
                  *
                  * @param {(held: number) => void} listener
                  */
                 onGrow: listener=>/** @type {any} */ (cpu).onGrow(listener),
-                /** The guest range the engine keeps for its tables; empty where none. */
-                engineRange: ()=>/** @type {any} */ (cpu).engineRange(),
                 /** @param {number} address */
                 find: address=>live() ? state.regions.find(address) : undefined,
                 /** @param {number} address */
@@ -531,6 +566,16 @@ export function createMemoryModule(){
 
                 readBytes: (/** @type {number} */ address, /** @type {number} */ length)=>
                     live() ? state.accessors.readBytes(address, length) : EMPTY,
+                /** @type {import('../../system/port.js').FoldBytes} */
+                foldBytes: (address, length, take, seed)=>
+                    live() ? state.accessors.foldBytes(address, length, take, seed) : seed,
+                /** @type {import('../../system/port.js').WriteInto} */
+                writeInto: (address, length, make, preserve)=>{
+                    if (live())
+                    {
+                        state.accessors.writeInto(address, length, make, preserve);
+                    }
+                },
                 writeBytes: (/** @type {number} */ address, /** @type {Uint8Array} */ bytes)=>{
                     if (live())
                     {
@@ -546,13 +591,16 @@ export function createMemoryModule(){
                     }
                 },
                 copyBytes: (/** @type {number} */ to, /** @type {number} */ from,
-                    /** @type {number} */ length)=>
+                    /** @type {number} */ length, checked = false)=>
                 {
                     if (live())
                     {
-                        state.accessors.copyBytes(to, from, length);
+                        state.accessors.copyBytes(to, from, length, checked);
                     }
                 },
+                /** @param {number} address @param {number} length */
+                contiguous: (address, length)=>
+                    live() ? state.accessors.contiguous(address, length) : null,
                 window: (/** @type {number} */ address, /** @type {number} */ length)=>
                     live() ? state.accessors.window(address, length) : EMPTY,
                 /**
@@ -571,14 +619,15 @@ export function createMemoryModule(){
                  * 0, for a worker to read and write in place; null where the
                  * memory is not shared.
                  *
+                 * @param {number} [end]  exclusive physical end within RAM
                  * @returns {Uint8Array | null}
                  */
-                shared: ()=>{
+                shared: (end = 0)=>{
                     /** @type {Uint8Array | null} */
                     let ram = null;
                     try
                     {
-                        ram = live() ? /** @type {any} */ (cpu).ramView() : null;
+                        ram = live() ? machine.ramView(end) : null;
                     }
                     catch {
                         // No machine yet: nothing to share.
@@ -649,6 +698,78 @@ export function createMemoryModule(){
                 },
                 placedRun,
                 /**
+                 * Lend one writable, unbroken range of this run's RAM. Pin
+                 * before translating, make source pages private, and charge
+                 * only a completed write. No reader, unmap or reprotection
+                 * may pass the writer until its stop callback returns.
+                 *
+                 * @param {number} address @param {number} length
+                 * @param {() => boolean} stop  true if the bytes were written
+                 */
+                openWrite(address, length, stop){
+                    if (!live() || !Number.isSafeInteger(address) || address < 0
+                        || !Number.isSafeInteger(length) || length <= 0 || length > 0x7fffffff
+                        || !Number.isSafeInteger(address + length) || !machine.ramInRun?.())
+                    {
+                        return null;
+                    }
+                    state.regions.assert(address, length, 'write');
+                    if (state.regions.executable(address, length))
+                    {
+                        return null;
+                    }
+                    let ready = false;
+                    const close = holds.write(address, length, ()=>{
+                        if (ready && stop())
+                        {
+                            state.accessors.adopt(address, length);
+                        }
+                    });
+                    if (!close)
+                    {
+                        return null;
+                    }
+                    try
+                    {
+                        machine.own(address, address + length);
+                        const at = placedRun(address, length);
+                        const ram = at < 0 ? null : api.shared(at + length);
+                        if (!ram || at + length > ram.length)
+                        {
+                            return null;
+                        }
+                        ready = true;
+                        return { at: ram.byteOffset + at, close };
+                    }
+                    finally
+                    {
+                        if (!ready)
+                        {
+                            close();
+                        }
+                    }
+                },
+                /** @param {number} at @param {number} length @param {unknown} [other] */
+                shareFrames: (at, length, other)=>live() && !holds.borrowed(at, length)
+                    ? /** @type {any} */ (cpu).shareFrames(at, length, other) ?? null : null,
+                /**
+                 * @param {number} at @param {number} length @param {unknown} pages
+                 * @param {(reason: string) => void} [refused]
+                 */
+                takeFrames: (at, length, pages, refused)=>{
+                    if (!live())
+                    {
+                        refused?.('disposed');
+                        return null;
+                    }
+                    if (holds.borrowed(at, length))
+                    {
+                        refused?.('graphics');
+                        return null;
+                    }
+                    return /** @type {any} */ (cpu).takeFrames(at, length, pages, refused) ?? null;
+                },
+                /**
                  * Where the frame table lies in the shared RAM's buffer, in bytes, for
                  * a thread that reads the RAM by address (`roadmap/mmu.md`); -1 where
                  * there is none.
@@ -672,12 +793,26 @@ export function createMemoryModule(){
                  * @returns {Int32Array | null}
                  */
                 wordsOver: (address, length)=>{
-                    const shared = live() ? sharedWords() : null;
+                    if (!live())
+                    {
+                        return null;
+                    }
                     const whole = wholeAddress(address);
-                    // Where the words lie (`placed`): in one place only within a frame.
+                    const offset = whole & 0xffff;
+                    if ((offset & 3) !== 0 || length < 0 || offset + length > 65536
+                        || sharedWords(0) === null)
+                    {
+                        return null;
+                    }
+                    // A fault can change the translation. Pin before looking up the address.
+                    const frame = whole - offset;
+                    if (length && cpu.pin(frame, frame + 65536) === false)
+                    {
+                        return null;
+                    }
                     const at = placedWord(whole);
-                    if (shared === null || (at & 3) !== 0 || at + length > shared.byteLength
-                        || (whole & 0xffff) + length > 0x10000 && length > 0)
+                    const shared = sharedWords(at + length);
+                    if (shared === null || (at & 3) !== 0 || at + length > shared.byteLength)
                     {
                         return null;
                     }
@@ -699,8 +834,8 @@ export function createMemoryModule(){
                     {
                         return 0;
                     }
-                    const shared = sharedWords();
                     const at = placedWord(wholeAddress(address));
+                    const shared = sharedWords(at + 4);
                     if (shared !== null && (address & 3) === 0 && within(shared, at, 4))
                     {
                         return Atomics.load(shared, at / 4) >>> 0;
@@ -722,9 +857,12 @@ export function createMemoryModule(){
                     {
                         return 0;
                     }
-                    const shared = sharedWords();
-                    const at = placedWord(wholeAddress(address));
-                    if (shared !== null && (address & 3) === 0 && within(shared, at, 4))
+                    // Only a native CAS needs a writable physical mapping up front.
+                    // The fallback goes through the guest port and can miss on a read alone.
+                    const at = (address & 3) === 0 && sharedWords(0) !== null
+                        ? atomicDestination(address, 4) : null;
+                    const shared = at === null ? null : sharedWords(at + 4);
+                    if (at !== null && shared !== null && within(shared, at, 4))
                     {
                         const was = Atomics.compareExchange(shared, at / 4,
                             expected | 0, value | 0) >>> 0;
@@ -756,9 +894,10 @@ export function createMemoryModule(){
                     {
                         return 0n;
                     }
-                    const shared = sharedQuads();
-                    const at = placedWord(wholeAddress(address));
-                    if (shared !== null && (address & 7) === 0 && within(shared, at, 8))
+                    const at = (address & 7) === 0 && sharedQuads(0) !== null
+                        ? atomicDestination(address, 8) : null;
+                    const shared = at === null ? null : sharedQuads(at + 8);
+                    if (at !== null && shared !== null && within(shared, at, 8))
                     {
                         const was = BigInt.asUintN(64, Atomics.compareExchange(shared,
                             at / 8, BigInt.asIntN(64, expected),
@@ -773,9 +912,15 @@ export function createMemoryModule(){
                         | BigInt(state.accessors.readU32(address + 4)) << 32n;
                     if (was === BigInt.asUintN(64, expected))
                     {
-                        const bytes = new Uint8Array(8);
-                        new DataView(bytes.buffer).setBigUint64(0, BigInt.asUintN(64, value), true);
-                        state.accessors.writeBytes(address, bytes);
+                        // An unaligned word can straddle two unrelated frames.
+                        state.accessors.writeInto(address, 8, (/** @type {Uint8Array} */ part,
+                            /** @type {number} */ offset)=>
+                        {
+                            for (let i = 0; i < part.length; i++)
+                            {
+                                part[i] = Number((value >> BigInt((offset + i) * 8)) & 255n);
+                            }
+                        });
                     }
                     return was;
                 },
@@ -869,6 +1014,7 @@ export function createMemoryModule(){
         async dispose(){
             if (current)
             {
+                current.holds?.finishWrite();
                 current.disposed = true;
             }
             current = null;

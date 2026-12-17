@@ -9,16 +9,17 @@
  * Only the parts that can be exercised without an engine are here.
  */
 
+import { trackedRun } from './system/byte-range.fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createDoorbell, openDoorbell } from '@bottlify/cellar';
+import { createDoorbell, NoRoom, openDoorbell } from '@bottlify/cellar';
 import { testPageFile } from './process/page-file.fixture.js';
 import {
-    pacedYield, pageIsHidden, timedWait, divergenceReporter, pagePacing,
+    pacedYield, pageIsHidden, timedWait, divergenceReporter, pagePacing, napOn,
     PAGE_YIELD_MS, PENDING_YIELD_MS, relocatablePrefix, jumpBytes, clockCredit, feedFilmSound,
-    filmSoundOwed, heapSizeFor, spaceAbove, engineAreaFor, ENGINE_CUT_AT, placeMainStack,
+    createFilmAudio, filmSoundOwed, heapSizeFor, spaceAbove, placeMainStack,
     stackReserveOf, shippedLibraryReader, areaOf, answeredByEngine, mapShippedLibraries, createApp,
-    runProcessId,
+    runProcessId, runMemoryOf,
     withCpuSetup, withoutFaultingTailCalls, tailCallsFault, mobileOrSafari, automaticCores,
     translatorsBeside,
 } from './app.js';
@@ -29,7 +30,7 @@ import { idleWait, answeringWhile } from './process/run-waits.js';
 import { bytesPerAwait, bytesPerCall } from '../../../tools/fixtures/allocation.mjs';
 import { allocateCleared, RESOURCE_ALIGNMENT } from './process/process-layout.js';
 import {
-    resourceLookup, compatibilityOf, versionResourceOf, imageInMemory,
+    resourceLookup, compatibilityOf, versionResourceOf, LibraryImage,
 } from './process/image-resources.js';
 import { journalEvents } from './process/system-host.js';
 import { liveDumpOf } from './process/live-dump.js';
@@ -43,6 +44,9 @@ import {
     placeLibrary, missingImportCall, readWholeFile, WHOLE_READ_BYTES,
 } from './process/libraries.js';
 import { RUN_CACHE_BYTES } from './layers/cache/account.js';
+import { createResourceFunctions } from './layers/win32/kernel32/resources.js';
+import { guestOver, splitGuestOver } from './layers/win32/common/guest.fixture.js';
+import { guestFields } from './system/port.js';
 import { createHeapAllocator } from './layers/win32/kernel32/heap.js';
 import { writeBundle } from './bundle-node.js';
 import { openBundle } from './layers/filesystem/internal/bundle/format.js';
@@ -52,7 +56,8 @@ import { createEvents } from './events.js';
 import { filesystemModule } from './layers/filesystem/module.js';
 import { createMemoryStore } from './layers/filesystem/internal/memory-store.fixture.js';
 import { planDependencies } from './layers/loader/internal/dependencies.js';
-import { parsePe } from './layers/loader/internal/pe.js';
+import { mapImage } from './layers/loader/internal/image.js';
+import { fileBytes, parsePe } from './layers/loader/internal/pe.js';
 import { createAccessors } from './layers/memory/internal/accessors.js';
 import { Access, RegionKind, createRegionMap } from './layers/memory/internal/regions.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
@@ -512,7 +517,9 @@ test('a program says what Windows it knows through its manifest and its PE heade
     const text = '<?xml version="1.0" encoding="UTF-8"?><assembly><compatibility><application>'
         + `<supportedOS Id="{${WINDOWS_7}}"/><supportedOS Id="{${WINDOWS_10}}"/>`
         + '</application></compatibility></assembly>';
-    assert.deepEqual(compatibilityOf(manifestProgram(new TextEncoder().encode(text), 6, 0)),
+    const image = manifestProgram(new TextEncoder().encode(text), 6, 0);
+    assert.deepEqual(compatibilityOf(fileBytes(image)), compatibilityOf(image));
+    assert.deepEqual(compatibilityOf(image),
         { supportedOS: [WINDOWS_7, WINDOWS_10], imageVersion: { major: 6, minor: 0 } });
 
     const utf16 = new Uint8Array(2 + text.length * 2);
@@ -532,6 +539,21 @@ test('a Windows that is not one of the four is refused before anything is built'
     const options = /** @type {any} */ ({ executable: new Uint8Array(0), windows: 'win98' });
     await assert.rejects(createApp(options),
         /unknown Windows version "win98": the choices are win2000, winxp, win7, win10/);
+});
+
+test('a run whose processes could not be spaces of its memory is refused, saying why', async()=>{
+    // Every process is a space of the run's memory, which holds 16 GiB at most: no
+    // process is given a memory of its own instead.
+    const executable = new Uint8Array(0);
+    await assert.rejects(createApp({ executable, memorySize: 2 ** 35 }),
+        /a bottle of 32 GiB: the run's memory, every process's RAM, holds 16 GiB at most/);
+    for (const cpu of [{ space: false }, { space: true }, { grow: false },
+        { guestCharge: 'length' }])
+    {
+        await assert.rejects(createApp(/** @type {any} */ ({ executable, cpu })),
+            /unknown option cpu\.(space|grow|guestCharge): it was removed - every process is a space/,
+            JSON.stringify(cpu));
+    }
 });
 
 test('a graphics choice nobody knows is refused before anything is built', async()=>{
@@ -559,6 +581,74 @@ test('a library loaded as data answers for its resources by the handle it was gi
     assert.equal(lookup.findResource(0x10100002, 10, 1)?.rva, 0x1058);
     assert.equal(lookup.moduleBase(0x10000000), 0, 'the base alone names no module');
     assert.equal(lookup.findResource(0x10000003, 10, 1), null, 'nor does another low bit');
+});
+
+test('live resource fields and string bundles can straddle guest frames', ()=>{
+    const data = [2, 0, 0x16, 4, 0x31, 4];
+    const resources = buildResources([{ type: RT_STRING,
+        names: [{ name: 1, langs: [{ lang: 0x409, data }] }] }]);
+    const { bytes, image } = buildImage(resources);
+    const found = findResource(bytes, image, RT_STRING, 1);
+    assert.ok(found);
+    for (const flat of [false, true])
+    {
+        const base = 0x1_10000000;
+        const start = flat ? 0x200 : 0x1000;
+        const instance = base + (flat ? 1 : 2);
+        /** @type {number} */
+        const entry = base + start + found.entryOffset;
+        /** @type {number} */
+        const payload = base + start + found.rva - 0x1000;
+        const memory = new Uint8Array(image.sizeOfImage);
+        memory.set(resources, start);
+        const guest = splitGuestOver(memory, 8,
+            [base + start + 15, entry + 1, entry + 6, payload + 1, payload + 3], 0, base);
+        guest.view = ()=>assert.fail('joined a resource directory');
+        guest.snapshot = ()=>assert.fail('copied a string bundle');
+        const module = { base, image, flat, fileSize: bytes.length };
+        const lookup = resourceLookup(()=>null, new Map(), new Map([[instance, module]]),
+            (address, length)=>guestFields(guest, address, length));
+        assert.equal(lookup.resourceHandle(instance, RT_STRING, 1), entry);
+        assert.equal(lookup.resourceValue(instance, entry, false), payload);
+        assert.equal(lookup.resourceValue(instance, entry, true), data.length);
+        assert.equal(lookup.listResources(instance).length, 1);
+        assert.equal(lookup.loadString(instance, 0), 'Жб');
+        guest.set16(payload + 2, 0x42f);
+        assert.equal(lookup.loadString(instance, 0), 'Яб');
+        guest.set16(payload, 99);
+        assert.equal(lookup.loadString(instance, 0), null);
+    }
+});
+
+test('resource lookup borrows only directory pages in both image layouts', ()=>{
+    const file = resourceLibrary();
+    const image = parsePe(file);
+    image.sizeOfImage = 512 << 20;
+    image.directories[2].size = 32 << 20;
+    for (const flat of [false, true])
+    {
+        const base = 0x10000000;
+        const module = { base, image, flat, fileSize: image.sizeOfImage };
+        const handle = base + (flat ? 1 : 2);
+        const start = flat ? 0x200 : 0x1000;
+        let largest = 0;
+        let gone = false;
+        const lookup = resourceLookup(()=>null, new Map(), new Map([[handle, module]]),
+            (address, length)=>{
+                largest = Math.max(largest, length);
+                if (gone || address !== base + start || length > 4096)
+                {
+                    throw new Error('an unrelated page');
+                }
+                return file.subarray(0x200);
+            });
+        assert.equal(lookup.findResource(handle, 10, 1)?.rva, start + 88);
+        assert.equal(lookup.listResources(handle).length, 1);
+        assert.ok(largest <= 4096);
+        gone = true;
+        assert.equal(lookup.findResource(handle, 10, 1), null);
+        assert.deepEqual(lookup.listResources(handle), []);
+    }
 });
 
 test('a bare name is looked for beside the executable, then where the system keeps its own', ()=>{
@@ -725,7 +815,7 @@ function movable(file){
 
 /**
  * The program's libraries, mapped by `mapShippedLibraries` over a loader that
- * only records where each one went.
+ * records placement and supplies the same mapped bytes as the runtime loader.
  *
  * @param {Record<string, Uint8Array>} files  Beside the program, by name.
  * @param {Uint8Array} executable
@@ -748,7 +838,7 @@ async function mapBeside(files, executable, space){
             // The region is named by the file; the library by its file name.
             placed.push({ name: name.slice(name.lastIndexOf('\\') + 1), region: name, base,
                 size: parsePe(file, { wide: true }).sizeOfImage });
-            return { record: { entryPoint: 0 } };
+            return { record: { entryPoint: 0 }, image: mapImage(file, base, { wide: true }) };
         },
     };
     const kernel32 = (/** @type {string} */ name)=>name.toLowerCase() === 'kernel32.dll';
@@ -1115,6 +1205,49 @@ test('the loop yields at once for something pending, otherwise on a clock it res
     assert.ok(signalled(nothing), 'a message known to be waiting yields at once');
 });
 
+test('page waits release their timers and follow a pending answer just once', async t=>{
+    const pacing = pagePacing({ macrotask: async()=>{}, hidden: ()=>false, lookMs: 1000 });
+    const slow = new Promise(()=>{});
+    const subscriptions = t.mock.method(slow, 'then');
+    const clear = t.mock.method(globalThis, 'clearTimeout');
+    const waiting = { timer: true, sleep: true, deadlineMs: null };
+    for (let turn = 0; turn < 32; turn++)
+    {
+        await pacing.wait({ ...waiting, wakes: [slow, Promise.resolve()] });
+    }
+    await assert.rejects(pacing.wait({ ...waiting, wakes: [slow, Promise.reject(Error('lost'))] }),
+        /lost/);
+    assert.deepEqual([subscriptions.mock.callCount(), clear.mock.callCount()], [1, 33]);
+});
+
+test('page waits withdraw a pending nap on a host answer and yield while hidden', async t=>{
+    const memory = createDoorbell();
+    const bell = openDoorbell(memory);
+    const asleep = ()=>Atomics.load(new Int32Array(memory.buffer), memory.index + 1);
+    let hidden = false;
+    let turns = 0;
+    const pacing = pagePacing({ macrotask: async()=>{ turns++; }, hidden: ()=>hidden,
+        nap: napOn(bell), lookMs: 1000 });
+    const timer = t.mock.method(globalThis, 'setTimeout');
+    const waiting = { timer: true, sleep: true, deadlineMs: null };
+    const first = pacing.wait({ ...waiting, wakes: [Promise.resolve()] });
+    assert.equal(asleep(), 1);
+    await first;
+    assert.equal(asleep(), 0);
+    await assert.rejects(pacing.wait({ ...waiting, wakes: [Promise.reject(Error('gone'))] }),
+        /gone/);
+    assert.equal(asleep(), 0);
+    const next = pacing.wait({ ...waiting, wakes: [] });
+    assert.equal(asleep(), 1);
+    bell.ring();
+    await next;
+    hidden = true;
+    await pacing.wait({ ...waiting, wakes: [new Promise(()=>{})] });
+    assert.equal(turns, 1);
+    assert.equal(asleep(), 0);
+    assert.equal(timer.mock.callCount(), 0);
+});
+
 test("a page's pacing yields on its own clock and looks again on its timer or on a wake", async t=>{
     // The default the loop runs with when a host does not choose: it cannot
     // block, so a turn boundary is a macrotask when the page's interval is
@@ -1151,6 +1284,7 @@ test("a page's pacing yields on its own clock and looks again on its timer or on
     // The look is the page's timer of `lookMs`, whatever the deadline: read off
     // the timer it sets, not off how soon a busy machine got round to it.
     t.mock.timers.enable({ apis: ['setTimeout'] });
+    t.mock.method(performance, 'now', ()=>now);
     let looked = false;
     const look = pacing.wait({ timer: true, sleep: true, deadlineMs: null, wakes: [] })
         .then(()=>{
@@ -1158,6 +1292,7 @@ test("a page's pacing yields on its own clock and looks again on its timer or on
         });
     await new Promise(resolve=>setImmediate(resolve));
     assert.equal(looked, false, 'the look waits for its timer');
+    now++;
     t.mock.timers.tick(1);
     await new Promise(resolve=>setImmediate(resolve));
     assert.equal(looked, true, 'the look is short, whatever the deadline');
@@ -1517,6 +1652,8 @@ function guestMemoryHarness(){
     const raw = {
         /** @param {number} address @param {number} length */
         readPhysical: (address, length)=>bytes.subarray(address, address + length),
+        /** @param {number} address @param {number} length */
+        snapshotPhysical: (address, length)=>bytes.slice(address, address + length),
         /** @param {number} address @param {Uint8Array} data */
         writePhysical: (address, data)=>bytes.set(data, address),
     };
@@ -1707,13 +1844,41 @@ test('a file\'s version block is read without reading the file', ()=>{
     };
     assert.deepEqual(versionResourceOf(filesystem, 'C:\\Game\\content.gcf'), block);
     assert.ok(read < 0x2000, `${read} bytes read of ${bytes.length}`);
+    // Only the two headers move apart. The section still points at the
+    // original resource offset, with no file bytes backing the DOS stub.
+    const distant = 0x10000003;
+    const dos = bytes.slice(0, 64);
+    new DataView(dos.buffer).setUint32(0x3c, distant, true);
+    let largest = 0;
+    const apart = { ...filesystem, size: ()=>512 * 1024 * 1024,
+        /** @param {unknown} handle @param {number} length */
+        read(handle, length){
+            largest = Math.max(largest, length);
+            if (length > 4096)
+            {
+                throw new Error('an unrelated gap was read');
+            }
+            if (!position)
+            {
+                return dos.subarray(0, length);
+            }
+            const start = position >= distant ? position - distant + 0x80 : position;
+            return bytes.subarray(start, start + length);
+        } };
+    assert.deepEqual(versionResourceOf(apart, 'C:\\Game\\content.gcf'), block);
+    assert.ok(largest <= 4096);
+    view.setUint32(0x98 + 96 + 2 * 8 + 4, OVERLAY, true);
+    read = 0;
+    assert.deepEqual(versionResourceOf(filesystem, 'C:\\Game\\content.gcf'), block);
+    assert.ok(read < 0x2000, 'a directory spanning all payloads still reads only its tables');
     assert.equal(versionResourceOf(filesystem, 'C:\\Game\\gone.gcf'), null);
     view.setUint32(0x98 + 96 + 2 * 8 + 4, 0, true);
     assert.equal(versionResourceOf(filesystem, 'C:\\Game\\content.gcf'), null,
         'an image with no resources has no version');
 });
 
-test('a synthesised library is read out of memory a page at a time, across its regions', ()=>{
+test('a synthesised library is read out of memory a page at a time, across its regions', async()=>{
+    const backing = await trackedRun();
     // Its code and its .data are two regions; one read the image's size long
     // ran off the first, and a setup that asked the version of every module
     // in its process ended with an access violation.
@@ -1728,13 +1893,25 @@ test('a synthesised library is read out of memory a page at a time, across its r
             return new Uint8Array(length).fill(fill);
         },
     };
-    const image = imageInMemory(memory, { base: 0x10000, size: 0x3800 });
+    const module = { base: 0x10000, size: 0x3800 };
+    const first = new LibraryImage(memory, module, backing);
+    const image = first.slice(0, first.length);
+    pages.set(0x11000, 9);
+    const second = new LibraryImage(memory, module, backing, first);
+    assert.equal(first.pages[0], second.pages[0]);
+    assert.equal(first.pages[3], second.pages[3]);
+    assert.notEqual(first.pages[1], second.pages[1]);
+    assert.deepEqual([...first.slice(4095, 4097)], [1, 2]);
+    assert.deepEqual([...second.slice(4095, 4097)], [1, 9]);
     assert.equal(image.length, 0x3800);
     assert.deepEqual([image[0], image[0x1000], image[0x2000], image[0x3000]], [1, 2, 0, 4],
         'each mapped page in its place, an unmapped one zeros');
-    assert.throws(()=>imageInMemory({ window: ()=>{
+    assert.throws(()=>new LibraryImage({ window: ()=>{
         throw new Error('not a fault');
-    } }, { base: 0, size: 0x1000 }), /not a fault/, 'any other error is not swallowed');
+    } }, { base: 0, size: 0x1000 }, backing), /not a fault/, 'any other error is not swallowed');
+    first.dispose();
+    second.dispose();
+    backing.close();
 });
 
 test('the version block of a bundle file whose bytes are still coming is waited for, as a read '
@@ -1824,6 +2001,43 @@ test('the version block of a bundle file whose bytes are still coming is waited 
     assert.ok(fetched.length >= 2 && fetched.length <= 4, `${fetched.length} fetches`);
     assert.deepEqual(versionResourceOf(filesystem, 'C:\\Game\\steam.exe', blocks), block,
         'and once they are here it answers at once');
+
+    // Place each node on its own page, with a large unrelated gap before the payload.
+    const sparse = new Uint8Array(RSRC_FILE + 10 * PAGE + block.length);
+    sparse.set(bytes.subarray(0, RSRC_FILE));
+    const header = new DataView(sparse.buffer);
+    header.setUint32(0x98 + 96 + 2 * 8 + 4, 10 * PAGE, true);
+    header.setUint32(SECTION_TABLE + 8, 11 * PAGE, true);
+    header.setUint32(SECTION_TABLE + 16, 11 * PAGE, true);
+    for (let i = 0; i < 3; i++)
+    {
+        const node = RSRC_FILE + i * PAGE;
+        sparse.set(rsrc.subarray(i * 24, i * 24 + 24), node);
+        header.setUint32(node + 20, (i + 1) * PAGE | (i < 2 ? 0x80000000 : 0), true);
+    }
+    header.setUint32(RSRC_FILE + 3 * PAGE, RSRC_RVA + 10 * PAGE, true);
+    header.setUint32(RSRC_FILE + 3 * PAGE + 4, block.length, true);
+    sparse.set(block, RSRC_FILE + 10 * PAGE);
+    resident.clear();
+    fetched.length = 0;
+    const pages = { ...filesystem, size: ()=>sparse.length,
+        /** @param {any} handle @param {number} length */
+        read(handle, length){
+            const page = Math.floor(position / PAGE);
+            if (!resident.has(page))
+            {
+                throw Object.assign(new Error('waiting'), { code: 'BLOCK_MISS', blocks: [page] });
+            }
+            return sparse.slice(position, position + length);
+        } };
+    assert.deepEqual(await versionResourceOf(pages, 'C:\\Game\\steam.exe', blocks), block);
+    assert.deepEqual(fetched.flat(), [0, 3, 4, 5, 6, 13]);
+    resident.clear();
+    let attempts = 0;
+    assert.equal(await versionResourceOf(pages, 'C:\\Game\\steam.exe', {
+        fetch: async()=>++attempts,
+    }), null);
+    assert.equal(attempts, 4, 'a page that never arrives is retried only four times');
 });
 
 test('each run has a first process id of its own, below the others and on the table step', ()=>{
@@ -1936,8 +2150,14 @@ test('a graphics resource starts on a 16-byte boundary where the heap\'s next bl
 test('freeze pauses a running program while it shows a frame, and ends only its own pause', ()=>{
     /** @type {any[]} */
     const posted = [];
-    const worker = { postMessage: (/** @type {any} */ data)=>posted.push(data),
-        addEventListener: ()=>{} };
+    const worker = { handlers: {}, link: /** @type {any} */ ({
+        tell: (/** @type {string} */ target, /** @type {string} */ method,
+            /** @type {any[]} */ args)=>
+        {
+            assert.deepEqual([target, method], ['graphics', 'debug']);
+            posted.push(args[0]);
+        },
+    }) };
     let paused = false;
     /** @type {string[]} */
     const told = [];
@@ -1961,6 +2181,44 @@ test('freeze pauses a running program while it shows a frame, and ends only its 
     debug.freeze(false);
     assert.equal(paused, true);
     assert.deepEqual(told, ['pause', 'resume', 'pause']);
+});
+
+test('pixel reads await pause acknowledgement and never resume an existing pause', async()=>{
+    const seen = /** @type {string[]} */ ([]);
+    let paused = false;
+    let acknowledge = ()=>{};
+    const ready = new Promise(resolve=>{
+        acknowledge = ()=>resolve(undefined);
+    });
+    const worker = { handlers: {}, link: /** @type {any} */ ({
+        call: async(/** @type {string} */ target, /** @type {string} */ method,
+            /** @type {any[]} */ args)=>
+        {
+            assert.deepEqual([target, method], ['graphics', 'debug']);
+            seen.push('read');
+            return args[0].pick.x;
+        },
+    }) };
+    const debug = liveDumpOf(worker, {
+        pause: ()=>assert.fail('the process must acknowledge its pause'),
+        pauseForPick: async()=>{
+            seen.push('pause');
+            paused = true;
+            await ready;
+        },
+        resume: ()=>{ paused = false; seen.push('resume'); },
+        paused: ()=>paused,
+    });
+    const first = debug.pick(17);
+    const second = debug.pick(18);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(seen, ['pause']);
+    acknowledge();
+    assert.deepEqual(await Promise.all([first, second]), [17, 18]);
+    assert.deepEqual(seen, ['pause', 'read', 'read', 'resume']);
+    paused = true;
+    assert.equal(await debug.pick(19), 19);
+    assert.equal(paused, true);
 });
 
 test('an iPhone translates without wasm tail calls; phones and Safari run on one core', ()=>{
@@ -2046,10 +2304,12 @@ test('a whole file larger than the heap\'s pool of fetched blocks is read whole,
         const filesystem = {
             open: (/** @type {string} */ path)=>({ path, position: 0 }),
             size: (/** @type {any} */ handle)=>source.stat(handle.path)?.size ?? 0,
-            read(/** @type {any} */ handle, /** @type {number} */ length){
-                const bytes = source.read(handle.path, handle.position, length);
-                handle.position += bytes.length;
-                return bytes;
+            /** @param {any} handle @param {number} length
+             * @param {(bytes: Uint8Array, offset: number) => void} put */
+            readInto(handle, length, put){
+                const count = source.readInto(handle.path, handle.position, length, put);
+                handle.position += count;
+                return count;
             },
             close(){},
         };
@@ -2098,43 +2358,6 @@ test('a divergence is said once, a loss the first time and every 256th with its 
     // And kept, for the diagnostics, after the journal has let them go.
     assert.deepEqual([...report.losses], [['Direct3D: lost: a draw', 512]]);
     assert.deepEqual([...report.divergences], ['Direct3D: a state accepted and not drawn']);
-});
-
-test('the engine keeps a range under the stacks, short of 0x10000000, cut out of the heap'
-    + ' past the bases libraries are linked for, or none', ()=>{
-    const MIB = 0x100000;
-    const space = { moduleBase: 0x02000000, stackPoolStart: 0x08000000, heapStart: 0x0c000000 };
-    const image = { imageBase: 0x400000, sizeOfImage: MIB };
-    /** @param {number} executors @param {object} [more] */
-    const area = (executors, more = {})=>engineAreaFor({ memorySize: 2 ** 31,
-        ...space, executors, image, ...more });
-    assert.deepEqual(area(1), { at: 0x08000000 - 28 * MIB, span: 28 * MIB, inHeap: false },
-        'twenty MiB an executor and eight shared, at the top of the libraries\' space');
-    assert.deepEqual(area(3), { at: 0x08000000 - 68 * MIB, span: 68 * MIB, inHeap: false });
-    const four = { at: 0x08000000 - 28 * MIB, span: 28 * MIB, inHeap: false,
-        others: { at: ENGINE_CUT_AT, span: 60 * MIB } };
-    assert.deepEqual(area(4), four, 'too large for the libraries\' space, and at the heap\'s start'
-        + ' it would reach 0x10000000: the first executor\'s part at the top, the others\' cut out'
-        + ' of the heap past it, so the memory starts as small as one executor\'s');
-    assert.deepEqual(area(16), { at: 0x08000000 - 28 * MIB, span: 28 * MIB, inHeap: false,
-        others: { at: ENGINE_CUT_AT, span: 300 * MIB } });
-    assert.deepEqual(area(8, { moduleBase: 0x06000000, stackPoolStart: 0x07800000 }),
-        { at: ENGINE_CUT_AT, span: 168 * MIB, inHeap: false, cut: true },
-        'no room at the top for the first part either: all of it cut out of the heap');
-    assert.deepEqual(area(8, { heapStart: 0x20000000 }),
-        { at: 0x20000000, span: 168 * MIB, inHeap: true },
-        'a heap that starts past it already: its start');
-    assert.equal(area(8, { image: { imageBase: 0x15000000, sizeOfImage: MIB } }), undefined,
-        'the program\'s image where the cut would be');
-    assert.deepEqual(area(1, { moduleBase: 0x06000000, stackPoolStart: 0x07800000 }),
-        { at: 0x0c000000, span: 28 * MIB, inHeap: true },
-        'too little of the libraries\' space left: the heap\'s start');
-    assert.equal(area(1, { memorySize: 3 * 2 ** 30 }), undefined, 'a RAM not a power of two');
-    assert.deepEqual(area(1, { image: { imageBase: 0x07000000, sizeOfImage: 0x10000 } }),
-        { at: 0x0c000000, span: 28 * MIB, inHeap: true }, 'the program\'s image at the top');
-    assert.deepEqual(area(1, { image: { imageBase: 0x07000000, sizeOfImage: 0x06000000 } }),
-        { at: ENGINE_CUT_AT, span: 28 * MIB, inHeap: false, cut: true },
-        'the program\'s image over both: cut out of the heap');
 });
 
 test('a shader that compiled is a journal line only when asked, one that failed always is', ()=>{
@@ -2268,4 +2491,222 @@ test('a trip to the event loop makes nothing beside the trip itself', async()=>{
     // (168 bytes, node): no closure a trip, which made it 226.
     const bytes = await bytesPerAwait(()=>/** @type {Promise<void>} */ (trip(pending)));
     assert.ok(bytes < 200, `${bytes.toFixed(1)} bytes a trip`);
+});
+
+test('resource handles point at live PE data entries until their module goes away', ()=>{
+    for (const flat of [false, true])
+    {
+        const file = resourceLibrary();
+        const image = parsePe(file);
+        const base = 0x1_10000000;
+        const start = flat ? 0x200 : 0x1000;
+        const mapped = new Uint8Array(image.sizeOfImage);
+        mapped.set(file.subarray(0x200), start);
+        const module = { base, image, flat, fileSize: file.length };
+        const instance = base + (flat ? 1 : 2);
+        const files = new Map([[instance, module]]);
+        const lookup = resourceLookup(()=>null, new Map(), files, (address, length)=>
+            mapped.subarray(address - base, address - base + length));
+        const errors = /** @type {number[]} */ ([]);
+        const fns = createResourceFunctions({ ...lookup, guest: guestOver(mapped, 8),
+            setLastError: code=>errors.push(code) });
+        const handle = fns.FindResourceA.handler([instance, 1, 10]);
+        assert.equal(handle, base + start + 72);
+        const split = Object.assign([instance >>> 0, handle >>> 0], { high: [1, 1] });
+        assert.equal(fns.SizeofResource.handler(split), 4);
+        assert.equal(fns.SizeofResource.handler([0, handle]), 4);
+        assert.equal(fns.LoadResource.handler([0, handle]), base + start + 88);
+        assert.equal(fns.LoadResource.handler(split), base + start + 88);
+        assert.equal(fns.FindResourceW.handler(Object.assign([instance >>> 0, 1, 10],
+            { high: [1, 0, 0] })), handle);
+        assert.equal(fns.FindResourceExW.handler([instance, 10, 1, 0x409]), handle);
+        assert.equal(fns.SizeofResource.handler([instance, handle]), 4);
+        assert.equal(fns.LoadResource.handler([instance, handle]), base + start + 88);
+        const view = new DataView(mapped.buffer);
+        view.setUint32(start + 72, 0x1059, true);
+        view.setUint32(start + 76, 3, true);
+        assert.equal(fns.SizeofResource.handler([instance, handle]), 3);
+        assert.equal(fns.LoadResource.handler([instance, handle]), base + start + 89);
+        assert.equal(fns.LockResource.handler([base + start + 89]), base + start + 89);
+        assert.deepEqual(errors, []);
+        assert.equal(fns.SizeofResource.handler([instance, base + start + 90]), 0);
+        files.clear();
+        assert.equal(fns.SizeofResource.handler([instance, handle]), 0);
+        assert.equal(fns.LoadResource.handler([instance, handle]), 0);
+        assert.deepEqual(errors, [1812, 1812, 1812]);
+    }
+});
+
+test('resource data entries use the module layout even when only the original file is available',
+    ()=>{
+        const file = resourceLibrary();
+        const image = parsePe(file);
+        const base = 0x400000;
+        const main = { base, image, file };
+        const lookup = resourceLookup(()=>main, new Map([[base, main]]));
+        const entry = lookup.resourceHandle(0, 10, 1);
+        assert.equal(entry, base + 0x1048);
+        assert.equal(lookup.resourceValue(base, entry, false), base + 0x1058);
+        assert.equal(lookup.resourceValue(0, entry, true), 4);
+        assert.equal(lookup.resourceValue(0, entry - 0x1000, true), null);
+        assert.equal(lookup.resourceValue(base + 0x10000, entry, true), null);
+        const gone = resourceLookup(()=>main, new Map(), new Map(),
+            ()=>{ throw new Error('module unmapped'); });
+        assert.equal(gone.resourceHandle(0, 10, 1), 0);
+        assert.equal(gone.resourceValue(0, entry, true), null);
+    });
+
+test('a DLL resource keeps its owner with a null or different loaded module', ()=>{
+    const file = resourceLibrary();
+    const image = parsePe(file);
+    const main = { base: 0x400000, image, file };
+    const dll = { base: 0x1_10000000, image, file };
+    const modules = new Map([[main.base, main], [dll.base, dll]]);
+    const lookup = resourceLookup(()=>main, modules);
+    const handle = lookup.resourceHandle(dll.base, 10, 1);
+    assert.equal(handle, dll.base + 0x1048);
+    for (const hint of [0, main.base, dll.base])
+    {
+        assert.equal(lookup.resourceValue(hint, handle, true), 4);
+        assert.equal(lookup.resourceValue(hint, handle, false), dll.base + 0x1058);
+    }
+    modules.delete(dll.base);
+    assert.equal(lookup.resourceValue(0, handle, true), null);
+    assert.equal(lookup.resourceValue(main.base, handle, false), null);
+});
+
+test('page link waits observe the guest deadline and the limit for other devices', async()=>{
+    /** @type {number[]} */
+    const limits = [];
+    let turns = 0;
+    const pacing = pagePacing({ macrotask: async()=>{ turns++; }, hidden: ()=>false, lookMs: 8,
+        inbound: { idleAsync: async(ms = Infinity)=>{
+            limits.push(ms);
+            return 'handled';
+        } } });
+    const idle = { timer: true, sleep: true, deadlineMs: null, wakes: [] };
+    await pacing.wait(idle);
+    await pacing.wait({ ...idle, deadlineMs: 3 });
+    await pacing.wait({ ...idle, timer: false, deadlineMs: 90 });
+    await pacing.wait({ ...idle, timer: false, sleep: false });
+    assert.deepEqual(limits, [8, 3, 8]);
+    assert.equal(turns, 1);
+});
+
+test('the run backs a non-power-of-two bottle by frames, including its tables and cache',
+    async()=>{
+        const frame = 65536;
+        const memorySize = 96 * 1024 * 1024 + 1;
+        const bottle = await runMemoryOf({ executable: new Uint8Array(0), memorySize,
+            pageFile: false, cache: { budget: 32 << 20 } });
+        try
+        {
+            const pages = Math.ceil(memorySize / frame);
+            assert.equal(bottle.hot, pages * frame);
+            assert.equal(bottle.limit, bottle.hot);
+            assert.equal(bottle.reserve, 0);
+            const held = bottle.memory.buffer.byteLength;
+            assert.ok(held < bottle.hot);
+            assert.throws(()=>bottle.memory.grow(pages + 1 - held / frame), RangeError);
+            assert.equal(bottle.memory.buffer.byteLength, held);
+        }
+        finally
+        {
+            bottle.close();
+        }
+    });
+
+test('film audio lends the accepted prefix and queues only its owned tail until played', async()=>{
+    const memory = await trackedRun();
+    let room = 5;
+    let closes = 0;
+    /** @type {number[]} */
+    const heard = [];
+    /** @type {ArrayBufferLike[]} */
+    const sources = [];
+    const track = {
+        room: ()=>room,
+        close: ()=>closes++,
+        /** @param {Uint8Array} bytes */
+        write(bytes){
+            assert.equal(bytes.length % 4, 0);
+            sources.push(bytes.buffer);
+            heard.push(...new Int16Array(bytes.buffer, bytes.byteOffset, bytes.length / 2));
+            room -= bytes.length;
+            return bytes.length / 4;
+        },
+    };
+    const film = createFilmAudio(memory, ()=>({ sampleRate: 44100, open: ()=>track }), assert.fail);
+    const block = Int16Array.of(1, 2, 3, 4, 5, 6);
+    film.play(block, 1, 44100, 2);
+    assert.deepEqual(heard, [1, 2]);
+    assert.equal(sources[0], block.buffer);
+    assert.equal(memory.count(), 1);
+    assert.equal(film.current?.ledger.heldBytes, 8);
+    block.fill(0);
+    film.play(Int16Array.of(7, 8), 1, 44100, 2);
+    assert.equal(memory.count(), 2);
+    room = 4;
+    film.flush();
+    assert.equal(memory.count(), 2, 'the first tail still has a frame');
+    room = 8;
+    film.flush();
+    assert.equal(memory.count(), 0);
+    assert.deepEqual(heard, [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert.ok(sources.slice(1).every(source=>source === memory.memory.buffer));
+    assert.equal(film.current?.ledger.taken, 4);
+    room = 256;
+    film.play(Int16Array.of(9, 10), 1, 44100, 2);
+    assert.equal(memory.count(), 0, 'a whole block fitted, no queue');
+    film.close();
+    film.close();
+    assert.equal(closes, 1);
+    memory.close();
+});
+
+test('film audio drops obsolete tails on rate, channel and film changes and at shutdown',
+    async()=>{
+        const memory = await trackedRun();
+        let closes = 0;
+        let opens = 0;
+        const output = {
+            sampleRate: 48000,
+            open(){
+                assert.equal(memory.count(), 0);
+                assert.equal(opens++, closes);
+                return { room: ()=>0, write: ()=>assert.fail('queue full'), close: ()=>closes++ };
+            },
+        };
+        const film = createFilmAudio(memory, ()=>output, assert.fail);
+        const pcm = Int16Array.of(1, 2);
+        film.play(pcm, 1, 22050, 2);
+        film.play(pcm, 1, 44100, 2);
+        film.play(pcm, 1, 44100, 1);
+        film.play(pcm, 2, 44100, 1);
+        assert.equal(memory.count(), 1);
+        film.select(3);
+        assert.equal(memory.count(), 0, 'a silent film closes its predecessor');
+        film.play(pcm, 4, 44100, 2);
+        film.close();
+        film.flush();
+        film.play(pcm, 5, 44100, 2);
+        assert.equal(opens, 5);
+        assert.equal(closes, opens);
+        memory.close();
+    });
+
+test('film audio reports queue refusal without retaining the borrowed decoder bytes', async()=>{
+    const memory = await trackedRun();
+    const refused = { ...memory, place(){
+        throw new NoRoom('test', 4, 'held');
+    } };
+    let losses = 0;
+    const film = createFilmAudio(refused, ()=>({ sampleRate: 44100,
+        open: ()=>({ room: ()=>0, close(){} }) }), ()=>losses++);
+    film.play(Int16Array.of(1, 2), 1, 44100, 2);
+    assert.equal(losses, 1);
+    assert.equal(film.current?.ledger.heldBytes, 0);
+    assert.equal(film.current?.ledger.held.length, 0);
+    film.close();
+    memory.close();
 });

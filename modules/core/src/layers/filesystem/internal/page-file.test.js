@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { grainsOf } from '@bottlify/cellar';
-import { PIECE_SIZE, bytesOf } from './memory-store.js';
+import { PIECE_SIZE, SMALLEST_PIECE, bytesOf } from './memory-store.js';
 import { createMemoryStore } from './memory-store.fixture.js';
 import { createPageFile, createPageFileStore } from './page-file.js';
 import { assembled } from './read-into.fixture.js';
@@ -456,6 +456,170 @@ test('a put the cache has no room for is said once; every write lands whole or i
     assert.ok(unread < landed.length, 'what is in memory reads back');
     assert.equal(said.filter(error=>/no room to bring back/.test(error.message)).length,
         unread > 0 ? 1 : 0, 'a piece not brought back said once');
+});
+
+test('growing a shared piece allocates only its final size and preserves the snapshot', async()=>{
+    const { space } = await pieceSpace(cacheSpace);
+    const pageFile = createPageFile(space, { workingBytes: 0 });
+    const store = createPageFileStore(pageFile);
+    store.write('a', 0, Uint8Array.of(3));
+    const contents = store.contents?.('a');
+    const before = pageFile.diagnostics().holds;
+    store.write('a', SMALLEST_PIECE, Uint8Array.of(5));
+    assert.equal(pageFile.diagnostics().holds, before + 1);
+    assert.deepEqual(contents?.paged?.read(0, 3), Uint8Array.of(3));
+    assert.deepEqual(store.read('a', 0, 2), Uint8Array.of(3, 0));
+    assert.deepEqual(store.read('a', SMALLEST_PIECE, 1), Uint8Array.of(5));
+    contents?.paged?.release();
+});
+
+for (const shared of [false, true])
+{
+    test(`a failed read while ${shared ? 'copying' : 'growing'} returns the new hold`, async t=>{
+        const { keeper, space } = await pieceSpace(cacheSpace);
+        const pageFile = createPageFile(space, { workingBytes: 0 });
+        const store = createPageFileStore(pageFile);
+        store.write('a', 0, Uint8Array.of(3));
+        const contents = shared ? store.contents?.('a') : null;
+        const read = space.with;
+        const fault = t.mock.method(space, 'with', (/** @type {any[]} */ ...args)=>{
+            if (pagesOf(keeper).heldBytes)
+            {
+                throw new Error('source unavailable');
+            }
+            return Reflect.apply(read, space, args);
+        });
+        const offset = shared ? 0 : SMALLEST_PIECE;
+        assert.throws(()=>store.write('a', offset, Uint8Array.of(9)), /source unavailable/);
+        fault.mock.restore();
+        assert.equal(pageFile.workingBytes(), 0);
+        assert.equal(pagesOf(keeper).heldBytes, 0);
+        assert.deepEqual(store.read('a', 0, 2), Uint8Array.of(3));
+        store.write('a', offset, Uint8Array.of(5));
+        assert.deepEqual(store.read('a', offset, 1), Uint8Array.of(5));
+        if (contents?.paged)
+        {
+            assert.deepEqual(contents.paged.read(0, 2), Uint8Array.of(3));
+            contents.paged.release();
+        }
+    });
+}
+
+test('an unfinished sparse snapshot releases exactly the pieces it held', async t=>{
+    const { keeper, space } = await pieceSpace(cacheSpace);
+    let closed = 0;
+    const pageFile = createPageFile(space, { workingBytes: 0, onClosed: ()=>closed++ });
+    const store = createPageFileStore(pageFile);
+    store.write('a', 0, Uint8Array.of(3));
+    store.write('a', 2 * PIECE_SIZE, Uint8Array.of(5));
+    const hold = t.mock.method(pageFile, 'hold');
+    hold.mock.mockImplementationOnce(()=>{ throw Error('cannot hold'); }, 1);
+    assert.throws(()=>store.contents?.('a'), /cannot hold/);
+    hold.mock.restore();
+    store.truncate('a', 0);
+    assert.equal(pagesOf(keeper).bodies, 0);
+    pageFile.close();
+    assert.equal(closed, 1);
+});
+
+test('a failing release does not strand later pieces or keep the page file open', async t=>{
+    const { keeper, space } = await pieceSpace(cacheSpace);
+    let closed = 0;
+    const pageFile = createPageFile(space, { workingBytes: 0, onClosed: ()=>closed++ });
+    const store = createPageFileStore(pageFile);
+    store.write('a', 0, Uint8Array.of(3));
+    store.write('a', 2 * PIECE_SIZE, Uint8Array.of(5));
+    const contents = store.contents?.('a');
+    store.truncate('a', 0);
+    pageFile.close();
+    const release = pageFile.release;
+    t.mock.method(pageFile, 'release').mock.mockImplementationOnce(piece=>{
+        release(piece);
+        throw Error('releasing failed');
+    });
+    assert.throws(()=>contents?.paged?.release(), /snapshot release failed/);
+    assert.equal(pagesOf(keeper).bodies, 0);
+    assert.equal(closed, 1);
+    contents?.paged?.release();
+    assert.equal(closed, 1);
+});
+
+const collectSnapshots = async()=>{
+    const { setFlagsFromString } = await import('node:v8');
+    const { runInNewContext } = await import('node:vm');
+    setFlagsFromString('--expose-gc');
+    const collect = runInNewContext('gc');
+    await new Promise(resolve=>setImmediate(resolve));
+    collect();
+    await new Promise(resolve=>setImmediate(resolve));
+};
+
+test('a detached read keeps a snapshot alive and dropping it lets the page file close', async()=>{
+    const { space } = await pieceSpace(cacheSpace);
+    let closed = 0;
+    const pageFile = createPageFile(space, { workingBytes: 0, onClosed: ()=>closed++ });
+    const giveRead = ()=>{
+        const store = createPageFileStore(pageFile);
+        store.write('a', 2 * PIECE_SIZE, Uint8Array.of(9));
+        return store.contents?.('a').paged?.read;
+    };
+    await (async()=>{
+        const read = giveRead();
+        pageFile.close();
+        await collectSnapshots();
+        assert.equal(closed, 0);
+        assert.deepEqual(read?.(2 * PIECE_SIZE, 1), Uint8Array.of(9));
+    })();
+    for (let turn = 0; turn < 12; turn++)
+    {
+        if (closed)
+        {
+            break;
+        }
+        await collectSnapshots();
+    }
+    assert.equal(closed, 1);
+    pageFile.close();
+    assert.equal(closed, 1);
+});
+
+test('a release failure in a finalizer reports the loss and closes the page file', async t=>{
+    const { keeper, space } = await pieceSpace(cacheSpace);
+    let closed = 0;
+    /** @type {Error[]} */
+    const failures = [];
+    /** @type {(string | undefined)[]} */
+    const levels = [];
+    const pageFile = createPageFile(space, { workingBytes: 0, onClosed: ()=>closed++,
+        onFailure: (error, level)=>{
+            failures.push(error);
+            levels.push(level);
+        } });
+    const store = createPageFileStore(pageFile);
+    store.write('a', 0, Uint8Array.of(3));
+    store.write('a', 2 * PIECE_SIZE, Uint8Array.of(5));
+    store.contents?.('a');
+    store.truncate('a', 0);
+    pageFile.close();
+    const release = pageFile.release;
+    t.mock.method(pageFile, 'release').mock.mockImplementationOnce(piece=>{
+        release(piece);
+        throw Error('cannot drop page');
+    });
+    for (let turn = 0; turn < 12; turn++)
+    {
+        if (closed)
+        {
+            break;
+        }
+        await collectSnapshots();
+    }
+    assert.equal(closed, 1);
+    assert.deepEqual(levels, ['loss']);
+    assert.ok(failures[0] instanceof AggregateError);
+    assert.match(failures[0].errors[0].message, /cannot drop page/);
+    assert.equal(pagesOf(keeper).bodies, 0);
+    assert.equal(pageFile.diagnostics().outstanding, 0);
 });
 
 test('the page file is done once the contents a save still reads are released', async()=>{

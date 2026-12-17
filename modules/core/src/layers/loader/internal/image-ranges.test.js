@@ -11,6 +11,7 @@
  * moved, made in frames in any order and in ranges whose edges cut fixups.
  */
 
+import { laidRanges } from '../../../system/laid-image.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -231,4 +232,43 @@ test('an image\'s source made while its relocations are on their way fills later
             assert.deepEqual(out, expected, `${name} (${bits}-bit), frame ${at - first}`);
         }
     }
+});
+
+test('relocations use the destination bytes and one bounded table window', ()=>{
+    const file = new Uint8Array(0x5000);
+    const words = new DataView(file.buffer);
+    const directory = 0x2000;
+    const count = 3000;
+    const length = 8 + count * 2;
+    words.setUint32(directory, 0x1000, true);
+    words.setUint32(directory + 4, length, true);
+    for (let k = 0; k < count; k++)
+    {
+        words.setUint16(directory + 8 + k * 2, 0x3008, true);
+    }
+    const scratch = new Set();
+    let repeated = 0;
+    const range = laidRanges({
+        length: file.length,
+        read(at, into){
+            if (at >= directory)
+            {
+                assert.ok(into.length <= 0x1000);
+                scratch.add(into.buffer);
+            }
+            if (at === 0x1008)
+            {
+                repeated++;
+            }
+            into.set(file.subarray(at, at + into.length));
+            return true;
+        },
+    }, { base: 0x400000, delta: 4, size: file.length, imageBaseAt: -1, width: 4,
+        runs: [[0, 0, file.length]], relocations: { address: directory, size: length },
+        writable: [] });
+    const output = new Uint8Array(0x1000);
+    assert.ok(range(0x1000, output));
+    assert.equal(new DataView(output.buffer).getUint32(8, true), count * 4);
+    assert.equal(repeated, 0, 'every complete word came from the mapping');
+    assert.equal(scratch.size, 1, 'validation and relocation reuse one table window');
 });

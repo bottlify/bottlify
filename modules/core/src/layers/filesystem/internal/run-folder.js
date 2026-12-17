@@ -34,22 +34,27 @@ const lockOf = name=>`bottlify-run:${name}`;
  */
 
 /**
+ * Whether this thread can hold synchronous files in the origin's private file
+ * system: false where there is none, or on a page's own thread, which has the
+ * folders and no synchronous handles. Asked without opening a folder.
+ */
+export function hasOriginRoot(){
+    const nav = /** @type {any} */ (globalThis).navigator;
+    const Handle = /** @type {any} */ (globalThis).FileSystemFileHandle;
+    return typeof nav?.storage?.getDirectory === 'function'
+        && typeof Handle?.prototype?.createSyncAccessHandle === 'function';
+}
+
+/**
  * The origin's private file system where this thread can hold synchronous
- * files in it, or null: none there, or a page's own thread, which has the
- * folders and no synchronous handles (checked first, as the check costs
- * nothing and a folder opened for nothing does).
+ * files in it (`hasOriginRoot`, checked first, as the check costs nothing and
+ * a folder opened for nothing does), or null.
  *
  * @returns {Promise<any>}
  */
 export async function originRoot(){
-    const nav = /** @type {any} */ (globalThis).navigator;
-    const Handle = /** @type {any} */ (globalThis).FileSystemFileHandle;
-    if (typeof nav?.storage?.getDirectory !== 'function'
-        || typeof Handle?.prototype?.createSyncAccessHandle !== 'function')
-    {
-        return null;
-    }
-    return nav.storage.getDirectory();
+    return hasOriginRoot() ? /** @type {any} */ (globalThis).navigator.storage.getDirectory()
+        : null;
 }
 
 /**

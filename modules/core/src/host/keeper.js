@@ -27,9 +27,8 @@
  * It is deliberately not a transport for the writer: a record never crosses as
  * a message on the way in. `attach` hands over memory, and the keeper reads it
  * where the engine wrote it. The page's reads come on a Cellar link the engine
- * placed in the run's memory, its end handed with the run's first block
- * (`page-link.js`); every block after it comes on that link too (`attachOver`),
- * so a read sent after a block is answered from it.
+ * placed in the run's memory. Its end is handed over once. Every block
+ * follows on that link in order with reads, including the first one.
  */
 
 import { openLink } from '@bottlify/cellar';
@@ -50,56 +49,18 @@ export const MIRROR_CAPACITY = 4096;
 const POLL_ROUNDS = 16;
 
 /**
- * A block's places as the keeper's link carries them: each `{ buffer, at }` or
- * `{ memory, at }` of the run's memory, which the link lies in too, as a view of
- * none of its bytes at `at` - a range the link names, where it refuses the shared
- * memory itself - its other fields as they are (`blockOfRanges` undoes it). Made
- * once a block, as a process is rebuilt.
+ * The journal, dictionary and counters are already in the run. Send each
+ * place by offset and restore its backing from the receiving end of the link.
+ * Keep a dictionary's WebAssembly.Memory so it still works after growth.
  *
- * @param {unknown} value @param {SharedArrayBuffer} memory  the link's memory now
- * @returns {unknown}
+ * @param {any} value
+ * @param {import('@bottlify/cellar').LinkEnd['memory']} [memory] omitted when sending
+ * @returns {any}
  */
-const rangesOfBlock = (value, memory)=>{
+export function journalPlaces(value, memory){
     if (Array.isArray(value))
     {
-        return value.map(item=>rangesOfBlock(item, memory));
-    }
-    if (value === null || typeof value !== 'object' || ArrayBuffer.isView(value))
-    {
-        return value;
-    }
-    /** @type {Record<string, unknown>} */
-    const out = {};
-    const place = /** @type {Record<string, unknown>} */ (value);
-    for (const [key, item] of Object.entries(place))
-    {
-        // Every place of a block lies in the run's memory; one that did not would
-        // open on the keeper as no such primitive (`WrongLayout`), never quietly.
-        if ((key === 'buffer' || key === 'memory') && typeof place.at === 'number'
-            && ((typeof SharedArrayBuffer === 'function' && item instanceof SharedArrayBuffer)
-                || item instanceof WebAssembly.Memory))
-        {
-            out.range = new Uint8Array(memory, place.at, 0);
-            out.held = key;
-        }
-        else
-        {
-            out[key] = rangesOfBlock(item, memory);
-        }
-    }
-    return out;
-};
-
-/**
- * A block from the ranges `rangesOfBlock` made of it, its places over the memory
- * the views came over.
- *
- * @param {unknown} value @returns {any}
- */
-const blockOfRanges = value=>{
-    if (Array.isArray(value))
-    {
-        return value.map(blockOfRanges);
+        return value.map(item=>journalPlaces(item, memory));
     }
     if (value === null || typeof value !== 'object' || ArrayBuffer.isView(value))
     {
@@ -109,31 +70,24 @@ const blockOfRanges = value=>{
     const out = {};
     for (const [key, item] of Object.entries(value))
     {
-        if (key === 'range' && item instanceof Uint8Array)
+        if ((key === 'buffer' || key === 'memory') && typeof value.at === 'number')
         {
-            out[/** @type {any} */ (value).held] = item.buffer;
+            if (!memory)
+            {
+                out[key] = item instanceof WebAssembly.Memory ? 'wasm' : 'shared';
+            }
+            else
+            {
+                out[key] = item === 'shared' && memory instanceof WebAssembly.Memory
+                    ? memory.buffer : memory;
+            }
         }
-        else if (key !== 'held')
+        else
         {
-            out[key] = blockOfRanges(item);
+            out[key] = journalPlaces(item, memory);
         }
     }
     return out;
-};
-
-/**
- * Hands the keeper the next block over its link (the page's side, opened over `end`),
- * in order with every read sent on it: a read sent after is answered from this block,
- * where a message beside the link could arrive after it.
- *
- * @param {import('@bottlify/cellar').Link} link @param {import('@bottlify/cellar').LinkEnd} end
- * @param {import('../layers/log/internal/reader.js').LogMemory} block
- * @param {number} sequenceBase @returns {Promise<void>}
- */
-export function attachOver(link, end, block, sequenceBase){
-    const memory = end.memory instanceof WebAssembly.Memory ? end.memory.buffer : end.memory;
-    return link.call('keeper', 'attach', [rangesOfBlock(block, /** @type {SharedArrayBuffer} */ (
-        memory)), sequenceBase]);
 }
 
 /**
@@ -152,14 +106,11 @@ export function attachOver(link, end, block, sequenceBase){
  */
 
 /**
- * Serves the keeper over a port, which hands it each block (`attach`) and the
- * run's link its reads come on: a worker's global scope, a `MessagePort`, or
- * anything shaped like either. It follows the block as records arrive; with
- * `follow: false` it reads only when a `poll` call or a read asks it to.
+ * A worker receives the run's link end over its port. A local keeper joins
+ * directly. Both receive every block through the same link as the reads.
  *
- * @param {KeeperPort} port
+ * @param {KeeperPort | null} port
  * @param {KeeperOptions} [options]
- * @returns {{ close: () => void, poll: () => void }}
  */
 export function serveKeeper(port, options = {}){
     const capacity = Math.max(1, Math.floor(options.capacity ?? MIRROR_CAPACITY));
@@ -320,64 +271,41 @@ export function serveKeeper(port, options = {}){
             lost: Math.max(0, end - since - taken.length) };
     };
 
-    /** @param {any} message */
-    const receive = message=>{
-        switch (message.type)
-        {
-            case 'attach':
-            {
-                // One last look at the block being left, so its newest records
-                // are in the history before the reader over it is dropped.
+    /** @type {import('@bottlify/cellar').Link | null} */
+    let link = null;
+    /** @param {import('@bottlify/cellar').LinkEnd} end */
+    const join = end=>{
+        link?.close();
+        const handlers = { keeper: {
+            /** @param {string} name @param {unknown[]} args */
+            request: (name, args)=>linkable(answer(name, args ?? [])),
+            poll,
+            /** @param {unknown} places @param {number} sequenceBase */
+            attach(places, sequenceBase){
+                // Drain the old journal once more before switching readers.
                 poll();
-                reader = createLogReader({ memory: message.memory });
-                const base = reader.base?.() ?? 0;
-                cursor = Math.max(cursor, base, Number(message.sequenceBase ?? 0));
+                reader = createLogReader({ memory: journalPlaces(places, end.memory) });
+                cursor = Math.max(cursor, reader.base?.() ?? 0, sequenceBase);
                 poll();
                 attached?.();
                 attached = null;
-                return;
+            },
+        } };
+        const side = linkSide({ handlers, lost: detail=>console.error(
+            `log keeper: ${detail}`) });
+        link = side.open(openLink(end, side.handlers));
+        link.serve().catch(e=>console.error('log keeper: the page\'s link stopped:'
+            + ` ${String(e?.stack ?? e)}`));
+    };
+    if (port)
+    {
+        port.onmessage = ({ data })=>{
+            if (data?.type === 'join')
+            {
+                join(data.link);
             }
-            default:
-                return;
-        }
-    };
-
-    /**
-     * The page's end of the keeper's link, opened at the first block that hands it:
-     * the page's reads (`keeper.request`) and a test's manual clock (`keeper.poll`).
-     *
-     * @type {import('@bottlify/cellar').Link | null}
-     */
-    let link = null;
-    const handlers = { keeper: {
-        /** @param {string} name @param {unknown[]} args */
-        request: (name, args)=>linkable(answer(name, args ?? [])),
-        poll: ()=>{
-            poll();
-        },
-        /** The next block (`attachOver`). @param {unknown} ranges @param {number} sequenceBase */
-        attach: (ranges, sequenceBase)=>{
-            receive({ type: 'attach', memory: blockOfRanges(ranges), sequenceBase });
-        },
-    } };
-    port.onmessage = ({ data })=>{
-        // The block first: serving a link answers the calls already waiting in it
-        // at once, and those reads are about the block this message hands.
-        receive(data);
-        if (data?.type === 'attach' && data.link)
-        {
-            // A run's link: the one before it is let go of, with its run.
-            link?.close();
-            // As core opens every link of the run (`linkSide`): this thread holds no part of
-            // the run's memory, so it reads what is placed there and places nothing.
-            const side = linkSide({ handlers, lost: detail=>console.error(
-                `log keeper: ${detail}`) });
-            link = side.open(openLink(data.link, side.handlers));
-            // Said where the keeper's thread says things: the page's reads go unanswered.
-            link.serve().catch(e=>console.error('log keeper: the page\'s link stopped:'
-                + ` ${String(e?.stack ?? e)}`));
-        }
-    };
+        };
+    }
 
     const state = { closed: false };
     /** @type {(() => void) | null} what the follow waits on before a block is handed */
@@ -407,10 +335,14 @@ export function serveKeeper(port, options = {}){
     }
 
     return {
+        join,
         close(){
             state.closed = true;
             attached?.();
-            port.onmessage = null;
+            if (port)
+            {
+                port.onmessage = null;
+            }
             link?.close();
         },
         poll,

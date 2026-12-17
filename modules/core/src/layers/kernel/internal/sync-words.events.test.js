@@ -4,6 +4,7 @@
  * See LICENSE for details
  */
 
+import { RoomRefused, createMemory } from '@bottlify/cellar';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EVENT_WORD, createSyncWords } from './sync-words.js';
@@ -19,7 +20,8 @@ const hostKeeps = (/** @type {Map<number, number>} */ words, /** @type {number} 
     ((words.get(at) ?? 0) & EVENT_WORD.HOST) === EVENT_WORD.HOST;
 
 /** A guest memory of words, and the kernel's events over it. */
-function machine(){
+/** @param {import('@bottlify/cellar').MemoryHandle} [run] */
+function machine(run){
     /** @type {Map<number, number>} */
     const words = new Map();
     const memory = {
@@ -36,7 +38,7 @@ function machine(){
             return was;
         },
     };
-    const events = createSyncWords(memory, ()=>null);
+    const events = createSyncWords(memory, ()=>null, run);
     /** @type {any[]} */
     const blocked = [];
     const scheduler = {
@@ -153,7 +155,7 @@ test('a handle onto an event with a word names the word, and one onto another pr
         object=>sync.owns(object));
     const handles = createHandleTable({ watch: mirror });
     events.attach(SyncKind.EVENT, BASE, 4);
-    mirror.attach(TABLE, 1024, []);
+    mirror.attach(TABLE, 1024, handles.visit);
     /** @param {number} handle */
     const wordOf = handle=>table.get(TABLE + (handle >>> 2) * 4) ?? MIRROR.NONE;
     const event = /** @type {any} */ (sync.createEvent());
@@ -168,4 +170,252 @@ test('a handle onto an event with a word names the word, and one onto another pr
     assert.equal(wordOf(handles.open('event', theirs)), MIRROR.NONE);
     handles.close(handle);
     assert.equal(wordOf(handle), MIRROR.NONE, 'closed');
+});
+
+test('sync words share field accessors and keep their own state across guest writes', ()=>{
+    const { events, sync, words } = machine();
+    events.attach(SyncKind.EVENT, BASE, 2);
+    events.attach(SyncKind.MUTEX, BASE + 16, 2);
+    events.attach(SyncKind.SEMAPHORE, BASE + 32, 2);
+    const pairs = [
+        [sync.createEvent(), sync.createEvent()],
+        [sync.createMutex(), sync.createMutex()],
+        [sync.createSemaphore({ initial: 1, maximum: 3 }),
+            sync.createSemaphore({ initial: 0, maximum: 3 })],
+    ];
+    const fields = [['signalled'], ['owner', 'recursion'], ['count']];
+    for (const [i, pair] of pairs.entries())
+    {
+        for (const field of fields[i])
+        {
+            const a = Object.getOwnPropertyDescriptor(pair[0], field);
+            const b = Object.getOwnPropertyDescriptor(pair[1], field);
+            assert.ok(a?.get && a.set);
+            assert.equal(a.get, b?.get);
+            assert.equal(a.set, b?.set);
+        }
+    }
+    const [one, two] = /** @type {any[]} */ (pairs[0]);
+    assert.equal('held' in one, false);
+    assert.equal('held' in two, false);
+    words.set(one.word, EVENT_WORD.SIGNALLED);
+    assert.equal(one.signalled, true);
+    assert.equal(two.signalled, false);
+    two.signalled = true;
+    events.settle();
+    assert.equal(words.get(two.word), EVENT_WORD.SIGNALLED);
+    sync.settleAll(()=>false, []);
+    assert.equal(Object.getOwnPropertyDescriptor(one, 'signalled')?.get, undefined);
+    assert.equal(one.signalled, true);
+});
+
+test('a guest word needs no shadow record while ownership changes', ()=>{
+    const { events, sync } = machine();
+    events.attach(SyncKind.EVENT, BASE, 1);
+    events.attach(SyncKind.MUTEX, BASE + 16, 1);
+    events.attach(SyncKind.SEMAPHORE, BASE + 32, 1);
+    const objects = /** @type {any[]} */ ([sync.createEvent(), sync.createMutex(),
+        sync.createSemaphore({ initial: 1, maximum: 3 })]);
+    objects.forEach(object=>assert.equal('held' in object, false));
+    for (let turn = 0; turn < 3; turn++)
+    {
+        events.detach();
+        objects.forEach(object=>{
+            assert.ok(object.hostKeeps);
+            assert.equal('held' in object, false);
+        });
+        events.reattach();
+        assert.ok(objects.every(object=>!object.hostKeeps));
+    }
+});
+
+test('only the final handle releases a sync word, even if another machine adopted it', ()=>{
+    const { sync, events, words } = machine();
+    events.attach(SyncKind.EVENT, BASE, 1);
+    const a = createHandleTable();
+    const b = createHandleTable();
+    const make = ()=>/** @type {any} */ (sync.createEvent({ handleOwned: true }));
+    const first = make();
+    const h = a.open('event', first);
+    assert.ok(b.adopt(h, 'event', first));
+    a.close(h);
+    assert.equal(first.word, BASE);
+    words.set(BASE, EVENT_WORD.SIGNALLED);
+    b.close(h);
+    assert.equal(sync.summary().objects, 0);
+    assert.equal(first.word, undefined);
+    assert.equal(first.signalled, true, 'the guest change settled on the detached event');
+    const next = make();
+    assert.equal(next.word, BASE);
+    assert.equal(words.get(BASE), 0);
+    sync.setEvent(first);
+    assert.equal(words.get(BASE), 0, 'a late signal cannot reach the new event');
+});
+
+test('release before placement, during a wait, and during detach does not leak guest slots', ()=>{
+    const { sync, events, words } = machine();
+    const handles = createHandleTable();
+    const make = ()=>/** @type {any} */ (sync.createEvent({ handleOwned: true }));
+    handles.close(handles.open('event', make()));
+    const event = make();
+    events.attach(SyncKind.EVENT, BASE, 1);
+    assert.equal(event.word, BASE);
+    const thread = { id: 8 };
+    sync.wait(event, thread);
+    handles.close(handles.open('event', event));
+    assert.equal(event.word, BASE, 'a queued waiter still holds the object');
+    sync.stopWaiting(thread);
+    assert.equal(event.word, undefined);
+    events.detach();
+    const other = make();
+    assert.equal(other.word, BASE);
+    handles.close(handles.open('event', other));
+    assert.equal(events.diagnostics().event.words, 0);
+    const last = make();
+    events.reattach();
+    assert.equal(last.word, BASE);
+    assert.equal(words.get(BASE), 0);
+    assert.equal(sync.summary().objects, 1);
+});
+
+test('mutex and two-word semaphore slots return with fresh state after fragmented closes', ()=>{
+    const { sync, events, words } = machine();
+    events.attach(SyncKind.MUTEX, BASE, 1);
+    events.attach(SyncKind.SEMAPHORE, TABLE, 4);
+    const handles = createHandleTable();
+    const mutex = sync.createMutex({ handleOwned: true });
+    const handle = handles.open('mutex', mutex);
+    sync.wait(mutex, { id: 12 });
+    handles.close(handle);
+    const next = /** @type {any} */ (sync.createMutex({ handleOwned: true }));
+    assert.equal(next.word, BASE);
+    assert.equal(words.get(BASE), 0);
+    const make = (initial = 1, maximum = 3)=>/** @type {any} */ (
+        sync.createSemaphore({ initial, maximum, handleOwned: true }));
+    const live = Array.from({ length: 4 }, ()=>handles.open('semaphore', make()));
+    handles.close(live[0]);
+    handles.close(live[2]);
+    assert.equal(make(4, 8).word, TABLE);
+    assert.equal(make(5, 9).word, TABLE + 16);
+    assert.deepEqual(Array.from({ length: 8 }, (_, i)=>words.get(TABLE + i * 4)),
+        [4, 8, 1, 3, 5, 9, 1, 3]);
+    assert.equal(sync.summary().objects, 5);
+});
+
+test('disposing a borrowing handle table releases its duplicate exactly once', ()=>{
+    const { sync } = machine();
+    const creator = createHandleTable();
+    const borrower = createHandleTable();
+    const event = sync.createEvent({ handleOwned: true });
+    const first = creator.open('event', event);
+    borrower.open('event', event);
+    borrower.dispose();
+    borrower.dispose();
+    assert.equal(sync.summary().objects, 1);
+    creator.close(first);
+    assert.equal(sync.summary().objects, 0);
+});
+
+test('a duplicate replacing the only handle keeps its word while the rights change', ()=>{
+    const { sync, events, words } = machine();
+    events.attach(SyncKind.EVENT, BASE, 1);
+    const mirror = createEventMirror((at, value)=>words.set(at, value), sync.owns);
+    const handles = createHandleTable({ watch: mirror });
+    mirror.attach(TABLE, 128, handles.visit);
+    const event = /** @type {any} */ (sync.createEvent({ handleOwned: true }));
+    const h = handles.open('event', event);
+    assert.equal(words.get(TABLE + h), BASE | EVENT_TAG);
+    assert.ok(handles.replace(h, 0, 0));
+    assert.equal(words.get(TABLE + h), MIRROR.NONE);
+    assert.equal(event.word, BASE);
+    assert.ok(handles.replace(h, null, 2));
+    assert.equal(words.get(TABLE + h), BASE | EVENT_TAG);
+    assert.equal(handles.replace(h, 0, 0), false);
+    assert.equal(event.word, BASE);
+    handles.close(h, true);
+    assert.equal(sync.summary().objects, 0);
+});
+
+test('fragmented sync slots need no new allocation at close and leave the run at disposal',
+    async t=>{
+        const run = await createMemory({ memory: { hot: 8 << 20 } });
+        t.after(()=>run.close());
+        const retained = new Set();
+        let closing = false;
+        const owner = /** @type {any} */ ({
+            memory: run.memory,
+            place(/** @type {number} */ size){
+                assert.ok(!closing, 'allocated during close');
+                const at = run.place(size);
+                retained.add(at);
+                return at;
+            },
+            give(/** @type {number} */ at){
+                assert.ok(retained.delete(at));
+                run.give(at);
+            },
+        });
+        const { sync, events } = machine(owner);
+        events.attach(SyncKind.EVENT, BASE, 65);
+        const make = ()=>/** @type {any} */ (sync.createEvent({ handleOwned: true }));
+        const handles = Array.from({ length: 65 }, ()=>{
+            const table = createHandleTable();
+            const event = make();
+            return { table, event, h: table.open('event', event) };
+        });
+        assert.equal(make().word, undefined);
+        closing = true;
+        for (const index of [1, 31, 32, 63, 64])
+        {
+            handles[index].table.close(handles[index].h);
+        }
+        assert.equal(events.diagnostics().event.words, 60);
+        for (const index of [1, 31, 32, 63, 64])
+        {
+            assert.equal(make().word, BASE + index * 4);
+        }
+        assert.equal(make().word, undefined);
+        assert.equal(retained.size, 1);
+        sync.settleAll(()=>true, []);
+        assert.equal(retained.size, 0);
+    });
+
+test('a refused slot index leaves the objects usable through the host', ()=>{
+    const run = /** @type {any} */ ({ place(){
+        throw new RoomRefused('no more room', 'short');
+    } });
+    const { sync, events } = machine(run);
+    const event = /** @type {any} */ (sync.createEvent({ handleOwned: true }));
+    events.attach(SyncKind.EVENT, BASE, 65);
+    assert.equal(event.word, undefined);
+    sync.setEvent(event);
+    assert.equal(sync.poll(event, { id: 8 }), 0);
+    const handles = createHandleTable();
+    handles.close(handles.open('event', event));
+    assert.equal(sync.summary().objects, 0);
+});
+
+test('events and counts keep their only state in the word even while the kernel owns it', ()=>{
+    const { events, sync, words } = machine();
+    const event = sync.createEvent({ manualReset: true });
+    const semaphore = sync.createSemaphore({ initial: 1, maximum: 6 });
+    events.attach(SyncKind.EVENT, BASE, 1);
+    events.attach(SyncKind.SEMAPHORE, BASE + 16, 1);
+    events.detach();
+    assert.equal('held' in event || 'held' in semaphore, false);
+    event.signalled = true;
+    semaphore.count = 3;
+    assert.equal(words.get(BASE), EVENT_WORD.HOST | EVENT_WORD.MANUAL | EVENT_WORD.SIGNALLED);
+    assert.equal(words.get(BASE + 16), 0x80000003);
+    words.set(BASE, EVENT_WORD.HOST | EVENT_WORD.MANUAL);
+    words.set(BASE + 16, 0x80000005);
+    assert.equal(event.signalled, false);
+    assert.equal(semaphore.count, 5);
+    events.reattach();
+    assert.equal(words.get(BASE), EVENT_WORD.MANUAL);
+    assert.equal(words.get(BASE + 16), 5);
+    sync.settleAll(()=>false, []);
+    words.clear();
+    assert.equal(event.signalled, false);
+    assert.equal(semaphore.count, 5);
 });

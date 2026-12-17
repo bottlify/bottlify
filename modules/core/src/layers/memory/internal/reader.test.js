@@ -177,3 +177,23 @@ test('a read in place goes where the frame table puts it, across a frame by the 
     assert.deepEqual(into.map(value=>value >>> 0),
         [0x1fff8, 0x1fffc, 0x20000, 0x20004].map(word));
 });
+
+test('a stale loan retries a dword span at the original guest address after a remap', ()=>{
+    const regions = createRegionMap();
+    regions.register({ name: 'data', base: 0x10000, size: 0x10000, kind: RegionKind.THUNK_DATA,
+        access: Access.READ_WRITE });
+    const ram = new Uint8Array(0x30000);
+    new DataView(ram.buffer).setUint32(0x20010, 0x78563412, true);
+    let offset = 0;
+    const reader = new DwordReader(regions, /** @type {any} */ ({
+        placed: (/** @type {number} */ address)=>address + offset,
+        ramView: (end = 0)=>end > 0x20000 ? ram : ram.subarray(0, 0x20000),
+    }));
+    const into = [0, 0];
+    reader.readU32sInto(0x10010, 2, into, 0);
+    assert.deepEqual(into, [0, 0]);
+    offset = 0x10000;
+    reader.readU32sInto(0x10010, 2, into, 0);
+    assert.deepEqual(into, [0x78563412, 0]);
+    assert.equal(reader.readU32(0x10010), 0x78563412);
+});

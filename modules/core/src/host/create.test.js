@@ -9,81 +9,98 @@ import assert from 'node:assert/strict';
 import { whenDetached } from './create.js';
 
 /**
- * A clock and a queue of timers driven by hand, and a canvas whose place in
- * the page is set by the test.
+ * A canvas in a shadow tree. Deliver mutations as the browser does, apart
+ * from the clock that decides when to let go.
+ * @param {import('node:test').TestContext} t
  */
-function rig(){
+function rig(t){
     let clock = 0;
-    /** @type {{ at: number, then: () => void, id: number }[]} */
-    let timers = [];
-    let ids = 0;
-    const canvas = { isConnected: true };
-    let gone = 0;
-    let idles = 0;
-    const using = {
-        wait: 10_000,
-        every: 5000,
-        now: ()=>clock,
-        later: (/** @type {() => void} */ then, /** @type {number} */ ms)=>{
-            const id = ++ids;
-            timers.push({ at: clock + ms, then, id });
-            return id;
-        },
-        cancel: (/** @type {number} */ id)=>{
-            timers = timers.filter(timer=>timer.id !== id);
-        },
-        idle: (/** @type {() => void} */ then)=>{
-            idles++;
-            then();
-        },
-    };
-    /** Moves the clock on, running each timer that falls due. @param {number} ms */
-    const advance = ms=>{
-        const until = clock + ms;
-        for (;;)
-        {
-            const due = timers.filter(timer=>timer.at <= until).sort((a, b)=>a.at - b.at)[0];
-            if (!due)
-            {
-                break;
-            }
-            timers = timers.filter(timer=>timer !== due);
-            clock = due.at;
-            due.then();
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    t.mock.method(performance, 'now', ()=>clock);
+    const armed = t.mock.method(globalThis, 'setTimeout');
+    const targets = new Set();
+    let changed = ()=>{};
+    class Observer {
+        /** @param {() => void} tell */
+        constructor(tell){
+            changed = tell;
         }
-        clock = until;
+        /** @param {object} target */
+        observe(target){
+            targets.add(target);
+        }
+        disconnect(){
+            targets.clear();
+        }
+    }
+    const page = { defaultView: { MutationObserver: Observer } };
+    const parent = { parentNode: page };
+    const shadow = { host: { parentNode: parent } };
+    const canvas = { isConnected: true, ownerDocument: page, parentNode: shadow };
+    let gone = 0;
+    const stop = whenDetached(canvas, ()=>gone++);
+    /** @param {number} ms */
+    const advance = ms=>{
+        clock += ms;
+        t.mock.timers.tick(ms);
     };
-    const stop = whenDetached(canvas, ()=>gone++, using);
-    return { canvas, advance, stop, gone: ()=>gone, idles: ()=>idles, pending: ()=>timers.length };
+    /** @param {boolean} connected */
+    const connect = connected=>{
+        canvas.isConnected = connected;
+        changed();
+    };
+    return { canvas, connect, advance, stop, targets, shadow, parent, changed, gone: ()=>gone,
+        armed: ()=>armed.mock.callCount() };
 }
 
-test('a canvas out of the page ten seconds on end lets its host go, once', ()=>{
-    const r = rig();
+test('a connected canvas needs no periodic look, even in a shadow tree', t=>{
+    const r = rig(t);
     r.advance(60_000);
-    assert.equal(r.gone(), 0, 'in the page, nothing happens');
-    r.canvas.isConnected = false;
-    r.advance(9_000);
-    assert.equal(r.gone(), 0, 'out of it for less than the wait');
-    r.canvas.isConnected = true;
-    r.advance(20_000);
-    assert.equal(r.gone(), 0, 'back in the page starts the wait again');
-    r.canvas.isConnected = false;
-    r.advance(16_000);
-    assert.equal(r.gone(), 1, 'out of it for the whole wait');
-    r.advance(60_000);
-    assert.equal(r.gone(), 1, 'and only once');
-    assert.equal(r.pending(), 0, 'nothing left scheduled');
-    assert.ok(r.idles() > 0, 'each look waits for the page to be idle');
+    assert.equal(r.armed(), 0);
+    assert.ok(r.targets.has(r.shadow));
+    assert.ok(r.targets.has(r.parent));
+    r.stop();
+    assert.equal(r.targets.size, 0);
 });
 
-test('a watch stopped, as a program starting on the canvas stops it, never fires', ()=>{
-    const r = rig();
-    r.canvas.isConnected = false;
+test('a brief return between two removals starts a fresh ten seconds', t=>{
+    const r = rig(t);
+    r.connect(false);
+    r.advance(9_000);
+    r.connect(true);
+    r.advance(1);
+    r.connect(false);
+    r.advance(6_000);
+    r.changed();
+    assert.equal(r.gone(), 0);
+    r.advance(4_000);
+    assert.equal(r.gone(), 1);
+    assert.equal(r.targets.size, 0);
+    r.advance(60_000);
+    assert.equal(r.gone(), 1);
+});
+
+test('a canvas reused by another program retires both observation and deadline', t=>{
+    const r = rig(t);
+    r.connect(false);
     r.advance(5_000);
     r.stop();
+    r.changed();
     r.advance(60_000);
     assert.equal(r.gone(), 0);
-    assert.equal(r.pending(), 0);
+    assert.equal(r.targets.size, 0);
+});
+
+test('a return to a different tree just before expiry keeps the host', t=>{
+    const r = rig(t);
+    r.connect(false);
+    r.advance(9_999);
+    r.canvas.isConnected = true;
+    r.advance(1);
+    assert.equal(r.gone(), 0);
+    r.connect(false);
+    r.advance(10_000);
+    assert.equal(r.gone(), 1);
 });
 
 test('a canvas that cannot say where it is is not watched', ()=>{

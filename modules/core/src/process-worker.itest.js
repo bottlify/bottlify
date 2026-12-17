@@ -108,8 +108,14 @@ test('a child in a worker of its own leaves its parent its file, its registry va
             readFile(new URL('../test/fixtures/spawn.exe', import.meta.url)),
             readFile(new URL('../test/fixtures/spawn_child.exe', import.meta.url)),
         ]);
+        /** @type {any} */
+        let memory;
+        const executable = new Uint8Array(parent);
         const app = await createApp({
-            executable: new Uint8Array(parent),
+            executable,
+            onRunMemory: run=>{
+                memory = run;
+            },
             imagePath: 'C:\\App\\spawn.exe',
             concurrency: 2,
             storage: { load: async()=>({
@@ -127,7 +133,21 @@ test('a child in a worker of its own leaves its parent its file, its registry va
         /** @type {any[]} */
         const libraries = [];
         app.on('libraries', (/** @type {any} */ event)=>libraries.push(event));
+        const attach = t.mock.method(memory, 'attach');
         const code = await app.run({ timeoutMs: 90_000 });
+        const starts = attach.mock.calls.map((/** @type {any} */ call)=>call.arguments[1])
+            .filter((/** @type {any} */ options)=>options.extra?.options?.executable
+                || options.extra?.imageRange);
+        assert.equal(starts.length, 3);
+        assert.equal(executable.length, parent.length, 'the caller still owns the root image');
+        for (const { extra, transfer } of starts.slice(1))
+        {
+            assert.equal(extra.options.executable, undefined, 'no second file in JS');
+            assert.equal(transfer, undefined, 'only a range in the run crosses');
+            assert.equal(extra.imageRange.length, child.length);
+            assert.ok(extra.imageRange.at >= 0);
+            assert.ok(extra.imageRange.at + child.length <= memory.memory.buffer.byteLength);
+        }
         const lines = output.join('').split('\r\n').filter(Boolean);
         assert.deepEqual(lines.filter(line=>line.startsWith('FAIL')), [], output.join(''));
         assert.equal(lines.filter(line=>line.startsWith('ok   ')).length, 10, output.join(''));
@@ -141,6 +161,40 @@ test('a child in a worker of its own leaves its parent its file, its registry va
             'the program and both its children ran in workers of their own');
         assert.equal(libraries.length, 3, 'what each child\'s machine said reached the run\'s bus');
         assert.ok(libraries.every(event=>Array.isArray(event.loaded)));
+    });
+
+test('a same-thread child starts from the bundle without fetching its full archive',
+    { timeout: 120000 }, async t=>{
+        const child = buildExe({
+            imports: { 'KERNEL32.dll': ['ExitProcess'] },
+            code: ({ iat })=>[0x6a, 42, 0xff, 0x15, ...u32(iat('ExitProcess'))],
+        });
+        const root = await mkdtemp(join(tmpdir(), 'btl-src-'));
+        const out = await mkdtemp(join(tmpdir(), 'btl-out-'));
+        t.after(()=>rm(root, { recursive: true, force: true }));
+        t.after(()=>rm(out, { recursive: true, force: true }));
+        const archive = 4 * READ_AHEAD_BYTES;
+        await writeFile(join(root, 'a.exe'), Buffer.concat([child, randomBytes(archive)]));
+        const path = join(out, 'bundle.btl');
+        await writeBundle({ root, output: path, blockSize: 64 * 1024 });
+        const handle = await open(path, 'r');
+        t.after(()=>handle.close());
+        let fetched = 0;
+        const app = await createApp({
+            executable: waitingParent(),
+            imagePath: 'C:\\parent.exe',
+            concurrency: 1,
+            bundle: { prefix: '', store: null, fetch: fromRead(async(offset, length)=>{
+                fetched += length;
+                const buffer = Buffer.alloc(length);
+                await handle.read(buffer, 0, length, offset);
+                return new Uint8Array(buffer);
+            }) },
+        });
+        t.after(()=>app.dispose());
+        assert.equal(await app.run({ timeoutMs: 90_000 }), 42);
+        t.diagnostic(`child bundle supplied ${fetched} bytes`);
+        assert.ok(fetched > 0 && fetched < archive, `the bundle supplied ${fetched} bytes`);
     });
 
 test('a child in a worker of its own reads what the run\'s bundle has not fetched yet',
@@ -163,7 +217,9 @@ test('a child in a worker of its own reads what the run\'s bundle has not fetche
         const out = await mkdtemp(join(tmpdir(), 'btl-out-'));
         t.after(()=>rm(root, { recursive: true, force: true }));
         t.after(()=>rm(out, { recursive: true, force: true }));
-        await writeFile(join(root, 'a.exe'), child);
+        // An overlay belongs to the file, not to the sections mapped for execution.
+        const archive = 8 << 20;
+        await writeFile(join(root, 'a.exe'), Buffer.concat([child, Buffer.alloc(archive, 91)]));
         // Far enough past the image that fetching it does not bring the data.
         await mkdir(join(root, 'm'));
         await writeFile(join(root, 'm', 'big.bin'), randomBytes(4 * READ_AHEAD_BYTES));
@@ -175,10 +231,15 @@ test('a child in a worker of its own reads what the run\'s bundle has not fetche
         t.after(()=>handle.close());
         /** @type {[number, number][]} */
         const asked = [];
+        /** @type {any} */
+        let memory;
         const app = await createApp({
             executable: parent,
             imagePath: 'C:\\parent.exe',
             concurrency: 2,
+            onRunMemory: run=>{
+                memory = run;
+            },
             bundle: { prefix: '', store: null, fetch: fromRead(async(offset, length)=>{
                 asked.push([offset, length]);
                 const buffer = Buffer.alloc(length);
@@ -190,6 +251,27 @@ test('a child in a worker of its own reads what the run\'s bundle has not fetche
         /** @type {any[]} */
         const started = [];
         app.on('process-started', (/** @type {any} */ event)=>started.push(event.worker));
+        const joining = memory.attach.bind(memory);
+        /** @type {number[]} */
+        const imageReads = [];
+        const attach = t.mock.method(memory, 'attach', (/** @type {any} */ worker,
+            /** @type {any} */ setup)=>
+        {
+            if (setup.extra?.options?.imagePath === 'C:\\parent.exe')
+            {
+                const volume = setup.handlers.volume;
+                const call = volume.call;
+                /** @param {string} letter @param {string} operation @param {any[]} args */
+                volume.call = (letter, operation, args)=>{
+                    if (operation === 'read' && args[0].at(-1)?.toLowerCase() === 'a.exe')
+                    {
+                        imageReads.push(args[2]);
+                    }
+                    return call(letter, operation, args);
+                };
+            }
+            return joining(worker, setup);
+        });
         const before = { count: 0 };
         app.on('process-started', ()=>{
             before.count = asked.length;
@@ -197,6 +279,12 @@ test('a child in a worker of its own reads what the run\'s bundle has not fetche
         assert.equal(await app.run({ timeoutMs: 90_000 }), 0x2a,
             'the child read its byte out of the bundle');
         assert.deepEqual(started, [true, true], 'the program and its child, each in a worker');
+        const start = attach.mock.calls.map((/** @type {any} */ c)=>c.arguments[1].extra)
+            .find((/** @type {any} */ data)=>/a[.]exe$/i.test(data?.options?.imagePath));
+        assert.equal(start.options.executable === undefined, true,
+            'the child received no private image of the file');
+        assert.equal(start.imagePlace.size, child.length + archive);
+        assert.deepEqual(imageReads, [], 'the parent never made a second image snapshot');
         assert.ok(asked.length > before.count,
             'and the read was a miss the run fetched for it, across the link');
     });
@@ -207,8 +295,18 @@ test('a child in a worker of its own draws on the run\'s graphics worker, and th
         const gpu = createFakeDevice();
         Object.assign(gpu.device, { queue: gpu.queue, features: new Set(),
             createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
-        const { thread, worker } = graphicsThread({ frames: 'pixels' });
+        const { thread, worker, openWorker } = graphicsThread({ frames: 'pixels' });
         t.after(()=>thread.terminate());
+        const post = worker.postMessage;
+        /** @type {string[]} */
+        const messages = [];
+        worker.postMessage = (data, transfer)=>{
+            if (data?.type)
+            {
+                messages.push(data.type);
+            }
+            post(data, transfer);
+        };
         /** @type {any[]} */
         const fromWorker = [];
         thread.on('message', data=>fromWorker.push(data));
@@ -218,7 +316,7 @@ test('a child in a worker of its own draws on the run\'s graphics worker, and th
             concurrency: 2,
             device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen,
                 canvas: gpu.canvas, adapter: { vendor: 'fake', architecture: '',
-                    description: 'a stand-in' }, worker },
+                    description: 'a stand-in' }, openWorker },
             storage: { load: async()=>({
                 files: [{ path: 'C:\\a.exe', bytes: texturedFrames(FRAMES) }],
             }) },
@@ -255,6 +353,8 @@ test('a child in a worker of its own draws on the run\'s graphics worker, and th
         assert.ok([...owners.out].filter(prefix=>!runs.includes(prefix)
             && prefix.startsWith('scratch/')).length >= 2,
         `each process's scratches under names of its own: ${[...owners.out]}`);
+        const old = ['open', 'backend', 'root', 'client', 'forget', 'memory', 'showing', 'frames'];
+        assert.deepEqual(messages.filter(type=>old.includes(type)), []);
         assert.ok(owners.served >= 2, 'the backend\'s names and the child\'s root\'s, by channel');
         for (let turns = 0; turns < 200 && app.runCache().served > 1; turns++)
         {
@@ -287,7 +387,7 @@ test('a tool reads the frames and the memory of a program in a worker of its own
         const gpu = createFakeDevice();
         Object.assign(gpu.device, { queue: gpu.queue, features: new Set(),
             createSampler: (/** @type {any} */ descriptor)=>({ kind: 'sampler', descriptor }) });
-        const { thread, worker } = graphicsThread({ frames: 'pixels' });
+        const { thread, openWorker } = graphicsThread({ frames: 'pixels' });
         t.after(()=>thread.terminate());
         const app = await createApp({
             executable: texturedFrames(400),
@@ -295,7 +395,7 @@ test('a tool reads the frames and the memory of a program in a worker of its own
             concurrency: 2,
             device: { device: gpu.device, queue: gpu.queue, screen: gpu.screen,
                 canvas: gpu.canvas, adapter: { vendor: 'fake', architecture: '',
-                    description: 'a stand-in' }, worker },
+                    description: 'a stand-in' }, openWorker },
         });
         t.after(()=>app.dispose());
         let most = 0;
@@ -541,47 +641,56 @@ test('where processes run at once, the run\'s own program runs in a worker of it
     assert.ok(table('audio') && table('system-audio'), 'and so is each one\'s sound');
 });
 
-test('a program in a worker of its own is built from a library of the bundle no block of which'
-    + ' was fetched yet', { timeout: 120000 }, async t=>{
-    // Seven: mov eax, 7; ret. DllMain: mov eax, TRUE; ret 12.
-    const library = buildExe({
-        dll: true,
-        imageBase: 0x01000000,
-        imports: { 'KERNEL32.dll': ['GetStdHandle'] },
-        exports: [{ name: 'Seven', offset: 8 }],
-        code: ()=>[0xb8, ...u32(1), 0xc2, 0x0c, 0x00, 0x90, 0xb8, ...u32(7), 0xc3],
-    });
-    const program = buildExe({
-        imports: { 'probe.dll': ['Seven'], 'KERNEL32.dll': ['ExitProcess'] },
-        code: ({ iat })=>[0xff, 0x15, ...u32(iat('Seven')), 0x50,
-            0xff, 0x15, ...u32(iat('ExitProcess'))],
-    });
-    const root = await mkdtemp(join(tmpdir(), 'btl-src-'));
-    const out = await mkdtemp(join(tmpdir(), 'btl-out-'));
-    t.after(()=>rm(root, { recursive: true, force: true }));
-    t.after(()=>rm(out, { recursive: true, force: true }));
-    await mkdir(join(root, 'm'));
-    await writeFile(join(root, 'm', 'big.bin'), randomBytes(4 * READ_AHEAD_BYTES));
-    await mkdir(join(root, 'z'));
-    await writeFile(join(root, 'z', 'probe.dll'), library);
-    const path = join(out, 'bundle.btl');
-    await writeBundle({ root, output: path, blockSize: 64 * 1024 });
-    const handle = await open(path, 'r');
-    t.after(()=>handle.close());
-    const app = await createApp({
-        executable: program,
-        imagePath: 'C:\\z\\program.exe',
-        concurrency: 2,
-        bundle: { prefix: '', store: null, fetch: fromRead(async(offset, length)=>{
-            const buffer = Buffer.alloc(length);
-            await handle.read(buffer, 0, length, offset);
-            return new Uint8Array(buffer);
-        }) },
-    });
-    t.after(()=>app.dispose());
-    assert.equal(await app.run({ timeoutMs: 90_000 }), 7,
-        'the library was read across the link while the program\'s machine was built');
-});
+for (const concurrency of /** @type {const} */ ([1, 2]))
+{
+    test(`an uncached bundle DLL loads without its archive, concurrency ${concurrency}`,
+        { timeout: 120000 }, async t=>{
+            // Seven: mov eax, 7; ret. DllMain: mov eax, TRUE; ret 12.
+            const library = buildExe({
+                dll: true,
+                imageBase: 0x01000000,
+                imports: { 'KERNEL32.dll': ['GetStdHandle'] },
+                exports: [{ name: 'Seven', offset: 8 }],
+                code: ()=>[0xb8, ...u32(1), 0xc2, 0x0c, 0x00, 0x90, 0xb8, ...u32(7), 0xc3],
+            });
+            const program = buildExe({
+                imports: { 'probe.dll': ['Seven'], 'KERNEL32.dll': ['ExitProcess'] },
+                code: ({ iat })=>[0xff, 0x15, ...u32(iat('Seven')), 0x50,
+                    0xff, 0x15, ...u32(iat('ExitProcess'))],
+            });
+            const root = await mkdtemp(join(tmpdir(), 'btl-src-'));
+            const out = await mkdtemp(join(tmpdir(), 'btl-out-'));
+            t.after(()=>rm(root, { recursive: true, force: true }));
+            t.after(()=>rm(out, { recursive: true, force: true }));
+            await mkdir(join(root, 'm'));
+            await writeFile(join(root, 'm', 'big.bin'), randomBytes(4 * READ_AHEAD_BYTES));
+            await mkdir(join(root, 'z'));
+            const archive = 4 * READ_AHEAD_BYTES;
+            await writeFile(join(root, 'z', 'probe.dll'),
+                Buffer.concat([library, randomBytes(archive)]));
+            const path = join(out, 'bundle.btl');
+            await writeBundle({ root, output: path, blockSize: 64 * 1024 });
+            const handle = await open(path, 'r');
+            t.after(()=>handle.close());
+            let fetched = 0;
+            const app = await createApp({
+                executable: program,
+                imagePath: 'C:\\z\\program.exe',
+                concurrency,
+                bundle: { prefix: '', store: null, fetch: fromRead(async(offset, length)=>{
+                    fetched += length;
+                    const buffer = Buffer.alloc(length);
+                    await handle.read(buffer, 0, length, offset);
+                    return new Uint8Array(buffer);
+                }) },
+            });
+            t.after(()=>app.dispose());
+            assert.equal(await app.run({ timeoutMs: 90_000 }), 7,
+                'the program called the export of the bundled library');
+            t.diagnostic(`library bundle supplied ${fetched} bytes`);
+            assert.ok(fetched > 0 && fetched < archive, `the bundle supplied ${fetched} bytes`);
+        });
+}
 
 test('a launcher in a worker of its own that starts its game and exits leaves the game running',
     { timeout: 120000 }, async t=>{

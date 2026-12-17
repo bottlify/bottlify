@@ -22,8 +22,10 @@
 import { BELL_WORDS, Bell, LINK_BYTES, STATE_WORDS, Said, Word, lookFor }
     from './executor-channel.js';
 import { openDoorbell, openWords } from '@bottlify/cellar';
+import { sharedRecords } from './translation-store.js';
 import { answerStoreAsks } from './store-relay.js';
 import { linkSide } from '../../../system/run-link.js';
+import { translatorSender } from '../../../system/translator-loans.js';
 import { reaching } from './cork-host.js';
 import { toldFailure } from '../../../system/error-text.js';
 import { placeWords } from '../../../system/placed-words.js';
@@ -95,6 +97,8 @@ const settledOnce = ()=>{
 
 /** A pump of an executor's closed side that reads only why it failed (`failed`). */
 const FAILED_ONLY = Object.freeze({ only: { executor: ['failed'] } });
+/** An executor may be stopped on a memory access inside a guest critical section. */
+const MEMORY_ONLY = Object.freeze({ only: { executor: ['held', 'fault'] } });
 
 /** How a step answers when nothing is run about it. @param {() => void} reply */
 const DIRECT = reply=>reply();
@@ -450,7 +454,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
     let link;
     // Its values whose length no protocol bounds - a report, a record of the store - cross
     // in places of the run's memory (`linkSide`).
-    const side = linkSide({ run, lost: detail=>account.lost(`executor ${index}: ${detail}`),
+    const side = linkSide({ lost: detail=>account.lost(`executor ${index}: ${detail}`),
         handlers: { executor: {
             fault: (/** @type {any} */ record)=>answerAround(()=>(host.offerFault(record)
                 ? Said.CLAIMED : 0)),
@@ -489,9 +493,14 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
         }, store: storeAsks.handlers } });
     try
     {
-        ({ link } = await run.attach(worker.raw, {
+        // A cold parent sends nothing. A warm one can pass the actual wasm
+        // module beside the platform memory in the existing startup message.
+        /** @param {import('../engine.js').WasmInterpreterModule | null} interpreter */
+        const attach = interpreter=>run.attach(worker.raw, {
             extra: { engineUrl, memory, state: statePlaced, bell: bell.placed, unbroken,
+                interpreter,
                 store: store !== null, cache: joined === null ? null : { shared: joined.shared },
+                records: sharedRecords(store, joined),
                 // In a space, where its process's own range lies (`slotAt`): a run of frames
                 // the process's first executor took.
                 // Its own opening of the run's memory is the one it joins with.
@@ -503,7 +512,22 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                 trapped = request[0] >>> 0;
                 reply[0] = answerAround(raiseTrapped);
             }, onTellFailure: (e, target, method)=>account.lost(`executor ${index}: `
-                + toldFailure(e, target, method)) } }));
+                + toldFailure(e, target, method)) } });
+        const warm = host.compiledInterpreter?.() ?? null;
+        try
+        {
+            ({ link } = await attach(warm));
+        }
+        catch (e){
+            // A synchronous clone refusal delivered nothing. Cellar
+            // withdrew the failed attachment, so the same worker can
+            // receive the ordinary cold startup message.
+            if (!warm || /** @type {any} */ (e)?.name !== 'DataCloneError')
+            {
+                throw e;
+            }
+            ({ link } = await attach(null));
+        }
         link = side.open(link);
     }
     catch (e){
@@ -547,6 +571,7 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
             { cause: e });
     }
 
+    const loans = translatorSender(link, worker);
     const executor = {
         index,
         /**
@@ -589,6 +614,28 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                 {
                     throw e;
                 }
+            }
+        },
+        /**
+         * While the process waits for a guest critical section, answer only
+         * memory requests. Leave traps, slice completion and failure reporting
+         * to step. The scheduler supplies the same thread switch for faults.
+         * @param {(reply: () => void) => void} answering
+         */
+        pumpMemory(answering){
+            if (!running || ending || lost !== null || link.closed())
+            {
+                return 0;
+            }
+            const previous = around;
+            around = answering;
+            try
+            {
+                return link.pump(MEMORY_ONLY);
+            }
+            finally
+            {
+                around = previous;
             }
         },
         /**
@@ -730,20 +777,8 @@ export async function createRemoteExecutor({ host, index, engineUrl, config, run
                 await bell.waitAsync(seen, Infinity, quit);
             }
         },
-        /**
-         * A worker of the run's translation pool lent to this executor's
-         * translator: the port is its end of the worker's, the token names it
-         * when it is asked back.
-         *
-         * @param {MessagePort} port @param {number} token
-         */
-        lendTranslator(port, token){
-            worker.post({ type: 'translator', port, token }, [port]);
-        },
-        /** @param {number} token */
-        recallTranslator(token){
-            worker.post({ type: 'recall', token });
-        },
+        lendTranslator: loans.lend,
+        recallTranslator: loans.recall,
         /** The milliseconds its translator emitted on its own thread, ever. */
         translatedHere: ()=>state.load(Word.EMITTED),
         /** Why its worker went after it was ready, the process not ending it; null while it runs. */

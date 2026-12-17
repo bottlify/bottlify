@@ -28,6 +28,7 @@ import {
     BOTTLE_DRIVE_PATH, BOTTLE_REGISTRY_PATH, BOTTLE_SYSTEM_PATH,
 } from './process/bundle-mount.js';
 import { writeBundle } from './bundle-node.js';
+import { readStore, STORE_FOLDER } from './layers/cache/store.js';
 import { fakeOpfs } from './layers/filesystem/internal/opfs.fixture.js';
 import { createHive, HKEY_LOCAL_MACHINE, REG_DWORD, REG_SZ } from './layers/win32/advapi32/registry.js';
 import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
@@ -294,11 +295,13 @@ async function pack(files, hive){
  * Runs the program over a volume and answers what it saved, and what was said.
  *
  * @param {any} bundle  `createApp`'s option
+ * @param {any} [root]
  */
-async function observe(bundle){
+async function observe(bundle, root){
     const app = await createApp({
         executable: probeProgram(),
         bundle,
+        ...root ? { pageFile: { root } } : {},
         storage: { load: async()=>({ files: [], registry: SESSION_HIVE }) },
     });
     /** @type {any[]} */
@@ -403,13 +406,14 @@ test('a layer is cached once, by its own name, whatever bottle stands on it',
         const layer = await pack(LAYER_FILES, LAYER_HIVE);
         t.after(()=>Promise.all([bottle, layer].map(one=>one.cleanup())));
         const origin = fakeOpfs();
-        const store = origin.root;
+        const store = 'local';
 
         /** @param {string} id */
         const run = async id=>{
             const before = layer.fetched.bytes;
             const { observed } = await observe({ fetch: bottle.fetch, store, id, prefetch: false,
-                layers: [{ id: 'netfx48', fetch: layer.fetch, store, prefetch: false }] });
+                layers: [{ id: 'netfx48', fetch: layer.fetch, store, prefetch: false }] },
+            origin.root);
             return { observed, layerBytes: layer.fetched.bytes - before };
         };
         const first = await run('bottle-a');
@@ -421,7 +425,10 @@ test('a layer is cached once, by its own name, whatever bottle stands on it',
         assert.ok(second.layerBytes < CLR.length / 10,
             `the second bottle read the layer's blocks from the cache, fetching only its index `
             + `(${second.layerBytes})`);
-        const tables = origin.names('blocks');
+        const saved = await readStore(origin.root);
+        assert.ok(saved);
+        const tables = [...new Set([...saved.bodies.keys()].filter(name=>name.startsWith('blocks/'))
+            .map(name=>name.split('/')[1]))];
         assert.equal(tables.length, 3, `${tables}`);
         assert.equal(tables.filter(path=>path.startsWith('netfx48-')).length, 1,
             'one cache of the layer, named by it');
@@ -439,8 +446,9 @@ test('a layer that fails to mount fails the run, and the bottle mounted beside i
         let preloading = false;
         await assert.rejects(createApp({
             executable: probeProgram(),
-            bundle: { id: 'bottle', store: origin.root, fetch: bottle.fetch,
-                layers: [{ id: 'netfx48', store: fakeOpfs().root, preload: true,
+            pageFile: { root: origin.root },
+            bundle: { id: 'bottle', store: 'local', fetch: bottle.fetch,
+                layers: [{ id: 'netfx48', store: 'local', preload: true,
                     retry: { attempts: 1 },
                     progress: ()=>{
                         preloading = true;
@@ -454,11 +462,9 @@ test('a layer that fails to mount fails the run, and the bottle mounted beside i
                     } }] },
             storage: { load: async()=>({ files: [], registry: SESSION_HIVE }) },
         }), /the layer is out of reach/);
-        await new Promise(done=>setTimeout(done, 50));
-        const [cache] = origin.names('blocks');
-        const files = origin.names(`blocks/${cache}`);
-        assert.ok(files.includes('index-a'), `the bottle's cache opened (${files})`);
-        assert.ok(files.every(file=>origin.node(`blocks/${cache}/${file}`)?.locked === false),
+        const files = origin.names(STORE_FOLDER);
+        assert.ok(files.includes('index-a'), 'the cache opened');
+        assert.ok(files.every(file=>origin.node(`${STORE_FOLDER}/${file}`)?.locked === false),
             'and gave its files back');
     });
 

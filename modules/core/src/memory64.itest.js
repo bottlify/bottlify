@@ -8,11 +8,9 @@
  * How much memory a 64-bit process is given, through `createApp`
  * (`test/fixtures/src/big64.c` commits 64 MiB at a time until it is refused and
  * says how many it had): its RAM nearly whole in its space, around an image linked
- * past 4 GiB too; outside a space (`cpu.space` false) a `memorySize` of 4 GiB gives
- * its 4 GiB layout nearly whole, every block below 4 GiB. Under a machine's memory
- * (`machineMemory`, the run's account) a commit past it is refused, a null and
- * not a fault, the run never holding more than the machine has - in the 4 GiB
- * layout and in a space alike.
+ * past 4 GiB too. Under a machine's memory (`machineMemory`, the run's account) a
+ * commit past it is refused, a null and not a fault, the run never holding more than
+ * the machine has.
  */
 
 import { test } from 'node:test';
@@ -74,19 +72,6 @@ test('a 64-bit process with a memorySize of 4 GiB is given its RAM in its space'
         assert.ok(pages * STEP >= 3.5 * GiB, `${pages} blocks`);
     });
 
-test('a 64-bit process not in a space with a memorySize of 4 GiB is given its 4 GiB layout',
-    { timeout: 300000 }, async()=>{
-        const { code, pages, high, lines, guest } = await run({ memorySize: 4 * GiB,
-            cpu: { space: false } });
-        right(lines);
-        assert.equal(code, 0);
-        assert.equal(high, 0, 'every block below 4 GiB');
-        assert.equal(guest.ceiling, 4 * GiB);
-        // All but the images, the stacks, the engine's range and the top the
-        // system keeps: past 3 GiB of the 4.
-        assert.ok(pages * STEP >= 3 * GiB && pages * STEP < 4 * GiB, `${pages} blocks`);
-    });
-
 test('a 64-bit process whose image lies past 4 GiB is given its RAM nearly whole in its space',
     { timeout: 300000 }, async()=>{
         const { code, pages, lines, guest } = await run({ memorySize: 2 * GiB }, true);
@@ -110,29 +95,23 @@ test('a 64-bit process whose image lies past 4 GiB is given a RAM of 4 GiB in it
 const MACHINE = 1536 * MiB;
 for (const wide of [false, true])
 {
-    for (const guestCharge of /** @type {const} */ (['given', 'length']))
-    {
-        test(`a commit past the machine's memory is refused, not a fault, ${wide
-            ? 'in a space, its image past 4 GiB' : 'in the 4 GiB layout'} (guests counted by`
-            + ` ${guestCharge})`, { timeout: 300000 }, async()=>{
-            const { code, pages, heap, lines, machine, guest } = await run({
-                memorySize: (wide ? 2 : 4) * GiB, machineMemory: MACHINE,
-                cpu: { guestCharge, ...wide ? {} : { space: false } } },
-            wide);
-            right(lines);
-            assert.equal(code, 0);
-            assert.ok(machine && machine.limit === MACHINE, JSON.stringify(machine));
-            assert.ok(machine.usedPeak <= machine.limit, JSON.stringify(machine));
-            assert.ok(machine.refused > 0, 'the machine refused an ask');
-            assert.ok((pages + heap) * STEP < MACHINE, `${pages} + ${heap} blocks`);
-            // The program had most of the machine: nothing refused it early.
-            assert.ok(pages * STEP >= MACHINE / 2, `${pages} blocks`);
-            // What the program took is charged, its frames no more than the machine has
-            // (`given`: what the run's memory holds is the run's, its cache's and rings too).
-            assert.ok(machine.kinds.guest.bytes >= pages * STEP, JSON.stringify(machine));
-            assert.ok(!wide || guest.given <= MACHINE, JSON.stringify(guest));
-        });
-    }
+    test(`a commit past the machine's memory is refused, not a fault, in a space${wide
+        ? ', its image past 4 GiB' : ''}`, { timeout: 300000 }, async()=>{
+        const { code, pages, heap, lines, machine, guest } = await run({
+            memorySize: (wide ? 2 : 4) * GiB, machineMemory: MACHINE }, wide);
+        right(lines);
+        assert.equal(code, 0);
+        assert.ok(machine && machine.limit === MACHINE, JSON.stringify(machine));
+        assert.ok(machine.usedPeak <= machine.limit, JSON.stringify(machine));
+        assert.ok(machine.refused > 0, 'the machine refused an ask');
+        assert.ok((pages + heap) * STEP < MACHINE, `${pages} + ${heap} blocks`);
+        // The program had most of the machine: nothing refused it early.
+        assert.ok(pages * STEP >= MACHINE / 2, `${pages} blocks`);
+        // What the program took is charged, its frames no more than the machine has
+        // (`given`: what the run's memory holds is the run's, its cache's and rings too).
+        assert.ok(machine.kinds.guest.bytes >= pages * STEP, JSON.stringify(machine));
+        assert.ok(guest.given <= MACHINE, JSON.stringify(guest));
+    });
 }
 
 // Last: a run's memory past 4 GiB is reserved whole, and a host that commits it (Windows)

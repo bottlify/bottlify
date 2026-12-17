@@ -178,3 +178,40 @@ test('a table following another\'s layout gives each name the slot it took there
         'a slot nothing took here holds no stub');
     assert.equal(second.image().length, 8 * STUB_SIZE);
 });
+
+test('table output fills the original guest frames, holes and split slots included', ()=>{
+    for (const long of [false, true])
+    {
+        const base = 0x200000;
+        const table = createThunkTable({ base, port: PORT, long });
+        table.follow({ names: new Map([['last', [4096]]]), end: 4097 });
+        table.register('last', 4);
+        table.register('later', 0);
+        const length = 4098 * STUB_SIZE;
+        for (const step of [65536, 65531, 7])
+        {
+            const out = new Uint8Array(length).fill(0xaa);
+            table.writeInto((at, bytes, make)=>{
+                assert.equal(at, base);
+                assert.equal(bytes, length);
+                for (let i = 0; i < bytes; i += step)
+                {
+                    make(out.subarray(i, i + step), i);
+                }
+            });
+            assert.deepEqual([...out.subarray(0, 3)], [0xf4, 0xeb, 0xfd]);
+            assert.ok(out.subarray(3, 65536).every(byte=>byte === 0));
+            assert.deepEqual(out.subarray(65536, 65552), table.stub(4096));
+            assert.deepEqual(out.subarray(65552), table.stub(4097));
+            assert.deepEqual(out, table.image());
+            out.fill(0x11, 65552);
+            table.writeSlot(4097, (at, bytes, make)=>{
+                assert.equal(at, base + 65552);
+                assert.equal(bytes, STUB_SIZE);
+                make(out.subarray(65552, 65559), 0);
+                make(out.subarray(65559), 7);
+            });
+            assert.deepEqual(out, table.image());
+        }
+    }
+});

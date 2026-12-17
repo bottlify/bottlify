@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { copyFile, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildGuestCode } from './build-guest-code.mjs';
+import { binaryGuestCode, buildGuestCode, compileGuestCode } from './build-guest-code.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const REPO = resolve(ROOT, '..', '..');
@@ -141,7 +141,8 @@ await mkdir(DIST, { recursive: true });
 // The runtime functions written as @guestCode are compiled to x86 again before
 // anything is bundled: the committed modules are what the source tree runs,
 // and the bundle carries what their source says.
-const rewritten = await buildGuestCode();
+const compiled = await compileGuestCode();
+const rewritten = await buildGuestCode({ modules: compiled });
 if (rewritten.length > 0)
 {
     console.log(`guest code: wrote ${rewritten.join(', ')}`);
@@ -167,6 +168,7 @@ if (keepDiagnostics)
 /** What every bundle of the engine is built with. */
 const ENGINE_BUILD = {
     bundle: true,
+    plugins: [binaryGuestCode(compiled)],
     format: /** @type {const} */ ('esm'),
     platform: /** @type {const} */ ('browser'),
     target: ['es2022'],

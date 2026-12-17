@@ -22,7 +22,7 @@
  */
 
 import { createApp } from '../../../src/app.js';
-import { openGraphicsWorker } from '../../../src/host/graphics-worker.js';
+import { requireGraphicsWorker } from '../../../src/host/graphics-worker.js';
 
 const out = document.querySelector('#out');
 const canvas = /** @type {HTMLCanvasElement} */ (document.querySelector('#frame'));
@@ -223,15 +223,10 @@ async function run(request){
     // Asked for, the Direct3D devices draw in the graphics worker, on a
     // device of its own, and its frames come back to this one.
     const graphics = request.graphicsWorker
-        ? await openGraphicsWorker({
+        ? requireGraphicsWorker({
             url: new URL('../../../src/host/graphics.worker.js', import.meta.url),
             frames: request.graphicsWorker === true ? 'bitmap' : request.graphicsWorker })
         : null;
-    if (graphics && !graphics.worker)
-    {
-        return { ok: false, gpu: true, reason: `graphics worker: ${graphics.reason}` };
-    }
-
     /** @type {any} */
     let presented = null;
     const app = await createApp({
@@ -246,7 +241,7 @@ async function run(request){
         device: {
             device: handle.device,
             queue: handle.device.queue,
-            worker: graphics?.worker ?? undefined,
+            openWorker: graphics ?? undefined,
             /** @param {any} frame */
             presentTo: frame=>{
                 presented = frame;

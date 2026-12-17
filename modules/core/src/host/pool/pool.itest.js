@@ -47,7 +47,7 @@ for (const seed of [21, 22, 23])
             finally
             {
                 pool.removeProcess(1);
-                pool.dispose();
+                await pool.dispose();
             }
         });
 }

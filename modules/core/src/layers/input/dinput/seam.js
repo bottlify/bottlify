@@ -25,8 +25,9 @@
  * offsets its buffered events carry are the ones its format gave.
  */
 
+import { verifyGuestRange } from '../../../system/port.js';
 import { createComPublisher, IID_IUNKNOWN } from '../../bridge/com-seam.js';
-import { GUID_SIZE, formatGuid, parseGuid } from '../../../system/guid.js';
+import { GUID_NULL, readGuid, parseGuid } from '../../../system/guid.js';
 import {
     createInputDevice, objectsOf, KEYBOARD, MOUSE, DIMOUSE_OFS, MOUSE_BUTTONS,
 } from './devices.js';
@@ -738,7 +739,7 @@ export function createDirectInput(
     const arena = allocate ?? (()=>0);
 
     /** @param {number} address */
-    const guidAt = address=>formatGuid(guest.view(address, GUID_SIZE));
+    const guidAt = address=>readGuid(guest, address);
 
     /**
      * What each device's SetDataFormat, or SetActionMap, settled on.
@@ -904,11 +905,11 @@ export function createDirectInput(
             return '';
         }
         const width = wide ? 2 : 1;
-        const bytes = guest.view(pointer, 256 * width);
+        verifyGuestRange(guest, pointer, 256 * width);
         let text = '';
-        for (let at = 0; at + width <= bytes.length; at += width)
+        for (let at = 0; at < 256 * width; at += width)
         {
-            const unit = wide ? bytes[at] | bytes[at + 1] << 8 : bytes[at];
+            const unit = wide ? guest.u16(pointer + at) : guest.u8(pointer + at);
             if (unit === 0)
             {
                 break;
@@ -1305,7 +1306,7 @@ export function createDirectInput(
                         {
                             return DIERR_UNSUPPORTED;
                         }
-                        guest.setBytes(at + DIPROPHEADER_SIZE, new Uint8Array(2));
+                        guest.fill(at + DIPROPHEADER_SIZE, 0, 2);
                         return DI_NOEFFECT;
                     case DIPROP.SCANCODE:
                     case DIPROP.KEYNAME:
@@ -2081,8 +2082,7 @@ export function createDirectInput(
         EnumDevicesBySemantics(root, [user, format, callback, context, flags], descriptor){
             const actions = readActions(format);
             if (!actions || (callback >>> 0) === 0
-                || guest.view((format >>> 0) + DIACTIONFORMAT.guidActionMap, 16)
-                    .every((/** @type {number} */ byte)=>byte === 0))
+                || guidAt((format >>> 0) + DIACTIONFORMAT.guidActionMap) === GUID_NULL)
             {
                 return DIERR_INVALIDPARAM;
             }

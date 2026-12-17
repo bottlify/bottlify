@@ -6,6 +6,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bufferPort } from '../../../system/port.js';
 import { parsePe, spaceOf } from './pe.js';
 import { mapImage } from './image.js';
 import { bindDelayImports, readDelayImports } from './delayload.js';
@@ -279,6 +280,59 @@ test('binding writes the same addresses whether the descriptor stored RVAs or VA
         'the same table, spelled two ways, binds the same');
 });
 
+test('binding uses the mapped descriptor and names even after the file is gone', ()=>{
+    const { bytes } = withDelayImports({ rvaBased: true, imports: ['Alpha', 4] });
+    const origin = 0xfff;
+    const mapped = mapImage(bytes, undefined, { place: (_, size)=>({
+        at: origin, guest: bufferPort(new Uint8Array(origin + size)),
+    }) });
+    const { guest } = mapped;
+    const block = SECTION_RVA + blockOf(0);
+    guest.set32(origin + SECTION_RVA + 4, block + DLL_NAME + 16);
+    guest.setBytes(origin + block + DLL_NAME + 16, new TextEncoder().encode('mapped.dll'));
+    guest.setBytes(origin + block + IMPORT_NAMES + 2, new TextEncoder().encode('Gamma'));
+    guest.set32(origin + block + NAMES + 4, 0x80000009);
+    Object.defineProperty(mapped, 'file', { get: ()=>assert.fail('reopened the file') });
+    assert.deepEqual(bindDelayImports(mapped, (dll, name, ordinal)=>{
+        assert.equal(dll, 'mapped.dll');
+        return name === 'Gamma' ? 123 : ordinal === 9 ? 456 : null;
+    }), []);
+    assert.deepEqual([0, 1].map(i=>slotAt(mapped, slotRva(0, i))), [123, 456]);
+});
+
+test('legacy VA imports follow actual fixups, including overlapping bases and high VAs', ()=>{
+    /** @type {[number, number[]][]} */
+    const cases = [
+        [0x600000, []],
+        [0x600000, [4, 8, 12, 16, blockOf(0) + NAMES]],
+        [IMAGE_BASE + 0x1000, [4, 8, 12, 16]],
+        [0x80000000, [4, 8, 12, 16, blockOf(0) + NAMES]],
+    ];
+    for (const [base, fixups] of cases)
+    {
+        const { bytes } = withDelayImports({ rvaBased: false, imports: ['Alpha', 4] });
+        if (fixups.length)
+        {
+            const view = new DataView(bytes.buffer);
+            const block = 0x1c00;
+            const size = 8 + Math.ceil(fixups.length / 2) * 4;
+            const directory = 0x80 + 24 + 96 + 5 * 8;
+            view.setUint32(directory, SECTION_RVA + block, true);
+            view.setUint32(directory + 4, size, true);
+            view.setUint32(HEADERS + block, SECTION_RVA, true);
+            view.setUint32(HEADERS + block + 4, size, true);
+            fixups.forEach((offset, i)=>view.setUint16(HEADERS + block + 8 + i * 2,
+                0x3000 + offset, true));
+        }
+        const loaded = mapImage(bytes, base);
+        const mapped = base === IMAGE_BASE + 0x1000
+            ? { bytes: loaded.bytes, image: loaded.image, file: bytes } : loaded;
+        Object.defineProperty(mapped, 'file', { get: ()=>assert.fail('reopened the file') });
+        assert.deepEqual(bindDelayImports(mapped, stamp), ['thing.dll!#4']);
+        assert.equal(slotAt(mapped, slotRva(0, 0)), stamped('Alpha'));
+    }
+});
+
 test('an unclaimed delay import is reported and its slot left as the file wrote it', ()=>{
     const { bytes } = withDelayImports({ rvaBased: true, imports: ['Alpha', 'Beta', 7] });
     const mapped = mapImage(bytes);
@@ -408,6 +462,7 @@ test('a PE32+ descriptor\'s thunks are quadwords, bound eight bytes wide', ()=>{
     ]);
 
     const mapped = mapImage(bytes, undefined, { wide: true });
+    Object.defineProperty(mapped, 'file', { get: ()=>assert.fail('reopened the file') });
     const view = new DataView(mapped.bytes.buffer, mapped.bytes.byteOffset,
         mapped.bytes.byteLength);
     // Every slot was something nonzero before, so a high half left as it was shows.
@@ -436,4 +491,5 @@ test('a directory in the part of a section its file does not fill reads as the i
     view.setUint32(header + 8, 0x4000, true); // virtualSize past the file's data
     view.setUint32(0x80 + 24 + 56, SECTION_RVA + 0x4000, true); // sizeOfImage
     assert.deepEqual(readDelayImports(bytes, parsePe(bytes)), []);
+    assert.deepEqual(bindDelayImports(mapImage(bytes), stamp), []);
 });

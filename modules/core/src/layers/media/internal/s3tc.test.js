@@ -11,8 +11,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { compressedBytes, decodeAlphaBlock, decodeS3tc, encodeAlphaBlock, encodeS3tc }
-    from './s3tc.js';
+import {
+    compressedBytes, createS3tcDecoder, decodeAlphaBlock, decodeS3tc, encodeAlphaBlock, encodeS3tc,
+} from './s3tc.js';
 
 /**
  * A result that must be there: the test says so before it reads it.
@@ -361,5 +362,42 @@ test('encoding: every texel is the nearest of the colours its block decodes to',
                     Math.min(...options.map(error)), `${kind} #${n} texel ${k}`);
             }
         }
+    }
+});
+
+test('a strided last block from BGRA encodes like RGBA, leaving the input untouched', ()=>{
+    const rgba = Uint8Array.from({ length: 5 * 7 * 4 }, (_, i)=>i * 43 & 255);
+    const bgra = rgba.map((byte, i)=>i & 1 ? byte : rgba[i ^ 2]);
+    const before = bgra.slice();
+    for (const kind of /** @type {const} */ (['dxt1', 'dxt3', 'dxt5']))
+    {
+        const a = new Uint8Array(64);
+        const b = new Uint8Array(64);
+        encodeS3tc(rgba, kind, 5, 7, a);
+        encodeS3tc(bgra, kind, 5, 7, b, undefined, 'bgra');
+        assert.deepEqual(b, a);
+        assert.deepEqual(bgra, before);
+    }
+});
+
+test('runs of DXT blocks write BGRA straight into the matching partial block rows', ()=>{
+    for (const kind of /** @type {const} */ (['dxt1', 'dxt3', 'dxt5']))
+    {
+        const size = compressedBytes(kind, 4, 4);
+        const bytes = Uint8Array.from({ length: 12 * size }, (_, i)=>i * 43 + 89);
+        const reference = some(decodeS3tc(bytes, kind, 15, 11));
+        const output = new Uint8Array(reference.length + 2).fill(77);
+        const decoder = createS3tcDecoder(kind, 15, 11, output.subarray(1), 'bgra');
+        for (const [first, end] of [[0, 1], [1, 7], [7, 9], [9, 12]])
+        {
+            decoder.take(bytes.slice(first * size, end * size), first);
+        }
+        for (let i = 0; i < reference.length; i += 4)
+        {
+            [reference[i + 2], reference[i]] = [reference[i], reference[i + 2]];
+        }
+        assert.deepEqual(output.subarray(1, -1), reference);
+        assert.equal(output[0], 77);
+        assert.equal(output.at(-1), 77);
     }
 });

@@ -23,6 +23,7 @@ import { createCorkHost } from './cork-host.js';
 import { startGcNudge } from './gc-nudge.js';
 import { storeClient } from './store-relay.js';
 import { linkSide } from '../../../system/run-link.js';
+import { portTranslator, translatorInbox } from '../../../system/translator-loans.js';
 import { ANSWER_BOUNDS_US, Bell, Said, Word, lookFor } from './executor-channel.js';
 import { joined, openWords } from '@bottlify/cellar';
 import { UNBROKEN_STEP, UNBROKEN_STEPS, unbrokenTable } from './unbroken.js';
@@ -43,7 +44,9 @@ import { tellOpen } from '../../../system/link-tell.js';
  *     for all its executors' turns (`Bell`)
  * @property {import('../../../system/placed-words.js').PlacedWords} [unbroken]  the routines no
  *     slice ends inside
+ * @property {import('../engine.js').WasmInterpreterModule | null} [interpreter]
  * @property {boolean} [store]  the process answers for the run's translation store
+ * @property {string} [records]  its record prefix when held in the same cache
  * @property {import('../../cache/module.js').Joined | null} [cache]  the run's cache as
  *     the process joined this executor to it, where it reads the records put there
  */
@@ -73,38 +76,8 @@ const FEED_MS = 1;
 
 /** The executor's host, once started. @type {any} */
 let running = null;
-/** Workers of the run's pool lent to this executor, by token. @type {Map<number, any>} */
-const lent = new Map();
-/** Lent before the translator was up. @type {any[]} */
-const lentWaiting = [];
-
-/**
- * The translator's side of a worker the run's pool lent: the port's messages
- * are the worker's, and giving it back tells the worker it is done here.
- *
- * @param {MessagePort} port
- */
-const portTranslator = port=>({
-    post: (/** @type {any} */ message, /** @type {any[]} */ transfer)=>
-        port.postMessage(message, transfer),
-    onMessage: (/** @type {(data: any) => void} */ handler)=>{
-        if ('on' in port && typeof /** @type {any} */ (port).on === 'function')
-        {
-            /** @type {any} */ (port).on('message', handler);
-        }
-        else
-        {
-            port.onmessage = event=>handler(event.data);
-        }
-        port.start?.();
-    },
-    // A lent worker that dies is the pool's to see; the port says nothing.
-    onLost: ()=>{},
-    terminate: ()=>{
-        port.postMessage({ done: true });
-        port.close();
-    },
-});
+let interpreterReused = false;
+const loans = translatorInbox();
 /** Its side of the link, whose diagnostics say its sends and sleeps, once started. @type {any} */
 let waits = null;
 
@@ -143,7 +116,8 @@ let inGuest = false;
 const reportsAsked = [];
 
 /** What its translator did and where its time went, for the process's account. */
-const report = ()=>(running === null ? null : { ...running.cork().diagnostics(),
+const report = ()=>(running === null ? null : { ...running.corkDiagnostics(),
+    interpreterReused,
     spent: { ...spent, wallMs: performance.now() - spent.startedAt,
         waits: waits?.figures() ?? null },
     storeRecords: { ...storeRelay?.counts } });
@@ -152,7 +126,7 @@ const report = ()=>(running === null ? null : { ...running.cork().diagnostics(),
  * Its side of the link to the process (`linkSide`): what the process asks of this worker
  * beside its slices, a report of a game's translator running to hundreds of KB.
  */
-const side = linkSide({ handlers: { worker: {
+const side = linkSide({ handlers: { translator: loans.handlers, worker: {
     diagnostics: ()=>(inGuest ? new Promise(resolve=>{
         reportsAsked.push(resolve);
     }) : report()),
@@ -174,17 +148,18 @@ const calls = { look: ()=>0, interrupt: ()=>{} };
 
 /**
  * @param {ExecutorStart} start
- * @param {import('@bottlify/cellar').MemoryHandle & { parent: import('@bottlify/cellar').Link }}
+ * @param {import('@bottlify/cellar').MemoryHandle
+ *     & { parent: import('@bottlify/cellar').Link, extra: ExecutorStart }}
  *     here  the run's memory as this worker joined it, and its side of the link to the process
  */
 async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbroken, store,
-    cache }, here)
+    cache, records, interpreter }, here)
 {
-    const link = side.open(here.parent, here);
+    const link = side.open(here.parent);
     opened = link;
     storeRelay = storeClient({ call: (method, args)=>link.call('store', method, args),
         tell: (method, args)=>link.tell('store', method, args) });
-    storeRelay.join(cache);
+    storeRelay.join(cache, records);
     const engine = await import(engineUrl);
     // The run's cache the translator keeps its functions in, read here in place.
     const kept = storeRelay?.kept() ?? null;
@@ -218,11 +193,35 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         cork: { ...config.cork,
             ...store === true && storeRelay !== null ? { store: storeRelay.store } : {},
             ...kept === null ? {} : { kept } } });
-    running = host;
-    for (const adapter of lentWaiting.splice(0))
+    if (interpreter)
     {
-        host.cork().attachTranslator?.(adapter);
+        interpreterReused = host.reuseInterpreter(interpreter);
+        here.extra.interpreter = null;
     }
+    running = host;
+    /** @type {Map<number, ReturnType<typeof portTranslator>>} */
+    const lent = new Map();
+    loans.start({
+        lend(port, token){
+            const adapter = portTranslator(port);
+            const runtime = host.cork();
+            if (!runtime.attachTranslator)
+            {
+                adapter.terminate();
+                return;
+            }
+            lent.set(token, adapter);
+            runtime.attachTranslator(adapter);
+        },
+        recall(token){
+            const adapter = lent.get(token);
+            if (adapter)
+            {
+                lent.delete(token);
+                host.cork().detachTranslator?.(adapter);
+            }
+        },
+    });
     // This thread holds the guest's memory too (`gcNudge`, settled by the process).
     if (config.gcNudge)
     {
@@ -300,7 +299,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
         // not at its next crossing or its end.
         link.request[0] = value;
         link.sendWords();
-        link.waitWords();
+        host.outsideFrames(()=>link.waitWords());
         words.add(Word.EPOCH, 1);
         noteWaited(performance.now() - asked);
         spent.traps++;
@@ -317,7 +316,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     // A held page is held by the process (`holdPages`): its wait is the process's.
     host.onHeldPage((/** @type {number} */ address)=>{
         const asked = performance.now();
-        const flags = link.ask('executor', 'held', [address]);
+        const flags = host.outsideFrames(()=>link.ask('executor', 'held', [address]));
         const ms = performance.now() - asked;
         noteWaited(ms);
         spent.heldWaitMs += ms;
@@ -326,7 +325,7 @@ async function serve({ engineUrl, config, memory, state: stateBuffer, bell, unbr
     });
     host.onFault((/** @type {any} */ fault)=>{
         const asked = performance.now();
-        const flags = link.ask('executor', 'fault', [fault]);
+        const flags = host.outsideFrames(()=>link.ask('executor', 'fault', [fault]));
         const ms = performance.now() - asked;
         noteWaited(ms);
         spent.faultWaitMs += ms;
@@ -469,36 +468,7 @@ function bind(listen){
                 throw e;
             });
         });
-    listen(data=>{
-        if (data?.type === 'translator')
-        {
-            const adapter = portTranslator(data.port);
-            lent.set(data.token, adapter);
-            if (running === null)
-            {
-                lentWaiting.push(adapter);
-            }
-            else
-            {
-                running.cork().attachTranslator?.(adapter);
-            }
-        }
-        else if (data?.type === 'recall')
-        {
-            const adapter = lent.get(data.token);
-            lent.delete(data.token);
-            const waiting = lentWaiting.indexOf(adapter);
-            if (waiting >= 0)
-            {
-                lentWaiting.splice(waiting, 1);
-                adapter.terminate();
-            }
-            else if (adapter !== undefined)
-            {
-                running?.cork().detachTranslator?.(adapter);
-            }
-        }
-    });
+    listen(loans.receive);
 }
 
 if (typeof self !== 'undefined' && typeof (/** @type {any} */ (self)).postMessage === 'function')

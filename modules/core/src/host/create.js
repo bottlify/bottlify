@@ -13,7 +13,7 @@
  * collecting garbage on the page's thread never holds the guest, and a click
  * is answered whatever the guest is doing. Where there is no worker to be had
  * -- a test, a headless run -- or where one is asked not to be used, the same
- * engine runs on the calling thread behind the same port protocol, so a
+ * engine runs on the calling thread through the same run link, so a
  * consumer holds one controller shape either way: the reads that cross a
  * thread boundary answer with promises in both.
  *
@@ -25,6 +25,8 @@
  * whole engine's memory alive. Nothing watches while a program runs.
  */
 
+import { deadlineOf } from '@bottlify/cellar';
+import { timerAt } from '@bottlify/cellar/advanced';
 import { createRemoteApp } from './remote.js';
 
 /**
@@ -47,10 +49,10 @@ import { createRemoteApp } from './remote.js';
  */
 
 /**
- * Where a program runs: its worker, or a port to the engine on this thread.
+ * Where a program runs: its worker, or the engine on this thread.
  * `closed` once its canvas left the page and took it; `unwatch` stops the
  * watch on that canvas, which runs only while no program does. `ready`
- * settles once the engine on this thread is loaded and serving its port.
+ * settles once the engine on this thread is loaded and ready for a start.
  *
  * @typedef {{ worker: any, close: () => void, closed?: boolean,
  *     unwatch?: () => void, ready?: Promise<void> }} Host
@@ -67,62 +69,70 @@ const hosts = new WeakMap();
 const DETACHED_MS = 10_000;
 
 /**
- * Calls `gone` once a canvas has been out of the page for `wait` ms on end;
- * back in the page in between starts the wait again. Looked at lazily: every
- * `every` ms at most, and then only when the page's thread is idle
- * (`requestIdleCallback`), so a page busy drawing pays nothing for it. Nothing
- * is watched for a canvas that cannot say (an OffscreenCanvas, a test's
- * stand-in).
+ * Watch only the ancestors of an idle canvas, across shadow roots too.
+ * A move may change that path without disconnecting the canvas. While out
+ * of the page, watch for reinsertion and arm just one grace period. Check
+ * again at expiry in case the new tree belongs to a different document.
  *
  * @param {any} canvas @param {() => void} gone
- * @param {{ wait?: number, every?: number, now?: () => number,
- *     later?: (then: () => void, ms: number) => any, cancel?: (timer: any) => void,
- *     idle?: (then: () => void) => void }} [using]
+ * @param {{ wait?: number }} [using]
  * @returns {() => void} stops watching
  */
-export function whenDetached(canvas, gone, using = {}){
+export function whenDetached(canvas, gone, { wait = DETACHED_MS } = {}){
     if (typeof canvas?.isConnected !== 'boolean')
     {
         return ()=>{};
     }
-    const wait = using.wait ?? DETACHED_MS;
-    const every = using.every ?? 5000;
-    const now = using.now ?? (()=>Date.now());
-    const later = using.later ?? ((then, ms)=>setTimeout(then, ms));
-    const cancel = using.cancel ?? (timer=>clearTimeout(timer));
-    const idle = using.idle ?? (typeof requestIdleCallback === 'function'
-        ? (/** @type {() => void} */ then)=>void requestIdleCallback(then, { timeout: every })
-        : (/** @type {() => void} */ then)=>then());
-    let since = -1;
+    const Observer = canvas.ownerDocument?.defaultView?.MutationObserver
+        ?? globalThis.MutationObserver;
+    /** @type {ReturnType<typeof timerAt> | null} */
+    let deadline = null;
     let stopped = false;
-    /** @type {any} */
-    let timer = null;
-    const look = ()=>{
+    const stop = ()=>{
+        stopped = true;
+        observer?.disconnect();
+        deadline?.clear();
+        deadline = null;
+    };
+    const changed = ()=>{
         if (stopped)
         {
             return;
         }
         if (canvas.isConnected)
         {
-            since = -1;
-        }
-        else
-        {
-            since = since < 0 ? now() : since;
-            if (now() - since >= wait)
+            deadline?.clear();
+            deadline = null;
+            observer?.disconnect();
+            for (let node = canvas; node; node = node.parentNode ?? node.host)
             {
-                stopped = true;
-                gone();
-                return;
+                if (node.parentNode)
+                {
+                    observer?.observe(node.parentNode, { childList: true });
+                }
             }
         }
-        timer = later(()=>idle(look), every);
+        else if (!deadline)
+        {
+            if (canvas.ownerDocument)
+            {
+                observer?.observe(canvas.ownerDocument, { childList: true, subtree: true });
+            }
+            deadline = timerAt(deadlineOf(wait), ()=>{
+                if (canvas.isConnected)
+                {
+                    changed();
+                    return;
+                }
+                stop();
+                gone();
+            });
+        }
     };
-    timer = later(()=>idle(look), every);
-    return ()=>{
-        stopped = true;
-        cancel(timer);
-    };
+    /** @type {MutationObserver | null} */
+    const observer = Observer && canvas.ownerDocument ? new Observer(changed) : null;
+    changed();
+    return stop;
 }
 
 /**
@@ -137,31 +147,72 @@ function openHost(mode, workerUrl){
             { type: 'module' });
         return { worker, close: ()=>worker.terminate() };
     }
-    // The engine is loaded only where it runs on this thread: a page whose
-    // engine runs in a worker holds none of it (in WebKit 26 the bundled
-    // engine imported on a page held 66 MB more than the page did without it).
-    // What the page posts before the engine listens waits in the port.
-    const channel = new MessageChannel();
-    /** @type {{ close: () => void } | null} */
+    // The local engine can receive the start arguments directly. Only an
+    // explicit transfer needs the platform's ownership handoff, before the
+    // run and its links exist. Close that port as soon as the start arrives.
+    /** @type {ReturnType<typeof import('./serve.js').serveEngine> | null} */
     let serving = null;
     let closed = false;
+    /** @type {MessageChannel | null} */
+    let moving = null;
+    const finish = ()=>{
+        moving?.port1.close();
+        moving?.port2.close();
+        moving = null;
+    };
+    const local = {
+        onmessage: /** @type {((event: any) => void) | null} */ (null),
+        onerror: /** @type {((event: any) => void) | null} */ (null),
+        /** @param {import('./messages.js').RequestMessage} data */
+        startLocal(data){
+            return serving?.start({ data });
+        },
+        moveStart(){
+            const channel = new MessageChannel();
+            moving = channel;
+            channel.port2.onmessage = ({ data })=>{
+                finish();
+                local.startLocal(data);
+            };
+            channel.port2.onmessageerror = ()=>{
+                finish();
+                local.onerror?.(new Error('cannot transfer the start options'));
+            };
+            return channel.port1;
+        },
+        cancelMove: finish,
+    };
     const ready = Promise.all([import('../app.js'), import('./serve.js')])
         .then(([engine, serve])=>{
             if (!closed)
             {
-                serving = serve.serveEngine(channel.port2, { createApp: engine.createApp });
+                serving = serve.serveEngine(null, { createApp: engine.createApp,
+                    deliver: data=>local.onmessage?.({ data }) });
             }
         });
     return {
-        worker: channel.port1,
+        worker: local,
         ready,
         close(){
             closed = true;
+            finish();
             serving?.close();
-            channel.port1.close();
-            channel.port2.close();
+            serving = null;
         },
     };
+}
+
+/**
+ * Only an idle host has a watch. Keep the disposed controller out of the
+ * observer's closure for as long as the page keeps the canvas.
+ * @param {Host} host @param {object} viewport
+ */
+function keepIdle(host, viewport){
+    host.unwatch = whenDetached(viewport, ()=>{
+        hosts.delete(viewport);
+        host.closed = true;
+        host.close();
+    });
 }
 
 /**
@@ -177,6 +228,10 @@ export async function createApp(options){
         : null);
 
     const kept = viewport ? hosts.get(viewport) ?? null : null;
+    if (kept && !kept.unwatch)
+    {
+        throw new Error('this canvas is already running a program');
+    }
     const opened = kept ?? openHost(mode, workerUrl);
     if (viewport && !kept)
     {
@@ -201,7 +256,11 @@ export async function createApp(options){
         });
     }
     catch (e){
-        if (!kept)
+        if (kept)
+        {
+            keepIdle(opened, viewport);
+        }
+        else
         {
             opened.close();
             if (viewport)
@@ -214,7 +273,7 @@ export async function createApp(options){
 
     const disposeApp = app.dispose;
     /** A host with no canvas has nothing to keep it for once the program is gone. */
-    app.dispose = async()=>{
+    const dispose = async()=>{
         // A host closed with its canvas answers nothing more.
         if (opened.closed)
         {
@@ -232,14 +291,13 @@ export async function createApp(options){
             }
             else
             {
-                opened.unwatch = whenDetached(viewport, ()=>{
-                    hosts.delete(viewport);
-                    opened.closed = true;
-                    opened.close();
-                });
+                keepIdle(opened, viewport);
             }
         }
     };
+    /** @type {Promise<void> | undefined} */
+    let disposing;
+    app.dispose = ()=>(disposing ??= dispose());
     app.canvas = viewport;
     app.host = mode;
     return app;

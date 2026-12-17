@@ -16,7 +16,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { flushWrites, kernelModule } from './module.js';
 import { createMetrics } from '../log/internal/metrics.js';
-import { createDoorbell, openDoorbell, openTable } from '@bottlify/cellar';
+import { RoomRefused, createDoorbell, openDoorbell, openTable } from '@bottlify/cellar';
 import { testLog, testRun } from '../log/testing.fixture.js';
 import { oneExecutorCpu } from './internal/cpu.fixture.js';
 
@@ -436,6 +436,7 @@ test('a second instance in one realm does not take the first one\'s state', asyn
     second.createEvent({ name: 'second-event' });
     second.createEvent({ name: 'second-event-2' });
 
+    assert.equal(first.threadCount(), 1);
     assert.equal(first.threads().length, 1, 'the first instance keeps only its own thread');
     assert.equal(first.threads()[0].name, 'first-thread');
     assert.equal(first.syncObjects().length, 1, 'and only its own sync object');
@@ -454,6 +455,8 @@ test('a disposed kernel answers harmlessly rather than throwing', async()=>{
     assert.equal(kernel.createThread({ entry: 0x00402000 }), null);
     assert.equal(kernel.currentThread(), null);
     assert.deepEqual(kernel.threads(), []);
+    assert.equal(kernel.threadCount(), 0);
+    assert.equal(kernel.processes.count(), 0);
     assert.deepEqual(kernel.runOnce(), { ran: null, instructions: 0, switched: false });
     assert.deepEqual(kernel.diagnosticsSnapshot(), {});
     assert.deepEqual(kernel.pages(), {});
@@ -818,6 +821,12 @@ test('a process is found by id in the run\'s directory, whichever process starte
     const parent = await kernelWith({ processDirectory: directory, ids });
     const other = await kernelWith({ processDirectory: directory, ids });
     const child = parent.processes.create({ imagePath: 'C:\\a.exe', commandLine: 'a' });
+    assert.equal(parent.processes.count(), 1);
+    assert.equal(other.processes.count(), 0);
+    const snapshot = parent.processes.all();
+    snapshot.length = 0;
+    assert.deepEqual([...parent.processes.all('walk')], [child]);
+    assert.deepEqual([...other.processes.run('walk')], [child]);
     assert.equal(parent.processes.find(child.id), child, 'its parent finds it');
     assert.equal(other.processes.find(child.id), child, 'and so does a process beside it');
     assert.equal(other.processes.find(0x9998), null);
@@ -842,6 +851,8 @@ test('a child that outlives the process that made it sets its exit when it ends,
     const launcher = await machine(launcherModule);
     const root = await machine(createKernelModule());
     const child = launcher.processes.create({ imagePath: 'C:\\a.exe', commandLine: 'a' });
+    assert.equal(/** @type {any} */ (launcherModule.diagnostics().metrics).sync.objects, 0,
+        'the directory event does not occupy a local sync slot');
     assert.deepEqual(root.processes.run(), [child], 'the run lists it, whoever made it');
     await launcherModule.dispose();
     assert.equal(root.processes.find(child.id).exited.signalled, false);
@@ -1002,6 +1013,8 @@ test('a process in a worker of its own finds a process of the run by id across t
             provide: ()=>{},
         })));
     const found = kernel.processes.find(0x1fb8);
+    assert.equal(/** @type {any} */ (kernelModule.diagnostics().metrics).sync.objects, 0,
+        'waiting across the link needs no local event word');
     assert.equal(found.kind, 'process');
     assert.equal(found.imagePath, 'C:\\ngen.exe');
     assert.equal(typeof found.exited.remote, 'number', 'its exit is the run\'s object');
@@ -1106,7 +1119,7 @@ test('a 64-bit thread starts with a parameter and a routine past 4 GiB whole', a
     // RCX and RDX of the new thread: the dword view of its context carries
     // their low halves, so the whole values are set through the context's own
     // quadwords - and only where there is a high half to set.
-    const memory = { ...fakeMemory(), writeBytes: ()=>{} };
+    const memory = { ...fakeMemory(), fillBytes: ()=>{} };
     /** @type {{ gpr: bigint[] }[]} */
     const set = [];
     const kernel = await kernelModule.create(
@@ -1132,4 +1145,98 @@ test('a 64-bit thread starts with a parameter and a routine past 4 GiB whole', a
     assert.equal(0 in set[0].gpr, false, 'no other register is touched');
     kernel.createThread({ entry: 0x402000, start: 0x401000, parameter: 0x90000000 });
     assert.equal(set.length, 1, 'a thread below 4 GiB starts as it always did');
+});
+
+test('thread metadata sees termination once, after the thread is signalled', async()=>{
+    const { kernel } = await makeRunningKernel(2);
+    const first = kernel.createThread({ entry: 0x00402000, name: 'first' });
+    const second = kernel.createThread({ entry: 0x00402000, name: 'second' });
+    /** @type {number[]} */
+    const ended = [];
+    kernel.onThreadEnd((/** @type {any} */ thread)=>{
+        assert.equal(thread.state, 'terminated');
+        ended.push(thread.id);
+    });
+    kernel.runOnce();
+    kernel.exitThread(second, 1, false);
+    kernel.exitThread(second, 1, false);
+    kernel.exitThread(first, 0, true);
+    assert.deepEqual(ended, [second.id, first.id]);
+});
+
+test('a remote process record lives with its handles, never with the observing machine', async()=>{
+    const { setFlagsFromString } = await import('node:v8');
+    const { runInNewContext } = await import('node:vm');
+    setFlagsFromString('--expose-gc');
+    const gc = runInNewContext('gc');
+    let opens = 0;
+    const remoteObjects = {
+        process(/** @type {number} */ id){
+            opens++;
+            return { id: -1 - id, exitCode: null, threadId: id + 1, imagePath: 'image.exe' };
+        },
+        exitCode: ()=>3,
+    };
+    const kernel = /** @type {any} */ (await kernelModule.create(
+        { stacks: { base: STACK_BASE, size: STACK_SIZE }, remoteObjects },
+        /** @type {any} */ ({
+            /** @param {string} name */
+            requireApi: await withLog(name=>(name === 'cpu' ? fakeCpu() : fakeMemory())),
+            provide: ()=>{},
+        })));
+    const opened = ()=>{
+        const record = kernel.processes.find(8);
+        const first = kernel.handles.open('process', record);
+        const last = kernel.handles.open('process', record);
+        kernel.handles.close(first);
+        assert.equal(kernel.processes.find(8), kernel.handles.resolve(last));
+        assert.equal(opens, 1);
+        kernel.handles.close(last);
+        return new WeakRef(record);
+    };
+    const record = opened();
+    const peek = new WeakRef(kernel.processes.find(16));
+    assert.ok(await letGo(record, gc), 'both handles closed');
+    assert.ok(await letGo(peek, gc), 'a lookup without a handle');
+    const again = kernel.processes.find(8);
+    assert.equal(again.exitCode, 3);
+    assert.equal(opens, 3, 'a new descriptor on reopen');
+    assert.equal(kernel.processes.find(8), again, 'an earlier collection cannot evict this record');
+    await kernelModule.dispose();
+});
+
+test('a refused thread slot leaves the stack pool and the first thread id untouched', async t=>{
+    const memory = fakeMemory();
+    const ids = { thread: 0x42, process: 0x2000 };
+    let refused = true;
+    const cpu = { ...fakeCpu(), prepareContext(){
+        if (refused)
+        {
+            throw new RoomRefused('no saved registers', 'none');
+        }
+    } };
+    const kernel = await kernelModule.create(
+        { stacks: { base: STACK_BASE, size: STACK_SIZE }, run: testRun, ids },
+        /** @type {any} */ ({
+            /** @param {string} name */
+            requireApi: await withLog(name=>(name === 'cpu' ? cpu : memory)),
+            provide: ()=>{},
+        }));
+    const refuse = t.mock.method(testRun, 'place', ()=>{
+        throw new RoomRefused('no room', 'none');
+    });
+    assert.equal(kernel.createThread({ entry: 1 }), null);
+    assert.equal(ids.thread, 0x42);
+    assert.equal(memory.find(STACK_BASE), undefined);
+    assert.equal(memory.words.size, 0);
+    refuse.mock.restore();
+    assert.equal(kernel.createThread({ entry: 1 }), null, 'register block refused');
+    assert.equal(ids.thread, 0x42);
+    assert.equal(memory.find(STACK_BASE), undefined);
+    assert.equal(memory.words.size, 0);
+    refused = false;
+    const first = kernel.createThread({ entry: 1 });
+    assert.equal(first.id, 0x42);
+    assert.equal(first.stackLimit, STACK_BASE);
+    await kernelModule.dispose();
 });

@@ -124,6 +124,55 @@ for (const seed of [1, 2, 3, 4, 5, 6, 7, 8])
     });
 }
 
+test('hash collisions wrap around without losing an open behind a released or reused slot', ()=>{
+    const words = createSharingMemory(testRun);
+    const sharing = openSharedSharing(words, testRun.identity);
+    const other = openSharedSharing(words, testRun.identity);
+    /** @param {string} key */
+    const open = key=>sharing.admit({ key, path: key, access: { read: true, write: true },
+        share: { read: false, write: false } });
+    // The first two keys hash to the final slot, the other two to the first.
+    const a = open('c::1624');
+    const b = open('c::3239');
+    const c = open('c::3256');
+    assert.deepEqual([a, b, c].map(token=>(token - 1) % SLOTS), [SLOTS - 1, 0, 1]);
+    other.release(a);
+    assert.throws(()=>open('c::3239'), { code: 'SHARING_VIOLATION' });
+    other.release(b);
+    assert.equal(other.isOpen('c::3256'), true, 'the empty slot still indexes its own bucket');
+    const d = open('c::6026');
+    assert.equal((d - 1) % SLOTS, 0);
+    other.release(b);
+    assert.equal(other.isOpen('c::6026'), true);
+    assert.throws(()=>open('c::3256'), { code: 'SHARING_VIOLATION' });
+    other.release(c);
+    assert.equal(other.isOpen('c::3256'), false);
+    assert.equal(other.isOpen('c::6026'), true);
+    other.release(d);
+    testRun.give(words.byteOffset);
+});
+
+test('a writer with the old slot layout can clear a bucket word without hiding another key', ()=>{
+    const words = createSharingMemory(testRun);
+    const sharing = openSharedSharing(words, testRun.identity);
+    const terms = { key: 'c::1624', path: 'a', access: { read: true, write: true },
+        share: { read: false, write: false } };
+    const first = sharing.admit(terms);
+    const second = sharing.admit({ ...terms, key: 'c::3239' });
+    sharing.release(first);
+    // The preceding layout increments the admission sequence, then writes
+    // the whole terms word. Its slot can remain unpublished on interruption.
+    const header = 4;
+    const stride = (words.length - header) / SLOTS;
+    words[1] = (words[1] + 1) & 0x7ffff;
+    words[header + (SLOTS - 1) * stride + 1] = 1;
+    assert.equal(sharing.isOpen('c::3239'), true);
+    assert.throws(()=>sharing.admit({ ...terms, key: 'c::3239' }),
+        { code: 'SHARING_VIOLATION' });
+    sharing.release(second);
+    testRun.give(words.byteOffset);
+});
+
 test('a run holds as many opens at once as it has slots, and says so past that', ()=>{
     const shared = openSharedSharing(createSharingMemory(testRun), testRun.identity);
     const terms = { key: 'c::a', path: 'a', access: { read: true, write: false },

@@ -18,14 +18,30 @@
  * is told which of its waits ended and how. So who gets a signalled object is
  * decided once, by the same code for every process, whichever thread waits.
  *
- * Objects are numbered for the link; a number names its object until the
- * last process holding it closes it.
+ * With a shared directory, even numbers identify live Cellar slots and
+ * odd numbers stay local to the link. A close releases the last holder.
  */
 
-import { createSyncObjects } from './layers/kernel/internal/sync.js';
+import { RunNames } from './system/object-names.js';
+import { createSyncObjects, unqueue } from './layers/kernel/internal/sync.js';
 
 /** What a process may ask for, kind by kind. */
 const KINDS = new Set(['event', 'semaphore', 'mutex']);
+
+/**
+ * @typedef {{ object: any } | { result: number }} WaitEntry
+ *
+ * Pending deliveries can outlive a link. Capture only its token table and
+ * the particular result being delivered, even when the token is reused.
+ * @param {Map<number, WaitEntry>} waits @param {number} token
+ * @param {{ result: number }} receipt
+ */
+const delivered = (waits, token, receipt)=>()=>{
+    if (waits.get(token) === receipt)
+    {
+        waits.delete(token);
+    }
+};
 
 /**
  * The scheduler of the objects made here, which never blocks anyone, since
@@ -54,86 +70,114 @@ const NOBODY = Object.freeze({
  */
 export function objectHandlers({ table, wake, processes }){
     // Made only for what a process across a link names first.
-    const sync = createSyncObjects({ scheduler: NOBODY });
-    /** @type {Map<number, any>} */
-    const byId = new Map();
-    /** @type {WeakMap<object, number>} */
-    const ids = new WeakMap();
+    /** @type {ReturnType<typeof createSyncObjects> | undefined} */
+    let local;
+    const sync = ()=>local ??= createSyncObjects({ scheduler: NOBODY });
+    // Named objects live in the run's table alone. A peek or a close here
+    // must not pin one when a different link drops its last reference.
+    /** @type {Map<number, { name: string, refs: number }> | undefined} */
+    let byId;
+    /** @type {WeakMap<object, number> | undefined} */
+    let ids;
+    /** @type {import('./system/object-names.js').ObjectNames | null} */
+    let directory = null;
+    /** @type {import('./system/object-names.js').Run | undefined} */
+    let nameRun;
     let next = 1;
-    /** @param {any} object */
-    const numberOf = object=>{
-        let id = ids.get(object);
+    /** @param {any} object @param {string} name @param {number} [refs] */
+    const numberOf = (object, name, refs = 0)=>{
+        const slot = directory?.find(name);
+        let id = slot ? slot * 2 : ids?.get(object);
         if (id === undefined)
         {
-            id = next++;
-            ids.set(object, id);
-            byId.set(id, object);
+            id = next;
+            next += directory ? 2 : 1;
+            (ids ??= new WeakMap()).set(object, id);
+        }
+        const row = byId?.get(id);
+        if (row)
+        {
+            row.refs += refs;
+        }
+        else if (!slot || refs)
+        {
+            (byId ??= new Map()).set(id, { name, refs });
         }
         return id;
     };
+    /** @param {any} object @param {number} id */
+    const current = (object, id)=>directory && id % 2 === 0
+        ? directory.slots.slot(id / 2) >= 0 : ids?.get(object) === id;
     /** @param {number} id */
     const objectOf = id=>{
-        const object = byId.get(id);
-        if (!object)
+        const name = byId?.get(id)?.name ?? directory?.nameOf(id);
+        const object = name != null ? table.get(name)?.object : undefined;
+        if (!object || !current(object, id))
         {
             throw new Error(`objects: nothing is numbered ${id}`);
         }
         return object;
     };
 
-    /**
-     * One stand-in thread per thread of the process: what owns a mutex it
-     * took, and what is queued while it waits.
-     *
-     * @type {Map<number, any>}
-     */
-    const standIns = new Map();
-    /** Waits queued, by the token the process named them with. @type {Map<number, any>} */
-    const queued = new Map();
-    /** Waits ended here whose word has not reached the process yet. @type {Map<number, number>} */
-    const ended = new Map();
-    /** @param {number} threadId */
-    const standInFor = threadId=>{
-        let standIn = standIns.get(threadId);
-        if (!standIn)
+    // Process ids are unique for the run. Their exits already have a
+    // directory, so use negative numbers on the link for waits on them.
+    // Named objects alone have positive ids and allow changes by id.
+    /** @param {number} id */
+    const waitable = id=>{
+        if (id < 0)
         {
-            standIn = { id: threadId, suspendCount: 0, waitSet: null, queuedOn: null,
-                state: 'running', token: 0, waitResult: null,
-                scheduler: {
-                    wake(/** @type {any} */ woken){
-                        const { token } = woken;
-                        queued.delete(token);
-                        woken.state = 'running';
-                        ended.set(token, woken.waitResult);
-                        // A process gone meanwhile hears nothing; its link said so.
-                        wake(token, woken.waitResult).catch(()=>{})
-                            .finally(()=>ended.delete(token));
-                    },
-                } };
-            standIns.set(threadId, standIn);
+            const exited = processes?.get(-1 - id)?.exited;
+            if (!exited)
+            {
+                throw new Error(`objects: no process for exit ${id}`);
+            }
+            return exited;
         }
-        return standIn;
+        return objectOf(id);
     };
+    /** @param {any} record */
+    const code = record=>record?.completed ? (record.exitCode ?? 0) >>> 0 : null;
 
-    /**
-     * The references the processes across this link hold, by name: what the
-     * link's end takes back, as an exit closes every handle at once - a name
-     * a gone process kept would keep its object for the run.
-     *
-     * @type {Map<string, number>}
-     */
-    const mine = new Map();
-    /** @param {string} name @param {number} by */
-    const counted = (name, by)=>{
-        const now = (mine.get(name) ?? 0) + by;
-        if (now > 0)
+    // A thread can wait on several objects at once. The queued record
+    // belongs to one token, while ownership lasts only on the mutex itself.
+    let usedMutex = false;
+    /** Queued waits and results awaiting delivery. @type {Map<number, WaitEntry> | undefined} */
+    let waits;
+    const scheduler = {
+        wake(/** @type {any} */ woken){
+            const { token } = woken;
+            woken.object = null;
+            const receipt = { result: woken.waitResult };
+            (waits ??= new Map()).set(token, receipt);
+            const finish = delivered(waits, token, receipt);
+            // A process gone meanwhile hears nothing. Either outcome retires the result.
+            try
+            {
+                wake(token, receipt.result).then(finish, finish);
+            }
+            catch (e){
+                finish();
+                throw e;
+            }
+        },
+    };
+    /** @param {any} owner @param {number} id */
+    const oursById = (owner, id)=>owner?.scheduler === scheduler && owner.id === id;
+
+    /** @param {any} object @param {number} id */
+    const poll = (object, id)=>{
+        if (object.kind !== 'mutex')
         {
-            mine.set(name, now);
+            // Events and semaphores never keep the thread that polled.
+            return sync().poll(object, NOBODY);
         }
-        else
+        usedMutex = true;
+        const owner = object.owner;
+        if (owner)
         {
-            mine.delete(name);
+            return oursById(owner, id) ? sync().poll(object, owner) : null;
         }
+        return sync().poll(object, { id, scheduler });
     };
 
     /** @param {string} name @param {string} kind */
@@ -142,58 +186,116 @@ export function objectHandlers({ table, wake, processes }){
         return !entry ? null : entry.kind === kind ? entry : 'taken';
     };
 
+    /** @param {(thread: any) => boolean} ours */
+    const abandon = ours=>{
+        // The thread may still own a mutex after closing its handle.
+        if (usedMutex)
+        {
+            for (const { kind, object } of table.values())
+            {
+                if (kind === 'mutex' && object.owner && ours(object.owner))
+                {
+                    sync().forsake(object, ours);
+                }
+            }
+        }
+    };
+
     return {
+        /** Before the first call, once the worker is ready to attach.
+         * @param {import('./system/object-names.js').Run} run */
+        shareNames(run){
+            if (table instanceof RunNames && !directory && next === 1 && !byId?.size)
+            {
+                directory = table.join(run);
+                if (directory)
+                {
+                    nameRun = run;
+                }
+            }
+            return directory?.memory ?? null;
+        },
         /**
          * The process across the link has ended: what it waited on forgets it,
          * and a mutex one of its threads held is abandoned, as Windows
          * abandons a dead thread's -- the next waiter takes it and is told.
          */
         dispose(){
-            const gone = new Set(standIns.values());
             /** @param {any} thread */
-            const ours = thread=>gone.has(thread);
-            for (const { object } of queued.values())
-            {
-                sync.forsake(object, ours);
-            }
-            queued.clear();
-            for (const object of byId.values())
-            {
-                sync.forsake(object, ours);
-            }
-            // Its references go; a name another process still holds stays.
-            for (const [name, times] of mine)
-            {
-                const entry = table.get(name);
-                if (entry)
+            const ours = thread=>{
+                if (thread.scheduler !== scheduler)
                 {
-                    entry.refs -= Math.min(times, entry.refs);
-                    if (entry.refs <= 0)
+                    return false;
+                }
+                // One pass over this queue removes all of this link's
+                // waits. Do not visit it again for each removed token.
+                if (waits && waits.get(thread.token) === thread)
+                {
+                    waits.delete(thread.token);
+                }
+                return true;
+            };
+            if (waits)
+            {
+                for (const wait of waits.values())
+                {
+                    if ('object' in wait)
                     {
-                        table.delete(name);
+                        sync().forsake(wait.object, ours);
                     }
                 }
+                waits.clear();
+                waits = undefined;
             }
-            mine.clear();
-            // What it made and another process holds keeps its state, and
-            // nothing of this link: no stand-in of its threads, no word.
-            sync.settleAll(ours, []);
-            byId.clear();
-            standIns.clear();
-            ended.clear();
+            abandon(ours);
+            if (byId)
+            {
+                for (const [id, { name, refs }] of byId)
+                {
+                    if (!refs)
+                    {
+                        continue;
+                    }
+                    const entry = table.get(name);
+                    if (entry && current(entry.object, id))
+                    {
+                        entry.refs -= refs;
+                        if (entry.refs <= 0)
+                        {
+                            table.delete(name);
+                        }
+                    }
+                }
+                byId = undefined;
+            }
+            local = undefined;
+            ids = undefined;
+            usedMutex = false;
+            if (nameRun && table instanceof RunNames)
+            {
+                table.leave(nameRun);
+                nameRun = undefined;
+                directory = null;
+            }
         },
         objects: {
+            /** One thread ended while its link lives on. @param {number} threadId */
+            abandon(threadId){
+                abandon(owner=>oursById(owner, threadId));
+            },
+
             /**
              * The object a name stands for, without taking a reference: what a
              * create looks at before deciding to make one.
              *
              * @param {string} kind @param {string} name
-             * @returns {{ id: number } | { taken: true } | null}
+             * @param {boolean} [probe]  report a match without numbering it
+             * @returns {{ id: number } | { taken: true } | true | null}
              */
-            peek(kind, name){
+            peek(kind, name, probe = false){
                 const entry = held(name, kind);
                 return entry === null ? null : entry === 'taken' ? { taken: true }
-                    : { id: numberOf(entry.object) };
+                    : probe ? true : { id: numberOf(entry.object, name) };
             },
 
             /**
@@ -217,53 +319,58 @@ export function objectHandlers({ table, wake, processes }){
                 if (entry)
                 {
                     entry.refs++;
-                    counted(name, 1);
-                    return { id: numberOf(entry.object), reused: true };
+                    return { id: numberOf(entry.object, name, 1), reused: true };
                 }
                 const object = kind === 'event'
-                    ? sync.createEvent({ manualReset: state.manualReset === true,
-                        signalled: state.signalled === true, name })
+                    ? sync().createEvent({ manualReset: state.manualReset === true,
+                        signalled: state.signalled === true, name, runOwned: true })
                     : kind === 'semaphore'
-                        ? sync.createSemaphore({ initial: state.initial ?? 0,
-                            maximum: state.maximum ?? 1, name })
-                        : sync.createMutex({ name });
+                        ? sync().createSemaphore({ initial: state.initial ?? 0,
+                            maximum: state.maximum ?? 1, name, runOwned: true })
+                        : sync().createMutex({ name, runOwned: true });
                 if (kind === 'mutex' && state.owner !== null && state.owner !== undefined)
                 {
-                    sync.poll(object, standInFor(state.owner));
+                    poll(object, state.owner);
                 }
                 table.set(name, { kind, object, refs: 1 });
-                counted(name, 1);
-                return { id: numberOf(object), reused: false };
+                return { id: numberOf(object, name, 1), reused: false };
             },
 
             /** One more handle onto it. @param {number} id */
             reference(id){
-                const object = objectOf(id);
-                for (const [name, entry] of table)
+                const row = byId?.get(id);
+                const name = row?.name ?? directory?.nameOf(id);
+                const entry = name != null ? table.get(name) : null;
+                if (!entry || name == null || !current(entry.object, id))
                 {
-                    if (entry.object === object)
-                    {
-                        entry.refs++;
-                        counted(name, 1);
-                    }
+                    throw new Error(`objects: nothing is numbered ${id}`);
                 }
+                if (row)
+                {
+                    row.refs++;
+                }
+                else
+                {
+                    (byId ??= new Map()).set(id, { name, refs: 1 });
+                }
+                entry.refs++;
             },
 
             /** A handle onto it closed; the last frees the name. @param {number} id */
             close(id){
-                const object = objectOf(id);
-                for (const [name, entry] of table)
+                const row = byId?.get(id);
+                if (!row || !row.refs)
                 {
-                    if (entry.object !== object)
-                    {
-                        continue;
-                    }
-                    counted(name, -1);
-                    if (--entry.refs <= 0)
-                    {
-                        table.delete(name);
-                        byId.delete(id);
-                    }
+                    return;
+                }
+                const entry = table.get(row.name);
+                if (entry && current(entry.object, id) && --entry.refs <= 0)
+                {
+                    table.delete(row.name);
+                }
+                if (--row.refs === 0)
+                {
+                    byId?.delete(id);
                 }
             },
 
@@ -276,19 +383,16 @@ export function objectHandlers({ table, wake, processes }){
              * @returns {number | null}
              */
             wait(id, threadId, token){
-                const object = objectOf(id);
-                const standIn = standInFor(threadId);
-                const now = sync.poll(object, standIn);
+                const object = waitable(id);
+                const now = poll(object, threadId);
                 if (now !== null)
                 {
                     return now;
                 }
-                standIn.token = token;
-                standIn.waitSet = null;
-                standIn.queuedOn = [object];
-                standIn.state = 'blocked';
-                object.waiters.push(standIn);
-                queued.set(token, { standIn, object });
+                const wait = { id: threadId, scheduler, object, token, suspendCount: 0,
+                    waitSet: null, waitResult: null };
+                object.waiters.push(wait);
+                (waits ??= new Map()).set(token, wait);
                 return null;
             },
 
@@ -301,19 +405,18 @@ export function objectHandlers({ table, wake, processes }){
              * @param {number} token @returns {number | null}
              */
             cancel(token){
-                const wait = queued.get(token);
-                if (wait)
+                if (!waits)
                 {
-                    queued.delete(token);
-                    const at = wait.object.waiters.indexOf(wait.standIn);
-                    if (at >= 0)
-                    {
-                        wait.object.waiters.splice(at, 1);
-                    }
-                    wait.standIn.state = 'running';
                     return null;
                 }
-                return ended.get(token) ?? null;
+                const wait = waits.get(token);
+                if (wait && 'object' in wait)
+                {
+                    waits.delete(token);
+                    unqueue(wait, wait.object);
+                    return null;
+                }
+                return wait?.result ?? null;
             },
 
             /**
@@ -332,21 +435,30 @@ export function objectHandlers({ table, wake, processes }){
                 {
                     return null;
                 }
-                return { id: numberOf(record.exited), threadId: record.threadId ?? 0,
+                return { id: -1 - (processId >>> 0), threadId: record.threadId ?? 0,
                     imagePath: String(record.imagePath ?? ''),
-                    exitCode: record.completed ? (record.exitCode ?? 0) >>> 0 : null };
+                    exitCode: code(record) };
+            },
+
+            /** No image path or descriptor in a status poll. @param {number} processId */
+            exitCode(processId){
+                return code(processes?.get(processId >>> 0));
             },
 
             /** @param {number} id @param {number} threadId @returns {number | null} */
-            poll: (id, threadId)=>sync.poll(objectOf(id), standInFor(threadId)),
+            poll: (id, threadId)=>poll(waitable(id), threadId),
             /** @param {number} id */
-            set: id=>void sync.setEvent(objectOf(id)),
+            set: id=>void sync().setEvent(objectOf(id)),
             /** @param {number} id */
-            reset: id=>sync.resetEvent(objectOf(id)),
+            reset: id=>sync().resetEvent(objectOf(id)),
             /** @param {number} id @param {number} count @returns {number} */
-            release: (id, count)=>sync.releaseSemaphore(objectOf(id), count),
+            release: (id, count)=>sync().releaseSemaphore(objectOf(id), count),
             /** @param {number} id @param {number} threadId @returns {boolean} */
-            releaseMutex: (id, threadId)=>sync.releaseMutex(objectOf(id), standInFor(threadId)),
+            releaseMutex(id, threadId){
+                const object = objectOf(id);
+                const owner = object.owner;
+                return oursById(owner, threadId) && sync().releaseMutex(object, owner);
+            },
         },
     };
 }

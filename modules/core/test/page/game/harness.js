@@ -26,7 +26,7 @@
 import { createApp } from '../../../src/app.js';
 import { placeHooks, watchFrom } from '../../../src/host/serve.js';
 import { rangeFetcher } from '../../../src/bundle-fetch.js';
-import { openGraphicsWorker } from '../../../src/host/graphics-worker.js';
+import { requireGraphicsWorker } from '../../../src/host/graphics-worker.js';
 import { gcNudgeOf } from '../../../src/layers/cpu/internal/gc-nudge.js';
 import { DEFAULT_MEMORY_SIZE } from '../../../src/layers/cpu/module.js';
 import { gpuFeaturesOf, gpuLimitsOf } from '../../../src/layers/graphics/webgpu/features.js';
@@ -1251,7 +1251,7 @@ function codeOf(character){
  *
  * @param {any[]} layers
  */
-function scalars(layers){
+export function scalars(layers){
     return layers.map(layer=>{
         /** @type {Record<string, string | number>} */
         const metrics = {};
@@ -1277,6 +1277,18 @@ function scalars(layers){
             }
             if (value !== null && typeof value === 'object' && !Array.isArray(value))
             {
+                // Some counters share a table with nested state. Keep just the
+                // measured values when the whole table would not pass below.
+                const fields = layer.name === 'cpu' && name === 'frames'
+                    ? ['pinned', 'pinsNow', 'badReleases', 'pinsAtGone']
+                    : layer.name === 'filesystem' && name === 'pageFile'
+                        ? ['holds', 'outstanding', 'copied', 'diskFull', 'unread'] : null;
+                if (fields)
+                {
+                    metrics[name] = /** @type {any} */ (Object.fromEntries(fields
+                        .filter(key=>typeof value[key] === 'number').map(key=>[key, value[key]])));
+                    continue;
+                }
                 const entries = Object.entries(value);
                 if (entries.length <= 12
                     && entries.every(([, held])=>typeof held === 'number'
@@ -1633,26 +1645,17 @@ export function createHarness(canvas, how = {}){
         const gcNudge = gcNudgeOf(request.cpu?.gcNudge, undefined,
             request.memorySize ?? DEFAULT_MEMORY_SIZE);
         const graphicsWorker = request.fakeGpu
-            ? await openGraphicsWorker({ frames: 'count', capture: captureGraphics, gcNudge,
+            ? requireGraphicsWorker({ frames: 'count', capture: captureGraphics, gcNudge,
                 url: new URL(`./fake-graphics.worker.js?pipelineMs=${request.fakePipelineMs ?? 0}`
                     + `&features=${(request.fakeFeatures ?? []).join(',')}`, import.meta.url) })
             : request.graphicsWorker
-                ? await openGraphicsWorker({ capture: captureGraphics, gcNudge,
+                ? requireGraphicsWorker({ capture: captureGraphics, gcNudge,
                     frames: request.graphicsWorker === 'pixels' ? 'pixels' : 'bitmap' })
                 : null;
-        if (graphicsWorker && !graphicsWorker.worker)
-        {
-            const why = 'reason' in graphicsWorker ? graphicsWorker.reason : '';
-            return { ok: false, gpu: false, reason: `graphics worker: ${why}` };
-        }
-
-        // Optional, and asked for anyway: without it a program's cinematic is a
-        // graph with nothing in it, which is a real state of a machine and not the
-        // one worth measuring. A build that has no decoder to fetch runs as before.
-        const decoder = request.video === false ? null : await fetch(
-            new URL('../../../vendor/prebuilt/video-decoder.wasm', import.meta.url))
-            .then(response=>response.ok ? response.arrayBuffer() : null)
-            .catch(()=>null);
+        // A run without a cinematic never needs the decoder. Pass a URL
+        // through worker startup, so the first clip loads it in its own process.
+        const decoder = request.video === false ? null
+            : new URL('../../../vendor/prebuilt/video-decoder.wasm', import.meta.url).href;
 
         // Reset per run: the frame this run presents is its own, but the
         // counter and the gaps it feeds keep counting across a run -- see
@@ -1837,7 +1840,7 @@ export function createHarness(canvas, how = {}){
                 ? { categories: request.logCategories, capacity: request.logCapacity,
                     bytes: request.logBytes }
                 : undefined,
-            media: decoder ? { wasmBytes: decoder } : undefined,
+            media: decoder ? { wasmUrl: decoder } : undefined,
             imagePath: request.imagePath,
             discs: request.discUrl
                 ? [{ image: await (await fetch(request.discUrl)).blob() }] : undefined,
@@ -1894,7 +1897,7 @@ export function createHarness(canvas, how = {}){
             device: {
                 device: handle.device,
                 queue: handle.device.queue,
-                ...graphicsWorker?.worker ? { worker: graphicsWorker.worker } : {},
+                ...graphicsWorker ? { openWorker: graphicsWorker } : {},
                 // Who made the hardware, for the program that asks before deciding
                 // how much to ask of it.
                 adapter: handle.adapter,
@@ -2132,7 +2135,7 @@ export function createHarness(canvas, how = {}){
         {
             result.audioCapture = packCapture(capture, app.audio.format().sampleRate);
         }
-        if (captureGraphics && graphicsWorker?.worker)
+        if (captureGraphics && graphicsWorker)
         {
             // Hundreds of megabytes: posted to the driver, which writes them
             // down as they come, rather than carried in the result.
@@ -2273,7 +2276,7 @@ export function createHarness(canvas, how = {}){
         };
 
         const graphics = metrics('graphics');
-        const played = graphicsWorker?.worker ? await app.debug.devices() : null;
+        const played = graphicsWorker ? await app.debug.devices() : null;
         result.graphics = {
             created: graphics.created ?? [],
             // count:bytes:hash of every compressed block handed to OpenGL.
@@ -2283,6 +2286,7 @@ export function createHarness(canvas, how = {}){
             openglMs: graphics.seam ? { ring: graphics.seam.openglRingMs,
                 calls: graphics.seam.openglCallMs } : null,
             sentToWorker: graphics.worker?.sent ?? null,
+            linkToWorker: graphics.worker?.link ?? null,
             // The messages the worker posted back by type, and the calls this
             // thread waited on it for: with the batches, its messages both ways.
             receivedFromWorker: graphics.worker?.received ?? null,

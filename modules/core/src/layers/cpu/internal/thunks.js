@@ -74,90 +74,94 @@ export const DEFAULT_THUNK_CAPACITY = 32768 * STUB_SIZE;
  *     writing EIP itself while the trap is being handled, a decision a fixed
  *     byte pattern cannot make. For a slot hook, whose fallback target is not
  *     known until the handler has run.
- * @param {boolean} [options.long]  An x86-64 process's stub (`longStub`).
+ * @param {boolean} [options.long]  An x86-64 process's stub.
  * @returns {Uint8Array}
  */
-export function buildStub(
-    {
-        trapId, port, popBytes, preserveResult = false, forwardTo = 0, address = 0,
-        saveRegisters = false, pushEdx = false, holdEip = false, long = false,
-    })
-{
-    const le16 = (/** @type {number} */ v)=>[v & 0xff, v >>> 8 & 0xff];
-    const le32 = (/** @type {number} */ v)=>[...le16(v), v >>> 16 & 0xff, v >>> 24 & 0xff];
+export function buildStub(options){
+    const bytes = new Uint8Array(STUB_SIZE);
+    putStub(bytes, 0, options.trapId, options.port, options.long ?? false, options);
+    return bytes;
+}
+
+/**
+ * Serialize into the owner's slot without forming a byte list for each entry.
+ * @param {Uint8Array} out @param {number} at @param {number} id
+ * @param {number} port @param {boolean} long
+ * @param {Omit<Parameters<typeof buildStub>[0], 'trapId' | 'port'>} options
+ */
+function putStub(out, at, id, port, long, options){
+    const { popBytes, preserveResult, forwardTo = 0, address = 0,
+        saveRegisters, pushEdx, holdEip } = options;
+    const end = at + STUB_SIZE;
     if (long)
     {
         if (forwardTo !== 0 || saveRegisters || pushEdx)
         {
             throw new Error('a long-mode stub neither forwards nor saves registers yet');
         }
-        return longStub(trapId, port, preserveResult, holdEip, le32);
+        // The x64 convention saves the second argument, or a previous result.
+        out[at++] = preserveResult ? 0x48 : 0x49;
+        out[at++] = 0x89;
+        out[at++] = preserveResult ? 0xc1 : 0xd3;
     }
-
-    const saves = forwardTo !== 0 || saveRegisters;
-
-    // A forwarding stub is a place to watch a call from, not a place to answer
-    // it: it traps so the host can see the arguments and then jumps into the
-    // real function, which returns straight to the original caller with the
-    // stack exactly as that function expects it. Nothing else can see calls
-    // between two guest modules, and by definition they are the calls a host
-    // trace has no record of.
-    const jump = forwardTo === 0
-        ? []
-        // The trap is 10 bytes and the jump 5, so the target is relative to the
-        // byte after all fifteen, plus whatever came before the trap.
-        : [0xe9, ...le32(forwardTo - (address + (preserveResult ? 2 : 0) + 1 + 15))];
-
-    const bytes = [
-        // A stub reached by a `ret` is being handed a return value, and EAX is
-        // both where that value is and where the trap id has to go. Moving it
-        // aside first costs two bytes; ECX is caller-saved under every
-        // convention here, so nothing was counting on it either.
-        ...preserveResult ? [0x89, 0xc1] : [], // mov ecx, eax
-        ...saves ? [0x60] : pushEdx ? [0x52] : [], // pushad, or just push edx
-        0x66, 0xba, ...le16(port), // mov dx, port
-        0xb8, ...le32(trapId), //     mov eax, trapId
-        0xef, //                     out dx, eax   -> host handles it, leaves the result in EAX
-        ...jump.length > 0
-            ? jump
-            // Nothing follows the trap: whatever the host wrote into EIP while
-            // handling it is where this resumes, not the next byte here.
-            : holdEip ? [] : popBytes > 0 ? [0xc2, ...le16(popBytes)] : [0xc3], // ret popBytes / ret
-    ];
-    if (bytes.length > STUB_SIZE)
+    else
     {
-        throw new Error('stub does not fit its slot');
+        const saves = forwardTo !== 0 || saveRegisters;
+        const prefix = (preserveResult ? 2 : 0) + (saves || pushEdx ? 1 : 0);
+        const suffix = forwardTo ? 5 : holdEip ? 0 : popBytes > 0 ? 3 : 1;
+        if (prefix + 10 + suffix > STUB_SIZE)
+        {
+            throw new Error('stub does not fit its slot');
+        }
+        if (preserveResult)
+        {
+            out[at++] = 0x89;
+            out[at++] = 0xc1;
+        }
+        if (saves || pushEdx)
+        {
+            out[at++] = saves ? 0x60 : 0x52;
+        }
+        out[at++] = 0x66;
     }
-    return new Uint8Array([...bytes, ...new Array(STUB_SIZE - bytes.length).fill(0xcc)]);
-}
-
-/**
- * An x86-64 process's stub. Under the x64 convention the first four arguments
- * are in RCX, RDX, R8 and R9 and the caller cleans the stack, so the stub pops
- * nothing; the trap sequence needs DX for the port, so RDX goes to R11 first,
- * a register the convention leaves to the callee, where the host reads the
- * second argument. A stub reached by a `ret` has no arguments and keeps the
- * value handed to it in RCX instead, as the 32-bit one keeps it in ECX.
- *
- * @param {number} trapId @param {number} port @param {boolean} preserveResult
- * @param {boolean} holdEip @param {(value: number) => number[]} le32
- * @returns {Uint8Array}
- */
-function longStub(trapId, port, preserveResult, holdEip, le32){
-    const bytes = [
-        // A stub reached by a `ret` is handed a value, not arguments.
-        ...preserveResult ? [0x48, 0x89, 0xc1] //       mov rcx, rax
-            : [0x49, 0x89, 0xd3], //                    mov r11, rdx
-        0xba, ...le32(port), //                          mov edx, port
-        0xb8, ...le32(trapId), //                        mov eax, trapId
-        0xef, //                                        out dx, eax
-        ...holdEip ? [] : [0xc3], //                    ret
-    ];
-    if (bytes.length > STUB_SIZE)
+    out[at++] = 0xba;
+    out[at++] = port;
+    out[at++] = port >>> 8;
+    if (long)
     {
-        throw new Error('stub does not fit its slot');
+        out[at++] = port >>> 16;
+        out[at++] = port >>> 24;
     }
-    return new Uint8Array([...bytes, ...new Array(STUB_SIZE - bytes.length).fill(0xcc)]);
+    out[at++] = 0xb8;
+    out[at++] = id;
+    out[at++] = id >>> 8;
+    out[at++] = id >>> 16;
+    out[at++] = id >>> 24;
+    out[at++] = 0xef;
+    if (forwardTo)
+    {
+        // A forwarding slot uses all sixteen bytes.
+        const delta = forwardTo - (address + STUB_SIZE);
+        out[at++] = 0xe9;
+        out[at++] = delta;
+        out[at++] = delta >>> 8;
+        out[at++] = delta >>> 16;
+        out[at++] = delta >>> 24;
+    }
+    else if (!holdEip)
+    {
+        if (!long && popBytes > 0)
+        {
+            out[at++] = 0xc2;
+            out[at++] = popBytes;
+            out[at++] = popBytes >>> 8;
+        }
+        else
+        {
+            out[at++] = 0xc3;
+        }
+    }
+    out.fill(0xcc, at, end);
 }
 
 /**
@@ -167,7 +171,7 @@ function longStub(trapId, port, preserveResult, holdEip, le32){
  * @param {number} options.base  Guest address of the first stub.
  * @param {number} options.port
  * @param {number} [options.capacity]  Bytes reserved for the table in the guest.
- * @param {boolean} [options.long]  Stubs for an x86-64 process (`longStub`).
+ * @param {boolean} [options.long]  Stubs for an x86-64 process.
  */
 export function createThunkTable({ base, port, capacity = DEFAULT_THUNK_CAPACITY, long = false }){
     const slots = Math.floor(capacity / STUB_SIZE);
@@ -215,6 +219,45 @@ export function createThunkTable({ base, port, capacity = DEFAULT_THUNK_CAPACITY
         }
         laidAt.set(name, at + 1);
         return ids[at];
+    };
+
+    /** @param {Uint8Array} out @param {number} at @param {number} id */
+    const putSlot = (out, at, id)=>{
+        const entry = entries[id];
+        if (id && entry)
+        {
+            putStub(out, at, id, port, long, entry);
+            return;
+        }
+        // Padding and unused slots must be zero even on a recycled page.
+        out.fill(0, at, at + STUB_SIZE);
+        if (!id)
+        {
+            out[at] = 0xf4;
+            out[at + 1] = 0xeb;
+            out[at + 2] = 0xfd;
+        }
+    };
+
+    /** @param {Uint8Array} part @param {number} offset */
+    const fillSlots = (part, offset)=>{
+        let id = Math.floor(offset / STUB_SIZE);
+        for (let at = id * STUB_SIZE - offset; at < part.length; at += STUB_SIZE, id++)
+        {
+            if (at >= 0 && at + STUB_SIZE <= part.length)
+            {
+                putSlot(part, at, id);
+                continue;
+            }
+            // Normal tables and frames are slot-aligned. A narrow external
+            // writer can split a slot, so keep only this fragment's bytes.
+            const slot = new Uint8Array(STUB_SIZE);
+            putSlot(slot, 0, id);
+            for (let i = Math.max(0, at); i < Math.min(part.length, at + STUB_SIZE); i++)
+            {
+                part[i] = slot[i - at];
+            }
+        }
     };
 
     return {
@@ -323,18 +366,9 @@ export function createThunkTable({ base, port, capacity = DEFAULT_THUNK_CAPACITY
             {
                 throw new Error(`cpu: trap ${id} has no stub`);
             }
-            return buildStub({
-                trapId: entry.id,
-                port,
-                popBytes: entry.popBytes,
-                preserveResult: entry.preserveResult,
-                forwardTo: entry.forwardTo,
-                address: entry.address,
-                saveRegisters: entry.saveRegisters,
-                pushEdx: entry.pushEdx,
-                holdEip: entry.holdEip,
-                long,
-            });
+            const bytes = new Uint8Array(STUB_SIZE);
+            putSlot(bytes, 0, id);
+            return bytes;
         },
 
         /**
@@ -369,33 +403,26 @@ export function createThunkTable({ base, port, capacity = DEFAULT_THUNK_CAPACITY
             return slots;
         },
 
-        /** @returns {Uint8Array} the whole table, ready to write at `base` */
+        /** @param {import('../../../system/port.js').WriteInto} write */
+        writeInto(write){
+            write(base, entries.length * STUB_SIZE, fillSlots);
+        },
+
+        /** @param {number} id @param {import('../../../system/port.js').WriteInto} write */
+        writeSlot(id, write){
+            const entry = entries[id];
+            if (!entry || !id)
+            {
+                throw new Error(`cpu: trap ${id} has no stub`);
+            }
+            write(entry.address, STUB_SIZE, (part, offset)=>
+                fillSlots(part, id * STUB_SIZE + offset));
+        },
+
+        /** @returns {Uint8Array} a private image when a caller needs to keep one */
         image(){
             const bytes = new Uint8Array(entries.length * STUB_SIZE);
-            // hlt; jmp back to the hlt — the park loop in slot 0.
-            bytes.set([0xf4, 0xeb, 0xfd], 0);
-            for (const entry of entries)
-            {
-                // A slot a part left unused holds nothing a guest is handed.
-                if (entry === undefined || entry.id === 0)
-                {
-                    continue;
-                }
-                bytes.set(
-                    buildStub({
-                        trapId: entry.id,
-                        port,
-                        popBytes: entry.popBytes,
-                        preserveResult: entry.preserveResult,
-                        forwardTo: entry.forwardTo,
-                        address: entry.address,
-                        saveRegisters: entry.saveRegisters,
-                        pushEdx: entry.pushEdx,
-                        holdEip: entry.holdEip,
-                        long,
-                    }),
-                    entry.id * STUB_SIZE);
-            }
+            fillSlots(bytes, 0);
             return bytes;
         },
 

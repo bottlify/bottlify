@@ -543,10 +543,10 @@ test('a 64-bit routine is handed a quadword whole: an argument that came into th
     });
     made.reserve();
     made.placeLongCall(()=>0x9000);
-    made.call({ thread: thread('main'), entry: 0x402000,
-        args: [0x40, 0x9000_0000 | 0, 0x9000_0000n, 0x1_2345_6780n, 0x8000_0000n | 1n,
-            0x1_4000_2fe8],
-        stackAtRest: 0x2ff000 });
+    const args = [0x40, 0x9000_0000 | 0, 0x9000_0000n, 0x1_2345_6780n,
+        0x8000_0000n | 1n, 0x1_4000_2fe8];
+    args.slice = ()=>assert.fail('copied arguments');
+    made.call({ thread: thread('main'), entry: 0x402000, args, stackAtRest: 0x2ff000 });
     const frameBase = resumed[0].esp + 8;
     /** @param {number} at */
     const quad = at=>[written.get(frameBase + at), written.get(frameBase + at + 4)];
@@ -558,4 +558,33 @@ test('a 64-bit routine is handed a quadword whole: an argument that came into th
     // An address past 4 GiB the host holds as a number - a thrown object or
     // a frame a 64-bit dispatcher hands a funclet - is not its low dword.
     assert.deepEqual(quad(80), [0x40002fe8, 1], 'the sixth: a number past 4 GiB, whole');
+});
+
+test('a callback checks live thread records without a snapshot', ()=>{
+    const main = thread('main');
+    const gone = { name: 'gone', state: 'terminated', stackLimit: 0x1000, stackTop: 0x3000 };
+    const threads = [main, gone];
+    let writes = 0;
+    const made = createCallbacks({
+        cpu: { readReg32: ()=>0, bits: ()=>32 },
+        kernel: {
+            /** @param {string} mode */
+            threads(mode){
+                assert.equal(mode, 'walk');
+                return threads.values();
+            },
+            scheduleResume: ()=>{},
+        },
+        memory: { writeU32: ()=>writes++ },
+        reserveTrap: ()=>({ id: 1, address: SENTINEL }),
+    });
+    made.reserve();
+    const args = [1, 2n];
+    args.forEach = ()=>assert.fail('allocated an argument visitor');
+    made.call({ thread: main, entry: 0x402000, args, stackAtRest: 0x2000 });
+    assert.equal(writes, 3);
+    gone.state = 'ready';
+    assert.throws(()=>made.call({ thread: main, entry: 0x402000, args, stackAtRest: 0x2000 }),
+        /on gone's stack/);
+    assert.equal(writes, 3);
 });

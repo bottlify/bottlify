@@ -25,14 +25,19 @@ import { createComObject } from '../../win32/ole32/objects.js';
 import { readToEnd } from '../../win32/common/stream-read.js';
 import { NO_ROOM } from '../../win32/kernel32/vfs.js';
 import { GUID_NULL } from '../../../system/guid.js';
-import { parseSegment, parseWave, musicToMs, PPQ } from './riff.js';
+import { GuestSpan } from '../../../system/byte-source.js';
+import { verifyGuestRange } from '../../../system/port.js';
+import { WaveStore } from './waves.js';
+import { parseSegment, musicToMs, PPQ } from './riff.js';
 import { createPlayer, volumeToGain } from './player.js';
 import {
-    WAVEFORMATEX, IID_IDirectSoundBuffer, IID_IDirectSoundBuffer8, IID_IKsPropertySet,
+    WAVEFORMATEX, writeWaveFormat, IID_IDirectSoundBuffer, IID_IDirectSoundBuffer8,
+    IID_IKsPropertySet,
 } from '../dsound/seam.js';
 import * as ids from './ids.js';
 
 const S_OK = 0;
+const PATH_FORMAT = { channels: 2, sampleRate: 44100, blockAlign: 4, bitsPerSample: 16 };
 /** InitAudio's and Init's answer where the DirectSound device they make is none. */
 const DSERR_NODRIVER = 0x88780078 | 0;
 const S_FALSE = 1;
@@ -45,10 +50,6 @@ const E_OUTOFMEMORY = 0x8007000e | 0;
 const CLASS_E_NOAGGREGATION = 0x80040110 | 0;
 /** No port of the class a program asked for (dmerror.h). */
 const DMUS_E_DRIVER_FAILED = 0x88781101 | 0;
-
-/** WAVE_FORMAT_MPEG and WAVE_FORMAT_MPEGLAYER3, the compressed wave tags. */
-const WAVE_FORMAT_MPEG = 0x50;
-const WAVE_FORMAT_MPEGLAYER3 = 0x55;
 
 /** IStream's Read and Seek, and the two origins this uses. */
 const SLOT_STREAM_READ = 3;
@@ -82,13 +83,10 @@ const STREAM_SEEK_END = 2;
  * @property {(address: number) => void} [free]      Gives it back.
  * @property {(entry: number, args: number[], thread?: any) => Promise<number>} [callGuest]
  * @property {() => any} [callerThread]
- * @property {<T>(path: string, use: (bytes: Uint8Array) => T | Promise<T>)
- *     => Promise<T | typeof NO_ROOM | null>} [withHeldFile]
- *     `use` on a file read into the process's heap and held while `use` runs
- *     (`vfs.js` withHeldFile); null where there is no file.
- * @property {(bytes: Uint8Array, shape: { formatTag: number, sampleRate: number,
- *     channels: number }) => Promise<{ samples: Int16Array, sampleRate: number,
- *     channels: number } | null>} [decodeWave]
+ * @property {<T>(path: string, use: (bytes: Uint8Array) => T)
+ *     => T | typeof NO_ROOM | null | Promise<T | typeof NO_ROOM | null>} [withFile]
+ *     A contiguous file in place, or pieces gathered in the guest for this call.
+ * @property {import('@bottlify/cellar').MemoryHandle} [run]
  * @property {(handle: number) => void} [signal]  Sets a guest event.
  * @property {(api: string, detail: string) => void} [divergence]
  */
@@ -109,6 +107,17 @@ function describe(id, methods){
 /** @param {DmusicHost} host */
 export function createDirectMusic(host){
     const guest = host.guest;
+    /** @typedef {import('../../../system/byte-source.js').ByteSource} Source */
+    /** @param {number} at @param {number} length */
+    const fromGuest = (at, length)=>{
+        verifyGuestRange(guest, at, length);
+        return new GuestSpan(guest, at, length);
+    };
+    const store = new WaveStore(host.run);
+    /** @param {string} detail */
+    const reportWave = detail=>host.divergence?.('IDirectMusicSegment::Download', detail);
+    /** @param {Source} bytes */
+    const take = bytes=>store.read(bytes, reportWave);
     /**
      * A GUID's sixteen bytes into guest memory; a string that is none is a
      * bug here, every one written is an id of ours.
@@ -213,7 +222,7 @@ export function createDirectMusic(host){
         }
         // A DirectSoundWave a program loaded itself is playable through
         // PlaySegmentEx, so it answers the same calls a segment does.
-        if (object.state && 'bytes' in object.state)
+        if (object.state && 'wave' in object.state)
         {
             return waveApiFor(object);
         }
@@ -275,7 +284,7 @@ export function createDirectMusic(host){
      *
      * @template T
      * @param {string} file @param {string} beside
-     * @param {(bytes: Uint8Array) => T | Promise<T>} use
+     * @param {(bytes: Uint8Array) => T} use
      * @returns {Promise<T | null>}
      */
     const withLoadedFile = async(file, beside, use)=>{
@@ -289,7 +298,7 @@ export function createDirectMusic(host){
                 ...(searchDirectory ? [joinPath(searchDirectory, file)] : []), file];
         for (const candidate of candidates)
         {
-            const answer = await host.withHeldFile?.(candidate, use) ?? null;
+            const answer = await host.withFile?.(candidate, use) ?? null;
             if (answer === NO_ROOM)
             {
                 host.divergence?.('IDirectMusicLoader', `no room in the heap to read ${candidate}`);
@@ -303,50 +312,26 @@ export function createDirectMusic(host){
         return null;
     };
 
-    /**
-     * A wave file's samples as 16-bit PCM, or null when nothing here can
-     * decode it.
-     *
-     * A wave that is already PCM is handed over as it stands. Anything else
-     * is the file's own compressed stream -- very often MPEG-in-WAV -- run
-     * through the same decoder the program's sound library would have used;
-     * a build with no decoder answers null, which is silence for that one
-     * sound and not a failed segment.
-     *
-     * @param {Uint8Array} bytes
-     * @returns {Promise<{ samples: Uint8Array | null, sampleRate: number,
-     *     channels: number, formatTag: number } | null>}
-     */
-    const waveSamples = async bytes=>{
-        const wav = parseWave(bytes);
-        if (!wav)
+    /** @param {import('./player.js').WaveProgram} program */
+    const dropProgram = program=>{
+        for (const item of program.items)
         {
-            return null;
+            item.wave?.release();
         }
-        if (wav.format === 'pcm' && wav.bitsPerSample === 16)
+    };
+    /** @param {import('./player.js').WaveProgram} program */
+    const forVoice = program=>{
+        for (const item of program.items)
         {
-            return { samples: wav.data, sampleRate: wav.sampleRate, channels: wav.channels,
-                formatTag: wav.formatTag };
+            item.wave?.keep();
         }
-        if ((wav.formatTag === WAVE_FORMAT_MPEG || wav.formatTag === WAVE_FORMAT_MPEGLAYER3)
-            && host.decodeWave)
-        {
-            const decoded = await host.decodeWave(wav.data, {
-                formatTag: wav.formatTag, sampleRate: wav.sampleRate, channels: wav.channels,
-            });
-            if (decoded)
-            {
-                return {
-                    samples: new Uint8Array(decoded.samples.buffer, decoded.samples.byteOffset,
-                        decoded.samples.byteLength),
-                    sampleRate: decoded.sampleRate,
-                    channels: decoded.channels,
-                    formatTag: wav.formatTag,
-                };
-            }
-        }
-        return { samples: null, sampleRate: wav.sampleRate, channels: wav.channels,
-            formatTag: wav.formatTag };
+        return program;
+    };
+    /** @param {ReturnType<typeof segmentState>} state */
+    const unload = state=>{
+        // An in-flight play took its hold on the same promise first.
+        void state.program?.then(dropProgram, ()=>{});
+        state.program = null;
     };
 
     /**
@@ -359,39 +344,43 @@ export function createDirectMusic(host){
     const resolveProgram = async(parsed, beside, state, thread)=>{
         /** @type {import('./player.js').WaveProgramItem[]} */
         const items = [];
-        /**
-         * A wave's samples decoded, and copied while its bytes are there: the
-         * player keeps what it plays outside guest memory (G3).
-         *
-         * @param {Uint8Array} bytes
-         */
-        const take = async bytes=>{
-            const decoded = await waveSamples(bytes);
-            return { decoded, samples: decoded?.samples?.slice() ?? null };
-        };
-        for (const wave of parsed.waves)
+        try
         {
-            const bytes = state.loader ? await waveFromLoader(state, wave.file, thread) : null;
-            const taken = bytes ? await take(bytes) : await withLoadedFile(wave.file, beside, take);
-            if (!taken)
+            for (const wave of parsed.waves)
             {
-                continue;
+                const loaded = state.loader ? await waveFromLoader(state, wave.file, thread) : null;
+                // A custom loader chooses its own object on every call. Ordinary
+                // references to one file share its samples within this download.
+                let decoded = loaded;
+                if (!decoded)
+                {
+                    for (let i = items.length - 1; i >= 0; i--)
+                    {
+                        if (items[i].file === wave.file)
+                        {
+                            decoded = items[i].wave?.keep() ?? null;
+                            break;
+                        }
+                    }
+                    decoded ??= (await withLoadedFile(wave.file, beside, take))?.wave ?? null;
+                }
+                if (decoded)
+                {
+                    items.push({
+                        timeMs: Math.max(0, musicToMs(parsed.tempo, wave.start)),
+                        wave: decoded,
+                        file: loaded ? undefined : wave.file,
+                        samples: decoded.samples,
+                        sampleRate: decoded.sampleRate,
+                        channels: decoded.channels,
+                        gain: volumeToGain(wave.volume),
+                    });
+                }
             }
-            const { decoded, samples } = taken;
-            if (!decoded || !samples || samples.length === 0)
-            {
-                host.divergence?.('IDirectMusicSegment::Download',
-                    `no decoder for wave tag 0x${(decoded?.formatTag ?? 0).toString(16)}`
-                    + ` (${wave.file})`);
-                continue;
-            }
-            items.push({
-                timeMs: Math.max(0, musicToMs(parsed.tempo, wave.start)),
-                samples,
-                sampleRate: decoded.sampleRate,
-                channels: decoded.channels,
-                gain: volumeToGain(wave.volume),
-            });
+        }
+        catch (e){
+            dropProgram({ items, lengthMs: 0 });
+            throw e;
         }
         let lengthMs = parsed.header.length > 0
             ? musicToMs(parsed.tempo, parsed.header.length)
@@ -424,21 +413,22 @@ export function createDirectMusic(host){
      * and expected to answer a short read at the end, as IStream promises.
      *
      * @param {number} stream @param {any} thread
-     * @returns {Promise<Uint8Array | null>}
+     * @param {(bytes: Source) => number} use  Parse before giving the guest range back.
+     * @returns {Promise<number>}
      */
-    const readStream = async(stream, thread)=>{
+    const readStream = async(stream, thread, use)=>{
         if ((stream >>> 0) === 0 || !host.callGuest)
         {
             host.divergence?.('IPersistStream::Load',
                 `stream=0x${(stream >>> 0).toString(16)} no callGuest=${!host.callGuest}`);
-            return null;
+            return E_FAIL;
         }
         const vtable = guest.u32(stream);
         if (vtable === 0)
         {
             host.divergence?.('IPersistStream::Load', `stream 0x${(stream >>> 0).toString(16)}`
                 + ' has no vtable');
-            return null;
+            return E_FAIL;
         }
         const readFn = guest.u32(vtable + SLOT_STREAM_READ * 4);
         const seekFn = guest.u32(vtable + SLOT_STREAM_SEEK * 4);
@@ -447,61 +437,81 @@ export function createDirectMusic(host){
         const countAt = 0;
         const positionAt = 4;
         const { allocate, free } = host;
-        const scratch = allocate?.(16) ?? 0;
+        const scratch = free ? allocate?.(16) ?? 0 : 0;
         if (scratch === 0 || !allocate || !free)
         {
             host.divergence?.('IPersistStream::Load', 'no room for a read buffer');
-            return null;
+            return E_FAIL;
         }
-        // What the stream holds, from where it stands now; -1 when it will not
-        // seek and the length has to be found by reading.
-        let remaining = -1;
-        if (seekFn !== 0)
+        try
         {
-            const hr = (await host.callGuest(seekFn,
-                [stream, 0, 0, STREAM_SEEK_END, scratch + positionAt], thread)) | 0;
-            if (hr >= 0)
+            // What the stream holds, from where it stands now; -1 when it will not
+            // seek and the length has to be found by reading.
+            let remaining = -1;
+            if (seekFn !== 0)
             {
-                const size = guest.u32(scratch + positionAt)
-                    + guest.u32(scratch + positionAt + 4) * 0x100000000;
-                // A nonsense size is no size: read until the stream says stop.
-                if (size >= 0 && size < 0x40000000)
+                const hr = (await host.callGuest(seekFn,
+                    [stream, 0, 0, STREAM_SEEK_END, scratch + positionAt], thread)) | 0;
+                if (hr >= 0)
                 {
-                    remaining = size;
-                    await host.callGuest(seekFn,
-                        [stream, 0, 0, STREAM_SEEK_SET, scratch + positionAt], thread);
+                    const size = guest.u32(scratch + positionAt)
+                        + guest.u32(scratch + positionAt + 4) * 0x100000000;
+                    // A nonsense size is no size: read until the stream says stop.
+                    if (size >= 0 && size < 0x40000000)
+                    {
+                        remaining = size;
+                        await host.callGuest(seekFn,
+                            [stream, 0, 0, STREAM_SEEK_SET, scratch + positionAt], thread);
+                    }
                 }
             }
-        }
-        const { callGuest } = host;
-        /** @param {number} at @param {number} want */
-        const read = async(at, want)=>{
-            answer32(scratch + countAt, 0);
-            const hr = (await callGuest(readFn, [stream, at, want, scratch + countAt],
-                thread)) | 0;
-            const got = Math.min(guest.u32(scratch + countAt), want);
-            if (hr < 0 || got < want)
+            const { callGuest } = host;
+            /** @param {number} at @param {number} want */
+            const read = async(at, want)=>{
+                answer32(scratch + countAt, 0);
+                let hr;
+                try
+                {
+                    hr = (await callGuest(readFn, [stream, at, want, scratch + countAt],
+                        thread)) | 0;
+                }
+                catch {
+                    return -1;
+                }
+                const got = Math.min(guest.u32(scratch + countAt), want);
+                if (hr < 0 || got < want)
+                {
+                    host.divergence?.('IPersistStream::Load',
+                        `read hr=0x${(hr >>> 0).toString(16)} bytes=${got} of ${want}`);
+                }
+                return hr < 0 ? -1 : got;
+            };
+            const block = await readToEnd({ allocate, free, guest }, read,
+                { chunk, size: remaining, shortEnds: true });
+            if (!block || block.length === 0)
             {
-                host.divergence?.('IPersistStream::Load',
-                    `read hr=0x${(hr >>> 0).toString(16)} bytes=${got} of ${want}`);
+                if (block)
+                {
+                    free(block.at);
+                }
+                return E_FAIL;
             }
-            return hr < 0 ? 0 : got;
-        };
-        const block = await readToEnd({ allocate, free, guest }, read,
-            { chunk, size: remaining, shortEnds: true });
-        free(scratch);
-        if (!block || block.length === 0)
-        {
-            if (block)
+            try
+            {
+                return use(fromGuest(block.at, block.length));
+            }
+            finally
             {
                 free(block.at);
             }
-            return null;
         }
-        // The one copy: the player keeps a segment's bytes outside guest memory (G3).
-        const bytes = guest.snapshot(block.at, block.length);
-        free(block.at);
-        return bytes;
+        catch (e){
+            return e instanceof RangeError ? E_OUTOFMEMORY : E_FAIL;
+        }
+        finally
+        {
+            free(scratch);
+        }
     };
 
     /**
@@ -509,7 +519,7 @@ export function createDirectMusic(host){
      * A segment made by the loader has bytes; one a program makes by class id
      * has none but the same state, and can still be fed through its stream.
      *
-     * @param {Uint8Array | null} data @param {string} dir
+     * @param {Source | null} data @param {string} dir
      */
     const segmentState = (data, dir)=>{
         const parsed = data ? parseSegment(data) : emptySegment();
@@ -539,7 +549,7 @@ export function createDirectMusic(host){
         const state = object.state;
         api = {
             object,
-            /** @param {Uint8Array | null} data @param {string} dir */
+            /** @param {Source | null} data @param {string} dir */
             load(data, dir){
                 state.parsed = data ? parseSegment(data) : emptySegment();
                 state.dir = dir;
@@ -548,16 +558,26 @@ export function createDirectMusic(host){
                 state.loopStart = state.parsed.header.loopStart | 0;
                 state.loopEnd = state.parsed.header.loopEnd | 0;
                 state.resolution = state.parsed.header.resolution || PPQ;
-                state.program = null;
+                unload(state);
             },
             /** @param {number} loader */
             attachLoader(loader){
                 state.loader = loader >>> 0;
             },
-            /** @param {any} [thread] @returns {Promise<import('./player.js').WaveProgram>} */
-            resolve(thread){
-                state.program ??= resolveProgram(state.parsed, state.dir, state, thread);
-                return state.program;
+            /** @param {any} [thread] @param {boolean} [playing] */
+            resolve(thread, playing = false){
+                if (!state.program)
+                {
+                    const pending = resolveProgram(state.parsed, state.dir, state, thread);
+                    state.program = pending;
+                    pending.catch(()=>{
+                        if (state.program === pending)
+                        {
+                            state.program = null;
+                        }
+                    });
+                }
+                return playing ? state.program.then(forVoice) : state.program;
             },
             plays: ()=>state.repeats === 0xffffffff ? Infinity : (state.repeats | 0) + 1,
             repeats: ()=>state.repeats,
@@ -587,13 +607,8 @@ export function createDirectMusic(host){
      * @returns {Promise<import('./player.js').WaveProgram | null>}
      */
     const resolveWaveObject = async object=>{
-        const bytes = object.state?.bytes;
-        if (!bytes)
-        {
-            return null;
-        }
-        const decoded = await waveSamples(bytes);
-        if (!decoded || !decoded.samples || decoded.samples.length === 0)
+        const decoded = object.state?.wave;
+        if (!decoded)
         {
             return null;
         }
@@ -601,7 +616,8 @@ export function createDirectMusic(host){
         return {
             items: [{
                 timeMs: 0,
-                samples: decoded.samples.slice(),
+                wave: decoded.keep(),
+                samples: decoded.samples,
                 sampleRate: decoded.sampleRate,
                 channels: decoded.channels,
                 gain: 1,
@@ -694,7 +710,7 @@ export function createDirectMusic(host){
      * loader, or it cannot find the wave.
      *
      * @param {any} state @param {string} file @param {any} thread
-     * @returns {Promise<Uint8Array | null>}
+     * @returns {Promise<import('./waves.js').Wave | null>}
      */
     const waveFromLoader = async(state, file, thread)=>{
         if (!state.loader || !host.callGuest || !file)
@@ -728,7 +744,16 @@ export function createDirectMusic(host){
             {
                 return null;
             }
-            return objectAt(object)?.state?.bytes ?? null;
+            const loaded = objectAt(object);
+            try
+            {
+                return loaded?.state?.wave?.keep() ?? null;
+            }
+            finally
+            {
+                // GetObject handed this caller a reference to our wave.
+                loaded?.release?.();
+            }
         }
         finally
         {
@@ -796,14 +821,14 @@ export function createDirectMusic(host){
                 ['IsDirty', 4, ()=>S_FALSE],
                 ['Load', 8, (object, [stream])=>{
                     const thread = host.callerThread?.();
-                    return readStream(stream, thread).then(bytes=>{
-                        const wav = bytes ? parseWave(bytes) : null;
-                        if (!wav)
+                    return readStream(stream, thread, bytes=>{
+                        const got = take(bytes);
+                        if (!got)
                         {
                             return E_FAIL;
                         }
-                        object.state.bytes = bytes;
-                        object.state.parsed = wav;
+                        object.state.wave?.release();
+                        object.state.wave = got.wave;
                         return S_OK;
                     });
                 }],
@@ -811,11 +836,15 @@ export function createDirectMusic(host){
                 ['GetSizeMax', 8, ()=>E_NOTIMPL],
             ]),
         ],
-        state: { bytes: null, parsed: null, name: '', file: '' },
+        state: { wave: null, name: '', file: '' },
+        destroy(){
+            this.state.wave?.release();
+            this.state.wave = null;
+        },
     });
 
     /**
-     * @param {Uint8Array | null} data @param {string} dir
+     * @param {Source | null} data @param {string} dir
      * @returns {import('../../win32/ole32/objects.js').ComClassDefinition}
      */
     const segmentDefinition = (data, dir = '')=>({
@@ -850,9 +879,7 @@ export function createDirectMusic(host){
                         const dataAt = guest.u32(desc + ids.DMUS_OBJECTDESC.pbMemData);
                         if (dataAt !== 0 && length > 0)
                         {
-                            // A copy: the player keeps a segment's bytes outside guest memory (G3).
-                            segmentApiFor(object).load(
-                                guest.snapshot(dataAt, length), '');
+                            segmentApiFor(object).load(fromGuest(dataAt, length), '');
                             return S_OK;
                         }
                     }
@@ -880,14 +907,10 @@ export function createDirectMusic(host){
                         {
                             segmentApiFor(object).attachLoader(loader);
                         }
-                        return readStream(stream, thread);
-                    }).then(bytes=>{
-                        if (!bytes)
-                        {
-                            return E_FAIL;
-                        }
-                        segmentApiFor(object).load(bytes, '');
-                        return S_OK;
+                        return readStream(stream, thread, bytes=>{
+                            segmentApiFor(object).load(bytes, '');
+                            return S_OK;
+                        });
                     });
                 }],
                 ['Save', 12, ()=>E_NOTIMPL],
@@ -895,10 +918,13 @@ export function createDirectMusic(host){
             ]),
         ],
         state: segmentState(data, dir),
+        destroy(){
+            unload(this.state);
+        },
     });
 
     /**
-     * @param {Uint8Array | null} data @param {string} [dir]
+     * @param {Source | null} data @param {string} [dir]
      * @returns {any}
      */
     const createSegmentObject = (data, dir = '')=>{
@@ -1021,8 +1047,12 @@ export function createDirectMusic(host){
                 ['GetAudioPathConfig', 8, ()=>E_NOTIMPL],
                 ['Compose', 20, ()=>E_NOTIMPL],
                 ['Download', 8, object=>segmentApiFor(object)
-                    .resolve(host.callerThread?.()).then(()=>S_OK)],
-                ['Unload', 8, ()=>S_OK],
+                    .resolve(host.callerThread?.()).then(()=>S_OK,
+                        (/** @type {unknown} */ e)=>e instanceof RangeError ? E_OUTOFMEMORY : E_FAIL)],
+                ['Unload', 8, object=>{
+                    unload(object.state);
+                    return S_OK;
+                }],
             );
         }
         return methods;
@@ -1102,21 +1132,6 @@ export function createDirectMusic(host){
      * @param {any} path
      */
     const createPathBuffer = path=>{
-        const writeWaveFormat = (/** @type {number} */ address)=>{
-            if ((address >>> 0) === 0)
-            {
-                return;
-            }
-            const bytes = new Uint8Array(WAVEFORMATEX.SIZE);
-            const view = new DataView(bytes.buffer);
-            view.setUint16(WAVEFORMATEX.wFormatTag, 1, true);
-            view.setUint16(WAVEFORMATEX.nChannels, 2, true);
-            view.setUint32(WAVEFORMATEX.nSamplesPerSec, 44100, true);
-            view.setUint32(WAVEFORMATEX.nAvgBytesPerSec, 44100 * 4, true);
-            view.setUint16(WAVEFORMATEX.nBlockAlign, 4, true);
-            view.setUint16(WAVEFORMATEX.wBitsPerSample, 16, true);
-            guest.setBytes(address >>> 0, bytes);
-        };
         const methods = /** @type {ComMethodEntry[]} */ ([
             ['GetCaps', 8, ()=>S_OK],
             ['GetCurrentPosition', 12, (_, [play, write])=>{
@@ -1127,7 +1142,7 @@ export function createDirectMusic(host){
             ['GetFormat', 16, (_, [format, size, written])=>{
                 if ((format >>> 0) !== 0 && (size >>> 0) >= WAVEFORMATEX.SIZE)
                 {
-                    writeWaveFormat(format);
+                    writeWaveFormat(guest, format, PATH_FORMAT);
                 }
                 answer32(written, WAVEFORMATEX.SIZE);
                 return S_OK;
@@ -1272,7 +1287,7 @@ export function createDirectMusic(host){
         {
             return E_POINTER;
         }
-        guest.setBytes(at + 4, new Uint8Array(ids.DMUS_PORTCAPS.SIZE - 4));
+        guest.fill(at + 4, 0, ids.DMUS_PORTCAPS.SIZE - 4);
         answer32(at + ids.DMUS_PORTCAPS.dwFlags, ids.DMUS_PC_SOFTWARESYNTH
             | ids.DMUS_PC_DLS | ids.DMUS_PC_DIRECTSOUND);
         putGuid(at + ids.DMUS_PORTCAPS.guidPort, ids.CLSID_DIRECTMUSIC_SYNTH);
@@ -1509,7 +1524,7 @@ export function createDirectMusic(host){
             let program;
             try
             {
-                program = await segment.resolve(thread);
+                program = await segment.resolve(thread, true);
             }
             catch (e){
                 host.divergence?.('IDirectMusicPerformance::PlaySegment',
@@ -1921,7 +1936,7 @@ export function createDirectMusic(host){
         };
 
         /**
-         * @param {number} iid @param {Uint8Array} bytes @param {string} dir
+         * @param {number} iid @param {Source} bytes @param {string} dir
          * @param {number} out
          */
         const finishLoad = (iid, bytes, dir, out)=>{
@@ -1954,8 +1969,7 @@ export function createDirectMusic(host){
                 const desc = readDescriptor(descriptor >>> 0);
                 if (desc.memData !== 0 && desc.memLength > 0)
                 {
-                    // A copy: the player keeps a segment's bytes outside guest memory (G3).
-                    return finishLoad(iid, guest.snapshot(desc.memData, desc.memLength),
+                    return finishLoad(iid, fromGuest(desc.memData, desc.memLength),
                         '', out);
                 }
                 // A segment is parsed while its file is read; it keeps what it parsed.
@@ -2034,7 +2048,13 @@ export function createDirectMusic(host){
         segment: ()=>segmentDefinition(null, ''),
         /** One turn of the clock for every performance's voices. */
         tick: ()=>player.tick(),
-        diagnostics: ()=>({ ...player.diagnostics() }),
+        dispose(){
+            // The mixer's close/letGo distinguishes a child from a replaced
+            // process. Closing a replaced track here could close its successor.
+            player.discard();
+            store.dispose();
+        },
+        diagnostics: ()=>({ ...player.diagnostics(), waveBytes: store.bytes }),
         /** A segment made by the loader, kept for tests and for the report. */
         createSegment: createSegmentObject,
     };

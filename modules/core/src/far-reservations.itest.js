@@ -56,13 +56,6 @@ async function run(options, name = 'far64'){
 /** @param {string[]} lines */
 const failed = lines=>lines.filter(line=>line.startsWith('FAIL'));
 
-test('a 64-bit process\'s 4 GiB layout holds fewer than sixteen of 512 MiB',
-    { timeout: 300000 }, async()=>{
-        const { code, lines } = await run({ memorySize: 4 * GiB, cpu: { space: false } });
-        assert.ok(failed(lines).includes('FAIL every reservation made'), lines.join('\n'));
-        assert.notEqual(code, 0);
-    });
-
 for (const [name, options] of /** @type {[string, Record<string, unknown>][]} */ ([
     ['translated', {}],
     ['interpreted', { cork: { config: { translate: false } } }],
@@ -78,15 +71,6 @@ for (const [name, options] of /** @type {[string, Record<string, unknown>][]} */
         assert.ok(guest.held <= 2 * GiB, `${guest.held} bytes held`);
     });
 }
-
-// A growing memory commits a page where it lies: past the budget of 256 MiB it cannot.
-test('a 32-bit process whose memory grows commits nothing past its 256 MiB budget',
-    { timeout: 300000 }, async()=>{
-        const { code, lines } = await run({ cpu: { space: false } }, 'far32');
-        assert.ok(failed(lines).includes('FAIL every commit inside its reservation'),
-            lines.join('\n'));
-        assert.notEqual(code, 0);
-    });
 
 for (const [name, options] of /** @type {[string, Record<string, unknown>][]} */ ([
     ['translated', {}],

@@ -12,6 +12,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { openSeqlock } from '@bottlify/cellar';
 import { createApp } from './index.js';
 import { RATE, waveOutTone } from '../../../tools/fixtures/tone-program.mjs';
 
@@ -24,8 +25,11 @@ test('the run\'s sound output is made at the program\'s waveOutOpen and told to 
         assert.equal(app.audio.memory(), null, 'no output before the program opened a device');
         /** @type {any[]} */
         const told = [];
+        const list = openSeqlock(app.soundOutput().list);
+        assert.equal(list.generation(), 0);
         app.on('sound-table', (/** @type {any} */ event)=>told.push(event));
         assert.equal(await app.run({ timeoutMs: 60_000 }), 0);
+        assert.equal(list.generation(), 2, 'one publication for the speaker');
         assert.equal(told.length, 1, 'told once');
         assert.equal(told[0].id, 'run');
         assert.ok(told[0].table instanceof Uint8Array);

@@ -24,13 +24,66 @@
 
 import { volumeHandlers, remoteVolume } from './layers/filesystem/internal/volume-link.js';
 import { takeId } from './layers/kernel/internal/processes.js';
+import { openWords } from '@bottlify/cellar';
 import { WINDOW_CELLS } from './layers/win32/user32/manager.js';
+import { ObjectNames } from './system/object-names.js';
+import { GuestSpan, putBytes } from './system/byte-source.js';
+import { ByteRange, roomDenied } from './system/byte-range.js';
+import { takeBytes } from './system/owned-bytes.js';
 import { tellOpen } from './system/link-tell.js';
 
 /** What a process asks of the registry; the rest -- saving, loading -- is the system's. */
 export const REGISTRY = ['root', 'open', 'create', 'remove', 'subkeys', 'classOf',
     'maxSubkeyClassLength', 'values', 'getValue', 'setValue', 'rename', 'deleteValue', 'placeOf',
     'throughClasses', 'detached', 'forget', 'revision', 'machineWrite'];
+
+/**
+ * A window request contains a local guest port. Only the synchronous
+ * delivery crosses a link. The receiver consumes the range before it
+ * returns its message id, including when the directory forwards the call.
+ * @param {Pick<import('@bottlify/cellar').Link, 'ask'>} link
+ * @param {import('./system/byte-range.js').ByteRun} run
+ * @param {string} target @param {string} method @param {any[]} args
+ */
+export function askSystem(link, run, target, method, args){
+    if (method !== 'send' || (target !== 'windows' && target !== 'endpoint'))
+    {
+        return link.ask(target, method, args);
+    }
+    const [id, hwnd, request] = args;
+    const { carried } = request;
+    if (!carried || carried.kind === 'room')
+    {
+        return link.ask(target, method, args);
+    }
+    /** @type {import('./system/byte-source.js').ByteSource} */
+    const source = carried.bytes;
+    // A synchronous ask can pump another guest call. Only a placement
+    // owned for the duration of the outer call survives that re-entry.
+    if (!(source instanceof GuestSpan) && source.buffer === run.memory.buffer)
+    {
+        return link.ask(target, method, args);
+    }
+    const range = new ByteRange(run);
+    try
+    {
+        range.reserve(source.length);
+        putBytes(range.bytes, 0, source);
+        return link.ask(target, method, [id, hwnd,
+            { ...request, carried: { ...carried, bytes: range.bytes } }]);
+    }
+    catch (e){
+        if (roomDenied(e))
+        {
+            return null;
+        }
+        throw e;
+    }
+    finally
+    {
+        range.dispose();
+    }
+}
 
 /** What a process asks of the window directory. */
 const WINDOWS = ['open', 'close', 'ownerOf', 'describe', 'find', 'register', 'registeredName',
@@ -109,15 +162,32 @@ const remoteRegistry = asked=>{
  *     ask a gone process about its windows and block on it for good
  */
 export function systemHandlers(system, askBack, attached){
+    const registry = answering(system.registry, REGISTRY);
+    // Hand the decoded array to the hive. Shared data is copied there once,
+    // including any terminator needed by the string type.
+    registry.setValue = (key, name, type, data, exact)=>
+        system.registry.setValue(key, name, type, data, exact, 'take');
+    registry.machineWrite = (method, args)=>{
+        if (method === 'setValue')
+        {
+            args[5] = 'take';
+        }
+        return system.registry.machineWrite(method, args);
+    };
     return {
-        registry: answering(system.registry, REGISTRY),
+        registry,
         // Answered without the map itself: `set` hands it back.
         fileSecurity: { ...answering(system.fileSecurity, FILE_SECURITY),
-            // Kept past the call: its bytes copied out of the link's stash, where they lie.
+            // The descriptor itself was decoded for this handler.
             set: (/** @type {string} */ key, /** @type {any} */ value)=>{
-                system.fileSecurity.set(key, value && Object.fromEntries(Object.entries(value)
-                    .map(([part, bytes])=>[part, bytes instanceof Uint8Array ? bytes.slice()
-                        : bytes])));
+                for (const part in value)
+                {
+                    if (Object.hasOwn(value, part) && value[part] instanceof Uint8Array)
+                    {
+                        value[part] = takeBytes(value[part]);
+                    }
+                }
+                system.fileSecurity.set(key, value);
             } },
         ids: { take: (/** @type {'thread' | 'process'} */ name, /** @type {number} */ step)=>
             takeId(system.ids, name, step) },
@@ -162,15 +232,17 @@ export function systemHandlers(system, askBack, attached){
  *     as it waits on the network, its threads parked and the link looked at meanwhile;
  *     `tell` for what needs no answer, nobody left to tell once it closed
  * @param {import('./layers/filesystem/internal/volume-link.js').VolumeMemory | null} [volume]
- * @param {Int32Array | null} [windowCells]  the run's foreground window, focus and captured
- *     window, where the run keeps them (`manager.js`), when the memory is shared
  *     the run's memory of its volume (`volume-link.js`): what the process
  *     reads of a drive is kept until the drive changes, and its opens are
  *     settled against every other process's there
+ * @param {import('./layers/win32/user32/manager.js').WindowCells | null} [windowCells]
+ *     the foreground window, focus and capture when the run's memory is shared
+ * @param {import('./system/object-names.js').NameMemory | null} [objectNames]
  */
 export function remoteSystem(ask, handlers = {}, link = undefined, volume = null,
-    windowCells = null)
+    windowCells = null, objectNames = null)
 {
+    const windowWords = windowCells && openWords(windowCells);
     const call = link ? link.call.bind(link) : null;
     /** @param {string} target @param {string} method @param {any[]} args */
     const tell = (target, method, args)=>{
@@ -207,9 +279,9 @@ export function remoteSystem(ask, handlers = {}, link = undefined, volume = null
             ...asking('windows', WINDOWS),
             // Read where the run keeps them, every process alike, rather than
             // asked: one word each (`manager.js`'s WINDOW_CELLS).
-            ...windowCells ? {
-                foreground: ()=>Atomics.load(windowCells, WINDOW_CELLS.foreground) >>> 0,
-                focus: ()=>Atomics.load(windowCells, WINDOW_CELLS.focus) >>> 0,
+            ...windowWords ? {
+                foreground: ()=>windowWords.load(WINDOW_CELLS.foreground) >>> 0,
+                focus: ()=>windowWords.load(WINDOW_CELLS.focus) >>> 0,
                 cells: windowCells,
             } : {},
             /** @param {number} processId @param {any} endpoint */
@@ -227,7 +299,7 @@ export function remoteSystem(ask, handlers = {}, link = undefined, volume = null
                 return ask('windows', 'detach', [processId]);
             },
         },
-        objects: remoteObjects(ask),
+        objects: remoteObjects(ask, objectNames),
         // The run's pipes (`system-pipes.js`): what the run answers at once
         // comes back at once; what waits there is a token whose answer is
         // waited on as the network is, its thread parked and the link looked at.
@@ -315,9 +387,29 @@ export function remoteSystem(ask, handlers = {}, link = undefined, volume = null
     };
 }
 
+/**
+ * A stopped machine may keep its unsubscribe function until disposal.
+ * Release both the callback and its link on the first unsubscribe.
+ *
+ * @typedef {(token: number, result: number) => void} Wake
+ * @typedef {{ handler: Wake, stop: () => void }} Subscription
+ * @param {((handler: Wake) => void) | null} remove
+ * @param {Wake | null} handler
+ */
+function stopWake(remove, handler){
+    return ()=>{
+        if (remove && handler)
+        {
+            remove(handler);
+            remove = null;
+            handler = null;
+        }
+    };
+}
+
 /** What a process asks of the run's named objects (`system-objects.js`). */
-const OBJECTS = ['peek', 'create', 'reference', 'close', 'wait', 'cancel', 'poll', 'set', 'reset',
-    'release', 'releaseMutex', 'process'];
+const OBJECTS = ['create', 'reference', 'close', 'wait', 'cancel', 'poll', 'set', 'reset',
+    'release', 'releaseMutex', 'abandon', 'process', 'exitCode'];
 
 /**
  * The run's named objects, asked across a link; and where the word that one
@@ -325,37 +417,83 @@ const OBJECTS = ['peek', 'create', 'reference', 'close', 'wait', 'cancel', 'poll
  * link's `kernel.wake`) to whoever listens (`onWake`, the kernel).
  *
  * @param {(target: string, method: string, args: any[]) => any} ask
+ * @param {import('./system/object-names.js').NameMemory | null} [objectNames]
  */
-export function remoteObjects(ask){
+export function remoteObjects(ask, objectNames = null){
+    const directory = objectNames && new ObjectNames(objectNames);
     /**
      * Every machine on this link: a child started beside its parent in one
      * worker shares its parent's link, and the run keeps the link's waits by
      * token alone, so the tokens are counted here, once for all of them,
      * and each word goes to every machine, which takes the tokens it holds.
      *
-     * @type {Set<(token: number, result: number) => void>}
+     * @type {Subscription[]}
      */
-    const listeners = new Set();
+    let listeners = [];
+    /** @type {Subscription[] | null} */
+    let delivering = null;
+    // Keep an in-progress delivery stable. Only a subscription change
+    // inside a callback needs a new list.
+    const writable = ()=>{
+        if (listeners === delivering)
+        {
+            listeners = [...listeners];
+        }
+    };
+    /** @param {Wake} handler */
+    const remove = handler=>{
+        for (let i = 0; i < listeners.length; i++)
+        {
+            if (listeners[i].handler === handler)
+            {
+                writable();
+                listeners.copyWithin(i, i + 1);
+                listeners.pop();
+                return;
+            }
+        }
+    };
     let nextToken = 1;
     return {
         ...Object.fromEntries(OBJECTS.map(name=>
             [name, (/** @type {any[]} */ ...args)=>ask('objects', name, args)])),
+        /** @param {string} kind @param {string} name @param {boolean} [probe] */
+        peek(kind, name, probe = false){
+            return directory?.peek(kind, name, probe)
+                ?? ask('objects', 'peek', probe ? [kind, name, true] : [kind, name]);
+        },
         token: ()=>nextToken++,
         /**
          * @param {(token: number, result: number) => void} handler
          * @returns {() => void} what stops it hearing them
          */
         onWake(handler){
-            listeners.add(handler);
-            return ()=>{
-                listeners.delete(handler);
-            };
+            for (const item of listeners)
+            {
+                if (item.handler === handler)
+                {
+                    return item.stop;
+                }
+            }
+            writable();
+            const stop = stopWake(remove, handler);
+            listeners.push({ handler, stop });
+            return stop;
         },
         /** @param {number} token @param {number} result */
         deliver(token, result){
-            for (const listener of [...listeners])
+            const previous = delivering;
+            const current = delivering = listeners;
+            try
             {
-                listener(token, result);
+                for (const { handler } of current)
+                {
+                    handler(token, result);
+                }
+            }
+            finally
+            {
+                delivering = previous;
             }
         },
     };

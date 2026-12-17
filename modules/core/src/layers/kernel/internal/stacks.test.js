@@ -29,16 +29,13 @@ function fakeMemory(){
     };
 }
 
-test('in a gone process\'s memory a stack is zeroed as it is first taken, below where that'
-    + ' process\'s stacks reached, and not again once it is this process\'s own', ()=>{
+test('a stack is taken as it lies, zeroed by nobody: its frames are given zeroed, and one'
+    + ' let go of is taken again as its thread left it', ()=>{
     const memory = fakeMemory();
     const base = 0x08000000;
-    const pool = createStackPool({ memory, base, size: GRANULE, limit: base + 16 * GRANULE,
-        dirtyTo: base + 3 * GRANULE / 2 });
+    const pool = createStackPool({ memory, base, size: GRANULE, limit: base + 16 * GRANULE });
     const first = pool.allocate({}, ()=>false);
     const second = pool.allocate({}, ()=>false);
-    assert.deepEqual(memory.filled, [[base, GRANULE], [base + GRANULE, GRANULE / 2]],
-        'each below the gone process\'s reach, the rest as a new memory has it');
     assert.equal(first?.base, base);
     assert.equal(second?.base, base + GRANULE);
     assert.ok(first && second);
@@ -47,14 +44,7 @@ test('in a gone process\'s memory a stack is zeroed as it is first taken, below 
     second.owner = 'running';
     const third = pool.allocate({}, owner=>owner === 'gone');
     assert.equal(third?.base, base, 'a stack let go of, taken again');
-    assert.equal(memory.filled.length, 2, 'this process\'s own: as it left it');
-    assert.equal(pool.reached(), base + 2 * GRANULE, 'past the gone process\'s reach now');
-
-    const fresh = fakeMemory();
-    const own = createStackPool({ memory: fresh, base, size: GRANULE, limit: base + 4 * GRANULE });
-    own.allocate({}, ()=>false);
-    assert.deepEqual(fresh.filled, [], 'a memory just made: nothing to zero');
-    assert.equal(own.reached(), base + GRANULE);
+    assert.deepEqual(memory.filled, [], 'nothing zeroed');
 });
 
 test('a stack the pool has no room for is taken from its lender and given back once let go', ()=>{

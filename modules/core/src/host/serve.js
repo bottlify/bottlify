@@ -21,14 +21,15 @@
  */
 
 import { PAGE_YIELD_MS, pagePacing } from '../app.js';
-import { blobFetcher, rangeFetcher } from '../bundle-fetch.js';
-import { holdsShared, linkable, openEngineEnd, placePageLink } from './page-link.js';
+import { bundleReaders, rangeFetcher } from '../bundle-fetch.js';
+import { linkable, openEngineEnd, placePageLink } from './page-link.js';
+import { journalPlaces } from './keeper.js';
 import { ringPacing } from './ring-pacing.js';
 import { createFrameClock } from './frame-clock.js';
 import { openGraphicsWorker } from './graphics-worker.js';
 import { gcNudgeOf } from '../layers/cpu/internal/gc-nudge.js';
 import { DEFAULT_MEMORY_SIZE } from '../layers/cpu/module.js';
-import { PIECE_SIZE } from '../layers/filesystem/internal/memory-store.js';
+import { exitVolume } from './exit-volume.js';
 import { gpuFeaturesOf, gpuLimitsOf } from '../layers/graphics/webgpu/features.js';
 
 /** How many presented frames are remembered for a diagnostic to read back. */
@@ -67,7 +68,9 @@ export const WORKER_YIELD_MS = 4;
  * @property {boolean} [threaded]
  *     Whether this end has a thread of its own. It does in a worker, where
  *     the loop holds the thread for the worker's interval between yields; on
- *     a page's thread, behind a MessageChannel, it yields at the page's.
+ *     a page's thread it yields at the page's.
+ * @property {(message: import('./messages.js').FromEngine) => void} [deliver]
+ *     A local engine returns the link and shared objects directly.
  * @property {() => number} [now]
  */
 
@@ -178,15 +181,10 @@ function describe(e){
 }
 
 /**
- * Posts a message as it is, and through JSON only when a clone refuses it --
- * a function, a GPU object.
- *
- * Tried rather than tested first. A clone taken beforehand to find out copies
- * every message twice, and the answer to an installer's run carries the whole
- * volume it wrote: a gigabyte and more, copied to be thrown away. Nor can JSON
- * stand in for a clone that ran out of room, because it names a byte array's
- * elements as keys, and a list of keys that long is refused (`Invalid array
- * length`).
+ * Post first. Testing with a separate clone would copy every payload twice.
+ * When a callback or a GPU object prevents cloning, keep only the data fields
+ * and retain byte views and memory handles. Volume transfers have their own
+ * path. A refused volume must never retry as a copy of the entire install.
  *
  * `transfer` is moved where it can be and copied where it cannot -- a buffer
  * that is not detachable, a wasm memory's. A message whose clone fails is not
@@ -195,9 +193,10 @@ function describe(e){
  * @param {any} port  The worker's global scope, or a MessagePort.
  * @param {unknown} message
  * @param {ArrayBuffer[]} [transfer]
+ * @param {boolean} [fallback] whether non-data fields can be omitted
  * @returns {boolean} whether `transfer` was moved
  */
-export function postAsItIs(port, message, transfer = []){
+export function postAsItIs(port, message, transfer = [], fallback = true){
     for (const moving of transfer.length > 0 ? [transfer, []] : [[]])
     {
         try
@@ -205,71 +204,16 @@ export function postAsItIs(port, message, transfer = []){
             port.postMessage(message, moving);
             return moving.length > 0;
         }
-        catch {
-            // Refused as it stands: moved, then copied, then as JSON.
-        }
-    }
-    port.postMessage(JSON.parse(JSON.stringify(message)));
-    return false;
-}
-
-/**
- * The buffers under an exit's files, each once, to be moved to the page with
- * the answer: the machine they were written on is done, and the page
- * disposes of it next.
- *
- * @param {{ pieces: (Uint8Array | null)[] }[]} files
- * @returns {ArrayBuffer[]}
- */
-function buffersUnder(files){
-    /** @type {Set<ArrayBuffer>} */
-    const buffers = new Set();
-    for (const { pieces } of files)
-    {
-        for (const piece of pieces)
-        {
-            if (piece?.buffer instanceof ArrayBuffer)
+        catch (e){
+            // A native handle cannot be replaced by its data fields.
+            if (!moving.length && !fallback)
             {
-                buffers.add(piece.buffer);
+                throw e;
             }
         }
     }
-    return [...buffers];
-}
-
-/**
- * A file of the exit as it crosses to the page: its size and the pieces the
- * volume keeps it in, moved as they are. Made whole here, a game's 1.5 GB
- * archive file was one allocation more than the worker could make, and its
- * copy on the way another; the page reads it a block at a time.
- *
- * A file of a session laid under the volume that the program did not touch
- * (`session-source.js`) is read from the session here, a piece at a time.
- *
- * @param {{ path: string, bytes: Uint8Array, contents?: { size: number,
- *     flat: Uint8Array | null, pieces: (Uint8Array | undefined)[] } }
- *     | { path: string, size: number,
- *         read: (offset?: number, length?: number) => Promise<Uint8Array> }} file
- * @returns {Promise<{ path: string, size: number, pieces: (Uint8Array | null)[] }>}
- */
-async function inPieces(file){
-    if (!('bytes' in file))
-    {
-        /** @type {Uint8Array[]} */
-        const pieces = [];
-        for (let at = 0; at < file.size; at += PIECE_SIZE)
-        {
-            pieces.push(await file.read(at, Math.min(PIECE_SIZE, file.size - at)));
-        }
-        return { path: file.path, size: file.size, pieces };
-    }
-    const contents = file.contents;
-    if (!contents)
-    {
-        return { path: file.path, size: file.bytes.length, pieces: [file.bytes] };
-    }
-    return { path: file.path, size: contents.size, pieces: contents.flat
-        ? [contents.flat] : Array.from(contents.pieces, piece=>piece ?? null) };
+    port.postMessage(plain(message));
+    return false;
 }
 
 /**
@@ -293,9 +237,11 @@ async function inPieces(file){
 export function plain(value, within = new Set()){
     if (value === null || typeof value !== 'object')
     {
-        return typeof value === 'function' ? undefined : value;
+        return typeof value === 'function' || typeof value === 'symbol' ? undefined : value;
     }
-    if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer || value instanceof Date)
+    if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer || value instanceof Date
+        || value instanceof WebAssembly.Memory
+        || (typeof SharedArrayBuffer === 'function' && value instanceof SharedArrayBuffer))
     {
         return value;
     }
@@ -341,10 +287,8 @@ export function plain(value, within = new Set()){
 /**
  * @param {any} port   The worker's global scope, or a MessagePort.
  * @param {ServeDeps} deps
- * @returns {{ close: () => void }} stops serving; a worker never needs to, a
- *     port on a page does, since its channel is a live handle
  */
-export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, now }){
+export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, now, deliver }){
     const adapters = gpu ?? /** @type {any} */ (globalThis.navigator)?.gpu;
     const clock = now ?? (()=>performance.now());
     /**
@@ -356,6 +300,8 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
     const contextOf = screenOf ?? ((/** @type {any} */ canvas)=>canvas.getContext('webgpu'));
     /** @type {any} */
     let app = null;
+    const readers = bundleReaders();
+    let starting = false;
     /** The relay transport opened for the run, closed with it. @type {any} */
     let transport = null;
     let hidden = false;
@@ -371,8 +317,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
      */
     let frameClock = null;
     const frames = ()=>frameClock?.count() ?? 0;
-    /** @type {import('./messages.js').StartOptions | null} */
-    let started = null;
+    let collectOnExit = false;
     /**
      * The OffscreenCanvas the frames land in. Kept across programs: a canvas
      * can be transferred once, so a page that runs a second program in the
@@ -400,7 +345,28 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
      */
     const gpuErrors = new Map();
     /** @param {import('./messages.js').FromEngine} message */
-    const post = message=>port.postMessage(message);
+    const post = message=>{
+        if (deliver)
+        {
+            deliver(message);
+            return;
+        }
+        postAsItIs(port, message, [], message.type !== 'page-link');
+    };
+    /** @param {number} id @param {ArrayBufferLike[]} buffers */
+    const handOver = (id, buffers)=>{
+        const message = { type: /** @type {const} */ ('answer'), id, result: buffers };
+        if (deliver)
+        {
+            deliver(message);
+            return true;
+        }
+        const moving = buffers.every(b=>b instanceof ArrayBuffer) ? buffers
+            : buffers.filter(b=>b instanceof ArrayBuffer);
+        // No clone fallback. One refused transfer used to copy every other file too.
+        port.postMessage(message, moving);
+        return moving.length > 0;
+    };
     /**
      * The run's link to the page (`page-link.js`), from the moment the run's
      * memory is made; what is told before waits for it, in order.
@@ -408,22 +374,25 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
      * @type {ReturnType<typeof openEngineEnd> | null}
      */
     let pageLink = null;
+    /** @param {number} base */
+    const publishJournal = async base=>{
+        if (!pageLink)
+        {
+            throw new Error('no page link for the journal');
+        }
+        await pageLink.link.call('page', 'journal', [journalPlaces(app.log.memory()), base]);
+    };
     /** @type {[string, unknown][]} */
     const toldEarly = [];
     /** @param {string} name @param {unknown} payload */
     const emit = (name, payload)=>{
-        // Shared memory crosses by message, as itself: a link would copy it (`holdsShared`).
-        if (holdsShared(payload))
-        {
-            postAsItIs(port, { type: 'event', name, payload });
-        }
-        else if (pageLink)
-        {
-            pageLink.event(name, payload);
-        }
-        else
+        if (!pageLink)
         {
             toldEarly.push([name, payload]);
+        }
+        else if (!pageLink.event(name, payload))
+        {
+            post({ type: 'event', name, payload });
         }
     };
     /**
@@ -444,12 +413,22 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                 console.error(text);
             }
         }, run);
+        // Disposal answers on this link. Let the page read the answer and
+        // close its end before dropping the worker's last reference to the run.
+        const placed = pageLink;
+        placed.link.whenReleased()?.then(()=>{
+            if (pageLink === placed)
+            {
+                pageLink = null;
+            }
+        });
         // And the page's link to its log keeper, both ends the page's to hand on.
         post({ type: 'page-link', end: memory.b, keeper: placePageLink(run) });
-        for (const [name, payload] of toldEarly.splice(0))
+        for (const [name, payload] of toldEarly)
         {
-            pageLink.event(name, payload);
+            emit(name, payload);
         }
+        toldEarly.length = 0;
         return pageLink;
     };
     /**
@@ -498,6 +477,10 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
         // console gets it only while there is no journal yet. The device
         // repeats each refusal every frame, so a repeat is counted, not written.
         opened.addEventListener('uncapturederror', (/** @type {any} */ event)=>{
+            if (device !== opened)
+            {
+                return;
+            }
             const message = String(event.error?.message ?? event.error).replace(/\s+/g, ' ');
             const seen = (gpuErrors.get(message) ?? 0) + 1;
             gpuErrors.set(message, seen);
@@ -519,7 +502,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
         // notices: the engine keeps recording and counting. A device destroyed
         // at the end of the run is its end, not a loss.
         opened.lost?.then((/** @type {{ reason?: string, message?: string }} */ info)=>{
-            if (info?.reason === 'destroyed')
+            if (device !== opened || info?.reason === 'destroyed')
             {
                 return;
             }
@@ -554,10 +537,6 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
          * @returns {Promise<import('./messages.js').Started>}
          */
         async start(options, canvas){
-            if (app)
-            {
-                throw new Error('this worker is already running a program');
-            }
             viewport = canvas ?? viewport;
             frameClock = null;
             presented.length = 0;
@@ -573,29 +552,26 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             const { bundle, storage, watch, hooks, device: knobs, network: relay,
                 ...rest } = options;
             const { graphicsWorker = true, ...deviceKnobs } = knobs ?? {};
+            // Neither worker setup nor pacing needs to keep the image after loading.
+            const { concurrency, cork, memorySize, watchBuffers } = rest;
+            const software = rest.gpuAdapter === 'software';
+            const nudge = rest.cpu?.gcNudge;
             const returned = graphicsWorker === 'pixels' ? 'pixels' : 'bitmap';
-            // One a start that failed left behind goes before the run's own.
-            drawing?.terminate();
-            drawing = null;
-            if (opened && graphicsWorker !== false)
-            {
-                // A worker that opens no device is no worker to draw in: the
-                // devices then draw here, and the journal says why.
-                const answer = await openGraphicsWorker({ frames: returned,
-                    software: rest.gpuAdapter === 'software',
-                    watchBuffers: rest.watchBuffers ?? false,
-                    gcNudge: gcNudgeOf(rest.cpu?.gcNudge, undefined,
-                        rest.memorySize ?? DEFAULT_MEMORY_SIZE) });
+            /** @param {import('@bottlify/cellar').MemoryHandle} run */
+            const openWorker = async run=>{
+                const answer = await openGraphicsWorker(run, { frames: returned,
+                    software, watchBuffers: watchBuffers ?? false,
+                    gcNudge: gcNudgeOf(nudge, undefined, memorySize ?? DEFAULT_MEMORY_SIZE) });
                 if (answer.worker)
                 {
                     drawing = answer.worker;
                 }
                 else
                 {
-                    console.warn(`graphics worker: ${'reason' in answer ? answer.reason : ''};`
-                        + ' Direct3D draws on the engine\'s thread');
+                    console.warn(`graphics worker: ${answer.reason}. Drawing on the engine thread`);
                 }
-            }
+                return answer;
+            };
             if (relay)
             {
                 // A relay that is down, or a client that will not load, is a
@@ -622,17 +598,17 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
              * page's, which yields as the bell moves.
              *
              * @param {import('../system/run-link.js').PlacingRun} run
-             * @param {() => Promise<void>} turn @param {(ms: number) => Promise<unknown>} nap
+             * @param {() => Promise<void>} turn
              */
-            const onRunMemory = (run, turn, nap)=>{
+            const onRunMemory = (run, turn)=>{
                 const { link } = linkPage(run);
                 frameClock = createFrameClock(run);
                 const clocked = deviceOptions ? { device: { ...deviceOptions, frameClock } } : {};
-                if ((rest.concurrency ?? 1) <= 1)
+                if ((concurrency ?? 1) <= 1)
                 {
                     return { ...clocked, pacing: pagePacing({ macrotask: turn, hidden: ()=>hidden,
                         now: clock, signalled, yieldMs: threaded ? WORKER_YIELD_MS : undefined,
-                        nap: typeof setImmediate === 'function' ? null : nap }) };
+                        inbound: link }) };
                 }
                 const posted = { buffer: /** @type {SharedArrayBuffer} */ (
                     /** @type {unknown} */ (run.memory.buffer)), index: run.place(4) / 4 };
@@ -641,8 +617,8 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                     pacing: ringPacing({ inbound: link,
                         macrotask: turn, now: clock,
                         intervalMs: threaded ? WORKER_YIELD_MS : PAGE_YIELD_MS, posted }),
-                    cork: { ...rest.cork,
-                        config: { ...rest.cork?.config,
+                    cork: { ...cork,
+                        config: { ...cork?.config,
                             doorbell: { posted, bell: link.bell.memory } } },
                 };
             };
@@ -652,19 +628,33 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
              *
              * @param {any} layer
              */
-            const readLayer = layer=>({
+            const readLayer = async layer=>({
                 ...layer,
-                fetch: layer.file ? blobFetcher(layer.file)
+                fetch: layer.file ? await readers.open(layer.file)
                     : rangeFetcher(/** @type {string} */ (layer.url)),
                 local: Boolean(layer.file),
                 progress: (/** @type {object} */ state)=>emit('bundle-preload',
                     { ...state, layer: layer.id }),
             });
+            // A refused open must not leave other opens racing disposal.
+            /** @param {any[] | undefined} layers */
+            const readLayers = async layers=>{
+                if (!layers)
+                {
+                    return undefined;
+                }
+                const ready = [];
+                for (const layer of layers)
+                {
+                    ready.push(await readLayer(layer));
+                }
+                return ready;
+            };
             // The frame clock joins these as the run's memory is made (`onRunMemory`).
             const deviceOptions = opened
                 ? {
                     ...deviceKnobs,
-                    worker: drawing ?? undefined,
+                    openWorker: graphicsWorker === false ? undefined : openWorker,
                     device,
                     queue: device.queue,
                     adapter,
@@ -706,15 +696,15 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
 
                 bundle: bundle ? {
                     ...bundle,
-                    fetch: bundle.file ? blobFetcher(bundle.file)
+                    fetch: bundle.file ? await readers.open(bundle.file)
                         : rangeFetcher(/** @type {string} */ (bundle.url)),
                     local: Boolean(bundle.file),
                     // A preload happens inside the start, before the page has
                     // an app to subscribe through: told as an event at once.
                     progress: (/** @type {unknown} */ state)=>emit('bundle-preload', state),
-                    layers: bundle.layers?.map(readLayer),
+                    layers: await readLayers(bundle.layers),
                 } : undefined,
-                layers: rest.layers?.map(readLayer),
+                layers: await readLayers(rest.layers),
                 storage: storage && typeof storage === 'object'
                     ? { load: async()=>storage.files }
                     : storage,
@@ -722,7 +712,7 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                 pageHidden: ()=>hidden,
                 device: deviceOptions,
             });
-            started = options;
+            collectOnExit = Boolean(options.collectOnExit);
             volumeMoved = false;
             // A machine rebuilt on a child's image publishes a fresh block.
             // The page's keeper is reading the parent's, so it is handed the
@@ -730,8 +720,8 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             // continuous, so the cursors it already holds still resolve.
             app.on('process-started',
                 (/** @type {{ image: string, sequenceBase: number }} */ payload)=>{
-                    post({ type: 'log-memory', memory: app.log.memory(),
-                        sequenceBase: payload.sequenceBase });
+                    publishJournal(payload.sequenceBase).catch(e=>emit('loss', {
+                        api: 'journal', detail: describe(e).message }));
                 });
             if (hooks && hooks.length > 0)
             {
@@ -755,11 +745,13 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
                 // No mixer in this build: a run without sound is a run.
             }
 
-            // The log's memory crosses here, once, in the answer that starts
-            // the program -- it is shared memory, so crossing is sharing, and
-            // from now on the page reads records, frames, counters and tables
-            // itself.
-            return { audio, adapter, log: app.log.memory() };
+            if (audio)
+            {
+                audio.output = app.soundOutput();
+            }
+
+            await publishJournal(0);
+            return { audio, adapter };
         },
 
         /**
@@ -769,8 +761,9 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
          * written on is what the page disposes of next.
          *
          * @param {{ maxTurns?: number }} [runOptions]
+         * @param {number} [volumeId]
          */
-        async run(runOptions){
+        async run(runOptions, volumeId){
             const code = await app.run(runOptions);
             /** @type {unknown} */
             let registry = null;
@@ -781,16 +774,21 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             catch {
                 // A build without a registry has none to hand over.
             }
-            return {
-                code,
-                registry,
-                files: started?.collectOnExit
-                    ? await Promise.all(app.session.export().map(inPieces)) : [],
-                // What an installer's output is sorted against: the libraries
-                // a bottle does not carry out of system32.
-                systemLibraries: started?.collectOnExit
-                    ? await app.systemLibraries?.() ?? [] : [],
-            };
+            if (!collectOnExit)
+            {
+                return { code, registry, systemLibraries: [], files: [] };
+            }
+            const { files, buffers } = await exitVolume(app.session.export());
+            const systemLibraries = await app.systemLibraries?.() ?? [];
+            if (buffers.length)
+            {
+                if (volumeId === undefined)
+                {
+                    throw new Error('an exit volume needs a transfer id');
+                }
+                volumeMoved = handOver(volumeId, buffers) || volumeMoved;
+            }
+            return { code, registry, systemLibraries, files, transferred: buffers.length > 0 };
         },
         pause: ()=>app.pause(),
         resume: ()=>app.resume(),
@@ -808,16 +806,45 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
          * the next one: the worker is the page's to end.
          */
         async dispose(){
-            const ending = app;
-            app = null;
-            started = null;
-            await ending?.dispose();
-            drawing?.terminate();
-            drawing = null;
-            transport?.dispose?.();
-            transport = null;
-            device?.destroy?.();
-            device = null;
+            try
+            {
+                try
+                {
+                    await app?.dispose();
+                }
+                finally
+                {
+                    readers.close();
+                }
+            }
+            finally
+            {
+                app = null;
+                collectOnExit = false;
+                frameClock = null;
+                presented.length = 0;
+                toldEarly.length = 0;
+                gpuErrors.clear();
+                const worker = drawing;
+                const relay = transport;
+                const gpuDevice = device;
+                drawing = transport = device = null;
+                try
+                {
+                    worker?.terminate();
+                }
+                finally
+                {
+                    try
+                    {
+                        relay?.dispose?.();
+                    }
+                    finally
+                    {
+                        gpuDevice?.destroy?.();
+                    }
+                }
+            }
         },
         /**
          * Every layer's table, or one layer's: a reader after a few counters
@@ -916,7 +943,37 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
         {
             throw new Error(`no such method: ${name}`);
         }
-        if (!app && name !== 'start' && name !== 'dispose')
+        if (name === 'start')
+        {
+            if (app || starting)
+            {
+                throw new Error('this worker is already running a program');
+            }
+            starting = true;
+            try
+            {
+                return await method(...args);
+            }
+            catch (e){
+                // Even a refused start may have placed the links, opened
+                // the device or built a program before its last step failed.
+                // The page-link message can still be in transit. The page
+                // closes its end when it receives the failure that follows.
+                try
+                {
+                    await methods.dispose();
+                }
+                catch (_e){
+                    console.error('disposing after a refused start', _e);
+                }
+                throw e;
+            }
+            finally
+            {
+                starting = false;
+            }
+        }
+        if (!app && name !== 'dispose')
         {
             throw new Error(`${name}: nothing has been started`);
         }
@@ -948,30 +1005,33 @@ export function serveEngine(port, { createApp, gpu, screenOf, threaded = false, 
             hidden = pageHidden;
         },
     } };
-    // `start` is posted, the page's link being made inside it, and `run`, whose exit
-    // files are moved to the page rather than copied. Cellar gap: a link copies a
-    // value's bytes; replace `run`'s message with the link once it hands bytes over.
-    port.onmessage = async(/** @type {{ data: import('./messages.js').ToEngine }} */ { data })=>{
-        if (data?.type !== 'request')
+    // Only start precedes the link. The run request itself always uses it.
+    const start = async(/** @type {{ data: import('./messages.js').ToEngine }} */ { data })=>{
+        if (data?.type !== 'request' || data.method !== 'start')
         {
             return;
         }
         try
         {
             const result = await handle(data.method, data.args);
-            const moving = data.method === 'run'
-                ? buffersUnder(/** @type {any} */ (result).files) : [];
-            volumeMoved = postAsItIs(port, { type: 'answer', id: data.id, result }, moving)
-                || volumeMoved;
+            post({ type: 'answer', id: data.id, result });
         }
         catch (e){
             post({ type: 'answer', id: data.id, error: describe(e) });
         }
     };
 
+    if (port)
+    {
+        port.onmessage = start;
+    }
     return {
+        start,
         close(){
-            port.onmessage = null;
+            if (port)
+            {
+                port.onmessage = null;
+            }
             pageLink?.close();
         },
     };

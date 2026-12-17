@@ -6,6 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { bufferPort } from '../../../system/port.js';
+import { GuestSpan } from '../../../system/byte-source.js';
 import { readChunks, chunkOf, listOf, wideString, parseSegment, parseWave, parseTempo,
     musicToMs } from './riff.js';
 import { ascii, chunk, concat, wideText, dmsgSegment, wavFile, tempoItem }
@@ -90,4 +92,39 @@ test('a wave that is not a WAVE form is refused', ()=>{
 test('a wave item carries the file name the reference wrote', ()=>{
     const bytes = dmsgSegment([{ file: 'BinC17.wav', time: 0 }]);
     assert.equal(parseSegment(bytes).waves[0].file, 'BinC17.wav');
+});
+
+test('wave ranges skip lists and padding, clamp the first data chunk and honour offsets', ()=>{
+    const nested = chunk('LIST', ascii('INFO'), chunk('data', Uint8Array.of(9)));
+    const fmt = chunk('fmt ', Uint8Array.of(1, 0, 2, 0));
+    const data = chunk('data', Uint8Array.of(1, 2, 3));
+    const file = concat([Uint8Array.of(99), chunk('JUNK', Uint8Array.of(7)),
+        chunk('RIFF', ascii('WAVE'), nested, data, fmt, chunk('data', Uint8Array.of(5)))]);
+    const wave = parseWave(file.subarray(1));
+    assert.ok(wave);
+    assert.equal(wave.data.buffer, file.buffer);
+    assert.deepEqual([...wave.data], [1, 2, 3]);
+    assert.equal(wave.channels, 2);
+    assert.equal(wave.bitsPerSample, 0);
+    const short = chunk('RIFF', ascii('WAVE'), fmt, data);
+    new DataView(short.buffer).setUint32(4, short.length - 10, true);
+    assert.deepEqual([...(parseWave(short)?.data ?? [])], [1, 2]);
+    assert.equal(parseWave(chunk('RIFF', ascii('WAVE'), nested, fmt)), null);
+});
+
+test('split RIFF ranges retain offsets, not full file snapshots', ()=>{
+    const file = dmsgSegment([{ file: 'odd.wav', time: 23 }]);
+    const memory = new Uint8Array(file.length + 5);
+    memory.set(file, 3);
+    const port = bufferPort(memory);
+    port.view = ()=>assert.fail('joined the input');
+    port.contiguous = ()=>null;
+    const source = new GuestSpan(port, 3, file.length);
+    assert.deepEqual(parseSegment(source), parseSegment(file));
+    const wave = wavFile(new Int16Array([1, 7, 11]), { sampleRate: 22050, channels: 1 });
+    memory.set(wave, 3);
+    const data = parseWave(source.subarray(0, wave.length))?.data;
+    assert.ok(data instanceof GuestSpan);
+    assert.equal(data.length, 6);
+    assert.equal(port.u16(data.address + 4), 11);
 });

@@ -908,6 +908,38 @@ function createSharedMixer(options){
             },
 
             /**
+             * Fill the slot directly, making one reservation and rounding once
+             * even across a wrap. A failed reader must not strand the writer
+             * or publish a prefix. The callback is synchronous and cannot
+             * retain the slot or re-enter the mixer.
+             * @param {number} length
+             * @param {(bytes: Uint8Array, offset: number) => void} produce
+             */
+            writeMade(length, produce){
+                const take = Math.min(length, ring.free());
+                if (take > 0)
+                {
+                    const at = ring.reserve(take);
+                    const first = Math.min(take, pcm.length - at);
+                    let publish = 0;
+                    try
+                    {
+                        produce(pcm.subarray(at, at + first), 0);
+                        if (take > first)
+                        {
+                            produce(pcm.subarray(0, take - first), first);
+                        }
+                        publish = take;
+                    }
+                    finally
+                    {
+                        ring.commit(publish);
+                    }
+                }
+                return Math.round(take / stride * sampleRate / track.format.sampleRate);
+            },
+
+            /**
              * Bytes the next `write` takes whole: a caller that must lose
              * nothing (a film's sound) offers that much and keeps the rest.
              */
@@ -1029,6 +1061,13 @@ function createSharedMixer(options){
             write(data){
                 writtenBytes += data.length;
                 return Math.round(data.length / stride * sampleRate / track.format.sampleRate);
+            },
+            /** A silent slot counts the bytes without materialising samples.
+             * @param {number} length
+             */
+            writeMade(length){
+                writtenBytes += length;
+                return Math.round(length / stride * sampleRate / track.format.sampleRate);
             },
             /** @param {number} rate */
             retune(rate){

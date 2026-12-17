@@ -4,15 +4,14 @@
  * See LICENSE for details
  */
 
-import { utf8 } from '../../../system/text.js';
+import { streamDecoder, utf8 } from '../../../system/text.js';
 import { bufferPort } from '../../../system/port.js';
 
 /**
  * PE32 and PE32+ parsing: headers, sections, imports, base relocations.
  *
- * Pure functions over a byte array — nothing here touches guest memory. Mapping
- * an image is a separate step (image.js) so the parsing can be tested against a
- * real executable without an engine.
+ * Headers are read from a file. Directory readers also accept the image
+ * laid out by image.js, reading its fields through the current mapping.
  */
 
 const DOS_MAGIC = 0x5a4d; // "MZ"
@@ -102,34 +101,49 @@ const NE_EXETYPE = 0x36;
  * file's end). What a section refuses an image with follows from it
  * (kernel32/mapping.js).
  *
- * @param {Uint8Array} bytes
+ * @param {Uint8Array | FileBytes} bytes
  * @returns {{ kind: 'not-mz' | 'unreadable' } | { kind: 'ne', system: number }
  *     | { kind: 'pe', bits: 32 | 64 | null, machine: number, subsystem: number | null }}
  */
 export function imageKind(bytes){
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    if (bytes.length < 2 || view.getUint16(0, true) !== DOS_MAGIC)
+    const dos = viewAt(bytes, 0, 0x40);
+    if (dos.byteLength < 2 || dos.getUint16(0, true) !== DOS_MAGIC)
     {
         return { kind: 'not-mz' };
     }
-    const at = bytes.length >= 0x40 ? view.getUint32(0x3c, true) : -1;
+    const at = dos.byteLength >= 0x40 ? dos.getUint32(0x3c, true) : -1;
     if (at < 0 || at + 4 > bytes.length)
     {
         return { kind: 'unreadable' };
     }
-    if (view.getUint16(at, true) === NE_SIGNATURE)
+    const view = viewAt(bytes, at, 24 + 70);
+    if (view.byteLength >= 2 && view.getUint16(0, true) === NE_SIGNATURE)
     {
-        return { kind: 'ne', system: at + NE_EXETYPE < bytes.length ? bytes[at + NE_EXETYPE] : 0 };
+        return { kind: 'ne', system: NE_EXETYPE < view.byteLength ? view.getUint8(NE_EXETYPE) : 0 };
     }
-    if (view.getUint32(at, true) !== PE_SIGNATURE || at + 26 > bytes.length)
+    if (view.byteLength < 26 || view.getUint32(0, true) !== PE_SIGNATURE)
     {
         return { kind: 'unreadable' };
     }
-    const magic = view.getUint16(at + 24, true);
+    const magic = view.getUint16(24, true);
     // The optional header's Subsystem, at one offset in both widths.
-    const subsystem = at + 24 + 70 <= bytes.length ? view.getUint16(at + 24 + 68, true) : null;
-    return { kind: 'pe', machine: view.getUint16(at + 4, true),
+    const subsystem = view.byteLength >= 24 + 70 ? view.getUint16(24 + 68, true) : null;
+    return { kind: 'pe', machine: view.getUint16(4, true),
         bits: magic === PE32_MAGIC ? 32 : magic === PE32_PLUS_MAGIC ? 64 : null, subsystem };
+}
+
+/**
+ * A header field where it lies in a supplied image or a bounded file read.
+ * @param {Uint8Array | FileBytes} file @param {number} offset @param {number} length
+ */
+export function viewAt(file, offset, length){
+    if (file instanceof Uint8Array)
+    {
+        const at = Math.min(file.length, offset);
+        return new DataView(file.buffer, file.byteOffset + at, Math.min(file.length - at, length));
+    }
+    const bytes = file.at(offset, length);
+    return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 }
 
 /**
@@ -148,7 +162,7 @@ export function imageKind(bytes){
  * @returns {PeImage}
  */
 export function parsePe(bytes, { wide = false, bits: processBits } = {}){
-    const image = parseHeaders(headersOf(bytes), wide || processBits !== undefined);
+    const image = parseHeaders(bytes, wide || processBits !== undefined);
     if (processBits !== undefined && image.bits !== processBits)
     {
         throw Object.assign(new Error(`${image.bits === 64 ? 'an x86-64' : 'an i386'} image`
@@ -162,7 +176,9 @@ export function parsePe(bytes, { wide = false, bits: processBits } = {}){
  * past its end; `length` is its size. Bytes of the host's own are one (`fileBytes`); a
  * file of the volume read in place another, with no host array the size of the file.
  *
- * @typedef {{ length: number, at: (offset: number, length: number) => Uint8Array }} FileBytes
+ * A reader can also fill a caller's range directly, with zeros past EOF.
+ * @typedef {{ length: number, at: (offset: number, length: number) => Uint8Array,
+ *     readInto?: (offset: number, into: Uint8Array) => void }} FileBytes
  */
 
 /**
@@ -173,150 +189,202 @@ export function parsePe(bytes, { wide = false, bits: processBits } = {}){
 export const fileBytes = file=>(file instanceof Uint8Array ? { length: file.length,
     at: (offset, length)=>file.subarray(offset, offset + length) } : file);
 
-/** The most of a file read for its headers: the DOS stub, the PE headers, the section table. */
-const HEADERS_MOST = 0x10000;
+/** Budget for prefetch retries and contiguous header readers. */
+export const HEADERS_MOST = 0x10000;
 
 /**
- * The bytes of a file its headers lie in: itself where it is the host's, else as many as
- * its PE header, optional header and section table reach.
+ * Read the DOS record and seek directly to the PE signature. A file reader
+ * may reuse the same storage on every call, so consume the fixed fields
+ * before fetching any additional directories or sections.
  *
- * @param {Uint8Array | FileBytes} file @returns {Uint8Array}
- */
-function headersOf(file){
-    if (file instanceof Uint8Array)
-    {
-        return file;
-    }
-    const head = file.at(0, 0x400);
-    if (head.length < 0x40)
-    {
-        return head;
-    }
-    const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
-    const peOffset = view.getUint32(0x3c, true);
-    const coff = file.at(peOffset + 4, 20);
-    const counts = new DataView(coff.buffer, coff.byteOffset, coff.byteLength);
-    const end = coff.length < 20 ? peOffset + 0xf8
-        : peOffset + 24 + counts.getUint16(16, true) + counts.getUint16(2, true) * 40;
-    return file.at(0, Math.min(Math.max(end, 0x400), HEADERS_MOST));
-}
-
-/**
- * @param {Uint8Array} bytes @param {boolean} wide
+ * @param {Uint8Array | FileBytes} file @param {boolean} wide
  * @returns {PeImage}
  */
-function parseHeaders(bytes, wide){
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-
-    if (bytes.length < 0x40 || view.getUint16(0, true) !== DOS_MAGIC)
+function parseHeaders(file, wide){
+    const dos = viewAt(file, 0, 0x40);
+    if (dos.byteLength < 0x40 || dos.getUint16(0, true) !== DOS_MAGIC)
     {
         throw new Error('not a PE image: missing MZ signature');
     }
-    const peOffset = view.getUint32(0x3c, true);
-    if (peOffset + 0xf8 > bytes.length || view.getUint32(peOffset, true) !== PE_SIGNATURE)
+    const peOffset = dos.getUint32(0x3c, true);
+    if (peOffset + 0xf8 > file.length)
     {
         throw new Error('not a PE image: missing PE signature');
     }
-
-    const coff = peOffset + 4;
-    const machine = view.getUint16(coff, true);
-    if (machine !== MACHINE_I386 && !(wide && machine === MACHINE_AMD64))
+    const view = viewAt(file, peOffset, Math.min(PeTables.prefix, file.length - peOffset));
+    const tables = new PeTables(view, peOffset, wide);
+    while (tables.length)
     {
-        throw Object.assign(new Error(`unsupported machine 0x${machine.toString(16)}: only i386`
-            + `${wide ? ' and x86-64 are' : ' is'} supported`), { code: 'BAD_EXE_FORMAT' });
+        const { offset, length } = tables;
+        const bytes = file instanceof Uint8Array ? file.subarray(offset, offset + length)
+            : file.at(offset, length);
+        tables.take(bytes);
     }
-    const bits = machine === MACHINE_AMD64 ? 64 : 32;
-    const sectionCount = view.getUint16(coff + 2, true);
-    const optionalSize = view.getUint16(coff + 16, true);
+    return tables.finish();
+}
 
-    const optional = coff + 20;
-    if (view.getUint16(optional, true) !== (bits === 64 ? PE32_PLUS_MAGIC : PE32_MAGIC))
-    {
-        throw new Error(`unsupported image: a ${bits === 64 ? 'x86-64 one must be PE32+'
-            : 'i386 one must be PE32'}`);
+/**
+ * A synchronous file and an asynchronous volume share the same PE table walk.
+ * Keep only parsed fields between reads. No borrowed view survives a callback.
+ */
+export class PeTables {
+    /** PE signature, COFF header and the usual PE32+ optional header. */
+    static prefix = 0x108;
+
+    /**
+     * @param {DataView} view  at the PE signature
+     * @param {number} peOffset @param {boolean} wide
+     */
+    constructor(view, peOffset, wide){
+        if (view.byteLength < 0xf8 || view.getUint32(0, true) !== PE_SIGNATURE)
+        {
+            throw new Error('not a PE image: missing PE signature');
+        }
+
+        const coff = 4;
+        const machine = view.getUint16(coff, true);
+        if (machine !== MACHINE_I386 && !(wide && machine === MACHINE_AMD64))
+        {
+            throw Object.assign(new Error(`unsupported machine 0x${machine.toString(16)}: only i386`
+                + `${wide ? ' and x86-64 are' : ' is'} supported`), { code: 'BAD_EXE_FORMAT' });
+        }
+        const bits = machine === MACHINE_AMD64 ? 64 : 32;
+        const sectionCount = view.getUint16(coff + 2, true);
+        const optionalSize = view.getUint16(coff + 16, true);
+
+        const optional = coff + 20;
+        if (view.getUint16(optional, true) !== (bits === 64 ? PE32_PLUS_MAGIC : PE32_MAGIC))
+        {
+            throw new Error(`unsupported image: a ${bits === 64 ? 'x86-64 one must be PE32+'
+                : 'i386 one must be PE32'}`);
+        }
+        // PE32+ drops BaseOfData and widens ImageBase and the four stack and heap
+        // sizes to eight bytes, which moves everything from the stack reserve on.
+        /** @param {number} at a field PE32 has four bytes wide and PE32+ eight */
+        const wideField = at=>(bits === 64 ? Number(view.getBigUint64(at, true))
+            : view.getUint32(at, true));
+        const tail = bits === 64 ? 16 : 0;
+
+        // The directories end with the optional header the file says it has: one
+        // cut short (SizeOfOptionalHeader below the full size) has no directory past
+        // its end, whatever NumberOfRvaAndSizes and the bytes after it hold.
+        const directoryCount = Math.max(0, Math.min(view.getUint32(optional + 92 + tail, true),
+            Math.floor((optionalSize - 96 - tail) / 8)));
+        const characteristics = view.getUint16(coff + 18, true);
+        /** @type {PeImage} */
+        const image = {
+            bits,
+            peOffset,
+            imageBase: bits === 64 ? wideField(optional + 24) : view.getUint32(optional + 28, true),
+            entryPointRva: view.getUint32(optional + 16, true),
+            // Fourth COFF field, right after the two the machine check already
+            // read: machine (2 bytes), section count (2), then this.
+            timeDateStamp: view.getUint32(coff + 4, true),
+            // Whole pages: the span the image occupies, which is what every reader
+            // of it places, reserves and reads - one whose SizeOfImage ends inside
+            // a page still holds that page, as Windows maps it.
+            sizeOfImage: Math.ceil(view.getUint32(optional + 56, true) / PAGE_SIZE) * PAGE_SIZE,
+            sectionAlignment: view.getUint32(optional + 32, true),
+            fileAlignment: view.getUint32(optional + 36, true),
+            optionalHeaderSize: optionalSize,
+            sizeOfHeaders: view.getUint32(optional + 60, true),
+            subsystem: view.getUint16(optional + 68, true),
+            // What the linker reserved for the first thread. Not advice: a program
+            // built against a megabyte will use a megabyte, and giving it less
+            // fails as a read below the mapped stack rather than as a stack
+            // overflow, somewhere unrelated to the code that asked for the space.
+            stackReserve: wideField(optional + 72),
+            stackCommit: wideField(optional + 72 + (bits === 64 ? 8 : 4)),
+            relocatable: false,
+            relocsStripped: (characteristics & IMAGE_FILE_RELOCS_STRIPPED) !== 0,
+            library: (characteristics & IMAGE_FILE_DLL) !== 0,
+            largeAddressAware: (characteristics & IMAGE_FILE_LARGE_ADDRESS_AWARE) !== 0,
+            // IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE: linked to be placed anywhere (ASLR), which
+            // Windows does with a program as with a library.
+            dynamicBase: (view.getUint16(optional + 70, true) & 0x40) !== 0,
+            sections: [],
+            directories: [],
+        };
+        this.image = image;
+        this.characteristics = characteristics;
+        this.directoryCount = directoryCount;
+        this.sectionCount = sectionCount;
+        this.offset = peOffset + optional + 96 + tail;
+        this.length = 0;
+        const first = this.offset - peOffset;
+        const count = Math.min(directoryCount, Math.floor((view.byteLength - first) / 8));
+        this.directories(view, first, count);
+        this.advance();
     }
-    // PE32+ drops BaseOfData and widens ImageBase and the four stack and heap
-    // sizes to eight bytes, which moves everything from the stack reserve on.
-    /** @param {number} at a field PE32 has four bytes wide and PE32+ eight */
-    const wideField = at=>(bits === 64 ? Number(view.getBigUint64(at, true))
-        : view.getUint32(at, true));
-    const tail = bits === 64 ? 16 : 0;
 
-    // The directories end with the optional header the file says it has: one
-    // cut short (SizeOfOptionalHeader below the full size) has no directory past
-    // its end, whatever NumberOfRvaAndSizes and the bytes after it hold.
-    const directoryCount = Math.max(0, Math.min(view.getUint32(optional + 92 + tail, true),
-        Math.floor((optionalSize - 96 - tail) / 8)));
-    /** @type {{ address: number, size: number }[]} */
-    const directories = [];
-    for (let i = 0; i < directoryCount; i++)
-    {
-        const at = optional + 96 + tail + i * 8;
-        directories.push({ address: view.getUint32(at, true), size: view.getUint32(at + 4, true) });
+    /** @param {DataView} view @param {number} start @param {number} count */
+    directories(view, start, count){
+        for (let i = 0; i < count; i++, start += 8)
+        {
+            this.image.directories.push({ address: view.getUint32(start, true),
+                size: view.getUint32(start + 4, true) });
+        }
+        this.offset += count * 8;
     }
 
-    /** @type {PeSection[]} */
-    const sections = [];
-    const sectionTable = optional + optionalSize;
-    for (let i = 0; i < sectionCount; i++)
-    {
-        const at = sectionTable + i * 40;
-        const characteristics = view.getUint32(at + 36, true);
-        sections.push({
-            name: utf8.decode(bytes.subarray(at, at + 8)).replace(/\0+$/, ''),
-            virtualSize: view.getUint32(at + 8, true),
-            virtualAddress: view.getUint32(at + 12, true),
-            rawSize: view.getUint32(at + 16, true),
-            rawOffset: view.getUint32(at + 20, true),
-            readable: (characteristics & SECTION_MEM_READ) !== 0,
-            writable: (characteristics & SECTION_MEM_WRITE) !== 0,
-            executable: (characteristics & SECTION_MEM_EXECUTE) !== 0,
-            characteristics,
-        });
+    advance(){
+        const { directories, sections, peOffset, optionalHeaderSize } = this.image;
+        if (directories.length < this.directoryCount)
+        {
+            this.length = Math.min(PAGE_SIZE, (this.directoryCount - directories.length) * 8);
+            return;
+        }
+        this.offset = peOffset + 24 + optionalHeaderSize + sections.length * 40;
+        const remaining = this.sectionCount - sections.length;
+        this.length = Math.min(remaining, Math.floor(PAGE_SIZE / 40)) * 40;
     }
 
-    const relocDirectory = directories[DIR_BASERELOC];
-    const characteristics = view.getUint16(coff + 18, true);
-    return {
-        bits,
-        peOffset,
-        imageBase: bits === 64 ? wideField(optional + 24) : view.getUint32(optional + 28, true),
-        entryPointRva: view.getUint32(optional + 16, true),
-        // Fourth COFF field, right after the two the machine check already
-        // read: machine (2 bytes), section count (2), then this.
-        timeDateStamp: view.getUint32(coff + 4, true),
-        // Whole pages: the span the image occupies, which is what every reader
-        // of it places, reserves and reads - one whose SizeOfImage ends inside
-        // a page still holds that page, as Windows maps it.
-        sizeOfImage: Math.ceil(view.getUint32(optional + 56, true) / PAGE_SIZE) * PAGE_SIZE,
-        sectionAlignment: view.getUint32(optional + 32, true),
-        fileAlignment: view.getUint32(optional + 36, true),
-        optionalHeaderSize: optionalSize,
-        sizeOfHeaders: view.getUint32(optional + 60, true),
-        subsystem: view.getUint16(optional + 68, true),
-        // What the linker reserved for the first thread. Not advice: a program
-        // built against a megabyte will use a megabyte, and giving it less
-        // fails as a read below the mapped stack rather than as a stack
-        // overflow, somewhere unrelated to the code that asked for the space.
-        stackReserve: wideField(optional + 72),
-        stackCommit: wideField(optional + 72 + (bits === 64 ? 8 : 4)),
-        // Plenty of pre-2000 executables ship without a relocation directory and
-        // simply cannot be moved: every absolute address in them assumes ImageBase.
-        // An x86-64 image addresses its own code and data relative to RIP and may
-        // need no fixup at all: it is movable unless its relocations were stripped.
-        relocatable: relocDirectory !== undefined && relocDirectory.size > 0
-            || bits === 64 && (characteristics & IMAGE_FILE_RELOCS_STRIPPED) === 0
-            || holdsNoAddress(characteristics, view.getUint32(optional + 16, true), sections,
-                directories),
-        relocsStripped: (characteristics & IMAGE_FILE_RELOCS_STRIPPED) !== 0,
-        library: (characteristics & IMAGE_FILE_DLL) !== 0,
-        largeAddressAware: (characteristics & IMAGE_FILE_LARGE_ADDRESS_AWARE) !== 0,
-        // IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE: linked to be placed anywhere (ASLR), which
-        // Windows does with a program as with a library.
-        dynamicBase: (view.getUint16(optional + 70, true) & 0x40) !== 0,
-        sections,
-        directories,
-    };
+    /** @param {Uint8Array} bytes */
+    take(bytes){
+        if (bytes.length !== this.length)
+        {
+            throw new RangeError('short PE table');
+        }
+        const part = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        if (this.image.directories.length < this.directoryCount)
+        {
+            this.directories(part, 0, bytes.length / 8);
+        }
+        else
+        {
+            for (let at = 0; at < bytes.length; at += 40)
+            {
+                const flags = part.getUint32(at + 36, true);
+                this.image.sections.push({
+                    name: utf8.decode(bytes.subarray(at, at + 8)).replace(/\0+$/, ''),
+                    virtualSize: part.getUint32(at + 8, true),
+                    virtualAddress: part.getUint32(at + 12, true),
+                    rawSize: part.getUint32(at + 16, true),
+                    rawOffset: part.getUint32(at + 20, true),
+                    readable: (flags & SECTION_MEM_READ) !== 0,
+                    writable: (flags & SECTION_MEM_WRITE) !== 0,
+                    executable: (flags & SECTION_MEM_EXECUTE) !== 0,
+                    characteristics: flags,
+                });
+            }
+        }
+        this.advance();
+    }
+
+    finish(){
+        if (this.length)
+        {
+            throw new RangeError('incomplete PE tables');
+        }
+        const { image, characteristics } = this;
+        const reloc = image.directories[DIR_BASERELOC];
+        // x86-64 code can use RIP-relative addressing without any fixups.
+        image.relocatable = (reloc !== undefined && reloc.size > 0)
+            || (image.bits === 64 && !image.relocsStripped)
+            || holdsNoAddress(characteristics, image.entryPointRva, image.sections,
+                image.directories);
+        return image;
+    }
 }
 
 /** The directories that hold virtual addresses rather than RVAs, or code's: import, TLS, load
@@ -356,6 +424,68 @@ function holdsNoAddress(characteristics, entryPointRva, sections, directories){
  */
 
 /**
+ * A directory name can end on the next page, even in the middle of a
+ * multi-byte character. Borrow each fragment only for the decoder call.
+ * The common single-fragment case can use the shared UTF-8 decoder.
+ *
+ * @param {import('../../../system/port.js').Port} guest @param {number} address
+ * @param {number} length @param {boolean} terminated
+ */
+function guestName(guest, address, length, terminated){
+    /** @type {ReturnType<typeof streamDecoder> | undefined} */
+    let decoder;
+    let done = false;
+    let text = '';
+    for (let offset = 0, step = 64; offset < length && !done; step *= 4)
+    {
+        const at = address + offset;
+        const span = Math.min(step, length - offset, PAGE_SIZE - at % PAGE_SIZE);
+        text = guest.foldBytes(at, span, (part, position, bytes)=>{
+            if (done)
+            {
+                return part;
+            }
+            const end = bytes.indexOf(0);
+            done = end >= 0;
+            if (done || offset + position + bytes.length === length)
+            {
+                const last = done ? bytes.subarray(0, end) : bytes;
+                return part + (decoder ? decoder.decode(last) + decoder.end() : utf8.decode(last));
+            }
+            decoder ??= streamDecoder();
+            return part + decoder.decode(bytes);
+        }, text);
+        offset += span;
+    }
+    return done || !terminated ? text : null;
+}
+
+/**
+ * Directory fields in a mapped image. Never truncate a 64-bit load address
+ * to the width of an RVA. The name limit excludes any neighbouring mapping.
+ *
+ * @param {import('../../../system/port.js').Port} guest
+ * @param {PeImage} image @param {number} base
+ */
+export function guestDirectory(guest, image, base){
+    const size = image.sizeOfImage;
+    /** @param {number} rva @param {number} length */
+    const fits = (rva, length)=>rva >= 0 && rva + length <= size;
+    /** @param {number} rva @param {number} [width] */
+    const field = (rva, width = 4)=>{
+        if (!fits(rva, width))
+        {
+            return 0;
+        }
+        return width === 2 ? guest.u16(base + rva) : guest.u32(base + rva);
+    };
+    /** @param {number} rva @param {number} [limit] */
+    const name = (rva, limit = NAME_MOST)=>rva < 0 || rva >= size ? ''
+        : guestName(guest, base + rva, Math.min(size - rva, limit), false) ?? '';
+    return { fits, field, name };
+}
+
+/**
  * Reads the import directory.
  *
  * The lookup table (ILT) describes what is imported; the address table (IAT) is
@@ -368,33 +498,51 @@ function holdsNoAddress(characteristics, entryPointRva, sections, directories){
  * @returns {ImportedDll[]}
  */
 export function readImports(bytes, image){
+    const file = fileBytes(bytes);
+    return parseImports(image, rva=>rvaToFileOffset(image, rva), at=>u32At(file, at),
+        at=>nameAt(file, at));
+}
+
+/**
+ * Read before binding. When OriginalFirstThunk is zero the IAT itself
+ * still contains the original name and ordinal references.
+ * @param {import('../../../system/port.js').Port} guest
+ * @param {PeImage} image @param {number} base
+ */
+export function readGuestImports(guest, image, base){
+    const { field, name } = guestDirectory(guest, image, base);
+    return parseImports(image, rva=>rva, field, name);
+}
+
+/**
+ * @param {PeImage} image @param {(rva: number) => number} offset
+ * @param {(at: number) => number} u32 @param {(at: number) => string} name
+ * @returns {ImportedDll[]}
+ */
+function parseImports(image, offset, u32, name){
     const directory = image.directories[DIR_IMPORT];
     if (!directory || directory.size === 0)
     {
         return [];
     }
 
-    const file = fileBytes(bytes);
-    const view = { getUint32: (/** @type {number} */ at)=>u32At(file, at) };
-    const fileOffset = (/** @type {number} */ rva)=>rvaToFileOffset(image, rva);
-
     // A thunk is a pointer: eight bytes in PE32+, its ordinal flag the top bit.
     const width = image.bits === 64 ? 8 : 4;
     /** @param {number} at @returns {{ zero: boolean, ordinal: boolean, low: number }} */
     const thunkAt = at=>{
-        const low = view.getUint32(at);
-        const high = width === 8 ? view.getUint32(at + 4) : 0;
+        const low = u32(at);
+        const high = width === 8 ? u32(at + 4) : 0;
         return width === 8
             ? { zero: low === 0 && high === 0, ordinal: (high & 0x80000000) !== 0, low }
             : { zero: low === 0, ordinal: (low & 0x80000000) !== 0, low };
     };
     /** @type {ImportedDll[]} */
     const result = [];
-    for (let descriptor = fileOffset(directory.address); ; descriptor += 20)
+    for (let descriptor = offset(directory.address); ; descriptor += 20)
     {
-        const iltRva = view.getUint32(descriptor);
-        const nameRva = view.getUint32(descriptor + 12);
-        const iatRva = view.getUint32(descriptor + 16);
+        const iltRva = u32(descriptor);
+        const nameRva = u32(descriptor + 12);
+        const iatRva = u32(descriptor + 16);
         if (iltRva === 0 && nameRva === 0 && iatRva === 0)
         {
             break;
@@ -405,7 +553,7 @@ export function readImports(bytes, image){
         const thunkRva = iltRva !== 0 ? iltRva : iatRva;
         for (let i = 0; ; i++)
         {
-            const thunk = thunkAt(fileOffset(thunkRva + i * width));
+            const thunk = thunkAt(offset(thunkRva + i * width));
             if (thunk.zero)
             {
                 break;
@@ -419,13 +567,13 @@ export function readImports(bytes, image){
             {
                 // IMAGE_IMPORT_BY_NAME: a hint word followed by a zero-terminated name.
                 entries.push({
-                    name: nameAt(file, fileOffset(thunk.low & 0x7fffffff) + 2),
+                    name: name(offset(thunk.low & 0x7fffffff) + 2),
                     ordinal: null,
                     iatRva: iatRva + i * width,
                 });
             }
         }
-        result.push({ dll: nameAt(file, fileOffset(nameRva)), entries });
+        result.push({ dll: name(offset(nameRva)), entries });
     }
     return result;
 }
@@ -472,48 +620,34 @@ const EXPORT_NAME_MOST = 4096;
  * @returns {{ name: string | null, exports: ExportedName[], refused: string | null }}
  */
 export function parseExportDirectory(read, directory){
-    if (!directory || directory.size === 0)
-    {
-        return { name: null, exports: [], refused: null };
-    }
-    /** @param {string} why */
-    const refuse = why=>({ name: null, exports: [], refused: why });
-    const head = read(directory.address, 40);
-    if (head === null)
-    {
-        return refuse('the directory lies outside the image');
-    }
-    const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
-    const nameRva = view.getUint32(12, true);
-    const ordinalBase = view.getUint32(16, true);
-    const functionCount = view.getUint32(20, true);
-    const nameCount = view.getUint32(24, true);
-    /**
-     * A table of `count` entries `width` bytes wide at `rva`, as a view.
-     * @param {number} rva @param {number} count @param {number} width
-     */
-    const table = (rva, count, width)=>{
-        const bytes = count === 0 ? new Uint8Array(0) : read(rva, count * width);
-        return bytes && new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    };
-    const functions = table(view.getUint32(28, true), functionCount, 4);
-    const names = table(view.getUint32(32, true), nameCount, 4);
-    const ordinals = table(view.getUint32(36, true), nameCount, 2);
-    if (functions === null)
-    {
-        return refuse(`its address table (${functionCount} functions) lies outside the image`);
-    }
-    // A name table that points nowhere leaves every export reachable by its
-    // ordinal, as the loader would find it.
-    const named = names !== null && ordinals !== null;
     /** @param {number} rva @returns {string | null} */
     const cString = rva=>{
         for (let length = 64; length <= EXPORT_NAME_MOST; length *= 4)
         {
-            const bytes = read(rva, length) ?? read(rva, 1);
+            let bytes = read(rva, length);
             if (bytes === null)
             {
-                return null;
+                // Some readers require an exact length. A complete name may
+                // still fit at the end of the image, in a shorter prefix.
+                let lo = 0;
+                let hi = length;
+                while (lo + 1 < hi)
+                {
+                    const mid = (lo + hi) >>> 1;
+                    if (read(rva, mid) === null)
+                    {
+                        hi = mid;
+                    }
+                    else
+                    {
+                        lo = mid;
+                    }
+                }
+                bytes = lo ? read(rva, lo) : null;
+                if (bytes === null)
+                {
+                    return null;
+                }
             }
             const end = bytes.indexOf(0);
             if (end >= 0)
@@ -528,44 +662,156 @@ export function parseExportDirectory(read, directory){
         return null;
     };
 
-    // Names are attached to slots afterwards: the ordinal table is the join, and
-    // a slot no name points at is exported by ordinal alone.
-    /** @type {Map<number, string>} */
-    const namesBySlot = new Map();
-    for (let index = 0; index < (named ? nameCount : 0); index++)
-    {
-        const name = cString(/** @type {DataView} */ (names).getUint32(index * 4, true));
-        // A name that points nowhere names nothing; the rest still do.
-        if (name !== null)
+    // File readers can reuse a single scratch block. Consume each scalar
+    // before the next request, including while joining names to slots.
+    /** @param {number} rva @param {number} width */
+    const field = (rva, width)=>{
+        const part = read(rva, width);
+        if (!part || part.length < width)
         {
-            namesBySlot.set(/** @type {DataView} */ (ordinals).getUint16(index * 2, true), name);
+            return null;
         }
-    }
+        const low = part[0] | part[1] << 8;
+        return width === 2 ? low : (low | part[2] << 16 | part[3] << 24) >>> 0;
+    };
+    /** @param {number} rva @param {number} length */
+    const fits = (rva, length)=>rva + length <= 0x100000000
+        && (length === 0 || field(rva + length - 2, 2) !== null);
+    return exportRecords(directory, fits, field, cString);
+}
 
-    const end = directory.address + directory.size;
+/**
+ * Export tables in the current mapping. A table can span non-adjacent
+ * physical frames and no borrowed window can survive the next read.
+ * @param {import('../../../system/port.js').Port} guest
+ * @param {PeImage} image @param {number} base
+ */
+export function readGuestExports(guest, image, base){
+    const { fits, field } = guestDirectory(guest, image, base);
+    /** @param {number} rva @param {number} width */
+    const availableField = (rva, width)=>{
+        try
+        {
+            return fits(rva, width) ? field(rva, width) : null;
+        }
+        catch (e){
+            return unavailable(e);
+        }
+    };
+    /** @param {number} rva */
+    const cString = rva=>{
+        if (!fits(rva, 1))
+        {
+            return null;
+        }
+        try
+        {
+            return guestName(guest, base + rva, Math.min(EXPORT_NAME_MOST,
+                image.sizeOfImage - rva), true);
+        }
+        catch (e){
+            return unavailable(e);
+        }
+    };
+    return exportRecords(image.directories[DIR_EXPORT], fits, availableField, cString);
+}
+
+/** @param {unknown} e */
+function unavailable(e){
+    if (e instanceof RangeError || /** @type {{ code?: string }} */ (e)?.code === 'GUEST_ACCESS')
+    {
+        return null;
+    }
+    throw e;
+}
+
+/**
+ * Validate spans before following any count, and keep each table in its
+ * original storage. A missing name leaves the address usable by ordinal.
+ * @param {{ address: number, size: number } | undefined} directory
+ * @param {(rva: number, length: number) => boolean} fits
+ * @param {(rva: number, width: number) => number | null} field
+ * @param {(rva: number) => string | null} cString
+ * @returns {{ name: string | null, exports: ExportedName[], refused: string | null }}
+ */
+function exportRecords(directory, fits, field, cString){
+    if (!directory || directory.size === 0)
+    {
+        return { name: null, exports: [], refused: null };
+    }
+    /** @param {string} why */
+    const refuse = why=>({ name: null, exports: [], refused: why });
+    const head = directory.address;
+    const outside = 'the directory lies outside the image';
+    if (!fits(head, 40))
+    {
+        return refuse(outside);
+    }
+    const nameRva = field(head + 12, 4);
+    const ordinalBase = field(head + 16, 4);
+    const functionCount = field(head + 20, 4);
+    const nameCount = field(head + 24, 4);
+    const functions = field(head + 28, 4);
+    const names = field(head + 32, 4);
+    const ordinals = field(head + 36, 4);
+    if (nameRva === null || ordinalBase === null || functionCount === null || nameCount === null
+        || functions === null || names === null || ordinals === null)
+    {
+        return refuse(outside);
+    }
+    const badFunctions = `its address table (${functionCount} functions) lies outside the image`;
+    if (functionCount && !fits(functions, functionCount * 4))
+    {
+        return refuse(badFunctions);
+    }
+    const end = head + directory.size;
     /** @type {ExportedName[]} */
     const exports = [];
+    let used = 0;
     for (let slot = 0; slot < functionCount; slot++)
     {
-        const rva = functions.getUint32(slot * 4, true);
-        if (rva === 0)
+        const rva = field(functions + slot * 4, 4);
+        if (rva === null)
         {
-            continue; // A hole in the ordinal space, not an export.
+            return refuse(badFunctions);
         }
-        const forwards = rva >= directory.address && rva < end ? cString(rva) : null;
-        exports.push({
-            name: namesBySlot.get(slot) ?? null,
-            ordinal: ordinalBase + slot,
-            rva,
-            forwards,
-        });
+        if (rva !== 0)
+        {
+            const forwards = rva >= head && rva < end ? cString(rva) : null;
+            exports[slot] = { name: null, ordinal: ordinalBase + slot, rva, forwards };
+            used++;
+        }
     }
-
-    return {
-        name: nameRva === 0 ? null : cString(nameRva),
-        exports,
-        refused: null,
-    };
+    // Join names directly to the result slots, before removing ordinal holes.
+    if (used && nameCount && fits(names, nameCount * 4) && fits(ordinals, nameCount * 2))
+    {
+        for (let index = 0; index < nameCount; index++)
+        {
+            const slot = field(ordinals + index * 2, 2);
+            const entry = slot === null ? null : exports[slot];
+            if (entry)
+            {
+                const at = field(names + index * 4, 4);
+                if (at !== null)
+                {
+                    entry.name = cString(at) ?? entry.name;
+                }
+            }
+        }
+    }
+    if (used < exports.length)
+    {
+        let next = 0;
+        for (const entry of exports)
+        {
+            if (entry)
+            {
+                exports[next++] = entry;
+            }
+        }
+        exports.length = next;
+    }
+    return { name: nameRva === 0 ? null : cString(nameRva), exports, refused: null };
 }
 
 /**
@@ -743,9 +989,17 @@ export function readMapped(bytes, image, rva, length){
     const at = rvaToFileOffset(image, rva);
     const end = Math.min(file.length,
         section ? section.rawOffset + section.rawSize : file.length);
-    if (at < end)
+    if (length && at < end)
     {
-        out.set(file.at(at, Math.min(end, at + length) - at));
+        const count = Math.min(end - at, length);
+        if (file.readInto)
+        {
+            file.readInto(at, count === length ? out : out.subarray(0, count));
+        }
+        else
+        {
+            out.set(file.at(at, count));
+        }
     }
     return out;
 }

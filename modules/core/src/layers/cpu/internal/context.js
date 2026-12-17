@@ -25,6 +25,9 @@
  * with no fault at all, and the block carries them with the rest.
  */
 
+import { RoomRefused } from '@bottlify/cellar';
+import { ByteRange, processBytes } from '../../../system/byte-range.js';
+
 /**
  * A thread's context: the whole state block, plus the fields the cpu module
  * mutates on a saved context before restoring it.
@@ -45,6 +48,107 @@
  * pointer or the accumulator keeps every quadword the thread holds; RIP is
  * written whole, as an image in a space runs past 4 GiB.
  */
+
+/** @typedef {{ bytes: Uint8Array, release: () => void }} CacheBlock */
+const owner = Symbol('saved registers');
+/** @typedef {BlockContext & { [owner]?: CacheBlock | ByteRange }} Saved */
+const empty = new Uint8Array(0);
+
+/** Keep the scalar values for diagnostics after an exited thread loses its register block.
+ * @param {Saved} context */
+export function releaseContext(context){
+    const held = context[owner];
+    if (held)
+    {
+        context[owner] = undefined;
+        context.block = empty;
+        if (held instanceof ByteRange)
+        {
+            held.dispose();
+        }
+        else
+        {
+            held.release();
+        }
+    }
+}
+
+/**
+ * Reserve before the scheduler takes a stack or an ID. The CPU's own scope
+ * covers records still on remote executors at shutdown. Standalone CPUs
+ * without a run use their cache's lease and must respect a refusal too.
+ * @param {import('../../../system/byte-range.js').ByteRun | undefined} run
+ * @param {{ hold: (key: string, size: number) => CacheBlock | null }} [space]
+ */
+export function contextStore(run, space){
+    const memory = run && processBytes(run);
+    let serial = 0;
+    /** @type {Saved | null} */
+    let pending = null;
+
+    /** @param {any} host @returns {Saved} */
+    const prepare = host=>{
+        if (pending)
+        {
+            return pending;
+        }
+        const length = host.block().length;
+        /** @type {CacheBlock | ByteRange} */
+        let held;
+        if (memory)
+        {
+            held = new ByteRange(memory);
+            held.reserveInRun(length);
+        }
+        else
+        {
+            const slot = space?.hold(String(++serial), length);
+            if (!slot)
+            {
+                throw new RoomRefused('cpu: no room for saved registers', 'none');
+            }
+            held = slot;
+        }
+        pending = { block: held.bytes, reg32: new Array(8).fill(0), eip: 0, previousIp: 0,
+            inHlt: 0, fsBase: 0, gsBase: 0, layout: host.blockLayout(), [owner]: held };
+        return pending;
+    };
+    const cancel = ()=>{
+        if (pending)
+        {
+            releaseContext(pending);
+            pending = null;
+        }
+    };
+    return {
+        prepare, cancel,
+        /** @param {any} host @param {Saved} [into] */
+        capture(host, into){
+            if (into)
+            {
+                if (into.block.length === 0)
+                {
+                    throw new Error('cpu: saved register block already returned');
+                }
+                return host.captureContext(into);
+            }
+            const record = prepare(host);
+            pending = null;
+            try
+            {
+                return host.captureContext(record);
+            }
+            catch (e){
+                releaseContext(record);
+                throw e;
+            }
+        },
+        close(){
+            cancel();
+            memory?.scope.close();
+        },
+    };
+}
 
 /**
  * Views over a host's state block, made once for each block: a typed array or

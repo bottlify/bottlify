@@ -30,7 +30,7 @@
  */
 
 import { createComPublisher, IID_IUNKNOWN } from '../../bridge/com-seam.js';
-import { formatGuid, GUID_SIZE } from '../../../system/guid.js';
+import { readGuid, GUID_NULL } from '../../../system/guid.js';
 import { createSoundBuffer, normaliseFormat, DSBSTATUS_PLAYING } from './buffers.js';
 import {
     createSpatial, IDIRECTSOUND3DLISTENER_SLOTS, IDIRECTSOUND3DBUFFER_SLOTS,
@@ -153,6 +153,29 @@ const EXTENSIBLE = struct([['Format', WAVE_FORMAT], ['wValidBitsPerSample', 'u16
 const EXTENSIBLE_EXTRA = EXTENSIBLE.SIZE - WAVEFORMATEX.SIZE;
 
 /**
+ * Writes the fixed header directly through the guest port, including cbSize
+ * even if the caller supplied only the first sixteen bytes of a PCM header.
+ * @param {import('../../../system/port.js').Port} guest @param {number} at
+ * @param {import('./buffers.js').SoundFormat} format
+ * @param {number} [tag] @param {number} [extra] @param {number} [average]
+ */
+export function writeWaveFormat(guest, at, format, tag = WAVE_FORMAT_PCM, extra = 0,
+    average = format.averageBytes ?? format.sampleRate * format.blockAlign)
+{
+    guest.set16(at + WAVEFORMATEX.wFormatTag, tag);
+    guest.set16(at + WAVEFORMATEX.nChannels, format.channels);
+    guest.set32(at + WAVEFORMATEX.nSamplesPerSec, format.sampleRate);
+    guest.set32(at + WAVEFORMATEX.nAvgBytesPerSec, average);
+    guest.set16(at + WAVEFORMATEX.nBlockAlign, format.blockAlign);
+    guest.set16(at + WAVEFORMATEX.wBitsPerSample, format.bitsPerSample);
+    guest.set16(at + WAVEFORMATEX.cbSize, extra);
+}
+
+/** @param {import('./buffers.js').SoundFormat} format */
+const extraBytes = format=>Math.min(format.cbSize ?? 0, EXTENSIBLE_EXTRA);
+
+
+/**
  * DSBUFFERDESC, dsound.h's.
  *
  * DirectX 7 appended a 3D algorithm GUID, so the structure is either the
@@ -259,19 +282,20 @@ const DSOUND_ORDINALS = Object.freeze({
  * and GetDeviceID answers. Every GUID opens the same output here, so its value
  * only has to be stable and not null.
  */
-const DEVICE_GUID = Object.freeze([.../** @type {Uint8Array} */ (parseGuid(SOUND_DEVICE_GUID))]);
+const DEVICE_GUID = /** @type {Uint8Array} */ (parseGuid(SOUND_DEVICE_GUID));
+const AUDIO_TYPE = /** @type {Uint8Array} */ (parseGuid(MEDIATYPE_Audio));
+const FLOAT_SUBTYPE = /** @type {Uint8Array} */ (parseGuid(MEDIASUBTYPE_IEEE_FLOAT));
+const PCM_SUBTYPE = /** @type {Uint8Array} */ (parseGuid(MEDIASUBTYPE_PCM));
+const WAVE_TYPE = /** @type {Uint8Array} */ (parseGuid(FORMAT_WaveFormatEx));
 
 /**
  * dsound.h's DSDEVID_Default* aliases, {DEF0000n-9C6D-47ED-AAF1-4DDA8F2B5C03},
- * as the sixteen bytes a GUID is in memory: n = 0 and 2 are DefaultPlayback
- * and DefaultVoicePlayback, 1 and 3 DefaultCapture and DefaultVoiceCapture.
+ * where n = 0 and 2 are DefaultPlayback and DefaultVoicePlayback,
+ * 1 and 3 DefaultCapture and DefaultVoiceCapture.
  *
  * @param {number} which
  */
-const defaultDeviceId = which=>Object.freeze([
-    which, 0x00, 0xf0, 0xde, 0x6d, 0x9c, 0xed, 0x47,
-    0xaa, 0xf1, 0x4d, 0xda, 0x8f, 0x2b, 0x5c, 0x03,
-]);
+const defaultDeviceId = which=>`{DEF0000${which}-9C6D-47ED-AAF1-4DDA8F2B5C03}`;
 const DEFAULT_PLAYBACK_IDS = Object.freeze([0, 2].map(defaultDeviceId));
 const DEFAULT_CAPTURE_IDS = Object.freeze([1, 3].map(defaultDeviceId));
 
@@ -537,6 +561,7 @@ export function createPublisher({ publishInterface }){
  * @param {Object} deps
  * @param {import('../../../system/port.js').Port} deps.guest  Guest memory
  *     at the process's pointer width (the memory layer's port).
+ * @param {(at: number) => void} [deps.free] Release guest samples or an effects workspace.
  * @param {(bytes: number) => number} deps.allocate  Guest memory for a buffer's samples.
  * @param {() => number} deps.now   The guest's clock, in milliseconds.
  * @param {(object: any, interfaceId: string) => number} deps.publishInterface
@@ -572,7 +597,8 @@ export function createPublisher({ publishInterface }){
  *        seam tested alone has one.
  */
 export function createDirectSound({
-    guest, allocate, now, publishInterface, signal, callGuest, callerThread, divergence, mtaUsage,
+    guest, allocate, free, now, publishInterface, signal, callGuest, callerThread, divergence,
+    mtaUsage,
     pointerSize = 4, createInstance, played, soundDevice = ()=>true,
 })
 {
@@ -584,7 +610,7 @@ export function createDirectSound({
     const publisher = createPublisher({ publishInterface });
     const long = pointerSize === 8;
     /** The GUID at an address, in its canonical form. @param {number} address */
-    const guidAt = address=>formatGuid(guest.view(address, GUID_SIZE));
+    const guidAt = address=>readGuid(guest, address);
     const descriptorLayout = long ? DSBUFFERDESC_64 : DSBUFFERDESC;
     const descriptorLayout1 = long ? DSBUFFERDESC1_64 : DSBUFFERDESC1;
     const notifyLayout = long ? DSBPOSITIONNOTIFY_64 : DSBPOSITIONNOTIFY;
@@ -692,9 +718,9 @@ export function createDirectSound({
         // dsound.c test_primary_secondary); zero valid bits means all of them.
         if (guest.u16(address + WAVEFORMATEX.wFormatTag) === WAVE_FORMAT_EXTENSIBLE)
         {
-            const subFormat = guest.view((address >>> 0) + EXTENSIBLE.SubFormat, 16);
+            const subFormat = guidAt((address >>> 0) + EXTENSIBLE.SubFormat);
             if (guest.u16(address + WAVEFORMATEX.cbSize) < EXTENSIBLE_EXTRA
-                || subFormat.every((/** @type {number} */ byte)=>byte === 0)
+                || subFormat === GUID_NULL
                 || guest.u16(address + EXTENSIBLE.wValidBitsPerSample)
                     > guest.u16(address + WAVEFORMATEX.wBitsPerSample))
             {
@@ -724,41 +750,26 @@ export function createDirectSound({
         const float = bitsPerSample === 32 && (tag === WAVE_FORMAT_IEEE_FLOAT
             || (tag === WAVE_FORMAT_EXTENSIBLE
                 && guest.u32(address + EXTENSIBLE.SubFormat) === WAVE_FORMAT_IEEE_FLOAT));
-        return normaliseFormat({ channels, sampleRate, bitsPerSample, averageBytes,
+        const result = normaliseFormat({ channels, sampleRate, bitsPerSample, averageBytes,
             ...float ? { float } : {} });
+        if (tag !== WAVE_FORMAT_PCM)
+        {
+            result.tag = tag;
+            result.cbSize = guest.u16(address + WAVEFORMATEX.cbSize);
+        }
+        return result;
     };
 
-    /**
-     * The format structure as the program wrote it, which GetFormat hands
-     * back whole -- its tag and its extension included.
-     *
-     * @param {number} address
-     */
-    const formatBytes = address=>{
-        const extra = guest.u16(address + WAVEFORMATEX.cbSize);
-        const tag = guest.u16(address + WAVEFORMATEX.wFormatTag);
-        const length = tag === WAVE_FORMAT_PCM ? WAVEFORMATEX.SIZE - 2
-            : WAVEFORMATEX.SIZE + Math.min(extra, EXTENSIBLE_EXTRA);
-        const bytes = new Uint8Array(WAVEFORMATEX.SIZE + EXTENSIBLE_EXTRA);
-        bytes.set(guest.view(address >>> 0, length));
-        return bytes.subarray(0, Math.max(length, WAVEFORMATEX.SIZE));
-    };
-    /** @type {WeakMap<object, Uint8Array>} */
-    const programFormats = new WeakMap();
-
-    /** @param {number} address @param {import('./buffers.js').SoundFormat} format */
-    const writeFormat = (address, format)=>{
-        const bytes = new Uint8Array(WAVEFORMATEX.SIZE);
-        const view = new DataView(bytes.buffer);
-        view.setUint16(WAVEFORMATEX.wFormatTag, 1, true); // WAVE_FORMAT_PCM
-        view.setUint16(WAVEFORMATEX.nChannels, format.channels, true);
-        view.setUint32(WAVEFORMATEX.nSamplesPerSec, format.sampleRate, true);
-        view.setUint32(WAVEFORMATEX.nAvgBytesPerSec,
-            format.averageBytes ?? format.sampleRate * format.blockAlign, true);
-        view.setUint16(WAVEFORMATEX.nBlockAlign, format.blockAlign, true);
-        view.setUint16(WAVEFORMATEX.wBitsPerSample, format.bitsPerSample, true);
-        view.setUint16(WAVEFORMATEX.cbSize, 0, true);
-        guest.setBytes(address >>> 0, bytes);
+    // GetFormat must preserve extension bytes after the caller reuses its
+    // structure. They follow the samples in the same guest allocation and are
+    // shared by duplicates. A primary can change format throughout its life.
+    /** @param {any} buffer @param {number} from @param {import('./buffers.js').SoundFormat} format */
+    const keepExtra = (buffer, from, format)=>{
+        const extra = extraBytes(format);
+        if (extra)
+        {
+            guest.copy(buffer.address + buffer.bytes, from + WAVEFORMATEX.SIZE, extra);
+        }
     };
 
     // Described once: the bridge shares one table of stubs per method list, and
@@ -823,7 +834,7 @@ export function createDirectSound({
         QuerySupport(_buffer, [, , support]){
             if ((support >>> 0) !== 0)
             {
-                guest.setBytes(support >>> 0, new Uint8Array(4));
+                guest.fill(support >>> 0, 0, 4);
             }
             return E_PROP_ID_UNSUPPORTED;
         },
@@ -897,7 +908,8 @@ export function createDirectSound({
      * Guest memory a buffer's effects are driven with, made once: a class
      * and interface id and an out pointer, a DMO_MEDIA_TYPE and its
      * WAVEFORMATEX, then room for the whole buffer, which an effect runs
-     * over in place.
+     * over in place, followed by the last fully processed spans. Processing
+     * calls back into guest code, so these two ranges cannot alias.
      *
      * @type {WeakMap<any, number>}
      */
@@ -911,15 +923,47 @@ export function createDirectSound({
     /** Effects that could not run over a span, said once each. @type {Set<string>} */
     const effectSaid = new Set();
 
+    /** @type {WeakMap<object, number>} */
+    const activeEffects = new WeakMap();
+
     /** @param {any} buffer */
-    const scratchFor = buffer=>{
-        let at = scratchOf.get(buffer);
-        if (at === undefined)
+    const dropScratch = buffer=>{
+        const at = scratchOf.get(buffer);
+        if (at && free)
         {
-            at = allocate(SCRATCH_DATA + buffer.bytes);
-            scratchOf.set(buffer, at);
+            scratchOf.delete(buffer);
+            free(at);
         }
-        return at;
+    };
+
+    /**
+     * A guest callback can release the last interface or clear the chain.
+     * Hold both ranges until the last outstanding call has returned.
+     * @template T
+     * @param {any} buffer @param {() => Promise<T>} work
+     */
+    const withEffects = async(buffer, work)=>{
+        activeEffects.set(buffer, (activeEffects.get(buffer) ?? 0) + 1);
+        try
+        {
+            return await work();
+        }
+        finally
+        {
+            const left = (activeEffects.get(buffer) ?? 1) - 1;
+            if (left)
+            {
+                activeEffects.set(buffer, left);
+            }
+            else
+            {
+                activeEffects.delete(buffer);
+                if (!effectsOf.has(buffer))
+                {
+                    dropScratch(buffer);
+                }
+            }
+        }
     };
 
     /**
@@ -931,25 +975,18 @@ export function createDirectSound({
      */
     const writeMediaType = (buffer, at, sampleSize)=>{
         const format = buffer.format;
-        const wave = new DataView(new ArrayBuffer(18));
-        wave.setUint16(0, format.float ? WAVE_FORMAT_IEEE_FLOAT : WAVE_FORMAT_PCM, true);
-        wave.setUint16(2, format.channels, true);
-        wave.setUint32(4, format.sampleRate, true);
-        wave.setUint32(8, format.sampleRate * format.blockAlign, true);
-        wave.setUint16(12, format.blockAlign, true);
-        wave.setUint16(14, format.bitsPerSample, true);
-        guest.setBytes(at + SCRATCH_FORMAT, new Uint8Array(wave.buffer));
-        const type = new Uint8Array(long ? 88 : 72);
-        type.set(/** @type {Uint8Array} */ (parseGuid(MEDIATYPE_Audio)), 0);
-        type.set(/** @type {Uint8Array} */ (parseGuid(format.float
-            ? MEDIASUBTYPE_IEEE_FLOAT : MEDIASUBTYPE_PCM)), 16);
-        const view = new DataView(type.buffer);
-        view.setUint32(32, 1, true);
-        view.setUint32(40, sampleSize, true);
-        type.set(/** @type {Uint8Array} */ (parseGuid(FORMAT_WaveFormatEx)), 44);
-        view.setUint32(long ? 72 : 64, 18, true);
-        view.setUint32(long ? 80 : 68, at + SCRATCH_FORMAT, true);
-        guest.setBytes(at + SCRATCH_TYPE, type);
+        const wave = at + SCRATCH_FORMAT;
+        writeWaveFormat(guest, wave, format, format.float ? WAVE_FORMAT_IEEE_FLOAT
+            : WAVE_FORMAT_PCM, 0, format.sampleRate * format.blockAlign);
+        const type = at + SCRATCH_TYPE;
+        guest.fill(type, 0, long ? 88 : 72);
+        guest.setBytes(type, AUDIO_TYPE);
+        guest.setBytes(type + 16, format.float ? FLOAT_SUBTYPE : PCM_SUBTYPE);
+        guest.set32(type + 32, 1);
+        guest.set32(type + 40, sampleSize);
+        guest.setBytes(type + 44, WAVE_TYPE);
+        guest.set32(type + (long ? 72 : 64), WAVEFORMATEX.SIZE);
+        guest.setPtr(type + (long ? 80 : 68), wave);
     };
 
     /**
@@ -984,7 +1021,17 @@ export function createDirectSound({
         {
             return DS_OK;
         }
-        const at = scratchFor(buffer);
+        let at = scratchOf.get(buffer);
+        if (!at)
+        {
+            at = allocate(SCRATCH_DATA + 2 * buffer.bytes);
+            if (!at)
+            {
+                return DSERR_OUTOFMEMORY;
+            }
+            scratchOf.set(buffer, at);
+        }
+        guest.fill(at + SCRATCH_DATA + buffer.bytes, 0, buffer.bytes);
         const descriptionSize = long ? 40 : 32;
         /** @type {{ clsid: string, object: number, inPlace: number }[]} */
         const made = [];
@@ -1021,7 +1068,7 @@ export function createDirectSound({
             }
             guest.setBytes(at + SCRATCH_IID,
                 /** @type {Uint8Array} */ (parseGuid(IID_IMediaObjectInPlace)));
-            guest.setBytes(at + SCRATCH_OUT, new Uint8Array(8));
+            guest.fill(at + SCRATCH_OUT, 0, 8);
             const asked = await callMethod(object, SLOT_QUERY_INTERFACE,
                 [at + SCRATCH_IID, at + SCRATCH_OUT], thread);
             const inPlace = asked >= 0 ? guest.ptr(at + SCRATCH_OUT) : 0;
@@ -1066,8 +1113,14 @@ export function createDirectSound({
      * @param {unknown} thread
      */
     const runEffects = async(buffer, spans, thread)=>{
-        const chain = effectsOf.get(buffer) ?? [];
-        const data = scratchFor(buffer) + SCRATCH_DATA;
+        const chain = effectsOf.get(buffer);
+        const area = scratchOf.get(buffer);
+        if (!chain || !area)
+        {
+            return;
+        }
+        const data = area + SCRATCH_DATA;
+        const committed = data + buffer.bytes;
         for (const { from, length } of spans)
         {
             if (length <= 0)
@@ -1090,7 +1143,12 @@ export function createDirectSound({
                         + ` a span (0x${(answer >>> 0).toString(16)}); it is heard as written`);
                 }
             }
-            buffer.setEffected?.(from, guest.view(data, length));
+            if (effectsOf.get(buffer) !== chain)
+            {
+                return;
+            }
+            guest.copy(committed + from, data, length);
+            buffer.setEffected(committed, from, length);
         }
     };
 
@@ -1160,7 +1218,8 @@ export function createDirectSound({
             // Each effect is told the stream starts again, and runs over what
             // the buffer holds before it is heard.
             return (effectsOf.get(buffer)?.length ?? 0) > 0
-                ? andThen(startEffects(buffer, callerThread?.()), start) : start();
+                ? andThen(withEffects(buffer, ()=>startEffects(buffer, callerThread?.())), start)
+                : start();
         },
 
         /** HRESULT Stop(void) */
@@ -1233,7 +1292,8 @@ export function createDirectSound({
                 .filter(([at, length])=>at !== 0 && length > 0)
                 .map(([at, length])=>({ from: at - buffer.address,
                     length: Math.min(length, buffer.bytes - (at - buffer.address)) }));
-            return andThen(runEffects(buffer, spans, callerThread?.()), ()=>DS_OK);
+            return andThen(withEffects(buffer, ()=>runEffects(buffer, spans, callerThread?.())),
+                ()=>DS_OK);
         },
 
         /** HRESULT GetCaps(LPDSBCAPS caps) */
@@ -1280,28 +1340,26 @@ export function createDirectSound({
                     && guest.u16(format + WAVEFORMATEX.wFormatTag) === WAVE_FORMAT_PCM
                     ? DSERR_ALLOCATED : DSERR_INVALIDPARAM;
             }
+            keepExtra(buffer, format, wanted);
             buffer.setFormat(wanted);
-            programFormats.set(buffer, formatBytes(format));
             return DS_OK;
         },
 
         /** HRESULT GetFormat(LPWAVEFORMATEX, DWORD size, LPDWORD written) */
         GetFormat(buffer, [format, size, written]){
-            const given = programFormats.get(buffer);
-            const length = given ? given.length : WAVEFORMATEX.SIZE;
+            const given = buffer.format;
+            const extra = extraBytes(given);
+            const length = WAVEFORMATEX.SIZE + extra;
             if ((format >>> 0) !== 0)
             {
                 if ((size >>> 0) < length)
                 {
                     return DSERR_INVALIDPARAM;
                 }
-                if (given)
+                writeWaveFormat(guest, format, given, given.tag, given.cbSize);
+                if (extra)
                 {
-                    guest.setBytes(format >>> 0, given);
-                }
-                else
-                {
-                    writeFormat(format, buffer.format);
+                    guest.copy(format + WAVEFORMATEX.SIZE, buffer.address + buffer.bytes, extra);
                 }
             }
             // Optional, and a caller that wants only the structure passes null
@@ -1414,7 +1472,8 @@ export function createDirectSound({
             {
                 return (count >>> 0) === 0 ? DS_OK : DSERR_UNSUPPORTED;
             }
-            return setEffects(buffer, count >>> 0, effects >>> 0, results >>> 0);
+            return withEffects(buffer, ()=>setEffects(buffer, count >>> 0, effects >>> 0,
+                results >>> 0));
         },
 
         /**
@@ -1539,7 +1598,8 @@ export function createDirectSound({
             const bytes = primary
                 ? PRIMARY_BYTES
                 : Math.ceil(wanted / resolved.blockAlign) * resolved.blockAlign;
-            const address = allocate(bytes);
+            const tail = primary ? EXTENSIBLE_EXTRA : extraBytes(resolved);
+            const address = allocate(bytes + tail);
             if (address === 0)
             {
                 answerPtr(out, 0);
@@ -1570,7 +1630,7 @@ export function createDirectSound({
             }
             if (format)
             {
-                programFormats.set(buffer, formatBytes(formatAt));
+                keepExtra(buffer, formatAt, format);
             }
             if (primary)
             {
@@ -1583,7 +1643,7 @@ export function createDirectSound({
         /** HRESULT DuplicateSoundBuffer(LPDIRECTSOUNDBUFFER, LPDIRECTSOUNDBUFFER*) */
         DuplicateSoundBuffer(root, [original, out]){
             const source = publisher.objectAt(original);
-            if (!source || (out >>> 0) === 0)
+            if (!source?.reachable?.() || (out >>> 0) === 0)
             {
                 return DSERR_INVALIDPARAM;
             }
@@ -1604,6 +1664,11 @@ export function createDirectSound({
                 capabilities: source.capabilities,
                 touched: ()=>awake.add(copy),
             });
+            // Each duplicate owns one share, including duplicates of duplicates.
+            // A buffer that is never duplicated needs no count.
+            const samples = source.sharedSamples ??= { owners: 1 };
+            samples.owners++;
+            copy.sharedSamples = samples;
             buffers.push(copy);
             awake.add(copy);
             answerPtr(out, publishBuffer(copy));
@@ -1863,13 +1928,12 @@ export function createDirectSound({
         {
             return true;
         }
-        const asked = guest.view(guid >>> 0, 16);
-        const names = (/** @type {readonly number[]} */ id)=>id.every((byte, at)=>asked[at] === byte);
+        const asked = guidAt(guid >>> 0);
         // GUID_NULL is the default device as much as no GUID is: it is what
         // a sound library copies for the "Primary Sound Driver" entry an
         // enumeration hands over with no GUID.
-        return asked.every((/** @type {number} */ byte)=>byte === 0)
-            || names(DEVICE_GUID) || DEFAULT_PLAYBACK_IDS.some(names);
+        return asked === GUID_NULL || asked === SOUND_DEVICE_GUID
+            || DEFAULT_PLAYBACK_IDS.includes(asked);
     };
 
     /**
@@ -2003,43 +2067,50 @@ export function createDirectSound({
      * time and never allocated twice, so a program that asks every frame does
      * not grow the heap.
      *
-     * @param {string} key @param {Uint8Array} bytes
+     * @param {string} key @param {number} size
      */
-    const place = (key, bytes)=>{
+    const reserve = (key, size)=>{
         let address = placedAt.get(key);
         if (address === undefined)
         {
-            address = allocate(bytes.length);
+            address = allocate(size);
             placedAt.set(key, address);
         }
-        guest.setBytes(address, bytes);
         return address;
     };
 
     /**
-     * A string as guest code reads it, terminated, in the width the caller of
-     * an A or W entry point expects.
-     *
-     * @param {string} text @param {boolean} wide
+     * Device names are ASCII literals, including when written as WCHARs.
+     * @param {number} at @param {string} text @param {boolean} wide
      */
-    const encodeText = (text, wide)=>{
-        const units = wide ? 2 : 1;
-        const bytes = new Uint8Array((text.length + 1) * units);
-        for (let index = 0; index < text.length; index++)
+    const writeName = (at, text, wide)=>{
+        const put = wide ? guest.set16 : guest.set8;
+        const unit = wide ? 2 : 1;
+        for (let i = 0; i < text.length; i++)
         {
-            const code = text.charCodeAt(index);
-            bytes[index * units] = code & 0xff;
-            if (wide)
-            {
-                bytes[index * units + 1] = code >>> 8 & 0xff;
-            }
+            put(at + i * unit, text.charCodeAt(i));
         }
-        return bytes;
+        put(at + text.length * unit, 0);
+        return at;
     };
 
     /** @param {string} text @param {boolean} wide @returns {number} its address */
-    const stringForGuest = (text, wide)=>
-        place(`${wide ? 'W' : 'A'}:${text}`, encodeText(text, wide));
+    const stringForGuest = (text, wide)=>writeName(
+        reserve(`${wide ? 'W' : 'A'}:${text}`, (text.length + 1) * (wide ? 2 : 1)), text, wide);
+
+    /** @param {number} at @param {boolean} wide */
+    const namesAdapter = (at, wide)=>{
+        const read = wide ? guest.u16 : guest.u8;
+        const unit = wide ? 2 : 1;
+        for (let i = 0; i < SOUND_ADAPTER_NAME.length; i++)
+        {
+            if (read(at + i * unit) !== SOUND_ADAPTER_NAME.charCodeAt(i))
+            {
+                return false;
+            }
+        }
+        return read(at + SOUND_ADAPTER_NAME.length * unit) === 0;
+    };
 
     /** How many times a program has asked what sound devices there are. */
     let enumerations = 0;
@@ -2097,7 +2168,8 @@ export function createDirectSound({
         const blank = stringForGuest('', wide);
         // A GUID is sixteen bytes and a program keeps it to open that device by
         // name later.
-        const guid = place('device guid', Uint8Array.from(DEVICE_GUID));
+        const guid = reserve('device guid', DEVICE_GUID.length);
+        guest.setBytes(guid, DEVICE_GUID);
         return callEach(callback, [
             [0, stringForGuest('Primary Sound Driver', wide), blank, context >>> 0],
             [guid, stringForGuest(SOUND_ADAPTER_NAME, wide), blank, context >>> 0],
@@ -2113,32 +2185,27 @@ export function createDirectSound({
      * in the given form: what DirectSoundEnumerate says of it - its GUID, its
      * name, no module - and the interface name winmm gives the same device.
      *
-     * @param {'A' | 'W' | '1'} form
+     * @param {'A' | 'W' | '1'} form @param {number} [target]
      */
-    const deviceDescription = form=>{
+    const deviceDescription = (form, target)=>{
+        const layout = form === '1' ? DESCRIPTION_1 : long ? DESCRIPTION_64 : DESCRIPTION;
+        const at = target ?? reserve(`description ${form}`, layout.SIZE);
+        guest.fill(at, 0, layout.SIZE);
+        guest.set32(at + layout.Type, DEVICE_TYPE_WDM);
+        guest.set32(at + layout.DataFlow, DATAFLOW_RENDER);
+        guest.setBytes(at + layout.DeviceId, DEVICE_GUID);
         if (form === '1')
         {
-            const bytes = new Uint8Array(DESCRIPTION_1.SIZE);
-            const view = new DataView(bytes.buffer);
-            bytes.set(DEVICE_GUID, DESCRIPTION_1.DeviceId);
-            bytes.set(encodeText(SOUND_ADAPTER_NAME, false), DESCRIPTION_1.DescriptionA);
-            bytes.set(encodeText(SOUND_ADAPTER_NAME, true), DESCRIPTION_1.DescriptionW);
-            view.setUint32(DESCRIPTION_1.Type, DEVICE_TYPE_WDM, true);
-            view.setUint32(DESCRIPTION_1.DataFlow, DATAFLOW_RENDER, true);
-            return bytes;
+            writeName(at + DESCRIPTION_1.DescriptionA, SOUND_ADAPTER_NAME, false);
+            writeName(at + DESCRIPTION_1.DescriptionW, SOUND_ADAPTER_NAME, true);
+            return at;
         }
-        const layout = long ? DESCRIPTION_64 : DESCRIPTION;
+        const pointers = long ? DESCRIPTION_64 : DESCRIPTION;
         const wide = form === 'W';
-        const bytes = new Uint8Array(layout.SIZE);
-        const view = new DataView(bytes.buffer);
-        view.setUint32(layout.Type, DEVICE_TYPE_WDM, true);
-        view.setUint32(layout.DataFlow, DATAFLOW_RENDER, true);
-        bytes.set(DEVICE_GUID, layout.DeviceId);
-        // Below 4 GiB in either width, so a 64-bit pointer's high half stays zero.
-        view.setUint32(layout.Description, stringForGuest(SOUND_ADAPTER_NAME, wide), true);
-        view.setUint32(layout.Module, stringForGuest('', wide), true);
-        view.setUint32(layout.Interface, stringForGuest(SOUND_DEVICE_INTERFACE, wide), true);
-        return bytes;
+        guest.setPtr(at + pointers.Description, stringForGuest(SOUND_ADAPTER_NAME, wide));
+        guest.setPtr(at + pointers.Module, stringForGuest('', wide));
+        guest.setPtr(at + pointers.Interface, stringForGuest(SOUND_DEVICE_INTERFACE, wide));
+        return at;
     };
 
     /**
@@ -2173,14 +2240,12 @@ export function createDirectSound({
             }
             // The wave device's name, as waveOutGetDevCaps gives it: there is
             // one, and it is the render device; a capture name finds nothing.
-            const wanted = encodeText(SOUND_ADAPTER_NAME, form === 'W');
-            const asked = guest.view(guest.ptr(at + layout.DeviceName), wanted.length);
-            if (guest.u32(at + layout.DataFlow) !== DATAFLOW_RENDER
-                || !wanted.every((byte, index)=>asked[index] === byte))
+            const named = namesAdapter(guest.ptr(at + layout.DeviceName), form === 'W');
+            if (guest.u32(at + layout.DataFlow) !== DATAFLOW_RENDER || !named)
             {
                 return DSERR_INVALIDPARAM;
             }
-            guest.setBytes(at + layout.DeviceId, Uint8Array.from(DEVICE_GUID));
+            guest.setBytes(at + layout.DeviceId, DEVICE_GUID);
             return DS_OK;
         }
         if (property === 'description')
@@ -2197,8 +2262,7 @@ export function createDirectSound({
             }
             const flow = guest.u32(at + layout.DataFlow);
             const device = at + layout.DeviceId;
-            const unnamed = guest.view(device, 16).every((/** @type {number} */ byte)=>
-                byte === 0);
+            const unnamed = guidAt(device) === GUID_NULL;
             if (unnamed && flow > DATAFLOW_CAPTURE)
             {
                 return E_PROP_ID_UNSUPPORTED;
@@ -2208,7 +2272,7 @@ export function createDirectSound({
             {
                 return DSERR_INVALIDPARAM;
             }
-            guest.setBytes(at, deviceDescription(form));
+            deviceDescription(form, at);
             return DS_OK;
         }
         const layout = long ? ENUMERATE_64 : ENUMERATE;
@@ -2225,7 +2289,7 @@ export function createDirectSound({
         // The devices DirectSoundEnumerate lists, without its primary driver
         // entry: this set names devices, and that entry is none.
         return callEach(callback, [
-            [place(`description ${form}`, deviceDescription(form)), guest.ptr(at + layout.Context)],
+            [deviceDescription(form), guest.ptr(at + layout.Context)],
         ]);
     };
 
@@ -2259,10 +2323,19 @@ export function createDirectSound({
             // A buffer's references move only by a call that wakes it.
             for (const buffer of [...awake])
             {
-                if (!buffer.reachable())
+                if (!buffer.reachable() && !activeEffects.has(buffer))
                 {
+                    dropScratch(buffer);
                     awake.delete(buffer);
-                    buffers.splice(buffers.indexOf(buffer), 1);
+                    const index = buffers.indexOf(buffer);
+                    if (index >= 0)
+                    {
+                        buffers.splice(index, 1);
+                        if (!buffer.sharedSamples || --buffer.sharedSamples.owners === 0)
+                        {
+                            free?.(buffer.address);
+                        }
+                    }
                 }
             }
         },
@@ -2317,18 +2390,16 @@ export function createDirectSound({
                         {
                             return DSERR_INVALIDPARAM;
                         }
-                        const asked = guest.view(wholeAddress(source), 16);
-                        const names = (/** @type {readonly number[]} */ guid)=>
-                            guid.every((byte, at)=>asked[at] === byte);
-                        if (DEFAULT_CAPTURE_IDS.some(names))
+                        const asked = guidAt(wholeAddress(source));
+                        if (DEFAULT_CAPTURE_IDS.includes(asked))
                         {
                             return DSERR_NODRIVER;
                         }
-                        if (!names(DEVICE_GUID) && !DEFAULT_PLAYBACK_IDS.some(names))
+                        if (asked !== SOUND_DEVICE_GUID && !DEFAULT_PLAYBACK_IDS.includes(asked))
                         {
                             return DSERR_INVALIDPARAM;
                         }
-                        guest.setBytes(wholeAddress(dest), new Uint8Array(DEVICE_GUID));
+                        guest.setBytes(wholeAddress(dest), DEVICE_GUID);
                         return DS_OK;
                     },
                 },
@@ -2459,27 +2530,43 @@ export function createDirectSound({
                 .filter(buffer=>!buffer.destroyed && !buffer.primary && buffer.bytes > 0
                     && (buffer.status() & 1) !== 0)
                 .map(buffer=>{
-                    // Read where it lies: a buffer's address need not be even.
-                    const held = guest.view(buffer.address >>> 0, buffer.bytes);
-                    const sixteen = buffer.format?.bitsPerSample === 16;
-                    let peak = 0;
-                    let nonzero = 0;
-                    if (sixteen)
-                    {
-                        for (let at = 0; at + 1 < held.length; at += 2)
-                        {
-                            const sample = (held[at] | held[at + 1] << 8) << 16 >> 16;
-                            peak = Math.max(peak, Math.abs(sample));
-                            nonzero += sample !== 0 ? 1 : 0;
-                        }
-                    }
+                    const level = buffer.format?.bitsPerSample === 16
+                        ? guest.foldBytes(buffer.address >>> 0, buffer.bytes, measureSamples,
+                            { peak: 0, nonzero: 0, low: 0 }) : null;
                     return { address: buffer.address >>> 0, bytes: buffer.bytes,
                         format: buffer.format ? `${buffer.format.sampleRate}/`
                             + `${buffer.format.bitsPerSample}/${buffer.format.channels}` : '-',
                         status: buffer.status(), volume: buffer.volume, pan: buffer.pan,
-                        frequency: buffer.frequency, peak: sixteen ? peak : null,
-                        nonzero: sixteen ? nonzero : null };
+                        frequency: buffer.frequency, peak: level?.peak ?? null,
+                        nonzero: level?.nonzero ?? null };
                 }),
         }),
     };
+}
+
+/**
+ * A frame can end on just the low byte of a signed PCM sample.
+ * @param {{peak: number, nonzero: number, low: number}} level
+ * @param {number} offset @param {Uint8Array} bytes
+ */
+function measureSamples(level, offset, bytes){
+    let i = 0;
+    if (offset & 1)
+    {
+        const sample = (level.low | bytes[0] << 8) << 16 >> 16;
+        level.peak = Math.max(level.peak, Math.abs(sample));
+        level.nonzero += sample !== 0 ? 1 : 0;
+        i++;
+    }
+    for (; i + 1 < bytes.length; i += 2)
+    {
+        const sample = (bytes[i] | bytes[i + 1] << 8) << 16 >> 16;
+        level.peak = Math.max(level.peak, Math.abs(sample));
+        level.nonzero += sample !== 0 ? 1 : 0;
+    }
+    if (i < bytes.length)
+    {
+        level.low = bytes[i];
+    }
+    return level;
 }

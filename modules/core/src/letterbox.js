@@ -60,8 +60,9 @@
  * @param {Uint8Array} out   `width * height * 4` bytes, overwritten whole.
  * @param {number} width
  * @param {number} height
+ * @param {number} [offset]  start of this writable piece in the whole surface
  */
-export function fitFrame(picture, out, width, height){
+export function fitFrame(picture, out, width, height, offset = 0){
     out.fill(0);
     if (picture.width <= 0 || picture.height <= 0 || width <= 0 || height <= 0)
     {
@@ -72,19 +73,8 @@ export function fitFrame(picture, out, width, height){
     const drawnHeight = Math.max(1, Math.min(height, Math.floor(picture.height * scale)));
     const left = (width - drawnWidth) >> 1;
     const top = (height - drawnHeight) >> 1;
-    for (let y = 0; y < drawnHeight; y++)
-    {
-        const from = Math.min(picture.height - 1, Math.floor(y / scale)) * picture.width * 4;
-        let to = ((top + y) * width + left) * 4;
-        for (let x = 0; x < drawnWidth; x++, to += 4)
-        {
-            const at = from + Math.min(picture.width - 1, Math.floor(x / scale)) * 4;
-            out[to] = picture.bgra[at];
-            out[to + 1] = picture.bgra[at + 1];
-            out[to + 2] = picture.bgra[at + 2];
-            out[to + 3] = 0xff;
-        }
-    }
+    drawPiece(picture, out, width, offset, left, top, left + drawnWidth, top + drawnHeight,
+        left, top, 1, 1, scale, scale);
 }
 
 /**
@@ -156,8 +146,9 @@ export function placementOf(frame, clientOf, screen){
  * @param {number} width
  * @param {number} height
  * @param {Placement} placement  With `visible` inside the screen.
+ * @param {number} [offset]  start of this writable piece in the whole surface
  */
-export function stretchFrame(picture, out, width, height, { target, visible }){
+export function stretchFrame(picture, out, width, height, { target, visible }, offset = 0){
     out.fill(0);
     const targetWidth = target.right - target.left;
     const targetHeight = target.bottom - target.top;
@@ -166,20 +157,106 @@ export function stretchFrame(picture, out, width, height, { target, visible }){
     {
         return;
     }
-    for (let y = visible.top; y < visible.bottom; y++)
+    drawPiece(picture, out, width, offset, visible.left, visible.top, visible.right,
+        Math.min(height, visible.bottom), target.left, target.top, picture.width,
+        picture.height, targetWidth, targetHeight);
+}
+
+/**
+ * Restrict work to rows and pixels intersecting this guest memory span.
+ * Keep the original scaling arithmetic for both windowed and fitted frames.
+ * @param {Picture} picture @param {Uint8Array} out
+ * @param {number} width @param {number} offset
+ * @param {number} left @param {number} top @param {number} right @param {number} bottom
+ * @param {number} x0 @param {number} y0 @param {number} xUnits @param {number} yUnits
+ * @param {number} xScale @param {number} yScale
+ */
+function drawPiece(picture, out, width, offset, left, top, right, bottom,
+    x0, y0, xUnits, yUnits, xScale, yScale)
+{
+    const first = Math.floor(offset / 4);
+    const end = Math.ceil((offset + out.length) / 4);
+    const lastRow = Math.min(bottom, Math.ceil(end / width));
+    for (let y = Math.max(top, Math.floor(first / width)); y < lastRow; y++)
     {
-        const row = Math.min(picture.height - 1,
-            Math.floor((y - target.top) * picture.height / targetHeight));
+        const row = Math.min(picture.height - 1, Math.floor((y - y0) * yUnits / yScale));
         const from = row * picture.width * 4;
-        let to = (y * width + visible.left) * 4;
-        for (let x = visible.left; x < visible.right; x++, to += 4)
+        const start = Math.max(left, first - y * width);
+        const limit = Math.min(right, end - y * width);
+        let to = (y * width + start) * 4 - offset;
+        for (let x = start; x < limit; x++, to += 4)
         {
             const at = from + Math.min(picture.width - 1,
-                Math.floor((x - target.left) * picture.width / targetWidth)) * 4;
+                Math.floor((x - x0) * xUnits / xScale)) * 4;
+            // A page boundary can split a pixel. Indexed stores on a
+            // Uint8Array only reach the channels inside this piece.
             out[to] = picture.bgra[at];
             out[to + 1] = picture.bgra[at + 1];
             out[to + 2] = picture.bgra[at + 2];
             out[to + 3] = 0xff;
         }
     }
+}
+
+/**
+ * The presenter reads the latest surface at flush. Replace its address
+ * before freeing a superseded allocation, keeping the previous one live
+ * if a larger frame cannot be drawn. The final surface belongs to the heap.
+ * @param {{allocate: (size: number) => number, free: (address: number) => void}} heap
+ * @param {{writeInto: import('./system/port.js').WriteInto}} memory
+ */
+export function filmSurface(heap, memory){
+    let address = 0;
+    let capacity = 0;
+    /**
+     * @param {(surface: any, window: number) => void} present
+     * @param {Picture & {hwnd: number}} picture
+     * @param {number} width @param {number} height @param {Placement | null} placement
+     */
+    return (present, picture, width, height, placement)=>{
+        const needed = width * height * 4;
+        if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0
+            || !Number.isSafeInteger(needed) || needed > 0xffffffff)
+        {
+            return false;
+        }
+        const buffer = needed > capacity ? heap.allocate(needed) : address;
+        if (!buffer)
+        {
+            return false;
+        }
+        try
+        {
+            memory.writeInto(buffer, needed, (piece, offset)=>{
+                if (placement)
+                {
+                    stretchFrame(picture, piece, width, height, placement, offset);
+                }
+                else
+                {
+                    fitFrame(picture, piece, width, height, offset);
+                }
+            });
+            present({ buffer, width, height, pitch: width * 4, bitCount: 32, palette: null },
+                placement ? picture.hwnd >>> 0 : 0);
+        }
+        catch (e){
+            if (buffer !== address)
+            {
+                heap.free(buffer);
+            }
+            throw e;
+        }
+        if (buffer !== address)
+        {
+            const old = address;
+            address = buffer;
+            capacity = needed;
+            if (old)
+            {
+                heap.free(old);
+            }
+        }
+        return true;
+    };
 }

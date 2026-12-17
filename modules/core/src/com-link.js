@@ -28,6 +28,8 @@
  * its worker, as before.
  */
 
+import { takeBytes } from './system/owned-bytes.js';
+
 const RPC_E_DISCONNECTED = 0x80010108 | 0;
 const RPC_E_SERVER_DIED = 0x80010007 | 0;
 
@@ -107,12 +109,15 @@ export function comHandlers(table, side){
             resume: endpoint=>table.resume(endpoint),
             /** @param {number} endpoint */
             suspend: endpoint=>table.suspend(endpoint),
-            // The running object table, the run's: entries are values, kept past the call,
-            // a moniker's bytes copied out of the link's stash where they lie.
+            // The table keeps the decoded moniker after this handler returns.
             /** @param {any} entry */
-            rotRegister: entry=>table.rotRegister(entry?.moniker?.bytes instanceof Uint8Array
-                ? { ...entry, moniker: { ...entry.moniker, bytes: entry.moniker.bytes.slice() } }
-                : entry),
+            rotRegister(entry){
+                if (entry?.moniker?.bytes instanceof Uint8Array)
+                {
+                    entry.moniker.bytes = takeBytes(entry.moniker.bytes);
+                }
+                return table.rotRegister(entry);
+            },
             /** @param {number} cookie */
             rotRevoke: cookie=>table.rotRevoke(cookie),
             /** @param {string} key */

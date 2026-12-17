@@ -12,7 +12,7 @@
  * in (transferred to the worker as an OffscreenCanvas once and never touched
  * per frame), the DOM events a person produces, the audio context that reads
  * the ring, and whether anybody is looking. Everything else is a request over
- * the port, and answers when the worker answers -- so `diagnostics()` is a
+ * the link, and answers when the worker answers -- so `diagnostics()` is a
  * promise here, and `run()` settles when the program has ended.
  *
  * The log is asked for, not read here. The engine publishes its journal and
@@ -24,9 +24,10 @@
  */
 
 import { createDomInput } from '../layers/input/dom.js';
-import { attachOver, serveKeeper, MIRROR_CAPACITY } from './keeper.js';
+import { journalPlaces, serveKeeper, MIRROR_CAPACITY } from './keeper.js';
 import { NO_TIMED_FRAME, frameDrops } from '../frame-drops.js';
 import { openPageEnd } from './page-link.js';
+import { receivedVolume } from './exit-volume.js';
 import { tellOpen } from '../system/link-tell.js';
 import { errorText } from '../system/error-text.js';
 import { openLink } from '@bottlify/cellar';
@@ -38,18 +39,24 @@ import { linkSide } from '../system/run-link.js';
  * entry, a few megabytes. A bottle is packed from the pieces, a block at a
  * time, and a gigabyte archive file is never one buffer on either side.
  *
- * @param {{ path: string, size: number, pieces: (Uint8Array | null)[] }} file
- * @returns {{ path: string, size: number, pieces: (Uint8Array | null)[], bytes: Uint8Array }}
+ * @param {import('./messages.js').ExitFile} file
+ * @returns {import('./messages.js').ExitFile & { bytes: Uint8Array }}
  */
 function wholeOnDemand(file){
     /** @type {Uint8Array | null} */
     let whole = null;
-    const unit = file.pieces.find(piece=>piece)?.length || file.size || 1;
+    const unit = file.pieceSize || file.pieces.find(piece=>piece)?.length || file.size || 1;
     return /** @type {any} */ (Object.defineProperty({ ...file }, 'bytes', {
         enumerable: false,
         get: ()=>{
             if (!whole)
             {
+                const first = file.pieces[0];
+                if (first && first.length >= file.size)
+                {
+                    whole = first.length === file.size ? first : first.subarray(0, file.size);
+                    return whole;
+                }
                 whole = new Uint8Array(file.size);
                 file.pieces.forEach((piece, index)=>{
                     if (piece)
@@ -66,33 +73,32 @@ function wholeOnDemand(file){
 }
 
 /**
- * The keeper, in a worker of its own. A test can hand in its own port instead
- * of a real worker; without `Worker` -- a thread-hosted run, a headless one --
- * the same keeper is served over a `MessageChannel` on this thread, which is
- * the engine's own fallback.
+ * The worker needs only its link end. Without workers the keeper opens
+ * that end here, with no port or second message queue.
  *
- * @param {any} [given]
- * @returns {{ port: any, close: () => void }}
+ * @param {any} given @param {(e: any) => void} failed
  */
-function openKeeper(given){
-    if (given)
+function openKeeper(given, failed){
+    if (!given && typeof Worker !== 'function')
     {
-        return { port: given, close(){} };
+        return serveKeeper(null);
     }
-    if (typeof Worker === 'function')
-    {
-        const worker = new Worker(new URL('./log.worker.js', import.meta.url),
-            { type: 'module' });
-        return { port: worker, close: ()=>worker.terminate() };
-    }
-    const channel = new MessageChannel();
-    const serving = serveKeeper(/** @type {any} */ (channel.port2));
+    const port = given ?? new Worker(new URL('./log.worker.js', import.meta.url),
+        { type: 'module' });
+    port.addEventListener?.('error', failed);
+    port.addEventListener?.('messageerror', failed);
     return {
-        port: channel.port1,
+        /** @param {import('@bottlify/cellar').LinkEnd} link */
+        join(link){
+            port.postMessage({ type: 'join', link });
+        },
         close(){
-            serving.close();
-            channel.port1.close();
-            channel.port2.close();
+            port.removeEventListener?.('error', failed);
+            port.removeEventListener?.('messageerror', failed);
+            if (!given)
+            {
+                port.terminate();
+            }
         },
     };
 }
@@ -120,6 +126,9 @@ function openKeeper(given){
  *     starts (`bundle-preload`).
  */
 
+// A canvas may outlive a run and receive its last transferred volume late.
+let nextId = 1;
+
 /**
  * @param {RemoteAppOptions} wiring
  * @returns {Promise<any>} the controller, shaped like an AppController where
@@ -127,16 +136,32 @@ function openKeeper(given){
  */
 export async function createRemoteApp(wiring){
     const { worker, options, canvas, transfer = [], keeper: givenKeeper } = wiring;
-    let nextId = 1;
     /** @type {Map<number, { resolve: (value: any) => void, reject: (e: Error) => void }>} */
     const pending = new Map();
+    // A controller lives as long as its canvas. Do not retain the input file
+    // through the callbacks that only need the run's concurrency and export mode.
+    const multiple = (options.concurrency ?? 1) > 1;
+    const collect = Boolean(options.collectOnExit);
     /** What crossed, by kind: the cost of the page's own tooling, counted. */
     const traffic = { input: 0, request: 0, visibility: 0, answer: 0, event: 0, 'log-memory': 0,
         'page-link': 0 };
     /** @param {import('./messages.js').RequestMessage} message @param {any[]} [handOver] */
     const send = (message, handOver)=>{
         traffic.request++;
-        worker.postMessage(message, handOver);
+        if (worker.startLocal && !handOver?.length)
+        {
+            worker.startLocal(message);
+            return;
+        }
+        const target = worker.startLocal ? worker.moveStart() : worker;
+        try
+        {
+            target.postMessage(message, handOver);
+        }
+        catch (e){
+            worker.cancelMove?.();
+            throw e;
+        }
     };
     /**
      * The run's link to the engine (`page-link.js`), once the engine placed it;
@@ -197,8 +222,8 @@ export async function createRemoteApp(wiring){
             reject(new Error(`${method}: the worker is gone (${goneWhy})`));
             return;
         }
-        // `start` and `run` are posted (`serve.js`); every other goes on the link.
-        if (method !== 'start' && method !== 'run')
+        // Only start precedes the run's link.
+        if (method !== 'start')
         {
             traffic.request++;
             onLink(link=>{
@@ -268,26 +293,17 @@ export async function createRemoteApp(wiring){
     // The log keeper: a worker that owns the log, so this thread holds no
     // reader and polls nothing. Every read below is a request to it, and the
     // memory the engine publishes crosses to it as a share, not a copy.
-    const keeper = openKeeper(givenKeeper);
     /** The block of the current process, for a consumer wanting its own reader. */
     /** @type {any} */
     let latestLog = null;
-    /**
-     * The run's link to the keeper (`page-link.js`): the page's end, and the
-     * keeper's, handed to it with the run's first block. What is asked before
-     * it waits for it, in order.
-     *
-     * @type {import('@bottlify/cellar').Link | null}
-     */
+    /** @type {import('@bottlify/cellar').Link | null} */
     let keeperLink = null;
-    /** The keeper's end, handed with the first block; and the page's, which `keeperLink` opened. */
-    /** @type {import('@bottlify/cellar').LinkEnd | null} */
-    let keeperEnd = null;
-    /** @type {import('@bottlify/cellar').LinkEnd | null} */
-    let keeperPageEnd = null;
-    /** @type {((link: import('@bottlify/cellar').Link) => void)[]} */
-    const beforeKeeper = [];
     let keeperGone = false;
+    const keeper = openKeeper(givenKeeper, e=>{
+        keeperGone = true;
+        keeperLink?.close();
+        pageLoss('the log keeper failed')(e?.message ?? e);
+    });
 
     /**
      * @param {string} name
@@ -295,24 +311,13 @@ export async function createRemoteApp(wiring){
      * @returns {Promise<any>}
      */
     const ask = (name, args = [])=>new Promise((resolve, reject)=>{
-        if (gone || keeperGone)
+        if (gone || keeperGone || !keeperLink)
         {
             reject(new Error(`${name}: the keeper is gone`));
             return;
         }
-        /** @param {import('@bottlify/cellar').Link} link */
-        const go = link=>{
-            link.call('keeper', 'request', [name, args]).then(resolve, e=>reject(keeperGone
-                ? new Error(`${name}: the log keeper was disposed`) : e));
-        };
-        if (keeperLink)
-        {
-            go(keeperLink);
-        }
-        else
-        {
-            beforeKeeper.push(go);
-        }
+        keeperLink.call('keeper', 'request', [name, args]).then(resolve, e=>reject(keeperGone
+            ? new Error(`${name}: the log keeper was disposed`) : e));
     });
 
     /**
@@ -326,7 +331,7 @@ export async function createRemoteApp(wiring){
      * @returns {Promise<any>}
      */
     const presenting = async(read, arg)=>{
-        if ((options.concurrency ?? 1) > 1)
+        if (multiple)
         {
             return request('debug.presentingLog', [read, arg]);
         }
@@ -356,33 +361,9 @@ export async function createRemoteApp(wiring){
             handler(payload);
         }
     };
-    worker.onmessage = (/** @type {{ data: import('./messages.js').FromEngine }} */ { data })=>{
+    const receive = (/** @type {{ data: import('./messages.js').FromEngine }} */ { data })=>{
         const message = data;
         traffic[message.type]++;
-        if (message.type === 'log-memory')
-        {
-            // The next block of a rebuilt process: handed to the keeper over its
-            // link, in order with the page's reads on it, so a read asked after
-            // is answered from this block. The keeper finishes with the old one and
-            // continues from where the sequence left off; records never cross.
-            latestLog = message.memory;
-            const { memory, sequenceBase } = message;
-            /** @param {import('@bottlify/cellar').Link} link */
-            const hand = link=>{
-                attachOver(link, /** @type {import('@bottlify/cellar').LinkEnd} */ (keeperPageEnd),
-                    memory, sequenceBase).catch(pageLoss('the log keeper was not handed the'
-                    + ' next block'));
-            };
-            if (keeperLink)
-            {
-                hand(keeperLink);
-            }
-            else
-            {
-                beforeKeeper.push(hand);
-            }
-            return;
-        }
         if (message.type === 'answer')
         {
             const waiting = pending.get(message.id);
@@ -409,30 +390,43 @@ export async function createRemoteApp(wiring){
         }
         if (message.type === 'page-link')
         {
-            // The run's link, placed in its memory: what the engine tells comes on it,
-            // and what was asked and told before it goes now, in order.
-            pageLink?.close();
-            const link = openPageEnd(message.end, told);
-            pageLink = link;
-            for (const use of beforeLink.splice(0))
-            {
-                use(link);
-            }
+            // The first journal can already be waiting when the page begins serving.
             keeperLink?.close();
             const keeperSide = linkSide({ handlers: {}, lost: pageLoss('the log keeper\'s link') });
             const toKeeper = keeperSide.open(openLink(message.keeper.a, keeperSide.handlers));
             toKeeper.serve().catch(pageLoss('the log keeper\'s link stopped'));
             keeperLink = toKeeper;
-            keeperPageEnd = message.keeper.a;
-            keeperEnd = message.keeper.b;
-            for (const go of beforeKeeper.splice(0))
+            let joined = false;
+            /** @param {unknown} places @param {number} base */
+            const journal = async(places, base)=>{
+                if (keeperGone)
+                {
+                    throw new Error('the log keeper is gone');
+                }
+                if (!joined)
+                {
+                    keeper.join(message.keeper.b);
+                    joined = true;
+                }
+                else
+                {
+                    traffic['log-memory']++;
+                }
+                const ready = toKeeper.call('keeper', 'attach', [places, base]);
+                latestLog = journalPlaces(places, message.end.memory);
+                await ready;
+            };
+            pageLink?.close();
+            const link = openPageEnd(message.end, told, pageLoss('the engine link'), journal);
+            pageLink = link;
+            for (const use of beforeLink.splice(0))
             {
-                go(toKeeper);
+                use(link);
             }
         }
     };
-    worker.onerror = (/** @type {any} */ event)=>{
-        abandon(new Error(`the engine worker failed: ${event?.message ?? event}`));
+    const failed = (/** @type {any} */ event)=>{
+        release(new Error(`the engine worker failed: ${event?.message ?? event}`));
     };
 
     // Whether anybody is looking: engine pacing, never something the guest is
@@ -440,44 +434,106 @@ export async function createRemoteApp(wiring){
     const page = /** @type {any} */ (globalThis).document;
     /** @type {(() => void) | null} */
     let stopWatching = null;
-    if (page && typeof page.addEventListener === 'function')
-    {
-        const tellSeen = ()=>tell('visibility', Boolean(page.hidden));
-        tellSeen();
-        page.addEventListener('visibilitychange', tellSeen);
-        stopWatching = ()=>page.removeEventListener('visibilitychange', tellSeen);
-    }
-
-    const offscreen = canvas?.transferControlToOffscreen?.() ?? canvas ?? null;
-    /** @type {import('./messages.js').Started} */
-    const started = await request('start',
-        [options, offscreen],
-        [...transfer, ...(offscreen && offscreen !== canvas ? [offscreen] : [])]);
-
-    // The engine subscribed for what was asked before the start: an event it
-    // told while the program was loaded (`layer-needed`) is kept for its first
-    // subscriber, and is heard now.
-    for (const name of handlers.keys())
-    {
-        if (name !== 'frame')
-        {
-            request('on', [name]).catch(pageLoss(`the engine's ${name} events were not asked for`));
-        }
-    }
-
-    // The first block, handed to the keeper.
-    latestLog = started.log;
-    keeper.port.postMessage({ type: 'attach', memory: started.log, sequenceBase: 0,
-        link: keeperEnd });
-    const capacity = options.log?.capacity || MIRROR_CAPACITY;
-
-    /** What an exit left behind, once there has been one. @type {any} */
-    let left = null;
-
     /** @type {ReturnType<typeof createDomInput> | null} */
     let dom = null;
     /** @type {Map<(handle: number, text: string) => void, () => void>} */
     const sinks = new Map();
+
+    /** @type {import('./messages.js').Started['audio']} */
+    let audio = null;
+    const stopInput = ()=>{
+        stopWatching?.();
+        stopWatching = null;
+        dom?.detach();
+        dom = null;
+    };
+    // The worker stays with its canvas. Leaving either handler installed
+    // would keep the previous run's links and log reachable for that long.
+    /** @param {Error} why */
+    const release = why=>{
+        if (gone)
+        {
+            return;
+        }
+        if (worker.onmessage === receive)
+        {
+            worker.onmessage = null;
+        }
+        if (worker.onerror === failed)
+        {
+            worker.onerror = null;
+        }
+        stopInput();
+        keeperGone = true;
+        try
+        {
+            abandon(why);
+        }
+        finally
+        {
+            keeperLink?.close();
+            keeper.close();
+            pageLink = null;
+            keeperLink = null;
+            latestLog = null;
+            runTable = null;
+            audio = null;
+            beforeLink.length = 0;
+            handlers.clear();
+            sinks.clear();
+        }
+    };
+    worker.onmessage = receive;
+    worker.onerror = failed;
+    /** @type {import('./messages.js').Started} */
+    let started;
+    let running = false;
+    try
+    {
+        if (page && typeof page.addEventListener === 'function')
+        {
+            const tellSeen = ()=>tell('visibility', Boolean(page.hidden));
+            tellSeen();
+            page.addEventListener('visibilitychange', tellSeen);
+            stopWatching = ()=>page.removeEventListener('visibilitychange', tellSeen);
+        }
+
+        const offscreen = canvas?.transferControlToOffscreen?.() ?? canvas ?? null;
+        started = await request('start',
+            [options, offscreen],
+            [...transfer, ...((!worker.startLocal || transfer.length)
+                && offscreen && offscreen !== canvas
+                ? [offscreen] : [])]);
+
+        running = true;
+        // The engine subscribed for what was asked before the start: an event it
+        // told while the program was loaded (`layer-needed`) is kept for its first
+        // subscriber, and is heard now.
+        for (const name of handlers.keys())
+        {
+            if (name !== 'frame')
+            {
+                request('on', [name])
+                    .catch(pageLoss(`the engine's ${name} events were not asked for`));
+            }
+        }
+
+        audio = started.audio;
+    }
+    catch (e){
+        // If attaching the keeper failed after a successful start, retire
+        // the program before giving this worker back to the next start.
+        if (running && pageLink && !gone)
+        {
+            await request('dispose').catch(pageLoss('disposing after a refused start'));
+        }
+        release(new Error('the failed start was disposed'));
+        throw e;
+    }
+    const capacity = options.log?.capacity || MIRROR_CAPACITY;
+
+    /** What an exit left behind, once there has been one. @type {any} */
+    let left = null;
 
     return {
         /**
@@ -489,8 +545,32 @@ export async function createRemoteApp(wiring){
          * @returns {Promise<number>}
          */
         async run(runOptions){
-            left = await request('run', [runOptions]);
-            return left.code;
+            if (!collect)
+            {
+                left = await request('run', [runOptions]);
+                return left.code;
+            }
+            // The link and a transferred volume can arrive in either order. Listen
+            // before asking, and release both waits on disposal or a failed run.
+            const id = nextId++;
+            const volume = new Promise((resolve, reject)=>pending.set(id, { resolve, reject }));
+            try
+            {
+                const report = request('run', [runOptions, id]).then(result=>{
+                    if (!result.transferred)
+                    {
+                        pending.get(id)?.resolve([]);
+                    }
+                    return result;
+                });
+                const [result, buffers] = await Promise.all([report, volume]);
+                left = { ...result, files: receivedVolume(result.files, buffers) };
+                return left.code;
+            }
+            finally
+            {
+                pending.delete(id);
+            }
         },
         pause: ()=>request('pause'),
         resume: ()=>request('resume'),
@@ -730,21 +810,28 @@ export async function createRemoteApp(wiring){
             },
         },
 
+        soundOutput(){
+            if (!audio?.output)
+            {
+                throw new Error('this run has no sound output');
+            }
+            return audio.output;
+        },
         audio: {
             /** `{ table }` or `{ control, samples }`; see `Started` in messages.js. */
             memory: ()=>{
-                if (!started.audio)
+                if (!audio)
                 {
                     throw new Error('this run has no sound output');
                 }
-                return started.audio.memory ?? (runTable ? { table: runTable } : null);
+                return audio.memory ?? (runTable ? { table: runTable } : null);
             },
             format: ()=>{
-                if (!started.audio)
+                if (!audio)
                 {
                     throw new Error('this run has no sound output');
                 }
-                return { sampleRate: started.audio.sampleRate, channels: started.audio.channels };
+                return { sampleRate: audio.sampleRate, channels: audio.channels };
             },
         },
         adapter: started.adapter,
@@ -821,25 +908,19 @@ export async function createRemoteApp(wiring){
         },
 
         async dispose(){
-            stopWatching?.();
-            dom?.detach();
-            dom = null;
+            if (gone)
+            {
+                return;
+            }
             try
             {
+                stopInput();
                 await request('dispose');
             }
             finally
             {
-                abandon(new Error('the engine was disposed'));
-                pageLink?.close();
-                pageLink = null;
+                release(new Error('the engine was disposed'));
             }
-            // The keeper is this side's to end, whatever the engine does: its
-            // port is closed so a thread-hosted one stops polling, and every
-            // request still waiting on it is refused rather than left hanging.
-            keeperGone = true;
-            keeperLink?.close();
-            keeper.close();
         },
     };
 }

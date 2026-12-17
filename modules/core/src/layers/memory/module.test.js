@@ -535,3 +535,440 @@ test('a shared word is loaded and swapped where the frame table puts it', async(
     assert.equal(memory.wordsOver(0x1fff8, 16), null, 'no view over two frames apart');
     await memoryModule.dispose();
 });
+
+test('a guest frame being read in place cannot change owner or acquire an alias', async()=>{
+    const first = 0x400000;
+    const frame = 65536;
+    const pages = {};
+    let reading = true;
+    const memory = await open(await testLog(), {
+        holdPages: ()=>true,
+        shareFrames: ()=>true,
+        /** @param {number} at @param {number} size @param {unknown} into */
+        takeFrames: (at, size, into)=>{
+            assert.equal(into, pages);
+            return [at, size];
+        },
+    });
+    try
+    {
+        const held = memory.holdPages(first, 4096, {
+            /** @param {number} at @param {number} size */
+            reads: (at, size)=>reading && at < first + 4096 && at + size > first ? 0 : -1,
+            kindOf: ()=>'other', readsInPlace: ()=>reading, closed: ()=>false,
+            claim: ()=>assert.fail('an optional transfer should not force a copy'),
+        });
+        assert.ok(held);
+        held.lend = 0;
+        assert.equal(memory.shareFrames(first, frame), null);
+        let reason;
+        assert.equal(memory.takeFrames(first, frame, pages,
+            (/** @type {string} */ why)=>{ reason = why; }), null);
+        assert.equal(reason, 'graphics');
+        assert.deepEqual(memory.takeFrames(first + frame, frame, pages), [first + frame, frame]);
+        reading = false;
+        assert.equal(memory.shareFrames(first, frame), true);
+        assert.deepEqual(memory.takeFrames(first, frame, pages), [first, frame]);
+    }
+    finally
+    {
+        await memoryModule.dispose();
+    }
+    assert.equal(memory.takeFrames(first, frame, pages), null);
+});
+
+test('a placed run visits just the frames it touches above 2 and 4 GiB', async()=>{
+    const seen = /** @type {number[]} */ ([]);
+    let split = false;
+    const memory = await open(await testLog(), {
+        /** @param {number} address */
+        placed(address){
+            seen.push(address);
+            assert.ok(seen.length <= 2);
+            return address - 0x40000000 + (split && seen.length > 1 ? 65536 : 0);
+        },
+    });
+    try
+    {
+        for (const boundary of [0x80010000, 0x1_80010000])
+        {
+            for (const separated of [false, true])
+            {
+                split = separated;
+                const from = boundary - 7;
+                seen.length = 0;
+                assert.equal(memory.placedRun(from, 7), from - 0x40000000);
+                assert.deepEqual(seen, [from]);
+                seen.length = 0;
+                assert.equal(memory.placedRun(from, 8), split ? -1 : from - 0x40000000);
+                assert.deepEqual(seen, [from, boundary]);
+            }
+        }
+    }
+    finally
+    {
+        await memoryModule.dispose();
+    }
+});
+
+test('a range producer is checked before it sees the destination pieces', async()=>{
+    const first = new Uint8Array(2);
+    const second = new Uint8Array(4);
+    let writes = 0;
+    /** @type {import('../../system/port.js').WriteInto} */
+    const writePhysicalInto = (at, length, make)=>{
+        writes++;
+        assert.equal(at, 0x40fffe);
+        assert.equal(length, 6);
+        make(first, 0);
+        make(second, 2);
+    };
+    const memory = await open(await testLog(), { writePhysicalInto });
+    try
+    {
+        memory.register({ name: 'image', base: 0x400000, size: 0x10004, kind: 'image',
+            access: 'rw' });
+        const guest = /** @type {import('../../system/port.js').Port} */ (memory.port());
+        guest.writeInto(0x40fffe, 6, (part, at)=>void part.fill(1 + at));
+        assert.deepEqual([...first, ...second], [1, 1, 3, 3, 3, 3]);
+        guest.writeInto(0x40fffe, 6, (part, offset)=>{
+            for (let i = 3 - (offset & 3); i < part.length; i += 4)
+            {
+                part[i] = 0xff;
+            }
+        }, true);
+        assert.deepEqual([...first, ...second], [1, 1, 3, 0xff, 3, 3]);
+        assert.throws(()=>guest.writeInto(0x40fffe, 7, ()=>assert.fail('past the end')));
+        memory.protect('image', 'r');
+        assert.throws(()=>guest.writeInto(0x40fffe, 6, ()=>assert.fail('read only')));
+        assert.equal(writes, 2);
+    }
+    finally
+    {
+        await memoryModule.dispose();
+    }
+});
+
+test('a PE image cannot claim the last frame of an adjacent region', async()=>{
+    const base = 0x400000;
+    const bytes = new Uint8Array(0x20000).fill(0xa7);
+    /** @type {[number, number][]} */
+    const mapped = [];
+    /** @type {[number, number][]} */
+    const released = [];
+    /** @type {import('../../system/port.js').WriteInto} */
+    const writePhysicalInto = (at, length, make)=>{
+        make(bytes.subarray(at - base, at - base + length), 0);
+    };
+    const memory = await open(await testLog(), {
+        writePhysicalInto, backsByFrame: ()=>true,
+        /** @param {number} from @param {number} to */
+        mapFile: (from, to)=>{
+            mapped.push([from, to]);
+            return true;
+        },
+        /** @param {number} from @param {number} to */
+        unback: (from, to)=>released.push([from, to]),
+    });
+    try
+    {
+        const image = { name: 'image', base, size: 0x12000, kind: 'image', access: 'rw',
+            image: {} };
+        memory.register({ name: 'neighbour', base: base + image.size, size: 0x1000,
+            kind: 'stack', access: 'rw' });
+        assert.equal(memory.register(image).sourced, false);
+        assert.deepEqual(mapped, []);
+        const guest = /** @type {import('../../system/port.js').Port} */ (memory.port());
+        guest.writeInto(base, image.size, part=>void part.fill(0x18));
+        assert.equal(bytes[image.size - 1], 0x18);
+        assert.ok(bytes.subarray(image.size).every(value=>value === 0xa7));
+        memory.release('image');
+        assert.deepEqual(released, [[base, base + 0x10000]]);
+        memory.release('neighbour');
+        assert.equal(memory.register(image).sourced, true, 'the last frame is free again');
+        assert.deepEqual(mapped, [[base, base + image.size]]);
+    }
+    finally
+    {
+        await memoryModule.dispose();
+    }
+});
+
+test('ordered words renew a short shared view up to the placed end before a swap', async()=>{
+    const bytes = new Uint8Array(new SharedArrayBuffer(0x40000));
+    let offset = 0;
+    const memory = await open(await testLog(), {
+        placed: (/** @type {number} */ address)=>address + offset,
+        ramView: (end = 0)=>bytes.subarray(0, Math.max(0x20000, Math.ceil(end / 65536) * 65536)),
+        readU32: ()=>assert.fail('an ordered read fell back to an ordinary read'),
+        writePhysical: ()=>assert.fail('the swap fell back to an ordinary write'),
+        writeData: ()=>assert.fail('the swap fell back to an ordinary data store'),
+        wrote: ()=>{},
+    });
+    try
+    {
+        memory.register({ name: 'data', base: 0x10000, size: 0x10000, kind: 'thunk-data',
+            access: 'rw' });
+        assert.equal(memory.compareExchangeU64(0x10000, 0n, 1n), 0n);
+        offset = 0x10000;
+        assert.equal(memory.compareExchangeU32(0x10000, 0, 2), 0);
+        assert.equal(memory.loadU32(0x10000), 2);
+        assert.equal(memory.compareExchangeU64(0x10000, 2n, 3n), 2n);
+        offset = 0x20000;
+        assert.equal(memory.compareExchangeU64(0x10000, 0n, 4n), 0n);
+        assert.equal(memory.wordsOver(0x10000, 4)?.[0], 4);
+        const view = new DataView(bytes.buffer);
+        assert.deepEqual([0x10000, 0x20000, 0x30000].map(at=>view.getUint32(at, true)), [1, 3, 4]);
+    }
+    finally
+    {
+        await memoryModule.dispose();
+    }
+});
+
+test('a write loan pins first, owns source bytes, then translates and charges once', async()=>{
+    const log = await testLog();
+    /** @type {string[]} */
+    const order = [];
+    let moved = 0;
+    let apart = false;
+    const ram = new Uint8Array(new SharedArrayBuffer(0x60000), 0x1000);
+    const memory = await open(log, {
+        ramInRun: ()=>true, ramView: (/** @type {number} */ end)=>{
+            assert.equal(end, 0x30010, 'the view reaches a frame grown by another executor');
+            return ram;
+        },
+        holdPages: (/** @type {number} */ from, /** @type {number} */ length,
+            /** @type {boolean} */ hold)=>
+        {
+            assert.deepEqual([from, length], [0x1f000, 0x2000]);
+            order.push(hold ? 'pin' : 'release');
+            return true;
+        },
+        own: ()=>{
+            order.push('own');
+            moved = 0x10000;
+        },
+        placed: (/** @type {number} */ at)=>at + moved + (apart && at >= 0x20000 ? 0x10000 : 0),
+        writeData: ()=>assert.fail('an adopted write must not be copied'),
+        markWritten: (/** @type {number} */ at, /** @type {number} */ size)=>{
+            assert.deepEqual([at, size], [0x1fff0, 32]);
+            order.push('written');
+        },
+    });
+    memory.register({ name: 'data', base: 0x10000, size: 0x20000, access: 'rw', kind: 'stack' });
+    const loan = memory.openWrite(0x1fff0, 32, ()=>{
+        order.push('done');
+        return true;
+    });
+    assert.equal(loan.at, 0x30ff0);
+    assert.deepEqual(order, ['pin', 'own']);
+    assert.equal(memory.openWrite(0x1fff0, 32, ()=>true), null, 'only one writer');
+    assert.equal(memory.shareFrames(0x10000, 0x10000), null);
+    loan.close();
+    loan.close();
+    assert.deepEqual(order, ['pin', 'own', 'done', 'written', 'release']);
+    apart = true;
+    order.length = 0;
+    assert.equal(memory.openWrite(0x1fff0, 32, ()=>assert.fail()), null);
+    assert.deepEqual(order, ['pin', 'own', 'release'], 'split placement is never granted');
+    memory.protect('data', 'rwx');
+    assert.equal(memory.openWrite(0x1fff0, 32, ()=>true), null);
+    memory.protect('data', 'r');
+    assert.throws(()=>memory.openWrite(0x1fff0, 32, ()=>true));
+    await memoryModule.dispose();
+});
+
+test('a competing read, write, fault or unmap withdraws a write loan before reusing its page',
+    async()=>{
+        const ram = new Uint8Array(new SharedArrayBuffer(0x30000));
+        /** @type {string[]} */
+        const order = [];
+        /** @type {any} */
+        let fault;
+        const memory = await open(await testLog(), {
+            ramInRun: ()=>true, ramView: ()=>ram,
+            onHeldPage: (/** @type {any} */ callback)=>{ fault = callback; },
+            holdPages: (/** @type {number} */ from, /** @type {number} */ length,
+                /** @type {boolean} */ hold)=>
+            {
+                order.push(hold ? 'pin' : 'release');
+                return true;
+            },
+            writeData: ()=>order.push('write'),
+            unback: ()=>order.push('unmap'),
+        });
+        memory.register({ name: 'data', base: 0x10000, size: 0x10000, kind: 'stack',
+            access: 'rw' });
+        const borrow = ()=>memory.openWrite(0x10040, 4, ()=>{
+            order.push('cancel');
+            return false;
+        });
+        const old = borrow();
+        memory.writeBytes(0x10040, Uint8Array.of(7));
+        const active = borrow();
+        old.close();
+        assert.deepEqual(order, ['pin', 'cancel', 'release', 'write', 'pin']);
+        order.length = 0;
+        fault(0x10040);
+        assert.deepEqual(order.slice(0, 2), ['cancel', 'release']);
+        active.close();
+        order.length = 0;
+        borrow();
+        let held = true;
+        memory.holdPages(0x10000, 4096, {
+            closed: ()=>!held, kindOf: ()=>'upload', reads: ()=>0, readsInPlace: ()=>held,
+            claim: ()=>{ held = false; return true; },
+        });
+        assert.deepEqual(order, ['pin', 'cancel', 'release', 'pin']);
+        assert.equal(borrow(), null, 'never wait on a worker that still holds a read loan');
+        assert.equal(held, true);
+        held = false;
+        order.length = 0;
+        borrow();
+        memory.release('data');
+        assert.equal(order[0], 'pin');
+        assert.ok(order.indexOf('cancel') < order.indexOf('release'));
+        assert.ok(order.indexOf('release') < order.indexOf('unmap'));
+        await memoryModule.dispose();
+    });
+
+for (const size of [4, 8])
+{
+    test(`a ${size}-byte ordered swap settles holds and owns its final writable mapping first`,
+        async()=>{
+            const address = 2 ** 32 + 0x10;
+            const ram = new Uint8Array(new SharedArrayBuffer(0x40000));
+            const view = new DataView(ram.buffer);
+            const original = 0x10010;
+            let at = original;
+            const middle = 0x20010;
+            const last = 0x30010;
+            let reading = true;
+            /** @type {string[]} */
+            const steps = [];
+            const memory = await open(await testLog(), {
+                ramView: ()=>ram,
+                placed(){
+                    steps.push('place');
+                    return at;
+                },
+                holdPages: ()=>true,
+                own(from = 0, to = 0){
+                    assert.deepEqual([from, to], [address, address + size]);
+                    assert.equal(reading, false);
+                    steps.push('own');
+                    at = last;
+                },
+                writeData: ()=>assert.fail('an atomic swap must never be written twice'),
+                markWritten: ()=>steps.push('mark'),
+            });
+            memory.register({ name: 'data', base: address - 16, size: 4096,
+                kind: 'thunk-data', access: 'rw' });
+            memory.holdPages(address - 16, 4096, {
+                reads: ()=>0, kindOf: ()=>'upload', readsInPlace: ()=>reading, closed: ()=>!reading,
+                claim(){
+                    steps.push('settle');
+                    assert.equal(view.getUint32(original, true), 0);
+                    at = middle;
+                    reading = false;
+                    return true;
+                },
+            });
+            if (size === 4)
+            {
+                assert.equal(memory.compareExchangeU32(address, 0, 0x1234), 0);
+            }
+            else
+            {
+                assert.equal(memory.compareExchangeU64(address, 0n, 0x100001234n), 0n);
+            }
+            assert.deepEqual(steps, ['settle', 'own', 'place', 'mark']);
+            assert.equal(view.getUint32(original, true), 0);
+            assert.equal(view.getUint32(middle, true), 0);
+            assert.equal(view.getUint32(last, true), 0x1234);
+            assert.equal(view.getUint32(last + 4, true), size === 8 ? 1 : 0);
+            memory.protect('data', 'r');
+            steps.length = 0;
+            assert.throws(()=>memory.compareExchangeU32(address, 0x1234, 0));
+            assert.throws(()=>memory.compareExchangeU64(address,
+                size === 4 ? 0x1234n : 0x100001234n, 0n));
+            assert.deepEqual(steps, [], 'refused before taking ownership or reaching RAM');
+            assert.equal(view.getUint32(last, true), 0x1234);
+            await memoryModule.dispose();
+        });
+}
+
+test('a fallback comparison only needs writable bytes on a match', async()=>{
+    const memory = await open(await testLog(), {
+        readU32: ()=>0,
+        own: ()=>assert.fail('the fallback needs no physical mapping'),
+        writePhysical: ()=>assert.fail('the page must stay untouched'),
+    });
+    memory.register({ name: 'data', base: 0x1000, size: 0x1000, kind: 'image', access: 'r' });
+    for (const address of [0x1000, 0x1001])
+    {
+        assert.equal(memory.compareExchangeU32(address, 1, 2), 0);
+        assert.equal(memory.compareExchangeU64(address, 1n, 2n), 0n);
+        assert.throws(()=>memory.compareExchangeU32(address, 0, 2), { code: 'GUEST_ACCESS' });
+        assert.throws(()=>memory.compareExchangeU64(address, 0n, 2n), { code: 'GUEST_ACCESS' });
+    }
+    await memoryModule.dispose();
+});
+
+test('an unaligned quadword swap fills split writable chunks at the right offsets', async()=>{
+    const bytes = new Uint8Array(16);
+    const memory = await open(await testLog(), {
+        readU32: ()=>0,
+        /** @param {number} at @param {number} length
+         * @param {(part: Uint8Array, offset: number) => void} make */
+        writePhysicalInto(at, length, make){
+            assert.equal(length, 8);
+            make(bytes.subarray(5, 8), 0);
+            make(bytes.subarray(8, 13), 3);
+        },
+        writePhysical: ()=>assert.fail('the output must go to the producer directly'),
+    });
+    memory.register({ name: 'data', base: 0x1000, size: 0x2000, kind: 'thunk-data', access: 'rw' });
+    assert.equal(memory.compareExchangeU64(0x1ffd, 0n, -0x112233445566778n), 0n);
+    assert.equal(new DataView(bytes.buffer).getBigInt64(5, true), -0x112233445566778n);
+    assert.deepEqual([bytes[4], bytes[13]], [0, 0]);
+    await memoryModule.dispose();
+});
+
+test('engine words pin their frame before translation and refuse a failed pin', async()=>{
+    const bytes = new Uint8Array(new SharedArrayBuffer(0x40000));
+    let pinned = false;
+    let room = true;
+    let attempts = 0;
+    const memory = await open(await testLog(), {
+        pin: (/** @type {number} */ low, /** @type {number} */ high)=>{
+            attempts++;
+            assert.deepEqual([low, high], [0x10000, 0x20000]);
+            pinned = room;
+            return room;
+        },
+        placed: (/** @type {number} */ at)=>pinned ? at + 0x10000 : at,
+        ramView: ()=>bytes,
+    });
+    try
+    {
+        memory.register({ name: 'clock', base: 0x10000, size: 65536,
+            kind: 'thunk-data', access: 'rw' });
+        assert.equal(memory.wordsOver(0x1fffc, 8), null);
+        assert.equal(memory.wordsOver(0x10001, 4), null);
+        assert.equal(attempts, 0);
+        const words = memory.wordsOver(0x10004, 4);
+        assert.ok(words);
+        words[0] = 37;
+        assert.equal(bytes[0x20004], 37);
+        assert.equal(bytes[0x10004], 0);
+        room = false;
+        assert.equal(memory.wordsOver(0x10008, 4), null);
+        assert.equal(attempts, 2);
+    }
+    finally
+    {
+        await memoryModule.dispose();
+    }
+});

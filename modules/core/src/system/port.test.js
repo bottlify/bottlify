@@ -6,7 +6,10 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createPort } from './port.js';
+import { bufferPort, compareGuestBytes, createPort, guestBytesEqual, guestFields,
+    paddedUnsigned, paddedBigUnsigned,
+    matchingGuestBytes, observed, ownedBytes, transformGuestRecords, verifyGuestRange,
+    writeRange } from './port.js';
 
 /**
  * A memory without `copyBytes` whose reads into a new array fail the test: the
@@ -21,6 +24,64 @@ const windowsOnly = bytes=>createPort({
     window: (at, length)=>bytes.subarray(at, at + length),
     writeBytes: (at, data)=>bytes.set(data, at),
     fillBytes: ()=>{},
+});
+
+test('an owned range stays private even on an aliasing buffer subclass', ()=>{
+    const shared = new Uint8Array(new SharedArrayBuffer(7));
+    shared.set([1, 2, 3, 4], 2);
+    const input = shared.subarray(2, 6);
+    const owned = ownedBytes(input);
+    assert.ok(owned.buffer instanceof ArrayBuffer);
+    const node = Buffer.from(input.buffer, input.byteOffset, input.byteLength);
+    const snapshot = bufferPort(node).snapshot(1, 2);
+    shared.fill(0);
+    assert.deepEqual([...owned], [1, 2, 3, 4]);
+    assert.deepEqual([...snapshot], [2, 3]);
+    assert.equal(snapshot.buffer.byteLength, 2);
+});
+
+test('a snapshot into existing storage consumes native pieces under one observed read', ()=>{
+    const source = Uint8Array.of(7, 8, 9);
+    const memory = observed(windowsOnly(source), {});
+    memory.window = ()=>assert.fail('joined a range');
+    memory.foldBytes = (address, length, take, seed)=>{
+        assert.equal(address, 0);
+        assert.equal(length, 3);
+        return take(take(seed, 0, source.subarray(0, 1)), 1, source.subarray(1));
+    };
+    /** @type {number[][]} */
+    const reads = [];
+    const port = createPort(observed(createPort(memory), {
+        read: (at, length)=>void reads.push([at, length]),
+    }));
+    const destination = Uint8Array.of(5, 5, 5, 5, 5);
+    assert.throws(()=>port.snapshot(0, 3, destination.subarray(1, 3)), RangeError);
+    assert.deepEqual([...destination], [5, 5, 5, 5, 5]);
+    const into = destination.subarray(1);
+    assert.equal(port.snapshot(0, 3, into), into);
+    assert.deepEqual([...destination], [5, 7, 8, 9, 5]);
+    assert.deepEqual(reads, [[0, 3]]);
+});
+
+test('copy falls back to native frame runs even when the ranges overlap', ()=>{
+    for (const [to, from] of [[3, 0], [0, 3], [0, 12], [0, 0]])
+    {
+        const bytes = Uint8Array.from({ length: 24 }, (_, i)=>i);
+        const expected = bytes.slice();
+        expected.copyWithin(to, from, from + 12);
+        const memory = observed(windowsOnly(bytes), {});
+        memory.copyBytes = undefined;
+        memory.window = ()=>assert.fail('joined a range');
+        memory.foldBytes = (address, length, take, seed)=>{
+            for (let i = 0; i < length; i++)
+            {
+                seed = take(seed, i, bytes.subarray(address + i, address + i + 1));
+            }
+            return seed;
+        };
+        createPort(memory).copy(to, from, 12);
+        assert.deepEqual(bytes, expected);
+    }
 });
 
 test('copy without copyBytes moves overlapping ranges in place, either way', ()=>{
@@ -55,4 +116,150 @@ test('a snapshot into a block of the caller\'s reads a 4 KiB page at a time', ()
     assert.deepEqual(into, bytes.subarray(0xe00, 0x3200));
     assert.deepEqual(windows, [[0xe00, 0x200], [0x1000, 0x1000], [0x2000, 0x1000],
         [0x3000, 0x200]]);
+});
+
+test('range writes skip identical windows and preserve partial overlap in either direction', ()=>{
+    const data = Uint8Array.of(1, 2, 3, 4, 5);
+    const target = data.subarray(1);
+    target.set = ()=>assert.fail('the source is already in place');
+    writeRange(target, 1, data.subarray(2, 4));
+    writeRange(data, 1, data.subarray(0, 4));
+    assert.deepEqual([...data], [1, 1, 2, 3, 4]);
+    writeRange(data, 0, data.subarray(1));
+    assert.deepEqual([...data], [1, 2, 3, 4, 4]);
+    assert.throws(()=>writeRange(data.subarray(0, 2), 0, data), RangeError);
+});
+
+test('a direct read that declines leaves the observer to the actual reader', ()=>{
+    const source = new Uint8Array(0x2000);
+    /** @type {number[][]} */
+    const reads = [];
+    const port = createPort(observed(windowsOnly(source), {
+        read: (at, length)=>void reads.push([at, length]),
+    }));
+    assert.equal(port.contiguous(4095, 2), null);
+    assert.deepEqual(reads, []);
+    verifyGuestRange(port, 4095, 2);
+    assert.deepEqual(reads, [[4095, 2]]);
+    assert.equal(port.contiguous(4095, 1)?.buffer, source.buffer);
+    assert.deepEqual(reads, [[4095, 2], [4095, 1]]);
+    assert.equal(bufferPort(source).contiguous(4095, 2)?.buffer, source.buffer);
+});
+
+test('both the order and matching byte count survive unequal frame boundaries', ()=>{
+    const bytes = new Uint8Array(0x6000);
+    const { foldBytes } = windowsOnly(bytes);
+    const a = 0xffe;
+    const b = 0x3ffb;
+    const size = 0x1800;
+    for (const offset of [0, 1, 2, 4, 5, 9, 0x1000, 0x1002, 0x1005, size - 1])
+    {
+        bytes[b + offset] = 123;
+        assert.equal(matchingGuestBytes(foldBytes, a, b, size), offset);
+        assert.equal(matchingGuestBytes(foldBytes, b, a, size), offset);
+        assert.equal(compareGuestBytes(foldBytes, a, b, size), -1);
+        assert.equal(compareGuestBytes(foldBytes, b, a, size), 1);
+        bytes[b + offset] = 0;
+    }
+    assert.equal(matchingGuestBytes(foldBytes, a, b, size), size);
+    assert.equal(matchingGuestBytes(foldBytes, a, b, 0), 0);
+    assert.equal(compareGuestBytes(foldBytes, a, b, size), 0);
+    assert.equal(guestBytesEqual(foldBytes, a, [0, 0, 0]), true);
+    assert.equal(guestBytesEqual(foldBytes, a, [0, 0, 1]), false);
+});
+
+test('split structure fields match a direct view without widening reads past its end', ()=>{
+    const bytes = Uint8Array.from({ length: 64 }, (_, i)=>i * 13);
+    const port = bufferPort(bytes);
+    const direct = guestFields(port, 7, 31);
+    assert.ok(direct instanceof DataView);
+    const split = guestFields({ ...port, contiguous: ()=>null,
+        view: ()=>assert.fail('joined a structure') }, 7, 31);
+    assert.equal(split.byteLength, 31);
+    for (const get of /** @type {const} */ (['getUint16', 'getInt16', 'getUint32', 'getInt32',
+        'getBigUint64', 'getBigInt64', 'getFloat32', 'getFloat64']))
+    {
+        for (let at = 0; at < 24; at++)
+        {
+            assert.equal(split[get](at, true), direct[get](at, true));
+        }
+        assert.throws(()=>split[get](30, true), RangeError);
+    }
+    for (let i = 0; i < 28; i++)
+    {
+        assert.equal(split.getUint16(i, false), direct.getUint16(i, false));
+        assert.equal(split.getUint32(i, false), direct.getUint32(i, false));
+    }
+    for (let i = 23; i <= 31; i++)
+    {
+        let expected = 0n;
+        for (let j = 30; j >= i; j--)
+        {
+            expected = expected * 256n + BigInt(direct.getUint8(j));
+        }
+        assert.equal(paddedBigUnsigned(split, i), expected);
+        assert.equal(paddedUnsigned(split, i, 4), Number(expected & 0xffffffffn));
+        assert.equal(paddedUnsigned(split, i, 2), Number(expected & 0xffffn));
+    }
+    assert.equal(split.getUint8(30), direct.getUint8(30));
+    assert.equal(split.getInt8(1), direct.getInt8(1));
+    assert.throws(()=>split.getUint8(31), RangeError);
+    assert.throws(()=>split.getUint8(-1), RangeError);
+});
+
+test('record conversion over its own input works either side of the crossing', ()=>{
+    const count = 100003;
+    for (const [input, output] of [[1, 2], [2, 1], [4, 2], [2, 2], [2, 5], [5, 2]])
+    {
+        const span = Math.abs(input - output) || 1;
+        const pivot = span * 43001 + 1;
+        for (const shift of [0, -3, 5, pivot, -pivot, -count * output, count * input])
+        {
+            const from = 8 + Math.max(-shift, 0);
+            const to = from + shift;
+            const size = Math.max(from + count * input, to + count * output);
+            const bytes = new Uint8Array(size + 8);
+            for (let i = 0; i < bytes.length; i++)
+            {
+                bytes[i] = (i * 13 + (i >>> 9)) % 251;
+            }
+            const expected = bytes.slice();
+            /** @param {Uint8Array} dst @param {number} first */
+            const convert = (dst, first)=>{
+                for (let i = 0; i < dst.length; i++)
+                {
+                    const at = from + (first + Math.floor(i / output)) * input;
+                    dst[i] = bytes[at] ^ bytes[at + input - 1] ^ bytes[at] * 3 ^ (i % output);
+                }
+            };
+            convert(expected.subarray(to, to + count * output), 0);
+            transformGuestRecords(bufferPort(bytes), from, to, count, input, output, (dst, i)=>{
+                assert.ok(dst.length <= 0x10000);
+                convert(dst, i);
+            });
+            assert.deepEqual(bytes, expected, [input, output, shift].join('/'));
+        }
+    }
+});
+
+test('an edit preserves neighbouring bytes across legacy windows and observed ports', ()=>{
+    for (const open of [bufferPort, windowsOnly])
+    {
+        const bytes = new Uint8Array(0x11008).fill(17);
+        /** @type {string[]} */
+        const events = [];
+        const port = createPort(observed(open(bytes), {
+            read: ()=>void events.push('read'),
+            writing: ()=>void events.push('writing'),
+            wrote: ()=>void events.push('wrote'),
+        }));
+        port.writeInto(3, 0x11002, (part, offset)=>{
+            for (let i = 3 - (offset & 3); i < part.length; i += 4)
+            {
+                part[i] = 91;
+            }
+        }, true);
+        assert.deepEqual(events, ['read', 'writing', 'wrote']);
+        assert.ok(bytes.every((v, i)=>v === (i >= 3 && i < 0x11005 && i % 4 === 2 ? 91 : 17)));
+    }
 });

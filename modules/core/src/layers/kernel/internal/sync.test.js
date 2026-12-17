@@ -517,3 +517,87 @@ test('the host is told when an event is set or a thread ends, taking nothing', a
     assert.equal(sync.whenSignalled({ kind: 'event', remote: 7 }), null,
         'another process\'s object is not watched here');
 });
+
+test('events without a mirror keep a plain value, mirrored events share accessors', ()=>{
+    const plain = setup().sync.createEvent({ signalled: true });
+    assert.equal(Object.getOwnPropertyDescriptor(plain, 'signalled')?.value, true);
+    /** @type {any[]} */
+    const changes = [];
+    const sync = createSyncObjects({ scheduler: fakeScheduler(),
+        eventChanged: event=>changes.push(event) });
+    const first = sync.createEvent();
+    const second = sync.createEvent({ signalled: true });
+    const a = Object.getOwnPropertyDescriptor(first, 'signalled');
+    const b = Object.getOwnPropertyDescriptor(second, 'signalled');
+    assert.ok(a?.get && a.set);
+    assert.equal(a.get, b?.get);
+    assert.equal(a.set, b?.set);
+    first.signalled = true;
+    second.signalled = false;
+    assert.deepEqual(changes, [first, second]);
+    assert.deepEqual([first.signalled, second.signalled], [true, false]);
+    sync.settleAll(()=>false, []);
+    assert.deepEqual(Object.keys(first).sort(), Object.keys(plain).sort());
+    second.signalled = true;
+    assert.equal(changes.length, 2);
+    assert.equal(second.signalled, true);
+});
+
+test('wait diagnostics count each kind once without mapping the caller list', ()=>{
+    const { sync } = setup();
+    const event = sync.createEvent({ name: 'one', manualReset: true, signalled: true });
+    const mutex = sync.createMutex({ name: 'two' });
+    const other = sync.createEvent({ name: 'three', manualReset: true, signalled: true });
+    const semaphore = sync.createSemaphore({ initial: 1, maximum: 1, name: 'four' });
+    const timer = sync.createTimer({ name: 'five' });
+    const done = { kind: 'thread', exitCode: 0, name: 'six', waiters: [] };
+    const set = [timer, done, semaphore, mutex, other, event];
+    Object.defineProperty(set, 'map', { value: ()=>assert.fail('copied the wait list') });
+    const caller = thread('caller');
+    assert.equal(sync.waitAny(set, caller)?.index, 1);
+    assert.equal(sync.waitAll(set, caller), null);
+    const counts = JSON.parse(sync.summary().waits);
+    const kinds = 'event+mutex+semaphore+thread+timer';
+    assert.deepEqual(counts['any:' + kinds], { taken: 1, timedOut: 0, blocked: 0 });
+    assert.deepEqual(counts['all:' + kinds], { taken: 0, timedOut: 0, blocked: 1 });
+});
+
+test('a woken thread releases its references to every queue before the scheduler runs', ()=>{
+    const scheduler = fakeScheduler();
+    scheduler.wake = woken=>{
+        assert.equal(woken.queuedOn, null);
+        assert.equal(woken.waitSet, null);
+        return true;
+    };
+    const sync = createSyncObjects({ scheduler });
+    const first = sync.createEvent();
+    const second = sync.createEvent();
+    const caller = thread('caller');
+    assert.equal(sync.wait(first, caller), null);
+    sync.setEvent(first);
+    assert.equal(sync.waitAny([first, second], caller), null);
+    sync.setEvent(second);
+    assert.equal(caller.waitResult, 1);
+    assert.equal(sync.waitAll([first, second], caller), null);
+    sync.setEvent(first);
+    sync.setEvent(second);
+    assert.equal(caller.waitResult, 0);
+});
+
+test('retry checks only queues still holding the thread, in wait order', ()=>{
+    const { sync } = setup();
+    const first = sync.createEvent();
+    const second = sync.createEvent();
+    const caller = { ...thread('caller'), state: 'blocked', suspendCount: 1 };
+    assert.equal(sync.waitAny([first, second], caller), null);
+    sync.setEvent(first);
+    sync.setEvent(second);
+    Object.defineProperty(/** @type {any} */ (caller).queuedOn, 'filter', {
+        value: ()=>assert.fail('copied the wait list'),
+    });
+    caller.suspendCount = 0;
+    assert.equal(sync.retry(caller), true);
+    assert.equal(caller.waitResult, 0);
+    assert.equal(sync.retry(caller), false);
+    assert.equal(second.signalled, true);
+});

@@ -31,12 +31,13 @@
  */
 
 import { createDriverState, decide } from './driver.js';
-import { placeWords, wordsAt } from '../../system/placed-words.js';
+import { openWords } from '@bottlify/cellar';
+import { placeWords } from '../../system/placed-words.js';
 
 /**
  * @typedef {Object} PoolWorker  A worker the pool opened.
  * @property {(message: any, transfer: any[]) => void} post
- * @property {() => void} terminate
+ * @property {() => void | Promise<number>} terminate
  */
 
 /**
@@ -51,17 +52,24 @@ import { placeWords, wordsAt } from '../../system/placed-words.js';
  */
 
 /**
+ * One Cellar place per outstanding port. A translator can still be finishing
+ * a process's last batch when lent to another. Its time and its release must
+ * both belong to the borrower that sent the batch.
+ *
+ * @typedef {{id: number, at: number, words: ReturnType<typeof openWords>}} Loan
+ */
+const WORKED = 0, REGIONS = 1, BEGAN = 2, STATE = 3;
+const SERVING = 1, FORGET = 0, RETURNED = -1;
+
+/**
  * @typedef {Object} PoolEntry
  * @property {PoolWorker} worker
- * @property {import('../../system/placed-words.js').PlacedWords} cell  where `busy` lies
- * @property {Int32Array} busy  the time it worked (tenths of a millisecond) and the regions it
- *     emitted, ever,
- *     and when the batch it is on began (milliseconds since the pool's epoch; 0: none)
+ * @property {Loan | null} active
+ * @property {Set<Loan>} loans
  * @property {number} seen  the microseconds when the driver last read them, the batch under
  *     way counted as far as it had gone
  * @property {number} emitted  the regions when the driver last read them
  * @property {number} share  its busy share of the last window
- * @property {number | null} process  the process it works for, or null
  * @property {number} token
  * @property {boolean} promised  taken for a process and not lent yet
  */
@@ -81,10 +89,64 @@ import { placeWords, wordsAt } from '../../system/placed-words.js';
 export function createTranslatorPool({ open, perProcess, capacity, windowMs = 500,
     restAfterMs = 5000, now = ()=>performance.now(), journalSize = 256, driver = {}, run })
 {
-    /** A worker closed: its cell given back. @param {PoolEntry} entry */
+    /** @param {Loan} loan */
+    const forget = loan=>{
+        if (loan.words.cmpxchg(STATE, SERVING, FORGET) === SERVING)
+        {
+            loan.words.wake(STATE);
+        }
+    };
+    /** A returned place is never touched by the worker again. @param {PoolEntry} entry */
+    const reap = entry=>{
+        for (const loan of entry.loans)
+        {
+            if (loan.words.load(STATE) !== RETURNED)
+            {
+                continue;
+            }
+            if (entry.active === loan)
+            {
+                // A runtime can drop its own translator without a recall.
+                entry.active = null;
+                const at = processes.get(loan.id);
+                if (at)
+                {
+                    at.workers = at.workers.filter(one=>one !== entry);
+                    at.wanting = at.workers.length === 0;
+                }
+            }
+            entry.loans.delete(loan);
+            run.give(loan.at);
+        }
+    };
+    /** Node workers can still be writing when terminate returns. @type {Set<Promise<void>>} */
+    const closing = new Set();
+    /** A failed stop retains its places. A later disposal can retry the stop.
+     * @type {Map<PoolEntry, unknown>} */
+    const failedStops = new Map();
+    /** @param {PoolEntry} entry */
+    const stop = async entry=>{
+        for (const loan of entry.loans)
+        {
+            forget(loan);
+        }
+        await entry.worker.terminate();
+        for (const loan of entry.loans)
+        {
+            run.give(loan.at);
+            entry.loans.delete(loan);
+        }
+    };
+    /** @param {PoolEntry} entry */
     const closeEntry = entry=>{
-        entry.worker.terminate();
-        run.give(entry.cell.at);
+        // Trimming runs on a timer. Observe a rejection immediately, and
+        // report it on disposal after every other worker has stopped.
+        const closed = stop(entry).catch(error=>{
+            failedStops.set(entry, error);
+        }).finally(()=>{
+            closing.delete(closed);
+        });
+        closing.add(closed);
     };
     const most = Math.max(1, capacity ?? perProcess);
     /** A share this low is a worker with nothing to do, as the driver counts it. */
@@ -96,10 +158,11 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
      * workers opening for it, since when all of them were idle, whether it
      * waits for one, and its demand as last read.
      *
-     * @type {Map<number, { reach: PoolProcess, workers: PoolEntry[], joining: number,
+     * @typedef {{ reach: PoolProcess, workers: PoolEntry[], joining: number,
      *     idleSince: number | null, wanting: boolean, demandSeen: number,
-     *     started: boolean }>}
+     *     started: boolean }} Borrower
      */
+    /** @type {Map<number, Borrower>} */
     const processes = new Map();
     const state = createDriverState();
     /** @type {{ at: number, kind: string, process: number, workers: number }[]} */
@@ -111,14 +174,13 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
     /** @type {ReturnType<typeof setInterval> | null} */
     let timer = null;
     let lastAt = now();
-    /** The pool's clock as every thread reads it: what a worker's batch start is counted from. */
-    const epoch = performance.timeOrigin + performance.now();
-    const sinceEpoch = ()=>performance.timeOrigin + performance.now() - epoch;
-    /** The microseconds a worker has worked, the batch under way included. @param {PoolEntry} entry */
-    const workedOf = entry=>{
-        const done = Atomics.load(entry.busy, 0) * 100;
-        const began = Atomics.load(entry.busy, 2);
-        return done + (began > 0 ? Math.max(0, (sinceEpoch() - began) * 1000) : 0);
+    /** Milliseconds on the shared clock, modulo 2^32 like the worker's start word. */
+    const clock = ()=>Math.floor(performance.timeOrigin + performance.now());
+    /** @param {Loan} loan */
+    const workedOf = loan=>{
+        const done = loan.words.load(WORKED) * 100;
+        const began = loan.words.load(BEGAN);
+        return done + (began === 0 ? 0 : Math.max(0, (clock() - began) | 0) * 1000);
     };
 
     /** @param {string} kind @param {number} process */
@@ -132,7 +194,8 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
     };
 
     /** Workers opening, counted against the run's capacity before they are there. */
-    let opening = 0;
+    /** @type {Set<Promise<PoolWorker>>} */
+    const opening = new Set();
     /**
      * A worker no process has, or a new one: for a process's first always, for
      * one joining while the run has fewer than its capacity; null when it has
@@ -142,80 +205,141 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
      * @returns {Promise<PoolEntry | null>}
      */
     const take = async first=>{
-        const idle = entries.find(entry=>entry.process === null && !entry.promised);
+        const idle = entries.find(entry=>entry.active === null && !entry.promised);
         if (idle !== undefined)
         {
+            idle.promised = true;
             return idle;
         }
-        if (!first && entries.length + opening >= most)
+        if (!first && entries.length + opening.size >= most)
         {
             counts.refused++;
             return null;
         }
-        opening++;
+        const pending = open();
+        opening.add(pending);
         let worker;
         try
         {
-            worker = await open();
+            worker = await pending;
         }
         finally
         {
-            opening--;
+            opening.delete(pending);
         }
-        const cell = placeWords(run, 4);
-        const busy = wordsAt(cell);
-        worker.post({ busy: { buffer: busy.buffer, index: cell.at / 4, epoch } }, []);
         /** @type {PoolEntry} */
-        const entry = { worker, busy, cell, seen: 0, emitted: 0, share: 0,
-            process: null, token: 0, promised: false };
+        const entry = { worker, active: null, loans: new Set(), seen: 0, emitted: 0,
+            share: 0, token: 0, promised: true };
+        if (disposed)
+        {
+            closeEntry(entry);
+            return null;
+        }
         entries.push(entry);
         counts.opened++;
         return entry;
     };
 
-    /** @param {PoolEntry} entry @param {number} id */
-    const lend = (entry, id)=>{
+    /** @param {PoolEntry} entry @param {number} id @param {Borrower} at */
+    const lend = (entry, id, at)=>{
         entry.promised = false;
-        const at = processes.get(id);
-        if (at === undefined || disposed)
+        if (processes.get(id) !== at || disposed)
         {
-            return;
+            trim();
+            return false;
+        }
+        reap(entry);
+        let channel;
+        let place;
+        let loan;
+        let sent = false;
+        try
+        {
+            channel = new MessageChannel();
+            place = placeWords(run, 4);
+            loan = { id, at: place.at, words: openWords(place) };
+            loan.words.store(STATE, SERVING);
+            entry.loans.add(loan);
+            entry.worker.post({ type: 'translator-port', port: channel.port1, place },
+                [channel.port1]);
+            sent = true;
+            entry.token = ++tokens;
+            at.reach.lend(channel.port2, entry.token);
+        }
+        catch {
+            channel?.port1.close();
+            channel?.port2.close();
+            if (loan && sent)
+            {
+                forget(loan);
+            }
+            else if (place)
+            {
+                if (loan)
+                {
+                    entry.loans.delete(loan);
+                    // The worker refused the port. Do not retry on a failed worker.
+                    entries.splice(entries.indexOf(entry), 1);
+                    closeEntry(entry);
+                    counts.closed++;
+                }
+                run.give(place.at);
+            }
+            counts.refused++;
+            note('refused', id);
+            trim();
+            return false;
         }
         at.wanting = false;
         at.idleSince = null;
-        const channel = new MessageChannel();
-        entry.process = id;
-        entry.token = ++tokens;
-        entry.seen = workedOf(entry);
-        entry.emitted = Atomics.load(entry.busy, 1);
+        entry.active = loan;
+        entry.seen = 0;
+        entry.emitted = 0;
+        entry.share = 0;
         at.workers.push(entry);
-        entry.worker.post({ serve: channel.port1 }, [channel.port1]);
-        at.reach.lend(channel.port2, entry.token);
         counts.lent++;
+        return true;
     };
 
     /** @param {PoolEntry} entry */
     const giveBack = entry=>{
-        const id = entry.process;
-        if (id === null)
+        const loan = entry.active;
+        if (loan === null)
         {
             return;
         }
-        const at = processes.get(id);
+        entry.active = null;
+        const at = processes.get(loan.id);
         if (at !== undefined)
         {
             at.workers = at.workers.filter(one=>one !== entry);
             at.reach.recall(entry.token);
         }
-        entry.process = null;
+        reap(entry);
     };
 
-    /** Sleeping workers past one go: each holds a heap of its own. */
+    /** @param {PoolEntry} entry */
+    const draining = entry=>{
+        for (const loan of entry.loans)
+        {
+            if (loan.words.load(STATE) === SERVING)
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    /** Sleeping workers past one go: leave a recalled port its last batch. */
     const trim = ()=>{
         let kept = 0;
         for (let i = 0; i < entries.length; i++)
         {
-            if (entries[i].process !== null || entries[i].promised)
+            if (entries[i].active !== null || entries[i].promised)
+            {
+                continue;
+            }
+            if (draining(entries[i]))
             {
                 continue;
             }
@@ -250,10 +374,11 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
             {
                 return;
             }
-            entry.promised = true;
-            lend(entry, id);
-            note(at.started ? 'lend' : 'start', id);
-            at.started = true;
+            if (lend(entry, id, at))
+            {
+                note(at.started ? 'lend' : 'start', id);
+                at.started = true;
+            }
         }, ()=>{
             at.joining--;
         });
@@ -261,6 +386,10 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
 
     /** One window: how busy each process's workers were, and what the driver decides. */
     const tick = ()=>{
+        for (const entry of entries)
+        {
+            reap(entry);
+        }
         const ended = now();
         const span = Math.max(1, ended - lastAt);
         lastAt = ended;
@@ -272,11 +401,12 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
             const shares = workers.map(entry=>{
                 // A batch that ended between the two reads is counted the next
                 // window; the count never goes back.
-                const value = Math.max(entry.seen, workedOf(entry));
+                const loan = /** @type {Loan} */ (entry.active);
+                const value = Math.max(entry.seen, workedOf(loan));
                 const worked = value - entry.seen;
                 entry.seen = value;
                 entry.share = Math.min(1, worked / 1000 / span);
-                const regions = Atomics.load(entry.busy, 1);
+                const regions = loan.words.load(REGIONS);
                 emitted += (regions - entry.emitted) | 0;
                 entry.emitted = regions;
                 return entry.share;
@@ -345,10 +475,8 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
                 at.joining++;
                 take(false).then(entry=>{
                     at.joining--;
-                    if (entry !== null)
+                    if (entry !== null && lend(entry, id, at))
                     {
-                        entry.promised = true;
-                        lend(entry, id);
                         note('join', id);
                     }
                 }, ()=>{
@@ -403,13 +531,21 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
             {
                 return;
             }
-            for (const entry of [...at.workers])
+            for (const entry of entries)
             {
-                entry.process = null;
-                // Its runtime is gone and never says it is done with the
-                // port: the worker lets go of what it served it, or it kept
-                // the process's port and what it built for it until lent again.
-                entry.worker.post({ forget: true }, []);
+                if (entry.active?.id === id)
+                {
+                    entry.active = null;
+                }
+                // A previously recalled port can still be draining a batch.
+                for (const loan of entry.loans)
+                {
+                    if (loan.id === id)
+                    {
+                        forget(loan);
+                    }
+                }
+                reap(entry);
             }
             processes.delete(id);
             // A worker it gave back goes to one that waits for it.
@@ -435,7 +571,8 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
             return {
                 workers: entries.length,
                 capacity: most,
-                idle: entries.filter(entry=>entry.process === null).length,
+                failedStops: failedStops.size,
+                idle: entries.filter(entry=>entry.active === null).length,
                 waiting: [...processes.values()].filter(at=>at.workers.length === 0).length,
                 byProcess: Object.fromEntries([...processes].map(([id, { workers }])=>
                     [id, workers.length])),
@@ -443,12 +580,17 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
                 journal: journal.slice(-32),
             };
         },
-        dispose(){
+        async dispose(){
             disposed = true;
             if (timer !== null)
             {
                 clearInterval(timer);
                 timer = null;
+            }
+            for (const entry of failedStops.keys())
+            {
+                failedStops.delete(entry);
+                closeEntry(entry);
             }
             for (const entry of entries)
             {
@@ -456,36 +598,15 @@ export function createTranslatorPool({ open, perProcess, capacity, windowMs = 50
             }
             entries.length = 0;
             processes.clear();
+            await Promise.allSettled(opening);
+            await Promise.all(closing);
+            if (failedStops.size)
+            {
+                throw new AggregateError(failedStops.values(),
+                    'translation pool could not release every worker');
+            }
         },
     };
 }
 
-/**
- * The runtime's side of a worker the pool lent: the port's messages are the
- * worker's, and giving it back tells the worker it is done with this process.
- *
- * @param {MessagePort} port
- * @returns {import('../../layers/cpu/engine.js').TranslatorPort}
- */
-export function portTranslator(port){
-    return {
-        post: (message, transfer)=>port.postMessage(message, transfer),
-        onMessage: handler=>{
-            if ('on' in port && typeof /** @type {any} */ (port).on === 'function')
-            {
-                /** @type {any} */ (port).on('message', handler);
-            }
-            else
-            {
-                port.onmessage = event=>handler(event.data);
-            }
-            port.start?.();
-        },
-        // A lent worker that dies is the pool's to see; the port says nothing.
-        onLost: ()=>{},
-        terminate: ()=>{
-            port.postMessage({ done: true });
-            port.close();
-        },
-    };
-}
+export { portTranslator } from '../../system/translator-loans.js';

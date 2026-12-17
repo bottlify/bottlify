@@ -5,9 +5,9 @@
  */
 
 /**
- * A process's memory holds what the program has been given, and grows as it is
- * given more (`engineAreaFor`, the cpu layer's `growTo`): a program that commits
- * half a gigabyte has a memory of that order, not the whole RAM it may reach.
+ * A process is a space of the run's memory, which holds the frames the program has
+ * been given and grows as it is given more: a program that commits half a gigabyte
+ * makes it of that order, not the whole RAM it may reach.
  * A memory of 4 GiB is a 64-bit Windows's: it gives a program linked
  * /LARGEADDRESSAWARE addresses past 2 GiB under WOW64, and any other program none;
  * on a machine named 32-bit, a 32-bit Windows started with /3GB, such a program
@@ -82,14 +82,13 @@ test('a process\'s memory holds what the program commits, not its whole RAM',
             0x6a, 0, 0xff, 0x15, ...u32(iat('ExitProcess')),
             ...failing(iat),
         ]) });
-        // The growing memory's own (`cpu.space` false): a space's memory is its RAM.
         const app = await createApp({ executable, imagePath: 'C:\\App\\commit.exe',
-            memorySize: ram, cpu: { space: false } });
+            memorySize: ram });
         t.after(()=>app.dispose());
         assert.equal(await app.run({ timeoutMs: 60_000 }), 0, 'every commit given and written');
-        // The run's memory (its cache and links) first, then the process's own.
-        assert.equal(made.length, 2);
-        const held = made[1].buffer.byteLength;
+        // The run's memory alone: the process's frames are its pages.
+        assert.equal(made.length, 1);
+        const held = made[0].buffer.byteLength;
         assert.ok(held >= 512 * MIB, `the memory grew to hold what was committed: ${held}`);
         assert.ok(held < ram, `and no further than that: ${held} of ${ram}`);
     });
@@ -147,19 +146,19 @@ for (const [name, options, top] of /** @type {[string, Record<string, any>, numb
     ['a 32-bit Windows started with /3GB', { machine: 'x86' }, 0xbfff0000],
 ]))
 {
-    test(`on ${name} a large-address-aware program in a bottle of 2 GiB or less runs in a`
-        + ' space: its RAM pages of the run\'s memory, its addresses past 2 GiB as before',
+    test(`on ${name} a large-address-aware program in any bottle runs in a space: its RAM`
+        + ' pages of the run\'s memory, no memory of its own, its addresses past 2 GiB as before',
     { timeout: 120_000 }, async t=>{
-        for (const ram of [2 ** 30, 2 ** 31])
+        const made = watchMemories(t, 2 ** 30);
+        for (const ram of [2 ** 30, 2 ** 31, 3 * 2 ** 30, 2 ** 32])
         {
+            const before = made.length;
             const app = await createApp({ executable: highCommit(true),
                 imagePath: 'C:\\App\\aware.exe', memorySize: ram, ...options });
             t.after(()=>app.dispose());
             assert.equal(await app.run({ timeoutMs: 60_000 }), 0x12345678,
                 `the page at 0x90000000 committed, written and read (${ram / MIB} MiB)`);
-            const cpu = app.diagnostics().find((/** @type {any} */ layer)=>layer.name === 'cpu');
-            assert.equal(cpu?.metrics?.guestMemory?.growing, false,
-                'a space, not a growing memory');
+            assert.equal(made.length - before, 1, `the run's memory alone (${ram / MIB} MiB)`);
             await app.dispose();
         }
         const past = await createApp({ executable: highCommit(true, top),
@@ -191,31 +190,26 @@ const commitsAnywhere = blocks=>buildExe({ imports, largeAddressAware: true, cod
         ...failing(iat),
     ]) });
 
-// Chrome counts each guest memory's length against its thread's V8 heap limit
-// (about 8 GiB a thread): past it every allocation makes a full collection. A
-// memory that held the whole 4 GiB from its first block made a game and its
-// launcher on one thread cross it (`roadmap/decisions.md`).
+// A 4 GiB space over the run's memory: the commits land low first, then past the
+// shared page, every frame a page of the run's memory.
 for (const [name, options] of /** @type {[string, Record<string, any>][]} */ ([
     ['a 64-bit Windows', {}],
     ['a 32-bit Windows started with /3GB', { machine: 'x86' }],
     ['a 32-bit machine over a 64-bit layout', { machine: 'x86', layout: 'amd64' }],
 ]))
 {
-    test(`on ${name} of 4 GiB a large-address-aware program's memory holds what it`
-        + ' commits, from the bottom up', { timeout: 300_000 }, async t=>{
+    test(`on ${name} of 4 GiB a large-address-aware program commits from the bottom up,`
+        + ' in a space', { timeout: 300_000 }, async t=>{
         const ram = 2 ** 32;
-        const made = watchMemories(t, ram);
+        const made = watchMemories(t, 2 ** 30);
         const few = await createApp({ executable: commitsAnywhere(8),
             imagePath: 'C:\\App\\few.exe', memorySize: ram, ...options });
         t.after(()=>few.dispose());
         const top = await few.run({ timeoutMs: 120_000 });
         assert.ok(top > 0 && top <= 2048,
             `512 MiB committed below 2 GiB: the highest ends at ${top} MiB`);
-        // The memory is a power of two (a read left untested is wrapped into it
-        // by a mask), and a few pages past it.
-        const held = made.at(-1)?.buffer.byteLength ?? 0;
-        assert.ok(held <= 2 ** 30 + MIB,
-            `and the memory the power of two above that: ${held / MIB} MiB`);
+        // Its frames pages of the run's memory: no memory of its own.
+        assert.equal(made.length, 1, 'the run\'s memory alone');
         await few.dispose();
 
         // Past what lies below the shared page: on into the span above it.
@@ -249,40 +243,7 @@ test('the memory asked for is the program\'s RAM, a limit on what it is given, n
         assert.equal(await many.run({ timeoutMs: 120_000 }), 7,
             '2176 MiB asked of a machine of 2 GiB: a commit refused');
         await many.dispose();
-
-        // A memory of its own, whose length is what is asked of it below.
-        const fits = await createApp({ executable: commitsAnywhere(8),
-            imagePath: 'C:\\App\\fits.exe', memorySize: 2 ** 30, machine: 'amd64',
-            cpu: { space: false } });
-        t.after(()=>fits.dispose());
-        const top = await fits.run({ timeoutMs: 120_000 });
-        assert.ok(top > 0 && top < 1024, `512 MiB of a machine of 1 GiB given: ends at ${top} MiB`);
-        assert.ok((made.at(-1)?.buffer.byteLength ?? 0) <= 2 ** 30 + MIB,
-            'and its memory no longer than what it was given, as a power of two');
-    });
-
-test('a memory grown whole keeps the shared page past the heap\'s end, where it is its own',
-    { timeout: 120_000 }, async t=>{
-        const ram = 2 ** 28;
-        const made = watchMemories(t, ram);
-        // 32 MiB committed, the last byte written: the memory grows to the whole
-        // 256 MiB, and the shared page to 0x0FFE0000, past the heap's span.
-        const executable = buildExe({ imports, codeSize: 0x80, code: ({ iat })=>assemble([
-            ...commit(iat, 0, 32 * MIB),
-            0xc6, 0x80, ...u32(32 * MIB - 1), 1, //              mov byte [eax + 32 MiB - 1], 1
-            0xa1, ...u32(0x7ffe026c), //                         mov eax, [NtMajorVersion]
-            0x50, 0xff, 0x15, ...u32(iat('ExitProcess')), //    push eax; ExitProcess
-            ...failing(iat),
-        ]) });
-        // The growing memory's own (`cpu.space` false): a space's memory is its RAM.
-        const app = await createApp({ executable, imagePath: 'C:\\App\\whole.exe',
-            memorySize: ram, cpu: { space: false } });
-        t.after(()=>app.dispose());
-        assert.equal(await app.run({ timeoutMs: 60_000 }), 5,
-            'committed, and the shared page read where it moved: Windows XP is NT 5');
-        // The run's memory (its cache and links) first, then the process's own.
-        assert.equal(made.length, 2);
-        assert.equal(made[1].buffer.byteLength >= ram, true, 'grown to the whole RAM');
+        assert.equal(made.length, 2, 'each run\'s memory alone, no process\'s own');
     });
 
 for (const cores of [1, 8])
@@ -331,41 +292,5 @@ for (const cores of [1, 8])
         t.after(()=>app.dispose());
         assert.equal(await app.run({ timeoutMs: 240_000 }), 5,
             'every piece kept its marks, and the page its version: Windows XP is NT 5');
-    });
-}
-
-for (const eager of [false, true])
-{
-    test('a process run on eight executors starts with a memory of what it holds, not its whole'
-        + ' RAM: the other executors\' pages cut out of the heap and reached as one opens ('
-        + `${eager ? 'all of them, at its start' : 'none, a program of one thread'})`,
-    { timeout: 120_000 }, async t=>{
-        const ram = 2 ** 31;
-        const made = watchMemories(t, ram);
-        const executable = buildExe({ imports, codeSize: 0x80, code: ({ iat })=>assemble([
-            ...commit(iat, 0, 32 * MIB),
-            0xc6, 0x80, ...u32(32 * MIB - 1), 1, //              mov byte [eax + 32 MiB - 1], 1
-            0x6a, 0, 0xff, 0x15, ...u32(iat('ExitProcess')),
-            ...failing(iat),
-        ]) });
-        const app = await createApp({ executable, imagePath: 'C:\\App\\eight.exe',
-            memorySize: ram, cpu: { cores: 8, eager, space: false } });
-        t.after(()=>app.dispose());
-        assert.equal(await app.run({ timeoutMs: 60_000 }), 0, 'committed and written');
-        // The run's memory (its cache and links) first, then the process's own.
-        assert.equal(made.length, 2);
-        const bytes = made[1].buffer.byteLength;
-        if (eager)
-        {
-            // Every executor's pages, cut out at 0x14000000: under 512 MiB.
-            assert.ok(bytes < 512 * MIB, `the executors' pages and no more: ${bytes}`);
-        }
-        else
-        {
-            // What one executor's holds: the RAM up to the system's shared page
-            // past the stacks, 256 MiB, and the engine's slack -- where every
-            // process on eight executors started at 512 MiB.
-            assert.ok(bytes <= 256 * MIB + 0x20000, `as one executor's: ${bytes}`);
-        }
     });
 }

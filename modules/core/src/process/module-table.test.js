@@ -105,3 +105,16 @@ test('a module marked loaded brings in what it imports, each told once, and list
         ['ntdll.dll', 'kernel32.dll', 'gdi32.dll', 'user32.dll']);
     assert.equal(table.named('ole32')?.loaded, false);
 });
+
+test('module handles with equal low dwords stay distinct during a resource lookup', ()=>{
+    const { table } = setup();
+    const low = record('low.dll', 0x81000000);
+    const high = record('high.dll', 0x1_81000000);
+    table.add(low, 'low');
+    table.add(high, 'high');
+    assert.equal(table.atWholeBase(low.base | 0), low);
+    assert.equal(table.atWholeBase(high.base), high);
+    table.remove(high);
+    assert.equal(table.atWholeBase(high.base), null);
+    assert.equal(table.atWholeBase(low.base), low);
+});

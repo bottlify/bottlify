@@ -31,7 +31,7 @@
  * program that cannot find a function at all.
  */
 
-import { readMapped, spaceOf } from './pe.js';
+import { DIR_BASERELOC, guestDirectory, readMapped, spaceOf } from './pe.js';
 import { utf8 } from '../../../system/text.js';
 
 const DIR_DELAY_IMPORT = 13;
@@ -61,12 +61,6 @@ const MAX_NAME = 512;
  * @returns {DelayLoadedDll[]}
  */
 export function readDelayImports(bytes, image){
-    const directory = image.directories[DIR_DELAY_IMPORT];
-    if (!directory || directory.size === 0 || directory.address === 0)
-    {
-        return [];
-    }
-
     // Read as the image maps it: a packed library's directory is in the part
     // of a section its unpacker fills, zero until then, so it lists nothing.
     /** @param {number} rva */
@@ -78,23 +72,39 @@ export function readDelayImports(bytes, image){
         return utf8.decode(text.subarray(0, end < 0 ? MAX_NAME : end));
     };
 
+    return parseDelayImports(image, field, cString);
+}
+
+/**
+ * @param {import('./pe.js').PeImage} image
+ * @param {(rva: number) => number} field
+ * @param {(rva: number) => string} cString
+ * @param {(rva: number) => number} [virtual] Legacy VA fields before relocation.
+ * @returns {DelayLoadedDll[]}
+ */
+function parseDelayImports(image, field, cString, virtual = field){
+    const directory = image.directories[DIR_DELAY_IMPORT];
+    if (!directory || directory.size === 0 || directory.address === 0)
+    {
+        return [];
+    }
+
     /** @type {DelayLoadedDll[]} */
     const result = [];
     for (let at = directory.address; ; at += DESCRIPTOR_SIZE)
     {
         const attributes = field(at);
-        const nameField = field(at + 4);
-        const moduleField = field(at + 8);
-        const iatField = field(at + 12);
-        const intField = field(at + 16);
+        const rvaBased = (attributes & DELAY_ATTR_RVA_BASED) !== 0;
+        const word = rvaBased ? field : virtual;
+        const nameField = word(at + 4);
+        const moduleField = word(at + 8);
+        const iatField = word(at + 12);
+        const intField = word(at + 16);
         if (attributes === 0 && nameField === 0 && iatField === 0 && intField === 0)
         {
             break;
         }
 
-        const rvaBased = (attributes & DELAY_ATTR_RVA_BASED) !== 0;
-        // The one line the whole file exists for. A descriptor written before
-        // this bit was defined stores addresses against the preferred base.
         const toRva = (/** @type {number} */ address)=>
             rvaBased || address === 0 ? address : address - image.imageBase >>> 0;
 
@@ -105,7 +115,7 @@ export function readDelayImports(bytes, image){
         // entirely through its bound table, which nothing here reads.
         const entries = nameTableRva === 0
             ? []
-            : readNameTable({ field, cString, toRva, nameTableRva, iatRva,
+            : readNameTable({ field, word, cString, toRva, nameTableRva, iatRva,
                 width: image.bits === 64 ? 8 : 4 });
 
         result.push({
@@ -116,6 +126,64 @@ export function readDelayImports(bytes, image){
         });
     }
     return result;
+}
+
+/**
+ * When both bases fit, or a relocated name looks like an ordinal, consult the
+ * mapped fixups for this slot. A moved image may have no fixup for a given VA.
+ * @param {import('./pe.js').PeImage} image @param {number | undefined} loaded
+ * @param {(rva: number) => number} field
+ * @param {(rva: number) => number} half
+ * @returns {(rva: number) => number}
+ */
+function legacyWords(image, loaded, field, half){
+    const directory = image.directories[DIR_BASERELOC];
+    if (!directory?.size)
+    {
+        return field;
+    }
+    // Older callers supply only the mapping. Its header holds the new ImageBase.
+    const base = loaded ?? field(image.peOffset + 24 + (image.bits === 64 ? 24 : 28));
+    if (base === image.imageBase)
+    {
+        return field;
+    }
+    const end = Math.min(image.sizeOfImage, directory.address + directory.size);
+    /** @param {number} slot */
+    const moved = slot=>{
+        for (let block = directory.address; block + 8 <= end;)
+        {
+            const page = field(block);
+            const size = field(block + 4);
+            if (size < 8 || block + size > end)
+            {
+                break;
+            }
+            if (slot >= page && slot < page + 4096)
+            {
+                for (let at = block + 8; at + 2 <= block + size; at += 2)
+                {
+                    const entry = half(at);
+                    const kind = entry >>> 12;
+                    if ((kind === 3 || kind === 10) && page + (entry & 0xfff) === slot)
+                    {
+                        return true;
+                    }
+                }
+            }
+            block += size;
+        }
+        return false;
+    };
+    return slot=>{
+        const value = field(slot);
+        if (!value || (value - base >>> 0) >= image.sizeOfImage)
+        {
+            return value;
+        }
+        const ambiguous = (value - image.imageBase >>> 0) < image.sizeOfImage || value >= 2 ** 31;
+        return !ambiguous || moved(slot) ? value - base + image.imageBase >>> 0 : value;
+    };
 }
 
 /**
@@ -142,7 +210,7 @@ export function readDelayImports(bytes, image){
  * by then -- through LoadLibrary and GetProcAddress, or fails as the program
  * expects. It is reported as unresolved all the same.
  *
- * @param {import('./image.js').Mapped} mapped
+ * @param {import('./image.js').Mapped & { base?: number }} mapped
  * @param {(dll: string, name: string | null, ordinal: number | null) => number | null}
  *        resolveImport
  * @param {(dll: string, name: string | null, ordinal: number | null) => number | null}
@@ -150,8 +218,15 @@ export function readDelayImports(bytes, image){
  * @returns {string[]} what nothing claimed, as "dll!name"
  */
 export function bindDelayImports(mapped, resolveImport, missing){
-    const { file, image } = mapped;
+    const { image } = mapped;
+    if (!image.directories[DIR_DELAY_IMPORT]?.size)
+    {
+        return [];
+    }
     const { guest, at: origin } = spaceOf(mapped);
+    const { field, name } = guestDirectory(guest, image, origin);
+    const virtual = legacyWords(image, mapped.base, field, rva=>field(rva, 2));
+    const imports = parseDelayImports(image, field, rva=>name(rva, MAX_NAME), virtual);
     /** @type {string[]} */
     const unresolved = [];
     // A PE32+ slot is a pointer eight bytes wide, as an ordinary import's is, the address
@@ -162,7 +237,7 @@ export function bindDelayImports(mapped, resolveImport, missing){
         ? guest.set64(origin + at, BigInt(address < 0 ? address >>> 0 : address))
         : guest.set32(origin + at, address >>> 0));
 
-    for (const { dll, entries } of readDelayImports(file, image))
+    for (const { dll, entries } of imports)
     {
         const addresses = entries.map(entry=>resolveImport(dll, entry.name, entry.ordinal));
         if (addresses.every(address=>address === null))
@@ -194,6 +269,7 @@ export function bindDelayImports(mapped, resolveImport, missing){
  *
  * @param {Object} options
  * @param {(rva: number) => number} options.field
+ * @param {(rva: number) => number} options.word
  * @param {(rva: number) => string} options.cString
  * @param {(address: number) => number} options.toRva
  * @param {number} options.nameTableRva
@@ -202,13 +278,13 @@ export function bindDelayImports(mapped, resolveImport, missing){
  *        ordinal flag the top bit of the quadword.
  * @returns {import('./pe.js').ImportEntry[]}
  */
-function readNameTable({ field, cString, toRva, nameTableRva, iatRva, width }){
+function readNameTable({ field, word, cString, toRva, nameTableRva, iatRva, width }){
     /** @type {import('./pe.js').ImportEntry[]} */
     const entries = [];
     for (let index = 0; ; index++)
     {
         const at = nameTableRva + index * width;
-        const thunk = field(at);
+        const thunk = word(at);
         const high = width === 8 ? field(at + 4) : thunk;
         if (thunk === 0 && high === 0)
         {

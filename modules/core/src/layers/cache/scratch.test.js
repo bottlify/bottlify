@@ -171,3 +171,23 @@ test('a hold with no room in the cache is refused, counted', async()=>{
     assert.deepEqual(scratches.figures(), { scratches: 0, holds: 1, held: 0, heldBytes: 0,
         grows: 0, refused: 1 });
 });
+
+test('standalone cache modules sharing a reader own separate holds until disposal', async()=>{
+    const cache = await testCache();
+    const first = createCacheModule();
+    const second = createCacheModule();
+    const left = await first.create({ reader: cache.reader });
+    const right = await second.create({ reader: cache.reader });
+    const a = left.space('work').hold('row', 80);
+    assert.ok(a);
+    a.bytes.fill(11);
+    const b = right.space('work').hold('row', 80);
+    assert.ok(b);
+    b.bytes.fill(22);
+    assert.equal(a.bytes[0], 11);
+    await first.dispose();
+    assert.equal(cache.keeper.under('scratch/').bodies, 1);
+    assert.equal(b.bytes[0], 22);
+    await second.dispose();
+    assert.equal(cache.keeper.under('scratch/').bodies, 0);
+});

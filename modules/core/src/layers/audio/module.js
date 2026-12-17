@@ -12,8 +12,6 @@ import { createGuest } from '../win32/common/guest.js';
 import { DSBSTATUS_PLAYING } from './dsound/buffers.js';
 import { createMixer, outputFormat, outputMemory } from './output/mixer.js';
 import { createMp3Provider } from './asi/provider.js';
-import { splitFrames } from './asi/mp3.js';
-import { decodeLayer3Frame, LAYER3_STATE_BYTES } from './asi/layer3.js';
 
 /** The level at which the program writes the primary buffer itself. */
 const DSSCL_WRITEPRIMARY = 4;
@@ -207,6 +205,7 @@ export function createAudioModule(){
             const dsound = createDirectSound({
                 guest,
                 allocate,
+                free,
                 now: config?.now ?? (()=>Date.now()),
                 publishInterface: config?.publishInterface ?? (()=>0),
                 signal: config?.signal,
@@ -233,46 +232,6 @@ export function createAudioModule(){
             });
             // The standard effects SetFX names, for COM to find.
             registerStandardEffects(com, { guest, divergence: config?.divergence });
-
-            /**
-             * Decodes a compressed wave's frames into interleaved 16-bit PCM.
-             *
-             * A segment's wave track names a `.wav`, and a `.wav` in a
-             * DirectMusic library is very often an MPEG Layer 3 stream inside
-             * a RIFF header. The mixer behind this layer plays PCM, so the
-             * stream is cut at its own frame boundaries and run through the
-             * same decoder the program's sound library would have used.
-             *
-             * @param {Uint8Array} bytes
-             * @returns {Promise<{ samples: Int16Array, sampleRate: number,
-             *     channels: number } | null>}
-             */
-            const decodeWave = async bytes=>{
-                const frames = splitFrames(bytes);
-                if (frames.length === 0)
-                {
-                    return null;
-                }
-                // ponytail: the wave and its samples are held outside the
-                // guest's memory, as DirectMusic's player holds every wave;
-                // they move into it with the player.
-                const state = new Uint8Array(LAYER3_STATE_BYTES);
-                const samples = new Int16Array(frames.reduce((sum, { header })=>
-                    sum + header.samples * header.channels, 0));
-                let at = 0;
-                for (const { offset, header } of frames)
-                {
-                    const count = header.samples * header.channels;
-                    if (!decodeLayer3Frame(state, bytes.subarray(offset, offset + header.length),
-                        samples.subarray(at, at + count)))
-                    {
-                        loss('DirectMusic')('a frame of a wave decoded as silence');
-                    }
-                    at += count;
-                }
-                return { samples, sampleRate: frames[0].header.sampleRate,
-                    channels: frames[0].header.channels };
-            };
 
             dmusic = registerDirectMusic({
                 registry: com,
@@ -302,9 +261,9 @@ export function createAudioModule(){
                 output: ()=>mixer,
                 device: ()=>openOutput() !== null,
                 now: config?.now ?? (()=>Date.now()),
-                withHeldFile: (/** @type {string} */ path,
-                    /** @type {(bytes: Uint8Array) => any} */ use)=>win32.withHeldFile(path, use),
-                decodeWave,
+                withFile: (/** @type {string} */ path,
+                    /** @type {(bytes: Uint8Array) => any} */ use)=>win32.withFile(path, use),
+                run: config?.run,
             });
 
             // The MPEG decoder a sound library of this era loads beside a program
@@ -394,12 +353,18 @@ export function createAudioModule(){
                 });
                 if (voice)
                 {
+                    /**
+                     * @param {number} base @param {number} offset @param {Uint8Array} part
+                     */
+                    const writePart = (base, offset, part)=>{
+                        voice.write(base + offset, part);
+                        return base;
+                    };
                     /** @param {number} from @param {number} count */
                     const copy = (from, count)=>{
                         if (count > 0)
                         {
-                            voice.write(from, buffer.effectedWindow(from, count)
-                                ?? memory.window(buffer.address + from, count));
+                            guest.foldBytes(buffer.playbackAddress + from, count, writePart, from);
                         }
                     };
                     buffer.attachDevice(voice, copy);
@@ -566,14 +531,10 @@ export function createAudioModule(){
                     {
                         fedBytes += range.bytes;
                         fedRanges++;
-                        // A window, not a copy: the shared backend copies these
-                        // bytes into its own ring on `write` regardless, and the
-                        // engine backend's `convert` only ever reads them
-                        // synchronously within this call, so a second copy here
-                        // first -- what `readBytes` used to hand over -- bought
-                        // nothing.
-                        track.write(buffer.effectedWindow(range.from, range.bytes)
-                            ?? memory.window(buffer.address + range.from, range.bytes));
+                        const at = buffer.playbackAddress + range.from;
+                        track.writeMade(range.bytes, (/** @type {Uint8Array} */ dst,
+                            /** @type {number} */ offset)=>guest.snapshot(at + offset,
+                            dst.length, dst));
                     }
                 }
                 // Drops whatever was just released above from the seam's own
@@ -712,6 +673,7 @@ export function createAudioModule(){
             // A process beside another leaves the output to it: what it held
             // closes with it. One replaced leaves its slots to its successor's
             // sweep, which may already have reused them.
+            current?.dmusic()?.dispose();
             closeOnDispose();
             closeOnDispose = ()=>{};
             current = null;

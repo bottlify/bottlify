@@ -604,7 +604,11 @@ export function createVtables({ memory, register, heap, long = ()=>false, unimpl
         owners.delete(block);
         heap.free?.(block);
         interfaces--;
-        heldAtZero.get(object)?.delete(interfaceId);
+        const held = heldAtZero.get(object);
+        if (held?.delete(interfaceId) && held.size === 0)
+        {
+            heldAtZero.delete(object);
+        }
         object.forgotten?.(block, interfaceId);
     }
 

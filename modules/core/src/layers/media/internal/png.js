@@ -16,6 +16,7 @@
  * sixteen bits a channel A16B16G16R16.
  */
 
+import { PixelPlane } from './encoded-image.js';
 import { createInflater, InflateError } from './inflate.js';
 
 const SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
@@ -61,9 +62,11 @@ export const isPng = bytes=>bytes.length >= 8 && SIGNATURE.every((b, i)=>bytes[i
 
 /**
  * @param {Uint8Array} bytes
+ * @param {(length: number, width: number, height: number, colour: number, depth: number,
+ *     transparency: Uint8Array | null) => Uint8Array} [allocate]
  * @returns {PngPixels}
  */
-export function readPngPixels(bytes){
+export function readPngPixels(bytes, allocate){
     if (!isPng(bytes))
     {
         throw new PngError('not a PNG file');
@@ -136,7 +139,7 @@ export function readPngPixels(bytes){
     {
         throw new PngError('a palette PNG without its PLTE');
     }
-    const { width, height, depth, colour } = header;
+    const { width, height, depth, colour, interlace } = header;
     const samples = /** @type {number} */ (SAMPLES.get(colour));
     const bitsPerPixel = samples * depth;
     const filterUnit = Math.max(1, bitsPerPixel >> 3);
@@ -146,18 +149,87 @@ export function readPngPixels(bytes){
             w: Math.ceil(Math.max(0, width - x0) / dx), h: Math.ceil(Math.max(0, height - y0) / dy) }))
         : [{ x0: 0, y0: 0, dx: 1, dy: 1, w: width, h: height }];
     const rowBytesOf = (/** @type {number} */ w)=>Math.ceil(w * bitsPerPixel / 8);
-    const expected = passes.reduce((n, p)=>n + (p.w && p.h ? p.h * (1 + rowBytesOf(p.w)) : 0), 0);
 
-    const zlib = concat(data);
-    if (zlib.length < 2 || (zlib[0] & 0x0f) !== 8 || ((zlib[0] << 8) | zlib[1]) % 31 !== 0
-        || (zlib[1] & 0x20) !== 0)
+    // The two zlib header bytes may themselves straddle IDAT chunks.
+    let prefix = 0;
+    let left = 2;
+    for (let i = 0; i < data.length && left; i++)
+    {
+        const part = data[i];
+        const take = Math.min(left, part.length);
+        for (let j = 0; j < take; j++)
+        {
+            prefix = prefix << 8 | part[j];
+        }
+        left -= take;
+        data[i] = part.subarray(take);
+    }
+    if (left || ((prefix >> 8) & 0x0f) !== 8 || prefix % 31 !== 0 || (prefix & 0x20) !== 0)
     {
         throw new PngError('a PNG whose image data is not a zlib stream of deflate');
     }
-    let raw;
+    const rowBytes = rowBytesOf(width);
+    const length = rowBytes * height;
+    const pixels = allocate ? allocate(length, width, height, colour, depth, transparency)
+        : new Uint8Array(length);
+    const pixelBytes = bitsPerPixel >> 3;
+    if (interlace && !pixelBytes)
+    {
+        pixels.fill(0);
+    }
+    function* rows(){
+        const filter = new Uint8Array(1);
+        // Only Adam7 needs rows outside the final plane. Reuse a pair across passes.
+        const top = interlace ? new Uint8Array(rowBytes) : null;
+        const bottom = interlace ? new Uint8Array(rowBytes) : null;
+        for (const pass of passes)
+        {
+            if (pass.w === 0 || pass.h === 0)
+            {
+                continue;
+            }
+            const passBytes = rowBytesOf(pass.w);
+            /** @type {Uint8Array | undefined} */
+            let previous;
+            const odd = top?.subarray(0, passBytes);
+            const even = bottom?.subarray(0, passBytes);
+            for (let y = 0; y < pass.h; y++)
+            {
+                const line = (pass.y0 + y * pass.dy) * rowBytes;
+                const row = odd && even ? (y & 1 ? odd : even)
+                    : pixels.subarray(line, line + rowBytes);
+                yield filter;
+                yield row;
+                unfilter(filter[0], row, previous, filterUnit);
+                previous = row;
+                if (!interlace)
+                {
+                    continue;
+                }
+                for (let x = 0; x < pass.w; x++)
+                {
+                    const px = pass.x0 + x * pass.dx;
+                    if (pixelBytes)
+                    {
+                        const to = line + px * pixelBytes;
+                        for (let channel = 0; channel < pixelBytes; channel++)
+                        {
+                            pixels[to + channel] = row[x * pixelBytes + channel];
+                        }
+                        continue;
+                    }
+                    const from = x * bitsPerPixel;
+                    const value = row[from >> 3] >> (8 - bitsPerPixel - (from & 7))
+                        & ((1 << bitsPerPixel) - 1);
+                    const to = px * bitsPerPixel;
+                    pixels[line + (to >> 3)] |= value << (8 - bitsPerPixel - (to & 7));
+                }
+            }
+        }
+    }
     try
     {
-        raw = createInflater().inflate(zlib.subarray(2), expected);
+        createInflater().inflateInto(data, rows());
     }
     catch (e){
         if (e instanceof InflateError)
@@ -166,66 +238,22 @@ export function readPngPixels(bytes){
         }
         throw e;
     }
-    if (raw.length < expected)
-    {
-        throw new PngError('a PNG whose image data is shorter than its rows');
-    }
-
-    const rowBytes = rowBytesOf(width);
-    const pixels = new Uint8Array(rowBytes * height);
-    const pixelBytes = bitsPerPixel >> 3;
-    let offset = 0;
-    for (const pass of passes)
-    {
-        if (pass.w === 0 || pass.h === 0)
-        {
-            continue;
-        }
-        const passBytes = rowBytesOf(pass.w);
-        let previous = new Uint8Array(passBytes);
-        for (let y = 0; y < pass.h; y++)
-        {
-            const filter = raw[offset];
-            const row = raw.slice(offset + 1, offset + 1 + passBytes);
-            offset += 1 + passBytes;
-            unfilter(filter, row, previous, filterUnit);
-            previous = row;
-            const line = (pass.y0 + y * pass.dy) * rowBytes;
-            if (!header.interlace)
-            {
-                pixels.set(row, line);
-                continue;
-            }
-            for (let x = 0; x < pass.w; x++)
-            {
-                const px = pass.x0 + x * pass.dx;
-                if (pixelBytes)
-                {
-                    pixels.set(row.subarray(x * pixelBytes, (x + 1) * pixelBytes),
-                        line + px * pixelBytes);
-                    continue;
-                }
-                const from = x * bitsPerPixel;
-                const value = row[from >> 3] >> (8 - bitsPerPixel - (from & 7))
-                    & ((1 << bitsPerPixel) - 1);
-                const to = px * bitsPerPixel;
-                pixels[line + (to >> 3)] |= value << (8 - bitsPerPixel - (to & 7));
-            }
-        }
-    }
     return { width, height, depth, colour, rowBytes, pixels, palette, transparency,
         pixelsPerMetre };
 }
 
 /**
  * @param {Uint8Array} bytes
+ * @param {import('./encoded-image.js').PixelTarget} [target]
  * @returns {{ width: number, height: number, format: number, bgra: Uint8Array }}
  */
-export function readPng(bytes){
+export function readPng(bytes, target){
+    const plane = new PixelPlane(target);
     const { width, height, depth, colour, rowBytes, pixels, palette, transparency } =
-        readPngPixels(bytes);
+        readPngPixels(bytes, (n, w, h)=>plane.input(n, w * h * 4));
     const samples = /** @type {number} */ (SAMPLES.get(colour));
-    const bgra = new Uint8Array(width * height * 4);
+    // Read each source pixel, including alpha, before writing its four output bytes.
+    const bgra = plane.pixels;
     const maximum = (1 << depth) - 1;
     /** One sample of a row, at a sample index. @param {Uint8Array} row @param {number} index */
     const sampleAt = (row, index)=>{
@@ -257,14 +285,15 @@ export function readPng(bytes){
         for (let x = 0; x < width; x++)
         {
             const out = (y * width + x) * 4;
-            const s = (/** @type {number} */ k)=>sampleAt(row, x * samples + k);
+            const start = x * samples;
+            const first = sampleAt(row, start);
             let r;
             let g;
             let b;
             let a = 255;
             if (colour === 3)
             {
-                const index = s(0);
+                const index = first;
                 const entries = /** @type {Uint8Array} */ (palette);
                 r = entries[index * 3] ?? 0;
                 g = entries[index * 3 + 1] ?? 0;
@@ -273,26 +302,28 @@ export function readPng(bytes){
             }
             else if (colour === 0 || colour === 4)
             {
-                r = g = b = eight(s(0));
+                r = g = b = eight(first);
                 if (colour === 4)
                 {
-                    a = eight(s(1));
+                    a = eight(sampleAt(row, start + 1));
                 }
-                else if (key && s(0) === key[0])
+                else if (key && first === key[0])
                 {
                     a = 0;
                 }
             }
             else
             {
-                r = eight(s(0));
-                g = eight(s(1));
-                b = eight(s(2));
+                r = eight(first);
+                const green = sampleAt(row, start + 1);
+                const blue = sampleAt(row, start + 2);
+                g = eight(green);
+                b = eight(blue);
                 if (colour === 6)
                 {
-                    a = eight(s(3));
+                    a = eight(sampleAt(row, start + 3));
                 }
-                else if (key && s(0) === key[0] && s(1) === key[1] && s(2) === key[2])
+                else if (key && first === key[0] && green === key[1] && blue === key[2])
                 {
                     a = 0;
                 }
@@ -312,22 +343,10 @@ export function readPng(bytes){
     return { width, height, format, bgra };
 }
 
-/** @param {Uint8Array[]} parts */
-function concat(parts){
-    const out = new Uint8Array(parts.reduce((n, p)=>n + p.length, 0));
-    let at = 0;
-    for (const part of parts)
-    {
-        out.set(part, at);
-        at += part.length;
-    }
-    return out;
-}
-
 /**
  * Undoes one row's filter in place, against the row above as already undone.
  *
- * @param {number} filter @param {Uint8Array} row @param {Uint8Array} above
+ * @param {number} filter @param {Uint8Array} row @param {Uint8Array | undefined} above
  * @param {number} unit  Bytes a pixel spans, at least one.
  */
 function unfilter(filter, row, above, unit){
@@ -342,6 +361,10 @@ function unfilter(filter, row, above, unit){
             }
             return;
         case 2:
+            if (!above)
+            {
+                return;
+            }
             for (let i = 0; i < row.length; i++)
             {
                 row[i] = (row[i] + above[i]) & 0xff;
@@ -351,15 +374,15 @@ function unfilter(filter, row, above, unit){
             for (let i = 0; i < row.length; i++)
             {
                 const left = i >= unit ? row[i - unit] : 0;
-                row[i] = (row[i] + ((left + above[i]) >> 1)) & 0xff;
+                row[i] = (row[i] + ((left + (above?.[i] ?? 0)) >> 1)) & 0xff;
             }
             return;
         case 4:
             for (let i = 0; i < row.length; i++)
             {
                 const left = i >= unit ? row[i - unit] : 0;
-                const up = above[i];
-                const corner = i >= unit ? above[i - unit] : 0;
+                const up = above?.[i] ?? 0;
+                const corner = above && i >= unit ? above[i - unit] : 0;
                 const p = left + up - corner;
                 const pa = Math.abs(p - left);
                 const pb = Math.abs(p - up);

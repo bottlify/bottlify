@@ -250,6 +250,38 @@ function withOrigin(t, directory, asked = ()=>{}){
         : delete (/** @type {any} */ (globalThis)).FileSystemFileHandle));
 }
 
+test('disk quota counts toward commit only where the run can use a page file', async t=>{
+    let opened = 0;
+    const directory = exclusiveDirectory();
+    withOrigin(t, directory, ()=>{
+        opened++;
+    });
+    const mib = 1 << 20;
+    const env = /** @type {any} */ (globalThis);
+    env.navigator.storage.estimate = async()=>({ quota: 64 * mib, usage: 40 * mib });
+    const executable = await readFile(new URL('../test/fixtures/hello.exe', import.meta.url));
+    /** @param {false | 'local' | { root: any }} pageFile */
+    const extra = async pageFile=>{
+        let bytes = -1;
+        const app = await createApp({ executable, pageFile, memorySize: 128 * mib,
+            cache: { budget: 32 * mib }, cpu: { cores: 1 },
+            onRunMemory: run=>{
+                bytes = run.limit - run.hot;
+            } });
+        await app.dispose();
+        return bytes;
+    };
+    assert.equal(await extra(false), 0, 'disabled explicitly');
+    assert.equal(opened, 0);
+    assert.equal(await extra('local'), 24 * mib, 'worker with synchronous handles');
+    assert.equal(opened, 1, 'measuring opened no extra directory');
+    Object.defineProperty(env, 'FileSystemFileHandle', { value: class {} });
+    assert.equal(await extra('local'), 0, 'page without synchronous handles');
+    assert.equal(opened, 1);
+    assert.equal(await extra({ root: directory }), 24 * mib, 'caller-supplied root');
+    assert.equal(opened, 1);
+});
+
 test('a child beside its parent writes to the run\'s one translation store', { timeout: 120000 },
     async t=>{
         // Each machine opened a store of its own on the bundle's directory,
@@ -361,7 +393,9 @@ test('a process in a worker finds the modules an earlier one compiled kept alive
     }
     const held = store?.heldModules;
     assert.ok(held?.added > 0, `the first kept its modules alive: ${JSON.stringify(held)}`);
-    assert.ok(held?.again > 0, `the second compiled the same ones: ${JSON.stringify(held)}`);
+    assert.ok(held?.hits > 0, `the run reused its modules: ${JSON.stringify(held)}`);
+    assert.equal(held.held, held.added, 'the tiny program kept every module it compiled');
+    assert.equal(held.dropped, 0);
     // Alone in its worker, a child's regions and modules kept beside its
     // store would be for no one: what the next one finds is the run's.
     assert.deepEqual(keptBeside, [null, null]);

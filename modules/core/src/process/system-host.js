@@ -10,6 +10,7 @@
  * assembled - the host every process of the run is built on (`app.js`).
  */
 
+import { readCapturedProgram } from './image-resources.js';
 import { assembleModules } from '../core.js';
 import { defaultModules } from '../layers/index.js';
 import { createRunRegistry } from '../layers/win32/module.js';
@@ -26,7 +27,9 @@ import { createMixer, outputFormat, outputMemory } from '../layers/audio/output/
 import { liveDumpOf } from './live-dump.js';
 import { eventFrom } from '../system/events-across.js';
 import { createInputRoute } from '../layers/input/route.js';
-import { describeEvent, readWholeFile } from './libraries.js';
+import { cacheSpace } from '../layers/cache/module.js';
+import { fileBytes } from '../layers/loader/internal/pe.js';
+import { describeEvent, localProgramFile, readWholeFile } from './libraries.js';
 import { withZones } from '../memory-zones.js';
 import { programInPlaceOf, systemProgramImage } from '../layers/win32/programs/table.js';
 
@@ -101,17 +104,58 @@ export async function engineVersion(cork){
  * folder the volume has no file for, or one a title brought that the engine
  * runs in its place -- the image the engine makes for it
  * (`win32/programs/table.js`). Every way a child is started reads it here, so
- * such a program is a process in each of them.
+ * such a program is a process in each of them. A worker can take a cache
+ * location instead of bytes. Returned byte arrays belong to the caller.
  *
  * @param {any} filesystem
  * @param {any} blocks
  * @param {string} path
  * @param {'x86' | 'amd64'} [machine]  the run's: a system program's width on it
- * @returns {Promise<Uint8Array | null>}
+ * @param {boolean} [worker] whether the reader can wait for the run's fetch
+ * @param {import('@bottlify/cellar').Reader | null} [reader] the local run's cache
+ * @param {import('../system/byte-range.js').ByteRun} [run] owns mutable files until built
+ * @returns {Promise<Uint8Array | import('../system/laid-image.js').BodiesPlace
+ *     | import('./image-resources.js').CapturedProgram
+ *     | import('../layers/loader/internal/pe.js').FileBytes | null>}
  */
-export async function readProgramImage(filesystem, blocks, path, machine){
-    const file = await readWholeFile(filesystem, blocks, path);
-    return file ? programInPlaceOf(file) ?? file : systemProgramImage(path, machine);
+export async function readProgramImage(filesystem, blocks, path, machine, worker = false,
+    reader = null, run = undefined)
+{
+    let handle;
+    try
+    {
+        handle = filesystem.open(path, { shareDelete: true });
+    }
+    catch {
+        return systemProgramImage(path, machine);
+    }
+    try
+    {
+        // Keep the original open through a cache miss. The parent can
+        // unlink or replace the name before the fallback read starts.
+        const local = reader && (blocks?.bringNow || blocks?.bring);
+        const found = (worker || local) && blocks && filesystem.placeOf?.(path, false);
+        if (found)
+        {
+            const { space, prefix, firstBlock, blockSize, size } = found;
+            const place = { space, prefix, firstBlock, blockSize, size };
+            if (worker)
+            {
+                return place;
+            }
+            const file = await localProgramFile(cacheSpace(reader, space), place, blocks);
+            if (file)
+            {
+                const replacement = programInPlaceOf(file);
+                return replacement ? fileBytes(replacement) : file;
+            }
+        }
+        return await readCapturedProgram(filesystem, blocks, handle, run);
+    }
+    finally
+    {
+        filesystem.close(handle);
+    }
 }
 
 const SEVERITY = /** @type {Record<string, string>} */ ({
@@ -233,6 +277,7 @@ const CALLS_OFF = Object.freeze({
  * goes to a child the moment it starts.
  *
  * @param {{ options: import('../app-options.js').AppOptions, events: any, system: any,
+ *     soundOpened: (memory: { table: Uint8Array }) => void,
  *     translationStore: any, reader: import('@bottlify/cellar').Reader | null,
  *     now: () => number,
  *     across: () => { image: string, id: number, ready?: Promise<void>,
@@ -300,7 +345,7 @@ export async function buildSystemHost(deps){
             return null;
         }
         output = createMixer({ sampleRate: options.audio?.sampleRate, made });
-        events.emit('sound-table', { id: 'run', table: output.table });
+        deps.soundOpened({ table: output.table });
         return output;
     };
 
@@ -499,7 +544,25 @@ export async function buildSystemHost(deps){
                 return process ? process.diagnostics()
                     : Promise.reject(new Error(`no process ${id} stands`));
             },
-            ...liveDumpOf(options.device?.worker, {
+            ...liveDumpOf(options.device?.link, {
+                pauseForPick: async()=>{
+                    pausedByCaller = true;
+                    // Wait for every pause before a failure can trigger resume.
+                    const replies = await Promise.allSettled(across().map(async process=>{
+                        await process.ready;
+                        if (process.link)
+                        {
+                            await process.link.call('control', 'pause', []);
+                        }
+                    }));
+                    for (const reply of replies)
+                    {
+                        if (reply.status === 'rejected')
+                        {
+                            throw reply.reason;
+                        }
+                    }
+                },
                 pause: ()=>{
                     pausedByCaller = true;
                     tellAll('pause');
@@ -512,7 +575,14 @@ export async function buildSystemHost(deps){
             }),
         },
         trace: ()=>ask('trace'),
-        report: ()=>ask('report'),
+        /**
+         * The program's report while it stands; once it is over, the tables
+         * it ended with (`diagnostics`), which is all a report after the run
+         * can have of it - its buffers' list among them.
+         */
+        report(){
+            return first() ? ask('report') : Promise.resolve({ diagnostics: this.diagnostics() });
+        },
         recordedSession: ()=>ask('recordedSession'),
         registry: ()=>system.registry,
         // Asked while the program stands; once it is over, what it knew.
@@ -536,8 +606,8 @@ export async function buildSystemHost(deps){
             read: path=>readWholeFile(filesystem, blocks, path),
         },
         /** @param {string} path */
-        readImage: path=>readProgramImage(filesystem, blocks, path,
-            options.layout ?? options.machine),
+        readImage: (path, worker = false)=>readProgramImage(filesystem, blocks, path,
+            options.layout ?? options.machine, worker, reader, options.run),
         /**
          * The program's tables as it last answered -- asked again now, for the
          * next reader -- with the journal and the sound output this thread

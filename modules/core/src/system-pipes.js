@@ -35,28 +35,35 @@ const STATUS_INVALID_HANDLE = 0xc0000008;
 const STATUS_CANCELLED = 0xc0000120;
 
 /**
+ * @param {import('@bottlify/cellar').MemoryHandle} run
  * @param {{ handle: number, type: string, object: any }[] | undefined} inherited
  *     the handles the process inherits, as its parent's CreateProcess found them
  * @param {Map<string, any>} [table]  the run's named objects, where its pipes are named
  * @param {(api: string, detail: string) => void} [divergence]
  */
-export function pipeHandlers(inherited, table = new Map(), divergence = undefined){
+export function pipeHandlers(run, inherited, table = undefined, divergence = undefined){
     /**
      * Every end the link's processes hold, by the number the run gave it.
      *
-     * @type {Map<number, { end: any, across: import('./layers/win32/kernel32/pipes.js').EndAcross }>}
+     * @type {Map<number, { end: any,
+     *     across: import('./layers/win32/kernel32/pipes.js').EndAcross }> | undefined}
      */
-    const ends = new Map();
+    let ends;
     let nextId = 1;
     /** @param {any} end @returns {number} */
     const add = end=>{
         const id = nextId++;
-        ends.set(id, { end, across: end.across() });
+        (ends ??= new Map()).set(id, { end, across: end.across() });
         return id;
     };
     /** The process asking, and the rights the last end made here was opened with. */
     const asking = { processId: 0, access: /** @type {number | null} */ (null) };
-    const engine = createNamedPipes(/** @type {any} */ ({
+    // Inherited ends already provide their own operations. A link needs
+    // the local namespace only on its first named pipe call.
+    /** @type {ReturnType<typeof createNamedPipes> | undefined} */
+    let engine;
+    const named = ()=>engine ??= createNamedPipes(/** @type {any} */ ({
+        run,
         // Nothing waits on this thread's behalf: what waits is the link's
         // (`EndAcross`), so no thread here times out and no event here is signalled.
         kernel: { onTimeout: ()=>{}, setEvent: ()=>{}, resetEvent: ()=>{} },
@@ -68,8 +75,8 @@ export function pipeHandlers(inherited, table = new Map(), divergence = undefine
                 asking.access = access;
                 return add(end);
             },
-            resolve: (/** @type {number} */ id)=>ends.get(id >>> 0)?.end ?? null,
-            typeOf: (/** @type {number} */ id)=>(ends.has(id >>> 0) ? 'pipe' : null),
+            resolve: (/** @type {number} */ id)=>ends?.get(id >>> 0)?.end ?? null,
+            typeOf: (/** @type {number} */ id)=>(ends?.has(id >>> 0) ? 'pipe' : null),
             access: ()=>null,
         },
         table,
@@ -78,37 +85,39 @@ export function pipeHandlers(inherited, table = new Map(), divergence = undefine
         },
         divergence,
     }));
-    /**
-     * Each end it inherits: its number in the process, its number here, and
-     * the handle's flags in its parent's table.
-     *
-     * @type {Map<number, { id: number, flags?: number }>}
-     */
-    const handed = new Map();
-    for (const entry of inherited ?? [])
+    /** @param {number} id */
+    const at = id=>ends?.get(id >>> 0)?.across ?? null;
+    /** @param {number} id @param {number | null} [access]  the rights it was opened with */
+    const described = (id, access = null)=>({ id, access,
+        .../** @type {NonNullable<ReturnType<typeof at>>} */ (at(id)).state() });
+    /** @type {(ReturnType<typeof described> & {handle: number, flags?: number})[]} */
+    const inheritedEnds = [];
+    if (inherited?.length)
     {
-        const { handle, type, object, flags } = /** @type {any} */ (entry);
-        if (type === 'pipe' && typeof object?.across === 'function' && !handed.has(handle >>> 0))
+        /** @type {Set<number> | undefined} */
+        let seen;
+        for (const entry of inherited)
         {
-            // The handle its parent's CreateProcess held for it, or one more.
+            const { type, object, flags } = /** @type {any} */ (entry);
+            const handle = entry.handle >>> 0;
+            if (type !== 'pipe' || typeof object?.across !== 'function' || seen?.has(handle))
+            {
+                continue;
+            }
+            (seen ??= new Set()).add(handle);
             if (!claimInherited(entry))
             {
                 object.retain();
             }
-            handed.set(handle >>> 0, { id: add(object), flags });
+            inheritedEnds.push({ handle, flags, ...described(add(object)) });
         }
     }
-    /** @param {number} id */
-    const at = id=>ends.get(id >>> 0)?.across ?? null;
-    /** @param {number} id @param {number | null} [access]  the rights it was opened with */
-    const described = (id, access = null)=>({ id, access,
-        .../** @type {NonNullable<ReturnType<typeof at>>} */ (at(id)).state() });
     /**
      * What waits, by token, until the process asks for it.
      *
-     * @type {Map<number, Promise<any>>}
+     * @type {Map<number, Promise<any>> | undefined}
      */
-    const waiting = new Map();
+    let waiting;
     let nextToken = 1;
     /** @param {any} got */
     const answer = got=>{
@@ -117,19 +126,18 @@ export function pipeHandlers(inherited, table = new Map(), divergence = undefine
             return got;
         }
         const token = nextToken++;
-        waiting.set(token, got);
+        (waiting ??= new Map()).set(token, got);
         return { waiting: token };
     };
     const invalid = { status: STATUS_INVALID_HANDLE };
     return {
         /** What the process is told of each end it inherits: its number, and what it is. */
-        described: [...handed].map(([handle, { id, flags }])=>({ handle, flags,
-            ...described(id) })),
+        described: inheritedEnds,
         pipes: {
             /** @param {string} name @param {any} asked @param {number} processId */
             create(name, asked, processId){
                 asking.processId = processId;
-                const made = engine.namespace.create(name, asked);
+                const made = named().namespace.create(name, asked);
                 return 'error' in made ? made : described(made.handle, asking.access);
             },
             /**
@@ -138,20 +146,20 @@ export function pipeHandlers(inherited, table = new Map(), divergence = undefine
              */
             open(name, access, flags, processId){
                 asking.processId = processId;
-                const made = engine.namespace.open(name, access, flags);
+                const made = named().namespace.open(name, access, flags);
                 return 'error' in made ? made : described(made.handle, asking.access);
             },
             /** @param {string} name @param {number} processId */
             query(name, processId){
                 asking.processId = processId;
-                return engine.namespace.query(name);
+                return named().namespace.query(name);
             },
             /** @param {string} name @param {number} timeout */
-            wait: (name, timeout)=>answer(engine.namespace.wait(name, timeout)),
+            wait: (name, timeout)=>answer(named().namespace.wait(name, timeout)),
             /** @param {number} token */
             waited(token){
-                const got = waiting.get(token);
-                waiting.delete(token);
+                const got = waiting?.get(token);
+                waiting?.delete(token);
                 return got ?? { status: STATUS_CANCELLED };
             },
             /** @param {number} id @param {number} length */
@@ -177,8 +185,8 @@ export function pipeHandlers(inherited, table = new Map(), divergence = undefine
             /** @param {number} id */
             close: id=>{
                 at(id)?.release();
-                ends.delete(id >>> 0);
-                engine.closed(id, null);
+                ends?.delete(id >>> 0);
+                engine?.closed(id, null);
             },
         },
         /**
@@ -192,7 +200,7 @@ export function pipeHandlers(inherited, table = new Map(), divergence = undefine
          * @returns {import('./layers/win32/kernel32/pipes.js').InheritedEnd | null}
          */
         inherit(handle, id, flags){
-            const held = ends.get(id >>> 0);
+            const held = ends?.get(id >>> 0);
             if (!held || held.end.closed)
             {
                 return null;
@@ -211,12 +219,15 @@ export function pipeHandlers(inherited, table = new Map(), divergence = undefine
         },
         /** The link's processes have ended: every end they still held is let go. */
         dispose(){
-            for (const { across } of ends.values())
+            if (ends)
             {
-                across.release();
+                for (const { across } of ends.values())
+                {
+                    across.release();
+                }
+                ends.clear();
             }
-            ends.clear();
-            waiting.clear();
+            waiting?.clear();
         },
     };
 }

@@ -87,22 +87,30 @@
  * the browser's `NoModificationAllowedError`.
  *
  * @param {any} file  a `FileSystemFileHandle`
- * @param {{ shared?: boolean }} [options]
+ * @param {{ shared?: boolean, readOnly?: boolean }} [options]
  * @returns {Promise<SyncFile | null>}
  */
-export async function openSync(file, { shared = false } = {}){
+export async function openSync(file, { shared = false, readOnly = false } = {}){
     if (typeof file?.createSyncAccessHandle !== 'function')
     {
         return null;
     }
-    const access = shared ? await file.createSyncAccessHandle({ mode: 'readwrite-unsafe' })
+    const mode = readOnly ? 'read-only' : shared ? 'readwrite-unsafe' : undefined;
+    const access = mode ? await file.createSyncAccessHandle({ mode })
         : await file.createSyncAccessHandle();
-    if (typeof access?.getSize?.()?.then === 'function')
+    try
     {
-        await access.close();
-        return null;
+        if (typeof access?.getSize?.()?.then !== 'function')
+        {
+            return access;
+        }
     }
-    return access;
+    catch (e){
+        await access.close();
+        throw e;
+    }
+    await access.close();
+    return null;
 }
 
 /**

@@ -282,6 +282,28 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
         counts.readBytes += length;
     };
 
+    /**
+     * Fill the final hold before publishing it to the working set. Bringing a
+     * cold source back may itself evict a working piece to make room.
+     * @param {Piece} piece @param {number} length
+     */
+    const copyHeld = (piece, length)=>{
+        if (!piece.bytes && space.look(piece.key) === 'cold')
+        {
+            read(piece, 0, 0, ()=>{});
+        }
+        const held = holdBytes(length);
+        try
+        {
+            read(piece, 0, piece.length, part=>held.bytes.set(part));
+            return held;
+        }
+        catch (e){
+            held.release();
+            throw e;
+        }
+    };
+
     const finishClose = ()=>{
         if (!closed)
         {
@@ -290,10 +312,67 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
         }
     };
 
+    /**
+     * A store can be gone before the last reader. Keep the registry on the
+     * page file, holding only the same sparse list as the reader.
+     * @param {(Piece | undefined)[]} pieces @param {number} [end] @returns {void}
+     */
+    const letGo = (pieces, end = pieces.length)=>{
+        try
+        {
+            /** @type {unknown[] | undefined} */
+            let failures;
+            for (let i = 0; i < end; i++)
+            {
+                const piece = pieces[i];
+                if (piece)
+                {
+                    try
+                    {
+                        pageFile.release(piece);
+                    }
+                    catch (e){
+                        (failures ??= []).push(e);
+                    }
+                }
+            }
+            if (failures)
+            {
+                throw new AggregateError(failures, 'page file: snapshot release failed');
+            }
+        }
+        finally
+        {
+            outstanding--;
+            if (closing && outstanding === 0)
+            {
+                finishClose();
+            }
+        }
+    };
+    // Only an explicit release has a caller to catch a cleanup failure.
+    const loans = new FinalizationRegistry((/** @type {(Piece | undefined)[]} */ pieces)=>{
+        try
+        {
+            letGo(pieces);
+        }
+        catch (e){
+            const error = e instanceof Error ? e
+                : new Error('page file: snapshot release failed', { cause: e });
+            try
+            {
+                onFailure?.(error, 'loss');
+            }
+            catch (_e){
+                console.error(error, _e);
+            }
+        }
+    });
+
     const pageFile = {
-        /** @param {number} length @returns {Piece} */
-        make(length){
-            const held = holdBytes(length);
+        /** @param {number} length @param {Piece} [source] @returns {Piece} */
+        make(length, source){
+            const held = source ? copyHeld(source, length) : holdBytes(length);
             /** @type {Piece} */
             const piece = { key: String(next++), length, bytes: held.bytes, release: held.release,
                 kept: false, refs: 1 };
@@ -343,23 +422,9 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
         change(piece){
             if (!piece.bytes)
             {
-                // Brought back before memory is held for it: a body coming
-                // back finds room only among bodies, which held memory is not.
-                read(piece, 0, 0, ()=>{});
-                const held = holdBytes(piece.length);
-                try
-                {
-                    read(piece, 0, piece.length, part=>held.bytes.set(part));
-                }
-                catch (e){
-                    held.release();
-                    throw e;
-                }
-                forget(piece);
-                piece.bytes = held.bytes;
-                piece.release = held.release;
-                workingTotal += piece.length;
+                const bytes = pageFile.grow(piece, piece.length);
                 counts.loaded++;
+                return bytes;
             }
             working.delete(piece);
             working.add(piece);
@@ -370,41 +435,46 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
          * The piece to change: this one, or a copy of it where something else
          * holds it too.
          *
-         * @param {Piece} piece @returns {Piece}
+         * @param {Piece} piece @param {number} [length] @returns {Piece}
          */
-        own(piece){
+        own(piece, length = piece.length){
             if (piece.refs <= 1)
             {
                 return piece;
             }
-            const copy = pageFile.make(piece.length);
-            const bytes = /** @type {Uint8Array} */ (copy.bytes);
-            read(piece, 0, piece.length, part=>bytes.set(part));
+            const copy = pageFile.make(length, piece);
             pageFile.release(piece);
             counts.copied++;
             return copy;
         },
 
         /**
-         * Makes a piece of one holder longer, its bytes kept and the rest
-         * zeroes, held to change (`change`).
+         * Brings a piece of one holder into the working set, growing it
+         * with zeroes in the same operation if needed.
          *
-         * @param {Piece} piece @param {number} length
+         * @param {Piece} piece @param {number} length @returns {Uint8Array}
          */
         grow(piece, length){
-            const held = holdBytes(length);
-            read(piece, 0, piece.length, part=>held.bytes.set(part));
+            const held = copyHeld(piece, length);
+            try
+            {
+                forget(piece);
+                piece.release?.();
+            }
+            catch (e){
+                held.release();
+                throw e;
+            }
             if (working.delete(piece))
             {
                 workingTotal -= piece.length;
             }
-            piece.release?.();
-            forget(piece);
             piece.bytes = held.bytes;
             piece.release = held.release;
             piece.length = length;
             working.add(piece);
             workingTotal += length;
+            return piece.bytes;
         },
 
         /**
@@ -446,16 +516,32 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
 
         trim,
 
-        /** Counts contents handed out, which keep the page file until released. */
-        lend(){
+        /** @param {object} token @param {(Piece | undefined)[]} pieces */
+        lend(token, pieces){
             outstanding++;
-        },
-        /** One handed out is released. */
-        unlend(){
-            outstanding--;
-            if (closing && outstanding === 0)
+            let end = 0;
+            try
             {
-                finishClose();
+                for (; end < pieces.length; end++)
+                {
+                    const piece = pieces[end];
+                    if (piece)
+                    {
+                        pageFile.hold(piece);
+                    }
+                }
+                loans.register(token, pieces, token);
+            }
+            catch (e){
+                letGo(pieces, end);
+                throw e;
+            }
+        },
+        /** @param {object} token @param {(Piece | undefined)[]} pieces */
+        unlend(token, pieces){
+            if (loans.unregister(token))
+            {
+                letGo(pieces);
             }
         },
 
@@ -499,6 +585,9 @@ export function createPageFile(space, { workingBytes = WORKING_BYTES, onFailure,
  * @typedef {{ directory: boolean, size: number, pieces: (Piece | undefined)[] }} PagedFile
  */
 
+/** Private so a consumer cannot insert the reader into the registry's retained list. */
+const snapshotPieces = Symbol('page-file snapshot pieces');
+
 /** @param {string} path */
 function parentOf(path){
     const cut = path.lastIndexOf('\\');
@@ -516,22 +605,6 @@ function parentOf(path){
 export function createPageFileStore(pageFile){
     /** @type {Map<string, PagedFile>} */
     const entries = new Map();
-
-    /**
-     * Releases what a contents handed out held, once: by its `release`, or
-     * when it is collected without one.
-     */
-    const outstanding = new FinalizationRegistry((/** @type {Piece[]} */ pieces)=>{
-        letGo(pieces);
-    });
-    /** @param {Piece[]} pieces */
-    const letGo = pieces=>{
-        for (const piece of pieces)
-        {
-            pageFile.release(piece);
-        }
-        pageFile.unlend();
-    };
 
     /** @param {string} path */
     const requireParent = path=>{
@@ -633,29 +706,18 @@ export function createPageFileStore(pageFile){
      * @returns {Uint8Array}
      */
     const pieceFor = (entry, index, needed)=>{
-        let piece = entry.pieces[index];
-        if (piece)
+        const previous = entry.pieces[index];
+        let length = previous?.length ?? (index > 0 ? PIECE_SIZE : SMALLEST_PIECE);
+        while (length < needed)
         {
-            piece = pageFile.own(piece);
-            entry.pieces[index] = piece;
+            length *= 2;
         }
-        if (!piece || piece.length < needed)
+        length = Math.min(length, PIECE_SIZE);
+        const piece = previous ? pageFile.own(previous, length) : pageFile.make(length);
+        entry.pieces[index] = piece;
+        if (piece.length < length)
         {
-            let length = Math.max(piece?.length ?? 0, index > 0 ? PIECE_SIZE : SMALLEST_PIECE);
-            while (length < needed)
-            {
-                length *= 2;
-            }
-            length = Math.min(length, PIECE_SIZE);
-            if (piece)
-            {
-                pageFile.grow(piece, length);
-            }
-            else
-            {
-                piece = pageFile.make(length);
-                entry.pieces[index] = piece;
-            }
+            return pageFile.grow(piece, length);
         }
         return pageFile.change(piece);
     };
@@ -670,22 +732,12 @@ export function createPageFileStore(pageFile){
     const handOut = entry=>{
         const size = entry.size;
         const pieces = entry.pieces.slice();
-        /** @type {Piece[]} */
-        const held = [];
-        for (const piece of pieces)
-        {
-            if (piece)
-            {
-                pageFile.hold(piece);
-                held.push(piece);
-            }
-        }
-        pageFile.lend();
-        let released = false;
-        const token = {};
+        // Detached readers keep the token alive. The registered pieces
+        // never refer back to the token or to the contents.
+        const token = { released: false };
         /** @param {number} offset @param {number} length */
         const read = (offset, length)=>{
-            if (released)
+            if (token.released)
             {
                 throw new Error('page file: contents read after they were released');
             }
@@ -694,13 +746,14 @@ export function createPageFileStore(pageFile){
             copyOut(pieces, start, out.length, out, 0);
             return out;
         };
-        /** @type {import('./memory-store.js').PagedContents & { pieces: typeof pieces,
+        /** @type {import('./memory-store.js').PagedContents & { [snapshotPieces]: typeof pieces,
          *     released: boolean }} */
         const paged = {
             owner: pageFile,
-            pieces,
+            pieceCount: pieces.length,
+            [snapshotPieces]: pieces,
             get released(){
-                return released;
+                return token.released;
             },
             /** @param {number} index */
             piece(index){
@@ -713,26 +766,25 @@ export function createPageFileStore(pageFile){
             },
             read,
             release(){
-                if (released)
+                if (token.released)
                 {
                     return;
                 }
-                released = true;
-                outstanding.unregister(token);
-                letGo(held);
+                token.released = true;
+                pageFile.unlend(token, pieces);
             },
         };
         // Released when nothing reaches what reads them any more: a reader
         // may keep the contents or only what reads them.
         /** @type {import('./memory-store.js').FileContents} */
-        const contents = /** @type {any} */ ({ size, flat: null, paged });
+        const contents = /** @type {any} */ ({ size, flat: null, pieceSize: PIECE_SIZE, paged });
         // Read whole only when a reader asks for pieces of its own: what a
         // store in memory takes, or an exit's files moved to the page.
         Object.defineProperty(contents, 'pieces', {
             enumerable: true,
             get: ()=>pieces.map((_, index)=>paged.piece(index)),
         });
-        outstanding.register(paged, held, token);
+        pageFile.lend(token, pieces);
         return contents;
     };
 
@@ -898,7 +950,7 @@ export function createPageFileStore(pageFile){
             entry.size = 0;
             if (paged?.owner === pageFile)
             {
-                entry.pieces = paged.pieces.slice();
+                entry.pieces = (paged[snapshotPieces] ?? paged.pieces).slice();
                 for (const piece of entry.pieces)
                 {
                     if (piece)

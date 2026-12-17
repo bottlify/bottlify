@@ -128,11 +128,12 @@ export function createUnionSource(sources){
          * Where the winning source's file lies in the run's cache (`placeOf`), null
          * where it does not.
          *
-         * @param {string} path
+         * @param {string} path @param {boolean} [scan]
          */
-        placeOf(path){
+        placeOf(path, scan = true){
             const owner = owners.get(foldName(path));
-            return owner && !owner.directory ? owner.store.placeOf?.(owner.path) ?? null : null;
+            return owner && !owner.directory
+                ? owner.store.placeOf?.(owner.path, scan) ?? null : null;
         },
     };
 }

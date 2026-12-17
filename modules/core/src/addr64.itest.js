@@ -28,12 +28,17 @@ const FIXTURE = new URL('../test/fixtures/addr64.exe', import.meta.url);
  *
  * @type {Map<string, string>}
  */
-const FAILING = new Map();
+const FAILING = new Map([
+    // Not a failure of the check's own: in a space a reservation of 256 MiB is handed
+    // out past 4 GiB at once (`FAR_FIRST` in kernel32's heap), so its answer has an
+    // upper half by design, where the check asks none of a reservation below 4 GiB.
+    ['VirtualAlloc answers no upper half', 'a space places a large reservation past 4 GiB'],
+]);
 
 test('a 64-bit program\'s addresses past 2 GiB and values past 4 GiB come back whole',
     { timeout: 300000 }, async t=>{
         const app = await createApp({ executable: new Uint8Array(await readFile(FIXTURE)),
-            memorySize: 2 ** 32, cpu: { space: false } });
+            memorySize: 2 ** 32 });
         t.after(()=>app.dispose());
         /** @type {string[]} */
         const output = [];

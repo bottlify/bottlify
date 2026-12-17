@@ -12,6 +12,7 @@ import {
 import { PLACE_WORDS } from '@bottlify/cellar/advanced';
 import { deadlineOf, openAccount, waitFor } from '@bottlify/cellar';
 import { CACHE_CALLS, openRunCache } from './run-cache.js';
+import { createCacheModule } from '../layers/cache/module.js';
 import { testAccount } from '../layers/cpu/testing.fixture.js';
 import { buffersListed, watchBuffers } from '../system/buffers.js';
 
@@ -23,7 +24,7 @@ import { buffersListed, watchBuffers } from '../system/buffers.js';
  */
 const acrossOf = (run, across = run.across())=>{
     const { a, b } = createLinkMemory({ capacity: 1 << 16, ...CACHE_CALLS });
-    openLink(a, {}, { words: across.words });
+    openLink(a, across.handlers, { words: across.words });
     return openKeeperClient(linkCarrier(openLink(b)));
 };
 
@@ -210,8 +211,7 @@ const PROCESS = `
         .then(async([{ openLink }, { remoteCache }, { createCacheModule, channelSpace }])=>{
             const link = openLink(workerData.end, {});
             link.serve();
-            const owners = remoteCache(workerData.joined, link,
-                message=>parentPort.postMessage(message));
+            const owners = remoteCache(workerData.joined, link);
             const module = createCacheModule();
             const api = await module.create({ reader: owners.reader, own: owners.own,
                 serve: owners.serve });
@@ -225,6 +225,7 @@ const PROCESS = `
             const granted = await root.ask('b', 4096);
             root.put('b', new Uint8Array(4096).fill(8));
             parentPort.postMessage({ type: 'held', room, resource: resource.bytes, put, granted,
+                inCache: served.channel.buffer === workerData.joined.shared.memory.buffer,
                 texels: texels.prefix, root: served.prefix });
             const { word } = await next();
             Atomics.store(word, 0, await root.ask('c', 4096) ? 1 : 2);
@@ -244,7 +245,7 @@ test('a process in a worker of its own is served names of its own: its scratches
     const run = await openRunCache({ onTail: tail=>tails.push(tail) });
     const across = run.across();
     const { a, b } = createLinkMemory(CACHE_CALLS);
-    const system = openLink(a, {}, { words: across.words });
+    const system = openLink(a, across.handlers, { words: across.words });
     const serving = system.serve();
     const joined = run.join();
     const worker = new Worker(PROCESS, { eval: true, workerData: {
@@ -257,11 +258,6 @@ test('a process in a worker of its own is served names of its own: its scratches
     /** @type {(() => void) | null} */
     let heard = null;
     worker.on('message', message=>{
-        if (message.type === 'cache-serve')
-        {
-            across.served(message.prefix, message.channel);
-            return;
-        }
         said.push(message);
         heard?.();
     });
@@ -279,6 +275,7 @@ test('a process in a worker of its own is served names of its own: its scratches
     {
         const held = await nextSaid();
         assert.equal(held.type, 'held');
+        assert.equal(held.inCache, true, 'the channel lives in the shared run memory');
         assert.equal(held.put, true);
         assert.equal(held.granted, true);
         assert.ok(held.room.buffer instanceof SharedArrayBuffer, 'the scratch is the cache\'s');
@@ -316,7 +313,7 @@ test('a process in a worker of its own is served names of its own: its scratches
         across.end();
         assert.deepEqual(run.figures().ownersOut, {}, 'nothing of it out');
         assert.equal(run.figures().served, 0);
-        for (const kind of ['scratch/', 'texels/'])
+        for (const kind of ['scratch/', 'texels/', 'channels/'])
         {
             assert.equal(run.under(kind).bodies, 0, `nothing left under ${kind}`);
         }
@@ -332,8 +329,7 @@ test('a process in a worker of its own is served names of its own: its scratches
 });
 
 test('a process in a worker that goes without letting go of its names leaves a tail, counted, '
-    + 'and nothing under them; a channel that comes after it went is closed unserved', async()=>{
-    const { createChannel, openClient } = await import('@bottlify/cellar');
+    + 'and nothing under them; a late channel is refused before it takes memory', async()=>{
     /** @type {import('../layers/cache/module.js').OwnerTail[]} */
     const tails = [];
     const run = await openRunCache({ onTail: tail=>tails.push(tail) });
@@ -342,7 +338,6 @@ test('a process in a worker that goes without letting go of its names leaves a t
         const across = run.across();
         const asking = acrossOf(run, across);
         const prefix = /** @type {string} */ (asking.own('scratch'));
-        const late = /** @type {string} */ (asking.own('texels'));
         assert.ok(run.reader.hold(`${prefix}x`, 4096));
         assert.equal(asking.release('scratch/99/', 0), null, 'not its own');
         across.end();
@@ -351,9 +346,8 @@ test('a process in a worker that goes without letting go of its names leaves a t
         assert.equal(run.under(prefix).bodies, 0, 'taken back as it went');
         assert.deepEqual(run.figures().ownersOut, {});
         assert.equal(run.figures().ownerTails.owners, 1);
-        const channel = createChannel();
-        across.served(late, channel);
-        assert.equal(openClient(channel).closed(), true, 'nothing waits on it');
+        assert.throws(()=>across.handlers.cache.serve('texels'), /ended/);
+        assert.equal(run.under('channels/').bodies, 0);
         assert.equal(run.figures().served, 0);
     }
     finally
@@ -565,4 +559,38 @@ test('a reserve under a space already known makes no string', async()=>{
     {
         run.close();
     }
+});
+
+test('two processes holding their first register block get independent storage', async t=>{
+    const run = await openRunCache();
+    t.after(()=>run.close());
+    const parent = createCacheModule();
+    const child = createCacheModule();
+    const options = { reader: run.reader, own: run.own };
+    const a = await parent.create(options);
+    const b = await child.create(options);
+    const first = a.space('cpu/contexts').hold('1', 512);
+    assert.ok(first);
+    first.bytes.fill(17);
+    const other = b.space('cpu/contexts');
+    const second = other.hold('1', 512);
+    assert.ok(second);
+    second.bytes.fill(34);
+    assert.equal(first.bytes[40], 17, 'the suspended process owns its saved flags');
+    assert.ok(a.space('shared').put('body', Uint8Array.of(71)));
+    assert.equal(b.space('shared').with('body', bytes=>bytes[0]), 71);
+    await parent.dispose();
+    assert.equal(second.bytes[40], 34);
+    const again = other.hold('1', 512);
+    assert.ok(again);
+    again.bytes.fill(51);
+    first.release();
+    second.release();
+    assert.equal(again.bytes[40], 51);
+    assert.equal(run.under('scratch/').bodies, 1, 'a stale release cannot abandon a new hold');
+    await child.dispose();
+    assert.equal(run.under('scratch/').bodies, 0);
+    assert.equal(other.hold('late', 512), null);
+    again.release();
+    assert.equal(run.figures().ownerTails.owners, 0);
 });

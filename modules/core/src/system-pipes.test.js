@@ -13,9 +13,12 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createMemory } from '@bottlify/cellar';
 import { guestOver } from './layers/win32/common/guest.fixture.js';
 import { createNamedPipes, pipeStandIn } from './layers/win32/kernel32/pipes.js';
 import { pipeHandlers } from './system-pipes.js';
+
+const run = await createMemory({ memory: { hot: 16 << 20 } });
 
 const ERROR_BROKEN_PIPE = 109;
 const ERROR_OPERATION_ABORTED = 995;
@@ -39,6 +42,7 @@ function processOf({ table, id, across }){
     /** @type {{ thread: any, result: number }[]} */
     const woken = [];
     const pipes = createNamedPipes({
+        run,
         kernel: {
             block(){},
             wake: (/** @type {any} */ thread, /** @type {number} */ result)=>{
@@ -56,7 +60,12 @@ function processOf({ table, id, across }){
                 handles.set(next, { type, object });
                 return next;
             },
-            list: ()=>[...handles].map(([handle, entry])=>({ handle, ...entry })),
+            close: handle=>{
+                const object = handles.get(handle)?.object;
+                handles.delete(handle);
+                return object;
+            },
+            visit: each=>handles.forEach((entry, handle)=>each(handle, entry.type)),
             resolve: (handle, type)=>{
                 const entry = handles.get(handle);
                 if (!entry || (type && entry.type !== type))
@@ -128,7 +137,7 @@ function launched(){
         { handle: output.write, type: 'pipe', object: parent.handles.get(output.write)?.object },
         { handle: input.read, type: 'pipe', object: parent.handles.get(input.read)?.object },
     ];
-    const served = pipeHandlers(inherited);
+    const served = pipeHandlers(run, inherited);
     const child = processOf({ id: 2, across: linked(served.pipes) });
     for (const end of served.described)
     {
@@ -190,7 +199,7 @@ test('a child that ends while its parent still holds the end gives up its waitin
     const input = /** @type {{ read: number, write: number }} */ (
         parent.pipes.anonymous(0, 4096));
     const end = parent.handles.get(input.read)?.object;
-    const served = pipeHandlers([{ handle: input.read, type: 'pipe', object: end }]);
+    const served = pipeHandlers(run, [{ handle: input.read, type: 'pipe', object: end }]);
     const child = processOf({ id: 2, across: linked(served.pipes) });
     child.adopt(input.read, pipeStandIn(served.described[0].id, served.described[0]));
     const waiting = child.read(input.read, 64);
@@ -201,4 +210,41 @@ test('a child that ends while its parent still holds the end gives up its waitin
     assert.equal(parent.write(input.write, 'kept'), 1);
     assert.equal(parent.read(input.read, 64), 1);
     assert.equal(parent.text(4), 'kept');
+});
+
+test('a refused anonymous writer closes the reader on both sides of the link', ()=>{
+    const table = new Map();
+    const served = pipeHandlers(run, [], table);
+    const before = table.size;
+    const child = processOf({ id: 2, across: { ...linked(served.pipes),
+        open: ()=>({ error: 5 }) } });
+    assert.equal(child.pipes.functions.CreatePipe.handler([0x200, 0x204, 0, 4096]), 0);
+    assert.equal(child.handles.size, 0);
+    assert.equal(table.size, before);
+    assert.equal(child.error(), 5);
+    served.dispose();
+});
+
+test('a link claims inherited ends once and preserves their order before any named calls', ()=>{
+    const parent = processOf({ table: new Map(), id: 1 });
+    const pair = /** @type {{ read: number, write: number }} */ (parent.pipes.anonymous(0, 4096));
+    const read = parent.handles.get(pair.read)?.object;
+    const write = parent.handles.get(pair.write)?.object;
+    const first = { handle: 24, type: 'pipe', object: write, flags: 1 };
+    const repeated = { handle: 24, type: 'pipe', object: read, held: true };
+    const served = pipeHandlers(run, [first, repeated,
+        { handle: 12, type: 'pipe', object: read }]);
+    assert.deepEqual(served.described.map(item=>[item.handle, item.flags, item.id]),
+        [[24, 1, 1], [12, undefined, 2]]);
+    assert.equal(repeated.held, true);
+    served.pipes.close(1);
+    served.pipes.close(2);
+    assert.equal(served.pipes.state(1), null);
+    assert.equal(served.pipes.query('absent', 2), 2);
+    served.dispose();
+    assert.equal(parent.write(pair.write, 'still open'), 1);
+    assert.equal(parent.read(pair.read, 10), 1);
+    assert.equal(parent.text(10), 'still open');
+    parent.pipes.closed(pair.read, read);
+    parent.pipes.closed(pair.write, write);
 });

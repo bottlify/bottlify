@@ -18,6 +18,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createMemoryDirectory } from './layers/cpu/internal/translation-store.js';
+import { createDirectoryTranslationStore } from './process/directory-translation-store.js';
 import { createApp } from './app.js';
 import { EXECUTORS_OPENED_KEY } from './layers/cpu/module.js';
 import { EXECUTORS_WAIT_MS } from './layers/kernel/internal/threads.js';
@@ -303,15 +305,9 @@ test('a process in a worker of its own opens the executors its threads want, as 
 });
 
 test('a run keeps in its store how many executors its threads opened, and the next run of the'
-    + ' bundle opens as many at its start, before a thread wants one', async()=>{
-    /** @type {Map<string, Uint8Array>} */
-    const records = new Map();
-    const store = {
-        get: async(/** @type {string} */ key)=>records.get(key) ?? null,
-        put: async(/** @type {string} */ key, /** @type {Uint8Array} */ bytes)=>{
-            records.set(key, bytes.slice());
-        },
-    };
+    + ' bundle opens as many at its start, before a thread wants one', async t=>{
+    const store = await createDirectoryTranslationStore(createMemoryDirectory(), 'opened');
+    t.after(()=>store.close());
     // Two threads computing, each pinned to a processor of its own past the
     // first: neither runs anywhere but on its own executor, so the run cannot
     // end before both have opened, however long a busy machine takes to open
@@ -368,19 +364,19 @@ test('a run keeps in its store how many executors its threads opened, and the ne
     };
     const { open: first } = await opened(twoComputing);
     assert.ok(first >= 2, `${first} executors opened by two threads pinned past the first`);
-    const kept = ()=>[...(records.get(EXECUTORS_OPENED_KEY) ?? [])];
-    assert.deepEqual(kept(), [first], 'kept as they opened');
+    const kept = async()=>[...(await store.get(EXECUTORS_OPENED_KEY) ?? [])];
+    assert.deepEqual(await kept(), [first], 'kept as they opened');
     // Asked for at the start, before any thread wanted one: open, or still
     // opening where the machine is slow to open a worker -- a run of a second
     // and a half is no bound on that.
     const next = await opened(oneSleeping);
     assert.equal(next.open + next.opening, first, 'opened at the start of the next run');
-    assert.deepEqual(kept(), [first], 'and kept, not lowered');
+    assert.deepEqual(await kept(), [first], 'and kept, not lowered');
     // A process started beside another -- a helper its program waits on --
     // opens none ahead: its one thread wants none.
     const helper = await opened(oneSleeping, true);
     assert.equal(helper.open + helper.opening, 0, 'a helper opens none it was not asked for');
-    assert.deepEqual(kept(), [first], 'and leaves the record as it was');
+    assert.deepEqual(await kept(), [first], 'and leaves the record as it was');
 });
 
 test('a worker its main thread waits on each round, both computing as much between, runs on its'

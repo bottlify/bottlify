@@ -16,6 +16,8 @@ function setup(){
     const raw = {
         /** @param {number} address @param {number} length */
         readPhysical: (address, length)=>bytes.slice(address, address + length),
+        /** @param {number} address @param {number} length */
+        snapshotPhysical: (address, length)=>bytes.slice(address, address + length),
         /** @param {number} address @param {Uint8Array} data */
         writePhysical: (address, data)=>bytes.set(data, address),
     };

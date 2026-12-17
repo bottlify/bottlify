@@ -15,12 +15,14 @@ import { createReader, openKeeper } from '@bottlify/cellar';
 import { cacheSpace, createCacheModule } from './module.js';
 
 /**
- * @param {{ budget?: number, segmentBytes?: number, coldAfterMs?: number }} [made]
+ * @param {{ budget?: number, segmentBytes?: number, coldAfterMs?: number,
+ *     memory?: import('@bottlify/cellar').MemoryHandle['arena'] }} [made]
  */
 export async function testCache(made = {}){
     const { budget = 64 << 20, segmentBytes = 16 << 20, coldAfterMs = 1000 } = made;
     const clock = { time: 0 };
-    const keeper = await openKeeper({ budget, segmentBytes, coldAfterMs, now: ()=>clock.time });
+    const keeper = await openKeeper({ budget, segmentBytes, coldAfterMs,
+        memory: made.memory, now: ()=>clock.time });
     const opened = createReader({ shared: keeper.shared,
         keeper: {
             ownThread: true,

@@ -4,6 +4,8 @@
  * See LICENSE for details
  */
 
+import { CapturedProgram } from './image-resources.js';
+import { memoryRefused } from './memories.js';
 import { FIRST_PROCESS_ID } from './process-layout.js';
 import { createSyncObjects } from '../layers/kernel/internal/sync.js';
 import { STILL_ACTIVE } from '../layers/kernel/internal/processes.js';
@@ -12,21 +14,76 @@ import { CACHE_CALLS } from './run-cache.js';
 import { toldFailure } from '../system/error-text.js';
 import { tellOpen } from '../system/link-tell.js';
 import { linkSide } from '../system/run-link.js';
+import { translatorSender } from '../system/translator-loans.js';
 import { comHandlers } from '../com-link.js';
 import { pipeHandlers } from '../system-pipes.js';
 import { dropUnclaimed } from '../layers/win32/kernel32/pipes.js';
 import { objectHandlers } from '../system-objects.js';
-import { systemHandlers } from '../system-link.js';
+import { askSystem, systemHandlers } from '../system-link.js';
+import { sharedRecords } from '../layers/cpu/internal/translation-store.js';
 import { storeHandlers } from '../layers/cpu/internal/store-link.js';
 import { eventFrom } from '../system/events-across.js';
 import { crossingFiles, handedFiles, inheritedOpen } from '../system/inherited-files.js';
-import { connectGraphicsWorker, portEnd } from '../layers/graphics/remote/connect.js';
+import { placeGraphicsClient } from '../layers/graphics/remote/client-link.js';
+import { processDisplay } from '../layers/graphics/remote/connect.js';
 import { openProcessWorker } from '../host/process-worker.js';
+import { receiveResult } from './result.js';
 import { teardown } from '../teardown.js';
 import { diagnosticsSummary } from '../events.js';
 
-/** @typedef {import('../host/pool/pool.js').PoolProcess} PoolProcess */
-/** @typedef {import('../app-options.js').SpareMemory} SpareMemory */
+
+/**
+ * @typedef {{
+ *     executable?: Uint8Array, transfer?: ArrayBuffer[],
+ *     imagePlace?: import('../system/laid-image.js').BodiesPlace,
+ *     imageRange?: { at: number, length: number }, built: () => void
+ * }} WorkerImage
+ */
+
+/**
+ * Keep a mutable file until the worker has built the process or stopped.
+ * A private system program can transfer its buffer outright.
+ * @template T
+ * @param {Uint8Array | CapturedProgram | import('../system/laid-image.js').BodiesPlace} image
+ * @param {boolean} owned
+ * @param {(start: WorkerImage) => Promise<T>} use
+ */
+export async function withWorkerImage(image, owned, use){
+    const capture = image instanceof CapturedProgram ? image : null;
+    /** @type {WorkerImage} */
+    const start = { built: ()=>capture?.dispose() };
+    if (image instanceof CapturedProgram)
+    {
+        start.imageRange = { at: image.used ? image.at : 0, length: image.used };
+    }
+    else if (image instanceof Uint8Array)
+    {
+        start.executable = image;
+        if (owned && image.buffer instanceof ArrayBuffer)
+        {
+            start.transfer = [image.buffer];
+        }
+    }
+    else
+    {
+        start.imagePlace = image;
+    }
+    // Only a captured range needs cleanup on termination. Suspending
+    // this frame for an ordinary file would retain the image parameter
+    // until the worker exits, even after attach dropped start.executable.
+    if (!capture)
+    {
+        return use(start);
+    }
+    try
+    {
+        return await use(start);
+    }
+    finally
+    {
+        capture.dispose();
+    }
+}
 
 /**
  * beside - the processes a run starts beside its first: each in a worker of
@@ -41,11 +98,11 @@ import { diagnosticsSummary } from '../events.js';
 export function processesBeside(deps){
     const {
         across, besides, bindLogLevels, build, claimHolder, classTable, dropHolder, endServices,
-        events, facade, inWorker, keepMemory, keepSpare, sharedSound, lentConfig, mainLine,
+        events, facade, inWorker, processGone, sharedSound, lentConfig, mainLine,
         mediaInstance, names, newProcessIds, noteLogSequence, noticeExit, options, ownSound,
-        presenter, releaseHolder, replayLogLevels, retire, rootAcross, rootLibraries,
+        presenter, replayLogLevels, retire, rootAcross, rootLibraries,
         routedInput, runDesktop, runMachine, runWindows, serverImage, servers, servicesAcross,
-        serving, spareMemories, standing, standingAcross, standingBeside, starting, system,
+        serving, standing, standingAcross, standingBeside, starting, system,
         translationPool, translationStore, runCache,
     } = deps;
     const {
@@ -206,7 +263,7 @@ export function processesBeside(deps){
         threadId: request.threadId ?? request.id + 1, imagePath: request.imagePath ?? '',
         commandLine: request.commandLine ?? '', suspended: false, started: true,
         completed: false, exitCode: STILL_ACTIVE,
-        exited: processEvents.createEvent({ manualReset: true, signalled: false,
+        exited: processEvents.createEvent({ runOwned: true, manualReset: true, signalled: false,
             name: `process ${request.id}` }) });
 
     // A run made with a signed-in Steam account has its client running, as a
@@ -228,11 +285,12 @@ export function processesBeside(deps){
      * system half answered from here across a link (`system-link.js`), its
      * output the run's. Its exit code is the answer.
      *
-     * @param {{ readImage: (path: string) => Promise<Uint8Array | null>,
-     *     sound: () => any, server?: boolean }} from  `server` for one COM started, whose
-     *     code is no run's its parent, as the run reaches it: where its image is read, and
-     *     the options of the sound it plays into (`sharedSound`), or null for none
-     * @param {any} request
+     * @param {{ readImage: (path: string) => Promise<Uint8Array
+     *     | CapturedProgram | import('../system/laid-image.js').BodiesPlace | null>,
+     *     sound: () => any, server?: boolean, borrowed?: boolean }} from
+     *     Where its image is read and the sound output it shares. A COM server's
+     *     exit code does not become the run's. Borrowed image buffers stay here.
+     * @param {any} request @param {WorkerImage} image
      * @param {{ link: import('@bottlify/cellar').Link | null, code: number | null,
      *     opened?: () => void }} [reach]
      *     how its parent's TerminateProcess reaches it: given its link once
@@ -241,15 +299,7 @@ export function processesBeside(deps){
      *     its exit code, its layers' diagnostics as it ended, and the system
      *     libraries it knew
      */
-    const runAcross = async(from, request, reach)=>{
-        let image = request.image
-            ?? await from.readImage(request.imagePath).catch(()=>null);
-        if (!image)
-        {
-            events.emit('divergence', { api: 'process',
-                detail: `${request.imagePath} is not on the volume, and did not start` });
-            return { code: 2 };
-        }
+    const runAcross = async(from, request, image, reach)=>{
         // Its classes, served to and from every other process of the run.
         const com = comHandlers(/** @type {any} */ (classTable), {
             call: (method, args)=>link.call('com', method, args),
@@ -259,7 +309,7 @@ export function processesBeside(deps){
         // one it makes or opens, served here among every other process's, in
         // the run's namespace.
         const { dispose: forgetPipes, described: pipeEnds, pipes, inherit: inheritPipe } =
-            pipeHandlers(request.inheritedHandles, system.namedObjects,
+            pipeHandlers(options.run, request.inheritedHandles, system.namedObjects,
                 (api, detail)=>events.emit('divergence', { api, detail }));
         // In the run's directory of processes, where another process opens it
         // by id, unless its parent here put it there already.
@@ -269,7 +319,7 @@ export function processesBeside(deps){
         {
             directory.set(request.id, listed);
         }
-        const { dispose: forgetObjects, ...objects } = objectHandlers({
+        const { dispose: forgetObjects, shareNames, ...objects } = objectHandlers({
             table: system.namedObjects,
             processes: system.processDirectory,
             wake: (token, result)=>link.call('kernel', 'wake', [token, result]) });
@@ -296,7 +346,8 @@ export function processesBeside(deps){
         let link;
         const handlers = {
             ...systemHandlers(/** @type {any} */ (system),
-                (target, method, args)=>link.ask(target, method, args), windowsAcross),
+                (target, method, args)=>askSystem(link, options.run, target, method, args),
+                windowsAcross),
             ...objects,
             com: com.handlers,
             pipes,
@@ -307,7 +358,10 @@ export function processesBeside(deps){
             process: {
                 output: (/** @type {number} */ handle, /** @type {string} */ text)=>
                     events.emit('output', { handle, text }),
-                built: ()=>built.settle(),
+                built: ()=>{
+                    image.built();
+                    built.settle();
+                },
             },
             // Everything else that happens to it, for the page subscribed here.
             events: {
@@ -327,11 +381,8 @@ export function processesBeside(deps){
                         return false;
                     }
                     lentBeside.add(id);
-                    translationPool.addProcess(id, /** @type {PoolProcess} */ ({
-                        lend: (port, token)=>through.post({ type: 'translator', port, token,
-                            process: id }, [port]),
-                        recall: token=>through.post({ type: 'recall', token, process: id }),
-                    })).catch(()=>{});
+                    translationPool.addProcess(id, translatorSender(link, through, id))
+                        .catch(()=>{});
                     return true;
                 },
                 /** @param {number} id */
@@ -367,7 +418,7 @@ export function processesBeside(deps){
         };
         // Its values whose length no protocol bounds - a report, a record of the store, a
         // value read - cross in places of the run's memory (`linkSide`).
-        const side = linkSide({ handlers, run: options.run, lost: detail=>events.emit('loss',
+        const side = linkSide({ handlers, lost: detail=>events.emit('loss',
             { api: 'process', detail: `process ${request.id}: ${detail}` }) });
         /** Its link served until it closes, once attached. @type {Promise<void> | null} */
         let answering = null;
@@ -376,10 +427,11 @@ export function processesBeside(deps){
          * failed half-way - its worker refused - leaves nothing standing either.
          *
          * @type {{ worker: import('../host/process-worker.js').ProcessWorker | null,
-         *     shown: { dispose: () => void } | null,
-         *     display: MessageChannel | null, asked: any, holder?: number, attached: boolean }}
+         *     shown: ReturnType<typeof processDisplay> | null,
+         *     client?: Awaited<ReturnType<typeof placeGraphicsClient>>,
+         *     asked: any, holder?: number, attached: boolean }}
          */
-        const held = { worker: null, shown: null, display: null, asked: null, attached: false };
+        const held = { worker: null, shown: null, asked: null, attached: false };
         /** The code it exited with, once it has. @type {number | null} */
         let ended = null;
         try
@@ -387,23 +439,20 @@ export function processesBeside(deps){
             // Its own way in to the run's graphics worker, where its Direct3D
             // devices draw; what they present comes back here, to the run's
             // presenter, as every root's frames do.
-            const graphicsWorker = options.device?.worker;
-            const graphics = graphicsWorker ? new MessageChannel() : null;
-            if (graphics)
+            if (options.device?.worker)
             {
-                // Named by its id, which its end below tells the worker to forget.
-                graphicsWorker.postMessage({ type: 'client', port: graphics.port2,
-                    client: request.id }, [graphics.port2]);
+                held.client = await placeGraphicsClient(options.run, options.device.link.link,
+                    request.id);
             }
             // And the pictures of its own surfaces -- a DirectDraw primary, the
             // desktop its windows are drawn on -- which come in as the graphics
             // worker's frames do and are shown by the run's presenter.
-            const display = presenter && options.device?.device ? new MessageChannel() : null;
-            held.display = display;
-            held.shown = display ? connectGraphicsWorker({ worker: portEnd(display.port1),
-                device: options.device.device,
-                presentTo: frame=>presenter.show({ ...frame, source: request.id }),
-                run: options.run }) : null;
+            if (presenter && options.device?.device)
+            {
+                held.shown = processDisplay(options.run, options.device.device,
+                    frame=>presenter.show({ ...frame, source: request.id }));
+                side.handlers.surfaces = held.shown.handlers;
+            }
             // Its sound goes onto the run's table and its arena, where the table
             // is shared memory a worker can be handed; elsewhere the run's sound
             // is mixed on this thread, and the child has none.
@@ -456,38 +505,34 @@ export function processesBeside(deps){
                 worker: true });
             // Its exit, listened for before it is attached: what it says comes from then on.
             const exit = new Promise((resolve, reject)=>{
+                const received = receiveResult(data=>{
+                    if (!('code' in data))
+                    {
+                        reject(Object.assign(new Error(data.message), {
+                            diagnostics: data.diagnostics,
+                            code: data.memoryRefused ? 'MACHINE_MEMORY' : undefined,
+                        }));
+                        return;
+                    }
+                    if (held.holder !== undefined)
+                    {
+                        dropHolder(held.holder);
+                        held.holder = undefined;
+                    }
+                    ended = data.code;
+                    if (data.journal)
+                    {
+                        events.emit('process-journal', { image: request.imagePath,
+                            id: request.id, entries: data.journal });
+                    }
+                    resolve({ code: data.code, diagnostics: data.diagnostics,
+                        systemLibraries: data.systemLibraries });
+                });
+                side.handlers.process.result = received.result;
                 worker.onMessage(data=>{
-                    if (data?.type === 'exited')
+                    if (data?.type === 'failed')
                     {
-                        // The memories it ran in, for the next process the run starts,
-                        // and everything else it held given back.
-                        if (held.holder === undefined)
-                        {
-                            (data.memories ?? []).forEach(keepSpare);
-                        }
-                        else
-                        {
-                            releaseHolder(held.holder, data.memories ?? []);
-                            held.holder = undefined;
-                        }
-                        ended = data.code;
-                        if (data.journal)
-                        {
-                            events.emit('process-journal', { image: request.imagePath,
-                                id: request.id, entries: data.journal });
-                        }
-                        resolve({ code: data.code, diagnostics: data.diagnostics,
-                            systemLibraries: data.systemLibraries });
-                    }
-                    else if (data?.type === 'failed')
-                    {
-                        reject(Object.assign(new Error(data.message),
-                            { diagnostics: data.diagnostics }));
-                    }
-                    else if (data?.type === 'cache-serve')
-                    {
-                        // The channel of an owner of its own, which a link cannot carry.
-                        cacheAcross.served(data.prefix, data.channel);
+                        received.result(data);
                     }
                     else if (data?.type === 'module')
                     {
@@ -502,53 +547,48 @@ export function processesBeside(deps){
             // callback: neither crosses, and the child shows nothing itself.
             const knobs = Object.fromEntries(Object.entries(options.graphics ?? {})
                 .filter(([key, value])=>key !== 'presenter' && typeof value !== 'function'));
-            // A gone process's memory to run in, where the run keeps one: it
-            // crosses to the worker, and comes back as it ends.
-            const handed = spareMemories.at(-1);
-            if (handed)
-            {
-                spareMemories.splice(spareMemories.indexOf(handed), 1);
-            }
             // Its holder of the machine's memory, claimed here and given back
-            // here once the worker is gone, whatever ended it: the memory it
-            // was handed is its own from now on.
+            // here once the worker is gone, whatever ended it.
             held.holder = claimHolder();
             // Attached by the run's memory, the process's start its `extra`: the worker
             // joins it, opens the memory and its side of the link, and runs.
             ({ link } = await options.run.attach(worker.raw, { link: CACHE_CALLS,
+                transfer: image.transfer,
                 handlers: side.handlers,
                 calls: { words: cacheAcross?.words, onTellFailure: (/** @type {unknown} */ e,
                     /** @type {string} */ target, /** @type {string} */ method)=>events.emit(
                     'loss', { api: 'process',
                         detail: `process ${request.id}: ${toldFailure(e, target, method)}` }) },
-                transfer: [...graphics ? [graphics.port1] : [], ...display ? [display.port2] : []],
                 extra: {
-                    graphics: graphics?.port1 ?? null, display: display?.port2 ?? null,
+                    imagePlace: image.imagePlace,
+                    imageRange: image.imageRange,
+                    graphics: held.client?.at ?? null, display: held.shown?.at ?? null,
                     // The run's diagnostic knobs of its devices, by name: the device
                     // itself stays with the run.
                     knobs: options.device ? Object.fromEntries(DEVICE_KNOBS
                         .filter(name=>options.device[name] !== undefined)
                         .map(name=>[name, portable(options.device[name])])) : null,
-                    memories: handed ? [handed] : [],
                     volume: { revisions: system.volume.revisions ?? null,
                         sharing: system.volume.sharingMemory ?? null },
                     // The run's foreground window, focus and captured window,
                     // read where the run keeps them.
                     windowCells: system.windows?.cells ?? null,
+                    objectNames: shareNames(options.run),
                     cache: { shared: joined.shared },
                     // Where the run's store keeps its records in that cache, if it does.
-                    records: translationStore?.records ?? null,
+                    records: sharedRecords(translationStore, joined) ?? null,
                     options: {
                         ...portableOptions(options),
                         ...held.holder === undefined ? {} : { memoryHolder: held.holder },
                         // The run's machine, whatever this process's own width.
                         machine: runMachine,
-                        executable: image,
+                        executable: image.executable,
                         imagePath: request.imagePath,
                         commandLine: request.commandLine,
                         ...request.service ? { service: request.service } : {},
                         startDirectory: request.startDirectory,
                         startup: request.startup ?? null,
+                        msiAt: request.msiAt ?? null,
                         parentProcessId: request.parentId ?? 0,
                         suspended: request.suspended === true,
                         ...request.parentId ? { startedBeside: true } : {},
@@ -583,10 +623,9 @@ export function processesBeside(deps){
             link = side.open(link);
             held.attached = true;
             answering = link.serve();
-            // Sent: its image lies in its worker's memory from here, and the
-            // file is not kept here for the process's life (decision A13).
-            image = null;
-            request.image = undefined;
+            // Private bytes are sent. A run range waits for process.built.
+            image.executable = undefined;
+            image.transfer = undefined;
             if (reach)
             {
                 reach.link = link;
@@ -596,11 +635,21 @@ export function processesBeside(deps){
                     terminateAcross(link, reach.code);
                 }
             }
-            translationPool?.addProcess(request.id, /** @type {PoolProcess} */ ({
-                lend: (port, token)=>worker.post({ type: 'translator', port, token }, [port]),
-                recall: token=>worker.post({ type: 'recall', token }),
-            })).catch(()=>{});
+            translationPool?.addProcess(request.id, translatorSender(link, worker)).catch(()=>{});
             return await exit;
+        }
+        catch (e){
+            // The run can refuse the link here, or the worker can find
+            // no pages while placing the child's own ranges. Publish the
+            // same status to the process directory and the waiting parent.
+            if (!request.parentId || !memoryRefused(e))
+            {
+                throw e;
+            }
+            ended = STATUS_NO_MEMORY;
+            events.emit('divergence', { api: 'process',
+                detail: `${request.imagePath}: ${/** @type {Error} */ (e).message}` });
+            return { code: ended };
         }
         finally
         {
@@ -613,6 +662,8 @@ export function processesBeside(deps){
                 // the first process standing never meets a worker going down.
                 ()=>standingAcross.delete(held.asked),
                 ()=>built.settle(),
+                // A root may still have the last batch of its process in use.
+                ()=>held.client?.forget(),
                 // Ended and said gone in the run's memory, its link closed, where it was
                 // attached; its attach ended it otherwise.
                 ()=>(held.attached ? options.run.end(held.worker?.raw) : held.worker?.terminate()),
@@ -662,8 +713,7 @@ export function processesBeside(deps){
                 // output's maker, which runs here.
                 ()=>current()?.audio?.settle?.(),
                 ()=>held.shown?.dispose(),
-                ()=>held.display?.port1.close(),
-                ()=>options.device?.worker?.postMessage({ type: 'forget', client: request.id }),
+                ()=>held.client?.release(),
                 ()=>presenter?.forget?.(request.id),
             ], e=>events.emit('error', { reason: 'teardown', error: e }));
         }
@@ -736,7 +786,31 @@ export function processesBeside(deps){
             let ended;
             try
             {
-                ended = await runAcross(from, request, reach);
+                // Only a private file read for this launch belongs to us.
+                // The caller can still own the root or an explicit image.
+                const owned = !from.borrowed && request.image == null;
+                let image = request.image
+                    ?? await from.readImage(request.imagePath).catch(e=>{
+                        if (memoryRefused(e))
+                        {
+                            throw e;
+                        }
+                        return null;
+                    });
+                request.image = undefined;
+                if (image)
+                {
+                    const runningWorker = withWorkerImage(image, owned,
+                        program=>runAcross(from, request, program, reach));
+                    image = null;
+                    ended = await runningWorker;
+                }
+                else
+                {
+                    events.emit('divergence', { api: 'process',
+                        detail: `${request.imagePath} is not on the volume, and did not start` });
+                    ended = { code: 2 };
+                }
             }
             catch (e){
                 const whole = /** @type {any} */ (e)?.diagnostics;
@@ -746,7 +820,8 @@ export function processesBeside(deps){
                     /** @type {any} */ (e).diagnostics = diagnosticsSummary(whole);
                 }
                 events.emit('error', { reason: 'process', error: e });
-                ended = { code: -1, diagnostics: whole };
+                ended = { code: request.parentId && memoryRefused(e) ? STATUS_NO_MEMORY : -1,
+                    diagnostics: whole };
             }
             finally
             {
@@ -794,7 +869,7 @@ export function processesBeside(deps){
             return null;
         }
         const exited = (async()=>{
-            const found = await serverImage(current(), request.command);
+            const found = await serverImage(current(), request.command, true);
             if (!found)
             {
                 events.emit('divergence', { api: 'COM',
@@ -809,7 +884,8 @@ export function processesBeside(deps){
                 servicesAcross.set(processId, request.service);
             }
             return new Promise(resolve=>{
-                startAcross({ readImage: path=>current().readImage(path),
+                // Resolving the command line already read this exact file.
+                startAcross({ readImage: async()=>found.image,
                     sound: ()=>sharedSound(current()), server: true },
                 { imagePath: found.path, commandLine: request.service ? request.command.trim()
                     : `${request.command.trim()} -Embedding`,
@@ -867,7 +943,7 @@ export function processesBeside(deps){
             // Read from the run's volume, where the parent found it: a launcher
             // that starts its game and exits is gone before the game's image
             // would come back from it.
-            readImage: path=>current().readImage(path),
+            readImage: path=>current().readImage(path, true),
             // The run's output, where its parent plays into it: the one the run's
             // first process or its system made, made now where it is not yet.
             sound: ()=>(asked.sound ? sharedSound(current()) : null),
@@ -925,7 +1001,7 @@ export function processesBeside(deps){
         if (inWorker())
         {
             startAcross({
-                readImage: path=>parent.readImage(path),
+                readImage: path=>parent.readImage(path, true),
                 sound: ()=>sharedSound(parent),
             }, request, code=>parent.childExited(request, code));
             return;
@@ -945,6 +1021,7 @@ export function processesBeside(deps){
                 commandLine: request.commandLine,
                 startDirectory: request.startDirectory,
                 startup: request.startup ?? null,
+                msiAt: request.msiAt ?? null,
                 parentId: request.parentId ?? 0,
                 suspended: request.suspended === true,
                 ...request.environment ? { environment: request.environment } : {},
@@ -1012,9 +1089,16 @@ export function processesBeside(deps){
             // mirrors go with its mixer's close.
             const shared = audioMemory() ? sharedSound(parent) : null;
             const sound = shared ? { options: shared, announce(){}, giveBack(){} } : ownSound();
+            /** @type {CapturedProgram | undefined} */
+            let capture;
             try
             {
                 const image = request.image ?? await parent.readImage(request.imagePath);
+                request.image = undefined;
+                if (image instanceof CapturedProgram)
+                {
+                    capture = image;
+                }
                 if (!image)
                 {
                     events.emit('divergence', { api: 'process',
@@ -1025,7 +1109,7 @@ export function processesBeside(deps){
                     noteLogSequence();
                     mediaInstance.value = parent.media.instance() ?? mediaInstance.value;
                     child = await build({
-                        executable: image,
+                        executable: capture ? capture.result() : image,
                         imagePath: request.imagePath,
                         commandLine: request.commandLine,
                         processId: request.id,
@@ -1036,6 +1120,7 @@ export function processesBeside(deps){
                         consoleHandles: request.consoleHandles,
                         startDirectory: request.startDirectory,
                         startup: request.startup ?? null,
+                        msiAt: request.msiAt ?? null,
                         parentProcessId: request.parentId ?? 0,
                         suspended: request.suspended === true,
                         startedBeside: true,
@@ -1055,7 +1140,7 @@ export function processesBeside(deps){
             catch (e){
                 // A machine with no room for it: the child fails as a process
                 // Windows had no memory for does, which its parent hears.
-                if (/** @type {any} */ (e)?.code === 'MACHINE_MEMORY')
+                if (memoryRefused(e))
                 {
                     failed = STATUS_NO_MEMORY;
                     events.emit('divergence', { api: 'process',
@@ -1069,6 +1154,7 @@ export function processesBeside(deps){
             finally
             {
                 starting.value--;
+                capture?.dispose();
             }
             if (!child)
             {
@@ -1125,7 +1211,7 @@ export function processesBeside(deps){
                 noteLogSequence();
                 mediaInstance.value = ended.media.instance() ?? mediaInstance.value;
                 await ended.dispose();
-                keepMemory(ended);
+                processGone(ended);
                 sound.giveBack();
                 // The page sees whoever stands in the main line again.
                 replayLogLevels();
@@ -1250,6 +1336,7 @@ export function processesBeside(deps){
             // it: the engine's thread keeps no file of the program, whose
             // image lies in that worker's memory (decision A13). A second ask
             // finds none and the process is told not to have started.
+            borrowed: true,
             readImage: async()=>{
                 const file = options.executable;
                 options.executable = undefined;
@@ -1313,8 +1400,8 @@ const STATUS_NO_MEMORY = 0xc0000017;
  */
 const SYSTEM_OPTIONS = new Set(['system', 'relay', 'pacing', 'device', 'bundle', 'storage',
     'discs', 'files', 'seed', 'events', 'spawned', 'logSinks', 'watchImport', 'hooks',
-    'executable', 'inheritedFiles', 'startup', 'graphics', 'audio', 'cork', 'log',
-    'com', 'memoryCredit', 'memoryHolder', 'run', 'turn',
+    'executable', 'inheritedFiles', 'startup', 'msiAt', 'graphics', 'audio', 'cork', 'log',
+    'com', 'startup', 'memoryHolder', 'run', 'turn',
     'onRunMemory']);
 
 /**

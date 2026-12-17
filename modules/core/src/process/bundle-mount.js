@@ -25,10 +25,10 @@ import { keepOriginStorageWithin } from '../storage-budget.js';
 import { URGENT, notKept } from '../layers/filesystem/internal/urgent.js';
 
 /**
- * @typedef {{ source: any, fetch: (needed: any[]) => Promise<void>,
+ * @typedef {{ source: any, imageReader?: import('@bottlify/cellar').Reader,
+ *     fetch: (needed: any[]) => Promise<void>, ranges: () => { requests: number, bytes: number },
  *     bring: (space: string, name: string) => Promise<void>, stop: () => void, ahead: () => number,
  *     refetched: () => { blocks: number, bytes: number },
- *     ranges: () => { requests: number, bytes: number },
  *     decoded: () => { blocks: number, bytes: number, ms: number },
  *     held: () => Record<string, number | string>,
  *     registry: Promise<any>, layerRegistries?: Promise<any[]> }} MountedBundle
@@ -141,21 +141,6 @@ const MAX_BRIDGED_GAP = 128 << 10;
  * asking for more would only queue behind this on the worse of the two.
  */
 const MAX_CONCURRENT_REQUESTS = 6;
-
-/**
- * How often the background filler looks up to see whether a read is parked.
- * Short enough that a demand fetch is never held up by much, long enough that
- * an idle session is not a timer running hot.
- */
-const IDLE_CHECK_MS = 50;
-
-/**
- * The bound of a wait for a block on its way in another request
- * (`madeElsewhere`). The read stops waiting once that request ends, but
- * Cellar's wait cannot be withdrawn: one whose block nobody commits after
- * (its fetch failed twice) ends here, not at the run's end.
- */
-const MADE_ELSEWHERE_MS = 60_000;
 
 /**
  * Turns blocks into range requests.
@@ -573,6 +558,7 @@ export async function mountBundle({ options, events, translationStore, home }){
     };
     const [bottle, ...under] = mounted;
     return {
+        imageReader: home.reader,
         source: createUnionSource([bottle.source,
             ...under.map((one, at)=>missesNamed(one.source, at + 1))]),
         fetch: needed=>Promise.all(mounted.map((one, at)=>{
@@ -708,6 +694,15 @@ async function mountOneBundle(deps){
      */
     const recentMs = [];
     const ROUND_TRIPS_KEPT = 8;
+    // One background pass per bundle. A demand ending, the link becoming
+    // slow enough for parallel filling, or shutdown can let it proceed.
+    /** @type {(() => void) | null} */
+    let filler = null;
+    const resumeFill = ()=>{
+        const wake = filler;
+        filler = null;
+        wake?.();
+    };
     /** @type {typeof retrying} */
     const fetchInto = async(offset, places, verify)=>{
         const began = performance.now();
@@ -716,6 +711,10 @@ async function mountOneBundle(deps){
         if (recentMs.length > ROUND_TRIPS_KEPT)
         {
             recentMs.shift();
+        }
+        if (filler && roundTrip() >= NEAR_ROUND_TRIP_MS)
+        {
+            resumeFill();
         }
     };
     /**
@@ -1110,15 +1109,19 @@ async function mountOneBundle(deps){
      */
     const inFlight = new Map();
     /**
-     * Block `index`, on its way in another request, waited for to that request's
-     * commit of it, on the run cache's commit word (`made`). Its request ending
-     * without it (fetched ahead and passed over, or failed) ends the wait too:
-     * the read that wants it comes back and fetches it itself.
+     * A reserved block wakes us on commit or abandonment. A group queued
+     * behind other requests may not hold its reservation yet. Wait for that
+     * request in this case, so a retry cannot displace the queued producer.
      *
      * @param {number} index
      */
-    const madeElsewhere = index=>Promise.race([cache.made(index, MADE_ELSEWHERE_MS),
-        /** @type {Promise<void>} */ (inFlight.get(index))]);
+    const madeElsewhere = async index=>{
+        const request = inFlight.get(index);
+        if (await cache.made(index) === null)
+        {
+            await request;
+        }
+    };
 
     // What a read is waiting on right now. The background filler stands aside
     // whenever this is above zero: a block a parked thread wants is worth more
@@ -1214,7 +1217,10 @@ async function mountOneBundle(deps){
         }
         finally
         {
-            waiting--;
+            if (--waiting === 0)
+            {
+                resumeFill();
+            }
             for (const block of owned)
             {
                 inFlight.delete(block.index);
@@ -1262,7 +1268,9 @@ async function mountOneBundle(deps){
                 {
                     break;
                 }
-                await new Promise(resolve=>setTimeout(resolve, IDLE_CHECK_MS));
+                await /** @type {Promise<void>} */ (new Promise(resolve=>{
+                    filler = resolve;
+                }));
             }
             // Only what is still missing, regrouped: a read may have brought
             // part of this group in while the filler stood aside.
@@ -1404,6 +1412,7 @@ async function mountOneBundle(deps){
     return {
         /** The bundle's files as a drive's read-only layer, for each machine to mount. */
         source,
+        imageReader: home.reader,
         fetch: demand,
         /**
          * Block `name` of the cache's space of blocks fetched again as a body,
@@ -1444,6 +1453,7 @@ async function mountOneBundle(deps){
         ranges: ()=>({ ...ranges }),
         stop(){
             stopped = true;
+            resumeFill();
             cache.close();
         },
     };

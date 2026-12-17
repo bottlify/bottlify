@@ -4,7 +4,9 @@
  * See LICENSE for details
  */
 
+import { createMemory, openTable } from '@bottlify/cellar';
 import { test } from 'node:test';
+import { ProcessDirectory } from '../../../system/process-directory.js';
 import assert from 'node:assert/strict';
 import { STILL_ACTIVE, createProcessTable } from './processes.js';
 
@@ -95,4 +97,77 @@ test('a child started beside its parent is no longer the one waiting to take its
     assert.equal(table.finished(first), false, 'started is not exited');
     table.started(second);
     assert.equal(table.pending(), null);
+});
+
+test('the run keeps a child through disposal and replacement of its parent', async t=>{
+    const run = await createMemory({ memory: { hot: 8 << 20 } });
+    t.after(()=>run.close());
+    const place = t.mock.method(run, 'place');
+    const give = t.mock.method(run, 'give');
+    const directory = new ProcessDirectory(run);
+    const ids = { process: 0x2000 };
+    const parent = createProcessTable(ids, run, directory);
+    const child = parent.create({ imagePath: 'a', commandLine: 'a', suspended: true });
+    parent.started(child);
+    parent.dispose();
+    assert.equal(directory.get(child.id), child);
+    const next = createProcessTable(ids, run, directory);
+    const other = next.create({ imagePath: 'b', commandLine: 'b' });
+    assert.notEqual(other.id, child.id);
+    assert.equal(place.mock.callCount(), 1);
+    const buffer = /** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (run.memory.buffer));
+    const slots = openTable({ buffer, at: place.mock.calls[0].result,
+        slots: true, local: true, rows: 16, columns: directory.rows.shape.columns });
+    const row = slots.slot(slots.owned(child.id)[0]);
+    assert.equal(slots.get(row, 3), 1);
+    assert.equal(slots.get(row, 5), 1);
+    child.completed = true;
+    child.exitCode = 0xffffffff;
+    child.handle = 0x80;
+    child.threadHandle = 0x84;
+    assert.equal(slots.get(row, 6), 0xffffffff);
+    assert.equal(slots.get(row, 7), 0x80);
+    assert.equal(slots.get(row, 8), 0x84);
+    slots.set(row, 6, 123);
+    assert.equal(directory.get(child.id).exitCode, 123);
+    assert.equal(structuredClone(child).exitCode, 123, 'enumeration preserves process fields');
+    next.dispose();
+    assert.equal(give.mock.callCount(), 0);
+    directory.clear();
+    directory.clear();
+    assert.equal(give.mock.callCount(), 1);
+    assert.throws(()=>child.exitCode, /released/);
+});
+
+test('a process listed by its worker retains object identity and gives back overflow pages',
+    async t=>{
+        const run = await createMemory({ memory: { hot: 8 << 20 } });
+        t.after(()=>run.close());
+        const give = t.mock.method(run, 'give');
+        const directory = new ProcessDirectory(run);
+        for (let id = 1; id <= 17; id++)
+        {
+            const record = { id, threadId: id + 1, started: true, completed: false,
+                exitCode: STILL_ACTIVE };
+            directory.set(id, record);
+            assert.equal(directory.get(id), record);
+            record.exitCode = id;
+            assert.equal(directory.get(id).exitCode, id);
+        }
+        assert.equal(directory.delete(17), true);
+        assert.equal(give.mock.callCount(), 1);
+        assert.equal(directory.delete(17), false);
+        directory.clear();
+        assert.equal(give.mock.callCount(), 2);
+    });
+
+test('a standalone process table returns all of its own rows', async t=>{
+    const run = await createMemory({ memory: { hot: 8 << 20 } });
+    t.after(()=>run.close());
+    const give = t.mock.method(run, 'give');
+    const table = createProcessTable(undefined, run);
+    table.create({ imagePath: 'a', commandLine: 'a' });
+    table.dispose();
+    table.dispose();
+    assert.equal(give.mock.callCount(), 1);
 });

@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { KEPT_OPTIONS, KEPT_SPACE, STORE_SPACE, answerStoreAsks, storeClient }
     from './store-relay.js';
 import { testCache } from '../../cache/testing.fixture.js';
+import { createCacheTranslationStore, sharedRecords } from './translation-store.js';
 import { createLinkMemory, createMemory, linkBytes, openLink } from '@bottlify/cellar';
 import { LINK_BYTES } from './executor-channel.js';
 import { linkSide } from '../../../system/run-link.js';
@@ -78,7 +79,8 @@ function wired(store, count, made){
             space: made === null ? undefined : made.space(STORE_SPACE),
             failed: detail=>assert.fail(detail) });
         const { client, crossed } = linked(answerer);
-        client.join(made === null ? null : { shared: keeper.shared });
+        const joined = made === null ? null : { shared: keeper.shared };
+        client.join(joined, sharedRecords(store, joined));
         return { client, answerer, crossed };
     });
 }
@@ -155,6 +157,7 @@ test('a module the cache has no room for crosses, and a record the store has not
             { length: MODULE.length, shared: false });
         assert.ok(first.crossed[0] instanceof Uint8Array, 'its bytes crossed');
         assert.equal(first.client.counts.copied, 1);
+        assert.equal(first.client.counts.copiedBytes, MODULE.length);
         assert.equal(await first.client.store.withRecord?.('m/2', looked), null);
     });
 
@@ -290,11 +293,10 @@ function linkedInRun(options){
     const memory = createLinkMemory({ ...shape, memory: inRun.memory,
         at: inRun.place(linkBytes(shape)) });
     const lost = (/** @type {string} */ detail)=>assert.fail(detail);
-    const processSide = linkSide({ handlers: { store: answerStoreAsks(options).handlers }, lost,
-        run: inRun });
-    const executorSide = linkSide({ handlers: {}, lost, run: inRun });
-    const process = processSide.open(openLink(memory.a, processSide.handlers));
-    const executor = executorSide.open(openLink(memory.b, executorSide.handlers));
+    const processSide = linkSide({ handlers: { store: answerStoreAsks(options).handlers }, lost });
+    const executorSide = linkSide({ handlers: {}, lost });
+    const process = processSide.open(inRun.link(memory.a, processSide.handlers));
+    const executor = executorSide.open(inRun.link(memory.b, executorSide.handlers));
     links.push(process, executor);
     process.serve().catch(()=>{});
     executor.serve().catch(()=>{});
@@ -344,3 +346,65 @@ for (const length of [300 << 10, 3 << 20])
             'every place given back');
     });
 }
+
+test('two executors read the original Cellar bodies and never lay a second module', async()=>{
+    const made = await testCache();
+    const store = createCacheTranslationStore({
+        reader: made.reader, persistent: false, persist: ()=>{},
+        join: ()=>({ shared: made.keeper.shared }),
+        under: prefix=>made.keeper.under(prefix),
+    }, 'translator');
+    const index = made.keeper.shared;
+    assert.equal(sharedRecords(store, { shared: { ...index } }), store.records);
+    assert.equal(sharedRecords(store, { shared: { ...index, root: index.root + 1 } }), undefined);
+    const warm = store.warm;
+    /** @type {string[]} */
+    const warmed = [];
+    store.warm = async key=>{
+        warmed.push(key);
+        if (key === 'late')
+        {
+            await store.put(key, Uint8Array.of(9));
+        }
+        return await warm?.(key) ?? false;
+    };
+    await store.put('module', Uint8Array.of(1, 2, 3));
+    await store.put('region', Uint8Array.of(4, 5));
+    const [first, second] = wired(store, 2, made);
+    const offset = store.readCurrent('module', bytes=>bytes.byteOffset);
+    for (const { client, crossed, answerer } of [first, second])
+    {
+        const view = await client.store.withRecord?.('module', bytes=>({
+            at: bytes.byteOffset, shared: bytes.buffer instanceof SharedArrayBuffer,
+        }));
+        assert.deepEqual(view, { at: offset, shared: true });
+        assert.equal(await client.store.readCurrent?.('region', bytes=>bytes[1]), 5);
+        assert.equal(client.counts.copied, 0);
+        assert.equal(answerer.counts.cachedBytes, 0);
+        assert.equal(client.counts.borrowedBytes, 5);
+        assert.equal(client.counts.inflatedBytes, 0);
+        assert.equal(client.counts.copiedBytes, 0);
+        let visits = 0;
+        assert.equal(await client.store.readCurrent?.('region', ()=>{
+            visits++;
+            return null;
+        }), null);
+        assert.equal(visits, 1);
+        assert.equal(client.counts.reads, 3);
+        assert.deepEqual(crossed, []);
+    }
+    assert.deepEqual(warmed, []);
+    assert.equal(await first.client.store.readCurrent?.('late', bytes=>bytes[0]), 9);
+    assert.deepEqual(warmed, ['late']);
+    assert.equal(await second.client.store.readCurrent?.('late', bytes=>bytes[0]), 9);
+    assert.deepEqual(warmed, ['late']);
+    await store.put('region', Uint8Array.of(6, 7));
+    assert.equal(await first.client.store.readCurrent?.('region', bytes=>bytes[1]), 7);
+    await store.put('compressed', new Uint8Array(4096).fill(17));
+    const borrowed = first.client.counts.borrowedBytes;
+    assert.equal(await first.client.store.readCurrent?.('compressed', bytes=>bytes[1093]), 17);
+    assert.equal(first.client.counts.borrowedBytes, borrowed);
+    assert.equal(first.client.counts.inflatedBytes, 4096);
+    assert.equal(first.client.counts.copiedBytes, 0);
+    assert.equal(made.keeper.under(STORE_SPACE + '/').bodies, 0);
+});

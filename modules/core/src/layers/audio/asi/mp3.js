@@ -12,6 +12,10 @@
  * made here, from the headers alone.
  */
 
+import { byteOf } from '../../../system/byte-source.js';
+
+/** @typedef {import('../../../system/byte-source.js').ByteSource} Source */
+
 /** Kilobits per second by header index, for layer III. */
 const BITRATES_MPEG1 = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320];
 const BITRATES_MPEG2 = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
@@ -39,21 +43,27 @@ const CHANNEL_MODE_MONO = 3;
 /**
  * The header at `at`, or null when the bytes there are not a layer III frame.
  *
- * @param {Uint8Array} bytes
+ * @param {Source} bytes
  * @param {number} at
  * @returns {FrameHeader | null}
  */
 export function parseFrameHeader(bytes, at){
-    if (at + 4 > bytes.length || bytes[at] !== 0xff || (bytes[at + 1] & 0xe0) !== 0xe0)
+    if (at + 4 > bytes.length || byteOf(bytes, at) !== 0xff)
     {
         return null;
     }
-    const versionBits = (bytes[at + 1] >> 3) & 3;
-    const layer = (bytes[at + 1] >> 1) & 3;
-    const bitrateIndex = bytes[at + 2] >> 4;
-    const rateIndex = (bytes[at + 2] >> 2) & 3;
-    const padding = (bytes[at + 2] >> 1) & 1;
-    const mode = bytes[at + 3] >> 6;
+    const flags = byteOf(bytes, at + 1);
+    if ((flags & 0xe0) !== 0xe0)
+    {
+        return null;
+    }
+    const rates = byteOf(bytes, at + 2);
+    const versionBits = (flags >> 3) & 3;
+    const layer = (flags >> 1) & 3;
+    const bitrateIndex = rates >> 4;
+    const rateIndex = (rates >> 2) & 3;
+    const padding = (rates >> 1) & 1;
+    const mode = byteOf(bytes, at + 3) >> 6;
     if (versionBits === 1 || layer !== LAYER_III || bitrateIndex === 0 || bitrateIndex === 15
         || rateIndex === 3)
     {
@@ -75,16 +85,17 @@ export function parseFrameHeader(bytes, at){
 /**
  * How many bytes of ID3v2 tag stand at the front, zero when none.
  *
- * @param {Uint8Array} bytes
+ * @param {Source} bytes
  */
 export function id3Length(bytes){
-    if (bytes.length < 10 || bytes[0] !== 0x49 || bytes[1] !== 0x44 || bytes[2] !== 0x33)
+    if (bytes.length < 10 || byteOf(bytes, 0) !== 0x49 || byteOf(bytes, 1) !== 0x44
+        || byteOf(bytes, 2) !== 0x33)
     {
         return 0;
     }
-    const size = ((bytes[6] & 0x7f) << 21) | ((bytes[7] & 0x7f) << 14)
-        | ((bytes[8] & 0x7f) << 7) | (bytes[9] & 0x7f);
-    const footer = (bytes[5] & 0x10) !== 0 ? 10 : 0;
+    const size = ((byteOf(bytes, 6) & 0x7f) << 21) | ((byteOf(bytes, 7) & 0x7f) << 14)
+        | ((byteOf(bytes, 8) & 0x7f) << 7) | (byteOf(bytes, 9) & 0x7f);
+    const footer = (byteOf(bytes, 5) & 0x10) !== 0 ? 10 : 0;
     return 10 + size + footer;
 }
 
@@ -104,7 +115,7 @@ export function id3Length(bytes){
  * the last frame of a partial buffer waits for the bytes after it, and `next`
  * points at it rather than past it.
  *
- * @param {Uint8Array} bytes
+ * @param {Source} bytes
  * @param {number} from
  * @param {number} end       how much of `bytes` is filled in
  * @param {boolean} complete whether `end` is the end of the stream
@@ -152,7 +163,7 @@ export function scanFrames(bytes, from, end, complete){
 /**
  * Every frame in a whole stream, in order.
  *
- * @param {Uint8Array} bytes
+ * @param {Source} bytes
  * @returns {Frame[]}
  */
 export function splitFrames(bytes){

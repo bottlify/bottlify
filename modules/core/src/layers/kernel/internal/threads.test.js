@@ -10,7 +10,7 @@ import {
     SCHEDULER_COUNTERS, SLOW_SLICE_COLUMNS, THREAD_COLUMNS, THREAD_STATES, ThreadState,
     absolutePriority, createScheduler,
 } from './threads.js';
-import { createTableMemory, openTable } from '@bottlify/cellar';
+import { createMemory, createTableMemory, openTable } from '@bottlify/cellar';
 import { createSwitcher } from './switch.js';
 import { createSyncObjects } from './sync.js';
 import { bytesPerCall } from '../../../../../../tools/fixtures/allocation.mjs';
@@ -1253,6 +1253,48 @@ function twoExecutors(){
     };
 }
 
+test('a memory request runs as its thread and restores the interrupted crossing', ()=>{
+    const { cpu } = twoExecutors();
+    const [first] = cpu.executors();
+    /** @type {any} */
+    const second = { ...first, index: 2, start(){ second.started++; },
+        busy: ()=>second.started > 0 };
+    cpu.executors = ()=>[first, second];
+    const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
+    for (const name of ['main', 'worker', 'other'])
+    {
+        sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name });
+    }
+    let nested = 0;
+    /** @type {any} */ (first).pumpMemory = ()=>assert.fail('never re-enter an active link');
+    second.pumpMemory = (/** @type {(reply: () => void) => void} */ answer)=>{
+        answer(()=>{
+            assert.match(sched.whereNow(sched.current()), /answering executor 2/);
+            assert.equal(sched.pumpMemory(), 0, 'a page answer cannot pump its own link');
+            nested++;
+        });
+        return 1;
+    };
+    first.step = /** @type {any} */ ((/** @type {(reply: () => void) => void} */ answer)=>{
+        if (second.started && !nested)
+        {
+            answer(()=>{
+                const before = sched.current();
+                assert.match(sched.whereNow(before), /answering executor 1/);
+                assert.equal(sched.pumpMemory(), 1);
+                assert.equal(sched.current(), before);
+                assert.match(sched.whereNow(before), /answering executor 1/);
+            });
+        }
+        return null;
+    });
+    for (let turn = 0; turn < 4; turn++)
+    {
+        sched.runOnce();
+    }
+    assert.equal(nested, 1);
+});
+
 test('a parked thread woken onto another executor has what its call owes done first, there',
     ()=>{
     // GetOverlappedResult's count and answer: placed on another executor, the
@@ -1323,6 +1365,9 @@ test('a thread ended while it runs on another executor runs there until its slic
     // slice ends it still runs, on the stack and the blocks it was given, so
     // neither may go to another thread before.
     const { cpu, told } = twoExecutors();
+    /** @type {any[]} */
+    const retired = [];
+    /** @type {any} */ (cpu).releaseContext = (/** @type {any} */ record)=>retired.push(record);
     const sched = scheduled({ cpu, switcher: createSwitcher({ cpu }), quantum: 5000 });
     const main = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'main' });
     const worker = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'worker' });
@@ -1334,15 +1379,18 @@ test('a thread ended while it runs on another executor runs there until its slic
     sched.terminate(worker, 3);
     assert.equal(told.goOn, false, 'not kept past its slice');
     assert.equal(sched.running(worker), true, 'ended, still running there');
+    assert.equal(retired.length, 0);
     const [remote] = cpu.executors();
     remote.step = ()=>({ instructions: 100, fault: null });
     sched.runOnce();
     assert.equal(sched.running(worker), false, 'given back at its slice\'s end');
+    assert.deepEqual(retired, [worker.context]);
 
     // One ending itself here is on no executor once it has: what still runs
     // is the call that ended it.
     sched.terminate(main, 0);
     assert.equal(sched.running(main), false);
+    assert.deepEqual(retired, [worker.context, main.context]);
 });
 
 test('a thread calling into the host often runs on the process\'s executor and no other', ()=>{
@@ -2096,4 +2144,59 @@ test('a scheduler makes no memory of its own: its tables are its caller\'s to pl
     const unchecked = createScheduler;
     assert.throws(()=>unchecked({ cpu, switcher }), TypeError);
     assert.throws(()=>unchecked({ cpu, switcher, pages: schedulerTables().pages }), TypeError);
+});
+
+test('mutex ownership resolves only a live thread without taking a thread snapshot', ()=>{
+    const { sched } = scheduler();
+    const a = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xa000, name: 'a' });
+    const b = sched.create({ entry: 1, stackTop: 2, tebAddress: 0xb000, name: 'b' });
+    const snapshot = sched.all();
+    snapshot.pop();
+    assert.deepEqual([...sched.walk()], [a, b]);
+    assert.equal(sched.liveThread(a.id), a);
+    sched.terminate(a, 0);
+    assert.equal(sched.liveThread(a.id), null);
+    assert.equal(sched.liveThread(b.id), b);
+    assert.equal(sched.liveThread(-1), null);
+});
+
+test('thread identity, wait and exit state occupy a private Cellar row until teardown', async t=>{
+    const run = await createMemory({ memory: { hot: 8 << 20 } });
+    t.after(()=>run.close());
+    const place = t.mock.method(run, 'place');
+    const give = t.mock.method(run, 'give');
+    const cpu = fakeCpu();
+    const sched = scheduled({ run, cpu, switcher: createSwitcher({ cpu }) });
+    const first = sched.create({ entry: 0x100000300, stackTop: 0x8000, tebAddress: 0x2000 });
+    const buffer = /** @type {SharedArrayBuffer} */ (/** @type {unknown} */ (run.memory.buffer));
+    const slots = openTable({ buffer, at: place.mock.calls[0].result,
+        slots: true, local: true, rows: 32, columns: ['state', 'entry', 'tebAddress', 'stackTop',
+            'stackLimit', 'priority', 'suspendCount', 'frozen', 'exitCode', 'waitId',
+            'awaitingHost', 'answeredElsewhere'] });
+    const row = slots.slot(slots.owned(first.id)[0]);
+    assert.equal(first.stackLimit, undefined);
+    assert.equal(first.exitCode, null);
+    assert.equal(slots.get(row, 3), 0x100000300);
+    assert.equal(slots.get(row, 4), 0x2000);
+    assert.equal(slots.get(row, 5), first.stackTop);
+    slots.set(row, 7, -2);
+    assert.equal(first.priority, -2);
+    sched.suspend(first);
+    assert.equal(slots.get(row, 8), 1);
+    sched.resume(first);
+    assert.equal(slots.get(row, 8), 0);
+    sched.terminate(first, 0xffffffff);
+    assert.equal(slots.get(row, 10), 0xffffffff);
+    assert.equal(slots.get(row, 11), -1);
+    assert.equal(THREAD_STATES[slots.get(row, 2)], ThreadState.TERMINATED);
+    for (let i = 0; i < 32; i++)
+    {
+        sched.create({ entry: 1, stackTop: 0x4000, tebAddress: 0, stackLimit: 0x3000 });
+    }
+    assert.equal(place.mock.callCount(), 2);
+    assert.equal(first.exitCode, 0xffffffff, 'a handle can still read the exit code');
+    sched.dispose();
+    sched.dispose();
+    assert.equal(give.mock.callCount(), 2);
+    assert.throws(()=>first.id, /released/);
 });

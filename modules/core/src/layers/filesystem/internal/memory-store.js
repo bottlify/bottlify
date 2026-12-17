@@ -39,7 +39,7 @@ import { grainsOf } from '@bottlify/cellar';
  * there in place (an image's frames): its blocks are bodies of the cache's space of
  * blocks (`BLOCK_DIRECTORY`) named `prefix` and their index, each `blockSize` bytes of
  * the file but its last (`BodiesPlace`). `missing`: those
- * not bodies of the cache now, to fetch first.
+ * not bodies of the cache now, to fetch first. Empty when the caller skips the scan.
  *
  * @typedef {import('../../../system/laid-image.js').BodiesPlace
  *     & { missing: { index: number, offset: number, packed: number }[] }} FilePlace
@@ -62,7 +62,7 @@ import { grainsOf } from '@bottlify/cellar';
  *           its own, which an export of the volume carries while the program
  *           has not written it: a session's (`session-source.js`). A bundle keeps
  *           none - it is fetched by digest, never uploaded.
- * @property {(path: string) => FilePlace | null} [placeOf]
+ * @property {(path: string, scan?: boolean) => FilePlace | null} [placeOf]
  *           Where a file lies in the run's cache, read there in place: a bundle's.
  */
 
@@ -106,12 +106,13 @@ import { grainsOf } from '@bottlify/cellar';
  * `pieces` are read whole when asked for, a copy each.
  *
  * @typedef {{ size: number, flat: Uint8Array | null,
- *     pieces: (Uint8Array | undefined)[], paged?: PagedContents }} FileContents
+ *     pieces: (Uint8Array | undefined)[], pieceSize?: number, paged?: PagedContents }} FileContents
  */
 
 /**
  * @typedef {Object} PagedContents
  * @property {unknown} owner  The page file the pieces are kept in.
+ * @property {number} [pieceCount]  Slots up to the last piece, excluding trailing holes.
  * @property {(index: number) => Uint8Array | undefined} piece  A piece's bytes,
  *           a copy, or undefined for one never written (zeroes).
  * @property {(offset: number, length: number) => Uint8Array} read

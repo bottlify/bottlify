@@ -150,6 +150,28 @@ test('a subsampled component is spread over the frame', ()=>{
         'chroma everywhere');
 });
 
+test('unequal sampling rates reuse eight rows across partial block boundaries', ()=>{
+    const width = 25;
+    const height = 37;
+    const components = [[3, 3], [2, 2], [1, 1]].map(([h, v], c)=>({ h, v,
+        blocks: Array.from({ length: 4 * h * v }, (_, i)=>block((i + c * 40) * 8)) }));
+    const { samples } = decodeJpeg(encode({ width, height, quant: FLAT, components }));
+    for (let y = 0; y < height; y++)
+    {
+        for (let x = 0; x < width; x++)
+        {
+            for (const [c, { h, v }] of components.entries())
+            {
+                const bx = Math.floor(x * h / 24);
+                const by = Math.floor(y * v / 24);
+                const mcu = Math.floor(y / 24) * 2 + Math.floor(x / 24);
+                const index = mcu * h * v + (by % v) * h + bx % h;
+                assert.equal(samples[(y * width + x) * 3 + c], 128 + c * 40 + index);
+            }
+        }
+    }
+});
+
 test('a restart interval resets the predictors and skips the marker', ()=>{
     const blocks = [block(50), block(50), block(-50), block(-50)];
     const bytes = encode({ width: 32, height: 8, quant: FLAT, restart: 2,

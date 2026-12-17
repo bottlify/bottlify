@@ -21,52 +21,69 @@
  * three of them (Doom 3: 900 MB of arrays over a run).
  */
 
+import { ownedBytes } from '../../../system/port.js';
+
 /** Records under this many bytes are kept as they are: a region's few hundred. */
 const SMALLEST_COMPRESSED = 1024;
 
 /** The kind byte and the record's length ahead of the compressed bytes. */
 const HEAD = 5;
 
+/** @typedef {{ length: number, write: (into: Uint8Array) => void }} Framed */
+
+/** An uncompressed record, written before returning borrowed bytes. @param {Uint8Array} bytes
+ * @returns {Framed} */
+const asIs = bytes=>({ length: bytes.length + 1, write: into=>{
+    into[0] = 0;
+    into.set(bytes, 1);
+} });
+
 /**
- * The record framed, compressed where that makes it smaller: its length and a
- * writer that lays it into memory of that length, which the store reserves
- * where it keeps the record.
+ * The record framed directly into the body the store reserves. Plain records are
+ * ready at once. CompressionStream needs private input: take ownership of decoded
+ * bytes or snapshot a shared lend before returning, including for the plain fallback.
  *
  * @param {Uint8Array} bytes
- * @returns {Promise<{ length: number, write: (into: Uint8Array) => void }>}
+ * @returns {Framed | Promise<Framed>}
  */
-export async function framing(bytes){
-    if (bytes.length >= SMALLEST_COMPRESSED && typeof CompressionStream === 'function')
+export function framing(bytes){
+    if (bytes.length < SMALLEST_COMPRESSED || typeof CompressionStream !== 'function')
     {
-        const part = /** @type {BlobPart} */ (bytes);
-        const reader = new Blob([part]).stream()
-            .pipeThrough(new CompressionStream('deflate-raw')).getReader();
-        /** @type {Uint8Array[]} */
-        const pieces = [];
-        let length = HEAD;
-        for (let read = await reader.read(); !read.done; read = await reader.read())
-        {
-            pieces.push(read.value);
-            length += read.value.length;
-        }
-        if (length < bytes.length)
-        {
-            return { length, write: into=>{
-                into[0] = 2;
-                new DataView(into.buffer, into.byteOffset, HEAD).setUint32(1, bytes.length, true);
-                let at = HEAD;
-                for (const piece of pieces)
-                {
-                    into.set(piece, at);
-                    at += piece.length;
-                }
-            } };
-        }
+        return asIs(bytes);
     }
-    return { length: bytes.length + 1, write: into=>{
-        into[0] = 0;
-        into.set(bytes, 1);
-    } };
+    return compressed(bytes.buffer instanceof ArrayBuffer ? bytes : ownedBytes(bytes));
+}
+
+/** @param {Uint8Array} bytes @returns {Promise<Framed>} */
+async function compressed(bytes){
+    const reader = new ReadableStream({
+        start(controller){
+            controller.enqueue(bytes);
+            controller.close();
+        },
+    }).pipeThrough(new CompressionStream('deflate-raw')).getReader();
+    /** @type {Uint8Array[]} */
+    const pieces = [];
+    let length = HEAD;
+    for (let read = await reader.read(); !read.done; read = await reader.read())
+    {
+        pieces.push(read.value);
+        length += read.value.length;
+    }
+    if (length < bytes.length)
+    {
+        return { length, write: into=>{
+            into[0] = 2;
+            new DataView(into.buffer, into.byteOffset, HEAD).setUint32(1, bytes.length, true);
+            let at = HEAD;
+            for (const piece of pieces)
+            {
+                into.set(piece, at);
+                at += piece.length;
+            }
+        } };
+    }
+    return asIs(bytes);
 }
 
 /**

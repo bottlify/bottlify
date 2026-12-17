@@ -16,7 +16,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     listen, scheduleKeyTimes, schedulePresses, presentFrame, recordSample, resetSamples, profile,
-    byModule, guestSamples, seedFiles, bundleStoreOptions, drainTable, presentingProcess,
+    byModule, guestSamples, seedFiles, bundleStoreOptions, drainTable, presentingProcess, scalars,
 } from './harness.js';
 import { createMixer } from '../../../src/layers/audio/output/mixer.js';
 import { soundMemory } from '../../../src/layers/audio/output/sound.fixture.js';
@@ -406,3 +406,12 @@ test('a report is of the process that presented the most frames, not of the one 
         // Nothing presented anywhere: the facade's.
         assert.equal(presentingProcess([one('a.exe', 0)], 0).diagnostics, null);
     });
+
+test('the game report keeps pin and page-file counts without exporting nested state', ()=>{
+    const [cpu, fs] = scalars([{ name: 'cpu', metrics: { frames: {
+        pinsNow: 3, pinned: 1, badReleases: 0, pages: { state: [] } } } },
+    { name: 'filesystem', metrics: { pageFile: {
+        holds: 15, outstanding: 4, copied: 2, stalled: true, working: [] } } }]);
+    assert.deepEqual(cpu.metrics.frames, { pinsNow: 3, pinned: 1, badReleases: 0 });
+    assert.deepEqual(fs.metrics.pageFile, { holds: 15, outstanding: 4, copied: 2 });
+});

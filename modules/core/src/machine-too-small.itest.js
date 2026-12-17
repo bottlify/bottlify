@@ -17,14 +17,28 @@ import { buildExe } from '../../../tools/fixtures/make-pe.mjs';
 /** @param {number} value */
 const u32 = value=>[value & 255, value >>> 8 & 255, value >>> 16 & 255, value >>> 24 & 255];
 
-test('a bottle too small for its first process is refused', { timeout: 60_000 },
-    async()=>{
-        await assert.rejects(createApp({
-            executable: buildExe({
-                imports: { 'KERNEL32.dll': ['ExitProcess'] },
-                code: ({ iat })=>[0x6a, 0, 0xff, 0x15, ...u32(iat('ExitProcess'))],
-            }),
-            imagePath: 'C:\\App\\quiet.exe',
-            memorySize: 64 << 20,
-        }), { code: 'MACHINE_MEMORY' });
+/** @param {number} memorySize */
+function start(memorySize){
+    return createApp({
+        executable: buildExe({
+            imports: { 'KERNEL32.dll': ['ExitProcess'] },
+            code: ({ iat })=>[0x6a, 0, 0xff, 0x15, ...u32(iat('ExitProcess'))],
+        }),
+        imagePath: 'C:\\App\\quiet.exe',
+        memorySize,
     });
+}
+
+test('a bottle too small for its first process reports the refused placement', async()=>{
+    await assert.rejects(start(4 << 20), {
+        code: 'MACHINE_MEMORY',
+        message: /log: .*? [1-9]\d* bytes/,
+    });
+});
+
+test('the same program runs in 64 MiB without a startup reservation', async t=>{
+    const app = await start(64 << 20);
+    t.after(()=>app.dispose());
+    t.diagnostic('guest bytes at start: ' + app.runCache().account.kinds.guest.bytes);
+    assert.equal(await app.run(), 0);
+});

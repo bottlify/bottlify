@@ -302,12 +302,14 @@ export function readJpegHeader(bytes){
     return parse(bytes, true).header;
 }
 
+/** @typedef {(length: number, components: number) => Uint8Array} SampleBuffer */
+
 /**
- * @param {Uint8Array} bytes
+ * @param {Uint8Array} bytes @param {SampleBuffer} [allocate]
  * @returns {DecodedJpeg}
  */
-export function decodeJpeg(bytes){
-    const { image } = parse(bytes, false);
+export function decodeJpeg(bytes, allocate){
+    const { image } = parse(bytes, false, allocate);
     if (!image)
     {
         throw new Error('jpeg: no image');
@@ -317,10 +319,10 @@ export function decodeJpeg(bytes){
 
 /**
  * @param {Uint8Array} bytes
- * @param {boolean} headerOnly
+ * @param {boolean} headerOnly @param {SampleBuffer} [allocate]
  * @returns {{ header: JpegHeader, image: DecodedJpeg | null }}
  */
-function parse(bytes, headerOnly){
+function parse(bytes, headerOnly, allocate){
     if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8)
     {
         throw new Error('jpeg: not a JPEG stream');
@@ -511,7 +513,7 @@ function parse(bytes, headerOnly){
     }
     return {
         header: { width, height, components: components.length },
-        image: assemble(components, quant, width, height, hmax, vmax, adobe, transform),
+        image: assemble(components, quant, width, height, hmax, vmax, adobe, transform, allocate),
     };
 }
 
@@ -798,36 +800,29 @@ function decodeProgressiveScan(reader, scan, frame){
  *
  * @param {any[]} components @param {Uint8Array[]} quant
  * @param {number} width @param {number} height @param {number} hmax @param {number} vmax
- * @param {boolean} adobe @param {number} transform
+ * @param {boolean} adobe @param {number} transform @param {SampleBuffer} [allocate]
  * @returns {DecodedJpeg}
  */
-function assemble(components, quant, width, height, hmax, vmax, adobe, transform){
+function assemble(components, quant, width, height, hmax, vmax, adobe, transform, allocate){
     const count = components.length;
-    const samples = new Uint8Array(width * height * count);
+    const length = width * height * count;
+    const samples = allocate ? allocate(length, count) : new Uint8Array(length);
     const coefficients = new Int32Array(64);
+    // Sampling never goes back to a previous block row. Keep eight lines
+    // of the widest component and reuse them across all components.
+    const band = new Uint8Array(Math.ceil(width / (8 * hmax)) * hmax * 64);
     components.forEach((c, index)=>{
         const q = quant[c.tq];
         if (!q)
         {
             throw new Error('jpeg: a component without its quantisation table');
         }
-        // The component's own plane, then sampled up to the frame's grid.
         const planeWidth = c.blocksPerLine * 8;
-        const planeHeight = c.blocksPerColumn * 8;
-        const plane = new Uint8Array(planeWidth * planeHeight);
-        for (let row = 0; row < c.blocksPerColumn; row++)
+        if (!planeWidth || !c.blocksPerColumn)
         {
-            for (let column = 0; column < c.blocksPerLine; column++)
-            {
-                const offset = (row * c.blocksPerLine + column) * 64;
-                for (let i = 0; i < 64; i++)
-                {
-                    coefficients[i] = c.blocks[offset + i] * q[i];
-                }
-                inverseDct(coefficients, plane,
-                    row * 8 * planeWidth + column * 8, planeWidth);
-            }
+            return;
         }
+        let current = -1;
         const sx = c.h / hmax;
         const sy = c.v / vmax;
         // A component sampled at the frame's own rate needs no sampling: this
@@ -839,19 +834,33 @@ function assemble(components, quant, width, height, hmax, vmax, adobe, transform
         {
             const py = direct ? y : Math.floor(y * sy);
             let to = y * width * count + index;
-            const from = py * planeWidth;
+            const row = py >> 3;
+            if (row !== current)
+            {
+                for (let column = 0; column < c.blocksPerLine; column++)
+                {
+                    const offset = (row * c.blocksPerLine + column) * 64;
+                    for (let i = 0; i < 64; i++)
+                    {
+                        coefficients[i] = c.blocks[offset + i] * q[i];
+                    }
+                    inverseDct(coefficients, band, column * 8, planeWidth);
+                }
+                current = row;
+            }
+            const from = (py & 7) * planeWidth;
             if (direct)
             {
                 for (let x = 0; x < width; x++)
                 {
-                    samples[to] = plane[from + x];
+                    samples[to] = band[from + x];
                     to += count;
                 }
                 continue;
             }
             for (let x = 0; x < width; x++)
             {
-                samples[to] = plane[from + Math.floor(x * sx)];
+                samples[to] = band[from + Math.floor(x * sx)];
                 to += count;
             }
         }

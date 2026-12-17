@@ -5,7 +5,7 @@
  */
 
 import { bufferPort } from '../../../system/port.js';
-import { DIR_BASERELOC, fileBytes, parsePe, readImports, spaceOf } from './pe.js';
+import { DIR_BASERELOC, fileBytes, parsePe, readGuestImports, spaceOf } from './pe.js';
 import { laidRanges, laidSource } from '../../../system/laid-image.js';
 
 /**
@@ -80,8 +80,16 @@ export function buildImage(file, { resolveImport, base, missing, wide = false, b
         : mapImage(file, base, { wide, bits });
     // Taken before binding writes over them: what the file left in the IAT is
     // in the mapping only until then.
-    const unbound = importSlots(mapped);
-    return { ...mapped, unbound, unresolved: bindImports(mapped, resolveImport, missing) };
+    const imports = importsOf(mapped);
+    const unbound = importSlots(mapped, imports);
+    const unresolved = bindImports(mapped, resolveImport, missing, imports);
+    return { ...mapped, unbound, unresolved };
+}
+
+/** @param {Mapped} mapped */
+function importsOf(mapped){
+    const { guest, at } = spaceOf(mapped);
+    return readGuestImports(guest, mapped.image, at);
 }
 
 /**
@@ -89,13 +97,13 @@ export function buildImage(file, { resolveImport, base, missing, wide = false, b
  * before it is bound.
  *
  * @param {Mapped} mapped
+ * @param {import('./pe.js').ImportedDll[]} [imports]
  * @returns {{ rva: number, value: number }[]}  the slot's low dword, which the
  *     unbound view of the PEB and IAT restores
  */
-export function importSlots(mapped){
-    const { file, image } = mapped;
+export function importSlots(mapped, imports = importsOf(mapped)){
     const { guest, at } = spaceOf(mapped);
-    return readImports(file, image).flatMap(({ entries })=>entries.map(({ iatRva })=>
+    return imports.flatMap(({ entries })=>entries.map(({ iatRva })=>
         ({ rva: iatRva, value: guest.u32(at + iatRva) })));
 }
 
@@ -125,9 +133,6 @@ export function importSlots(mapped){
  *     image: import('./pe.js').PeImage, guest: import('../../../system/port.js').Port,
  *     at: number, size: number }} Laid
  */
-
-/** Bytes of the host's own, a port over them at 0. @type {Place} */
-const hostBytes = (_base, size)=>({ guest: bufferPort(new Uint8Array(size)), at: 0 });
 
 /**
  * Maps an image and relocates it, without binding a single import.
@@ -212,7 +217,7 @@ function refuseMalformed(image){
  * @param {{ wide?: boolean, bits?: 32 | 64, place?: Place,
  *     lies?: import('../../../system/laid-image.js').BodiesPlace }} options
  */
-function layOut(given, base, { wide = false, bits, place = hostBytes, lies } = {}){
+function layOut(given, base, { wide = false, bits, place, lies } = {}){
     const file = fileBytes(given);
     const image = parsePe(file, { wide, bits });
     const loadBase = base ?? image.imageBase;
@@ -229,8 +234,20 @@ function layOut(given, base, { wide = false, bits, place = hostBytes, lies } = {
     refuseMalformed(image);
 
     const size = image.sizeOfImage;
-    const { guest, at, sourced = false } = place(loadBase, size, lies === undefined ? undefined
-        : { layout: imageLayout(image, loadBase, file.length), place: lies });
+    let bytes;
+    let placed;
+    if (place)
+    {
+        placed = place(loadBase, size, lies === undefined ? undefined
+            : { layout: imageLayout(image, loadBase, file.length), place: lies });
+    }
+    else
+    {
+        // Standalone tooling owns this array and can use it directly.
+        bytes = new Uint8Array(size);
+        placed = { guest: bufferPort(bytes), at: 0, sourced: false };
+    }
+    const { guest, at, sourced = false } = placed;
     if (!sourced)
     {
         writeImage(file, image, loadBase, guest, at);
@@ -239,7 +256,7 @@ function layOut(given, base, { wide = false, bits, place = hostBytes, lies } = {
         base: loadBase,
         entryPoint: loadBase + image.entryPointRva,
         // Where it is the host's own, its bytes: a caller with no engine reads them.
-        ...place === hostBytes ? { bytes: guest.view(at, size) } : {},
+        ...bytes ? { bytes } : {},
         file: given,
         image,
         guest,
@@ -260,18 +277,17 @@ function layOut(given, base, { wide = false, bits, place = hostBytes, lies } = {
 function writeImage(file, image, loadBase, guest, at){
     const size = image.sizeOfImage;
     const range = laidRanges({ length: file.length, read: (offset, into)=>{
+        if (file.readInto)
+        {
+            file.readInto(offset, into);
+            return true;
+        }
         const got = file.at(offset, into.length);
         into.set(got);
         into.fill(0, got.length);
         return true;
     } }, imageLayout(image, loadBase, file.length));
-    const piece = new Uint8Array(Math.min(0x10000, size));
-    for (let rva = 0; rva < size; rva += piece.length)
-    {
-        const out = piece.subarray(0, Math.min(piece.length, size - rva));
-        range(rva, out);
-        guest.setBytes(at + rva, out);
-    }
+    guest.writeInto(at, size, (out, rva)=>range(rva, out));
 }
 
 /** @typedef {import('../../../system/laid-image.js').FileReader} FileReader */
@@ -359,10 +375,11 @@ export const imageSource = (file, image, base)=>laidSource(file,
  *        resolveImport
  * @param {(dll: string, name: string | null, ordinal: number | null) => number | null}
  *        [missing]  Where a call to an import nothing claims should land.
+ * @param {import('./pe.js').ImportedDll[]} [imports] The unbound directory for this load.
  * @returns {string[]} what nothing claimed, as "dll!name"
  */
-export function bindImports(mapped, resolveImport, missing){
-    const { file, image } = mapped;
+export function bindImports(mapped, resolveImport, missing, imports = importsOf(mapped)){
+    const { image } = mapped;
     const { guest, at: origin } = spaceOf(mapped);
     /** @type {string[]} */
     const unresolved = [];
@@ -374,7 +391,7 @@ export function bindImports(mapped, resolveImport, missing){
         ? guest.set64(origin + at, BigInt(address < 0 ? address >>> 0 : address))
         : guest.set32(origin + at, address >>> 0));
 
-    for (const { dll, entries } of readImports(file, image))
+    for (const { dll, entries } of imports)
     {
         for (const entry of entries)
         {
